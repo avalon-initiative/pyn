@@ -209,6 +209,28 @@ async fn a_lock_names_the_commit_its_copy_is_based_on() {
         lock(serde_json::json!({"path": map, "base_commit": "0".repeat(64)})).await,
         (StatusCode::NOT_FOUND, "commit_not_found".to_string())
     );
+    for bad in ["", "not hex"] {
+        assert_eq!(
+            lock(serde_json::json!({"path": map, "base_commit": bad})).await,
+            (StatusCode::BAD_REQUEST, "invalid_request".to_string()),
+            "{bad:?}"
+        );
+    }
+    // The path and branch answer before the base commit is read.
+    assert_eq!(
+        lock(serde_json::json!({"path": "Source/a.cpp", "base_commit": "zz"})).await,
+        (StatusCode::BAD_REQUEST, "not_exclusive".to_string())
+    );
+    assert_eq!(
+        lock(serde_json::json!({"path": map, "base_commit": "zz", "branch": "nope"})).await,
+        (StatusCode::NOT_FOUND, "branch_not_found".to_string())
+    );
+    assert_eq!(
+        lock(serde_json::json!({"path": map, "base_commit": c2.to_ascii_uppercase()}))
+            .await
+            .0,
+        StatusCode::OK
+    );
 
     let r = app
         .clone()

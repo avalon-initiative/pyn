@@ -8152,7 +8152,17 @@
             }
           },
           "400": {
-            "description": "not_exclusive (under the branch's effective policy), invalid_path or ambiguous_commit",
+            "description": "not_exclusive (under the branch's effective policy), invalid_path, ambiguous_commit, or invalid_request for an empty or non-hex base_commit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: a base_commit also needs contents read",
             "content": {
               "application/json": {
                 "schema": {
@@ -15731,7 +15741,7 @@
               "string",
               "null"
             ],
-            "description": "The commit the caller's copy is based on (full id or a unique prefix), on any branch: the path's revision there\nmust be the locking branch's current one (`stale_base` otherwise). Omit if the caller has no copy."
+            "description": "The commit the caller's copy is based on (full id or a unique prefix), on any branch: the path's revision there\nmust be the locking branch's current one (`stale_base` otherwise). Omit if the caller has no copy. Needs contents\nread on top of locks write (`forbidden` otherwise); empty or non-hex is `invalid_request`."
           },
           "base_revision": {
             "type": [

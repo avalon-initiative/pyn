@@ -26,6 +26,27 @@ impl PynServer {
         self.store = store;
         self
     }
+
+    /// Revision `id` of `path` on the branch, paging the oldest-first history only until a page reaches it.
+    pub fn path_revision(&self, path: &str, id: u64) -> Result<Option<api::Revision>> {
+        let api = &self.api;
+        let mut before: Option<String> = None;
+        loop {
+            let mut query = vec![("path", path.to_string()), ("limit", "200".to_string())];
+            query.extend(before.take().map(|b| ("before", b)));
+            let page: api::HistoryPage = api
+                .send(api.on_branch(api.get(&api.repo_route("/history")?).query(&query)))?
+                .json()?;
+            let reached = page.revisions.last().is_some_and(|r| r.id >= id);
+            if let Some(found) = page.revisions.into_iter().find(|r| r.id == id) {
+                return Ok(Some(found));
+            }
+            before = page.next_cursor;
+            if reached || before.is_none() {
+                return Ok(None);
+            }
+        }
+    }
 }
 
 impl Backend for PynServer {

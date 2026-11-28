@@ -519,7 +519,8 @@ pub struct MergeReport {
 pub struct CheckoutRequest {
     pub path: String,
     /// The commit the caller's copy is based on (full id or a unique prefix), on any branch: the path's revision there
-    /// must be the locking branch's current one (`stale_base` otherwise). Omit if the caller has no copy.
+    /// must be the locking branch's current one (`stale_base` otherwise). Omit if the caller has no copy. Needs contents
+    /// read on top of locks write (`forbidden` otherwise); empty or non-hex is `invalid_request`.
     #[serde(default)]
     pub base_commit: Option<String>,
     /// Deprecated: send `base_commit`. Without it, the revision the caller's copy is at (omit if none); must equal the

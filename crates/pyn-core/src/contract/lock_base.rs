@@ -10,7 +10,7 @@ const E: &str = "Content/e.umap";
 
 async fn lock_from(h: &Harness, branch: &str, by: &str, commit: &ObjectId) -> crate::Result<Lock> {
     h.svc
-        .checkout_from(branch, &path(E), &user(by), commit)
+        .checkout_from(branch, &path(E), &user(by), &commit.to_hex())
         .await
 }
 
@@ -47,7 +47,12 @@ pub async fn a_lock_from_an_older_commit_passes_only_if_the_path_is_unchanged_si
 
     // A path no commit has, absent on both sides, has the same base.
     h.svc
-        .checkout_from("main", &path("Content/new.umap"), &user("carol"), &base.id)
+        .checkout_from(
+            "main",
+            &path("Content/new.umap"),
+            &user("carol"),
+            &base.id.to_hex(),
+        )
         .await
         .unwrap();
 }
@@ -180,4 +185,62 @@ pub async fn a_deleted_or_not_yet_added_path_is_a_base_like_any_other(store: Sto
     // Deleted at the base commit, present on the branch.
     stale(&h, "main", &c2.id, 2, 3).await;
     granted_and_released(&h, "main", &c3.id).await;
+}
+
+pub async fn a_base_commit_is_checked_after_the_path_branch_and_repository(store: Store) {
+    let h = harness(store);
+    let (files, base) = seeded(&h).await;
+    let lock = |branch: &'static str, p: &'static str, spec: &'static str| {
+        let svc = h.svc.clone();
+        async move {
+            svc.checkout_from(branch, &path(p), &user("carol"), spec)
+                .await
+                .unwrap_err()
+                .code()
+        }
+    };
+    assert_eq!(lock("main", "Source/a.cpp", "zz").await, "not_exclusive");
+    assert_eq!(lock("nope", E, "zz").await, "branch_not_found");
+    h.writes.freeze(&user("owner"), "plan lapsed");
+    assert_eq!(lock("main", E, "zz").await, "owner_frozen");
+    h.writes.unfreeze(&user("owner"));
+
+    assert_eq!(lock("main", E, "").await, "invalid_request");
+    assert_eq!(lock("main", E, "not hex").await, "invalid_request");
+    assert_eq!(lock("main", E, "abc").await, "commit_not_found");
+    let upper = base.id.to_hex().to_ascii_uppercase();
+    granted_and_released(&h, "main", &base.id).await;
+    h.svc
+        .checkout_from("main", &path(E), &user("carol"), &upper)
+        .await
+        .unwrap();
+    h.svc.release(&path(E), &user("carol")).await.unwrap();
+
+    // Two pushed commits whose ids share their first `MIN_COMMIT_PREFIX` digits.
+    let mut files = files;
+    set(&mut files, "Source/a.cpp", blob(&h, "changed\n").await);
+    let mut seen = std::collections::HashMap::new();
+    let (first, second) = (0..)
+        .find_map(|n| {
+            let c = build(&files, Some(base.id), &format!("try {n}"), n);
+            let prefix = c.id.to_hex()[..crate::service::MIN_COMMIT_PREFIX].to_string();
+            seen.insert(prefix, c).map(|old| {
+                let again = build(&files, Some(base.id), &format!("try {n}"), n);
+                (old, again)
+            })
+        })
+        .unwrap();
+    push(&h, "alice", &[&first]).await.unwrap();
+    h.svc
+        .push_commits(&who("alice"), "other", objects(&[&second]))
+        .await
+        .unwrap();
+    let prefix = &first.id.to_hex()[..crate::service::MIN_COMMIT_PREFIX];
+    let err = h
+        .svc
+        .checkout_from("main", &path(E), &user("carol"), prefix)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "ambiguous_commit", "{err}");
+    assert!(h.svc.locks().await.unwrap().is_empty());
 }

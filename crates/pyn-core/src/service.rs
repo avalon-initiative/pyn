@@ -881,21 +881,26 @@ impl RepoService {
         self.take_lock(path, user.into()).await
     }
 
-    /// Like `checkout_on`, with the base taken from history: the path's revision at `commit`, on any branch, must be
-    /// the branch's current one (no file on both sides counts as the same).
+    /// Like `checkout_on`, with the base taken from history: the path's revision at commit `spec` (any branch, a unique
+    /// hex prefix in either case) must be the branch's current one (no file on both sides counts as the same).
     pub async fn checkout_from<'a>(
         &self,
         branch: &str,
         path: &RepoPath,
         user: impl Into<Actor<'a>>,
-        commit: &ObjectId,
+        spec: &str,
     ) -> Result<Lock> {
         self.ensure_writable().await?;
         self.ensure_lockable(branch, path).await?;
-        if self.meta.get_commit(&self.repo, commit).await?.is_none() {
-            return Err(PynError::CommitNotFound(commit.to_hex()));
+        self.branch(branch).await?;
+        let spec = spec.trim().to_ascii_lowercase();
+        if spec.is_empty() || !spec.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(PynError::InvalidRequest(format!(
+                "base_commit {spec:?} is not a commit id"
+            )));
         }
-        let base = self.meta.revision_at(&self.repo, commit, path).await?;
+        let commit = self.resolve_commit(&spec).await?;
+        let base = self.meta.revision_at(&self.repo, &commit, path).await?;
         base.iter().try_for_each(Revision::verify)?;
         let head = self.pointer_on(branch, path).await?;
         let absent = |r: &Option<Revision>| r.as_ref().is_none_or(|r| r.deleted);

@@ -4836,12 +4836,12 @@ impl LockBase {
         let Some(rev) = revision.filter(|&r| r != 0) else {
             return Ok(Self::default());
         };
-        let history = match backend.path_history(path) {
-            Ok(history) => history,
-            Err(e) if e.downcast_ref::<client::ApiError>().is_some() => Vec::new(),
+        let found = match backend.path_revision(path, rev) {
+            Ok(found) => found,
+            Err(e) if e.downcast_ref::<client::ApiError>().is_some() => None,
             Err(e) => return Err(e),
         };
-        Ok(match history.into_iter().find(|r| r.id == rev) {
+        Ok(match found {
             Some(r) => Self {
                 commit: Some(r.commit),
                 revision: None,
