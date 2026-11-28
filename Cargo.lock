@@ -2638,11 +2638,8 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "utoipa",
-<<<<<<< HEAD
- "zstd",
-=======
  "zip",
->>>>>>> refs/remotes/origin/main
+ "zstd",
 ]
 
 [[package]]
