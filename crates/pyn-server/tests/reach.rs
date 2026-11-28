@@ -1153,6 +1153,7 @@ const REPOSITORY_ROUTES: &[(&str, &str, &str)] = &[
     ("POST", "/tags", "repo_scoped:contents:write"),
     ("GET", "/tags/{*tag}", "public_repo_read:contents:read"),
     ("DELETE", "/tags/{*tag}", "repo_scoped:contents:write"),
+    ("GET", "/archive", "public_repo_read:contents:read"),
 ];
 
 #[test]

@@ -173,3 +173,62 @@ fn the_server_still_refuses_what_the_creator_does_not_hold() {
     );
     assert!(err.contains("not_org_member"), "{err}");
 }
+
+#[test]
+fn a_locks_only_token_locks_on_the_bare_revision_it_cannot_look_up() {
+    let env = common::start_empty();
+    let home = env.dir("home");
+    env.ok(&home, "alice", &["repo", "create", "game"]);
+    let file = home.join("m.umap");
+    for (text, base) in [("map one", None), ("map two", Some("1"))] {
+        std::fs::write(&file, text).unwrap();
+        let mut lock = vec!["lock", "Content/m.umap", "--repo", "alice/game"];
+        let file = file.to_str().unwrap();
+        let mut commit = vec!["commit", "Content/m.umap", "--file", file, "-m", text];
+        commit.extend(["--repo", "alice/game"]);
+        if let Some(b) = base {
+            lock.extend(["--base", b]);
+            commit.extend(["--base", b]);
+        }
+        env.ok(&home, "alice", &lock);
+        env.ok(&home, "alice", &commit);
+    }
+    let token = env.ok(
+        &home,
+        "alice",
+        &[
+            "token",
+            "create",
+            "locks",
+            "--permissions",
+            "locks:write",
+            "--repos",
+            "alice/game",
+        ],
+    );
+    let token = token.trim();
+    let lock = |base: &str| {
+        let out = env.run_with_token(
+            &home,
+            token,
+            &[
+                "lock",
+                "Content/m.umap",
+                "--repo",
+                "alice/game",
+                "--base",
+                base,
+            ],
+        );
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        (out.status.success(), text)
+    };
+    let (ok, text) = lock("1");
+    assert!(!ok && text.contains("stale_base"), "{text}");
+    let (ok, text) = lock("2");
+    assert!(ok && text.contains("locked Content/m.umap"), "{text}");
+}

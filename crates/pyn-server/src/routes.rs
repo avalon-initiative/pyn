@@ -1283,6 +1283,11 @@ fn table() -> Vec<Entry> {
             Reach::RepoScoped(need(Contents, Write)),
             tag_api::delete_tag,
         ),
+        get(
+            "/v1/repos/{owner}/{name}/archive",
+            Reach::PublicRepoRead(need(Contents, Read)),
+            crate::archive_api::download_archive,
+        ),
     ]
 }
 

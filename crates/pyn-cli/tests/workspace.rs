@@ -163,6 +163,39 @@ fn update_brings_in_newer_files_but_never_overwrites_local_edits() {
 }
 
 #[test]
+fn a_workspace_at_an_older_commit_locks_only_a_file_unchanged_since() {
+    let env = start();
+    env.seed("alice", "Content/m.umap", "map one", None);
+    env.seed("bob", "Content/m.umap", "map two", Some(1));
+    env.seed("bob", "Source/a.cpp", "a one", None);
+    let ws = env.dir("ws");
+    env.ok(
+        &env.dir("home"),
+        "alice",
+        &["clone", &env.source(REPO), ws.to_str().unwrap()],
+    );
+    let ws = ws.canonicalize().unwrap();
+
+    env.ok(&ws, "alice", &["update", "--revision", "HEAD~1"]);
+    env.ok(&ws, "alice", &["lock", "Content/m.umap"]);
+    env.ok(&ws, "alice", &["unlock", "Content/m.umap"]);
+
+    env.ok(&ws, "alice", &["update", "--revision", "HEAD~2"]);
+    assert_eq!(
+        std::fs::read_to_string(ws.join("Content/m.umap")).unwrap(),
+        "map one"
+    );
+    let stale = env.fails(&ws, "alice", &["lock", "Content/m.umap"]);
+    assert!(
+        stale.contains("stale_base") && stale.contains("pyn update"),
+        "{stale}"
+    );
+
+    env.ok(&ws, "alice", &["update"]);
+    env.ok(&ws, "alice", &["lock", "Content/m.umap"]);
+}
+
+#[test]
 fn ignore_rules_and_settings_work_per_workspace_and_per_user() {
     let env = start();
     env.seed("alice", "Source/a.cpp", "a one", None);

@@ -27,6 +27,7 @@ mod access_session_api;
 pub mod access_session_sweep;
 pub mod account_deletion;
 mod admin_api;
+mod archive_api;
 pub mod auth;
 mod branch_api;
 mod caller;
@@ -331,6 +332,7 @@ struct RepoAddress {
         branch_api::create_branch,
         branch_api::delete_branch,
         branch_api::rename_branch,
+        archive_api::download_archive,
         tag_api::list_tags,
         tag_api::get_tag,
         tag_api::create_tag,
@@ -809,9 +811,9 @@ fn status_for(e: &PynError) -> StatusCode {
         PynError::TooManyAttempts { .. } | PynError::UploadsBusy { .. } => {
             StatusCode::TOO_MANY_REQUESTS
         }
-        PynError::ObjectTooLarge { .. } | PynError::PushTooLarge(_) => {
-            StatusCode::PAYLOAD_TOO_LARGE
-        }
+        PynError::ObjectTooLarge { .. }
+        | PynError::PushTooLarge(_)
+        | PynError::ArchiveTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
         PynError::UnsupportedImage(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
         PynError::PasskeysUnavailable => StatusCode::NOT_IMPLEMENTED,
         PynError::NotInitialised => StatusCode::SERVICE_UNAVAILABLE,
@@ -1108,27 +1110,41 @@ async fn list_locks(
 #[utoipa::path(post, path = "/v1/repos/{owner}/{name}/checkout", params(RepoAddress), request_body = api::CheckoutRequest, responses(
     (status = 200, body = api::Lock),
     (status = 409, body = api::ErrorBody, description = "lock_held, lock_limit_reached or stale_base"),
-    (status = 400, body = api::ErrorBody, description = "not_exclusive (under the branch's effective policy) or invalid_path"),
-    (status = 404, body = api::ErrorBody, description = "branch_not_found"),
+    (status = 400, body = api::ErrorBody, description = "not_exclusive (under the branch's effective policy), invalid_path, ambiguous_commit, or invalid_request for an empty or non-hex base_commit"),
+    (status = 403, body = api::ErrorBody, description = "forbidden: a base_commit also needs contents read"),
+    (status = 404, body = api::ErrorBody, description = "branch_not_found, or commit_not_found for an unknown base_commit"),
 ))]
 /// Lock an exclusive path for the caller.
 async fn checkout(
-    RepoCaller {
-        repo,
-        principal: who,
-        ..
-    }: RepoCaller,
+    caller: RepoCaller,
     Json(req): Json<api::CheckoutRequest>,
 ) -> ApiResult<Json<api::Lock>> {
-    let lock = repo
-        .service
-        .checkout_on(
-            branch_of(req.branch.as_deref()),
-            &RepoPath::new(req.path)?,
-            &who,
-            req.base_revision.map(RevisionId),
-        )
-        .await?;
+    let (branch, path) = (branch_of(req.branch.as_deref()), RepoPath::new(req.path)?);
+    let lock = match req.base_commit.as_deref() {
+        Some(spec) => {
+            caller.require(pyn_core::GrantNeed::new(
+                pyn_core::TokenResource::Contents,
+                pyn_core::GrantLevel::Read,
+            ))?;
+            caller
+                .repo
+                .service
+                .checkout_from(branch, &path, &caller.principal, spec)
+                .await?
+        }
+        None => {
+            caller
+                .repo
+                .service
+                .checkout_on(
+                    branch,
+                    &path,
+                    &caller.principal,
+                    req.base_revision.map(RevisionId),
+                )
+                .await?
+        }
+    };
     Ok(Json(lock_dto(lock)))
 }
 

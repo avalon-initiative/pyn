@@ -1,7 +1,7 @@
 //! Reads at a branch, a tag or a commit every `MetadataStore` must serve, through `RepoService`.
 
 use super::{Store, harness, path, put_on, user, who};
-use crate::{HistoryBy, PynError, RefKind, RevisionId};
+use crate::{ArchiveLimits, Deletion, HistoryBy, PynError, RefKind, RevisionId};
 
 pub async fn a_ref_resolves_to_a_branch_then_a_tag_then_a_commit(store: Store) {
     let h = harness(store);
@@ -147,5 +147,95 @@ pub async fn a_read_at_a_tag_sees_its_commit_and_no_locks(store: Store) {
         summary.locks.len(),
         1,
         "locks in the summary stay repository-wide"
+    );
+}
+
+pub async fn an_archive_holds_the_files_at_its_ref_within_its_limits(store: Store) {
+    let h = harness(store);
+    let main = h.svc.read_at(None, None).await.unwrap();
+    let size = h
+        .svc
+        .archive_size(&main, ArchiveLimits::default())
+        .await
+        .unwrap();
+    assert_eq!((size.files, size.bytes), (0, 0), "no commits, no files");
+
+    let (a, b) = (path("Source/a.cpp"), path("Source/b.cpp"));
+    put_on(&h, "main", "alice", &a, "one", None).await;
+    put_on(&h, "main", "alice", &b, "bee!", None).await;
+    h.svc
+        .create_tag(&who("alice"), "v1", None, None)
+        .await
+        .unwrap();
+    put_on(&h, "main", "alice", &a, "longer", Some(1)).await;
+    h.svc
+        .checkin_changes_on(
+            "main",
+            &who("alice"),
+            Vec::new(),
+            vec![Deletion {
+                path: b.clone(),
+                base: Some(RevisionId(1)),
+            }],
+            "drop b".into(),
+        )
+        .await
+        .unwrap();
+
+    let v1 = h.svc.resolve_read("v1").await.unwrap();
+    let main = h.svc.read_at(None, None).await.unwrap();
+    let size = h
+        .svc
+        .archive_size(&v1, ArchiveLimits::default())
+        .await
+        .unwrap();
+    assert_eq!((size.files, size.bytes), (2, 7));
+    let size = h
+        .svc
+        .archive_size(&main, ArchiveLimits::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        (size.files, size.bytes),
+        (1, 6),
+        "a path deleted at the ref is not part of it"
+    );
+
+    let first = h.svc.archive_page(&v1, None, 1).await.unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].path, a);
+    let rest = h.svc.archive_page(&v1, Some(&a), 10).await.unwrap();
+    assert_eq!(
+        rest.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(),
+        ["Source/b.cpp"]
+    );
+    let read = h.svc.archive_read(&first[0]).await.unwrap();
+    assert_eq!(
+        crate::object::read_limited(read.reader, None)
+            .await
+            .unwrap(),
+        b"one",
+        "the tag's content, not the branch's"
+    );
+
+    let files = ArchiveLimits {
+        max_files: 1,
+        ..ArchiveLimits::default()
+    };
+    let err = h.svc.archive_size(&v1, files).await.unwrap_err();
+    assert!(matches!(err, PynError::ArchiveTooLarge(_)), "{err}");
+    let bytes = ArchiveLimits {
+        max_bytes: 6,
+        ..ArchiveLimits::default()
+    };
+    let err = h.svc.archive_size(&v1, bytes).await.unwrap_err();
+    assert!(matches!(err, PynError::ArchiveTooLarge(_)), "{err}");
+    let exact = ArchiveLimits {
+        max_files: 2,
+        max_bytes: 7,
+    };
+    assert!(
+        h.svc.archive_size(&v1, exact).await.is_ok(),
+        "limits are inclusive"
     );
 }

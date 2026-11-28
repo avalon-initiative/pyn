@@ -161,6 +161,8 @@ pub enum PynError {
     PushUnsupported(String),
     #[error("the push is too large: {0}")]
     PushTooLarge(String),
+    #[error("the archive is too large: {0}")]
+    ArchiveTooLarge(String),
     #[error("restoring replaces the head; to confirm, pass {expected}")]
     ConfirmationRequired { expected: String },
     #[error("this server has not been set up yet; complete the first-run setup")]
@@ -485,6 +487,7 @@ impl PynError {
             Self::PushInvalid(_) => "push_invalid",
             Self::PushUnsupported(_) => "push_unsupported",
             Self::PushTooLarge(_) => "push_too_large",
+            Self::ArchiveTooLarge(_) => "archive_too_large",
             Self::ConfirmationRequired { .. } => "confirmation_required",
             Self::NotInitialised => "not_initialised",
             Self::AlreadyInitialised => "already_initialised",

@@ -1,5 +1,6 @@
 const TREE_PAGE: usize = 5_000;
 
+mod archive;
 mod branch_status;
 mod compare;
 mod diff;
@@ -20,6 +21,9 @@ pub use lfs_tus::{
 };
 pub use uploads::DEFAULT_UNREFERENCED_UPLOAD_BYTES;
 
+pub use archive::{
+    ARCHIVE_PAGE, ArchiveLimits, ArchiveSize, DEFAULT_ARCHIVE_MAX_BYTES, DEFAULT_ARCHIVE_MAX_FILES,
+};
 pub use branch_status::BranchStatus;
 pub use compare::{COMPARE_MAX_COMMITS, COMPARE_MAX_PATHS, ChangeKind, Comparison, PathChange};
 pub use diff::{
@@ -876,11 +880,7 @@ impl RepoService {
         base: Option<RevisionId>,
     ) -> Result<Lock> {
         self.ensure_writable().await?;
-        if self.rules_on(branch).await?.mode_for(path) != Mode::Exclusive
-            && self.mode_for(path) != Mode::Exclusive
-        {
-            return Err(PynError::NotExclusive(path.clone()));
-        }
+        self.ensure_lockable(branch, path).await?;
         let head = self.pointer_on(branch, path).await?.map(|r| r.id);
         let base = self.effective_base(branch, path, base).await?;
         if head != base {
@@ -891,6 +891,50 @@ impl RepoService {
             });
         }
         self.take_lock(path, user.into()).await
+    }
+
+    /// Like `checkout_on`, with the base taken from history: the path's revision at commit `spec` (any branch, a unique
+    /// hex prefix in either case) must be the branch's current one (no file on both sides counts as the same).
+    pub async fn checkout_from<'a>(
+        &self,
+        branch: &str,
+        path: &RepoPath,
+        user: impl Into<Actor<'a>>,
+        spec: &str,
+    ) -> Result<Lock> {
+        self.ensure_writable().await?;
+        self.ensure_lockable(branch, path).await?;
+        self.branch(branch).await?;
+        let spec = spec.trim().to_ascii_lowercase();
+        if spec.is_empty() || !spec.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(PynError::InvalidRequest(format!(
+                "base_commit {spec:?} is not a commit id"
+            )));
+        }
+        let commit = self.resolve_commit(&spec).await?;
+        let base = self.meta.revision_at(&self.repo, &commit, path).await?;
+        base.iter().try_for_each(Revision::verify)?;
+        let head = self.pointer_on(branch, path).await?;
+        let absent = |r: &Option<Revision>| r.as_ref().is_none_or(|r| r.deleted);
+        let (expected, actual) = (base.as_ref().map(|r| r.id), head.as_ref().map(|r| r.id));
+        if expected != actual && !(absent(&base) && absent(&head)) {
+            return Err(PynError::StaleBase {
+                path: path.clone(),
+                expected,
+                actual,
+            });
+        }
+        self.take_lock(path, user.into()).await
+    }
+
+    /// The path must be exclusive under the branch's effective policy or the default branch's.
+    async fn ensure_lockable(&self, branch: &str, path: &RepoPath) -> Result<()> {
+        if self.rules_on(branch).await?.mode_for(path) != Mode::Exclusive
+            && self.mode_for(path) != Mode::Exclusive
+        {
+            return Err(PynError::NotExclusive(path.clone()));
+        }
+        Ok(())
     }
 
     /// Takes or renews the lease and audits it; no mode or base check.
