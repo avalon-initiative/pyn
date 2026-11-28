@@ -7,7 +7,7 @@ LOG_DIR := $(RUN_DIR)/logs
 PID_FILE := $(PID_DIR)/pyn.pid
 LOG_FILE := $(LOG_DIR)/pyn.log
 
-.PHONY: dev demo docs-check boundary-check oracle-text-check openapi help build run start stop restart status test test-live e2e docker-build docker-build-cli fmt fmt-check clippy lint check release release-skip-tests release-publish release-all release-test install-test release-smoke clean
+.PHONY: dev demo docs-check boundary-check oracle-text-check openapi help build run start stop restart status test test-live e2e docker-build docker-build-cli fmt fmt-check clippy lint check release release-skip-tests release-publish release-all release-test install-test release-smoke bench-transfer clean
 
 help:
 	@echo "pyn — local dev commands"
@@ -39,6 +39,7 @@ help:
 	@echo "  make release-test  test the release scripts against a throwaway repository"
 	@echo "  make install-test  test scripts/install.sh and scripts/check-env.sh against stubbed tools and the Compose files (offline)"
 	@echo "  make release-smoke VER=x.y.z [WEB_VER=x.y.z]  run the published images through deploy/docker-compose.yml (needs docker)"
+	@echo "  make bench-transfer  clone and push of many small files and of large binaries, pyn against git (SMALL, LARGE, LARGE_MB)"
 	@echo "  make clean         remove build artifacts and PID/log files"
 
 build:
@@ -171,6 +172,11 @@ install-test:
 
 release-smoke:
 	@scripts/smoke-release.sh "$(VER)" $(WEB_VER)
+
+# Not part of check: builds release binaries and moves gigabytes through a local server (issue #1546).
+bench-transfer:
+	cargo build --release -p pyn-cli -p pyn-server
+	@scripts/bench/transfer.sh
 
 clean:
 	cargo clean
