@@ -671,6 +671,41 @@ pub struct FetchCommit {
     pub trees: Vec<PushObject>,
 }
 
+/// A packed fetch: the JSON fetch's negotiation, answered with one pack of every missing commit and tree, and blobs.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct PackedFetchRequest {
+    /// The branches to fetch; every branch if empty.
+    #[serde(default)]
+    pub branches: Vec<String>,
+    /// Commits the client already has, normally its branch heads; ids the repository does not know are ignored.
+    #[serde(default)]
+    pub haves: Vec<String>,
+    /// A wanted branch, or a commit id, whose files at or under 1 MiB are sent as blobs; none when omitted.
+    #[serde(default)]
+    pub blobs_at: Option<String>,
+    /// A commit whose files the client already has, so their blobs are left out; ignored when the repository lacks it.
+    #[serde(default)]
+    pub blobs_since: Option<String>,
+}
+
+/// The JSON of the first frame of a packed fetch.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PackedFetchMeta {
+    /// Each wanted branch with the head the fetch is pinned to.
+    pub refs: Vec<FetchRef>,
+    /// The commit `blobs_at` named; null without one.
+    #[serde(default)]
+    pub blobs_at: Option<String>,
+}
+
+/// The query of a packed push.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct PackedPushQuery {
+    /// The branch to push to; the default branch when omitted.
+    #[serde(default)]
+    pub branch: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct FetchResponse {
     pub refs: Vec<FetchRef>,
@@ -1987,6 +2022,9 @@ pub struct ServerCapabilities {
     /// The commit the server binary was built from; null when the build did not record one.
     #[serde(default)]
     pub revision: Option<String>,
+    /// The server takes and serves packed transfers (`/push/packed`, `/fetch/packed`); false from an older server.
+    #[serde(default)]
+    pub packed_transfer: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -2830,6 +2868,7 @@ mod tests {
             passkeys: false,
             version: "0.1.2".into(),
             revision: None,
+            packed_transfer: true,
         };
         let v = serde_json::to_value(&c).unwrap();
         assert_eq!(v["version"], "0.1.2");
@@ -2842,5 +2881,6 @@ mod tests {
         assert!(c.local_commits);
         assert_eq!(c.version, "");
         assert_eq!(c.revision, None);
+        assert!(!c.packed_transfer);
     }
 }

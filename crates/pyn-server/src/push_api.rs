@@ -7,7 +7,8 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use pyn_core::{FetchQuery, ObjectId, PushObjects, PynError};
+use pyn_core::repositories::OpenRepo;
+use pyn_core::{FetchQuery, ObjectId, PushObjects, Pushed, PynError};
 use pyn_proto as api;
 
 use crate::caller::{RepoCaller, RepoReader};
@@ -75,15 +76,25 @@ pub(crate) async fn push(
         .service
         .push_commits_recorded(&who, branch, objects)
         .await?;
+    push_response(&s, &repo, branch, pushed).await
+}
+
+/// The answer to an accepted push: the branch's head and the revisions, stranded versions and locks it made.
+pub(crate) async fn push_response(
+    s: &AppState,
+    repo: &OpenRepo,
+    branch: &str,
+    pushed: Pushed,
+) -> ApiResult<Json<api::PushResponse>> {
     let head = repo
         .service
         .head_of(branch)
         .await?
         .ok_or_else(|| PynError::BranchNotFound(branch.to_string()))?;
     let mut revisions: Vec<_> = pushed.revisions.into_iter().map(revision_dto).collect();
-    annotate_revisions(&s, &mut revisions).await?;
+    annotate_revisions(s, &mut revisions).await?;
     let mut stranded: Vec<_> = pushed.stranded.into_iter().map(stranded_dto).collect();
-    annotate(&s, &mut stranded).await?;
+    annotate(s, &mut stranded).await?;
     Ok(Json(api::PushResponse {
         branch: branch.to_string(),
         head: head.to_hex(),

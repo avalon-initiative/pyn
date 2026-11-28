@@ -118,7 +118,9 @@ impl Frame {
     /// The chunk digests of an `Assemble` frame.
     pub fn chunks(&self) -> impl Iterator<Item = ObjectId> + '_ {
         self.body
-            .chunks_exact(32)
+            .as_chunks::<32>()
+            .0
+            .iter()
             .map(|d| ObjectId::from_bytes(Algorithm::Sha256, d).expect("32 bytes"))
     }
 }
@@ -152,7 +154,10 @@ impl<W: Write> PackWriter<W> {
     /// Appends a frame whose id is computed from its body (every kind but `Assemble`).
     pub fn object(&mut self, kind: FrameKind, body: &[u8]) -> io::Result<[u8; 32]> {
         let id = id_of(kind, body).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "an assemble frame names its id")
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "an assemble frame names its id",
+            )
         })?;
         self.frame(kind, &id, body)?;
         Ok(id)
@@ -260,7 +265,7 @@ impl<R: Read> PackReader<R> {
                     id: hex(&id),
                 });
             }
-            None if body.is_empty() || body.len() % 32 != 0 => {
+            None if body.is_empty() || !body.len().is_multiple_of(32) => {
                 return Err(Error::Malformed(
                     "an assemble frame needs one or more 32-byte digests".into(),
                 ));
@@ -306,8 +311,8 @@ mod tests {
                 blob.as_bytes()
             );
             w.object(FrameKind::Chunk, &[7u8; 1000]).unwrap();
-            let chunk = ObjectId::from_bytes(Algorithm::Sha256, &Sha256::digest([7u8; 1000]))
-                .unwrap();
+            let chunk =
+                ObjectId::from_bytes(Algorithm::Sha256, &Sha256::digest([7u8; 1000])).unwrap();
             w.assemble(&blob, &[chunk, chunk]).unwrap();
             w.object(FrameKind::Meta, b"{}").unwrap();
         });
