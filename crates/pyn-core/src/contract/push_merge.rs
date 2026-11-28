@@ -7,7 +7,11 @@ use crate::{FileMode, Mode, ObjectId, Permission, Principal, PynError, RevisionI
 
 const POLICY: &str = ".pyn/pyn.toml";
 
-async fn push(h: &Harness, who_: &str, parts: &[&Built]) -> Result<crate::Pushed, PynError> {
+pub(super) async fn push(
+    h: &Harness,
+    who_: &str,
+    parts: &[&Built],
+) -> Result<crate::Pushed, PynError> {
     h.svc
         .push_commits_recorded(&who(who_), "main", objects(parts))
         .await
@@ -45,7 +49,7 @@ async fn verified(h: &Harness) {
 }
 
 /// Source/a.cpp and Source/b.cpp (text) and the exclusive Content/e.umap, pushed as the first commit.
-async fn seeded(h: &Harness) -> (Files, Built) {
+pub(super) async fn seeded(h: &Harness) -> (Files, Built) {
     let text = blob(h, "1\n2\n3\n4\n5\n6\n").await;
     let e = blob(h, "e0").await;
     let mut files = Files::new();
@@ -62,7 +66,7 @@ async fn seeded(h: &Harness) -> (Files, Built) {
 }
 
 /// The server moved on: bob changed b.cpp and the exclusive e under his lock.
-async fn server_moved(h: &Harness, files: &Files, base: &Built) -> (Files, Built) {
+pub(super) async fn server_moved(h: &Harness, files: &Files, base: &Built) -> (Files, Built) {
     let (b1, e1) = (blob(h, "b changed\n").await, blob(h, "e1").await);
     let mut theirs = files.clone();
     set(&mut theirs, "Source/b.cpp", b1);
