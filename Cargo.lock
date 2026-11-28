@@ -2515,6 +2515,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pyn-pack"
+version = "0.3.0"
+dependencies = [
+ "pyn-object",
+ "sha2 0.11.1",
+ "thiserror",
+ "zstd",
+]
+
+[[package]]
 name = "pyn-postgres"
 version = "0.3.0"
 dependencies = [
