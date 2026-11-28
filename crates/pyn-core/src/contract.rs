@@ -3698,6 +3698,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; deleting_a_repository_removes_its_tags);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_ref_resolves_to_a_branch_then_a_tag_then_a_commit);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_read_at_a_tag_sees_its_commit_and_no_locks);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_archive_holds_the_files_at_its_ref_within_its_limits);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; filtered_commit_pages_are_full_while_more_matches_exist);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_revision_range_lists_what_one_commit_has_and_the_other_lacks);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_revision_after_a_merge_is_based_on_the_pointer_the_merge_left);

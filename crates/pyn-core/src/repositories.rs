@@ -84,6 +84,7 @@ pub struct Repositories {
     merge_slots: Arc<tokio::sync::Semaphore>,
     branch_stale_days: u32,
     fork_caps: (u64, u64),
+    archive_limits: crate::ArchiveLimits,
     services: Mutex<HashMap<crate::RepoId, (ServiceKey, Arc<RepoService>)>>,
 }
 
@@ -181,6 +182,7 @@ impl Repositories {
                 repo::DEFAULT_MAX_FORKS_PER_REPOSITORY,
                 repo::DEFAULT_MAX_FORKS_PER_OWNER,
             ),
+            archive_limits: crate::ArchiveLimits::default(),
             services: Mutex::new(HashMap::new()),
         }
     }
@@ -226,6 +228,16 @@ impl Repositories {
     pub fn with_fork_caps(mut self, per_repository: u64, per_owner: u64) -> Self {
         self.fork_caps = (per_repository, per_owner);
         self
+    }
+
+    /// The most files and content bytes one downloaded archive may hold.
+    pub fn with_archive_limits(mut self, limits: crate::ArchiveLimits) -> Self {
+        self.archive_limits = limits;
+        self
+    }
+
+    pub fn archive_limits(&self) -> crate::ArchiveLimits {
+        self.archive_limits
     }
 
     pub fn branch_stale_after(&self) -> chrono::Duration {

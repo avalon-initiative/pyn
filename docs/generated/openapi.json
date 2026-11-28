@@ -7455,6 +7455,107 @@
         "x-pyn-reach": "repo_scoped:administration:write"
       }
     },
+    "/v1/repos/{owner}/{name}/archive": {
+      "get": {
+        "tags": [
+          "archive_api"
+        ],
+        "summary": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
+        "operationId": "download_archive",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "branch",
+            "in": "query",
+            "description": "the branch to download; the default branch if omitted",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ref",
+            "in": "query",
+            "description": "a branch, tag or commit id (or unique abbreviation) to download, tried in that order; excludes branch",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "a ZIP of every file at the ref under one folder named like the file, `Content-Disposition: attachment; filename=\"<owner>-<repo>-<ref>.zip\"` (characters other than letters, digits, `.`, `_` and `-` become `-`). Streamed: a failure after the first byte ends the response early instead of completing the archive. Carries `X-Pyn-Ref-Kind` and `X-Pyn-Ref-Commit` as `content` does",
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request for ref with branch, ambiguous_commit for a ref abbreviating several commits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "branch_not_found, or ref_not_found when ref names no branch, tag or commit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "archive_too_large: more files or content bytes than the server's archive limits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "too_many_attempts: the caller downloaded too many archives in the last minute; Retry-After says how many seconds to wait",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "public_repo_read:contents:read"
+      }
+    },
     "/v1/repos/{owner}/{name}/audit": {
       "get": {
         "tags": [],
