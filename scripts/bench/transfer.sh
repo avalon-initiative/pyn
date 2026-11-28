@@ -99,12 +99,18 @@ cd "$WORK"
 pyn_step "$WORK/setup.json" bash -c "printf 'bench-password\n' | '$PYN' setup root --setup-token bench-setup-token-0123456789abcdef --registration open --password-stdin && printf 'bench-password\n' | '$PYN' login root --password-stdin"
 printf '[meta]\ndefault = "shared"\n' >"$WORK/policy.toml"
 
-RESULTS=()
+# The top-level entries of a folder in comma-joined groups of 50, so no commit changes more than the server's
+# 10000 files per commit; both tools get the same commits.
+batches() { (cd "$1" && ls | paste -sd' ' | xargs -n 50 | tr ' ' ','); }
+
 for case in small large; do
   pyn_step "$WORK/setup.json" "$PYN" repo create "$case" --policy "$WORK/policy.toml"
   pyn_step "$WORK/setup.json" "$PYN" clone "root/$case" "$WORK/pyn-$case"
   cp -r "$WORK/$case/." "$WORK/pyn-$case/"
-  (cd "$WORK/pyn-$case" && pyn_step "$WORK/setup.json" "$PYN" add . && pyn_step "$WORK/setup.json" "$PYN" commit -m "$case")
+  for batch in $(batches "$WORK/$case"); do
+    (cd "$WORK/pyn-$case" && pyn_step "$WORK/setup.json" "$PYN" add ${batch//,/ } &&
+      pyn_step "$WORK/setup.json" "$PYN" commit -m "$case $batch")
+  done
   (cd "$WORK/pyn-$case" && pyn_step "$WORK/pyn-push-$case.json" "$PYN" push)
   pyn_step "$WORK/pyn-clone-$case.json" "$PYN" clone "root/$case" "$WORK/pyn-$case-clone"
   diff -r -q -x .pyn "$WORK/$case" "$WORK/pyn-$case-clone" >/dev/null || { echo "the pyn clone of $case differs" >&2; exit 1; }
@@ -112,7 +118,10 @@ for case in small large; do
   git init -q --bare -b main "$WORK/git-root/$case.git"
   mkdir "$WORK/git-$case"
   cp -r "$WORK/$case/." "$WORK/git-$case/"
-  (cd "$WORK/git-$case" && git init -q -b main && git add . && git commit -q -m "$case")
+  (cd "$WORK/git-$case" && git init -q -b main)
+  for batch in $(batches "$WORK/$case"); do
+    (cd "$WORK/git-$case" && git add ${batch//,/ } && git commit -q -m "$case $batch")
+  done
   (cd "$WORK/git-$case" && git_step "$WORK/git-push-$case.json" git push -q "http://127.0.0.1:$PROXY_PORT/$case.git" main)
   git_step "$WORK/git-clone-$case.json" git clone -q "http://127.0.0.1:$PROXY_PORT/$case.git" "$WORK/git-$case-clone"
   diff -r -q -x .git "$WORK/$case" "$WORK/git-$case-clone" >/dev/null || { echo "the git clone of $case differs" >&2; exit 1; }
