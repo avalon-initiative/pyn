@@ -6,7 +6,7 @@ file content and history, both read at the default branch unless the request nam
 
 ## Reading at a branch, tag or commit
 
-`tree`, `files`, `content`, `summary`, `history` and `history/authors` take either of two query parameters:
+`tree`, `files`, `content`, `archive`, `summary`, `history` and `history/authors` take either of two query parameters:
 
 - `branch=<name>`: a branch only; `404 branch_not_found` for anything else, the tag of the same name included.
 - `ref=<name>`: a branch, a tag or a commit, tried in that order: a branch of that name, else a tag of that name, else a full
@@ -16,8 +16,8 @@ file content and history, both read at the default branch unless the request nam
 Giving both is `400 invalid_request`; giving neither reads the default branch. Every JSON response says what was read in `ref`:
 `kind` (`branch`, `tag` or `commit`), `name` (the branch or tag name, or the full commit id) and `commit` (the full id of the commit
 read, null only for a default branch with no commits), so a client can show "viewing tag v1.0" and build a link that stays put
-by passing `commit` back as `ref`. `content` returns bytes, so it reports the same in the `X-Pyn-Ref-Kind` and `X-Pyn-Ref-Commit`
-headers.
+by passing `commit` back as `ref`. `content` and `archive` return bytes, so they report the same in the `X-Pyn-Ref-Kind` and
+`X-Pyn-Ref-Commit` headers.
 
 A tag or a commit is read-only: the listings show no locks there (a lock belongs to a path on the branches, not to a past commit),
 and locking, checking in and restoring stay branch-only. The [summary](#summary)'s `locks` and `activity` are repository-wide at
@@ -133,6 +133,39 @@ browser that opens the URL directly renders text, images, audio, video and PDF b
 With `download` in the query (any value, `download=1` by convention) the response adds `Content-Disposition: attachment` with the
 file's name, so a browser saves it instead of showing it. The blob routes (`GET .../objects/{id}` and the [LFS](lfs.md)
 download) have no file name and stay `application/octet-stream`, with the same two headers.
+
+## Downloading an archive
+
+`GET /v1/repos/{owner}/{name}/archive` returns a ZIP of every file at the default branch, or at the `branch` or `ref` named as
+[above](#reading-at-a-branch-tag-or-commit), with the same errors. It needs `read`, so a public repository's archive downloads
+signed out wherever its content does, and a private one is `404` to anyone without a role. Only the files the ref holds are
+included: a path deleted there is not, and locks play no part.
+
+The response is `application/zip` with `Content-Disposition: attachment; filename="<owner>-<repo>-<ref>.zip"`, where `<ref>` is
+the branch or tag name, or the full commit id for a commit (an abbreviation is expanded). Every character of the name other than
+ASCII letters, digits, `.`, `_` and `-` becomes `-`, so `rel/1.0` gives `acme-game-rel-1.0.zip`. Inside, every file sits under one
+folder named like the file without `.zip`, at its repository path; there are no folder entries.
+
+- **Entries.** A repository path never has an empty, `.` or `..` segment, a leading `/` or a backslash, and the archive writer
+  refuses one that would anyway, so no entry can be written outside the folder when it is extracted.
+- **Modes.** An executable file keeps mode `755`; other files are `644`. A symbolic link is written as a plain file holding its
+  target path, never as a link, so extracting an archive does not follow or create one. Each entry's time is its revision's.
+- **Compression.** Text (what [file content](#file-content) serves as `text/plain`) is deflated; everything else is stored, since
+  images, audio, video and most binary formats are compressed already. Entries from 2 GiB carry ZIP64 sizes, and an archive past
+  4 GiB uses ZIP64 offsets.
+- **Streaming.** The archive is written while it is sent: file content is read from the object store a chunk at a time and the
+  server never holds a whole file or the whole archive. Its size is therefore not known in advance, so there is no
+  `Content-Length` and no `Range` support. A failure after the first byte ends the response early, so a client sees a broken
+  download rather than an archive missing files.
+
+Two limits apply before the first byte is sent ([configuration](../configuration.md)):
+
+- **Size.** The server counts the files at the ref and their content bytes first. More than `PYN_ARCHIVE_MAX_FILES` files
+  (default 100,000) or `PYN_ARCHIVE_MAX_BYTES` bytes (default 2147483648, 2 GiB, before compression) is
+  `413 archive_too_large`; clone the repository instead, or read files one at a time with `content`. The counting
+  runs under the [request bounds](limits.md#per-request-bounds) of the other costly reads; the stream after it does not.
+- **Rate.** Each account, or each client address when signed out, may start `PYN_RATE_ARCHIVE_CALLER` downloads a minute
+  (default 10, `0` for no limit); past it the answer is `429 too_many_attempts` with `Retry-After`. A refused request counts too.
 
 ## Command line
 

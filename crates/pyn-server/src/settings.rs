@@ -9,9 +9,10 @@ use pyn_core::gate::{DEFAULT_UPLOADS_PER_SERVER, DEFAULT_UPLOADS_PER_USER};
 use pyn_core::memory::MemoryAccessStore;
 use pyn_core::merge::default_concurrent_merges;
 use pyn_core::{
-    AccessConfig, AccessService, DEFAULT_BRANCH_STALE_DAYS, DEFAULT_MAX_FORKS_PER_OWNER,
-    DEFAULT_MAX_FORKS_PER_REPOSITORY, EmailSender, ExternalPolicy, Limits, MemoryLimitEvents,
-    NullEmailSender, RateLimits, Rules, SecretKey, SystemClock, WebhookSettings,
+    AccessConfig, AccessService, ArchiveLimits, DEFAULT_BRANCH_STALE_DAYS,
+    DEFAULT_MAX_FORKS_PER_OWNER, DEFAULT_MAX_FORKS_PER_REPOSITORY, EmailSender, ExternalPolicy,
+    Limits, MemoryLimitEvents, NullEmailSender, RateLimits, Rules, SecretKey, SystemClock,
+    WebhookSettings,
 };
 use pyn_oidc::{HttpOidcProvider, OidcConfig};
 
@@ -319,6 +320,7 @@ pub struct Settings {
     pub branch_stale_days: u32,
     /// Forks one repository may have and one owner may own.
     pub fork_caps: (u64, u64),
+    pub archive_limits: ArchiveLimits,
     pub update_check: bool,
     pub cert_interval: Option<Duration>,
 }
@@ -462,6 +464,19 @@ impl Settings {
                 DEFAULT_MAX_FORKS_PER_OWNER,
             ),
         );
+        let archive_defaults = ArchiveLimits::default();
+        let archive_limits = ArchiveLimits {
+            max_files: c.or_default(
+                "PYN_ARCHIVE_MAX_FILES",
+                number("PYN_ARCHIVE_MAX_FILES", archive_defaults.max_files),
+                archive_defaults.max_files,
+            ),
+            max_bytes: c.or_default(
+                "PYN_ARCHIVE_MAX_BYTES",
+                number("PYN_ARCHIVE_MAX_BYTES", archive_defaults.max_bytes),
+                archive_defaults.max_bytes,
+            ),
+        };
         let default_merges = default_concurrent_merges();
         let merges = c.or_default(
             "PYN_MAX_CONCURRENT_MERGES",
@@ -515,6 +530,7 @@ impl Settings {
             merges,
             branch_stale_days,
             fork_caps,
+            archive_limits,
             update_check,
             cert_interval,
         }
@@ -738,6 +754,7 @@ impl Settings {
                 "PYN_RATE_SERVICE_CREDENTIAL",
                 limit_defaults.service_per_credential,
             ),
+            archive_per_caller: rate("PYN_RATE_ARCHIVE_CALLER", limit_defaults.archive_per_caller),
         };
         let allowed_origins = match var("PYN_ALLOWED_ORIGINS") {
             Some(list) => c

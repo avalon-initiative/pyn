@@ -27,6 +27,7 @@ mod access_session_api;
 pub mod access_session_sweep;
 pub mod account_deletion;
 mod admin_api;
+mod archive_api;
 pub mod auth;
 mod branch_api;
 mod caller;
@@ -330,6 +331,7 @@ struct RepoAddress {
         branch_api::create_branch,
         branch_api::delete_branch,
         branch_api::rename_branch,
+        archive_api::download_archive,
         tag_api::list_tags,
         tag_api::get_tag,
         tag_api::create_tag,
@@ -804,9 +806,9 @@ fn status_for(e: &PynError) -> StatusCode {
         PynError::TooManyAttempts { .. } | PynError::UploadsBusy { .. } => {
             StatusCode::TOO_MANY_REQUESTS
         }
-        PynError::ObjectTooLarge { .. } | PynError::PushTooLarge(_) => {
-            StatusCode::PAYLOAD_TOO_LARGE
-        }
+        PynError::ObjectTooLarge { .. }
+        | PynError::PushTooLarge(_)
+        | PynError::ArchiveTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
         PynError::UnsupportedImage(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
         PynError::PasskeysUnavailable => StatusCode::NOT_IMPLEMENTED,
         PynError::NotInitialised => StatusCode::SERVICE_UNAVAILABLE,

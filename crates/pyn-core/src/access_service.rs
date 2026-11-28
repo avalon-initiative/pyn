@@ -1074,6 +1074,8 @@ pub struct RateLimits {
     pub people_per_client: u32,
     /// Requests per service credential in a minute, unless the credential sets its own; `0` means no limit.
     pub service_per_credential: u32,
+    /// Archive downloads per account, or per client address when signed out, in a minute; `0` means no limit.
+    pub archive_per_caller: u32,
 }
 
 impl Default for RateLimits {
@@ -1085,6 +1087,7 @@ impl Default for RateLimits {
             mail_per_email: 3,
             people_per_client: 60,
             service_per_credential: 0,
+            archive_per_caller: 10,
         }
     }
 }
@@ -1110,6 +1113,7 @@ const REGISTER_WINDOW: Duration = Duration::hours(1);
 const MAIL_WINDOW: Duration = Duration::hours(1);
 const PEOPLE_WINDOW: Duration = Duration::minutes(1);
 const SERVICE_WINDOW: Duration = Duration::minutes(1);
+const ARCHIVE_WINDOW: Duration = Duration::minutes(1);
 const MAX_SERVICE_SOURCES: usize = 64;
 
 /// Optional restrictions on a new service credential; the default is none.
@@ -2400,6 +2404,18 @@ impl AccessService {
     }
 
     /// Counts an event against `key` and refuses it once the window already holds `max`.
+    /// Counts an archive download against the account, or the client address when signed out. No address, no limit.
+    pub async fn limit_archive(&self, user: Option<&UserId>, client: Option<&str>) -> Result<()> {
+        let max = self.config.limits.archive_per_caller;
+        let key = match (user, client) {
+            _ if max == 0 => return Ok(()),
+            (Some(user), _) => format!("archive:user:{}", bounded_key(user.as_str())),
+            (None, Some(client)) => format!("archive:client:{}", bounded_key(client)),
+            (None, None) => return Ok(()),
+        };
+        self.count_limited(&key, max, ARCHIVE_WINDOW).await
+    }
+
     async fn count_limited(&self, key: &str, max: u32, window: Duration) -> Result<()> {
         let now = self.clock.now();
         let state = self.limits.hit(key, window, now).await?;
