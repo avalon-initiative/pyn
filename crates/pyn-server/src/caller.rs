@@ -563,6 +563,13 @@ impl FromRequestParts<AppState> for RepoCaller {
     }
 }
 
+impl RepoCaller {
+    /// Checks a need beyond the route's declared one, as the route's own is checked.
+    pub(crate) fn require(&self, need: GrantNeed) -> ApiResult<()> {
+        meets(Some(&self.identity), &self.repo, &self.principal, need)
+    }
+}
+
 /// Checks a route's declared need: a token's grants, then the principal's permissions (the role as the token narrows
 /// it). A read of a public repository needs neither, as anyone may make it.
 fn meets(

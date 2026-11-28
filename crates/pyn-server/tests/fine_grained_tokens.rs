@@ -641,6 +641,38 @@ async fn a_grant_the_creator_does_not_hold_is_refused_and_a_collaborators_token_
 }
 
 #[tokio::test]
+async fn a_lock_naming_a_base_commit_also_needs_contents_read() {
+    let w = world().await;
+    let r = create(
+        &w.app,
+        &w.alice,
+        body("alice", "selected", &["alice/game"], &[("locks", "write")]),
+    )
+    .await;
+    let locks_only = r.json::<api::CreatedToken>().token;
+    let uri = "/v1/repos/alice/game/checkout";
+    let (bare, based) = (
+        json!({"path": "Content/m.umap"}),
+        json!({"path": "Content/m.umap", "base_commit": "abcd"}),
+    );
+
+    let r = send(&w.app, &locks_only, "POST", uri, Some(based.clone())).await;
+    assert!(r.is(StatusCode::FORBIDDEN, "forbidden"), "{}", r.status);
+    let r = send(&w.app, &w.alice, "POST", uri, Some(based)).await;
+    assert!(
+        r.is(StatusCode::NOT_FOUND, "commit_not_found"),
+        "{}",
+        r.status
+    );
+
+    let r = send(&w.app, &locks_only, "POST", uri, Some(bare)).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let legacy = json!({"path": "Content/m.umap", "base_revision": null});
+    let r = send(&w.app, &locks_only, "POST", uri, Some(legacy)).await;
+    assert_eq!(r.status, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn a_token_holding_only_locks_read_lists_locks_and_reads_no_contents() {
     let w = world().await;
     let r = create(

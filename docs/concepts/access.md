@@ -1047,7 +1047,7 @@ A read of a public repository skips the grant check: any caller, signed out or w
 | `contents:read` | usage, files, tree, summary, content, the active policy (`GET policy`), history, verify, commits, snapshot, branches, compare, fetch, objects, merge preview, and the LFS batch and object download (an upload batch needs `contents:write`, checked in the handler) |
 | `contents:write` | checkin, changesets, restore, branch create, rename and delete, push, merge, object upload, chunk, missing and assemble, LFS object upload, verify and tus |
 | `locks:read` | the lock lists: `.../locks`, the lock change stream `.../locks/events`, LFS lock list and verify |
-| `locks:write` | checkout, release, LFS lock create and unlock |
+| `locks:write` | checkout, release, LFS lock create and unlock; a checkout naming `base_commit` also needs `contents:read` (`403 forbidden` otherwise), as it reads history |
 | `locks:admin` | force-unlock |
 | `policy:write` | policy preview |
 | `members:read` | list roles |
