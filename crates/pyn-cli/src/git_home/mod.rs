@@ -582,10 +582,23 @@ impl Backend for GitHome {
 
     fn tree(&self, path: Option<&str>) -> Result<api::TreeListing> {
         let path = path.unwrap_or("").trim_matches('/');
+        let at = match self.repo.head()? {
+            pyn_gitwork::Head::Branch { name, id } => api::ReadRef {
+                kind: api::RefKind::Branch,
+                name,
+                commit: id.map(|c| c.to_hex()),
+            },
+            pyn_gitwork::Head::Detached(id) => api::ReadRef {
+                kind: api::RefKind::Commit,
+                name: id.to_hex(),
+                commit: Some(id.to_hex()),
+            },
+        };
         let Some(head) = self.repo.head_commit()? else {
             return Ok(api::TreeListing {
                 path: path.into(),
                 entries: Vec::new(),
+                at,
             });
         };
         let mut tree = self.repo.commit(&head)?.tree;
@@ -626,6 +639,7 @@ impl Backend for GitHome {
         Ok(api::TreeListing {
             path: path.into(),
             entries,
+            at,
         })
     }
 

@@ -443,6 +443,8 @@ struct RepoAddress {
         api::ErrorBody,
         api::FileEntry,
         api::FilePage,
+        api::ReadRef,
+        api::RefKind,
         api::RepoPage,
         api::PeoplePage,
         api::PersonEntry,
@@ -846,7 +848,8 @@ fn status_for(e: &PynError) -> StatusCode {
         PynError::RevisionNotFound { .. }
         | PynError::CommitNotFound(_)
         | PynError::BranchNotFound(_)
-        | PynError::TagNotFound(_) => StatusCode::NOT_FOUND,
+        | PynError::TagNotFound(_)
+        | PynError::RefNotFound(_) => StatusCode::NOT_FOUND,
         PynError::InvalidPath(_)
         | PynError::ReservedPathComponent { .. }
         | PynError::InvalidRules(_)
@@ -927,6 +930,18 @@ pub(crate) async fn open_visible(
 /// The branch a request names, the default branch when it names none.
 fn branch_of(named: Option<&str>) -> &str {
     named.unwrap_or(pyn_core::DEFAULT_BRANCH)
+}
+
+fn read_ref_dto(at: &pyn_core::ReadAt) -> api::ReadRef {
+    api::ReadRef {
+        kind: match at.kind {
+            pyn_core::RefKind::Branch => api::RefKind::Branch,
+            pyn_core::RefKind::Tag => api::RefKind::Tag,
+            pyn_core::RefKind::Commit => api::RefKind::Commit,
+        },
+        name: at.name.clone(),
+        commit: at.commit.map(|c| c.to_hex()),
+    }
 }
 
 fn lock_dto(l: pyn_core::Lock) -> api::Lock {
@@ -1406,6 +1421,7 @@ async fn assemble_object(
 
 struct HistoryQuery {
     branch: Option<String>,
+    reference: Option<String>,
     path: Option<String>,
     filter: Option<String>,
     before: Option<String>,
@@ -1420,6 +1436,7 @@ impl HistoryQuery {
         let one = |key: &str| raw.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
         Ok(Self {
             branch: one("branch"),
+            reference: one("ref"),
             path: one("path"),
             filter: one("filter"),
             before: one("before"),
@@ -1447,6 +1464,7 @@ fn authors_param(raw: &[(String, String)]) -> Vec<String> {
 #[utoipa::path(get, path = "/v1/repos/{owner}/{name}/history",
     params(RepoAddress,
            ("branch" = Option<String>, Query, description = "the branch to read; the default branch if omitted"),
+           ("ref" = Option<String>, Query, description = "a branch, tag or commit id (or unique abbreviation) to read at, tried in that order; excludes branch"),
            ("path" = Option<String>, Query, description = "one path's revisions, oldest first, paged; excludes filter"),
            ("filter" = Option<String>, Query, description = "glob over paths for repository history; no slash matches at any depth"),
            ("before" = Option<String>, Query, description = "the previous page's next_cursor, for repository history and for path"),
@@ -1455,14 +1473,18 @@ fn authors_param(raw: &[(String, String)]) -> Vec<String> {
            ("since" = Option<String>, Query, description = "keep revisions made at or after this RFC 3339 instant; repository history only"),
            ("until" = Option<String>, Query, description = "keep revisions made at or before this RFC 3339 instant; repository history only")),
     responses((status = 200, body = api::HistoryPage),
-              (status = 404, body = api::ErrorBody, description = "branch_not_found"),
-              (status = 400, body = api::ErrorBody, description = "invalid_request for a bad filter, cursor or timestamp, path combined with filter, or path combined with author, since or until")))]
+              (status = 404, body = api::ErrorBody, description = "branch_not_found, or ref_not_found when ref names no branch, tag or commit"),
+              (status = 400, body = api::ErrorBody, description = "invalid_request for a bad filter, cursor or timestamp, path combined with filter, path combined with author, since or until, or ref with branch; ambiguous_commit for a ref abbreviating several commits")))]
 async fn history(
     State(s): State<AppState>,
     RepoReader { repo, .. }: RepoReader,
     Query(raw): Query<Vec<(String, String)>>,
 ) -> ApiResult<Json<api::HistoryPage>> {
     let q = HistoryQuery::from_pairs(&raw)?;
+    let at = repo
+        .service
+        .read_at(q.branch.as_deref(), q.reference.as_deref())
+        .await?;
     let mut by = pyn_core::HistoryBy {
         path: None,
         authors: authors_param(&raw),
@@ -1492,59 +1514,59 @@ async fn history(
         let after = q.before.as_deref().map(decode_path_cursor).transpose()?;
         let page = repo
             .service
-            .history_page_on(
-                branch_of(q.branch.as_deref()),
-                &RepoPath::from_stored(path)?,
-                after,
-                q.limit,
-            )
+            .history_page_at(&at, &RepoPath::from_stored(path)?, after, q.limit)
             .await?;
         let mut revisions: Vec<_> = page.revisions.into_iter().map(revision_dto).collect();
         self_service_api::annotate_revisions(&s, &mut revisions).await?;
         return Ok(Json(api::HistoryPage {
             revisions,
             next_cursor: page.next.map(encode_path_cursor),
+            at: read_ref_dto(&at),
         }));
     }
     by.path = q.filter.as_deref().map(PathFilter::new).transpose()?;
     let before = q.before.as_deref().map(HistoryCursor::decode).transpose()?;
     let page = repo
         .service
-        .repo_history_by_on(
-            branch_of(q.branch.as_deref()),
-            &by,
-            before.as_ref(),
-            q.limit,
-        )
+        .repo_history_by_at(&at, &by, before.as_ref(), q.limit)
         .await?;
     let mut revisions: Vec<_> = page.revisions.into_iter().map(revision_dto).collect();
     self_service_api::annotate_revisions(&s, &mut revisions).await?;
     Ok(Json(api::HistoryPage {
         revisions,
         next_cursor: page.next.map(|c| c.encode()),
+        at: read_ref_dto(&at),
     }))
 }
 
 #[derive(Deserialize)]
 struct AuthorsQuery {
     branch: Option<String>,
+    #[serde(rename = "ref")]
+    reference: Option<String>,
 }
 
 /// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.
 #[utoipa::path(get, path = "/v1/repos/{owner}/{name}/history/authors",
     params(RepoAddress,
-           ("branch" = Option<String>, Query, description = "the branch to read; the default branch if omitted")),
+           ("branch" = Option<String>, Query, description = "the branch to read; the default branch if omitted"),
+           ("ref" = Option<String>, Query, description = "a branch, tag or commit id (or unique abbreviation) to read at, tried in that order; excludes branch")),
     responses((status = 200, body = api::HistoryAuthors),
-              (status = 404, body = api::ErrorBody, description = "branch_not_found")))]
+              (status = 404, body = api::ErrorBody, description = "branch_not_found, or ref_not_found when ref names no branch, tag or commit"),
+              (status = 400, body = api::ErrorBody, description = "invalid_request for ref with branch, ambiguous_commit for an abbreviation of several commits")))]
 async fn history_authors(
     RepoReader { repo, .. }: RepoReader,
     Query(q): Query<AuthorsQuery>,
 ) -> ApiResult<Json<api::HistoryAuthors>> {
-    let authors = repo
+    let at = repo
         .service
-        .history_authors_on(branch_of(q.branch.as_deref()))
+        .read_at(q.branch.as_deref(), q.reference.as_deref())
         .await?;
-    Ok(Json(api::HistoryAuthors { authors }))
+    let authors = repo.service.history_authors_at(&at).await?;
+    Ok(Json(api::HistoryAuthors {
+        authors,
+        at: read_ref_dto(&at),
+    }))
 }
 
 #[derive(Deserialize)]
@@ -1802,6 +1824,8 @@ async fn snapshot(
 #[derive(Deserialize)]
 struct FilesQuery {
     branch: Option<String>,
+    #[serde(rename = "ref")]
+    reference: Option<String>,
     after: Option<String>,
     limit: Option<usize>,
 }
@@ -1816,10 +1840,12 @@ fn mode_dto(mode: pyn_core::Mode) -> api::Mode {
 /// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.
 #[utoipa::path(get, path = "/v1/repos/{owner}/{name}/files",
     params(RepoAddress, ("branch" = Option<String>, Query, description = "the branch to read; the default branch if omitted"),
+           ("ref" = Option<String>, Query, description = "a branch, tag or commit id (or unique abbreviation) to read at, tried in that order; excludes branch"),
            ("after" = Option<String>, Query, description = "return paths after this one"),
            ("limit" = Option<usize>, Query, description = "page size, default 200, max 1000")),
     responses((status = 200, body = api::FilePage),
-              (status = 404, body = api::ErrorBody, description = "branch_not_found")))]
+              (status = 404, body = api::ErrorBody, description = "branch_not_found, or ref_not_found when ref names no branch, tag or commit"),
+              (status = 400, body = api::ErrorBody, description = "invalid_request for ref with branch, ambiguous_commit for an abbreviation of several commits")))]
 async fn list_files(
     State(s): State<AppState>,
     RepoReader { repo, .. }: RepoReader,
@@ -1827,9 +1853,13 @@ async fn list_files(
 ) -> ApiResult<Json<api::FilePage>> {
     let limit = q.limit.unwrap_or(200).clamp(1, 1000);
     let after = q.after.map(RepoPath::from_stored).transpose()?;
+    let at = repo
+        .service
+        .read_at(q.branch.as_deref(), q.reference.as_deref())
+        .await?;
     let mut files = repo
         .service
-        .files_on(branch_of(q.branch.as_deref()), after.as_ref(), limit + 1)
+        .files_at(&at, after.as_ref(), limit + 1)
         .await?;
     let next_after = (files.len() > limit).then(|| {
         files.truncate(limit);
@@ -1849,22 +1879,26 @@ async fn list_files(
     Ok(Json(api::FilePage {
         entries,
         next_after,
+        at: read_ref_dto(&at),
     }))
 }
 
 #[derive(Deserialize)]
 struct TreeQuery {
     branch: Option<String>,
+    #[serde(rename = "ref")]
+    reference: Option<String>,
     path: Option<String>,
 }
 
 /// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.
 #[utoipa::path(get, path = "/v1/repos/{owner}/{name}/tree",
     params(RepoAddress, ("branch" = Option<String>, Query, description = "the branch to read; the default branch if omitted"),
+           ("ref" = Option<String>, Query, description = "a branch, tag or commit id (or unique abbreviation) to read at, tried in that order; excludes branch"),
            ("path" = Option<String>, Query, description = "folder to list; the root if omitted or empty")),
     responses((status = 200, body = api::TreeListing),
-              (status = 400, body = api::ErrorBody, description = "invalid_path, or the path is a file"),
-              (status = 404, body = api::ErrorBody, description = "path_not_found or branch_not_found")))]
+              (status = 400, body = api::ErrorBody, description = "invalid_path, the path is a file, ref with branch, or ambiguous_commit for a ref abbreviating several commits"),
+              (status = 404, body = api::ErrorBody, description = "path_not_found, branch_not_found or ref_not_found")))]
 async fn tree(
     State(s): State<AppState>,
     RepoReader { repo, .. }: RepoReader,
@@ -1875,15 +1909,17 @@ async fn tree(
     let dir = (!trimmed.is_empty())
         .then(|| RepoPath::from_stored(trimmed))
         .transpose()?;
-    let entries = repo
+    let at = repo
         .service
-        .tree_on(branch_of(q.branch.as_deref()), dir.as_ref())
+        .read_at(q.branch.as_deref(), q.reference.as_deref())
         .await?;
+    let entries = repo.service.tree_at(&at, dir.as_ref()).await?;
     let mut entries: Vec<_> = entries.into_iter().map(tree_entry_dto).collect();
     self_service_api::annotate_tree(&s, &mut entries).await?;
     Ok(Json(api::TreeListing {
         path: trimmed.to_string(),
         entries,
+        at: read_ref_dto(&at),
     }))
 }
 
@@ -1909,22 +1945,30 @@ fn tree_entry_dto(e: pyn_core::TreeEntry) -> api::TreeEntry {
 struct SummaryQuery {
     activity: Option<usize>,
     branch: Option<String>,
+    #[serde(rename = "ref")]
+    reference: Option<String>,
 }
 
 /// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.
 #[utoipa::path(get, path = "/v1/repos/{owner}/{name}/summary",
     params(RepoAddress, ("activity" = Option<usize>, Query, description = "recent activity entries, default 10, max 100"),
-           ("branch" = Option<String>, Query, description = "the branch the file counts and time describe; the default branch if omitted")),
+           ("branch" = Option<String>, Query, description = "the branch the file counts and time describe; the default branch if omitted"),
+           ("ref" = Option<String>, Query, description = "a branch, tag or commit id (or unique abbreviation) to read at, tried in that order; excludes branch")),
     responses((status = 200, body = api::RepoSummary),
-              (status = 404, body = api::ErrorBody, description = "branch_not_found")))]
+              (status = 404, body = api::ErrorBody, description = "branch_not_found, or ref_not_found when ref names no branch, tag or commit"),
+              (status = 400, body = api::ErrorBody, description = "invalid_request for ref with branch, ambiguous_commit for an abbreviation of several commits")))]
 async fn summary(
     State(s): State<AppState>,
     RepoReader { repo, .. }: RepoReader,
     Query(q): Query<SummaryQuery>,
 ) -> ApiResult<Json<api::RepoSummary>> {
+    let at = repo
+        .service
+        .read_at(q.branch.as_deref(), q.reference.as_deref())
+        .await?;
     let summary = repo
         .service
-        .summary_on(q.branch.as_deref(), q.activity.unwrap_or(10).clamp(1, 100))
+        .summary_at(&at, q.activity.unwrap_or(10).clamp(1, 100))
         .await?;
     let mut summary = api::RepoSummary {
         default_branch: summary.default_branch,
@@ -1947,6 +1991,7 @@ async fn summary(
                 path: e.path.map(|p| p.to_string()),
             })
             .collect(),
+        at: read_ref_dto(&at),
     };
     self_service_api::annotate(&s, &mut summary.activity).await?;
     self_service_api::annotate_identities(&s, &mut summary.locks).await?;
@@ -1970,6 +2015,8 @@ impl ToSchema for FileContent {}
 #[derive(Deserialize)]
 struct ContentQuery {
     branch: Option<String>,
+    #[serde(rename = "ref")]
+    reference: Option<String>,
     path: String,
     revision: Option<u64>,
     download: Option<String>,
@@ -1980,11 +2027,13 @@ struct ContentQuery {
     params(RepoAddress, ("path" = String, Query, description = "repo-relative path"),
            ("revision" = Option<u64>, Query, description = "revision number; the path's revision on the branch if omitted"),
            ("branch" = Option<String>, Query, description = "the branch whose revision is read when no revision is given; the default branch if omitted"),
+           ("ref" = Option<String>, Query, description = "a branch, tag or commit id (or unique abbreviation) whose revision is read when no revision is given, tried in that order; excludes branch"),
            ("download" = Option<String>, Query, description = "when present (any value, `download=1` by convention), the response carries `Content-Disposition: attachment` with the file's name")),
     responses((status = 200, content_type = "application/octet-stream", body = inline(FileContent), description = "the type is guessed from the path (docs/concepts/browsing.md): `text/plain; charset=utf-8` for text, markup and source, an image, audio, video or PDF type for those, `application/octet-stream` otherwise; never an active type such as HTML or SVG. Sent with `X-Content-Type-Options: nosniff` and a sandboxing `Content-Security-Policy`"),
               (status = 206, content_type = "application/octet-stream", body = inline(FileContent), description = "the part named by a single-range `Range: bytes=` header, typed as for 200"),
               (status = 416, description = "the range lies outside the content; `Content-Range: bytes */<length>`"),
-              (status = 404, body = api::ErrorBody, description = "revision_not_found or branch_not_found")))]
+              (status = 400, body = api::ErrorBody, description = "invalid_request for ref with branch, ambiguous_commit for a ref abbreviating several commits"),
+              (status = 404, body = api::ErrorBody, description = "revision_not_found, branch_not_found or ref_not_found")))]
 async fn get_content(
     headers: HeaderMap,
     RepoReader { repo, .. }: RepoReader,
@@ -1992,7 +2041,10 @@ async fn get_content(
 ) -> ApiResult<Response> {
     let path = RepoPath::from_stored(q.path)?;
     let media = content_type::for_path(path.as_str());
-    let branch = branch_of(q.branch.as_deref());
+    let at = repo
+        .service
+        .read_at(q.branch.as_deref(), q.reference.as_deref())
+        .await?;
     let revision = q.revision.map(RevisionId);
     let wanted = headers
         .get(axum::http::header::RANGE)
@@ -2001,7 +2053,7 @@ async fn get_content(
         Some(text) => {
             let (_, found) = repo
                 .service
-                .read_stream_on(branch, &path, revision, Some(0..0))
+                .read_stream_at(&at, &path, revision, Some(0..0))
                 .await?;
             match parse_range(text, found.total) {
                 Some(r) => Some(r),
@@ -2012,7 +2064,7 @@ async fn get_content(
     };
     let (rev, found) = repo
         .service
-        .read_stream_on(branch, &path, revision, range.clone())
+        .read_stream_at(&at, &path, revision, range.clone())
         .await?;
     let mut res = Response::new(axum::body::Body::from_stream(
         tokio_util::io::ReaderStream::new(found.reader),
@@ -2040,6 +2092,16 @@ async fn get_content(
         axum::http::HeaderName::from_static(api::CONTENT_HASH_HEADER),
         HeaderValue::from_str(&rev.content.to_hex()).expect("hex is ASCII"),
     );
+    h.insert(
+        axum::http::HeaderName::from_static(api::REF_KIND_HEADER),
+        HeaderValue::from_static(at.kind.as_str()),
+    );
+    if let Some(commit) = at.commit {
+        h.insert(
+            axum::http::HeaderName::from_static(api::REF_COMMIT_HEADER),
+            HeaderValue::from_str(&commit.to_hex()).expect("hex is ASCII"),
+        );
+    }
     h.insert(
         axum::http::header::ACCEPT_RANGES,
         HeaderValue::from_static("bytes"),

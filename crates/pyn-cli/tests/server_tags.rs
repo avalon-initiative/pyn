@@ -62,3 +62,37 @@ fn server_flag_keeps_the_local_store_tags_apart() {
     env.ok(&ws, "alice", &["tag", "--server", "-d", "shared"]);
     assert_eq!(env.ok(&ws, "alice", &["tag", "--server"]), "");
 }
+
+#[test]
+fn ls_log_and_show_read_at_a_server_tag() {
+    let env = start();
+    env.seed("alice", "Source/a.cpp", "one", None);
+    let ws = clone_with(&env, "plain", &["--no-local-store"]);
+    env.ok(&ws, "alice", &["tag", "v1"]);
+    env.seed("alice", "Source/a.cpp", "two", Some(1));
+    env.seed("alice", "Source/b.cpp", "bee", None);
+
+    let ls = env.ok(&ws, "alice", &["ls", "Source", "--ref", "v1"]);
+    assert!(ls.contains("a.cpp") && !ls.contains("b.cpp"), "{ls}");
+    assert_eq!(env.ok(&ws, "alice", &["show", "v1:Source/a.cpp"]), "one");
+    assert_eq!(env.ok(&ws, "alice", &["show", "main:Source/a.cpp"]), "two");
+    let shown = env.ok(&ws, "alice", &["show", "--name-status", "v1"]);
+    assert!(shown.ends_with("A\tSource/a.cpp\n"), "{shown}");
+
+    let log = env.ok(&ws, "alice", &["log", "--ref", "v1"]);
+    assert!(
+        log.contains("Source/a.cpp") && !log.contains("b.cpp"),
+        "{log}"
+    );
+    let commits = env.ok(&ws, "alice", &["log", "--commits", "--ref", "v1"]);
+    assert_eq!(
+        commits.lines().count(),
+        2,
+        "a header and the tagged commit: {commits}"
+    );
+    let all = env.ok(&ws, "alice", &["log", "--commits"]);
+    assert_eq!(all.lines().count(), 4, "{all}");
+
+    let missing = env.fails(&ws, "alice", &["ls", "--ref", "nope"]);
+    assert!(missing.contains("nope"), "{missing}");
+}

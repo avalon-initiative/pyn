@@ -95,8 +95,14 @@ pub fn run(command: Command, git: &GitHome, cwd: &Path) -> Result<()> {
             filter,
             limit,
             commits,
+            at,
             git: args,
         }) => {
+            if at.is_some() {
+                bail!(
+                    "`pyn log --ref` is not available on a git repository; name the revision instead"
+                );
+            }
             if filter.is_some() {
                 bail!(
                     "`pyn log --filter` is not available on a git repository; name a path instead"
@@ -125,7 +131,9 @@ pub fn run(command: Command, git: &GitHome, cwd: &Path) -> Result<()> {
             unreachable!("handled before a repository is detected")
         }
         Command::Locking(Locking::Files) => crate::files_command(git),
-        Command::Locking(Locking::Ls { path }) => crate::ls_command(git, path.as_deref()),
+        Command::Locking(Locking::Ls { path, at }) => {
+            crate::ls_command(git, path.as_deref(), at.as_deref())
+        }
         Command::Branching(Branching::Merge(args)) => {
             super::merge::merge(git, args)?;
             super::gc::auto(git);

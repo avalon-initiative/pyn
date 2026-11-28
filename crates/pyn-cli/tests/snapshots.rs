@@ -73,7 +73,7 @@ fn commits_are_named_by_abbreviated_hash_head_steps_and_caret() {
     assert!(long.starts_with(&ids[3]));
 
     let err = env.fails(&home, "alice", &["show", "c3"]);
-    assert!(err.contains("not a commit"), "{err}");
+    assert!(err.contains("not a branch, a tag or a commit"), "{err}");
     let err = env.fails(&home, "alice", &["show", "HEAD~9"]);
     assert!(err.contains("before the first commit"), "{err}");
     let err = env.fails(&home, "alice", &["show", "HEAD^2"]);
