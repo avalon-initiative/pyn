@@ -457,7 +457,12 @@ enum Locking {
     /// List files with their mode, head revision and lock.
     Files,
     /// List a folder of the repository (the root by default) with each entry's mode, last change and lock.
-    Ls { path: Option<String> },
+    Ls {
+        path: Option<String>,
+        /// List it at a branch, tag or commit id (tried in that order) instead of the workspace's branch.
+        #[arg(long = "ref", value_name = "REF")]
+        at: Option<String>,
+    },
     /// Show the repository summary: counts, locks and recent activity.
     Summary,
     /// Take the lock on an exclusive file.
@@ -627,6 +632,9 @@ enum History {
         /// List commits instead of revisions.
         #[arg(long, conflicts_with_all = ["path", "filter"])]
         commits: bool,
+        /// Read the history a branch, tag or commit id (tried in that order) contains instead of the workspace's branch.
+        #[arg(long = "ref", value_name = "REF")]
+        at: Option<String>,
         #[command(flatten)]
         git: Box<git_home::GitLogArgs>,
     },
@@ -2469,7 +2477,9 @@ fn run(cli: Cli) -> Result<()> {
             table::show(&["OWNER", "EXPIRES", "PATH"], &rows, "no locks");
         }
         Command::Locking(Locking::Files) => files_command(&backend)?,
-        Command::Locking(Locking::Ls { path }) => ls_command(&backend, path.as_deref())?,
+        Command::Locking(Locking::Ls { path, at }) => {
+            ls_command(&backend, path.as_deref(), at.as_deref())?
+        }
         Command::Locking(Locking::Summary) => {
             let api = backend.pyn_server("summary")?;
             let s: api::RepoSummary = api.send(api.get(&api.repo_route("/summary")?))?.json()?;
@@ -2797,6 +2807,9 @@ fn run(cli: Cli) -> Result<()> {
                 usage_error(&format!("`pyn show {flag}` needs a git repository"));
             }
             let commit = args.first();
+            if let Some((rev, file)) = commit.and_then(|c| c.split_once(':')) {
+                return show_file(&backend, rev, file);
+            }
             let shown = ShowOpts {
                 diff: format.format(),
                 rendering: fmt.requested()?,
@@ -3085,6 +3098,7 @@ fn run(cli: Cli) -> Result<()> {
             filter,
             commits,
             limit,
+            at,
             git: log_args,
         }) if commits
             || log_args.format().first_given().is_some()
@@ -3099,11 +3113,21 @@ fn run(cli: Cli) -> Result<()> {
                     "`pyn log --filter` cannot combine with commit filters, revisions or a path",
                 );
             }
-            let narrow = if selected {
+            let mut narrow = if selected {
                 log_filter::build(&backend, &log_args, path.as_deref(), &cwd, &rp)?
             } else {
                 log_filter::CommitFilter::default()
             };
+            if let Some(at) = &at {
+                if narrow.from.is_some() {
+                    usage_error("`pyn log --ref` cannot combine with revisions");
+                }
+                let target = pyn_server::resolve_ref(backend.pyn_server("log --ref")?, at)?;
+                let Some(commit) = target.commit else {
+                    bail!("{at} has no commits yet");
+                };
+                narrow.from = Some(commit);
+            }
             let parts = log_args.diff_parts();
             let rendering = match log_args.format().requested()? {
                 Some(r) => Some(r),
@@ -3121,7 +3145,7 @@ fn run(cli: Cli) -> Result<()> {
             }
             let mut rows: Vec<Vec<String>> =
                 match ws.as_ref().and_then(local_store::LocalStore::open) {
-                    Some(store) if !selected => {
+                    Some(store) if !selected && at.is_none() => {
                         local_view::log_rows(&store, &branch::name(ws.as_ref()))?
                     }
                     _ => Vec::new(),
@@ -3158,6 +3182,7 @@ fn run(cli: Cli) -> Result<()> {
             path,
             filter,
             limit,
+            at,
             git: log_args,
             ..
         }) => {
@@ -3170,24 +3195,35 @@ fn run(cli: Cli) -> Result<()> {
                 None => local_view::LogScope::Repo(filter.as_deref()),
             };
             let mut local_rows = match &store {
-                Some(store) => {
+                Some(store) if at.is_none() => {
                     local_view::revision_rows(store, &branch::name(ws.as_ref()), &scope)?
                 }
-                None => Vec::new(),
+                _ => Vec::new(),
             };
             let max = limit.unwrap_or(if path.is_some() { usize::MAX } else { 50 });
             local_rows.truncate(max);
             let rest = max - local_rows.len();
             let repo_wide = path.is_none();
+            let server = match &at {
+                Some(_) => Some(backend.pyn_server("log --ref")?),
+                None => None,
+            };
             let revs = match path {
                 _ if rest == 0 => Vec::new(),
-                Some(path) => backend
-                    .path_history(&path)?
-                    .into_iter()
-                    .rev()
-                    .take(rest)
-                    .collect(),
-                None => backend.repo_history(filter.as_deref(), rest)?,
+                Some(path) => match server {
+                    Some(api) => pyn_server::path_history_at(api, &path, at.as_deref())?,
+                    None => backend.path_history(&path)?,
+                }
+                .into_iter()
+                .rev()
+                .take(rest)
+                .collect(),
+                None => match server {
+                    Some(api) => {
+                        pyn_server::repo_history_at(api, filter.as_deref(), rest, at.as_deref())?
+                    }
+                    None => backend.repo_history(filter.as_deref(), rest)?,
+                },
             };
             let mut rows = local_rows;
             rows.extend(revs.into_iter().map(|r| {
@@ -3462,10 +3498,17 @@ fn files_command(backend: &dyn Backend) -> Result<()> {
     Ok(())
 }
 
-fn ls_command(backend: &dyn Backend, path: Option<&str>) -> Result<()> {
-    let listing = backend.tree(path)?;
+fn ls_command(backend: &dyn Backend, path: Option<&str>, at: Option<&str>) -> Result<()> {
+    let listing = match at {
+        Some(r) => pyn_server::tree_at(backend.pyn_server("ls --ref")?, path, Some(r))?,
+        None => backend.tree(path)?,
+    };
     if json_out::on() {
-        json_out::print(serde_json::json!({ "path": listing.path, "entries": listing.entries }));
+        json_out::print(serde_json::json!({
+            "path": listing.path,
+            "entries": listing.entries,
+            "ref": listing.at,
+        }));
         return Ok(());
     }
     let rows: Vec<Vec<String>> = listing
@@ -3735,6 +3778,7 @@ fn show_command(
         return Ok(());
     }
     let id = match commit {
+        Some(c) if snapshot::parse_commit(c).is_none() => named_commit(backend, c)?,
         Some(c) => snapshot::resolve(backend, c)?,
         None => snapshot::resolve(backend, "HEAD")?,
     };
@@ -3768,6 +3812,26 @@ fn show_command(
     }
     diff::exit_if_check_failed(format, &body);
     Ok(())
+}
+
+/// The commit a branch or tag name points at on the server.
+fn named_commit(backend: &dyn Backend, name: &str) -> Result<String> {
+    let target = pyn_server::resolve_ref(backend.pyn_server("show <branch or tag>")?, name)?;
+    target
+        .commit
+        .ok_or_else(|| anyhow::anyhow!("{name} has no commits yet"))
+}
+
+/// `pyn show <rev>:<path>`: a file's bytes at a commit, branch or tag; `HEAD` is the workspace's branch.
+fn show_file(backend: &dyn Backend, rev: &str, path: &str) -> Result<()> {
+    let api = backend.pyn_server("show <rev>:<path>")?;
+    let at = match rev {
+        "" => usage_error("`pyn show :<path>` needs a revision before the colon on a pyn server"),
+        "HEAD" => None,
+        r if snapshot::parse_commit(r).is_some() => Some(snapshot::resolve(backend, r)?),
+        r => Some(r.to_string()),
+    };
+    pyn_server::read_at(api, path, at.as_deref(), &mut closed_pipe::stdout())
 }
 
 /// A pyn server remote has no options yet: anything but the bare command is a usage error.

@@ -74,6 +74,7 @@ async fn build(mode: AccessMode, limits: RateLimits, trust_forwarded: bool) -> R
 
 struct Reply {
     status: StatusCode,
+    headers: axum::http::HeaderMap,
     body: Vec<u8>,
 }
 
@@ -118,6 +119,7 @@ async fn send(
     let (parts, body) = r.into_parts();
     Reply {
         status: parts.status,
+        headers: parts.headers,
         body: body.collect().await.unwrap().to_bytes().to_vec(),
     }
 }
@@ -284,6 +286,109 @@ async fn a_tag_is_created_listed_read_and_deleted() {
         again.json::<api::Tag>().commit,
         c2,
         "a deleted name can be used again"
+    );
+}
+
+#[tokio::test]
+async fn content_is_read_at_a_tag_a_commit_or_a_branch() {
+    let app = server().await;
+    let alice = token_for(&app, "alice").await;
+    make_repo(&app, &alice, "game", "public").await;
+    let c1 = commit(&app, &alice, "alice/game", "a.txt", "one").await;
+    let r = tag_call(
+        &app,
+        &alice,
+        "POST",
+        "alice/game",
+        "",
+        Some(json!({"name": "v1"})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let c2 = commit(&app, &alice, "alice/game", "b.txt", "two").await;
+    let get = |tail: String| {
+        let app = app.clone();
+        async move {
+            call(
+                &app,
+                "",
+                "GET",
+                &format!("/v1/repos/alice/game/{tail}"),
+                None,
+            )
+            .await
+        }
+    };
+    let at = |kind, name: &str, commit: &str| api::ReadRef {
+        kind,
+        name: name.into(),
+        commit: Some(commit.into()),
+    };
+
+    let tree = get("tree?ref=v1".into()).await.json::<api::TreeListing>();
+    let names: Vec<_> = tree.entries.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, [".pyn", "a.txt"], "the starter policy and a.txt");
+    assert_eq!(tree.at, at(api::RefKind::Tag, "v1", &c1));
+    let head = get("tree".into()).await.json::<api::TreeListing>();
+    assert_eq!(head.entries.len(), 3);
+    assert_eq!(head.at, at(api::RefKind::Branch, "main", &c2));
+
+    let files = get(format!("files?ref={}", &c1[..8]))
+        .await
+        .json::<api::FilePage>();
+    assert_eq!(files.entries.len(), 2);
+    assert_eq!(files.at, at(api::RefKind::Commit, &c1, &c1));
+
+    let r = get("content?path=a.txt&ref=v1".into()).await;
+    assert_eq!(
+        (r.status, r.body.as_slice()),
+        (StatusCode::OK, b"one".as_slice())
+    );
+    assert_eq!(r.headers[api::REF_KIND_HEADER], "tag");
+    assert_eq!(r.headers[api::REF_COMMIT_HEADER], c1.as_str());
+    let r = get("content?path=b.txt&ref=v1".into()).await;
+    assert_eq!(r.code(), "revision_not_found");
+
+    let summary = get("summary?ref=v1".into())
+        .await
+        .json::<api::RepoSummary>();
+    assert_eq!((summary.files, summary.at.kind), (2, api::RefKind::Tag));
+    let history = get("history?ref=v1".into())
+        .await
+        .json::<api::HistoryPage>();
+    assert_eq!(history.revisions.len(), 2);
+    assert_eq!(history.at.commit.as_deref(), Some(c1.as_str()));
+    let path = get("history?ref=v1&path=b.txt".into())
+        .await
+        .json::<api::HistoryPage>();
+    assert!(path.revisions.is_empty());
+    let authors = get("history/authors?ref=v1".into())
+        .await
+        .json::<api::HistoryAuthors>();
+    assert_eq!(authors.authors, ["alice"]);
+
+    for tail in [
+        "tree?ref=nope",
+        "content?path=a.txt&ref=nope",
+        "history?ref=nope",
+    ] {
+        let r = get(tail.into()).await;
+        assert_eq!(
+            (r.status, r.code()),
+            (StatusCode::NOT_FOUND, "ref_not_found".into()),
+            "{tail}"
+        );
+    }
+    let r = get("tree?ref=v1&branch=main".into()).await;
+    assert_eq!(
+        (r.status, r.code()),
+        (StatusCode::BAD_REQUEST, "invalid_request".into())
+    );
+    let r = get("tree?branch=v1".into()).await;
+    assert_eq!(
+        r.code(),
+        "branch_not_found",
+        "branch still names only a branch"
     );
 }
 

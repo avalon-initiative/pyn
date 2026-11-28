@@ -27,7 +27,7 @@ field here means what it means there. Shapes are provisional until the first rel
 | `unlock <path>` | `{"version", "unlocked": path}` |
 | `unlock --force <path> --reason ...` | `{"version", "removed": Lock}` (the lock that was removed) |
 | `files` | `{"version", "files": [FileEntry]}` |
-| `ls [path]` | `{"version", "path", "entries": [TreeEntry]}` |
+| `ls [path] [--ref <ref>]` | `{"version", "path", "entries": [TreeEntry], "ref": ReadRef}` |
 | `summary` | `{"version", "summary": RepoSummary}` |
 | `admin access-session start <user> --reason ...` | `{"version", "session": AccessSessionInfo, "secret": string}` (the secret is shown once) |
 | `admin access-session end <id>` | `{"version", "session": AccessSessionInfo}` |

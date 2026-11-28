@@ -57,6 +57,7 @@ use crate::languages::LanguageShare;
 use crate::limit_events::{DomainEvent, LockChange};
 use crate::limits::{StorageCap, StorageCaps};
 use crate::object::ObjectStore;
+use crate::read_at::{ReadAt, RefKind};
 use crate::repo::DEFAULT_MAX_LOCKS_PER_USER;
 use crate::rules::{MAX_POLICY_BYTES, Mode, POLICY_PATH, PathFilter, Rules, policy_too_large};
 use crate::store::MetadataStore;
@@ -431,6 +432,13 @@ impl RepoService {
         }
         let head = self.head_of(branch).await?;
         self.rules_at(head.as_ref()).await
+    }
+
+    async fn rules_for(&self, at: &ReadAt) -> Result<Arc<Rules>> {
+        if at.is_branch() && at.name == DEFAULT_BRANCH {
+            return Ok(self.rules());
+        }
+        self.rules_at(at.commit.as_ref()).await
     }
 
     /// The effective policy of `commit`; the initial rules while no policy commit is in its ancestry.
@@ -1519,10 +1527,24 @@ impl RepoService {
         after: Option<&RepoPath>,
         limit: usize,
     ) -> Result<Vec<FileEntry>> {
+        let at = self.branch_at(branch).await?;
+        self.files_at(&at, after, limit).await
+    }
+
+    /// Like `files`, as of `at`; live locks are listed at a branch only.
+    pub async fn files_at(
+        &self,
+        at: &ReadAt,
+        after: Option<&RepoPath>,
+        limit: usize,
+    ) -> Result<Vec<FileEntry>> {
         let now = self.clock.now();
-        let rules = self.rules_on(branch).await?;
+        let rules = self.rules_for(at).await?;
         let mut entries: BTreeMap<RepoPath, FileEntry> = BTreeMap::new();
-        for rev in self.heads_page(branch, None, after, limit).await? {
+        for rev in self
+            .heads_page(at.commit.as_ref(), None, after, limit)
+            .await?
+        {
             let mode = rules.mode_for(&rev.path);
             entries.insert(
                 rev.path.clone(),
@@ -1535,7 +1557,7 @@ impl RepoService {
                 },
             );
         }
-        for lock in self.meta.list_locks(&self.repo, now).await? {
+        for lock in self.locks_at(at, now).await? {
             let path = lock.path.clone();
             let mode = rules.mode_for(&path);
             entries
@@ -1569,6 +1591,12 @@ impl RepoService {
             .await
     }
 
+    /// Like `tree`, as of `at`; live locks are shown at a branch only.
+    pub async fn tree_at(&self, at: &ReadAt, dir: Option<&RepoPath>) -> Result<Vec<TreeEntry>> {
+        self.tree_bounded_at(at, dir, TREE_PAGE, TREE_MAX_PATHS)
+            .await
+    }
+
     /// Like `tree_on`, reading heads `page` at a time and refusing a folder of more than `max` files.
     pub async fn tree_bounded(
         &self,
@@ -1577,12 +1605,25 @@ impl RepoService {
         page_size: usize,
         max: usize,
     ) -> Result<Vec<TreeEntry>> {
+        let at = self.branch_at(branch).await?;
+        self.tree_bounded_at(&at, dir, page_size, max).await
+    }
+
+    async fn tree_bounded_at(
+        &self,
+        at: &ReadAt,
+        dir: Option<&RepoPath>,
+        page_size: usize,
+        max: usize,
+    ) -> Result<Vec<TreeEntry>> {
         let page_size = page_size.max(1);
-        let rules = self.rules_on(branch).await?;
+        let rules = self.rules_for(at).await?;
+        let tip = at.commit.as_ref();
         let prefix = dir.map_or(String::new(), |d| format!("{d}/"));
         let heads_prefix = dir.is_some().then_some(prefix.as_str());
+        let live = self.locks_at(at, self.clock.now()).await?;
         let mut locks: BTreeMap<RepoPath, Lock> = BTreeMap::new();
-        for lock in self.meta.list_locks(&self.repo, self.clock.now()).await? {
+        for lock in live.iter().cloned() {
             if heads_prefix.is_none_or(|p| lock.path.as_str().starts_with(p)) {
                 locks.insert(lock.path.clone(), lock);
             }
@@ -1628,7 +1669,7 @@ impl RepoService {
         let mut read = 0;
         loop {
             let page = self
-                .heads_page(branch, heads_prefix, after.as_ref(), page_size)
+                .heads_page(tip, heads_prefix, after.as_ref(), page_size)
                 .await?;
             let Some(last) = page.last() else { break };
             after = Some(last.path.clone());
@@ -1653,13 +1694,8 @@ impl RepoService {
         if children.is_empty()
             && let Some(dir) = dir
         {
-            let is_file = self.revision_on(branch, dir).await?.is_some()
-                || self
-                    .meta
-                    .list_locks(&self.repo, self.clock.now())
-                    .await?
-                    .iter()
-                    .any(|l| &l.path == dir);
+            let is_file = self.pointer_at(tip, dir).await?.is_some_and(|r| !r.deleted)
+                || live.iter().any(|l| &l.path == dir);
             return Err(if is_file {
                 PynError::InvalidRequest(format!("{dir} is a file, not a folder"))
             } else {
@@ -1681,8 +1717,14 @@ impl RepoService {
         branch: Option<&str>,
         activity_limit: usize,
     ) -> Result<RepoSummary> {
+        let at = self.branch_at(branch.unwrap_or(DEFAULT_BRANCH)).await?;
+        self.summary_at(&at, activity_limit).await
+    }
+
+    /// `summary` with the file counts and time of `at`; locks and activity stay repository-wide.
+    pub async fn summary_at(&self, at: &ReadAt, activity_limit: usize) -> Result<RepoSummary> {
         let mut counts = HeadCounts::default();
-        if let Some(head) = self.head_of(branch.unwrap_or(DEFAULT_BRANCH)).await? {
+        if let Some(head) = at.commit {
             counts = self.meta.head_counts(&self.repo, &head).await?;
             counts.exclusive_files = self.live_exclusive(&head, &counts).await?;
         }
@@ -1792,7 +1834,11 @@ impl RepoService {
         path: &RepoPath,
         revision: Option<RevisionId>,
     ) -> Result<(Revision, Vec<u8>)> {
-        let rev = self.find_revision(branch, path, revision).await?;
+        let tip = match revision {
+            Some(_) => None,
+            None => self.head_of(branch).await?,
+        };
+        let rev = self.find_revision(tip.as_ref(), path, revision).await?;
         rev.verify()?;
         let bytes = self
             .objects
@@ -1802,15 +1848,16 @@ impl RepoService {
         Ok((rev, bytes))
     }
 
+    /// `revision` of `path`, or its revision at `tip` when `None`.
     async fn find_revision(
         &self,
-        branch: &str,
+        tip: Option<&ObjectId>,
         path: &RepoPath,
         revision: Option<RevisionId>,
     ) -> Result<Revision> {
         let found = match revision {
             Some(id) => self.meta.get_revision(&self.repo, path, id).await?,
-            None => self.revision_on(branch, path).await?,
+            None => self.pointer_at(tip, path).await?,
         };
         found
             .filter(|r| !r.deleted)
@@ -1854,7 +1901,21 @@ impl RepoService {
         revision: Option<RevisionId>,
         range: Option<std::ops::Range<u64>>,
     ) -> Result<(Revision, crate::ObjectRead)> {
-        let rev = self.find_revision(branch, path, revision).await?;
+        let at = self.branch_at(branch).await?;
+        self.read_stream_at(&at, path, revision, range).await
+    }
+
+    /// Like `read_stream`, taking the path's revision at `at` when `revision` is `None`.
+    pub async fn read_stream_at(
+        &self,
+        at: &ReadAt,
+        path: &RepoPath,
+        revision: Option<RevisionId>,
+        range: Option<std::ops::Range<u64>>,
+    ) -> Result<(Revision, crate::ObjectRead)> {
+        let rev = self
+            .find_revision(at.commit.as_ref(), path, revision)
+            .await?;
         rev.verify()?;
         let read = self
             .objects
@@ -1871,10 +1932,20 @@ impl RepoService {
 
     /// The branch's pointer for the path, a deletion revision included.
     async fn pointer_on(&self, branch: &str, path: &RepoPath) -> Result<Option<Revision>> {
-        let Some(tip) = self.head_of(branch).await? else {
+        let tip = self.head_of(branch).await?;
+        self.pointer_at(tip.as_ref(), path).await
+    }
+
+    /// The path's revision at `tip`, a deletion included, checked against its hash.
+    async fn pointer_at(
+        &self,
+        tip: Option<&ObjectId>,
+        path: &RepoPath,
+    ) -> Result<Option<Revision>> {
+        let Some(tip) = tip else {
             return Ok(None);
         };
-        let rev = self.meta.revision_at(&self.repo, &tip, path).await?;
+        let rev = self.meta.revision_at(&self.repo, tip, path).await?;
         rev.iter().try_for_each(Revision::verify)?;
         Ok(rev)
     }
@@ -1896,22 +1967,30 @@ impl RepoService {
             .map(|r| r.id))
     }
 
-    /// Every path's revision at the head of `branch`, ordered by path.
+    /// Every path's revision at `tip`, ordered by path.
     async fn heads_page(
         &self,
-        branch: &str,
+        tip: Option<&ObjectId>,
         prefix: Option<&str>,
         after: Option<&RepoPath>,
         limit: usize,
     ) -> Result<Vec<Revision>> {
-        match self.head_of(branch).await? {
+        match tip {
             Some(tip) => {
                 self.meta
-                    .snapshot_page(&self.repo, &tip, prefix, after, limit)
+                    .snapshot_page(&self.repo, tip, prefix, after, limit)
                     .await
             }
             None => Ok(Vec::new()),
         }
+    }
+
+    /// The live locks a read at `at` shows: all of them at a branch, none at a tag or a commit.
+    async fn locks_at(&self, at: &ReadAt, now: DateTime<Utc>) -> Result<Vec<Lock>> {
+        if !at.is_branch() {
+            return Ok(Vec::new());
+        }
+        self.meta.list_locks(&self.repo, now).await
     }
 
     pub async fn head(&self, path: &RepoPath) -> Result<Option<Revision>> {
@@ -1957,10 +2036,22 @@ impl RepoService {
         after: Option<RevisionId>,
         limit: Option<usize>,
     ) -> Result<PathHistoryPage> {
+        let at = self.branch_at(branch).await?;
+        self.history_page_at(&at, path, after, limit).await
+    }
+
+    /// Like `history_page_on`, for the history `at` contains.
+    pub async fn history_page_at(
+        &self,
+        at: &ReadAt,
+        path: &RepoPath,
+        after: Option<RevisionId>,
+        limit: Option<usize>,
+    ) -> Result<PathHistoryPage> {
         let limit = limit
             .unwrap_or(HISTORY_DEFAULT_LIMIT)
             .clamp(1, HISTORY_MAX_LIMIT);
-        let Some(tip) = self.head_of(branch).await? else {
+        let Some(tip) = at.commit else {
             return Ok(PathHistoryPage {
                 revisions: Vec::new(),
                 next: None,
@@ -2059,10 +2150,22 @@ impl RepoService {
         before: Option<&HistoryCursor>,
         limit: Option<usize>,
     ) -> Result<HistoryPage> {
+        let at = self.branch_at(branch).await?;
+        self.repo_history_by_at(&at, by, before, limit).await
+    }
+
+    /// Like `repo_history_by_on`, limited to the revisions `at` contains.
+    pub async fn repo_history_by_at(
+        &self,
+        at: &ReadAt,
+        by: &HistoryBy,
+        before: Option<&HistoryCursor>,
+        limit: Option<usize>,
+    ) -> Result<HistoryPage> {
         let limit = limit
             .unwrap_or(HISTORY_DEFAULT_LIMIT)
             .clamp(1, HISTORY_MAX_LIMIT);
-        let Some(tip) = self.head_of(branch).await? else {
+        let Some(tip) = at.commit else {
             return Ok(HistoryPage {
                 revisions: Vec::new(),
                 next: None,
@@ -2092,8 +2195,14 @@ impl RepoService {
 
     /// The distinct authors of the revisions `branch` contains, sorted; empty for a branch with no commits.
     pub async fn history_authors_on(&self, branch: &str) -> Result<Vec<String>> {
-        match self.head_of(branch).await? {
-            Some(tip) => self.meta.history_authors(&self.repo, Some(&tip)).await,
+        let at = self.branch_at(branch).await?;
+        self.history_authors_at(&at).await
+    }
+
+    /// Like `history_authors_on`, for the revisions `at` contains.
+    pub async fn history_authors_at(&self, at: &ReadAt) -> Result<Vec<String>> {
+        match &at.commit {
+            Some(tip) => self.meta.history_authors(&self.repo, Some(tip)).await,
             None => Ok(Vec::new()),
         }
     }
@@ -2110,6 +2219,50 @@ impl RepoService {
     /// The head of `branch`; `BranchNotFound` unless it is the default branch, which exists from the start.
     pub async fn head_of(&self, branch: &str) -> Result<Option<ObjectId>> {
         Ok(self.branch(branch).await?.head)
+    }
+
+    /// A read at the head of `branch`; `BranchNotFound` for an unknown one.
+    pub async fn branch_at(&self, branch: &str) -> Result<ReadAt> {
+        Ok(ReadAt {
+            kind: RefKind::Branch,
+            name: branch.to_string(),
+            commit: self.head_of(branch).await?,
+        })
+    }
+
+    /// What `spec` names: a branch, else a tag, else a commit id or unique abbreviation. `RefNotFound` when none
+    /// matches; an abbreviation of several commits stays `AmbiguousCommit`.
+    pub async fn resolve_read(&self, spec: &str) -> Result<ReadAt> {
+        let at = |kind, name: &str, commit| ReadAt {
+            kind,
+            name: name.to_string(),
+            commit,
+        };
+        if let Some(b) = self.meta.get_branch(&self.repo, spec).await? {
+            return Ok(at(RefKind::Branch, &b.name, b.head));
+        }
+        if spec == DEFAULT_BRANCH {
+            return Ok(at(RefKind::Branch, spec, None));
+        }
+        if let Some(t) = self.meta.get_tag(&self.repo, spec).await? {
+            return Ok(at(RefKind::Tag, &t.name, Some(t.commit)));
+        }
+        match self.resolve_commit(spec).await {
+            Ok(id) => Ok(at(RefKind::Commit, &id.to_hex(), Some(id))),
+            Err(PynError::CommitNotFound(_)) => Err(PynError::RefNotFound(spec.to_string())),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The target of a read: `reference` when given, else `branch`, else the default branch.
+    pub async fn read_at(&self, branch: Option<&str>, reference: Option<&str>) -> Result<ReadAt> {
+        match (branch, reference) {
+            (Some(_), Some(_)) => Err(PynError::InvalidRequest(
+                "branch and ref exclude each other".into(),
+            )),
+            (None, Some(spec)) => self.resolve_read(spec).await,
+            (branch, None) => self.branch_at(branch.unwrap_or(DEFAULT_BRANCH)).await,
+        }
     }
 
     /// The committed time of the branch's head commit; `None` for a branch with no commits.

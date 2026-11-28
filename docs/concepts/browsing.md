@@ -1,7 +1,28 @@
 # Browsing a repository
 
-Two read-only routes feed a repository landing page: a folder listing and a summary. Both need `read`. Both take
-an optional `branch` (the default branch when omitted); there is no other revision parameter yet.
+Two read-only routes feed a repository landing page: a folder listing and a summary. Both need `read`. Like the file list,
+file content and history, both read at the default branch unless the request names a branch, a tag or a commit (see
+[Reading at a branch, tag or commit](#reading-at-a-branch-tag-or-commit)).
+
+## Reading at a branch, tag or commit
+
+`tree`, `files`, `content`, `summary`, `history` and `history/authors` take either of two query parameters:
+
+- `branch=<name>`: a branch only; `404 branch_not_found` for anything else, the tag of the same name included.
+- `ref=<name>`: a branch, a tag or a commit, tried in that order: a branch of that name, else a tag of that name, else a full
+  commit id or an abbreviation of at least 4 hex digits. So a branch hides a tag of the same name, and a tag hides a commit
+  abbreviation it spells. `404 ref_not_found` when nothing matches, `400 ambiguous_commit` for an abbreviation of several commits.
+
+Giving both is `400 invalid_request`; giving neither reads the default branch. Every JSON response says what was read in `ref`:
+`kind` (`branch`, `tag` or `commit`), `name` (the branch or tag name, or the full commit id) and `commit` (the full id of the commit
+read, null only for a default branch with no commits), so a client can show "viewing tag v1.0" and build a link that stays put
+by passing `commit` back as `ref`. `content` returns bytes, so it reports the same in the `X-Pyn-Ref-Kind` and `X-Pyn-Ref-Commit`
+headers.
+
+A tag or a commit is read-only: the listings show no locks there (a lock belongs to a path on the branches, not to a past commit),
+and locking, checking in and restoring stay branch-only. The [summary](#summary)'s `locks` and `activity` are repository-wide at
+any `ref`. A read at a tag or commit applies the policy (`.pyn/pyn.toml`) of that commit, as a branch other than the default
+does.
 
 ## Folder listing
 
@@ -28,8 +49,8 @@ nothing yet does not make a folder `mixed`.
 ## Summary
 
 `GET /v1/repos/{owner}/{name}/summary?activity=<n>&branch=<name>` returns what a landing page's side panel needs. `branch` (the default
-branch when omitted; `404 branch_not_found` for an unknown one) picks the branch `files`, `exclusive_files`, `shared_files` and
-`updated_at` describe; `default_branch`, `branch_count`, `locks` and `activity` are repository-wide:
+branch when omitted; `404 branch_not_found` for an unknown one), or `ref` for a branch, tag or commit, picks what `files`,
+`exclusive_files`, `shared_files` and `updated_at` describe; `default_branch`, `branch_count`, `locks` and `activity` are repository-wide:
 
 - `default_branch` and `branch_count`: the default branch's name (`main`) and how many [branches](branches.md) the repository has.
   Tags are not counted.
@@ -69,8 +90,8 @@ Watchers, forks and tags do not exist on the server and are not reported.
 | `before` | the previous page's `next_cursor`; omit for the first page. Not parsable is `400 invalid_request` |
 
 `author`, `since` and `until` apply to the repository-wide mode and combine with `filter` (all must hold); with `path` they are
-`400 invalid_request`. `GET /v1/repos/{owner}/{name}/history/authors?branch=` needs `read` and answers `{ authors }`, the sorted
-distinct authors of the revisions the branch contains, for a filter control to offer. On a pyn server, `pyn log --author`,
+`400 invalid_request`. `GET /v1/repos/{owner}/{name}/history/authors?branch=` (or `?ref=`) needs `read` and answers `{ authors, ref }`,
+the sorted distinct authors of the revisions the branch, tag or commit contains, for a filter control to offer. On a pyn server, `pyn log --author`,
 `--since` and `--until` select commits instead (see [commits](commits.md#filtering-commits)); the revision filters are an API
 feature for clients that list revisions.
 
@@ -92,7 +113,7 @@ and never shift later pages. A cursor that does not parse is `400 invalid_reques
 
 ## File content
 
-`GET /v1/repos/{owner}/{name}/content?path=<file>` returns a file's bytes at the branch head, or at one `revision` (`branch` as
+`GET /v1/repos/{owner}/{name}/content?path=<file>` returns a file's bytes at the branch head, or at one `revision` (`branch` or `ref` as
 above; a single `Range: bytes=` header is honoured, see [storage](storage.md)). The `Content-Type` is guessed from the file
 name against a fixed allowlist, never from the bytes:
 
@@ -121,3 +142,10 @@ path lists the repository's, newest first, with a `PATH` column after `MESSAGE`;
 The `MESSAGE` column holds the message's subject (its first paragraph on one line); when a message has a body, the body follows its row, indented by four spaces, as the `commit` views of git do (see [commit messages](commits.md#commit-messages)). `pyn log --oneline` lists commits, one line each: the abbreviated hash and the subject. In a workspace with a [local store](workspace.md#the-local-store), `pyn log` lists the unpublished local commits first, with `local` as the `REV`.
 
 `pyn ls [path]` prints the listing and `pyn summary` the summary, as tables in the format described in [workspace](workspace.md#listing-output).
+
+On a pyn server, `--ref <ref>` reads at a branch, tag or commit as the `ref` parameter does: `pyn ls [path] --ref v1.0` lists a
+folder at a tag, and `pyn log [path] --ref v1.0` lists the revisions it contains (with `--commits` or a format, the commits it
+contains; it does not combine with a revision range, and leaves out the unpublished local commits). `pyn show <branch or tag>`
+shows the commit the name points at, and `pyn show <rev>:<path>` prints a file's bytes at a branch, tag or commit (`HEAD` is the
+workspace's branch, and `HEAD~N` and other commit forms resolve first). A git home reads at a revision with git's own syntax, so
+`pyn log --ref` is refused there.
