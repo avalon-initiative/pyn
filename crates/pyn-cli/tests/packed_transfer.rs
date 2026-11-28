@@ -1,0 +1,146 @@
+//! Clone, push, fetch and pull over packed transfer, and the same over the JSON routes against a server that does not
+//! offer it.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+
+use common::{Env, REPO, start, start_without_packed};
+
+/// Text that content-defined chunking cuts into several chunks.
+fn large_text(len: usize, seed: u64) -> String {
+    let mut x = seed;
+    (0..len)
+        .map(|_| {
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (b'a' + (x >> 59) as u8) as char
+        })
+        .collect()
+}
+
+fn clone(env: &Env, name: &str) -> PathBuf {
+    let ws = env.dir(name);
+    env.ok(
+        &env.dir("home"),
+        "alice",
+        &["clone", &env.source(REPO), ws.to_str().unwrap()],
+    );
+    ws.canonicalize().unwrap()
+}
+
+fn commit(env: &Env, ws: &Path, files: &[(&str, &str)], message: &str) {
+    for (path, text) in files {
+        let target = ws.join(path);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, text).unwrap();
+        env.ok(ws, "alice", &["add", path]);
+    }
+    env.ok(ws, "alice", &["commit", "-m", message]);
+}
+
+fn count(requests: &[String], wanted: &str) -> usize {
+    requests.iter().filter(|r| r.as_str() == wanted).count()
+}
+
+fn route(tail: &str) -> String {
+    format!("/v1/repos/{REPO}{tail}")
+}
+
+/// Pushes small and large files from one workspace, clones them into a second and pulls a change back, checking
+/// the content on each side; returns the requests each step made.
+fn round_trip(env: &Env) -> [Vec<String>; 3] {
+    env.seed("alice", "Docs/readme.txt", "hello\n", None);
+    let ws = clone(env, "first");
+    let big = large_text(6 << 20, 1546);
+    let small: Vec<(String, String)> = (0..40)
+        .map(|i| (format!("Source/f{i:02}.txt"), format!("file {i}\n")))
+        .collect();
+    let mut files: Vec<(&str, &str)> = small
+        .iter()
+        .map(|(p, t)| (p.as_str(), t.as_str()))
+        .collect();
+    files.push(("Source/big.txt", &big));
+    commit(env, &ws, &files, "many files");
+    env.take_requests();
+    let out = env.ok(&ws, "alice", &["push"]);
+    assert!(out.contains("main -> main"), "{out}");
+    let pushed = env.take_requests();
+
+    let other = clone(env, "second");
+    let cloned = env.take_requests();
+    for (path, text) in &small {
+        assert_eq!(std::fs::read_to_string(other.join(path)).unwrap(), *text);
+    }
+    assert!(std::fs::read_to_string(other.join("Source/big.txt")).unwrap() == big);
+    assert_eq!(
+        std::fs::read_to_string(other.join("Docs/readme.txt")).unwrap(),
+        "hello\n"
+    );
+    let status = env.ok(&other, "alice", &["status"]);
+    assert!(status.contains("everything is up to date"), "{status}");
+
+    commit(env, &other, &[("Source/f00.txt", "changed\n")], "change");
+    env.ok(&other, "alice", &["push"]);
+    env.take_requests();
+    let out = env.ok(&ws, "alice", &["pull"]);
+    assert!(!out.contains("Already up to date"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(ws.join("Source/f00.txt")).unwrap(),
+        "changed\n"
+    );
+    [pushed, cloned, env.take_requests()]
+}
+
+#[test]
+fn clone_push_and_pull_use_one_pack_each_and_chunks_for_large_files() {
+    let env = start();
+    let [pushed, cloned, pulled] = round_trip(&env);
+
+    assert_eq!(
+        count(&pushed, &format!("POST {}", route("/push/packed"))),
+        1
+    );
+    assert_eq!(count(&pushed, &format!("POST {}", route("/push"))), 0);
+    assert_eq!(count(&pushed, &format!("PUT {}", route("/objects"))), 0);
+    assert!(count(&pushed, &format!("PUT {}", route("/objects/chunk"))) > 1);
+    assert_eq!(
+        count(&pushed, &format!("POST {}", route("/objects/assemble"))),
+        0,
+        "the pack carries the assembly"
+    );
+
+    assert_eq!(
+        count(&cloned, &format!("POST {}", route("/fetch/packed"))),
+        1
+    );
+    assert_eq!(
+        count(&cloned, &format!("GET {}", route("/content"))),
+        1,
+        "only the large file is downloaded on its own: {cloned:?}"
+    );
+
+    assert_eq!(
+        count(&pulled, &format!("POST {}", route("/fetch/packed"))),
+        1
+    );
+    assert_eq!(count(&pulled, &format!("POST {}", route("/fetch"))), 0);
+}
+
+#[test]
+fn against_a_server_without_packed_transfer_the_json_routes_are_used() {
+    let env = start_without_packed();
+    let [pushed, cloned, pulled] = round_trip(&env);
+    let all: Vec<_> = pushed.iter().chain(&cloned).chain(&pulled).collect();
+    assert!(all.iter().all(|r| !r.ends_with("/packed")), "{all:?}");
+
+    assert_eq!(count(&pushed, &format!("POST {}", route("/push"))), 1);
+    assert!(count(&pushed, &format!("PUT {}", route("/objects"))) >= 40);
+    assert_eq!(
+        count(&cloned, &format!("GET {}", route("/content"))),
+        42,
+        "one download per file"
+    );
+    assert_eq!(count(&pulled, &format!("POST {}", route("/fetch"))), 1);
+}

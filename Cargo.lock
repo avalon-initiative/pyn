@@ -2338,6 +2338,7 @@ dependencies = [
  "pyn-hash",
  "pyn-merge",
  "pyn-object",
+ "pyn-pack",
  "pyn-postgres",
  "pyn-proto",
  "pyn-s3",
