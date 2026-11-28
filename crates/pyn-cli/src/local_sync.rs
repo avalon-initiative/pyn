@@ -53,6 +53,9 @@ impl std::fmt::Display for LockRejected {
 
 impl std::error::Error for LockRejected {}
 
+/// Each fetched branch and its head on the server.
+pub(crate) type Heads = BTreeMap<String, Option<String>>;
+
 pub struct Fetched {
     pub previous: Option<ObjectId>,
     pub head: Option<ObjectId>,
@@ -242,7 +245,7 @@ impl LocalStore {
         remote: &dyn Backend,
         branches: &[String],
         haves: Vec<String>,
-    ) -> Result<BTreeMap<String, Option<String>>> {
+    ) -> Result<Heads> {
         let (mut cursor, mut heads) = (None, BTreeMap::new());
         loop {
             let page = remote.fetch_page(&api::FetchRequest {
@@ -268,7 +271,7 @@ impl LocalStore {
         &self,
         api: &Api,
         request: &api::PackedFetchRequest,
-    ) -> Result<(BTreeMap<String, Option<String>>, Option<String>)> {
+    ) -> Result<(Heads, Option<String>)> {
         let (meta, pack) = packed::fetch(api, request)?;
         let objects = self.repo().objects();
         for frame in pack {
@@ -308,7 +311,7 @@ impl LocalStore {
     /// Moves the remote-tracking ref of each fetched branch, and creates the `current` local branch if it is missing.
     pub(crate) fn move_fetched(
         &self,
-        heads: BTreeMap<String, Option<String>>,
+        heads: Heads,
         current: &str,
     ) -> Result<Vec<(String, Fetched)>> {
         let refs = self.repo().refs();
