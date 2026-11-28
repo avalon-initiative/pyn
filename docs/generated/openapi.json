@@ -8172,7 +8172,7 @@
             }
           },
           "409": {
-            "description": "lock_held, lock_limit_reached, stale_base, or base_not_on_branch for a base_commit outside the branch's history",
+            "description": "lock_held, lock_limit_reached or stale_base",
             "content": {
               "application/json": {
                 "schema": {
@@ -15731,7 +15731,7 @@
               "string",
               "null"
             ],
-            "description": "The commit the caller's copy is based on (full id or a unique prefix). It must be in the branch's history, and\nthe path's revision there must be the branch's current one (`stale_base` otherwise). Omit if the caller has no\ncopy."
+            "description": "The commit the caller's copy is based on (full id or a unique prefix), on any branch: the path's revision there\nmust be the locking branch's current one (`stale_base` otherwise). Omit if the caller has no copy."
           },
           "base_revision": {
             "type": [

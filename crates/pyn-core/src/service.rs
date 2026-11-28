@@ -881,8 +881,8 @@ impl RepoService {
         self.take_lock(path, user.into()).await
     }
 
-    /// Like `checkout_on`, with the base taken from history: the path's revision at `commit`, which must be in the
-    /// branch's history, must be the branch's current one (no file on both sides counts as the same).
+    /// Like `checkout_on`, with the base taken from history: the path's revision at `commit`, on any branch, must be
+    /// the branch's current one (no file on both sides counts as the same).
     pub async fn checkout_from<'a>(
         &self,
         branch: &str,
@@ -894,16 +894,6 @@ impl RepoService {
         self.ensure_lockable(branch, path).await?;
         if self.meta.get_commit(&self.repo, commit).await?.is_none() {
             return Err(PynError::CommitNotFound(commit.to_hex()));
-        }
-        let on_branch = match self.head_of(branch).await? {
-            Some(tip) => self.meta.is_ancestor(&self.repo, commit, &tip).await?,
-            None => false,
-        };
-        if !on_branch {
-            return Err(PynError::BaseNotOnBranch {
-                commit: commit.to_hex(),
-                branch: branch.to_string(),
-            });
         }
         let base = self.meta.revision_at(&self.repo, commit, path).await?;
         base.iter().try_for_each(Revision::verify)?;

@@ -220,10 +220,13 @@ async fn a_lock_names_the_commit_its_copy_is_based_on() {
         .await
         .unwrap();
     assert!(r.status().is_success(), "{}", r.status());
+    // A commit only feat has, holding main's current revision of the path.
     let on_feat = put("Source/a.cpp", "a", None, "feat").await;
     assert_eq!(
-        lock(serde_json::json!({"path": map, "base_commit": on_feat})).await,
-        (StatusCode::CONFLICT, "base_not_on_branch".to_string())
+        lock(serde_json::json!({"path": map, "base_commit": on_feat}))
+            .await
+            .0,
+        StatusCode::OK
     );
 
     assert_eq!(

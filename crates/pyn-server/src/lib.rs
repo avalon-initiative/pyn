@@ -734,7 +734,6 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::ForkLimitReached { .. }
         | PynError::RepoStorageLimitReached { .. }
         | PynError::StaleBase { .. }
-        | PynError::BaseNotOnBranch { .. }
         | PynError::LockRequired(_)
         | PynError::NotLocked(_)
         | PynError::UserExists(_)
@@ -1087,7 +1086,7 @@ async fn list_locks(
 
 #[utoipa::path(post, path = "/v1/repos/{owner}/{name}/checkout", params(RepoAddress), request_body = api::CheckoutRequest, responses(
     (status = 200, body = api::Lock),
-    (status = 409, body = api::ErrorBody, description = "lock_held, lock_limit_reached, stale_base, or base_not_on_branch for a base_commit outside the branch's history"),
+    (status = 409, body = api::ErrorBody, description = "lock_held, lock_limit_reached or stale_base"),
     (status = 400, body = api::ErrorBody, description = "not_exclusive (under the branch's effective policy), invalid_path or ambiguous_commit"),
     (status = 404, body = api::ErrorBody, description = "branch_not_found, or commit_not_found for an unknown base_commit"),
 ))]

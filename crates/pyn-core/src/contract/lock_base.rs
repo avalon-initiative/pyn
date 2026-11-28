@@ -108,7 +108,7 @@ pub async fn a_merge_that_keeps_a_branchs_older_version_moves_the_base_to_the_me
     granted_and_released(&h, "feature", &f1.id).await;
 }
 
-pub async fn a_lock_from_a_commit_the_branch_does_not_have_is_refused(store: Store) {
+pub async fn a_lock_from_another_branchs_commit_compares_its_revision(store: Store) {
     let h = harness(store);
     let (files, base) = seeded(&h).await;
     let mut on_feature = files.clone();
@@ -124,18 +124,60 @@ pub async fn a_lock_from_a_commit_the_branch_does_not_have_is_refused(store: Sto
     let err = lock_from(&h, "main", "carol", &local.id).await.unwrap_err();
     assert!(matches!(err, PynError::CommitNotFound(_)), "{err}");
     assert_eq!(err.code(), "commit_not_found");
-
-    // Another branch's commit is not a version of this branch, even with the same revision of the path.
-    let err = lock_from(&h, "main", "carol", &f1.id).await.unwrap_err();
-    assert!(
-        matches!(err, PynError::BaseNotOnBranch { ref commit, ref branch }
-            if *commit == f1.id.to_hex() && branch == "main"),
-        "{err}"
-    );
-    assert_eq!(err.code(), "base_not_on_branch");
     assert!(h.svc.locks().await.unwrap().is_empty());
 
-    // The branch the commit is on takes it.
+    // A commit only feature has, with main's current revision of the path.
+    granted_and_released(&h, "main", &f1.id).await;
     granted_and_released(&h, "feature", &f1.id).await;
-    granted_and_released(&h, "feature", &base.id).await;
+
+    // Main moves on: feature's revision is older than main's.
+    server_moved(&h, &files, &base).await;
+    stale(&h, "main", &f1.id, 1, 2).await;
+    granted_and_released(&h, "feature", &f1.id).await;
+}
+
+pub async fn a_deleted_or_not_yet_added_path_is_a_base_like_any_other(store: Store) {
+    let h = harness(store);
+    let (map, a) = (path(E), "Source/a.cpp");
+    let mut files = super::push::Files::new();
+    set(&mut files, a, blob(&h, "a\n").await);
+    let c0 = build(&files, None, "before the map", 1);
+    push(&h, "alice", &[&c0]).await.unwrap();
+
+    lock_from(&h, "main", "alice", &c0.id).await.unwrap();
+    set(&mut files, E, blob(&h, "e0").await);
+    let c1 = build(&files, Some(c0.id), "add the map", 2);
+    push(&h, "alice", &[&c1]).await.unwrap();
+    // The base commit predates the path, the branch has it.
+    let err = lock_from(&h, "main", "carol", &c0.id).await.unwrap_err();
+    assert!(
+        matches!(
+            err,
+            PynError::StaleBase {
+                expected: None,
+                actual: Some(RevisionId(1)),
+                ..
+            }
+        ),
+        "{err}"
+    );
+
+    lock_from(&h, "main", "alice", &c1.id).await.unwrap();
+    files.remove(E);
+    let c2 = build(&files, Some(c1.id), "delete the map", 3);
+    push(&h, "alice", &[&c2]).await.unwrap();
+    assert!(h.svc.revision_on("main", &map).await.unwrap().is_none());
+    // Present at the base commit, deleted on the branch.
+    stale(&h, "main", &c1.id, 1, 2).await;
+    // No file on either side, whether never added or deleted.
+    granted_and_released(&h, "main", &c0.id).await;
+    granted_and_released(&h, "main", &c2.id).await;
+
+    lock_from(&h, "main", "alice", &c2.id).await.unwrap();
+    set(&mut files, E, blob(&h, "e again").await);
+    let c3 = build(&files, Some(c2.id), "add it back", 4);
+    push(&h, "alice", &[&c3]).await.unwrap();
+    // Deleted at the base commit, present on the branch.
+    stale(&h, "main", &c2.id, 2, 3).await;
+    granted_and_released(&h, "main", &c3.id).await;
 }

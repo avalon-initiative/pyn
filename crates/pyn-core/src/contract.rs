@@ -3595,7 +3595,8 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_from_an_older_commit_passes_only_if_the_path_is_unchanged_since);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_restore_of_an_older_version_is_a_new_head_to_lock_from);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_that_keeps_a_branchs_older_version_moves_the_base_to_the_merge);
-        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_from_a_commit_the_branch_does_not_have_is_refused);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_from_another_branchs_commit_compares_its_revision);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deleted_or_not_yet_added_path_is_a_base_like_any_other);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; shared_paths_cannot_be_checked_out_and_reject_stale_checkins);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; release_is_holder_only);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; checkin_of_unknown_content_is_refused);

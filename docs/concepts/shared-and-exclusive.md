@@ -38,15 +38,16 @@ repository.
 The server is the only enforcer. Committing an exclusive path is rejected unless the caller holds a live lock and the change is
 based on the current head, whichever client sent it. The base is checked when the lock is taken: the lock request names
 the commit the client's copy is based on (`base_commit`), and the server works out the path's revision at that commit from its
-own history. The lock is refused with `stale_base` unless that is the branch's current revision of the path; a path no file
-has on either side (never added, or deleted) counts as the same. For a local commit the CLI names the newest server commit the
+own history. The commit may be on any branch, since a path has one lock across branches. The lock is refused with
+`stale_base` unless that revision is the locking branch's current revision of the path; a path no file has on either side
+(never added, or deleted) counts as the same. For a local commit the CLI names the newest server commit the
 local work has taken in, so a local version of an older revision is refused. In a pushed merge, an exclusive path both sides
 changed is accepted only under the pusher's lock, as the person's resolution
 ([merges pushed from a local store](merging.md#merges-pushed-from-a-local-store)); pushed merges are not checked again. The
 read-only bit on disk is a convenience that stops an editor saving the file in the first place; deleting it does not skip the
 lock, it only means the rejection comes at commit time instead of save time. A rejected change leaves nothing behind.
 
-The base is a revision of the branch, compared by revision, not by content. So the rollback cases go as follows:
+The base is compared by revision, not by content. So the rollback cases go as follows:
 
 | Case | Lock from | Result |
 | --- | --- | --- |
@@ -58,7 +59,10 @@ The base is a revision of the branch, compared by revision, not by content. So t
 | A reset to an older commit | A commit at or after the path's current revision | Granted: the path did not change since. |
 | | A commit before the path's current revision | `stale_base`: update (or pull) first. |
 | A commit the server does not know (never pushed) | | `commit_not_found` (404): the server cannot tell which revision it holds. |
-| A commit on another branch, not in this branch's history | | `base_not_on_branch` (409), even when the revision matches: lock from a commit of the branch the lock is for. |
+| A commit on another branch | One whose revision of the path is the locking branch's current one | Granted. |
+| | One whose revision of the path is older, or any other | `stale_base`. |
+| A deleted or not yet added path | A commit without the file, the branch without it either | Granted. |
+| | A commit without the file, the branch with it (or the reverse) | `stale_base`. |
 
 A request without `base_commit` may still name the revision itself (`base_revision`, which must be the branch's current
 one); that form is deprecated and kept only for older clients.
