@@ -696,12 +696,32 @@ fn relay(mut conn: TcpStream, upstream: &str, tamper: &AtomicBool) {
         }
         body = serde_json::to_vec(&json).unwrap();
     }
+    if path.ends_with("/fetch/packed") && tamper.load(Ordering::SeqCst) {
+        body = tampered_pack(&body);
+    }
     let _ = write!(
         conn,
         "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
         body.len()
     );
     let _ = conn.write_all(&body);
+}
+
+/// The pack with the last byte of its first tree flipped, under the tree's own id.
+fn tampered_pack(pack: &[u8]) -> Vec<u8> {
+    let mut raw = zstd::decode_all(&pack[8..]).unwrap();
+    let (mut at, mut done) = (0, false);
+    while !done && raw[at] != 0 {
+        let len = u32::from_le_bytes(raw[at + 33..at + 37].try_into().unwrap()) as usize;
+        if raw[at] == 2 && len > 0 {
+            raw[at + 37 + len - 1] ^= 1;
+            done = true;
+        }
+        at += 37 + len;
+    }
+    let mut out = pack[..8].to_vec();
+    out.extend(zstd::encode_all(raw.as_slice(), 3).unwrap());
+    out
 }
 
 #[test]
