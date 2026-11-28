@@ -717,6 +717,29 @@ pub struct FilePage {
     /// Pass as `after` to fetch the next page; null on the last page.
     #[schema(required = true)]
     pub next_after: Option<String>,
+    /// What the read was made at: the `ref` or `branch` asked for, resolved.
+    #[serde(rename = "ref")]
+    pub at: ReadRef,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum RefKind {
+    Branch,
+    Tag,
+    Commit,
+}
+
+/// A read target: a `ref` resolves to a branch, else a tag, else a commit id or unique abbreviation. Only a branch has
+/// locks and takes writes; a tag or a commit is read-only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ReadRef {
+    pub kind: RefKind,
+    /// The branch or tag name, or the full commit id.
+    pub name: String,
+    /// The full id of the commit read, for a stable link; null only for a default branch with no commits.
+    #[schema(required = true)]
+    pub commit: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -755,6 +778,9 @@ pub struct TreeListing {
     pub path: String,
     /// Folders first, then files, each by name.
     pub entries: Vec<TreeEntry>,
+    /// What the read was made at: the `ref` or `branch` asked for, resolved.
+    #[serde(rename = "ref")]
+    pub at: ReadRef,
 }
 
 /// A file or lock event from the audit log.
@@ -788,6 +814,9 @@ pub struct RepoSummary {
     pub locks: Vec<Lock>,
     /// Newest first.
     pub activity: Vec<ActivityEntry>,
+    /// What `files`, `exclusive_files`, `shared_files` and `updated_at` describe: the `ref` or `branch` asked for, resolved.
+    #[serde(rename = "ref")]
+    pub at: ReadRef,
 }
 
 /// The signed-in account, independent of any repository.
@@ -1923,6 +1952,9 @@ pub struct AuditEntry {
 pub struct HistoryAuthors {
     /// Account names as written in the revisions (what `author` filters on), sorted; a renamed account's older revisions keep its old name.
     pub authors: Vec<String>,
+    /// What the read was made at: the `ref` or `branch` asked for, resolved.
+    #[serde(rename = "ref")]
+    pub at: ReadRef,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -1932,6 +1964,9 @@ pub struct HistoryPage {
     /// Pass as `before` to fetch the next page (the next newer one with `path`, the next older one without); null on the last page.
     #[schema(required = true)]
     pub next_cursor: Option<String>,
+    /// What the read was made at: the `ref` or `branch` asked for, resolved.
+    #[serde(rename = "ref")]
+    pub at: ReadRef,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -2492,6 +2527,10 @@ pub struct ErrorBody {
 pub const REVISION_HEADER: &str = "x-pyn-revision";
 /// Carries the content's git blob id on `GET .../content`, so a client can verify what it downloaded.
 pub const CONTENT_HASH_HEADER: &str = "x-pyn-content";
+/// On `GET .../content`: `branch`, `tag` or `commit`, what the read resolved to (a `ReadRef`'s `kind`).
+pub const REF_KIND_HEADER: &str = "x-pyn-ref-kind";
+/// On `GET .../content`: the full id of the commit the `ref` or `branch` resolved to.
+pub const REF_COMMIT_HEADER: &str = "x-pyn-ref-commit";
 
 /// Set on a successful response for a repository address that only a rename keeps alive; its value is the
 /// repository's current `owner/name`, so a client can update its remote.

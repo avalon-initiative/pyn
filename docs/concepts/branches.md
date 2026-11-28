@@ -134,6 +134,8 @@ Tags tab, a releases list and the file view at a tag read them.
 - Creating and deleting a tag need the `checkin` permission, like a branch; listing and reading need `read` (a public
   repository answers without credentials). A frozen owner refuses both writes.
 - A branch can be started at a tag (`POST .../branches` with the tag's name as `start`), and so can another tag.
+- The browsing routes read at a tag with `ref=<tag>` (a branch of the same name comes first; see
+  [browsing](browsing.md#reading-at-a-branch-tag-or-commit)); a tag is read-only there, with no locks shown.
 - A tag goes with its repository when it is deleted.
 
 ### Tags in the API

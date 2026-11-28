@@ -59,6 +59,14 @@ impl Api {
         }
     }
 
+    /// `req` read at `at` (a branch, tag or commit) when given, otherwise on the workspace's branch.
+    pub fn at_ref(&self, req: Call, at: Option<&str>) -> Call {
+        match at {
+            Some(r) => req.query(&[("ref", r)]),
+            None => self.on_branch(req),
+        }
+    }
+
     pub fn send(&self, call: Call) -> Result<Reply> {
         let reply = ok(self.transport.send(call)?)?;
         crate::account::note_moved(self, &reply);

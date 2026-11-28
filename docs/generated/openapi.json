@@ -8546,6 +8546,15 @@
             }
           },
           {
+            "name": "ref",
+            "in": "query",
+            "description": "a branch, tag or commit id (or unique abbreviation) whose revision is read when no revision is given, tried in that order; excludes branch",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "download",
             "in": "query",
             "description": "when present (any value, `download=1` by convention), the response carries `Content-Disposition: attachment` with the file's name",
@@ -8578,8 +8587,18 @@
               }
             }
           },
+          "400": {
+            "description": "invalid_request for ref with branch, ambiguous_commit for a ref abbreviating several commits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "404": {
-            "description": "revision_not_found or branch_not_found",
+            "description": "revision_not_found, branch_not_found or ref_not_found",
             "content": {
               "application/json": {
                 "schema": {
@@ -8798,6 +8817,15 @@
             }
           },
           {
+            "name": "ref",
+            "in": "query",
+            "description": "a branch, tag or commit id (or unique abbreviation) to read at, tried in that order; excludes branch",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "after",
             "in": "query",
             "description": "return paths after this one",
@@ -8827,8 +8855,18 @@
               }
             }
           },
+          "400": {
+            "description": "invalid_request for ref with branch, ambiguous_commit for an abbreviation of several commits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "404": {
-            "description": "branch_not_found",
+            "description": "branch_not_found, or ref_not_found when ref names no branch, tag or commit",
             "content": {
               "application/json": {
                 "schema": {
@@ -9087,6 +9125,15 @@
             }
           },
           {
+            "name": "ref",
+            "in": "query",
+            "description": "a branch, tag or commit id (or unique abbreviation) to read at, tried in that order; excludes branch",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "path",
             "in": "query",
             "description": "one path's revisions, oldest first, paged; excludes filter",
@@ -9165,7 +9212,7 @@
             }
           },
           "400": {
-            "description": "invalid_request for a bad filter, cursor or timestamp, path combined with filter, or path combined with author, since or until",
+            "description": "invalid_request for a bad filter, cursor or timestamp, path combined with filter, path combined with author, since or until, or ref with branch; ambiguous_commit for a ref abbreviating several commits",
             "content": {
               "application/json": {
                 "schema": {
@@ -9175,7 +9222,7 @@
             }
           },
           "404": {
-            "description": "branch_not_found",
+            "description": "branch_not_found, or ref_not_found when ref names no branch, tag or commit",
             "content": {
               "application/json": {
                 "schema": {
@@ -9220,6 +9267,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "ref",
+            "in": "query",
+            "description": "a branch, tag or commit id (or unique abbreviation) to read at, tried in that order; excludes branch",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -9232,8 +9288,18 @@
               }
             }
           },
+          "400": {
+            "description": "invalid_request for ref with branch, ambiguous_commit for an abbreviation of several commits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "404": {
-            "description": "branch_not_found",
+            "description": "branch_not_found, or ref_not_found when ref names no branch, tag or commit",
             "content": {
               "application/json": {
                 "schema": {
@@ -12442,6 +12508,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "ref",
+            "in": "query",
+            "description": "a branch, tag or commit id (or unique abbreviation) to read at, tried in that order; excludes branch",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -12454,8 +12529,18 @@
               }
             }
           },
+          "400": {
+            "description": "invalid_request for ref with branch, ambiguous_commit for an abbreviation of several commits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "404": {
-            "description": "branch_not_found",
+            "description": "branch_not_found, or ref_not_found when ref names no branch, tag or commit",
             "content": {
               "application/json": {
                 "schema": {
@@ -12973,6 +13058,15 @@
             }
           },
           {
+            "name": "ref",
+            "in": "query",
+            "description": "a branch, tag or commit id (or unique abbreviation) to read at, tried in that order; excludes branch",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "path",
             "in": "query",
             "description": "folder to list; the root if omitted or empty",
@@ -12993,7 +13087,7 @@
             }
           },
           "400": {
-            "description": "invalid_path, or the path is a file",
+            "description": "invalid_path, the path is a file, ref with branch, or ambiguous_commit for a ref abbreviating several commits",
             "content": {
               "application/json": {
                 "schema": {
@@ -13003,7 +13097,7 @@
             }
           },
           "404": {
-            "description": "path_not_found or branch_not_found",
+            "description": "path_not_found, branch_not_found or ref_not_found",
             "content": {
               "application/json": {
                 "schema": {
@@ -17133,7 +17227,8 @@
         "type": "object",
         "required": [
           "entries",
-          "next_after"
+          "next_after",
+          "ref"
         ],
         "properties": {
           "entries": {
@@ -17148,6 +17243,10 @@
               "null"
             ],
             "description": "Pass as `after` to fetch the next page; null on the last page."
+          },
+          "ref": {
+            "$ref": "#/components/schemas/ReadRef",
+            "description": "What the read was made at: the `ref` or `branch` asked for, resolved."
           }
         }
       },
@@ -17250,7 +17349,8 @@
         "type": "object",
         "description": "The accounts that wrote revisions on a branch, for a history author filter.",
         "required": [
-          "authors"
+          "authors",
+          "ref"
         ],
         "properties": {
           "authors": {
@@ -17259,6 +17359,10 @@
               "type": "string"
             },
             "description": "Account names as written in the revisions (what `author` filters on), sorted; a renamed account's older revisions keep its old name."
+          },
+          "ref": {
+            "$ref": "#/components/schemas/ReadRef",
+            "description": "What the read was made at: the `ref` or `branch` asked for, resolved."
           }
         }
       },
@@ -17266,7 +17370,8 @@
         "type": "object",
         "required": [
           "revisions",
-          "next_cursor"
+          "next_cursor",
+          "ref"
         ],
         "properties": {
           "next_cursor": {
@@ -17275,6 +17380,10 @@
               "null"
             ],
             "description": "Pass as `before` to fetch the next page (the next newer one with `path`, the next older one without); null on the last page."
+          },
+          "ref": {
+            "$ref": "#/components/schemas/ReadRef",
+            "description": "What the read was made at: the `ref` or `branch` asked for, resolved."
           },
           "revisions": {
             "type": "array",
@@ -20001,6 +20110,31 @@
           "default"
         ]
       },
+      "ReadRef": {
+        "type": "object",
+        "description": "A read target: a `ref` resolves to a branch, else a tag, else a commit id or unique abbreviation. Only a branch has\nlocks and takes writes; a tag or a commit is read-only.",
+        "required": [
+          "kind",
+          "name",
+          "commit"
+        ],
+        "properties": {
+          "commit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The full id of the commit read, for a stable link; null only for a default branch with no commits."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/RefKind"
+          },
+          "name": {
+            "type": "string",
+            "description": "The branch or tag name, or the full commit id."
+          }
+        }
+      },
       "ReadinessCheck": {
         "type": "object",
         "required": [
@@ -20073,6 +20207,14 @@
             }
           }
         }
+      },
+      "RefKind": {
+        "type": "string",
+        "enum": [
+          "branch",
+          "tag",
+          "commit"
+        ]
       },
       "RegisterPasskeyRequest": {
         "type": "object",
@@ -20591,7 +20733,8 @@
           "exclusive_files",
           "shared_files",
           "locks",
-          "activity"
+          "activity",
+          "ref"
         ],
         "properties": {
           "activity": {
@@ -20626,6 +20769,10 @@
               "$ref": "#/components/schemas/Lock"
             },
             "description": "Live locks with their holders, ordered by path."
+          },
+          "ref": {
+            "$ref": "#/components/schemas/ReadRef",
+            "description": "What `files`, `exclusive_files`, `shared_files` and `updated_at` describe: the `ref` or `branch` asked for, resolved."
           },
           "shared_files": {
             "type": "integer",
@@ -22332,7 +22479,8 @@
         "type": "object",
         "required": [
           "path",
-          "entries"
+          "entries",
+          "ref"
         ],
         "properties": {
           "entries": {
@@ -22345,6 +22493,10 @@
           "path": {
             "type": "string",
             "description": "The listed folder; empty for the root."
+          },
+          "ref": {
+            "$ref": "#/components/schemas/ReadRef",
+            "description": "What the read was made at: the `ref` or `branch` asked for, resolved."
           }
         }
       },

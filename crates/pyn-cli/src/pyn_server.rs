@@ -71,12 +71,7 @@ impl Backend for PynServer {
     }
 
     fn tree(&self, path: Option<&str>) -> Result<api::TreeListing> {
-        let api = &self.api;
-        let mut req = api.on_branch(api.get(&api.repo_route("/tree")?));
-        if let Some(p) = path {
-            req = req.query(&[("path", p)]);
-        }
-        api.send(req)?.json()
+        tree_at(&self.api, path, None)
     }
 
     fn head_commit(&self) -> Result<Option<String>> {
@@ -242,41 +237,11 @@ impl Backend for PynServer {
     }
 
     fn path_history(&self, path: &str) -> Result<Vec<api::Revision>> {
-        let api = &self.api;
-        let mut revs: Vec<api::Revision> = Vec::new();
-        let mut before: Option<String> = None;
-        loop {
-            let mut query = vec![("path", path.to_string()), ("limit", "200".to_string())];
-            query.extend(before.take().map(|b| ("before", b)));
-            let page: api::HistoryPage = api
-                .send(api.on_branch(api.get(&api.repo_route("/history")?).query(&query)))?
-                .json()?;
-            revs.extend(page.revisions);
-            before = page.next_cursor;
-            if before.is_none() {
-                return Ok(revs);
-            }
-        }
+        path_history_at(&self.api, path, None)
     }
 
     fn repo_history(&self, filter: Option<&str>, limit: usize) -> Result<Vec<api::Revision>> {
-        let api = &self.api;
-        let mut revs: Vec<api::Revision> = Vec::new();
-        let mut before: Option<String> = None;
-        while revs.len() < limit {
-            let mut query = vec![("limit", (limit - revs.len()).min(200).to_string())];
-            query.extend(filter.map(|f| ("filter", f.to_string())));
-            query.extend(before.take().map(|b| ("before", b)));
-            let page: api::HistoryPage = api
-                .send(api.on_branch(api.get(&api.repo_route("/history")?).query(&query)))?
-                .json()?;
-            revs.extend(page.revisions);
-            before = page.next_cursor;
-            if before.is_none() {
-                break;
-            }
-        }
-        Ok(revs)
+        repo_history_at(&self.api, filter, limit, None)
     }
 
     fn restore(&self, request: &api::RestoreRequest) -> Result<api::Revision> {
@@ -291,6 +256,81 @@ impl Backend for PynServer {
         )?
         .json()
     }
+}
+
+/// The folder listing at `at` (a branch, tag or commit), or on the workspace's branch.
+pub fn tree_at(api: &Api, path: Option<&str>, at: Option<&str>) -> Result<api::TreeListing> {
+    let mut req = api.at_ref(api.get(&api.repo_route("/tree")?), at);
+    if let Some(p) = path {
+        req = req.query(&[("path", p)]);
+    }
+    api.send(req)?.json()
+}
+
+/// What `at` names on the server: its kind and commit.
+pub fn resolve_ref(api: &Api, at: &str) -> Result<api::ReadRef> {
+    let req = api
+        .get(&api.repo_route("/files")?)
+        .query(&[("ref", at), ("limit", "1")]);
+    let page: api::FilePage = api.send(req)?.json()?;
+    Ok(page.at)
+}
+
+/// A file's bytes at `at`, written to `out`.
+pub fn read_at(
+    api: &Api,
+    path: &str,
+    at: Option<&str>,
+    out: &mut dyn std::io::Write,
+) -> Result<()> {
+    let req = api
+        .get(&api.repo_route("/content")?)
+        .query(&[("path", path)]);
+    api.send(api.at_ref(req, at))?.copy_to(out)?;
+    Ok(())
+}
+
+/// A path's revisions, oldest first, in the history `at` contains.
+pub fn path_history_at(api: &Api, path: &str, at: Option<&str>) -> Result<Vec<api::Revision>> {
+    let mut revs: Vec<api::Revision> = Vec::new();
+    let mut before: Option<String> = None;
+    loop {
+        let mut query = vec![("path", path.to_string()), ("limit", "200".to_string())];
+        query.extend(before.take().map(|b| ("before", b)));
+        let page: api::HistoryPage = api
+            .send(api.at_ref(api.get(&api.repo_route("/history")?).query(&query), at))?
+            .json()?;
+        revs.extend(page.revisions);
+        before = page.next_cursor;
+        if before.is_none() {
+            return Ok(revs);
+        }
+    }
+}
+
+/// Newest-first revisions across the history `at` contains, up to `limit`.
+pub fn repo_history_at(
+    api: &Api,
+    filter: Option<&str>,
+    limit: usize,
+    at: Option<&str>,
+) -> Result<Vec<api::Revision>> {
+    let mut revs: Vec<api::Revision> = Vec::new();
+    let mut before: Option<String> = None;
+    while revs.len() < limit {
+        let mut query = vec![("limit", (limit - revs.len()).min(200).to_string())];
+        query.extend(filter.map(|f| ("filter", f.to_string())));
+        query.extend(before.take().map(|b| ("before", b)));
+        let page: api::HistoryPage = api
+            .send(api.at_ref(api.get(&api.repo_route("/history")?).query(&query), at))?
+            .json()?;
+        revs.extend(page.revisions);
+        before = page.next_cursor;
+        if before.is_none() {
+            break;
+        }
+    }
+    Ok(revs)
 }
 
 #[cfg(test)]
@@ -312,7 +352,11 @@ mod tests {
                 })
             })
             .collect();
-        serde_json::json!({"revisions": revs, "next_cursor": next}).to_string()
+        serde_json::json!({
+            "revisions": revs, "next_cursor": next,
+            "ref": {"kind": "branch", "name": "main", "commit": "c"},
+        })
+        .to_string()
     }
 
     #[test]

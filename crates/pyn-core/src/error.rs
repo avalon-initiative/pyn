@@ -124,6 +124,8 @@ pub enum PynError {
     InvalidBranchName(String),
     #[error("the repository has no tag {0}")]
     TagNotFound(String),
+    #[error("{0} is not a branch, a tag or a commit of the repository")]
+    RefNotFound(String),
     #[error("a tag named {0} already exists, or is a folder of one that does")]
     TagExists(String),
     #[error(
@@ -468,6 +470,7 @@ impl PynError {
             Self::BranchExists(_) => "branch_exists",
             Self::InvalidBranchName(_) => "invalid_branch_name",
             Self::TagNotFound(_) => "tag_not_found",
+            Self::RefNotFound(_) => "ref_not_found",
             Self::TagExists(_) => "tag_exists",
             Self::InvalidTagName(_) => "invalid_tag_name",
             Self::BranchNotMerged(_) => "branch_not_merged",
