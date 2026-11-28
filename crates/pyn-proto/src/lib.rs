@@ -518,7 +518,14 @@ pub struct MergeReport {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CheckoutRequest {
     pub path: String,
-    /// Revision the caller's copy is at (omit if none); must equal the head.
+    /// The commit the caller's copy is based on (full id or a unique prefix). It must be in the branch's history, and
+    /// the path's revision there must be the branch's current one (`stale_base` otherwise). Omit if the caller has no
+    /// copy.
+    #[serde(default)]
+    pub base_commit: Option<String>,
+    /// Deprecated: send `base_commit`. Without it, the revision the caller's copy is at (omit if none); must equal the
+    /// head. Ignored when `base_commit` is set.
+    #[schema(deprecated)]
     pub base_revision: Option<u64>,
     /// The branch the lock is for: the path must be exclusive under that branch's effective policy. The default
     /// branch if omitted.

@@ -868,11 +868,7 @@ impl RepoService {
         base: Option<RevisionId>,
     ) -> Result<Lock> {
         self.ensure_writable().await?;
-        if self.rules_on(branch).await?.mode_for(path) != Mode::Exclusive
-            && self.mode_for(path) != Mode::Exclusive
-        {
-            return Err(PynError::NotExclusive(path.clone()));
-        }
+        self.ensure_lockable(branch, path).await?;
         let head = self.pointer_on(branch, path).await?.map(|r| r.id);
         let base = self.effective_base(branch, path, base).await?;
         if head != base {
@@ -883,6 +879,55 @@ impl RepoService {
             });
         }
         self.take_lock(path, user.into()).await
+    }
+
+    /// Like `checkout_on`, with the base taken from history: the path's revision at `commit`, which must be in the
+    /// branch's history, must be the branch's current one (no file on both sides counts as the same).
+    pub async fn checkout_from<'a>(
+        &self,
+        branch: &str,
+        path: &RepoPath,
+        user: impl Into<Actor<'a>>,
+        commit: &ObjectId,
+    ) -> Result<Lock> {
+        self.ensure_writable().await?;
+        self.ensure_lockable(branch, path).await?;
+        if self.meta.get_commit(&self.repo, commit).await?.is_none() {
+            return Err(PynError::CommitNotFound(commit.to_hex()));
+        }
+        let on_branch = match self.head_of(branch).await? {
+            Some(tip) => self.meta.is_ancestor(&self.repo, commit, &tip).await?,
+            None => false,
+        };
+        if !on_branch {
+            return Err(PynError::BaseNotOnBranch {
+                commit: commit.to_hex(),
+                branch: branch.to_string(),
+            });
+        }
+        let base = self.meta.revision_at(&self.repo, commit, path).await?;
+        base.iter().try_for_each(Revision::verify)?;
+        let head = self.pointer_on(branch, path).await?;
+        let absent = |r: &Option<Revision>| r.as_ref().is_none_or(|r| r.deleted);
+        let (expected, actual) = (base.as_ref().map(|r| r.id), head.as_ref().map(|r| r.id));
+        if expected != actual && !(absent(&base) && absent(&head)) {
+            return Err(PynError::StaleBase {
+                path: path.clone(),
+                expected,
+                actual,
+            });
+        }
+        self.take_lock(path, user.into()).await
+    }
+
+    /// The path must be exclusive under the branch's effective policy or the default branch's.
+    async fn ensure_lockable(&self, branch: &str, path: &RepoPath) -> Result<()> {
+        if self.rules_on(branch).await?.mode_for(path) != Mode::Exclusive
+            && self.mode_for(path) != Mode::Exclusive
+        {
+            return Err(PynError::NotExclusive(path.clone()));
+        }
+        Ok(())
     }
 
     /// Takes or renews the lease and audits it; no mode or base check.

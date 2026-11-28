@@ -734,6 +734,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::ForkLimitReached { .. }
         | PynError::RepoStorageLimitReached { .. }
         | PynError::StaleBase { .. }
+        | PynError::BaseNotOnBranch { .. }
         | PynError::LockRequired(_)
         | PynError::NotLocked(_)
         | PynError::UserExists(_)
@@ -1086,9 +1087,9 @@ async fn list_locks(
 
 #[utoipa::path(post, path = "/v1/repos/{owner}/{name}/checkout", params(RepoAddress), request_body = api::CheckoutRequest, responses(
     (status = 200, body = api::Lock),
-    (status = 409, body = api::ErrorBody, description = "lock_held, lock_limit_reached or stale_base"),
-    (status = 400, body = api::ErrorBody, description = "not_exclusive (under the branch's effective policy) or invalid_path"),
-    (status = 404, body = api::ErrorBody, description = "branch_not_found"),
+    (status = 409, body = api::ErrorBody, description = "lock_held, lock_limit_reached, stale_base, or base_not_on_branch for a base_commit outside the branch's history"),
+    (status = 400, body = api::ErrorBody, description = "not_exclusive (under the branch's effective policy), invalid_path or ambiguous_commit"),
+    (status = 404, body = api::ErrorBody, description = "branch_not_found, or commit_not_found for an unknown base_commit"),
 ))]
 /// Lock an exclusive path for the caller.
 async fn checkout(
@@ -1099,15 +1100,20 @@ async fn checkout(
     }: RepoCaller,
     Json(req): Json<api::CheckoutRequest>,
 ) -> ApiResult<Json<api::Lock>> {
-    let lock = repo
-        .service
-        .checkout_on(
-            branch_of(req.branch.as_deref()),
-            &RepoPath::new(req.path)?,
-            &who,
-            req.base_revision.map(RevisionId),
-        )
-        .await?;
+    let (branch, path) = (branch_of(req.branch.as_deref()), RepoPath::new(req.path)?);
+    let lock = match req.base_commit.as_deref() {
+        Some(spec) => {
+            let commit = repo.service.resolve_commit(spec).await?;
+            repo.service
+                .checkout_from(branch, &path, &who, &commit)
+                .await?
+        }
+        None => {
+            repo.service
+                .checkout_on(branch, &path, &who, req.base_revision.map(RevisionId))
+                .await?
+        }
+    };
     Ok(Json(lock_dto(lock)))
 }
 

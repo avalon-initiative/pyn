@@ -15,6 +15,7 @@ for a missing or mistyped field), and the message names the field. The usual one
 | `lock_limit_reached` | You already hold the per-user maximum of locks in this repository (5 by default). | Unlock one first, or have the limit raised in the policy ([lock limit](concepts/pyn-toml.md#lock-limit)). |
 | `not_exclusive` | You tried to lock a path that is shared. | Nothing to do: edit it freely. To make it exclusive, change `.pyn/pyn.toml`. |
 | `stale_base` | The change is based on an older version than the branch has. | `pyn pull`, resolve any conflict, push again. |
+| `base_not_on_branch` | A lock named a commit that is not in the history of the branch the lock is for. | Lock from a commit of that branch: switch to it, or `pyn pull` first. |
 | `not_fast_forward` | The push does not build on the branch tip. | `pyn pull` (or `pyn pull --rebase`), then push. |
 | `merge_conflict` | A merge found changes it cannot combine. Binary files conflict as whole files. | Resolve, `pyn add` the result, `pyn commit` (or `pyn pull --continue`). `pyn merge --abort` starts over. |
 | `merge_stale` | The branch moved while the merge was computed. | Merge again. |

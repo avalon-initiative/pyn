@@ -2853,13 +2853,14 @@ fn run(cli: Cli) -> Result<()> {
                 .and_then(|w| w.load_state().ok())
                 .and_then(|s| s.get(&path).map(|k| k.revision));
             let (base, committed) = match (base, &ws) {
-                (Some(b), _) => (Some(b), false),
+                (Some(b), _) => (LockBase::at_revision(&backend, &path, Some(b))?, false),
                 (None, Some(_)) => local_base(&backend, ws.as_ref(), &path, known)?,
                 (None, None) => (server_head(&backend, &path)?, false),
             };
             let body = api::CheckoutRequest {
                 path: path.clone(),
-                base_revision: base,
+                base_commit: base.commit,
+                base_revision: base.revision,
                 branch: api.branch.clone(),
             };
             let l: api::Lock = api
@@ -4819,25 +4820,57 @@ fn token_command(api: &Api, cmd: TokenCommand) -> Result<()> {
     Ok(())
 }
 
-/// The base a lock asks for when a local commit changed the path, and whether one did: the newest server revision the
-/// local work has seen, the working file's or the one at the server's tip once the branch or a merge in progress took it.
+/// What a lock request names as its copy's base: the commit the server works the base out from, or a bare revision
+/// when no commit is known for it.
+#[derive(Default)]
+struct LockBase {
+    commit: Option<String>,
+    revision: Option<u64>,
+}
+
+impl LockBase {
+    /// The commit that made `revision` on the branch; the bare revision when the history does not have it or cannot
+    /// be read (a locks-only token).
+    fn at_revision(backend: &PynServer, path: &str, revision: Option<u64>) -> Result<Self> {
+        // Revision 0 is a file the server has never had.
+        let Some(rev) = revision.filter(|&r| r != 0) else {
+            return Ok(Self::default());
+        };
+        let history = match backend.path_history(path) {
+            Ok(history) => history,
+            Err(e) if e.downcast_ref::<client::ApiError>().is_some() => Vec::new(),
+            Err(e) => return Err(e),
+        };
+        Ok(match history.into_iter().find(|r| r.id == rev) {
+            Some(r) => Self {
+                commit: Some(r.commit),
+                revision: None,
+            },
+            None => Self {
+                commit: None,
+                revision: Some(rev),
+            },
+        })
+    }
+}
+
+/// The base a lock names, and whether a local commit changed the path: the newest server commit the local work has
+/// taken in once the branch or a merge in progress reached it, otherwise the commit of the working file's revision.
 fn local_base(
     backend: &PynServer,
     ws: Option<&Workspace>,
     path: &str,
     known: Option<u64>,
-) -> Result<(Option<u64>, bool)> {
+) -> Result<(LockBase, bool)> {
     let Some((ws, store)) = ws.and_then(|w| Some((w, local_store::LocalStore::open(w)?))) else {
-        return Ok((known, false));
+        return Ok((LockBase::at_revision(backend, path, known)?, false));
     };
     let branch = branch::name(Some(ws));
     if !store.unpublished(&branch)?.paths.contains_key(path) {
-        return Ok((known, false));
+        return Ok((LockBase::at_revision(backend, path, known)?, false));
     }
-    // Revision 0 is a file the server has never had.
-    let known = known.filter(|&r| r != 0);
     let (Some(tip), Some(server)) = (store.tip(&branch)?, store.published(&branch)?) else {
-        return Ok((known, true));
+        return Ok((LockBase::at_revision(backend, path, known)?, true));
     };
     let mut heads = vec![tip];
     if let Some(merge) = merging::load(ws)?
@@ -4847,32 +4880,33 @@ fn local_base(
         heads.push(id);
     }
     if !store.reach(heads)?.contains(&server) {
-        return Ok((known, true));
+        return Ok((LockBase::at_revision(backend, path, known)?, true));
     }
-    let taken = backend
-        .snapshot(Some(&server.to_hex()))?
-        .1
-        .into_iter()
-        .find(|e| e.path == path)
-        .map(|e| e.revision);
-    Ok((known.max(taken), true))
+    let base = LockBase {
+        commit: Some(server.to_hex()),
+        revision: None,
+    };
+    Ok((base, true))
 }
 
-/// The head revision of `path` on the server's branch: outside a workspace there is no local copy to be stale.
-/// No base when the listing is refused (a missing folder, a locks-only token): the lock request gets the real answer.
-fn server_head(backend: &PynServer, path: &str) -> Result<Option<u64>> {
+/// The commit of the head revision of `path` on the server's branch: outside a workspace there is no local copy to be
+/// stale. No base when the listing is refused (a missing folder, a locks-only token): the lock request gets the real answer.
+fn server_head(backend: &PynServer, path: &str) -> Result<LockBase> {
     let folder = path.rsplit_once('/').map(|(dir, _)| dir);
     let listing = match backend.tree(folder) {
         Ok(listing) => listing,
-        Err(e) if e.downcast_ref::<client::ApiError>().is_some() => return Ok(None),
+        Err(e) if e.downcast_ref::<client::ApiError>().is_some() => return Ok(LockBase::default()),
         Err(e) => return Err(e),
     };
-    Ok(listing
+    let head = listing
         .entries
         .into_iter()
         .find(|e| e.path == path && e.kind == api::TreeEntryKind::File)
-        .and_then(|e| e.last_change)
-        .map(|r| r.id))
+        .and_then(|e| e.last_change);
+    Ok(LockBase {
+        commit: head.map(|r| r.commit),
+        revision: None,
+    })
 }
 
 /// A stale-base refusal for a path a local commit changed: the newer revision has to be pulled in and resolved first.

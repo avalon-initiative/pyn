@@ -144,6 +144,108 @@ async fn lock_conflict_is_a_409_with_a_stable_code() {
 }
 
 #[tokio::test]
+async fn a_lock_names_the_commit_its_copy_is_based_on() {
+    let app = app().await;
+    let lock = |body: serde_json::Value| {
+        let app = app.clone();
+        async move {
+            let r = app
+                .oneshot(json_post("/v1/repos/owner/game/checkout", "alice", body))
+                .await
+                .unwrap();
+            let status = r.status();
+            let bytes = r.into_body().collect().await.unwrap().to_bytes();
+            let code = serde_json::from_slice::<api::ErrorBody>(&bytes).map(|e| e.code);
+            (status, code.unwrap_or_default())
+        }
+    };
+    let put = |path: &'static str, text: &'static str, base: Option<u64>, branch: &'static str| {
+        let app = app.clone();
+        async move {
+            let r = app
+                .clone()
+                .oneshot(
+                    Request::put("/v1/repos/owner/game/objects")
+                        .cred(&Cred::dev("alice"))
+                        .body(Body::from(text))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let obj: api::PutObjectResponse = body_json(r).await;
+            let body = serde_json::json!({"path": path, "content": obj.content, "base_revision": base, "message": text, "branch": branch});
+            let r = app
+                .oneshot(json_post("/v1/repos/owner/game/checkin", "alice", body))
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::OK);
+            body_json::<api::Revision>(r).await.commit
+        }
+    };
+    let map = "Content/m.umap";
+    assert_eq!(
+        lock(serde_json::json!({"path": map})).await.0,
+        StatusCode::OK
+    );
+    let c1 = put(map, "one", None, "main").await;
+    assert_eq!(
+        lock(serde_json::json!({"path": map, "base_commit": c1}))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    let c2 = put(map, "two", Some(1), "main").await;
+
+    assert_eq!(
+        lock(serde_json::json!({"path": map, "base_commit": c1})).await,
+        (StatusCode::CONFLICT, "stale_base".to_string())
+    );
+    // A matching base_revision does not override the commit's older revision.
+    assert_eq!(
+        lock(serde_json::json!({"path": map, "base_commit": c1, "base_revision": 2})).await,
+        (StatusCode::CONFLICT, "stale_base".to_string())
+    );
+    assert_eq!(
+        lock(serde_json::json!({"path": map, "base_commit": "0".repeat(64)})).await,
+        (StatusCode::NOT_FOUND, "commit_not_found".to_string())
+    );
+
+    let r = app
+        .clone()
+        .oneshot(json_post(
+            "/v1/repos/owner/game/branches",
+            "alice",
+            serde_json::json!({"name": "feat", "start": c2}),
+        ))
+        .await
+        .unwrap();
+    assert!(r.status().is_success(), "{}", r.status());
+    let on_feat = put("Source/a.cpp", "a", None, "feat").await;
+    assert_eq!(
+        lock(serde_json::json!({"path": map, "base_commit": on_feat})).await,
+        (StatusCode::CONFLICT, "base_not_on_branch".to_string())
+    );
+
+    assert_eq!(
+        lock(serde_json::json!({"path": map, "base_commit": c2}))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    // The request shape without base_commit keeps working.
+    assert_eq!(
+        lock(serde_json::json!({"path": map, "base_revision": 1})).await,
+        (StatusCode::CONFLICT, "stale_base".to_string())
+    );
+    assert_eq!(
+        lock(serde_json::json!({"path": map, "base_revision": 2}))
+            .await
+            .0,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
 async fn unauthenticated_requests_are_rejected() {
     let r = app()
         .await

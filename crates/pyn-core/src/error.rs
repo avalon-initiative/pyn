@@ -114,6 +114,8 @@ pub enum PynError {
     CommitNotFound(String),
     #[error("{0} matches more than one commit; use more characters")]
     AmbiguousCommit(String),
+    #[error("commit {commit} is not in the history of branch {branch}; lock from a commit on it")]
+    BaseNotOnBranch { commit: String, branch: String },
     #[error("the repository has no branch {0}")]
     BranchNotFound(String),
     #[error("a branch named {0} already exists, or is a folder of one that does")]
@@ -464,6 +466,7 @@ impl PynError {
             Self::RevisionNotFound { .. } => "revision_not_found",
             Self::CommitNotFound(_) => "commit_not_found",
             Self::AmbiguousCommit(_) => "ambiguous_commit",
+            Self::BaseNotOnBranch { .. } => "base_not_on_branch",
             Self::BranchNotFound(_) => "branch_not_found",
             Self::BranchExists(_) => "branch_exists",
             Self::InvalidBranchName(_) => "invalid_branch_name",
