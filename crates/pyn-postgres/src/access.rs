@@ -9,18 +9,18 @@ use pyn_core::two_factor::{
 use pyn_core::{
     AccessMode, AccessSessionEnd, AccessSessionReach, AccessSessionReason, AccessSessionRecord,
     AccessStore, AccountDeletion, AccountDisable, AccountEmail, AccountId, AccountKind,
-    AccountPurge, AccountRecord, AccountStatus, AdminRevoke, Avatar, CreationEffect, CreationRule,
-    CreationScope, CreationSubject, DeletionSchedule, EmailAdd, EmailRemove, EventDraft,
-    ExternalCreate, ExternalIdentity, GrantLevel, IdentityUnlink, InvitationAccept,
+    AccountPurge, AccountRecord, AccountStatus, AdminRevoke, Announcement, Avatar, CreationEffect,
+    CreationRule, CreationScope, CreationSubject, DeletionSchedule, EmailAdd, EmailRemove,
+    EventDraft, ExternalCreate, ExternalIdentity, GrantLevel, IdentityUnlink, InvitationAccept,
     InvitationCreate, InvitationGrant, InviteId, InviteRecord, Limits, LimitsChange, LimitsEvent,
-    MemberCreation, NameReservation, NewAccount, NewExternalAccount, NewSecret, OVERFLOW_ROUTE,
-    OidcFlow, OrgDeleteMark, OrgInvitation, OrgMemberChange, OrgProfile, OrgProfileFields, OrgRole,
-    OrgSettings, OwnerProfile, Permission, PrimaryChange, Profile, ProfileFields,
-    ProfileVisibility, PynError, RateLimitStore, RateState, ReachNote, RegistrationMode,
-    RenameOutcome, RepoAccess, RepoId, RepoPolicy, Result, Role, RoleDefinitions, ServerInvitation,
-    ServerSettings, ServiceCredentialRecord, ServiceScope, SessionRecord, SignupStage,
-    SshKeyRecord, SubjectKind, TeamId, TeamRecord, TokenId, TokenRecord, TokenResource, UserId,
-    VerificationRecord, WatchLevel,
+    MemberCreation, NameReservation, NewAccount, NewAnnouncement, NewExternalAccount, NewSecret,
+    OVERFLOW_ROUTE, OidcFlow, OrgDeleteMark, OrgInvitation, OrgMemberChange, OrgProfile,
+    OrgProfileFields, OrgRole, OrgSettings, OwnerProfile, Permission, PrimaryChange, Profile,
+    ProfileFields, ProfileVisibility, PynError, RateLimitStore, RateState, ReachNote,
+    RegistrationMode, RenameOutcome, RepoAccess, RepoId, RepoPolicy, Result, Role, RoleDefinitions,
+    ServerInvitation, ServerSettings, ServiceCredentialRecord, ServiceScope, SessionRecord,
+    SignupStage, SshKeyRecord, SubjectKind, TeamId, TeamRecord, TokenId, TokenRecord,
+    TokenResource, UserId, VerificationRecord, WatchLevel,
 };
 use pyn_core::{Notification, OutboxEvent};
 use sqlx::Row;
@@ -243,6 +243,16 @@ fn invite_from(row: &PgRow) -> Result<InviteRecord> {
         used_by: row.get::<Option<String>, _>("used_by").map(UserId::new),
         revoked_at: row.get("revoked_at"),
     })
+}
+
+fn announcement_from(row: &PgRow) -> Announcement {
+    Announcement {
+        id: row.get("id"),
+        title: row.get("title"),
+        link: row.get("link"),
+        created_by: UserId::new(row.get::<String, _>("created_by")),
+        created_at: row.get("created_at"),
+    }
 }
 
 fn server_invitation_from(row: &PgRow) -> Result<ServerInvitation> {
@@ -1241,6 +1251,54 @@ impl AccessStore for PgMetadataStore {
         .await
         .map_err(db)?;
         Ok(done.rows_affected() > 0)
+    }
+
+    async fn create_announcement(&self, new: NewAnnouncement) -> Result<Announcement> {
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO announcements (title, link, created_by, created_at) VALUES ($1, $2, $3, $4) RETURNING id",
+        )
+        .bind(&new.title)
+        .bind(&new.link)
+        .bind(new.created_by.as_str())
+        .bind(new.created_at)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(Announcement {
+            id,
+            title: new.title,
+            link: new.link,
+            created_by: new.created_by,
+            created_at: new.created_at,
+        })
+    }
+
+    async fn list_announcements(
+        &self,
+        before: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<Announcement>> {
+        let rows = sqlx::query(
+            "SELECT id, title, link, created_by, created_at FROM announcements
+             WHERE $1::bigint IS NULL OR id < $1 ORDER BY id DESC LIMIT $2",
+        )
+        .bind(before)
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(rows.iter().map(announcement_from).collect())
+    }
+
+    async fn delete_announcement(&self, id: i64) -> Result<Option<Announcement>> {
+        let row = sqlx::query(
+            "DELETE FROM announcements WHERE id = $1 RETURNING id, title, link, created_by, created_at",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(row.as_ref().map(announcement_from))
     }
 
     async fn set_password_change_required(&self, user: &UserId, required: bool) -> Result<()> {

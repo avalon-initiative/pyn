@@ -179,6 +179,8 @@ pub enum PynError {
     InvalidInvite(String),
     #[error("there is no server invitation {0}")]
     ServerInvitationNotFound(String),
+    #[error("there is no announcement {0}")]
+    AnnouncementNotFound(i64),
     #[error("that account's email address is already confirmed")]
     EmailAlreadyConfirmed,
     #[error("email verification is off on this server, so there is no confirmation to send")]
@@ -496,6 +498,7 @@ impl PynError {
             Self::UserExists(_) => "user_exists",
             Self::InvalidInvite(_) => "invalid_invite",
             Self::ServerInvitationNotFound(_) => "server_invitation_not_found",
+            Self::AnnouncementNotFound(_) => "announcement_not_found",
             Self::EmailAlreadyConfirmed => "email_already_confirmed",
             Self::EmailVerificationOff => "email_verification_off",
             Self::TooManyAttempts { .. } => "too_many_attempts",

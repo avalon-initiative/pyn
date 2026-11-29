@@ -524,6 +524,24 @@ role anywhere. The password is **one-time**: the account is marked as needing a 
 `password_change_required: true` for it, and the mark clears when the person changes the password (`PUT /v1/me/password`) or the host recovers the administrator account with `pyn-server recover-admin`. The mark is advisory:
 the server does not refuse other requests until then, so a client (the web app) is the one that sends the person to the password page. The server log has an `account_added_by_admin` entry.
 
+## Instance announcements
+
+A server administrator publishes short announcements (planned maintenance, a new release, a welcome) that every signed-in
+user reads, for example in the web app's dashboard. They are server-wide and unrelated to an account's own
+[notices](#requiring-two-factor-authentication) (`/v1/me/notices`). An announcement has a title, an optional link and the
+time and administrator that published it; it cannot be edited, only removed and published again.
+
+| Route | Reach | Does |
+| --- | --- | --- |
+| `GET /v1/announcements?before=&limit=` | `any_credential` | `{announcements: [{id, title, link, created_by, created_at}], next_before}`, newest first (ids increase, so newest is highest). `limit` is 20 by default and at most 100; pass `next_before` as `before` for the next, older page; it is null on the last page |
+| `POST /v1/admin/announcements` | `admin_only` | `{title, link?}` gives `201` with the announcement. The title is trimmed, 1 to 200 characters, without control characters; the link is an `http` or `https` address of at most 200 bytes with no user name or password, and a blank one means none. `400 invalid_request` otherwise |
+| `DELETE /v1/admin/announcements/{id}` | `admin_only` | `204`; it is gone for everyone. `404 announcement_not_found` |
+
+A service credential, a narrower token and an access session cannot publish or remove (`403 server_admin_required`, or the
+session's refusal). Publishing and removing are server-log entries `announcement_created` and `announcement_deleted`, with
+the id and title. The title is plain text: a client shows it as text, never as markup. Renaming the administrator's account
+renames `created_by`; deleting the account keeps its announcements.
+
 ## Protecting open registration
 
 An open server attracts bots and password guessing, so it layers these protections. Each is server-side; clients only
@@ -600,6 +618,7 @@ is off, or on but nothing is delivered (the `log` sender).
 | `POST /v1/admin/users/{user}/resend-confirmation` | an administrator resends the confirmation link to an account still waiting on its address: `202`. `409 email_already_confirmed` for an account past that step, `409 email_verification_off` on a server that does not verify addresses, `404 user_not_found`, `429 too_many_attempts` (the three-per-address-and-hour mail limit). Admin only; a `account_confirmation_resent` entry goes to the server log |
 | `POST /v1/admin/users` | `{username, password}`: [add an account](#server-invitations-and-adding-an-account) with a one-time password |
 | `GET`/`POST /v1/admin/invitations`, `DELETE /v1/admin/invitations/{id}` | [server invitations](#server-invitations-and-adding-an-account) |
+| `GET /v1/announcements`, `POST /v1/admin/announcements`, `DELETE /v1/admin/announcements/{id}` | [instance announcements](#instance-announcements): any signed-in user reads, administrators publish and remove |
 | `POST /v1/login`, `POST /v1/session` | `{username, password, code?}`; `403` `email_not_verified`, `approval_pending` or `account_disabled` after a right password; `401` `second_factor_required` or `second_factor_invalid` for an account with a [second factor](#two-factor-authentication); an account scheduled for deletion by its owner signs in, with a credential that reaches only the deletion routes |
 | `GET /v1/me/emails`, `POST /v1/me/emails {address}`, `POST /v1/me/emails/{address}/resend`, `PUT /v1/me/emails/{address}/primary`, `DELETE /v1/me/emails/{address}` | [your addresses](#your-email-addresses); `POST` gives `201` with the pending address |
 | `PUT /v1/me/username` | `{username, password}` gives `200 {old_name, new_name, repositories}`; see [changing your username](#changing-your-username) |
@@ -617,8 +636,8 @@ is off, or on but nothing is delivered (the `log` sender).
 | `PUT /v1/admin/access` | `{access_mode}`: the [server access mode](#server-access-mode) now in force; administrators only, never a service credential |
 | `GET`/`PUT /v1/admin/two-factor`, `POST /v1/admin/users/{user}/two-factor/reset` | [requiring two-factor authentication](#requiring-two-factor-authentication) and an administrator's reset of an account's factors |
 | `DELETE /v1/admin/users/{user}/admin` | revokes the flag; the updated account. `409 last_server_admin` if no other active administrator would remain; revoking from a non-administrator changes nothing |
-| `GET /v1/admin/audit?before=&limit=` | `account_approved`, `account_disabled`, `account_enabled`, `account_deletion_scheduled`, `account_deletion_restored`, `account_deleted`, `admin_granted`, `admin_revoked`, `owner_limits_changed`, `owner_frozen`, `owner_unfrozen`, `server_setup_completed`, `server_access_mode_changed`, `external_account_created`, `external_identity_linked`, `external_identity_unlinked`, `account_added_by_admin`, `account_confirmation_resent`, `server_invitation_created`, `server_invitation_revoked`, `server_invitation_used` and the `webhook_*` [webhook](webhooks.md) events, same page shape as a repository's |
-| `GET /v1/admin/audit?before=&limit=` | `account_approved`, `account_disabled`, `account_enabled`, `account_renamed`, `email_added`, `email_verified`, `email_primary_changed`, `email_removed`, `two_factor_added`, `two_factor_removed`, `recovery_codes_regenerated`, `recovery_code_used`, `two_factor_reset`, `passkey_added`, `passkey_removed`, `passkey_clone_suspected`, `server_two_factor_requirement_changed`, `admin_granted`, `admin_revoked`, `owner_limits_changed`, `owner_frozen`, `owner_unfrozen`, `server_setup_completed`, `server_access_mode_changed`, `external_account_created`, `external_identity_linked`, `external_identity_unlinked`, `account_added_by_admin`, `account_confirmation_resent`, `server_invitation_created`, `server_invitation_revoked`, `server_invitation_used` and the `webhook_*` [webhook](webhooks.md) events, same page shape as a repository's |
+| `GET /v1/admin/audit?before=&limit=` | `account_approved`, `account_disabled`, `account_enabled`, `account_deletion_scheduled`, `account_deletion_restored`, `account_deleted`, `admin_granted`, `admin_revoked`, `owner_limits_changed`, `owner_frozen`, `owner_unfrozen`, `server_setup_completed`, `server_access_mode_changed`, `external_account_created`, `external_identity_linked`, `external_identity_unlinked`, `account_added_by_admin`, `account_confirmation_resent`, `server_invitation_created`, `server_invitation_revoked`, `server_invitation_used`, `announcement_created`, `announcement_deleted` and the `webhook_*` [webhook](webhooks.md) events, same page shape as a repository's |
+| `GET /v1/admin/audit?before=&limit=` | `account_approved`, `account_disabled`, `account_enabled`, `account_renamed`, `email_added`, `email_verified`, `email_primary_changed`, `email_removed`, `two_factor_added`, `two_factor_removed`, `recovery_codes_regenerated`, `recovery_code_used`, `two_factor_reset`, `passkey_added`, `passkey_removed`, `passkey_clone_suspected`, `server_two_factor_requirement_changed`, `admin_granted`, `admin_revoked`, `owner_limits_changed`, `owner_frozen`, `owner_unfrozen`, `server_setup_completed`, `server_access_mode_changed`, `external_account_created`, `external_identity_linked`, `external_identity_unlinked`, `account_added_by_admin`, `account_confirmation_resent`, `server_invitation_created`, `server_invitation_revoked`, `server_invitation_used`, `announcement_created`, `announcement_deleted` and the `webhook_*` [webhook](webhooks.md) events, same page shape as a repository's |
 
 On the command line (server administrators; each listing is an aligned table with the name last):
 
@@ -630,6 +649,7 @@ On the command line (server administrators; each listing is an aligned table wit
 | `pyn admin user approve <user>`, `disable <user> [--reason R]`, `enable <user>` | the account routes above |
 | `pyn admin user add <name> [--password-stdin]`, `pyn admin user resend-confirmation <user>` | [add an account](#server-invitations-and-adding-an-account) with a one-time password (asked twice, or one line on standard input), and resend a confirmation link |
 | `pyn admin invite create [--email E] [--days N] [--repo owner/name \| --org O] [--role R]`, `list`, `revoke <id>` | [server invitations](#server-invitations-and-adding-an-account); `create` prints the code alone on stdout and says on stderr that it is shown once; `list` columns `STATE EXPIRES BY EMAIL GRANT ID` |
+| `pyn admin announcement add <title> [--link URL]`, `list [--limit N]`, `remove <id>` | [instance announcements](#instance-announcements); `list` (any signed-in user may run it) columns `ID POSTED BY LINK TITLE`, newest first |
 | `pyn admin grant <user>`, `pyn admin revoke <user>` | grant or revoke the administrator flag |
 | `pyn admin service-credential create <name> --scopes manage_accounts,manage_organizations,manage_limits,manage_webhooks,manage_freeze [--expires-at T] [--allow-from ADDR,CIDR] [--rate-limit N]` | prints the secret alone on stdout; it is shown once. The options are [hardening](#hardening-a-service-credential) |
 | `pyn admin service-credential list`, `revoke <name>` | columns `STATE CREATED LAST USED FROM BY SCOPES NAME`; `STATE` is `active`, `expired` or `revoked`, and revoked and expired ones are listed |

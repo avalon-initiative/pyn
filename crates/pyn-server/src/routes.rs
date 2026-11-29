@@ -19,11 +19,11 @@ use utoipa::openapi::extensions::Extensions;
 
 use crate::json::Json;
 use crate::{
-    AppState, access_api, access_session_api, admin_api, branch_api, caller, deletion_api,
-    diff_api, freeze_api, lfs_api, limits_api, merge_api, oidc_api, org_api, org_settings_api,
-    pack_api, passkeys_api, profile_api, pulls_api, push_api, repo_api, repo_policy_api,
-    requirements_api, self_service_api, server_invitation_api, session_api, setup_api, tag_api,
-    team_api, two_factor_api, webhook_api,
+    AppState, access_api, access_session_api, admin_api, announcement_api, branch_api, caller,
+    deletion_api, diff_api, freeze_api, lfs_api, limits_api, merge_api, oidc_api, org_api,
+    org_settings_api, pack_api, passkeys_api, profile_api, pulls_api, push_api, repo_api,
+    repo_policy_api, requirements_api, self_service_api, server_invitation_api, session_api,
+    setup_api, tag_api, team_api, two_factor_api, webhook_api,
 };
 
 const fn need(resource: TokenResource, level: GrantLevel) -> GrantNeed {
@@ -208,6 +208,16 @@ fn table() -> Vec<Entry> {
             "/v1/admin/invitations/{id}",
             Reach::AdminOnly,
             server_invitation_api::revoke_invitation,
+        ),
+        post(
+            "/v1/admin/announcements",
+            Reach::AdminOnly,
+            announcement_api::create_announcement,
+        ),
+        delete(
+            "/v1/admin/announcements/{id}",
+            Reach::AdminOnly,
+            announcement_api::delete_announcement,
         ),
         post(
             "/v1/admin/users/{user}/approve",
@@ -613,6 +623,11 @@ fn table() -> Vec<Entry> {
             access_api::delete_key,
         ),
         get("/v1/me", Reach::AnyCredential, access_api::me),
+        get(
+            "/v1/announcements",
+            Reach::AnyCredential,
+            announcement_api::list_announcements,
+        ),
         put(
             "/v1/me/profile",
             Reach::AccountScoped(need(AccountProfile, Write)),

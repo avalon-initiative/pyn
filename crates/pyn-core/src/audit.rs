@@ -126,11 +126,13 @@ pub enum AuditAction {
     ServerInvitationCreated,
     ServerInvitationRevoked,
     ServerInvitationUsed,
+    AnnouncementCreated,
+    AnnouncementDeleted,
     Delete,
 }
 
 impl AuditAction {
-    pub const ALL: [AuditAction; 98] = [
+    pub const ALL: [AuditAction; 100] = [
         AuditAction::Checkout,
         AuditAction::Release,
         AuditAction::Checkin,
@@ -228,6 +230,8 @@ impl AuditAction {
         AuditAction::ServerInvitationCreated,
         AuditAction::ServerInvitationRevoked,
         AuditAction::ServerInvitationUsed,
+        AuditAction::AnnouncementCreated,
+        AuditAction::AnnouncementDeleted,
         AuditAction::Delete,
     ];
 
@@ -330,6 +334,8 @@ impl AuditAction {
             Self::ServerInvitationCreated => "server_invitation_created",
             Self::ServerInvitationRevoked => "server_invitation_revoked",
             Self::ServerInvitationUsed => "server_invitation_used",
+            Self::AnnouncementCreated => "announcement_created",
+            Self::AnnouncementDeleted => "announcement_deleted",
             Self::Delete => "delete",
         }
     }
