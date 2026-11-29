@@ -310,7 +310,7 @@ impl RepoService {
     }
 
     /// The author, or anyone with `checkin`, may edit, close and reopen.
-    fn require_pull_manager(&self, who: &Principal, p: &PullRequest) -> Result<()> {
+    pub(super) fn require_pull_manager(&self, who: &Principal, p: &PullRequest) -> Result<()> {
         if p.author == who.user || who.has(Permission::Checkin) {
             Ok(())
         } else {
@@ -393,8 +393,8 @@ impl RepoService {
             .await
     }
 
-    /// Merges the head branch into the base branch. Needs `checkin`; a draft, a closed pull request, a conflict and
-    /// locks other people hold on the changed paths refuse it, unless the merger holds `force_unlock`.
+    /// Merges the head branch into the base branch. Needs `checkin`; a draft, a closed pull request, an unmet review rule,
+    /// a conflict and locks other people hold on the changed paths (unless the merger holds `force_unlock`) refuse it.
     pub async fn merge_pull(
         &self,
         who: &Principal,
@@ -412,6 +412,9 @@ impl RepoService {
         }
         if p.draft {
             return Err(PynError::PullRequestDraft(number));
+        }
+        if let Some(block) = self.review_status(&p).await?.blocked {
+            return Err(block.error(number));
         }
         let (base_before, head) = self.pull_ends(&p).await?;
         if request.expect_head.is_some_and(|h| h != head) {

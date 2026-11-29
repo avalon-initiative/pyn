@@ -63,6 +63,7 @@ use crate::webhook::{
 };
 
 mod pulls;
+mod reviews;
 mod self_service;
 mod two_factor;
 mod watches;

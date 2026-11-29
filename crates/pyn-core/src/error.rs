@@ -16,6 +16,14 @@ fn locked_paths(held: &[(RepoPath, UserId)]) -> String {
         .join(", ")
 }
 
+fn users_list(users: &[UserId]) -> String {
+    users
+        .iter()
+        .map(UserId::as_str)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn reason_suffix(reason: &Option<String>) -> String {
     reason.as_ref().map_or(String::new(), |r| format!(" ({r})"))
 }
@@ -153,6 +161,22 @@ pub enum PynError {
         locked_paths(.0)
     )]
     PullLocksHeld(Vec<(RepoPath, UserId)>),
+    #[error(
+        "pull request #{number} has {approvals} of the {required} approvals the repository requires"
+    )]
+    PullApprovalsRequired {
+        number: u64,
+        approvals: u32,
+        required: u32,
+    },
+    #[error("changes are requested on pull request #{number} by {}", users_list(.by))]
+    PullChangesRequested { number: u64, by: Vec<UserId> },
+    #[error("the head of pull request #{0} moved since that commit; reload it and try again")]
+    PullHeadMoved(u64),
+    #[error("review {0} not found")]
+    ReviewNotFound(u64),
+    #[error("review thread {0} not found")]
+    ReviewThreadNotFound(u64),
     #[error("{0} cannot be fast-forwarded to the source; its history has diverged")]
     NotFastForward(String),
     #[error("the push is not valid: {0}")]
@@ -485,6 +509,11 @@ impl PynError {
             Self::PullRequestNotOpen { .. } => "pull_request_not_open",
             Self::PullRequestDraft(_) => "pull_request_draft",
             Self::PullLocksHeld(_) => "pull_locks_held",
+            Self::PullApprovalsRequired { .. } => "pull_approvals_required",
+            Self::PullChangesRequested { .. } => "pull_changes_requested",
+            Self::PullHeadMoved(_) => "pull_head_moved",
+            Self::ReviewNotFound(_) => "review_not_found",
+            Self::ReviewThreadNotFound(_) => "review_thread_not_found",
             Self::NotFastForward(_) => "not_fast_forward",
             Self::PushInvalid(_) => "push_invalid",
             Self::PushUnsupported(_) => "push_unsupported",

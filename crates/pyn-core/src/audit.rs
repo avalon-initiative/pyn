@@ -129,10 +129,13 @@ pub enum AuditAction {
     AnnouncementCreated,
     AnnouncementDeleted,
     Delete,
+    PullReviewSubmitted,
+    PullReviewDismissed,
+    ReviewRuleChanged,
 }
 
 impl AuditAction {
-    pub const ALL: [AuditAction; 100] = [
+    pub const ALL: [AuditAction; 103] = [
         AuditAction::Checkout,
         AuditAction::Release,
         AuditAction::Checkin,
@@ -233,6 +236,9 @@ impl AuditAction {
         AuditAction::AnnouncementCreated,
         AuditAction::AnnouncementDeleted,
         AuditAction::Delete,
+        AuditAction::PullReviewSubmitted,
+        AuditAction::PullReviewDismissed,
+        AuditAction::ReviewRuleChanged,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -337,6 +343,9 @@ impl AuditAction {
             Self::AnnouncementCreated => "announcement_created",
             Self::AnnouncementDeleted => "announcement_deleted",
             Self::Delete => "delete",
+            Self::PullReviewSubmitted => "pull_review_submitted",
+            Self::PullReviewDismissed => "pull_review_dismissed",
+            Self::ReviewRuleChanged => "review_rule_changed",
         }
     }
 }

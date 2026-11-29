@@ -18,6 +18,8 @@ mod events;
 pub use events::*;
 mod pulls;
 pub use pulls::*;
+mod reviews;
+pub use reviews::*;
 mod readiness;
 pub use readiness::*;
 mod update;
