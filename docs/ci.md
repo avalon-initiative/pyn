@@ -71,3 +71,7 @@ process for every spawn instead of using posix_spawn, which is slow once that pr
 
 Debug info is `line-tables-only` for the workspace and off for dependencies (`[profile.dev]` in the workspace
 `Cargo.toml`, which the test profile inherits): backtraces keep files and lines, and links need much less memory.
+
+`make check-fast` is fmt-check, lint (clippy and the Python checks) and the tests: the quick local gate. `make check` adds
+the release and install script tests and is the gate `make release` and the release workflow's `gate` job run. Pull
+request CI runs fmt, the lint checks, clippy and the sharded tests as separate jobs.
