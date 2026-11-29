@@ -235,3 +235,44 @@ pub(crate) async fn remove_repo_team(
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
+
+#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/base-role", params(RepoAddress),
+    responses((status = 200, body = api::RepoBaseRole, description = "the role every member of the owning organization holds; `null` for none and for a repository a user owns"),
+              (status = 403, body = api::ErrorBody, description = "forbidden: needs manage_users"),
+              (status = 404, body = api::ErrorBody, description = "repo_not_found")))]
+pub(crate) async fn get_base_role(
+    State(s): State<AppState>,
+    RepoCaller {
+        repo,
+        principal: who,
+        ..
+    }: RepoCaller,
+) -> ApiResult<Json<api::RepoBaseRole>> {
+    let role = s.access.base_role(&who, &repo.record.id).await?;
+    Ok(Json(api::RepoBaseRole {
+        role: role.map(|r| r.to_string()),
+    }))
+}
+
+#[utoipa::path(put, path = "/v1/repos/{owner}/{name}/base-role", params(RepoAddress),
+    request_body = api::SetBaseRoleRequest,
+    responses((status = 200, body = api::RepoBaseRole, description = "the base role after the change"),
+              (status = 400, body = api::ErrorBody, description = "invalid_request (bad role) or not_org_repo (a user owns the repository)"),
+              (status = 403, body = api::ErrorBody, description = "forbidden: needs manage_users and every permission of the new role and of the one it replaces"),
+              (status = 404, body = api::ErrorBody, description = "repo_not_found"),
+              (status = 409, body = api::ErrorBody, description = "owner_frozen")))]
+pub(crate) async fn set_base_role(
+    State(s): State<AppState>,
+    RepoCaller {
+        repo,
+        principal: who,
+        ..
+    }: RepoCaller,
+    Json(req): Json<api::SetBaseRoleRequest>,
+) -> ApiResult<Json<api::RepoBaseRole>> {
+    let role = req.role.as_deref().map(Role::from_str).transpose()?;
+    let role = s.access.set_base_role(&who, &repo.record.id, role).await?;
+    Ok(Json(api::RepoBaseRole {
+        role: role.map(|r| r.to_string()),
+    }))
+}

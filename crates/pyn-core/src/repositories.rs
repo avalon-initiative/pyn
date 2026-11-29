@@ -658,8 +658,8 @@ impl Repositories {
         Ok(CreationTarget { in_org, org_role })
     }
 
-    /// After the insert: re-checks the owner, makes the creator admin, starts their watch and records `detail`.
-    /// A failed step removes the repository again.
+    /// After the insert: re-checks the owner, makes the creator admin, applies an organization's default base role,
+    /// starts the creator's watch and records `detail`. A failed step removes the repository again.
     async fn finish_create(
         &self,
         actor: &Identity,
@@ -677,11 +677,21 @@ impl Repositories {
             self.undo_create(record, &actor.user).await;
             return Err(e);
         }
-        if target.org_role != Some(OrgRole::Owner)
-            && let Err(e) = self
-                .add_creator(record, owner, target.in_org, &actor.user)
+        let granted = if target.org_role != Some(OrgRole::Owner) {
+            self.add_creator(record, owner, target.in_org, &actor.user)
                 .await
-        {
+        } else {
+            Ok(())
+        };
+        let based = match granted {
+            Ok(()) if target.in_org => {
+                self.access
+                    .apply_default_base_role(record, actor.into())
+                    .await
+            }
+            other => other,
+        };
+        if let Err(e) = based {
             self.undo_create(record, &actor.user).await;
             let _ = self.access.forget_repo(&record.id).await;
             return Err(e);

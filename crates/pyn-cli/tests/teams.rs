@@ -230,3 +230,56 @@ fn granting_is_capped_by_the_actors_own_permissions() {
     let access = env.ok(&home, "alice", &["team", "access", "acme/game"]);
     assert!(access.contains("reader"), "{access}");
 }
+
+#[test]
+fn a_base_role_is_set_shown_seeded_by_the_organization_default_and_named_as_the_source() {
+    let env = start_with_accounts(&["alice", "bob"]);
+    let home = env.dir("home");
+    env.ok(&home, "alice", &["org", "create", "acme"]);
+    env.join_org(&home, "alice", "acme", "bob");
+    env.ok(&home, "alice", &["repo", "create", "acme/game"]);
+    env.ok(&home, "alice", &["repo", "create", "alice/solo"]);
+
+    let out = env.ok(&home, "alice", &["repo", "base-role", "acme/game"]);
+    assert!(out.contains("acme/game: base role none"), "{out}");
+    let out = env.ok(
+        &home,
+        "alice",
+        &["repo", "base-role", "acme/game", "reader"],
+    );
+    assert!(out.contains("acme/game: base role reader"), "{out}");
+    let personal = env.fails(
+        &home,
+        "alice",
+        &["repo", "base-role", "alice/solo", "reader"],
+    );
+    assert!(personal.contains("not_org_repo"), "{personal}");
+
+    let listed = env.ok(&home, "bob", &["repo", "list"]);
+    assert!(listed.contains("acme/game"), "{listed}");
+    let members = cell_rows(&env.ok(&home, "alice", &["member", "list", "--repo", "acme/game"]));
+    assert_eq!(
+        members,
+        [
+            ["ROLE", "SOURCE", "USER"],
+            ["admin", "org_owner", "alice"],
+            ["reader", "base", "bob"],
+        ]
+    );
+
+    env.ok(
+        &home,
+        "alice",
+        &["org", "settings", "set", "acme", "--base-role", "writer"],
+    );
+    let shown = env.ok(&home, "alice", &["org", "settings", "show", "acme"]);
+    assert!(
+        shown.contains("base role of new repositories") && shown.contains("writer"),
+        "{shown}"
+    );
+    env.ok(&home, "alice", &["repo", "create", "acme/tools"]);
+    let out = env.ok(&home, "alice", &["repo", "base-role", "acme/tools"]);
+    assert!(out.contains("acme/tools: base role writer"), "{out}");
+    let out = env.ok(&home, "alice", &["repo", "base-role", "acme/game", "none"]);
+    assert!(out.contains("acme/game: base role none"), "{out}");
+}

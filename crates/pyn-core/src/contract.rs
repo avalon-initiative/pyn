@@ -8273,6 +8273,7 @@ pub async fn organization_settings_are_owner_only_audited_and_dropped_with_the_o
     let (acme, alice, bob) = (user("acme"), session("alice"), session("bob"));
     let off = OrgSettings {
         exclusive_read_only: Some(false),
+        ..OrgSettings::default()
     };
 
     assert_eq!(
@@ -8370,6 +8371,193 @@ pub async fn organization_settings_are_owner_only_audited_and_dropped_with_the_o
         OrgSettings::default(),
         "deleting the organization drops its settings"
     );
+}
+
+pub async fn base_roles_reach_every_organization_member_and_new_repositories_take_the_default(
+    store: Access,
+) {
+    use crate::org_settings::OrgSettings;
+    let w = CreationWorld::new(store).await;
+    let (acme, alice) = (user("acme"), session("alice"));
+    let game = w
+        .repos
+        .create(&alice, &acme, "game", None, None)
+        .await
+        .unwrap()
+        .id;
+    let admin = w.access.principal(&game, &user("alice")).await.unwrap();
+    let role = |who: &'static str, repo: &RepoId| {
+        let (access, repo) = (&w.access, repo.clone());
+        async move { access.effective_role(&repo, &user(who)).await.unwrap() }
+    };
+    assert_eq!(w.access.base_role(&admin, &game).await.unwrap(), None);
+    assert_eq!(role("bob", &game).await, None, "no base role, no access");
+
+    w.access
+        .set_base_role(&admin, &game, Some(Role::Reader))
+        .await
+        .unwrap();
+    assert_eq!(role("bob", &game).await, Some(Role::Reader));
+    assert_eq!(
+        role("erin", &game).await,
+        None,
+        "only members of the organization"
+    );
+    assert_eq!(role("alice", &game).await, Some(Role::Admin));
+    assert_eq!(
+        w.access.repos_of(&user("bob")).await.unwrap(),
+        std::slice::from_ref(&game)
+    );
+    assert!(w.access.repos_of(&user("erin")).await.unwrap().is_empty());
+
+    w.access
+        .set_team_access(&admin, &game, "art", Role::Writer)
+        .await
+        .unwrap();
+    let member = |name: &str, role, source| RepoMember {
+        user: user(name),
+        role,
+        source,
+    };
+    assert_eq!(
+        w.access.members(&admin, &game).await.unwrap(),
+        [
+            member("alice", Role::Admin, RoleSource::OrgOwner),
+            member("bob", Role::Reader, RoleSource::Base),
+            member("carol", Role::Writer, RoleSource::Team),
+            member("dave", Role::Reader, RoleSource::Base),
+        ],
+        "the highest role wins and names its source"
+    );
+    w.access
+        .set_base_role(&admin, &game, Some(Role::Writer))
+        .await
+        .unwrap();
+    assert_eq!(
+        w.access.members(&admin, &game).await.unwrap()[2],
+        member("carol", Role::Writer, RoleSource::Team),
+        "a team grant beats the base role on a tie"
+    );
+
+    let bob = w.access.principal(&game, &user("bob")).await.unwrap();
+    let err = w
+        .access
+        .set_base_role(&bob, &game, Some(Role::Admin))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::Forbidden(_)), "{err}");
+    let solo = w
+        .repos
+        .create(&alice, &user("alice"), "solo", None, None)
+        .await
+        .unwrap()
+        .id;
+    let own = w.access.principal(&solo, &user("alice")).await.unwrap();
+    let err = w
+        .access
+        .set_base_role(&own, &solo, Some(Role::Reader))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "not_org_repo");
+    assert_eq!(w.store.base_role(&solo).await.unwrap(), None);
+
+    let default = OrgSettings {
+        base_role: Some(Role::Maintainer),
+        ..OrgSettings::default()
+    };
+    w.access
+        .set_org_settings(&alice, &acme, default)
+        .await
+        .unwrap();
+    let record = w
+        .repos
+        .create(&alice, &acme, "tools", None, None)
+        .await
+        .unwrap();
+    let tools = record.id.clone();
+    assert_eq!(
+        role("bob", &tools).await,
+        Some(Role::Maintainer),
+        "the default applies"
+    );
+    assert_eq!(
+        role("bob", &game).await,
+        Some(Role::Writer),
+        "existing ones keep theirs"
+    );
+    let personal = w
+        .repos
+        .create(&alice, &user("alice"), "other", None, None)
+        .await
+        .unwrap()
+        .id;
+    assert_eq!(
+        w.store.base_role(&personal).await.unwrap(),
+        None,
+        "users' repositories take none"
+    );
+    w.access
+        .set_org_settings(&alice, &acme, OrgSettings::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        role("bob", &tools).await,
+        Some(Role::Maintainer),
+        "clearing the default keeps it"
+    );
+    assert_eq!(w.store.org_base_roles(&acme).await.unwrap(), {
+        let mut want = vec![
+            (game.clone(), Role::Writer),
+            (tools.clone(), Role::Maintainer),
+        ];
+        want.sort();
+        want
+    });
+
+    w.access.set_base_role(&admin, &game, None).await.unwrap();
+    w.access.set_base_role(&admin, &game, None).await.unwrap();
+    assert_eq!(role("bob", &game).await, None);
+    let notes = |repo: &RepoId| {
+        let (audit, repo) = (&w.audit, repo.clone());
+        async move {
+            let log = audit
+                .list(
+                    &AuditScope::Repo(repo),
+                    &AuditQuery {
+                        limit: 100,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            log.iter()
+                .rev()
+                .filter(|e| e.action == AuditAction::BaseRoleChanged)
+                .map(|e| e.detail.to_string())
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(
+        notes(&game).await,
+        [
+            "base role: none -> reader",
+            "base role: reader -> writer",
+            "base role: writer -> none"
+        ],
+        "an unchanged value records nothing"
+    );
+    assert_eq!(
+        notes(&tools).await,
+        ["base role: none -> maintainer (organization default)"]
+    );
+
+    w.repos.delete(&alice, &record).await.unwrap();
+    assert_eq!(
+        w.store.base_role(&tools).await.unwrap(),
+        None,
+        "deleting drops it"
+    );
+    assert!(w.store.org_base_roles(&acme).await.unwrap().is_empty());
 }
 
 pub async fn organization_members_stop_at_the_cap(store: Access) {
@@ -9918,6 +10106,7 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; teams_hold_members_and_repository_roles_until_removed);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_team_slug_derived_from_its_name_is_unique_in_the_organization);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; effective_roles_resolve_across_direct_team_and_owner_grants);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; base_roles_reach_every_organization_member_and_new_repositories_take_the_default);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_manager_cannot_change_a_member_who_ranks_above_them);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_manager_sees_and_revokes_only_tokens_within_the_repositories_they_manage);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_repository_creation_resolves_owner_base_and_rules);

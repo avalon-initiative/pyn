@@ -1,10 +1,15 @@
-//! An organization's repository defaults, applied where a repository's own policy file says nothing.
+//! An organization's repository defaults.
+
+use crate::access::Role;
 
 /// A field that is `None` is not set by the organization, so the built-in default applies.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OrgSettings {
-    /// Whether exclusive files are read-only in a work tree until their lock is held.
+    /// Whether exclusive files are read-only in a work tree until their lock is held, where a repository's own
+    /// policy file says nothing.
     pub exclusive_read_only: Option<bool>,
+    /// The base role a new repository of the organization starts with; existing repositories keep theirs.
+    pub base_role: Option<Role>,
 }
 
 /// Where an effective read-only default came from, most specific first.

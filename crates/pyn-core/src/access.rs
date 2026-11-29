@@ -1449,6 +1449,8 @@ pub enum RoleSource {
     Direct,
     Team,
     OrgOwner,
+    /// The repository's base role, held by every member of the owning organization.
+    Base,
 }
 
 impl RoleSource {
@@ -1457,6 +1459,7 @@ impl RoleSource {
             Self::Direct => "direct",
             Self::Team => "team",
             Self::OrgOwner => "org_owner",
+            Self::Base => "base",
         }
     }
 }

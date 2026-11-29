@@ -959,6 +959,16 @@ fn table() -> Vec<Entry> {
             team_api::remove_repo_team,
         ),
         get(
+            "/v1/repos/{owner}/{name}/base-role",
+            Reach::RepoScoped(need(Members, Write)),
+            team_api::get_base_role,
+        ),
+        put(
+            "/v1/repos/{owner}/{name}/base-role",
+            Reach::RepoScoped(need(Members, Write)),
+            team_api::set_base_role,
+        ),
+        get(
             "/v1/repos/{owner}/{name}/locks",
             Reach::PublicRepoRead(need(Locks, Read)),
             crate::list_locks,
