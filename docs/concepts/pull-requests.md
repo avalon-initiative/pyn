@@ -19,7 +19,7 @@ its times, and a state:
 
 Rules at opening: the branches must exist and differ, the head must have commits the base lacks (`400 invalid_request`
 otherwise), and no other **open** pull request may have the same two branches (`409 pull_request_exists`, naming the
-number). The base defaults to the default branch. Renaming a branch keeps its pull requests (they follow the new name).
+number in the message and as `pull_request` in the error body). The base defaults to the default branch. Renaming a branch keeps its pull requests (they follow the new name).
 A pull request keeps pointing at branch names, so while it is open it follows the branches as they move: new commits on the
 head appear in it at once.
 
@@ -87,15 +87,15 @@ need the permission in the [table above](#who-may-do-what).
 
 | Request | Returns |
 | --- | --- |
-| `GET /pulls?state=&base=&head=&author=&before=&limit=` | `{pulls, next_before}`, newest first, each a summary: `number`, `title`, `state` (`open`, `merged`, `closed`), `draft`, `author` (a public identity), `base`, `head`, `opened_at`, `closed_at`, `merged_at`, `merged_by`, `comments`. `limit` is 1 to 100 (30 by default); pass `next_before` as `before` for the next page. The list leaves out the change counts, locks and mergeability, which cost a diff each |
-| `POST /pulls` `{title, body?, draft?, base?, head}` | the new pull request (`409 pull_request_exists`) |
+| `GET /pulls?state=&base=&head=&author=&before=&limit=` | `{pulls, next_before, total}`, newest first, each a summary: `number`, `title`, `state` (`open`, `merged`, `closed`), `draft`, `author` (a public identity), `base`, `head`, `opened_at`, `closed_at`, `merged_at`, `merged_by`, `comments`. `limit` is 1 to 100 (30 by default); pass `next_before` as `before` for the next page. `total` counts every pull request the filter matches, whatever `before` and `limit` are. The list leaves out the change counts, locks and mergeability, which cost a diff each |
+| `POST /pulls` `{title, body?, draft?, base?, head}` | the new pull request (`409 pull_request_exists`, with the existing one's number as `pull_request`) |
 | `GET /pulls/{number}` | the summary fields plus `body`, `head_commit` and `base_commit` (the commits an open one would merge, or the frozen ones), `merge_commit`, `commits`, `changed_files`, `additions`, `deletions`, `outcome` and `conflicts` (an open one whose branches exist), `locks` and `participants` |
 | `PATCH /pulls/{number}` `{title?, body?, draft?}` | the updated pull request, while it is open |
 | `GET /pulls/{number}/commits` | `[{id, message, author, committed_at}]`, the commits the head has and the base lacks, oldest first, at most 1000 |
 | `GET /pulls/{number}/diff?context=` | the [diff](diff.md) of the head since the merge base, per path with its mode and lock |
 | `GET /pulls/{number}/events?after=&limit=` | `[{id, kind, actor, at, body?, commit?}]`, oldest first; pass the last `id` as `after` |
 | `POST /pulls/{number}/comments` `{body}` | the new `comment` event |
-| `POST /pulls/{number}/close`, `/reopen` | the pull request |
+| `POST /pulls/{number}/close`, `/reopen` | the pull request (a reopen gets `409 pull_request_exists`, with `pull_request`, when an open one has the same branches) |
 | `POST /pulls/{number}/merge` `{fast_forward?, message?, expect_target?, expect_head?}` | the merged pull request |
 
 A pull request that does not exist is `404 pull_request_not_found`. The other codes are named in the sections above.

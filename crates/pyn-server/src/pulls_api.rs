@@ -192,6 +192,7 @@ pub(crate) async fn list_pulls(
         .service
         .list_pulls(&filter, q.before, Some(limit))
         .await?;
+    let total = repo.service.count_pulls(&filter).await?;
     let users: Vec<UserId> = pulls.iter().flat_map(pull_users).collect();
     let ids = idents(&s, users).await?;
     let next_before = (pulls.len() == limit)
@@ -200,6 +201,7 @@ pub(crate) async fn list_pulls(
     Ok(Json(api::PullRequestPage {
         pulls: pulls.iter().map(|p| summary_dto(p, &ids)).collect(),
         next_before,
+        total,
     }))
 }
 
@@ -209,7 +211,7 @@ pub(crate) async fn list_pulls(
               (status = 400, body = api::ErrorBody, description = "invalid_request: bad title or body, the same branch twice, a head with nothing to merge"),
               (status = 403, body = api::ErrorBody, description = "needs the checkin permission"),
               (status = 404, body = api::ErrorBody, description = "branch_not_found"),
-              (status = 409, body = api::ErrorBody, description = "pull_request_exists: an open one has the same branches")))]
+              (status = 409, body = api::ErrorBody, description = "pull_request_exists: an open one has the same branches; `pull_request` is its number")))]
 /// Open a pull request.
 pub(crate) async fn create_pull(
     State(s): State<AppState>,
@@ -433,7 +435,7 @@ pub(crate) async fn close_pull(
               (status = 400, body = api::ErrorBody, description = "invalid_request when the head has nothing the base lacks, or no longer exists"),
               (status = 403, body = api::ErrorBody, description = "only the author, or someone with the checkin permission"),
               (status = 404, body = api::ErrorBody, description = "pull_request_not_found"),
-              (status = 409, body = api::ErrorBody, description = "pull_request_not_open for a merged one, pull_request_exists when an open one has the same branches")))]
+              (status = 409, body = api::ErrorBody, description = "pull_request_not_open for a merged one, pull_request_exists when an open one has the same branches (`pull_request` is its number)")))]
 /// Reopen a closed pull request.
 pub(crate) async fn reopen_pull(
     State(s): State<AppState>,
