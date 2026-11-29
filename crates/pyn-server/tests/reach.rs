@@ -1143,6 +1143,58 @@ const REPOSITORY_ROUTES: &[(&str, &str, &str)] = &[
         "/pulls/{number}/merge",
         "repo_scoped:contents:write",
     ),
+    (
+        "GET",
+        "/pulls/{number}/reviews",
+        "public_repo_read:contents:read",
+    ),
+    (
+        "POST",
+        "/pulls/{number}/reviews",
+        "repo_scoped:contents:read",
+    ),
+    (
+        "POST",
+        "/pulls/{number}/reviews/{review}/dismiss",
+        "repo_scoped:administration:write",
+    ),
+    (
+        "GET",
+        "/pulls/{number}/threads",
+        "public_repo_read:contents:read",
+    ),
+    (
+        "POST",
+        "/pulls/{number}/threads",
+        "repo_scoped:contents:read",
+    ),
+    (
+        "POST",
+        "/pulls/{number}/threads/{thread}/replies",
+        "repo_scoped:contents:read",
+    ),
+    (
+        "POST",
+        "/pulls/{number}/threads/{thread}/resolve",
+        "repo_scoped:contents:read",
+    ),
+    (
+        "POST",
+        "/pulls/{number}/threads/{thread}/unresolve",
+        "repo_scoped:contents:read",
+    ),
+    (
+        "POST",
+        "/pulls/{number}/reviewers",
+        "repo_scoped:contents:read",
+    ),
+    (
+        "DELETE",
+        "/pulls/{number}/reviewers/{reviewer}",
+        "repo_scoped:contents:read",
+    ),
+    ("GET", "/review-rule", "public_repo_read:contents:read"),
+    ("PUT", "/review-rule", "repo_scoped:administration:write"),
     ("GET", "/forks", "public_repo_read:metadata:read"),
     ("GET", "/icon", "public_repo_read:metadata:read"),
     ("PUT", "/icon", "repo_scoped:administration:write"),

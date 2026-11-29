@@ -11,6 +11,7 @@ mod merging;
 mod pulls;
 mod push;
 mod push_merge;
+mod reviews;
 mod uploads;
 mod verify;
 pub use lfs::is_lfs_oid;
@@ -36,6 +37,7 @@ pub use fetch::{
 };
 pub use pulls::{MergePull, OpenPull, PullDetail, PullMergeability};
 pub use push::{PushObjects, Pushed};
+pub use reviews::{LineComment, ReviewBlock, ReviewStatus, SubmitReview, ThreadView, Verdict};
 pub use verify::VERIFY_BUDGET;
 
 use std::collections::{BTreeMap, HashMap};

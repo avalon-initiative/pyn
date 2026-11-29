@@ -4,7 +4,7 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::{Env, REPO, cell_rows, start};
+use common::{Env, REPO, cell_rows, start, start_with_repo_and_accounts};
 
 fn clone(env: &Env, name: &str) -> PathBuf {
     let ws = env.dir(name);
@@ -89,4 +89,128 @@ fn a_pull_request_is_opened_listed_discussed_and_merged() {
     assert_eq!(cell_rows(&all)[1][1], "merged");
     let err = env.fails(&ws, "alice", &["pr", "list", "--state", "weird"]);
     assert!(err.contains("unknown state"), "{err}");
+}
+
+#[test]
+fn a_pull_request_is_reviewed_on_lines_and_merges_once_the_rule_is_met() {
+    let env = start_with_repo_and_accounts(&["alice", "bob"]);
+    env.ok(
+        &env.dir("home"),
+        "alice",
+        &["member", "set", "bob", "writer", "--repo", "alice/game"],
+    );
+    env.seed("alice", "Source/a.cpp", "one\ntwo\n", None);
+    let ws = clone(&env, "ws");
+    env.ok(&ws, "alice", &["switch", "-c", "feature"]);
+    std::fs::write(ws.join("Source/a.cpp"), "one\nTWO\n").unwrap();
+    env.ok(&ws, "alice", &["commit", "Source/a.cpp", "-m", "shout"]);
+    env.ok(&ws, "alice", &["pr", "create", "--title", "Shout"]);
+
+    let rule = env.ok(
+        &ws,
+        "alice",
+        &["pr", "rule", "--approvals", "1", "--block-on-changes", "on"],
+    );
+    assert!(rule.contains("required approvals      1"), "{rule}");
+    assert!(rule.contains("block on changes        on"), "{rule}");
+    let err = env.fails(&ws, "alice", &["pr", "rule", "--dismiss-stale", "maybe"]);
+    assert!(err.contains("on or off"), "{err}");
+
+    let out = env.ok(&ws, "alice", &["pr", "reviewers", "1", "bob"]);
+    assert_eq!(out.trim(), "review requested on #1 from bob");
+    let shown = env.ok(&ws, "alice", &["pr", "show", "1"]);
+    assert!(shown.contains("review requested from bob"), "{shown}");
+    assert!(
+        shown.contains("merge blocked: more approvals are required"),
+        "{shown}"
+    );
+
+    let out = env.ok(
+        &ws,
+        "bob",
+        &[
+            "pr",
+            "comment",
+            "1",
+            "--path",
+            "Source/a.cpp",
+            "--line",
+            "2",
+            "--body",
+            "too loud",
+        ],
+    );
+    assert!(
+        out.starts_with("commented on #1 Source/a.cpp:2 (thread "),
+        "{out}"
+    );
+    let thread: String = out
+        .trim()
+        .trim_end_matches(')')
+        .rsplit(' ')
+        .next()
+        .unwrap()
+        .to_string();
+    env.ok(
+        &ws,
+        "alice",
+        &[
+            "pr",
+            "comment",
+            "1",
+            "--reply",
+            &thread,
+            "--body",
+            "on purpose",
+        ],
+    );
+    env.ok(
+        &ws,
+        "bob",
+        &[
+            "pr",
+            "review",
+            "1",
+            "--request-changes",
+            "--body",
+            "lower it",
+        ],
+    );
+    let err = env.fails(&ws, "alice", &["pr", "merge", "1"]);
+    assert!(err.contains("pull_changes_requested"), "{err}");
+
+    let threads = env.ok(&ws, "alice", &["pr", "threads", "1"]);
+    assert!(
+        threads.contains(&format!("thread {thread} on Source/a.cpp:2")),
+        "{threads}"
+    );
+    assert!(
+        threads.contains("too loud") && threads.contains("on purpose"),
+        "{threads}"
+    );
+    env.ok(&ws, "alice", &["pr", "resolve", "1", &thread]);
+    assert!(
+        env.ok(&ws, "alice", &["pr", "threads", "1"])
+            .contains("resolved")
+    );
+
+    let out = env.ok(&ws, "bob", &["pr", "review", "1", "--approve"]);
+    assert!(out.starts_with("approved #1 at "), "{out}");
+    let reviews = env.ok(&ws, "alice", &["pr", "reviews", "1"]);
+    let rows = cell_rows(&reviews);
+    assert_eq!(rows[0], ["ID", "REVIEW", "COMMIT", "SUBMITTED", "REVIEWER"]);
+    assert_eq!(
+        rows[1..]
+            .iter()
+            .map(|r| (r[1].as_str(), r[4].as_str()))
+            .collect::<Vec<_>>(),
+        [("requested changes", "bob"), ("approved", "bob")]
+    );
+    let shown = env.ok(&ws, "alice", &["pr", "show", "1"]);
+    assert!(shown.contains("approvals: 1 of 1 required"), "{shown}");
+    assert!(shown.contains("bob requested changes"), "{shown}");
+    assert!(!shown.contains("merge blocked"), "{shown}");
+
+    let merged = env.ok(&ws, "alice", &["pr", "merge", "1"]);
+    assert!(merged.starts_with("merged #1 into main"), "{merged}");
 }

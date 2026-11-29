@@ -4,7 +4,10 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::{Lock, MergeConflictKind, MergeFastForward, MergeOutcome, PublicIdentity};
+use crate::{
+    Lock, MergeConflictKind, MergeFastForward, MergeOutcome, PublicIdentity, PullReviewState,
+    PullReviewStatus,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -87,6 +90,8 @@ pub struct PullRequest {
     pub locks: Vec<Lock>,
     /// The author and everyone who commented, in order of first appearance.
     pub participants: Vec<PublicIdentity>,
+    /// The reviews against the repository's review rule; `blocked_by` says why the rule refuses the merge.
+    pub review: PullReviewStatus,
 }
 
 /// A commit of a pull request's range, oldest first.
@@ -105,6 +110,10 @@ pub enum PullEventKind {
     Merged,
     Closed,
     Reopened,
+    Reviewed,
+    ReviewDismissed,
+    ReviewRequested,
+    ReviewRequestRemoved,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -117,9 +126,17 @@ pub struct PullEvent {
     /// The Markdown of a comment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
-    /// The commit a `merged` event wrote.
+    /// The commit a `merged` event wrote, or the head a `reviewed` one was given on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+    /// The review a `reviewed` or `review_dismissed` event is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_state: Option<PullReviewState>,
+    /// The reviewer a `review_requested`, `review_request_removed` or `review_dismissed` event names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<PublicIdentity>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

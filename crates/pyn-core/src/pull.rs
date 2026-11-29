@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use pyn_object::ObjectId;
 
 use crate::error::{PynError, Result};
+use crate::review::{ReviewState, ReviewStore};
 use crate::types::{RepoId, UserId};
 
 pub const PULL_TITLE_MAX: usize = 256;
@@ -73,6 +74,10 @@ pub enum PullEventKind {
     Merged,
     Closed,
     Reopened,
+    Reviewed,
+    ReviewDismissed,
+    ReviewRequested,
+    ReviewRequestRemoved,
 }
 
 impl PullEventKind {
@@ -82,6 +87,10 @@ impl PullEventKind {
             Self::Merged => "merged",
             Self::Closed => "closed",
             Self::Reopened => "reopened",
+            Self::Reviewed => "reviewed",
+            Self::ReviewDismissed => "review_dismissed",
+            Self::ReviewRequested => "review_requested",
+            Self::ReviewRequestRemoved => "review_request_removed",
         }
     }
 
@@ -91,6 +100,10 @@ impl PullEventKind {
             "merged" => Ok(Self::Merged),
             "closed" => Ok(Self::Closed),
             "reopened" => Ok(Self::Reopened),
+            "reviewed" => Ok(Self::Reviewed),
+            "review_dismissed" => Ok(Self::ReviewDismissed),
+            "review_requested" => Ok(Self::ReviewRequested),
+            "review_request_removed" => Ok(Self::ReviewRequestRemoved),
             other => Err(PynError::Storage(format!("unknown pull event {other:?}"))),
         }
     }
@@ -105,8 +118,13 @@ pub struct PullEvent {
     pub actor: UserId,
     pub at: DateTime<Utc>,
     pub body: Option<String>,
-    /// The commit a `merged` event wrote.
+    /// The commit a `merged` event wrote, or the head a `reviewed` one was given on.
     pub commit: Option<ObjectId>,
+    /// The review a `reviewed` or `review_dismissed` event is about.
+    pub review: Option<u64>,
+    pub review_state: Option<ReviewState>,
+    /// The reviewer a review request event names.
+    pub subject: Option<UserId>,
 }
 
 #[derive(Debug, Clone)]
@@ -150,10 +168,10 @@ pub enum PullTransition {
     },
 }
 
-/// Storage for pull requests, reached through `MetadataStore::pulls`. Every method is an atomic check-and-write; the
-/// rules of who may do what live in `RepoService`.
+/// Storage for pull requests and their reviews, reached through `MetadataStore::pulls`. Every method is an atomic
+/// check-and-write; the rules of who may do what live in `RepoService`.
 #[async_trait::async_trait]
-pub trait PullStore: Send + Sync {
+pub trait PullStore: ReviewStore {
     /// Numbers the repository's pull requests from 1. `PullRequestExists` when an open one has the same branches.
     async fn create_pull(&self, repo: &RepoId, new: NewPull) -> Result<PullRequest>;
 

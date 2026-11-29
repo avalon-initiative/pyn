@@ -15,9 +15,9 @@ use crate::caller::{RepoCaller, RepoReader};
 use crate::self_service_api::identities;
 use crate::{ApiResult, AppState, RepoAddress, lock_dto};
 
-type Idents = HashMap<UserId, api::PublicIdentity>;
+pub(crate) type Idents = HashMap<UserId, api::PublicIdentity>;
 
-async fn idents(s: &AppState, users: Vec<UserId>) -> ApiResult<Idents> {
+pub(crate) async fn idents(s: &AppState, users: Vec<UserId>) -> ApiResult<Idents> {
     let found = identities(s, &users).await?;
     Ok(users
         .into_iter()
@@ -33,7 +33,7 @@ async fn idents(s: &AppState, users: Vec<UserId>) -> ApiResult<Idents> {
         .collect())
 }
 
-fn who(ids: &Idents, user: &UserId) -> api::PublicIdentity {
+pub(crate) fn who(ids: &Idents, user: &UserId) -> api::PublicIdentity {
     ids.get(user)
         .cloned()
         .unwrap_or_else(|| api::PublicIdentity {
@@ -72,7 +72,7 @@ fn summary_dto(p: &PullRequest, ids: &Idents) -> api::PullRequestSummary {
     }
 }
 
-fn hex(id: &str, what: &str) -> Result<ObjectId, PynError> {
+pub(crate) fn hex(id: &str, what: &str) -> Result<ObjectId, PynError> {
     ObjectId::from_hex(REPO_ALGORITHM, id)
         .map_err(|_| PynError::InvalidRequest(format!("{what} {id:?} is not an object id")))
 }
@@ -142,6 +142,7 @@ async fn detail_dto(
         conflicts,
         locks,
         participants: d.participants.iter().map(|u| who(&ids, u)).collect(),
+        review: crate::reviews_api::review_status_dto(s, repo, p).await?,
     })
 }
 
@@ -343,11 +344,18 @@ fn event_dto(e: &PullEvent, ids: &Idents) -> api::PullEvent {
             PullEventKind::Merged => api::PullEventKind::Merged,
             PullEventKind::Closed => api::PullEventKind::Closed,
             PullEventKind::Reopened => api::PullEventKind::Reopened,
+            PullEventKind::Reviewed => api::PullEventKind::Reviewed,
+            PullEventKind::ReviewDismissed => api::PullEventKind::ReviewDismissed,
+            PullEventKind::ReviewRequested => api::PullEventKind::ReviewRequested,
+            PullEventKind::ReviewRequestRemoved => api::PullEventKind::ReviewRequestRemoved,
         },
         actor: who(ids, &e.actor),
         at: e.at,
         body: e.body.clone(),
         commit: e.commit.map(|c| c.to_hex()),
+        review: e.review,
+        review_state: e.review_state.map(crate::reviews_api::state_dto),
+        subject: e.subject.as_ref().map(|u| who(ids, u)),
     }
 }
 
@@ -380,7 +388,11 @@ pub(crate) async fn pull_events(
         })
         .transpose()?;
     let events = repo.service.pull_events(number, after, q.limit).await?;
-    let ids = idents(&s, events.iter().map(|e| e.actor.clone()).collect()).await?;
+    let users = events
+        .iter()
+        .flat_map(|e| std::iter::once(e.actor.clone()).chain(e.subject.clone()))
+        .collect();
+    let ids = idents(&s, users).await?;
     Ok(Json(events.iter().map(|e| event_dto(e, &ids)).collect()))
 }
 
@@ -454,7 +466,7 @@ pub(crate) async fn reopen_pull(
     responses((status = 200, body = api::PullRequest, description = "the merged pull request, with `merge_commit`"),
               (status = 403, body = api::ErrorBody, description = "needs the checkin permission"),
               (status = 404, body = api::ErrorBody, description = "pull_request_not_found, or branch_not_found when a branch is gone"),
-              (status = 409, body = api::ErrorBody, description = "pull_request_not_open, pull_request_draft, merge_conflict, merge_stale, not_fast_forward, or pull_locks_held when others hold locks on changed paths and the caller lacks force_unlock")))]
+              (status = 409, body = api::ErrorBody, description = "pull_request_not_open, pull_request_draft, pull_changes_requested or pull_approvals_required when the review rule is not met (`review.blocked_by` on the pull request says which), merge_conflict, merge_stale, not_fast_forward, or pull_locks_held when others hold locks on changed paths and the caller lacks force_unlock")))]
 /// Merge a pull request's head branch into its base branch.
 pub(crate) async fn merge_pull(
     State(s): State<AppState>,

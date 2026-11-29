@@ -37,6 +37,7 @@ pub mod relying_party;
 pub mod repo;
 pub mod repo_policy;
 pub mod repositories;
+pub mod review;
 pub mod rules;
 pub mod service;
 pub mod source_range;

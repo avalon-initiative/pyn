@@ -2,7 +2,8 @@
 
 A **pull request** (a change request) proposes merging one [branch](branches.md) into another and holds the discussion
 about it. It lives in the repository next to branches and [merges](merging.md), under the repository's roles; a self-hosted
-server has it with no extra setup (decisions #680, #97). Provisional: reviews, approvals and required checks are not built yet
+server has it with no extra setup (decisions #680, #97). Pull requests are [reviewed](#reviews) on the whole and line by line,
+and a repository can require approvals before a merge. Provisional: required checks and the full rulesets are not built yet
 (see [what is not here yet](#not-here-yet)).
 
 ## The record
@@ -36,7 +37,12 @@ The rules reuse the repository's [roles and permissions](access.md); nothing new
 | comment | `read` (a signed-in account that can read the repository; a public repository's anonymous readers cannot comment) |
 | edit title, body or the draft flag; close; reopen | the pull request's author, or `checkin` |
 | merge | `checkin` (the same permission any [merge](merging.md) needs), and `edit_policy` when the merge brings a different policy file into the default branch |
-| read, list, see the commits and diff | `read` |
+| read, list, see the commits and diff, the reviews and the threads | `read` |
+| review with `comment`, comment on a line, reply to a thread | `read` (signed in) |
+| review with `approve` or `request_changes` | `checkin`, and not the pull request's author |
+| resolve or reopen a thread | the thread's author, the pull request's author, or `checkin` |
+| request or withdraw reviewers | the pull request's author, or `checkin`; each reviewer must hold `checkin` |
+| dismiss a review, set the [review rule](#the-review-rule) | `manage_roles` (repository administrators) |
 
 An author who has lost their access can still edit and close their own pull request while they can read the repository.
 
@@ -60,6 +66,8 @@ heads of the base and head branches; if either moved, nothing is written and the
 A merge is refused when:
 
 - the pull request is a draft (`409 pull_request_draft`) or not open (`409 pull_request_not_open`);
+- the [review rule](#the-review-rule) is not met: a standing request for changes (`409 pull_changes_requested`, naming who),
+  or fewer approvals than required (`409 pull_approvals_required`, with the counts);
 - it has conflicts (`409 merge_conflict`);
 - the base moved since `expect_target` (`409 merge_stale`), or the method cannot be honoured (`409 not_fast_forward`);
 - another account holds a live lock on a path the pull request changes (`409 pull_locks_held`, listing the paths and holders).
@@ -80,6 +88,60 @@ Anyone who can read may comment, on a pull request in any state. Each comment, a
 ordered timeline: `comment` (with the `body`), `merged` (with the `commit`), `closed` and `reopened`, each with the actor and
 time. Events are never edited or removed. A pull request counts its comments.
 
+## Reviews
+
+A **review** has a state, `comment`, `approve` or `request_changes`, an optional body (needed for `request_changes`, and for a
+`comment` that carries no line comments) and the head commit it was given on. It can carry line comments, each starting a
+thread. Reviews are only given on an open pull request; the author cannot approve or request changes on their own. A review
+may name the head `commit` the reviewer saw; a different head is `409 pull_head_moved`, so nobody approves code they have not
+seen.
+
+Every review is kept and listed. What counts is each reviewer's **standing review**: their latest `approve` or
+`request_changes`, unless it was dismissed, or otherwise their latest `comment`. A later `comment` does not take back an
+approval (as on GitHub); a later approval replaces a request for changes, and the other way around. A review given on an
+earlier head commit is **stale**: pushing to the head branch keeps it visible, and the review rule decides whether a stale
+approval still counts. Submitting a review answers that reviewer's review request.
+
+A repository administrator can **dismiss** an approval or a request for changes with a message; it stays listed, marked
+dismissed, and no longer counts.
+
+### Line comments and threads
+
+A line comment names a `path` the pull request changes (its new name when renamed), a `side` (`right`, the head's file, or
+`left`, the merge base's file) and a 1-based `line` in that file; binary and oversized files take no line comments. The comment
+starts a **thread** that anyone who can read may reply to, in any state. The thread keeps the commit it started on and the
+content of the file on its side, so later pushes move it: when the file changed, the line is followed through a diff of the two
+versions, and a thread whose line was changed or removed, or whose path left the diff, is **outdated** (`line` null,
+`original_line` kept). A thread is resolved and reopened by its author, the pull request's author, or anyone with `checkin`.
+
+### Review requests
+
+The author, or anyone with `checkin`, can ask people to review (each must hold `checkin`, and not be the author). Requests are
+listed on the pull request until withdrawn or answered by a review.
+
+### The review rule
+
+Provisional, the first piece of the repository rulesets of decision #153: one rule per repository, held by the server (not in
+`.pyn/pyn.toml`), changed by repository administrators (`manage_roles`) and audited. Every field defaults to off, so a repository
+that sets nothing merges as before. There is no bypass list or evaluate-only mode yet.
+
+| Field | Meaning |
+| --- | --- |
+| `required_approvals` | 0 to 10 approvals, each from a different reviewer other than the author |
+| `dismiss_stale_approvals` | only approvals given on the current head commit count |
+| `block_on_requested_changes` | a standing request for changes refuses the merge until it is dismissed or replaced |
+
+The pull request's `review` field is the merge box's data: the rule, the approvals that count and the stale ones, who requested
+changes, each reviewer's standing review, the open requests, the unresolved threads, and `blocked_by`
+(`pull_changes_requested` or `pull_approvals_required`, the code a merge would answer with; null when the rule is met).
+
+### Timeline and audit
+
+The timeline gains `reviewed` (with `review_state`, `review`, the body and the `commit`), `review_dismissed` (the message,
+the review and its reviewer as `subject`), `review_requested` and `review_request_removed` (the reviewer as `subject`). Thread
+comments are not timeline events; they are read through the threads. The repository audit log records
+`pull_review_submitted`, `pull_review_dismissed` and `review_rule_changed`. Pull request activity sends no webhook events yet.
+
 ## API
 
 All under `/v1/repos/{owner}/{name}`; reads need `read` (a public repository is readable without credentials), the writes
@@ -97,6 +159,16 @@ need the permission in the [table above](#who-may-do-what).
 | `POST /pulls/{number}/comments` `{body}` | the new `comment` event |
 | `POST /pulls/{number}/close`, `/reopen` | the pull request |
 | `POST /pulls/{number}/merge` `{fast_forward?, message?, expect_target?, expect_head?}` | the merged pull request |
+| `GET /pulls/{number}/reviews` | every review, oldest first: `{id, reviewer, state, body, commit, submitted_at, stale, dismissed?}` |
+| `POST /pulls/{number}/reviews` `{state, body?, commit?, comments?: [{path, side, line, body}]}` | the review (at most 100 line comments) |
+| `POST /pulls/{number}/reviews/{review}/dismiss` `{message}` | the dismissed review (`404 review_not_found`) |
+| `GET /pulls/{number}/threads` | the threads, oldest first: `{id, path, side, line, original_line, commit, outdated, resolved, resolved_by?, resolved_at?, comments}` |
+| `POST /pulls/{number}/threads` `{path, side, line, body, commit?}` | the new thread |
+| `POST /pulls/{number}/threads/{thread}/replies` `{body}` | the reply (`404 review_thread_not_found`) |
+| `POST /pulls/{number}/threads/{thread}/resolve`, `/unresolve` | the thread |
+| `POST /pulls/{number}/reviewers` `{reviewers}` | every open request `{reviewer, requested_by, requested_at}` (1 to 20 names) |
+| `DELETE /pulls/{number}/reviewers/{reviewer}` | the requests that remain |
+| `GET /review-rule`, `PUT /review-rule` `{required_approvals, dismiss_stale_approvals, block_on_requested_changes}` | the rule |
 
 A pull request that does not exist is `404 pull_request_not_found`. The other codes are named in the sections above.
 
@@ -109,16 +181,27 @@ pyn pr create --title "Add b" [--body TEXT | --body-file FILE] [--draft] [--base
 pyn pr list [--state open|merged|closed|all] [--author NAME] [--base B] [--head H] [--limit N]
 pyn pr show 12 [--commits]
 pyn pr comment 12 --body "looks good"
+pyn pr comment 12 --path Source/a.cpp --line 40 [--side left] --body "why?"
+pyn pr comment 12 --reply 7 --body "fixed"
+pyn pr review 12 --approve | --request-changes | --comment [--body TEXT | --body-file FILE]
+pyn pr reviews 12
+pyn pr dismiss 12 3 -m "handled in #14"
+pyn pr threads 12
+pyn pr resolve 12 7 [--undo]
+pyn pr reviewers 12 bob carol [--remove]
+pyn pr rule [--approvals N] [--dismiss-stale on|off] [--block-on-changes on|off]
 pyn pr close 12
 pyn pr reopen 12
 pyn pr merge 12 [--no-ff | --ff-only] [-m MESSAGE]
 ```
 
-`create` proposes the workspace's branch unless `--head` names another. `list` is a table with the title last.
+`create` proposes the workspace's branch unless `--head` names another. `list` is a table with the title last. `show` adds the
+approvals, each reviewer's standing review, the open review requests and unresolved threads, and why the review rule blocks the
+merge. `rule` with no flags prints the rule.
 
 ## Not here yet
 
-Left for the work that depends on rulesets (#153) and statuses (#155): reviews, approvals and requested changes, required
-approvals, line comments and threads, check results and requiring them, merge by squash or rebase, resolving conflicts in the
-browser, and audit and webhook events for pull request activity. The wire types carry no review fields until then, rather
-than stubs.
+Left for later: the full rulesets of #153 (named rulesets, targets, bypass lists, evaluate-only mode, organization rulesets;
+the review rule above is their first piece), check results and requiring them (statuses, #155), pending (draft) reviews,
+multi-line comments, suggested changes, merge by squash or rebase, resolving conflicts in the browser, and webhook events for
+pull request activity.

@@ -63,6 +63,7 @@ mod repo_api;
 mod repo_policy_api;
 pub mod request_limits;
 mod requirements_api;
+mod reviews_api;
 pub mod routes;
 mod self_service_api;
 mod server_invitation_api;
@@ -349,6 +350,18 @@ struct RepoAddress {
         pulls_api::close_pull,
         pulls_api::reopen_pull,
         pulls_api::merge_pull,
+        reviews_api::list_reviews,
+        reviews_api::submit_review,
+        reviews_api::dismiss_review,
+        reviews_api::list_threads,
+        reviews_api::create_thread,
+        reviews_api::reply_thread,
+        reviews_api::resolve_thread,
+        reviews_api::unresolve_thread,
+        reviews_api::request_reviewers,
+        reviews_api::remove_reviewer,
+        reviews_api::get_review_rule,
+        reviews_api::set_review_rule,
         push_api::push,
         push_api::fetch,
         push_api::get_object
@@ -377,6 +390,23 @@ struct RepoAddress {
         api::UpdatePullRequest,
         api::MergePullRequest,
         api::CommentPullRequest,
+        api::PullReviewState,
+        api::DiffSide,
+        api::PullReviewDismissal,
+        api::PullReview,
+        api::PullLineComment,
+        api::SubmitPullReview,
+        api::DismissPullReview,
+        api::PullThreadComment,
+        api::PullThread,
+        api::CreatePullThread,
+        api::ReplyPullThread,
+        api::RequestPullReviewers,
+        api::PullReviewRequest,
+        api::PullReviewRule,
+        api::PullReviewer,
+        api::PullReviewBlock,
+        api::PullReviewStatus,
         api::RepoDiff,
         api::DiffFile,
         api::DiffHunk,
@@ -774,6 +804,9 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::PullRequestNotOpen { .. }
         | PynError::PullRequestDraft(_)
         | PynError::PullLocksHeld(_)
+        | PynError::PullApprovalsRequired { .. }
+        | PynError::PullChangesRequested { .. }
+        | PynError::PullHeadMoved(_)
         | PynError::NotFastForward(_)
         | PynError::ConfirmationRequired { .. } => StatusCode::CONFLICT,
         PynError::NotLockHolder(_)
@@ -825,6 +858,8 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::AccessSessionNotFound(_)
         | PynError::WebhookNotFound(_)
         | PynError::PullRequestNotFound(_)
+        | PynError::ReviewNotFound(_)
+        | PynError::ReviewThreadNotFound(_)
         | PynError::ServerInvitationNotFound(_)
         | PynError::WebhookSecretNotFound { .. }
         | PynError::WebhookDeliveryNotFound { .. }

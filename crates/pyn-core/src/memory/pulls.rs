@@ -11,10 +11,11 @@ pub(super) struct PullData {
     pulls: Vec<PullRequest>,
     events: Vec<PullEvent>,
     next_event: u64,
+    pub(super) reviews: super::reviews::ReviewData,
 }
 
 impl PullData {
-    fn find(&mut self, number: u64) -> Result<&mut PullRequest> {
+    pub(super) fn find(&mut self, number: u64) -> Result<&mut PullRequest> {
         self.pulls
             .iter_mut()
             .find(|p| p.number == number)
@@ -44,16 +45,24 @@ impl PullData {
         body: Option<String>,
         commit: Option<ObjectId>,
     ) -> PullEvent {
-        self.next_event += 1;
-        let event = PullEvent {
-            id: self.next_event,
+        self.push(PullEvent {
+            id: 0,
             number,
             kind,
             actor: actor.clone(),
             at,
             body,
             commit,
-        };
+            review: None,
+            review_state: None,
+            subject: None,
+        })
+    }
+
+    /// Records the event under the next id.
+    pub(super) fn push(&mut self, mut event: PullEvent) -> PullEvent {
+        self.next_event += 1;
+        event.id = self.next_event;
         self.events.push(event.clone());
         event
     }
