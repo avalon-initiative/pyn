@@ -52,7 +52,7 @@ fn set_env(c: &mut Command, root: &Path, log: &Path) {
 
 fn script(root: &Path, name: &str, body: &str) -> PathBuf {
     let path = root.join(name);
-    script::write_script(&path, body.strip_prefix("#!/bin/sh\n").unwrap_or(body));
+    pyn_testkit::script::write_script(&path, body.strip_prefix("#!/bin/sh\n").unwrap_or(body));
     path
 }
 

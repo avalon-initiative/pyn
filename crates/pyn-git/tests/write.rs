@@ -1,7 +1,6 @@
 use crate::common;
 
 use std::fs;
-use std::process::Command;
 
 use common::copy_git_dir;
 use pyn_git::{Index, IndexEntry, Ref, Repository};
@@ -212,13 +211,7 @@ fn written_index_is_read_back_from_disk() {
 #[ignore = "requires the git binary; run with --ignored"]
 fn git_fsck_accepts_objects_refs_and_index_written_here() {
     let git = |dir: &std::path::Path, args: &[&str]| {
-        let out = Command::new("git")
-            .current_dir(dir)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .args(args)
-            .output()
-            .unwrap();
+        let out = pyn_testkit::gitsrv::git(dir).args(args).output().unwrap();
         assert!(
             out.status.success(),
             "git {args:?}: {}{}",

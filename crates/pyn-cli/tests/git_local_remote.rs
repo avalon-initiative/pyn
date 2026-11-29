@@ -434,7 +434,7 @@ fn what_cannot_be_run_or_honoured_is_refused_and_nothing_changes() {
     let before = refs(&t.remote[1]);
     let hook = t.remote[1].join("hooks/pre-receive");
     fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    script::write_script(&hook, "exit 0\n");
+    pyn_testkit::script::write_script(&hook, "exit 0\n");
     let out = t.pyn_cmd(&t.side[1], &["push", "origin", "main"]);
     assert_ne!(out.code, 0, "{}", out.stderr);
     assert!(out.stderr.contains("pre-receive"), "{}", out.stderr);

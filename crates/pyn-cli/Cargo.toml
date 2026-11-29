@@ -43,6 +43,7 @@ toml = "1.1.7"
 workspace = true
 
 [dev-dependencies]
+pyn-testkit = { path = "../pyn-testkit" }
 axum = "0.8.9"
 hmac = "0.13.0"
 pyn-core = { path = "../pyn-core", features = ["test-support"] }

@@ -18,6 +18,7 @@ mod odb;
 mod pack;
 mod pack_refs;
 mod pack_write;
+mod quote;
 mod reflog;
 mod refs;
 mod refspec;
@@ -40,6 +41,7 @@ pub use init::init;
 pub use odb::{Object, ObjectDb, PromisorFetch, set_promisor_fetch};
 pub use pack::{EntryKind, Pack};
 pub use pack_write::{PackEntry, PackIndexEntry, PackSummary, PackWriter, write_pack};
+pub use quote::sq_quote;
 pub use reflog::ReflogEntry;
 pub use refs::{
     Expect, PackedRef, Ref, RefObserver, RefStore, RefUpdate, TxState, check_name as check_ref_name,

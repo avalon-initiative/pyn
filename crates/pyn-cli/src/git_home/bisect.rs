@@ -128,22 +128,9 @@ fn error(message: &str) -> i32 {
 
 /// `'a' 'b'`, each argument preceded by a space, as git's `sq_quote_argv`.
 fn sq_quote_argv(args: &[String]) -> String {
-    let mut out = String::new();
-    for a in args {
-        out.push_str(" '");
-        for c in a.chars() {
-            match c {
-                '\'' | '!' => {
-                    out.push_str("'\\");
-                    out.push(c);
-                    out.push('\'');
-                }
-                _ => out.push(c),
-            }
-        }
-        out.push('\'');
-    }
-    out
+    args.iter()
+        .map(|a| format!(" {}", pyn_git::sq_quote(a)))
+        .collect()
 }
 
 /// The words of a `sq_quote_argv` string; `false` as the second value when the quoting is bad.

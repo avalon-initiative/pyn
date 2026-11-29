@@ -55,6 +55,12 @@ The files stay where they are, so a test is still named by its file: `tests/lock
 `make test-modules-check` (part of `make lint` and the `fmt-docs` job) fails on a `tests/*.rs` file `it.rs` leaves out,
 since cargo would never compile it.
 
+Helpers more than one crate needs live once in `crates/pyn-testkit`, a dev-dependency only (`scripts/check_public_boundary.py`
+fails a manifest that lists it anywhere else), with their own tests: `gitsrv` (hermetic real git, `program`, `IDENTITY`,
+sample repositories and `git http-backend` behind a test server), `lfssrv` and `lockssrv` (Git LFS Batch and Locks API
+servers), `script` (shell scripts that are safe to run at once), `server` (an axum app on a fresh port, and `bound_addr` for a
+spawned `pyn-server`) and `fs` (copying fixture trees). A crate's own `tests/common/` keeps what only that crate uses.
+
 Pick tests by module path through the test filter, not by `--test <file>`:
 
 ```

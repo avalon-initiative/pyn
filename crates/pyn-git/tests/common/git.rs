@@ -49,18 +49,8 @@ impl Git {
     }
 
     fn command(&self, args: &[&str], time: i64) -> Command {
-        let mut c = Command::new("git");
-        c.current_dir(&self.dir)
-            .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
-            .args(["-c", "core.fsync=none", "-c", "advice.detachedHead=false"])
-            .args(args)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_AUTHOR_NAME", "T")
-            .env("GIT_AUTHOR_EMAIL", "t@example.com")
-            .env("GIT_COMMITTER_NAME", "T")
-            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+        let mut c = pyn_testkit::gitsrv::git(&self.dir);
+        c.args(args)
             .env("GIT_AUTHOR_DATE", format!("@{time} +0000"))
             .env("GIT_COMMITTER_DATE", format!("@{time} +0000"));
         c

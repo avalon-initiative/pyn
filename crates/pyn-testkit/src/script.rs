@@ -1,6 +1,5 @@
 //! Writes an executable shell script that can be run at once.
 //! A concurrent fork may still hold the write descriptor, which fails `exec` with ETXTBSY (os error 26).
-#![allow(dead_code)]
 
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -41,5 +40,24 @@ pub fn write_script(path: &Path, body: &str) {
                 return;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_written_script_runs_at_once_and_skips_its_body_for_the_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hello");
+        write_script(&path, "echo hello \"$1\"\n");
+        let out = Command::new(&path).arg("there").output().unwrap();
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), "hello there\n");
+        let probe = Command::new(&path)
+            .env("PYN_SCRIPT_PROBE", "1")
+            .output()
+            .unwrap();
+        assert!(probe.status.success() && probe.stdout.is_empty());
     }
 }

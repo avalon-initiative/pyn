@@ -56,7 +56,7 @@ async fn start(env: &[(&str, &str)]) -> Running {
     )
     .spawn()
     .unwrap();
-    let addr = crate::bound::bound_addr(&mut child, &log).expect("the server started");
+    let addr = pyn_testkit::server::bound_addr(&mut child, &log).expect("the server started");
     let server = Running {
         child,
         url: format!("http://{addr}"),
@@ -108,7 +108,7 @@ fn refusal(addr: &str, env: &[(&str, &str)]) -> Result<(), String> {
     )
     .spawn()
     .unwrap();
-    let started = crate::bound::bound_addr(&mut child, &out).is_some();
+    let started = pyn_testkit::server::bound_addr(&mut child, &out).is_some();
     let _ = child.kill();
     let status = child.wait().unwrap();
     let err = std::fs::read_to_string(err).unwrap();

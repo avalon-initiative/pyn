@@ -6,18 +6,6 @@ use pyn_git::counters;
 use pyn_gitwork::Repo;
 use pyn_object::{Algorithm, ObjectId};
 
-fn copy_tree(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        if entry.file_type().unwrap().is_dir() {
-            copy_tree(&entry.path(), &to.join(entry.file_name()));
-        } else {
-            std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
-        }
-    }
-}
-
 fn fixture(algorithm: Algorithm, layout: &str, root: &Path) -> (Repo, ObjectId, usize) {
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../pyn-git/tests/fixtures")
@@ -53,7 +41,7 @@ fn fixture(algorithm: Algorithm, layout: &str, root: &Path) -> (Repo, ObjectId, 
         local
     };
     if layout.ends_with("packed") {
-        copy_tree(&fixture, &store);
+        pyn_testkit::fs::copy_dir(&fixture, &store);
     } else {
         let hex = id.to_hex();
         std::fs::create_dir_all(store.join(&hex[..2])).unwrap();

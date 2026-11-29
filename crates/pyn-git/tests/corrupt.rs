@@ -146,18 +146,14 @@ fn corrupt_loose_objects_fail_cleanly() {
     let rows = expected("sha1-loose", "objects.txt");
     let ids: Vec<_> = rows.iter().map(|r| id(Algorithm::Sha1, &r[0])).collect();
 
-    let writable = common::make_writable;
-
     // truncated zlib stream
     let p = loose_path(&objects, &ids[0].to_hex());
     let bytes = fs::read(&p).unwrap();
-    writable(&p);
     fs::write(&p, &bytes[..bytes.len() - 6]).unwrap();
     assert!(matches!(db.read(&ids[0]), Err(Error::Corrupt { .. })));
 
     // not zlib at all
     let p = loose_path(&objects, &ids[1].to_hex());
-    writable(&p);
     fs::write(&p, b"this is not an object").unwrap();
     assert!(matches!(db.read(&ids[1]), Err(Error::Corrupt { .. })));
 
@@ -166,7 +162,6 @@ fn corrupt_loose_objects_fail_cleanly() {
         loose_path(&objects, &ids[2].to_hex()),
         loose_path(&objects, &ids[3].to_hex()),
     );
-    writable(&b);
     fs::copy(&a, &b).unwrap();
     assert!(matches!(db.read(&ids[3]), Err(Error::Corrupt { .. })));
 }

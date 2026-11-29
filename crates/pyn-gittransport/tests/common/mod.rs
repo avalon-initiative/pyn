@@ -1,16 +1,13 @@
 #![allow(dead_code)]
 
-pub mod gitsrv;
-pub mod lfssrv;
-pub mod lockssrv;
-
 use std::path::Path;
 
 use pyn_git::Config;
 use pyn_gittransport::credential::Prompt;
 use pyn_gittransport::{Connector, Env, Result};
 
-pub use gitsrv::*;
+pub use pyn_testkit::gitsrv::*;
+pub use pyn_testkit::{lfssrv, lockssrv};
 
 /// A prompt that answers from a list and records what was asked; running out of answers fails.
 pub struct Scripted {

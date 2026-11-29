@@ -119,7 +119,7 @@ mod tests {
     fn askpass_program_answers_and_is_trimmed() {
         let tmp = tempfile::tempdir().unwrap();
         let script = tmp.path().join("ask");
-        crate::script::write_script(
+        pyn_testkit::script::write_script(
             &script,
             "case \"$1\" in Username*) echo alice;; *) echo \"pw-for:$1\";; esac\n",
         );
