@@ -2,6 +2,17 @@
 //! `Commit::parse` and `Tag::parse` accept only canonical objects; `parse_lenient` reads what git tolerates and keeps the
 //! original bytes (`Raw`), so an object read from a git repository keeps its id. No I/O; git is never invoked. SHA-1 uses collision detection, as git does.
 
+#![warn(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap
+)]
+
 mod commit;
 mod hasher;
 mod id;
@@ -10,9 +21,21 @@ mod tree;
 
 pub use commit::{Commit, Raw, Signature, Tag, signed_payload};
 pub use hasher::ObjectHasher;
-pub use id::{Algorithm, Kind, ObjectId, hash_object};
+pub use id::{Algorithm, Kind, ObjectId, hash_object, hash_object_sha256};
 pub use name::{fold_name, is_git_dir_name, names_dir};
 pub use tree::{FileMode, TreeEntry, encode_tree, parse_tree};
+
+/// Splits at the first `byte`, dropping it.
+pub(crate) fn split_once(s: &[u8], byte: u8) -> Option<(&[u8], &[u8])> {
+    let at = s.iter().position(|&b| b == byte)?;
+    Some((s.get(..at)?, s.get(at + 1..)?))
+}
+
+/// Splits at the last `byte`, dropping it.
+pub(crate) fn rsplit_once(s: &[u8], byte: u8) -> Option<(&[u8], &[u8])> {
+    let at = s.iter().rposition(|&b| b == byte)?;
+    Some((s.get(..at)?, s.get(at + 1..)?))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {

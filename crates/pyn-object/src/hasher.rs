@@ -8,6 +8,10 @@ enum State {
     Sha256(Sha256),
 }
 
+pub(crate) fn header(kind: Kind, len: u64) -> String {
+    format!("{} {len}\0", kind.name())
+}
+
 /// Streaming object hasher: the header is hashed from the declared length, the content is fed incrementally.
 pub struct ObjectHasher {
     state: State,
@@ -18,7 +22,7 @@ pub struct ObjectHasher {
 
 impl ObjectHasher {
     pub fn new(algorithm: Algorithm, kind: Kind, len: u64) -> Self {
-        let header = format!("{} {len}\0", kind.name());
+        let header = header(kind, len);
         let state = match algorithm {
             Algorithm::Sha1 => {
                 let mut h = Sha1::new();
@@ -74,7 +78,7 @@ impl ObjectHasher {
                     Err(Error::Collision)
                 }
             },
-            State::Sha256(h) => ObjectId::from_bytes(self.algorithm, &h.finalize()),
+            State::Sha256(h) => Ok(ObjectId::sha256(h.finalize().into())),
         }
     }
 }

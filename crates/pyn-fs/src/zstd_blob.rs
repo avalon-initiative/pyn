@@ -37,7 +37,10 @@ pub fn compress_file(src: &Path, dst: &Path, len: u64) -> std::io::Result<()> {
 pub fn content_size(path: &Path) -> std::io::Result<u64> {
     let mut head = [0u8; 18];
     let n = File::open(path)?.read(&mut head)?;
-    match zstd::zstd_safe::get_frame_content_size(&head[..n]) {
+    let head = head
+        .get(..n)
+        .ok_or_else(|| std::io::Error::other("read past the buffer"))?;
+    match zstd::zstd_safe::get_frame_content_size(head) {
         Ok(Some(size)) => Ok(size),
         _ => Err(std::io::Error::other(
             "compressed object has no content size",

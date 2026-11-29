@@ -31,10 +31,15 @@ pub struct SoftwareAuthenticator {
 
 fn head(major: u8, n: usize) -> Vec<u8> {
     let m = major << 5;
-    match n {
-        0..=23 => vec![m | n as u8],
-        24..=255 => vec![m | 24, n as u8],
-        _ => [&[m | 25][..], &(n as u16).to_be_bytes()].concat(),
+    match (u8::try_from(n), u16::try_from(n)) {
+        (Ok(small @ 0..=23), _) => vec![m | small],
+        (Ok(byte), _) => vec![m | 24, byte],
+        (_, Ok(short)) => [&[m | 25][..], &short.to_be_bytes()].concat(),
+        _ => [
+            &[m | 27][..],
+            &u64::try_from(n).unwrap_or(u64::MAX).to_be_bytes(),
+        ]
+        .concat(),
     }
 }
 
@@ -48,6 +53,10 @@ fn text(s: &str) -> Vec<u8> {
 
 impl SoftwareAuthenticator {
     /// A credential derived from `seed`, so a test can name it.
+    #[allow(
+        clippy::expect_used,
+        reason = "a scalar of 1 followed by seed bytes is below the curve order"
+    )]
     pub fn new(seed: u8) -> Self {
         let mut secret = [seed; 32];
         secret[0] = 1;
@@ -59,6 +68,10 @@ impl SoftwareAuthenticator {
         }
     }
 
+    #[allow(
+        clippy::expect_used,
+        reason = "an uncompressed point always has both coordinates"
+    )]
     fn cose_key(&self) -> Vec<u8> {
         let point = self.key.verifying_key().to_encoded_point(false);
         let mut out = head(5, 5);
@@ -88,7 +101,8 @@ impl SoftwareAuthenticator {
         data.push(self.flags() | AT);
         data.extend(self.counter.to_be_bytes());
         data.extend([0u8; 16]);
-        data.extend((self.credential_id.len() as u16).to_be_bytes());
+        let id_len = u16::try_from(self.credential_id.len()).unwrap_or(u16::MAX);
+        data.extend(id_len.to_be_bytes());
         data.extend(&self.credential_id);
         data.extend(self.cose_key());
         let mut object = head(5, 3);

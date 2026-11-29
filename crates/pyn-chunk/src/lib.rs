@@ -1,5 +1,16 @@
 //! Content-defined chunking shared by the server and the CLI, so both cut large files at the same places.
 
+#![warn(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap
+)]
+
 pub const SMALL_OBJECT: usize = 1 << 20;
 pub const MIN_CHUNK: usize = 256 << 10;
 const AVG_CHUNK: usize = 1 << 20;
@@ -24,6 +35,15 @@ fn gear() -> &'static [u64; 256] {
     })
 }
 
+#[allow(
+    clippy::indexing_slicing,
+    reason = "a u8 always indexes a 256-entry table"
+)]
+#[inline]
+fn entry(table: &[u64; 256], b: u8) -> u64 {
+    table[usize::from(b)]
+}
+
 /// Length of the first chunk of `data`, which holds at least `MAX_CHUNK` bytes unless the stream ended.
 pub fn cut_point(data: &[u8]) -> usize {
     let n = data.len().min(MAX_CHUNK);
@@ -32,8 +52,8 @@ pub fn cut_point(data: &[u8]) -> usize {
     }
     let table = gear();
     let mut fp = 0u64;
-    for (i, &b) in data[..n].iter().enumerate().skip(MIN_CHUNK) {
-        fp = (fp << 1).wrapping_add(table[b as usize]);
+    for (i, &b) in data.iter().take(n).enumerate().skip(MIN_CHUNK) {
+        fp = (fp << 1).wrapping_add(entry(table, b));
         let mask = if i < AVG_CHUNK {
             MASK_SMALL
         } else {

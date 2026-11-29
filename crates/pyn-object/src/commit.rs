@@ -1,4 +1,4 @@
-use crate::{Algorithm, Error, Kind, ObjectId};
+use crate::{Algorithm, Error, Kind, ObjectId, rsplit_once, split_once};
 
 /// An author, committer or tagger line: `name <email> time +hhmm`. Name and email are raw bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,20 +36,14 @@ impl Signature {
     /// Like `parse`, but accepts what does not re-encode identically, such as the `-0000` timezone.
     fn parse_lenient(line: &[u8], what: &'static str) -> Result<Self, Error> {
         let bad = |why| Error::Malformed(what, why);
-        let gt = line
-            .iter()
-            .rposition(|&b| b == b'>')
-            .ok_or(bad("missing '>'"))?;
-        let lt = line[..gt]
-            .iter()
-            .position(|&b| b == b'<')
-            .ok_or(bad("missing '<'"))?;
-        if lt == 0 || line[lt - 1] != b' ' {
-            return Err(bad("missing space before '<'"));
-        }
-        let name = line[..lt - 1].to_vec();
-        let email = line[lt + 1..gt].to_vec();
-        let tail = std::str::from_utf8(&line[gt + 1..]).map_err(|_| bad("non-ASCII time"))?;
+        let (head, tail) = rsplit_once(line, b'>').ok_or(bad("missing '>'"))?;
+        let (name, email) = split_once(head, b'<').ok_or(bad("missing '<'"))?;
+        let name = name
+            .strip_suffix(b" ")
+            .ok_or(bad("missing space before '<'"))?
+            .to_vec();
+        let email = email.to_vec();
+        let tail = std::str::from_utf8(tail).map_err(|_| bad("non-ASCII time"))?;
         let tail = tail.strip_prefix(' ').ok_or(bad("missing time"))?;
         let (time, tz) = tail.split_once(' ').ok_or(bad("missing timezone"))?;
         let time: i64 = time.parse().map_err(|_| bad("bad time"))?;
@@ -101,22 +95,24 @@ fn parse_headers(block: &[u8], what: &'static str) -> Result<Vec<Header>, Error>
             value.push(b'\n');
             value.extend_from_slice(cont);
         } else {
-            let sp = line
-                .iter()
-                .position(|&b| b == b' ')
-                .ok_or(Error::Malformed(what, "header without value"))?;
-            headers.push((line[..sp].to_vec(), line[sp + 1..].to_vec()));
+            let (name, value) =
+                split_once(line, b' ').ok_or(Error::Malformed(what, "header without value"))?;
+            headers.push((name.to_vec(), value.to_vec()));
         }
     }
     Ok(headers)
 }
 
 fn split_message<'a>(body: &'a [u8], what: &'static str) -> Result<(&'a [u8], &'a [u8]), Error> {
+    let missing = Error::Malformed(what, "no blank line before message");
     let at = body
         .windows(2)
         .position(|w| w == b"\n\n")
-        .ok_or(Error::Malformed(what, "no blank line before message"))?;
-    Ok((&body[..at + 1], &body[at + 2..]))
+        .ok_or(missing.clone())?;
+    match (body.get(..=at), body.get(at + 2..)) {
+        (Some(headers), Some(message)) => Ok((headers, message)),
+        _ => Err(missing),
+    }
 }
 
 fn take(
@@ -392,20 +388,20 @@ pub fn signed_payload(algorithm: Algorithm, body: &[u8]) -> Option<(Vec<u8>, Vec
             .iter()
             .position(|&b| b == b'\n')
             .map_or(rest.len(), |i| i + 1);
-        let line = &rest[..end];
+        let (line, after) = rest.split_at_checked(end).unwrap_or((rest, &[]));
         if line == b"\n" {
             payload.extend_from_slice(rest);
             break;
         }
-        let sig = if in_signature && line[0] == b' ' {
-            Some(&line[1..])
+        let sig = if in_signature && let Some(v) = line.strip_prefix(b" ") {
+            Some(v)
         } else if let Some(v) = line.strip_prefix(wanted) {
             other = false;
             Some(v)
         } else {
             if line.starts_with(b"gpgsig") {
                 other = true;
-            } else if other && line[0] != b' ' {
+            } else if other && !line.starts_with(b" ") {
                 other = false;
             }
             None
@@ -422,7 +418,7 @@ pub fn signed_payload(algorithm: Algorithm, body: &[u8]) -> Option<(Vec<u8>, Vec
                 in_signature = false;
             }
         }
-        rest = &rest[end..];
+        rest = after;
     }
     saw.then_some((payload, signature))
 }

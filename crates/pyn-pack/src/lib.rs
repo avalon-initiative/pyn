@@ -4,9 +4,20 @@
 //! `u32` length and the body. A zero kind byte ends the pack. Every frame's id is checked against its body while it is
 //! read, so a reader never hands out an object that does not hash to its id.
 
+#![warn(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap
+)]
+
 use std::io::{self, BufReader, Read, Write};
 
-use pyn_object::{Algorithm, Kind, ObjectId, hash_object};
+use pyn_object::{Kind, ObjectId, hash_object_sha256};
 use sha2::{Digest, Sha256};
 
 pub const MAGIC: &[u8; 7] = b"PYNPACK";
@@ -112,7 +123,7 @@ pub struct Frame {
 impl Frame {
     /// The id as a SHA-256 object id.
     pub fn object_id(&self) -> ObjectId {
-        ObjectId::from_bytes(Algorithm::Sha256, &self.id).expect("32 bytes")
+        ObjectId::sha256(self.id)
     }
 
     /// The chunk digests of an `Assemble` frame.
@@ -121,17 +132,14 @@ impl Frame {
             .as_chunks::<32>()
             .0
             .iter()
-            .map(|d| ObjectId::from_bytes(Algorithm::Sha256, d).expect("32 bytes"))
+            .map(|d| ObjectId::sha256(*d))
     }
 }
 
 /// The id a frame of `kind` with `body` must carry; `None` for `Assemble`, whose id depends on the chunks' bytes.
 pub fn id_of(kind: FrameKind, body: &[u8]) -> Option<[u8; 32]> {
     match kind.git_kind() {
-        Some(git) => {
-            let id = hash_object(Algorithm::Sha256, git, body).expect("SHA-256 hashes any body");
-            Some(id.as_bytes().try_into().expect("32 bytes"))
-        }
+        Some(git) => Some(hash_object_sha256(git, body)),
         None if kind == FrameKind::Assemble => None,
         None => Some(Sha256::digest(body).into()),
     }
@@ -248,15 +256,16 @@ impl<R: Read> PackReader<R> {
         self.fill(&mut id)?;
         let mut len = [0u8; 4];
         self.fill(&mut len)?;
-        let len = u64::from(u32::from_le_bytes(len));
-        if len > self.max_frame {
-            return Err(Error::TooLarge {
-                kind: kind.name(),
-                len,
-                max: self.max_frame,
-            });
+        let len = u32::from_le_bytes(len);
+        let too_large = Error::TooLarge {
+            kind: kind.name(),
+            len: u64::from(len),
+            max: self.max_frame,
+        };
+        if u64::from(len) > self.max_frame {
+            return Err(too_large);
         }
-        let mut body = vec![0u8; len as usize];
+        let mut body = vec![0u8; usize::try_from(len).map_err(|_| too_large)?];
         self.fill(&mut body)?;
         match id_of(kind, &body) {
             Some(want) if want != id => {
@@ -291,6 +300,7 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pyn_object::{Algorithm, hash_object};
 
     fn pack(build: impl FnOnce(&mut PackWriter<Vec<u8>>)) -> Vec<u8> {
         let mut w = PackWriter::new(Vec::new()).unwrap();

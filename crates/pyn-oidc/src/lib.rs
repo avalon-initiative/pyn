@@ -1,6 +1,17 @@
 //! An OpenID Connect client for `pyn_core::OidcProvider`: discovery, the authorization-code flow with PKCE, and
 //! ID-token validation against the provider's published keys.
 
+#![warn(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap
+)]
+
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -15,6 +26,14 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 
 #[cfg(feature = "test-support")]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    reason = "test support behind a feature, never in a runtime build"
+)]
 pub mod fake;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -232,8 +251,10 @@ impl HttpOidcProvider {
         if claims.get("nonce").and_then(Value::as_str) != Some(nonce) {
             return Err(failed("the ID token does not answer this sign-in"));
         }
-        let several_audiences = claims.get("aud").is_some_and(Value::is_array)
-            && claims["aud"].as_array().is_some_and(|a| a.len() > 1);
+        let several_audiences = claims
+            .get("aud")
+            .and_then(Value::as_array)
+            .is_some_and(|a| a.len() > 1);
         if several_audiences && text("azp") != Some(self.config.client_id.as_str()) {
             return Err(failed("the ID token was issued to another client"));
         }

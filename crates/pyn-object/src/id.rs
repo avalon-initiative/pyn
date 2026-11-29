@@ -80,8 +80,19 @@ impl ObjectId {
             )));
         }
         let mut bytes = [0; 32];
-        bytes[..raw.len()].copy_from_slice(raw);
+        bytes
+            .get_mut(..raw.len())
+            .ok_or_else(|| Error::InvalidId(format!("{} digest bytes", raw.len())))?
+            .copy_from_slice(raw);
         Ok(Self { algorithm, bytes })
+    }
+
+    /// A SHA-256 id from its digest; unlike `from_bytes` it cannot fail.
+    pub fn sha256(digest: [u8; 32]) -> Self {
+        Self {
+            algorithm: Algorithm::Sha256,
+            bytes: digest,
+        }
     }
 
     pub fn from_hex(algorithm: Algorithm, hex: &str) -> Result<Self, Error> {
@@ -116,7 +127,8 @@ impl ObjectId {
     }
 
     pub fn as_bytes(&self) -> &[u8] {
-        &self.bytes[..self.algorithm.digest_len()]
+        let (digest, _) = self.bytes.split_at(self.algorithm.digest_len().min(32));
+        digest
     }
 
     pub fn to_hex(&self) -> String {
@@ -141,4 +153,13 @@ pub fn hash_object(algorithm: Algorithm, kind: Kind, content: &[u8]) -> Result<O
     let mut h = ObjectHasher::new(algorithm, kind, content.len() as u64);
     h.update(content)?;
     h.finish()
+}
+
+/// The SHA-256 digest of `<kind> <len>\0` and `content`; infallible, as only SHA-1 has collision detection.
+pub fn hash_object_sha256(kind: Kind, content: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(crate::hasher::header(kind, content.len() as u64).as_bytes());
+    h.update(content);
+    h.finalize().into()
 }

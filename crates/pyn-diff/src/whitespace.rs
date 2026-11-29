@@ -82,28 +82,22 @@ pub fn fix(line: &[u8], rule: &Rule) -> (Vec<u8>, bool) {
     if check(line, rule) & !BLANK_AT_EOF == 0 {
         return (line.to_vec(), false);
     }
-    let mut len = line.len();
-    let newline = len > 0 && line[len - 1] == b'\n';
+    let (mut src, newline) = split_newline(line);
     let mut cr = false;
-    if newline {
-        len -= 1;
-        if len > 0 && line[len - 1] == b'\r' {
-            cr = rule.has(CR_AT_EOL);
-            len -= 1;
-        }
+    if newline && let Some(body) = src.strip_suffix(b"\r") {
+        cr = rule.has(CR_AT_EOL);
+        src = body;
     }
     let mut counted = false;
     if rule.has(BLANK_AT_EOL) {
-        while len > 0 && is_space(line[len - 1]) {
-            len -= 1;
-            counted = true;
-        }
+        let kept = trimmed_len(src);
+        counted = kept < src.len();
+        src = src.get(..kept).unwrap_or(src);
     }
-    let src = &line[..len];
     let (mut last_tab, mut last_space) = (None::<usize>, None::<usize>);
-    let (mut need, mut i) = (false, 0);
-    while i < src.len() {
-        match src[i] {
+    let mut need = false;
+    for (i, &c) in src.iter().enumerate() {
+        match c {
             b'\t' => {
                 last_tab = Some(i);
                 need |= rule.has(SPACE_BEFORE_TAB) && last_space.is_some();
@@ -115,7 +109,6 @@ pub fn fix(line: &[u8], rule: &Rule) -> (Vec<u8>, bool) {
             }
             _ => break,
         }
-        i += 1;
     }
     let mut out = Vec::with_capacity(line.len());
     if need {
@@ -127,8 +120,9 @@ pub fn fix(line: &[u8], rule: &Rule) -> (Vec<u8>, bool) {
                 _ => 0,
             };
         }
+        let (indent, rest) = src.split_at_checked(last).unwrap_or((src, &[]));
         let mut spaces = 0;
-        for &c in &src[..last] {
+        for &c in indent {
             if c == b' ' {
                 spaces += 1;
                 if spaces == rule.tab_width {
@@ -141,22 +135,19 @@ pub fn fix(line: &[u8], rule: &Rule) -> (Vec<u8>, bool) {
             }
         }
         out.extend(std::iter::repeat_n(b' ', spaces));
-        out.extend_from_slice(&src[last..]);
+        out.extend_from_slice(rest);
         counted = true;
     } else if rule.has(TAB_IN_INDENT) && last_tab.is_some() {
+        let width = rule.tab_width.max(1);
+        let indent = src.iter().take_while(|c| matches!(c, b' ' | b'\t')).count();
+        let (indent, rest) = src.split_at_checked(indent).unwrap_or((src, &[]));
         let mut col = 0;
-        let mut j = 0;
-        while j < src.len() && matches!(src[j], b' ' | b'\t') {
-            let n = if src[j] == b'\t' {
-                rule.tab_width - col % rule.tab_width
-            } else {
-                1
-            };
+        for &c in indent {
+            let n = if c == b'\t' { width - col % width } else { 1 };
             out.extend(std::iter::repeat_n(b' ', n));
             col += n;
-            j += 1;
         }
-        out.extend_from_slice(&src[j..]);
+        out.extend_from_slice(rest);
         counted = true;
     } else {
         out.extend_from_slice(src);
@@ -168,6 +159,21 @@ pub fn fix(line: &[u8], rule: &Rule) -> (Vec<u8>, bool) {
         out.push(b'\n');
     }
     (out, counted)
+}
+
+/// `line` without its newline, and whether it had one.
+fn split_newline(line: &[u8]) -> (&[u8], bool) {
+    match line.strip_suffix(b"\n") {
+        Some(body) => (body, true),
+        None => (line, false),
+    }
+}
+
+/// The length of `line` without its trailing whitespace.
+fn trimmed_len(line: &[u8]) -> usize {
+    line.iter()
+        .rposition(|c| !is_space(*c))
+        .map_or(0, |i| i + 1)
 }
 
 /// Colors for `emit`: `set` for the text, `ws` for errors, `reset` after each run.
@@ -185,51 +191,51 @@ pub fn emit(line: &[u8], rule: &Rule, paint: &Paint) -> Vec<u8> {
 }
 
 fn mark(line: &[u8], rule: &Rule, mut sink: Option<(&Paint, &mut Vec<u8>)>) -> u32 {
-    let mut len = line.len();
+    let (mut body, newline) = split_newline(line);
+    let cr = rule.has(CR_AT_EOL) && body.ends_with(b"\r");
+    if cr {
+        body = body.strip_suffix(b"\r").unwrap_or(body);
+    }
+    let len = body.len();
+    let span = |from: usize, to: usize| body.get(from..to).unwrap_or_default();
     let mut result = 0;
     let mut written = 0;
-    let newline = len > 0 && line[len - 1] == b'\n';
-    if newline {
-        len -= 1;
-    }
-    let cr = rule.has(CR_AT_EOL) && len > 0 && line[len - 1] == b'\r';
-    if cr {
-        len -= 1;
-    }
     let mut trailing = len;
     if rule.has(BLANK_AT_EOL) {
-        while trailing > 0 && is_space(line[trailing - 1]) {
-            trailing -= 1;
+        trailing = trimmed_len(body);
+        if trailing < len {
             result |= BLANK_AT_EOL;
         }
     }
     let mut i = 0;
-    while i < trailing {
-        if line[i] == b' ' {
+    while let Some(&c) = body.get(i)
+        && i < trailing
+    {
+        if c == b' ' {
             i += 1;
             continue;
         }
-        if line[i] != b'\t' {
+        if c != b'\t' {
             break;
         }
         if rule.has(SPACE_BEFORE_TAB) && written < i {
             result |= SPACE_BEFORE_TAB;
             if let Some((p, out)) = sink.as_mut() {
                 out.extend_from_slice(p.ws.as_bytes());
-                out.extend_from_slice(&line[written..i]);
+                out.extend_from_slice(span(written, i));
                 out.extend_from_slice(p.reset.as_bytes());
-                out.push(line[i]);
+                out.push(c);
             }
         } else if rule.has(TAB_IN_INDENT) {
             result |= TAB_IN_INDENT;
             if let Some((p, out)) = sink.as_mut() {
-                out.extend_from_slice(&line[written..i]);
+                out.extend_from_slice(span(written, i));
                 out.extend_from_slice(p.ws.as_bytes());
-                out.push(line[i]);
+                out.push(c);
                 out.extend_from_slice(p.reset.as_bytes());
             }
         } else if let Some((_, out)) = sink.as_mut() {
-            out.extend_from_slice(&line[written..=i]);
+            out.extend_from_slice(span(written, i + 1));
         }
         written = i + 1;
         i += 1;
@@ -238,7 +244,7 @@ fn mark(line: &[u8], rule: &Rule, mut sink: Option<(&Paint, &mut Vec<u8>)>) -> u
         result |= INDENT_WITH_NON_TAB;
         if let Some((p, out)) = sink.as_mut() {
             out.extend_from_slice(p.ws.as_bytes());
-            out.extend_from_slice(&line[written..i]);
+            out.extend_from_slice(span(written, i));
             out.extend_from_slice(p.reset.as_bytes());
         }
         written = i;
@@ -246,12 +252,12 @@ fn mark(line: &[u8], rule: &Rule, mut sink: Option<(&Paint, &mut Vec<u8>)>) -> u
     if let Some((p, out)) = sink.as_mut() {
         if trailing > written {
             out.extend_from_slice(p.set.as_bytes());
-            out.extend_from_slice(&line[written..trailing]);
+            out.extend_from_slice(span(written, trailing));
             out.extend_from_slice(p.reset.as_bytes());
         }
         if trailing != len {
             out.extend_from_slice(p.ws.as_bytes());
-            out.extend_from_slice(&line[trailing..len]);
+            out.extend_from_slice(span(trailing, len));
             out.extend_from_slice(p.reset.as_bytes());
         }
         if cr {
@@ -282,24 +288,23 @@ pub fn describe(bits: u32) -> String {
 
 /// Blank lines at the end of `buf`, as git counts them: a first line with nothing on it is never counted.
 fn count_trailing_blank(buf: &[u8]) -> usize {
-    if buf.is_empty() {
-        return 0;
-    }
-    let mut ptr = buf.len() as isize - 1;
-    if buf[ptr as usize] == b'\n' {
-        ptr -= 1;
-    }
+    // `end` is the exclusive end of the line being looked at; the loop stops before the first line.
+    let mut end = buf.len() - usize::from(buf.ends_with(b"\n"));
     let mut count = 0;
-    while ptr > 0 {
-        let mut eol = ptr;
-        while eol >= 0 && buf[eol as usize] != b'\n' {
-            eol -= 1;
-        }
-        if !is_blank(&buf[(eol + 1) as usize..=ptr as usize]) {
+    while end > 1 {
+        let head = buf.get(..end).unwrap_or_default();
+        let start = head
+            .iter()
+            .rposition(|c| *c == b'\n')
+            .map_or(0, |eol| eol + 1);
+        if !is_blank(head.get(start..).unwrap_or_default()) {
             break;
         }
         count += 1;
-        ptr = eol - 1;
+        let Some(next) = start.checked_sub(1) else {
+            break;
+        };
+        end = next;
     }
     count
 }
@@ -391,5 +396,14 @@ mod tests {
         assert_eq!(blank_at_eof(b"\n", b"\n\n"), None);
         assert_eq!(blank_at_eof(b"a\n  \n", b"a\n \n"), None);
         assert_eq!(blank_at_eof(b"a\n", b"a\n  \n"), Some((2, 2)));
+    }
+
+    #[test]
+    fn a_zero_tab_width_does_not_divide_by_zero() {
+        let rule = Rule {
+            bits: TAB_IN_INDENT,
+            tab_width: 0,
+        };
+        assert_eq!(fix(b"\tx\n", &rule).0, b" x\n");
     }
 }

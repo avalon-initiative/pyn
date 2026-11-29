@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use pyn_object::{
     Algorithm, Commit, Error, FileMode, Kind, ObjectHasher, ObjectId, Signature, Tag, TreeEntry,
-    encode_tree, hash_object, parse_tree,
+    encode_tree, hash_object, hash_object_sha256, parse_tree, signed_payload,
 };
 
 struct Row {
@@ -78,6 +78,31 @@ fn every_fixture_hashes_and_round_trips() {
                 Kind::Tag => Tag::parse(algo, &row.body).unwrap().encode(algo).unwrap(),
             };
             assert_eq!(again, row.body, "{name} round trip");
+        }
+    }
+}
+
+#[test]
+fn sha256_digest_matches_hash_object() {
+    for row in fixtures(Algorithm::Sha256).values() {
+        let id = ObjectId::sha256(hash_object_sha256(row.kind, &row.body));
+        assert_eq!(id, row.id);
+    }
+}
+
+#[test]
+fn truncated_objects_never_panic() {
+    for algo in ALGOS {
+        for row in fixtures(algo).values() {
+            for n in 0..row.body.len() {
+                let cut = &row.body[..n];
+                let _ = signed_payload(algo, cut);
+                let _ = parse_tree(algo, cut);
+                let _ = Commit::parse(algo, cut);
+                let _ = Commit::parse_lenient(algo, cut);
+                let _ = Tag::parse(algo, cut);
+                let _ = Tag::parse_lenient(algo, cut);
+            }
         }
     }
 }

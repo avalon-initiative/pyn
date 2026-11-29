@@ -33,37 +33,47 @@ pub struct AttestedCredential {
 }
 
 fn take<'a>(buf: &mut &'a [u8], n: usize) -> Result<&'a [u8], Error> {
-    if buf.len() < n {
-        return Err(Error::MalformedAuthData);
-    }
-    let (head, tail) = buf.split_at(n);
+    let (head, tail) = buf.split_at_checked(n).ok_or(Error::MalformedAuthData)?;
     *buf = tail;
     Ok(head)
+}
+
+fn take_array<const N: usize>(buf: &mut &[u8]) -> Result<[u8; N], Error> {
+    let (head, tail) = buf
+        .split_first_chunk::<N>()
+        .ok_or(Error::MalformedAuthData)?;
+    *buf = tail;
+    Ok(*head)
+}
+
+/// Splits one CBOR item off the front of `buf`, returning its encoded bytes.
+fn take_cbor<'a>(buf: &mut &'a [u8]) -> Result<(ciborium::value::Value, &'a [u8]), Error> {
+    let (value, rest) = cbor::decode_prefix(buf)?;
+    let used = buf.len().saturating_sub(rest.len());
+    let encoded = take(buf, used)?;
+    Ok((value, encoded))
 }
 
 impl AuthenticatorData {
     /// Parses authenticatorData; bytes beyond the structure are an error.
     pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
         let mut buf = bytes;
-        let rp_id_hash: [u8; 32] = take(&mut buf, 32)?.try_into().unwrap();
-        let flags = take(&mut buf, 1)?[0];
-        let sign_count = u32::from_be_bytes(take(&mut buf, 4)?.try_into().unwrap());
+        let rp_id_hash = take_array::<32>(&mut buf)?;
+        let [flags] = take_array::<1>(&mut buf)?;
+        let sign_count = u32::from_be_bytes(take_array(&mut buf)?);
         if flags & BS != 0 && flags & BE == 0 {
             return Err(Error::InvalidFlags);
         }
         let mut attested = None;
         if flags & AT != 0 {
-            let aaguid: [u8; 16] = take(&mut buf, 16)?.try_into().unwrap();
-            let len = u16::from_be_bytes(take(&mut buf, 2)?.try_into().unwrap()) as usize;
+            let aaguid = take_array::<16>(&mut buf)?;
+            let len = usize::from(u16::from_be_bytes(take_array(&mut buf)?));
             if len == 0 || len > 1023 {
                 return Err(Error::BadCredentialIdLength);
             }
             let credential_id = take(&mut buf, len)?.to_vec();
-            let (key, rest) = cbor::decode_prefix(buf)?;
-            let used = buf.len() - rest.len();
-            let cose_key = buf[..used].to_vec();
-            drop(key);
-            buf = rest;
+            let (_, cose_key) = take_cbor(&mut buf)?;
+            let cose_key = cose_key.to_vec();
             attested = Some(AttestedCredential {
                 aaguid,
                 credential_id,
@@ -72,12 +82,11 @@ impl AuthenticatorData {
         }
         let mut extensions = None;
         if flags & ED != 0 {
-            let (ext, rest) = cbor::decode_prefix(buf)?;
+            let (ext, encoded) = take_cbor(&mut buf)?;
             if !matches!(ext, ciborium::value::Value::Map(_)) {
                 return Err(Error::MalformedCbor);
             }
-            extensions = Some(buf[..buf.len() - rest.len()].to_vec());
-            buf = rest;
+            extensions = Some(encoded.to_vec());
         }
         if !buf.is_empty() {
             return Err(Error::TrailingData);

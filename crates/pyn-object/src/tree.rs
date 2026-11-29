@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::HashSet;
 
-use crate::{Algorithm, Error, ObjectId};
+use crate::{Algorithm, Error, ObjectId, split_once};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FileMode {
@@ -94,27 +94,18 @@ pub fn parse_tree(algorithm: Algorithm, body: &[u8]) -> Result<Vec<TreeEntry>, E
     let mut entries: Vec<TreeEntry> = Vec::new();
     let mut rest = body;
     while !rest.is_empty() {
-        let sp = rest
-            .iter()
-            .position(|&b| b == b' ')
-            .ok_or(bad("missing mode"))?;
-        let mode = FileMode::parse(&rest[..sp])?;
-        rest = &rest[sp + 1..];
-        let nul = rest
-            .iter()
-            .position(|&b| b == 0)
-            .ok_or(bad("missing name end"))?;
-        let name = rest[..nul].to_vec();
+        let (mode, after) = split_once(rest, b' ').ok_or(bad("missing mode"))?;
+        let mode = FileMode::parse(mode)?;
+        let (name, after) = split_once(after, 0).ok_or(bad("missing name end"))?;
+        let name = name.to_vec();
         if !valid_name(&name) {
             return Err(Error::InvalidName);
         }
-        rest = &rest[nul + 1..];
-        let n = algorithm.digest_len();
-        if rest.len() < n {
-            return Err(bad("truncated id"));
-        }
-        let id = ObjectId::from_bytes(algorithm, &rest[..n])?;
-        rest = &rest[n..];
+        let (id, after) = after
+            .split_at_checked(algorithm.digest_len())
+            .ok_or(bad("truncated id"))?;
+        let id = ObjectId::from_bytes(algorithm, id)?;
+        rest = after;
         let entry = TreeEntry { mode, name, id };
         if let Some(prev) = entries.last()
             && cmp_entries(prev, &entry) != Ordering::Less

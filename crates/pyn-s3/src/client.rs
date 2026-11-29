@@ -165,11 +165,12 @@ impl Client {
         let ceiling = self
             .settings
             .retry_base
-            .saturating_mul(1u32 << (attempt - 1).min(16))
+            .saturating_mul(1u32 << attempt.saturating_sub(1).min(16))
             .min(self.settings.retry_max);
         let mut r = [0u8; 8];
         let _ = getrandom::fill(&mut r);
-        let jitter = u64::from_le_bytes(r) % (ceiling.as_millis() as u64 / 2 + 1);
+        let half = u64::try_from(ceiling.as_millis() / 2).unwrap_or(u64::MAX - 1);
+        let jitter = u64::from_le_bytes(r) % (half + 1);
         ceiling / 2 + Duration::from_millis(jitter)
     }
 
@@ -445,12 +446,16 @@ pub(crate) async fn hash_range(path: &Path, offset: u64, len: u64) -> Result<Str
     let mut buf = vec![0u8; 1 << 20];
     let mut left = len;
     while left > 0 {
-        let want = buf.len().min(left as usize);
-        let n = file.read(&mut buf[..want]).await.map_err(io)?;
+        let want = buf.len().min(usize::try_from(left).unwrap_or(usize::MAX));
+        let (window, _) = buf.split_at_mut(want);
+        let n = file.read(window).await.map_err(io)?;
         if n == 0 {
             return Err(PynError::Storage("spool file ended early".into()));
         }
-        hasher.update(&buf[..n]);
+        let read = window
+            .get(..n)
+            .ok_or_else(|| PynError::Storage("read past the buffer".into()))?;
+        hasher.update(read);
         left -= n as u64;
     }
     Ok(hex::encode(hasher.finalize()))
