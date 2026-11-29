@@ -69,8 +69,15 @@ so a test must not change process-wide state (environment, current directory) wi
 sets `PATH` names its program by path (`gitsrv::program("git")`): with a bare name, `Command` forks the whole test
 process for every spawn instead of using posix_spawn, which is slow once that process holds a few gigabytes.
 
+The end-to-end tests (`crates/pyn-cli/tests/common/real.rs`) run the real `pyn-server` binary on port 0 and read the address it took
+from its `listening on` log line, so no two tests race for a port. Run alone, they build `pyn-server` first; `make test` and
+`make test-live` set `E2E_SERVER_PREBUILT=1` instead, since their workspace build already made it and a `cargo build -p pyn-server`
+would compile the server a second time with a different feature set.
+
 Debug info is `line-tables-only` for the workspace and off for dependencies (`[profile.dev]` in the workspace
 `Cargo.toml`, which the test profile inherits): backtraces keep files and lines, and links need much less memory.
+Hashing and compression crates (argon2, the SHA families, zlib) are optimized even there: unoptimized, each password hash in a
+test costs about a second.
 
 `make check-fast` is fmt-check, lint (clippy and the Python checks) and the tests: the quick local gate. `make check` adds
 the release and install script tests and is the gate `make release` and the release workflow's `gate` job run. Pull

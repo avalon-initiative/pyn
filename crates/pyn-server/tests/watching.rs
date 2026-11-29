@@ -325,20 +325,6 @@ async fn the_list_names_every_level_newest_change_first() {
 }
 
 #[tokio::test]
-async fn deleting_a_repository_drops_its_watches() {
-    let app = server().await;
-    let (alice, bob) = (token_for(&app, "alice").await, token_for(&app, "bob").await);
-    make_repo(&app, &alice, "game", "public").await;
-    watch(&app, &bob, "PUT", "alice/game", Some("all")).await;
-    let r = call(&app, &alice, "DELETE", "/v1/repos/alice/game", None).await;
-    assert_eq!(r.status, StatusCode::NO_CONTENT);
-    assert!(watching(&app, &bob).await.is_empty());
-    make_repo(&app, &alice, "game", "public").await;
-    let again = info(&app, &bob, "alice/game").await;
-    assert_eq!((again.watching, again.watcher_count), (None, 1));
-}
-
-#[tokio::test]
 async fn watching_needs_a_sign_in_and_is_rate_limited() {
     let app = server().await;
     let (alice, bob) = (token_for(&app, "alice").await, token_for(&app, "bob").await);

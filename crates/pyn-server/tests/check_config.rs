@@ -303,30 +303,21 @@ fn the_shipped_env_example_passes_once_the_secret_is_filled_in() {
 #[test]
 fn a_normal_start_warns_about_unknown_variables_and_still_starts() {
     let dir = tempfile::tempdir().unwrap();
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let addr = format!("127.0.0.1:{port}");
     let log = dir.path().join("out.log");
     let mut child = Command::new(env!("CARGO_BIN_EXE_pyn-server"))
         .env_clear()
-        .env("PYN_ADDR", &addr)
+        .env("PYN_ADDR", "127.0.0.1:0")
         .env("PYN_REGISTRTION", "open")
         .env("PYN_SERVER_VERSION", "v0.1.0")
         .stdout(File::create(&log).unwrap())
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while std::net::TcpStream::connect(&addr).is_err() {
-        assert!(Instant::now() < deadline, "no start");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    let started = crate::bound::bound_addr(&mut child, &log);
     let _ = child.kill();
     let _ = child.wait();
     let text = std::fs::read_to_string(&log).unwrap();
+    assert!(started.is_some(), "{text}");
     assert!(text.contains("PYN_REGISTRTION is not a setting this server reads"));
     assert!(text.contains("did you mean PYN_REGISTRATION?"));
     assert!(!text.contains("PYN_SERVER_VERSION"), "{text}");

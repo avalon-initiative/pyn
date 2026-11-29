@@ -764,80 +764,47 @@ fn a_git_host_is_cloned_as_git_after_the_probe_finds_no_pyn_server() {
     wait_for_the_probe(server);
 }
 
+/// The message of the panic `wait` raises.
+fn probe_wait_panic(wait: impl FnOnce()) -> String {
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(wait))
+        .expect_err("the probe wait must fail");
+    panic
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+        .expect("the probe wait panic must carry a message")
+}
+
 #[test]
-fn the_probe_wait_fails_within_its_deadline_when_no_probe_is_made() {
+fn the_probe_wait_fails_at_its_deadline_when_no_probe_is_made() {
     let mut t = Rig::new("sha1", Via::Http);
     let server = t.server.take().unwrap();
     server.clear_log();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let start = Instant::now();
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            wait_for_the_probe_within(&server, Duration::from_millis(150));
-        }));
-        let elapsed = start.elapsed();
-        drop(server);
-        let _ = tx.send((result, elapsed));
-    });
-    let (result, elapsed) = rx
-        .recv_timeout(Duration::from_secs(5))
-        .expect("the probe wait thread did not finish within 5s");
-    let panic = result.expect_err("the probe wait must panic when no probe is made");
-    let message = panic
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .or_else(|| panic.downcast_ref::<&str>().copied())
-        .expect("the probe wait panic must carry a message");
+    let start = Instant::now();
+    let message =
+        probe_wait_panic(|| wait_for_the_probe_within(&server, Duration::from_millis(150)));
+    assert!(start.elapsed() >= Duration::from_millis(150));
     assert!(message.contains("probe"), "{message}");
     assert!(message.contains("deadline"), "{message}");
-    assert!(elapsed >= Duration::from_millis(100), "{elapsed:?}");
-    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 }
 
 #[test]
 fn the_probe_wait_rejects_an_entry_its_deadline_has_already_expired() {
     use std::io::Write;
 
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let start = Instant::now();
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut t = Rig::new("sha1", Via::Http);
-            let server = t.server.take().unwrap();
-            server.clear_log();
-            let mut request =
-                std::net::TcpStream::connect(server.url.strip_prefix("http://").unwrap()).unwrap();
-            request
-                .write_all(b"GET /openapi.json HTTP/1.1\r\nHost: localhost\r\n\r\n")
-                .unwrap();
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !server.log().iter().any(|s| s.target == "/openapi.json") {
-                assert!(
-                    Instant::now() < deadline,
-                    "the probe request did not reach the server log: {:?}",
-                    server.log()
-                );
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            drop(request);
-            wait_for_the_probe_within(&server, Duration::ZERO);
-        }));
-        let elapsed = start.elapsed();
-        let _ = tx.send((result, elapsed));
-    });
-    let (result, elapsed) = rx
-        .recv_timeout(Duration::from_secs(5))
-        .expect("the probe wait thread did not finish within 5s");
-    let panic = result.expect_err("the probe wait must reject an entry after its deadline");
-    let message = panic
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .or_else(|| panic.downcast_ref::<&str>().copied())
-        .expect("the probe wait panic must carry a message");
-    assert!(message.contains("probe"), "{message}");
+    let mut t = Rig::new("sha1", Via::Http);
+    let server = t.server.take().unwrap();
+    server.clear_log();
+    let mut request =
+        std::net::TcpStream::connect(server.url.strip_prefix("http://").unwrap()).unwrap();
+    request
+        .write_all(b"GET /openapi.json HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .unwrap();
+    wait_for_the_probe(&server);
+    drop(request);
+    let message = probe_wait_panic(|| wait_for_the_probe_within(&server, Duration::ZERO));
     assert!(message.contains("only observed after"), "{message}");
     assert!(message.contains("deadline had expired"), "{message}");
-    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 }
 
 #[test]

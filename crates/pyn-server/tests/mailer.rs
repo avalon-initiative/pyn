@@ -4,7 +4,6 @@
 use std::fs::File;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
 
 use pyn_proto as api;
 
@@ -23,14 +22,6 @@ impl Drop for Running {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 fn command(addr: &str, env: &[(&str, &str)], out: File, err: File) -> Command {
@@ -53,36 +44,25 @@ fn command(addr: &str, env: &[(&str, &str)], out: File, err: File) -> Command {
     command
 }
 
-/// Starts the server, waits until it answers, and sets it up with open registration.
+/// Starts the server on a free port and sets it up with open registration.
 async fn start(env: &[(&str, &str)]) -> Running {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("out.log");
-    let addr = format!("127.0.0.1:{}", free_port());
-    let child = command(
-        &addr,
+    let mut child = command(
+        "127.0.0.1:0",
         env,
         File::create(&log).unwrap(),
         File::create(dir.path().join("err.log")).unwrap(),
     )
     .spawn()
     .unwrap();
+    let addr = crate::bound::bound_addr(&mut child, &log).expect("the server started");
     let server = Running {
         child,
         url: format!("http://{addr}"),
         log,
         _dir: dir,
     };
-    let http = reqwest::Client::new();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while http
-        .get(format!("{}/healthz", server.url))
-        .send()
-        .await
-        .is_err()
-    {
-        assert!(Instant::now() < deadline, "the server did not start");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
     let setup = serde_json::json!({
         "token": SETUP_TOKEN, "username": "root", "password": PASSWORD, "registration": "open"
     });
@@ -116,34 +96,27 @@ fn log_text(s: &Running) -> String {
     std::fs::read_to_string(&s.log).unwrap()
 }
 
-/// Runs the server to its first exit and returns (success, standard error).
-fn exits(addr: &str, env: &[(&str, &str)]) -> (bool, String) {
+/// Starts the server and stops it once it listens: `Ok` when it started, the standard error when it refused to.
+fn refusal(addr: &str, env: &[(&str, &str)]) -> Result<(), String> {
     let dir = tempfile::tempdir().unwrap();
-    let err_path = dir.path().join("err.log");
+    let (out, err) = (dir.path().join("out.log"), dir.path().join("err.log"));
     let mut child = command(
         addr,
         env,
-        File::create(dir.path().join("out.log")).unwrap(),
-        File::create(&err_path).unwrap(),
+        File::create(&out).unwrap(),
+        File::create(&err).unwrap(),
     )
     .spawn()
     .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break Some(status);
-        }
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            break None;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    (
-        status.is_some_and(|s| s.success()),
-        std::fs::read_to_string(err_path).unwrap(),
-    )
+    let started = crate::bound::bound_addr(&mut child, &out).is_some();
+    let _ = child.kill();
+    let status = child.wait().unwrap();
+    let err = std::fs::read_to_string(err).unwrap();
+    if started {
+        return Ok(());
+    }
+    assert!(!status.success(), "{err}");
+    Err(err)
 }
 
 #[tokio::test]
@@ -206,10 +179,7 @@ async fn an_explicit_setting_still_wins_over_the_mailer() {
 
 #[test]
 fn verification_forced_on_without_a_mailer_is_refused_at_start() {
-    let port = free_port();
-    let addr = format!("127.0.0.1:{port}");
-    let (ok, err) = exits(&addr, &[("PYN_EMAIL_VERIFICATION", "true")]);
-    assert!(!ok);
+    let err = refusal("127.0.0.1:0", &[("PYN_EMAIL_VERIFICATION", "true")]).unwrap_err();
     assert!(
         err.contains("PYN_EMAIL_VERIFICATION=true needs a mailer"),
         "{err}"
@@ -218,33 +188,26 @@ fn verification_forced_on_without_a_mailer_is_refused_at_start() {
 
 #[test]
 fn the_log_sender_is_refused_beyond_loopback_unless_acknowledged() {
-    let addr = format!("0.0.0.0:{}", free_port());
-    let (ok, err) = exits(&addr, &[("PYN_MAILER", "log")]);
-    assert!(!ok);
+    let err = refusal("0.0.0.0:0", &[("PYN_MAILER", "log")]).unwrap_err();
     assert!(err.contains("PYN_MAILER_LOG_ALLOW_NON_LOOPBACK"), "{err}");
-    let (ok, err) = exits(
-        &addr,
-        &[
-            ("PYN_MAILER", "log"),
-            ("PYN_MAILER_LOG_ALLOW_NON_LOOPBACK", "true"),
-        ],
-    );
-    assert!(!ok, "it keeps running, so the wait ends in a kill: {err}");
-    assert!(!err.contains("PYN_MAILER_LOG_ALLOW_NON_LOOPBACK"), "{err}");
+    let acknowledged = [
+        ("PYN_MAILER", "log"),
+        ("PYN_MAILER_LOG_ALLOW_NON_LOOPBACK", "true"),
+    ];
+    refusal("0.0.0.0:0", &acknowledged).expect("an acknowledged log sender starts");
 }
 
 #[test]
 fn incomplete_smtp_settings_are_refused_without_echoing_the_password() {
-    let addr = format!("127.0.0.1:{}", free_port());
-    let (ok, err) = exits(
-        &addr,
+    let err = refusal(
+        "127.0.0.1:0",
         &[
             ("PYN_MAILER", "smtp"),
             ("PYN_SMTP_USER", "mailer"),
             ("PYN_SMTP_PASSWORD", "hunter2-secret"),
         ],
-    );
-    assert!(!ok);
+    )
+    .unwrap_err();
     assert!(err.contains("PYN_SMTP_HOST"), "{err}");
     assert!(!err.contains("hunter2-secret"), "{err}");
 }

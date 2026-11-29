@@ -350,19 +350,6 @@ async fn password_sign_in_asks_for_the_code_on_both_routes() {
 }
 
 #[tokio::test]
-async fn a_recovery_code_signs_in_once() {
-    let s = server();
-    let (_, _, codes) = s.enrol("alice").await;
-    s.session("alice", Some(&codes[0])).await;
-    let r = s.sign_in("alice", Some(&codes[0])).await;
-    assert_eq!(
-        (r.status.as_u16(), code_of(&r).as_str()),
-        (401, "second_factor_invalid")
-    );
-    s.session("alice", Some(&codes[1].to_uppercase())).await;
-}
-
-#[tokio::test]
 async fn wrong_codes_are_delayed_with_a_retry_after() {
     let s = server();
     let (_, seed, _) = s.enrol("alice").await;

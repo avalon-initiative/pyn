@@ -15,7 +15,7 @@ keep needs at least `PYN_DATABASE_URL` and either `PYN_DATA_DIR` or an S3 bucket
 | `PYN_ACCESS_LOG` | On unless `false`: one `info` line per request with target `access`; any other value stops the server. `RUST_LOG` must let the `access` target through (`info` does). Requests to `/healthz` (health checks) are never logged |
 | `PYN_ACCESS_LOG_CLIENT` | `true` adds the client address (`X-Forwarded-For` when `PYN_TRUST_FORWARDED_FOR` is on) and the user agent to the access line; default `false`; any other value stops the server |
 | `PYN_AUDIT_LOG` | `true` also writes each audit event as a log line with target `audit`, so a log collector gets one stream; default `false`; any other value stops the server |
-| `PYN_ADDR` | Listen address, default `127.0.0.1:7878` |
+| `PYN_ADDR` | Listen address, default `127.0.0.1:7878`; port `0` takes a free port, which the `listening on` log line names |
 | `PYN_DEV_AUTH` | `true` accepts the `X-Pyn-User` header with every permission; for server tests only, not used by `make dev` |
 | `PYN_DEV_AUTH_ALLOW_NON_LOOPBACK` | `true` lets `PYN_DEV_AUTH=true` start on a `PYN_ADDR` that is not loopback; without it the server refuses to start. Never set it on a server others can reach |
 | `PYN_DEV_CLOCK_SPEED` | Development only: a number of at least 1 that makes the server's clock run that many times faster than real time, so a lease expires in seconds (`3600` turns the one-hour minimum lease into one second). Refused unless `PYN_DEV_AUTH=true`; unset means the real clock. Sessions and rate-limit windows run on the same clock, so they also expire faster, and a Postgres store takes its time from the server instead of the database, so do not share that database with other copies of the server |

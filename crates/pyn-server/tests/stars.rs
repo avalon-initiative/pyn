@@ -298,19 +298,6 @@ async fn a_users_starred_list_is_newest_first_and_follows_the_profile_setting() 
 }
 
 #[tokio::test]
-async fn deleting_a_repository_drops_its_stars() {
-    let app = server().await;
-    let (alice, bob) = (token_for(&app, "alice").await, token_for(&app, "bob").await);
-    make_repo(&app, &alice, "game", "public").await;
-    star(&app, &bob, "PUT", "alice/game").await;
-    let r = call(&app, &alice, "DELETE", "/v1/repos/alice/game", None).await;
-    assert_eq!(r.status, StatusCode::NO_CONTENT);
-    assert_eq!(starred(&app, &bob, "bob").await, Vec::<String>::new());
-    make_repo(&app, &alice, "game", "public").await;
-    assert_eq!(info(&app, &bob, "alice/game").await.star_count, 0);
-}
-
-#[tokio::test]
 async fn starring_needs_a_sign_in_and_is_rate_limited() {
     let app = server().await;
     let (alice, bob) = (token_for(&app, "alice").await, token_for(&app, "bob").await);

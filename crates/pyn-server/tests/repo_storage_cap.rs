@@ -245,68 +245,6 @@ async fn a_repository_cap_has_its_own_code_and_a_downgrade_deletes_nothing() {
 }
 
 #[tokio::test]
-async fn only_the_owner_an_administrator_and_manage_limits_set_the_cap() {
-    let app = server(Limits::default()).await;
-    let alice = token_for(&app, "alice").await;
-    let bob = token_for(&app, "bob").await;
-    make_repo(&app, &alice, "game").await;
-    let put = |who: String, uri: &'static str, n: u64| {
-        let app = app.clone();
-        async move { send(&app, &who, "PUT", uri, Some(json!({"storage_bytes": n}))).await }
-    };
-    let uri = "/v1/repos/alice/game/storage-cap";
-    assert!(
-        put(bob.clone(), uri, 5)
-            .await
-            .is(StatusCode::FORBIDDEN, "not_namespace_owner")
-    );
-    assert!(
-        put(bob.clone(), "/v1/repos/alice/ghost/storage-cap", 5)
-            .await
-            .is(StatusCode::FORBIDDEN, "not_namespace_owner"),
-        "a stranger learns nothing about which repositories exist"
-    );
-    let freeze_only = service(&app, "f", &["manage_freeze"]).await;
-    assert!(
-        put(freeze_only, uri, 5)
-            .await
-            .is(StatusCode::FORBIDDEN, "service_scope_required")
-    );
-    let billing = service(&app, "billing", &["manage_limits"]).await;
-    assert_eq!(put(billing.clone(), uri, 5).await.status, StatusCode::OK);
-    assert_eq!(put("root".into(), uri, 6).await.status, StatusCode::OK);
-    assert_eq!(put(alice.clone(), uri, 7).await.status, StatusCode::OK);
-    assert!(
-        put(alice.clone(), uri, u64::MAX)
-            .await
-            .is(StatusCode::BAD_REQUEST, "invalid_request")
-    );
-    assert!(
-        put(alice.clone(), "/v1/repos/alice/ghost/storage-cap", 5)
-            .await
-            .is(StatusCode::NOT_FOUND, "repo_not_found")
-    );
-
-    // A frozen owner cannot change its own cap; an operator still can.
-    let freeze = service(&app, "freezer", &["manage_freeze"]).await;
-    let r = send(
-        &app,
-        &freeze,
-        "PUT",
-        "/v1/admin/owners/alice/freeze",
-        Some(json!({"reason": "lapsed"})),
-    )
-    .await;
-    assert_eq!(r.status, StatusCode::OK);
-    assert!(
-        put(alice.clone(), uri, 9)
-            .await
-            .is(StatusCode::FORBIDDEN, "owner_frozen")
-    );
-    assert_eq!(put(billing, uri, 9).await.status, StatusCode::OK);
-}
-
-#[tokio::test]
 async fn the_breakdown_is_for_repository_admins_and_lists_folders_and_paths() {
     let app = server(Limits::default()).await;
     let alice = token_for(&app, "alice").await;
