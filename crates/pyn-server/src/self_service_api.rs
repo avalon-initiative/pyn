@@ -238,6 +238,18 @@ impl Named for api::ActivityEntry {
     }
 }
 
+impl Named for api::RecentActivity {
+    fn written(&self) -> (UserId, chrono::DateTime<chrono::Utc>) {
+        (UserId::new(&self.actor), self.at)
+    }
+    fn set_current(&mut self, now: Option<String>) {
+        self.actor_current = now;
+    }
+    fn set_public(&mut self, who: Option<api::PublicIdentity>) {
+        self.actor_public = who;
+    }
+}
+
 impl Named for api::AuditEntry {
     fn written(&self) -> (UserId, chrono::DateTime<chrono::Utc>) {
         (UserId::new(&self.actor), self.at)

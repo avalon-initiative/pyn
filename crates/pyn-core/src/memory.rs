@@ -4994,13 +4994,26 @@ impl AuditStore for MemoryAuditStore {
     }
 
     async fn list(&self, scope: &AuditScope, query: &AuditQuery) -> Result<Vec<AuditEvent>> {
-        let key = scope.key();
+        Ok(self
+            .list_across(std::slice::from_ref(scope), query)
+            .await?
+            .into_iter()
+            .map(|(_, e)| e)
+            .collect())
+    }
+
+    async fn list_across(
+        &self,
+        scopes: &[AuditScope],
+        query: &AuditQuery,
+    ) -> Result<Vec<(AuditScope, AuditEvent)>> {
+        let keys: HashSet<String> = scopes.iter().map(AuditScope::key).collect();
         let events = self.events.lock().unwrap();
         Ok(events
             .iter()
             .rev()
             .filter(|(r, e)| {
-                *r == key
+                keys.contains(r)
                     && query.before.is_none_or(|b| e.id < b)
                     && query
                         .path
@@ -5010,7 +5023,7 @@ impl AuditStore for MemoryAuditStore {
                     && query.action.is_none_or(|a| e.action == a)
                     && (query.actions.is_empty() || query.actions.contains(&e.action))
             })
-            .map(|(_, e)| e.clone())
+            .map(|(r, e)| (AuditScope::from_key(r), e.clone()))
             .take(query.limit)
             .collect())
     }

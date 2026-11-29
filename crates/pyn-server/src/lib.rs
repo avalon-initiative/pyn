@@ -26,6 +26,7 @@ mod access_api;
 mod access_session_api;
 pub mod access_session_sweep;
 pub mod account_deletion;
+mod activity_api;
 mod admin_api;
 mod announcement_api;
 mod archive_api;
@@ -195,6 +196,7 @@ struct RepoAddress {
         profile_api::delete_org_avatar,
         profile_api::get_org_avatar,
         repo_api::my_locks,
+        activity_api::my_activity,
         admin_api::list_accounts,
         server_invitation_api::add_account,
         server_invitation_api::resend_confirmation,
@@ -481,6 +483,9 @@ struct RepoAddress {
         api::PolicyPathRule,
         api::AuditEntry,
         api::AuditPage,
+        api::ActivityKind,
+        api::RecentActivity,
+        api::RecentActivityPage,
         api::CheckinRequest,
         api::ChangesetEntry,
         api::ChangesetDeletion,

@@ -1,0 +1,345 @@
+//! `GET /v1/me/activity`: recent events across the caller's repositories, only where they may read them.
+
+use std::sync::Arc;
+
+#[path = "common/cred.rs"]
+mod cred;
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use cred::{Cred, WithCred};
+use http_body_util::BodyExt;
+use pyn_core::memory::{
+    MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore, MemoryObjectStore,
+};
+use pyn_core::{
+    AccessConfig, AccessMode, AccessService, AuthProvider, RegistrationMode, Repositories, Rules,
+    SystemClock,
+};
+use pyn_proto as api;
+use pyn_server::auth::{BearerAuth, DevHeaderAuth};
+use pyn_server::{AppState, router};
+use serde_json::json;
+use tower::ServiceExt;
+
+const PASSWORD: &str = "correct horse battery";
+
+async fn server() -> Router {
+    let clock = Arc::new(SystemClock);
+    let objects = Arc::new(MemoryObjectStore::new());
+    let audit = Arc::new(MemoryAuditStore::new());
+    let meta = Arc::new(MemoryMetadataStore::new());
+    let access = Arc::new(
+        AccessService::new(
+            Arc::new(MemoryAccessStore::new()),
+            clock.clone(),
+            Arc::new(pyn_core::MemoryLimitEvents::new()),
+        )
+        .with_config(AccessConfig {
+            registration: RegistrationMode::Open,
+            access_mode: AccessMode::Public,
+            require_email_verification: false,
+            ..AccessConfig::default()
+        })
+        .with_registry(meta.clone())
+        .with_audit(audit.clone()),
+    );
+    let repos = Arc::new(Repositories::new(
+        meta,
+        objects.clone(),
+        audit,
+        access.clone(),
+        clock,
+        Rules::from_toml("[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\"]\n")
+            .unwrap(),
+    ));
+    router(AppState {
+        repos,
+        objects,
+        access: access.clone(),
+        auth: Arc::new(BearerAuth { access }),
+        dev_auth: Some(Arc::new(DevHeaderAuth) as Arc<dyn AuthProvider>),
+        trust_forwarded: false,
+        trusted_proxies: 1,
+        updates: None,
+        storage: Default::default(),
+        certificate: Default::default(),
+        ready: Default::default(),
+    })
+}
+
+struct Reply {
+    status: StatusCode,
+    body: Vec<u8>,
+}
+
+impl Reply {
+    fn json<T: serde::de::DeserializeOwned>(&self) -> T {
+        serde_json::from_slice(&self.body)
+            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&self.body)))
+    }
+
+    fn code(&self) -> String {
+        self.json::<api::ErrorBody>().code
+    }
+}
+
+/// `who` is a bearer token, or empty for no credentials.
+async fn call(
+    app: &Router,
+    who: &str,
+    method: &str,
+    uri: &str,
+    body: Option<serde_json::Value>,
+) -> Reply {
+    let bytes = body.map(|b| b.to_string().into_bytes()).unwrap_or_default();
+    let r = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("content-type", "application/json")
+                .cred(&Cred::who(who))
+                .body(Body::from(bytes))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let (parts, body) = r.into_parts();
+    Reply {
+        status: parts.status,
+        body: body.collect().await.unwrap().to_bytes().to_vec(),
+    }
+}
+
+async fn ok(app: &Router, who: &str, method: &str, uri: &str, body: Option<serde_json::Value>) {
+    let r = call(app, who, method, uri, body).await;
+    assert!(
+        r.status.is_success(),
+        "{method} {uri}: {}",
+        String::from_utf8_lossy(&r.body)
+    );
+}
+
+async fn token_for(app: &Router, name: &str) -> String {
+    let body = json!({"username": name, "password": PASSWORD});
+    let r = call(app, "", "POST", "/v1/register", Some(body.clone())).await;
+    assert_eq!(r.status, StatusCode::CREATED);
+    let r = call(app, "", "POST", "/v1/login", Some(body)).await;
+    r.json::<api::CreatedToken>().token
+}
+
+async fn page(app: &Router, who: &str, query: &str) -> api::RecentActivityPage {
+    let r = call(app, who, "GET", &format!("/v1/me/activity{query}"), None).await;
+    assert_eq!(
+        r.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    r.json()
+}
+
+/// Each entry as `owner/name action`.
+fn seen(page: &api::RecentActivityPage) -> Vec<String> {
+    page.entries
+        .iter()
+        .map(|e| format!("{}/{} {}", e.owner, e.name, e.action))
+        .collect()
+}
+
+struct World {
+    app: Router,
+    alice: String,
+    bob: String,
+    carol: String,
+}
+
+/// alice owns private `game` and public `open`, bob owns private `secret` and public `tools`; carol reads `game`.
+async fn world() -> World {
+    let app = server().await;
+    let (alice, bob, carol) = (
+        token_for(&app, "alice").await,
+        token_for(&app, "bob").await,
+        token_for(&app, "carol").await,
+    );
+    for (who, name, visibility) in [
+        (&alice, "game", "private"),
+        (&alice, "open", "public"),
+        (&bob, "secret", "private"),
+        (&bob, "tools", "public"),
+    ] {
+        let body = json!({"name": name, "visibility": visibility});
+        ok(&app, who, "POST", "/v1/repos", Some(body)).await;
+    }
+    ok(
+        &app,
+        &alice,
+        "PUT",
+        "/v1/repos/alice/game/members/carol",
+        Some(json!({"role": "reader"})),
+    )
+    .await;
+    for (who, repo) in [
+        (&alice, "alice/game"),
+        (&bob, "bob/secret"),
+        (&bob, "bob/tools"),
+    ] {
+        let body = json!({"path": "Content/a.umap", "base_revision": null});
+        ok(
+            &app,
+            who,
+            "POST",
+            &format!("/v1/repos/{repo}/checkout"),
+            Some(body),
+        )
+        .await;
+    }
+    World {
+        app,
+        alice,
+        bob,
+        carol,
+    }
+}
+
+#[tokio::test]
+async fn activity_lists_the_callers_repositories_newest_first() {
+    let w = world().await;
+    let all = page(&w.app, &w.alice, "").await;
+    assert_eq!(
+        seen(&all),
+        [
+            "alice/game checkout",
+            "alice/game member_added",
+            "alice/open checkin",
+            "alice/open member_added",
+            "alice/game checkin",
+            "alice/game member_added",
+        ]
+    );
+    assert!(all.entries.windows(2).all(|p| p[0].id > p[1].id));
+    assert_eq!(all.next_before, None);
+    let lock = &all.entries[0];
+    assert_eq!(lock.kind, api::ActivityKind::Lock);
+    assert_eq!(lock.path.as_deref(), Some("Content/a.umap"));
+    assert_eq!(lock.actor, "alice");
+    assert!(lock.actor_public.is_some());
+    assert_eq!(all.entries[1].kind, api::ActivityKind::Access);
+    assert_eq!(all.entries[2].kind, api::ActivityKind::Push);
+
+    let bob = page(&w.app, &w.bob, "").await;
+    assert!(
+        seen(&bob).iter().all(|e| e.starts_with("bob/")),
+        "{:?}",
+        seen(&bob)
+    );
+}
+
+#[tokio::test]
+async fn activity_shows_readers_no_access_changes_and_no_unread_repositories() {
+    let w = world().await;
+    assert_eq!(
+        seen(&page(&w.app, &w.carol, "").await),
+        ["alice/game checkout", "alice/game checkin"]
+    );
+
+    ok(
+        &w.app,
+        &w.carol,
+        "PUT",
+        "/v1/repos/bob/tools/watch",
+        Some(json!({"level": "all"})),
+    )
+    .await;
+    assert_eq!(
+        seen(&page(&w.app, &w.carol, "").await),
+        [
+            "bob/tools checkout",
+            "alice/game checkout",
+            "bob/tools checkin",
+            "alice/game checkin"
+        ],
+        "a watched public repository joins, without its access changes"
+    );
+    let r = call(
+        &w.app,
+        &w.carol,
+        "PUT",
+        "/v1/repos/bob/secret/watch",
+        Some(json!({"level": "all"})),
+    )
+    .await;
+    assert!(!r.status.is_success());
+
+    ok(
+        &w.app,
+        &w.bob,
+        "PATCH",
+        "/v1/repos/bob/tools",
+        Some(json!({"visibility": "private"})),
+    )
+    .await;
+    assert_eq!(
+        seen(&page(&w.app, &w.carol, "").await),
+        ["alice/game checkout", "alice/game checkin"],
+        "a watched repository carol can no longer read leaves"
+    );
+}
+
+#[tokio::test]
+async fn activity_filters_and_pages() {
+    let w = world().await;
+    assert_eq!(
+        seen(&page(&w.app, &w.alice, "?owner=alice&name=open").await),
+        ["alice/open checkin", "alice/open member_added"]
+    );
+    assert_eq!(
+        seen(&page(&w.app, &w.alice, "?kind=lock").await),
+        ["alice/game checkout"]
+    );
+    assert!(
+        page(&w.app, &w.alice, "?owner=bob")
+            .await
+            .entries
+            .is_empty()
+    );
+
+    let mut ids = Vec::new();
+    let mut before = String::new();
+    loop {
+        let p = page(&w.app, &w.alice, &format!("?limit=1{before}")).await;
+        assert!(p.entries.len() <= 1);
+        ids.extend(p.entries.iter().map(|e| e.id));
+        match p.next_before {
+            Some(next) => before = format!("&before={next}"),
+            None => break,
+        }
+    }
+    let all: Vec<_> = page(&w.app, &w.alice, "")
+        .await
+        .entries
+        .iter()
+        .map(|e| e.id)
+        .collect();
+    assert_eq!(ids, all);
+
+    for query in ["?name=game", "?kind=pushes"] {
+        let r = call(
+            &w.app,
+            &w.alice,
+            "GET",
+            &format!("/v1/me/activity{query}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            (r.status, r.code()),
+            (StatusCode::BAD_REQUEST, "invalid_request".into()),
+            "{query}"
+        );
+    }
+    let r = call(&w.app, "", "GET", "/v1/me/activity", None).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+}

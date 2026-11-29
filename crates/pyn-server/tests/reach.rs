@@ -1671,6 +1671,15 @@ async fn a_scoped_token_sees_only_its_repositories_on_the_shared_routes() {
                 .all(|l| l["name"] == "game"),
             "{kind:?}"
         );
+
+        let (status, activity) = json_of(&app, &cred, "/v1/me/activity").await;
+        assert_eq!(status, StatusCode::OK, "{kind:?}");
+        let listed = names(&activity["entries"], "name");
+        let expected: BTreeSet<String> = match kind {
+            Kind::ScopedAll => ["game".to_string()].into(),
+            _ => BTreeSet::new(),
+        };
+        assert_eq!(listed, expected, "{kind:?}");
     }
 }
 
