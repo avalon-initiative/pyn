@@ -405,7 +405,7 @@ enum Plumbing {
         fmt: commit_format::FormatArgs,
         #[command(flatten)]
         decorate: Box<git_home::DecorateArgs>,
-        /// Check and print each signed commit's signature (git repository only).
+        /// Check and print each signed commit's signature; on a pyn server, the server's verification of it.
         #[arg(long)]
         show_signature: bool,
         #[command(flatten)]
@@ -2797,9 +2797,6 @@ fn run(cli: Cli) -> Result<()> {
             first_parent,
             merges,
         }) => {
-            if show_signature {
-                usage_error("`pyn show --show-signature` needs a git repository");
-            }
             if args.len() > 1 || !paths.is_empty() {
                 usage_error("`pyn show` takes one commit and no paths on a pyn server");
             }
@@ -2822,6 +2819,7 @@ fn run(cli: Cli) -> Result<()> {
                 diff: format.format(),
                 rendering: fmt.requested()?,
                 no_patch,
+                signature: show_signature,
             };
             show_command(&backend, ws.as_ref(), commit.map(String::as_str), &shown)?
         }
@@ -3169,7 +3167,11 @@ fn run(cli: Cli) -> Result<()> {
                 )?;
                 for c in page.commits {
                     rows.push(vec![
-                        snapshot::short(&c.id).to_string(),
+                        format!(
+                            "{}{}",
+                            snapshot::short(&c.id),
+                            commit_format::signed_mark(c.verification.as_ref())
+                        ),
                         commit_format::shown_name(&c.author.name, c.author_current.as_deref()),
                         time::local(c.created_at),
                         c.revisions.len().to_string(),
@@ -3751,18 +3753,29 @@ struct ShowOpts {
     diff: diff::Format,
     rendering: Option<commit_format::Rendering>,
     no_patch: bool,
+    /// Print the server's verification of the commit's signature after the `commit` line.
+    signature: bool,
 }
 
 impl ShowOpts {
     /// The commit's text and whether a blank line sets the diff off from it.
     fn head(&self, c: &api::Commit) -> Result<(String, bool)> {
-        match &self.rendering {
-            Some(r) => Ok((
+        let (mut text, blank) = match &self.rendering {
+            Some(r) => (
                 commit_format::render_api(r, c)?,
                 r.pretty.blank_before_diff(),
-            )),
-            None => Ok((diff::commit_header(c), true)),
+            ),
+            None => (diff::commit_header(c), true),
+        };
+        if let Some(line) = self
+            .signature
+            .then(|| commit_format::signature_line(c.verification.as_ref()))
+            .flatten()
+        {
+            let at = text.find('\n').map_or(0, |i| i + 1);
+            text.insert_str(at, &format!("{line}\n"));
         }
+        Ok((text, blank))
     }
 }
 

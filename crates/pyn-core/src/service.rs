@@ -2545,6 +2545,13 @@ impl RepoService {
         Ok(commit)
     }
 
+    /// The commits among `ids` that exist, without their revisions, in any order.
+    pub async fn commits_by_id(&self, ids: &[ObjectId]) -> Result<Vec<Commit>> {
+        let commits = self.meta.commits_by_id(&self.repo, ids).await?;
+        commits.iter().try_for_each(Commit::verify)?;
+        Ok(commits)
+    }
+
     /// Commits of the default branch newest first; `limit` defaults to 50 and is capped at 200.
     pub async fn commits(
         &self,

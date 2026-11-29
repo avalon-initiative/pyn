@@ -326,6 +326,9 @@ pub trait MetadataStore: Send + Sync {
 
     async fn get_commit(&self, repo: &RepoId, id: &ObjectId) -> Result<Option<Commit>>;
 
+    /// The commits among `ids` that exist, without their revisions, in any order.
+    async fn commits_by_id(&self, repo: &RepoId, ids: &[ObjectId]) -> Result<Vec<Commit>>;
+
     /// Ids of at most `limit` commits whose hex starts with `prefix` (lowercase).
     async fn commits_by_prefix(
         &self,

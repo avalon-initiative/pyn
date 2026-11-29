@@ -1254,6 +1254,21 @@ impl MetadataStore for MemoryMetadataStore {
         Ok(st.full_commit(repo, id))
     }
 
+    async fn commits_by_id(&self, repo: &RepoId, ids: &[ObjectId]) -> Result<Vec<Commit>> {
+        let st = self.state.lock().unwrap();
+        Ok(st
+            .commits
+            .get(repo)
+            .into_iter()
+            .flatten()
+            .filter(|c| ids.contains(&c.id))
+            .map(|c| Commit {
+                revisions: Vec::new(),
+                ..c.clone()
+            })
+            .collect())
+    }
+
     async fn commits_by_prefix(
         &self,
         repo: &RepoId,

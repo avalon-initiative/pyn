@@ -267,6 +267,46 @@ pub fn shown_name(written: &str, current: Option<&str>) -> String {
     }
 }
 
+/// ` (verified)` or ` (unverified)` after a signed commit's id in a table; empty for an unsigned one.
+pub fn signed_mark(v: Option<&api::SignatureVerification>) -> &'static str {
+    match v.map(|v| v.state) {
+        Some(api::VerificationState::Verified) => " (verified)",
+        Some(api::VerificationState::Unverified) => " (unverified)",
+        _ => "",
+    }
+}
+
+/// The `Signature:` line `show --show-signature` prints on a pyn server; `None` for an unsigned commit.
+pub fn signature_line(v: Option<&api::SignatureVerification>) -> Option<String> {
+    let v = v?;
+    let key = v
+        .key_fingerprint
+        .as_deref()
+        .map(|k| format!(" with key {k}"))
+        .unwrap_or_default();
+    match v.state {
+        api::VerificationState::Unsigned => None,
+        api::VerificationState::Verified => Some(format!(
+            "Signature: verified, signed by {}{key}",
+            v.signer.as_deref().unwrap_or("?")
+        )),
+        api::VerificationState::Unverified => {
+            let why = match v.reason {
+                Some(api::UnverifiedReason::UnsupportedFormat) => "not an SSH signature",
+                Some(api::UnverifiedReason::BadSignature) => "the signature does not match",
+                Some(api::UnverifiedReason::UnknownKey) => {
+                    "the key is not registered to an account"
+                }
+                Some(api::UnverifiedReason::EmailMismatch) => {
+                    "the committer email is not a verified address of the key's account"
+                }
+                None => "unknown reason",
+            };
+            Some(format!("Signature: unverified ({why}){key}"))
+        }
+    }
+}
+
 /// An audit entry's actor, with the administrator who acted as it in an access session.
 pub fn actor_with_admin(e: &api::AuditEntry) -> String {
     let who = shown_name(&e.actor, e.actor_current.as_deref());
@@ -824,6 +864,38 @@ fn join(items: impl Iterator<Item = String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_signed_commit_is_marked_and_explained() {
+        let v = |state, reason, signer: Option<&str>| api::SignatureVerification {
+            state,
+            reason,
+            key_fingerprint: Some("SHA256:abc".into()),
+            signer: signer.map(str::to_string),
+        };
+        let verified = v(api::VerificationState::Verified, None, Some("alice"));
+        let unknown = v(
+            api::VerificationState::Unverified,
+            Some(api::UnverifiedReason::UnknownKey),
+            None,
+        );
+        let unsigned = v(api::VerificationState::Unsigned, None, None);
+        assert_eq!(signed_mark(Some(&verified)), " (verified)");
+        assert_eq!(signed_mark(Some(&unknown)), " (unverified)");
+        assert_eq!(signed_mark(Some(&unsigned)), "");
+        assert_eq!(signed_mark(None), "");
+        assert_eq!(
+            signature_line(Some(&verified)).as_deref(),
+            Some("Signature: verified, signed by alice with key SHA256:abc")
+        );
+        assert_eq!(
+            signature_line(Some(&unknown)).as_deref(),
+            Some(
+                "Signature: unverified (the key is not registered to an account) with key SHA256:abc"
+            )
+        );
+        assert_eq!(signature_line(Some(&unsigned)), None);
+    }
 
     #[test]
     fn an_audit_actor_names_the_acting_administrator() {

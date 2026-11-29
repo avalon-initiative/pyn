@@ -330,6 +330,15 @@ impl MetadataStore for CountingStore {
         self.inner.get_commit(repo, id).await
     }
 
+    async fn commits_by_id(
+        &self,
+        repo: &RepoId,
+        ids: &[ObjectId],
+    ) -> crate::Result<Vec<crate::Commit>> {
+        self.count();
+        self.inner.commits_by_id(repo, ids).await
+    }
+
     async fn commits_by_prefix(
         &self,
         repo: &RepoId,

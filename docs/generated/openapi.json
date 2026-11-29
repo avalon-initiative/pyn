@@ -17447,6 +17447,17 @@
           "tree": {
             "type": "string",
             "description": "The id of the root git tree of the repository as of this commit."
+          },
+          "verification": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SignatureVerification",
+                "description": "Whether `signature` verifies; absent from servers that predate it and for commits not yet on a server."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -23333,6 +23344,17 @@
               "$ref": "#/components/schemas/StrandedVersion"
             },
             "description": "Only in the response to checking in or restoring `.pyn/pyn.toml` on the default branch: the diverged shared\nversions on other branches that the change stranded. Empty, and omitted, everywhere else."
+          },
+          "verification": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SignatureVerification",
+                "description": "Whether the signature of the commit the revision belongs to verifies; filled in history pages and tree\nlistings, absent elsewhere and from servers that predate it."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -23950,6 +23972,43 @@
           "password": {
             "type": "boolean",
             "description": "Whether anyone may sign in with a password. When false, server administrators still can."
+          }
+        }
+      },
+      "SignatureVerification": {
+        "type": "object",
+        "description": "Whether a commit's signature verifies against an SSH key registered on this server, computed when read so it\nfollows keys and verified addresses as they change (docs/concepts/commits.md#signed-commits).",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "key_fingerprint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The signing key's `SHA256:...` fingerprint, when the signature names a key."
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UnverifiedReason",
+                "description": "Why a signed commit is unverified; absent otherwise."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "signer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The account the key is registered to; only when verified."
+          },
+          "state": {
+            "$ref": "#/components/schemas/VerificationState"
           }
         }
       },
@@ -24757,6 +24816,15 @@
           }
         }
       },
+      "UnverifiedReason": {
+        "type": "string",
+        "enum": [
+          "unsupported_format",
+          "bad_signature",
+          "unknown_key",
+          "email_mismatch"
+        ]
+      },
       "UpdateOrgProfileRequest": {
         "type": "object",
         "description": "The organization profile text; each field that is blank or left out is cleared.",
@@ -25061,6 +25129,14 @@
             "minimum": 0
           }
         }
+      },
+      "VerificationState": {
+        "type": "string",
+        "enum": [
+          "verified",
+          "unverified",
+          "unsigned"
+        ]
       },
       "VerifyEmailRequest": {
         "type": "object",
