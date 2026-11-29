@@ -1,5 +1,16 @@
 //! Content-addressed `ObjectStore` on the local filesystem. Compressible objects are stored zstd-compressed.
 
+#![warn(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap
+)]
+
 mod zstd_blob;
 
 use std::ops::Range;
@@ -50,15 +61,16 @@ fn tokio_stream_from(
 }
 
 fn manifest_path(raw: &Path) -> PathBuf {
-    let mut name = raw.file_name().expect("object path has a name").to_owned();
-    name.push(".cm");
-    raw.with_file_name(name)
+    raw.with_added_extension("cm")
 }
 
 fn packed_path(raw: &Path) -> PathBuf {
-    let mut name = raw.file_name().expect("object path has a name").to_owned();
-    name.push(".zst");
-    raw.with_file_name(name)
+    raw.with_added_extension("zst")
+}
+
+fn parent(path: &Path) -> Result<&Path> {
+    path.parent()
+        .ok_or_else(|| storage(format!("{} has no parent", path.display())))
 }
 
 /// A uniquely named temp file path in the store root, with its staged sibling; both are removed on drop.
@@ -189,8 +201,11 @@ impl FsObjectStore {
                     limit: max.unwrap_or_default(),
                 });
             }
-            hasher.update(&buf[..n])?;
-            file.write_all(&buf[..n]).await.map_err(storage)?;
+            let chunk = buf
+                .get(..n)
+                .ok_or_else(|| storage("read past the buffer"))?;
+            hasher.update(chunk)?;
+            file.write_all(chunk).await.map_err(storage)?;
         }
         file.sync_all().await.map_err(storage)?;
         hasher.finish()
@@ -206,7 +221,7 @@ impl FsObjectStore {
         {
             return Ok(false);
         }
-        tokio::fs::create_dir_all(raw.parent().expect("object path has a parent"))
+        tokio::fs::create_dir_all(parent(&raw)?)
             .await
             .map_err(storage)?;
         let len = tokio::fs::metadata(tmp).await.map_err(storage)?.len();
@@ -314,7 +329,7 @@ impl ObjectStore for FsObjectStore {
 
     async fn put_manifest(&self, key: &ObjectId, bytes: Vec<u8>) -> Result<()> {
         let dest = manifest_path(&self.path_for(key)?);
-        tokio::fs::create_dir_all(dest.parent().expect("object path has a parent"))
+        tokio::fs::create_dir_all(parent(&dest)?)
             .await
             .map_err(storage)?;
         let tmp = TempPath::new(&self.root)?;

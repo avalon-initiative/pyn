@@ -4,6 +4,17 @@
 //! final content-addressed key. The store sits behind `ChunkedStore`, so it sees whole objects up to 1 MiB, chunks up
 //! to 4 MiB and manifests.
 
+#![warn(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap
+)]
+
 mod client;
 mod settings;
 mod sigv4;
@@ -11,6 +22,14 @@ mod spool;
 mod xml;
 
 #[cfg(feature = "test-support")]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    reason = "test support behind a feature, never in a runtime build"
+)]
 pub mod testing;
 
 use std::ops::Range;
@@ -159,7 +178,7 @@ impl S3ObjectStore {
             let mut offset = 0;
             while offset < len {
                 let n = part_size.min(len - offset);
-                let number = etags.len() as u32 + 1;
+                let number = u32::try_from(etags.len() + 1).map_err(storage)?;
                 etags.push(
                     self.client
                         .upload_part(key, &id, number, path, offset, n)
@@ -237,9 +256,12 @@ impl ObjectStore for S3ObjectStore {
             {
                 return Err(PynError::ObjectTooLarge { limit });
             }
-            hasher.update(&buf[..n])?;
-            payload.update(&buf[..n]);
-            spool.write(&buf[..n]).await?;
+            let chunk = buf
+                .get(..n)
+                .ok_or_else(|| storage("read past the buffer"))?;
+            hasher.update(chunk)?;
+            payload.update(chunk);
+            spool.write(chunk).await?;
         }
         let id = hasher.finish()?;
         let key = self.key(&id)?;

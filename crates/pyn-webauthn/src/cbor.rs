@@ -24,7 +24,7 @@ pub(crate) fn map_entries(v: Value) -> Result<Vec<(Value, Value)>, Error> {
         return Err(Error::MalformedCbor);
     };
     for (i, (k, _)) in entries.iter().enumerate() {
-        if entries[..i].iter().any(|(o, _)| o == k) {
+        if entries.iter().take(i).any(|(o, _)| o == k) {
             return Err(Error::DuplicateKey);
         }
     }

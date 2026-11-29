@@ -1,6 +1,17 @@
 //! WebAuthn Level 2 relying-party verification: registration with `none` attestation and
 //! assertion. Pure functions over bytes; no I/O, no async, no HTTP. Algorithms: ES256 and EdDSA.
 
+#![warn(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap
+)]
+
 mod auth_data;
 mod cbor;
 mod client_data;

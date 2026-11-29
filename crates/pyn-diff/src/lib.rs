@@ -1,5 +1,16 @@
 //! Line diff (Myers' O(ND) algorithm) and unified-diff rendering. No I/O and no dependencies.
 
+#![warn(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap
+)]
+
 use std::fmt::Write;
 
 pub mod whitespace;
@@ -18,7 +29,7 @@ pub enum Op {
 }
 
 pub fn is_binary(bytes: &[u8]) -> bool {
-    bytes[..bytes.len().min(BINARY_PROBE)].contains(&0)
+    bytes.iter().take(BINARY_PROBE).any(|b| *b == 0)
 }
 
 /// Splits into lines, each keeping its trailing `\n`; the last may lack one.
@@ -29,14 +40,20 @@ pub fn split_lines(bytes: &[u8]) -> Vec<&[u8]> {
 /// A shortest edit script turning `a` into `b`: one op per element consumed or produced, in order.
 pub fn diff<T: PartialEq>(a: &[T], b: &[T]) -> Vec<Op> {
     let prefix = a.iter().zip(b).take_while(|(x, y)| x == y).count();
-    let (a, b) = (&a[prefix..], &b[prefix..]);
+    let (a, b) = (
+        a.get(prefix..).unwrap_or_default(),
+        b.get(prefix..).unwrap_or_default(),
+    );
     let suffix = a
         .iter()
         .rev()
         .zip(b.iter().rev())
         .take_while(|(x, y)| x == y)
         .count();
-    let (a, b) = (&a[..a.len() - suffix], &b[..b.len() - suffix]);
+    let (a, b) = (
+        a.get(..a.len() - suffix).unwrap_or_default(),
+        b.get(..b.len() - suffix).unwrap_or_default(),
+    );
 
     let mut ops = vec![Op::Equal; prefix];
     match myers(a, b) {
@@ -50,42 +67,52 @@ pub fn diff<T: PartialEq>(a: &[T], b: &[T]) -> Vec<Op> {
     ops
 }
 
+/// `None` past the edit budget; any index that would fall outside its table also gives up rather than panic.
 fn myers<T: PartialEq>(a: &[T], b: &[T]) -> Option<Vec<Op>> {
-    let (n, m) = (a.len() as isize, b.len() as isize);
-    if n == 0 || m == 0 {
+    if a.is_empty() || b.is_empty() {
         let mut ops = vec![Op::Delete; a.len()];
         ops.extend(std::iter::repeat_n(Op::Insert, b.len()));
         return Some(ops);
     }
-    let cap = (n + m).min(MAX_EDITS as isize);
+    let (n, m) = (
+        isize::try_from(a.len()).ok()?,
+        isize::try_from(b.len()).ok()?,
+    );
+    let cap = (n + m).min(isize::try_from(MAX_EDITS).ok()?);
     let off = cap + 1;
-    let mut v = vec![0isize; (2 * cap + 3) as usize];
+    let mut v = vec![0isize; usize::try_from(2 * cap + 3).ok()?];
     // trace[d] holds v[-d..=d] after round d, indexed by k + d.
     let mut trace: Vec<Vec<isize>> = Vec::new();
-    let at = |k: isize| (k + off) as usize;
+    let at = |k: isize| usize::try_from(k + off).ok();
+    let read = |v: &[isize], k: isize| v.get(at(k)?).copied();
+    let same = |x: isize, y: isize| {
+        let x = usize::try_from(x).ok().and_then(|i| a.get(i));
+        let y = usize::try_from(y).ok().and_then(|j| b.get(j));
+        x.is_some() && x == y
+    };
     let mut found = None;
     'rounds: for d in 0..=cap {
         let mut k = -d;
         while k <= d {
-            let mut x = if k == -d || (k != d && v[at(k - 1)] < v[at(k + 1)]) {
-                v[at(k + 1)]
+            let mut x = if k == -d || (k != d && read(&v, k - 1)? < read(&v, k + 1)?) {
+                read(&v, k + 1)?
             } else {
-                v[at(k - 1)] + 1
+                read(&v, k - 1)? + 1
             };
             let mut y = x - k;
-            while x < n && y < m && a[x as usize] == b[y as usize] {
+            while x < n && y < m && same(x, y) {
                 x += 1;
                 y += 1;
             }
-            v[at(k)] = x;
+            *v.get_mut(at(k)?)? = x;
             if x >= n && y >= m {
-                trace.push(v[at(-d)..=at(d)].to_vec());
+                trace.push(v.get(at(-d)?..=at(d)?)?.to_vec());
                 found = Some(d);
                 break 'rounds;
             }
             k += 2;
         }
-        trace.push(v[at(-d)..=at(d)].to_vec());
+        trace.push(v.get(at(-d)?..=at(d)?)?.to_vec());
     }
     let d_total = found?;
 
@@ -93,18 +120,18 @@ fn myers<T: PartialEq>(a: &[T], b: &[T]) -> Option<Vec<Op>> {
     let mut rev: Vec<Op> = Vec::new();
     for d in (1..=d_total).rev() {
         let k = x - y;
-        let prev = &trace[(d - 1) as usize];
-        let get = |k: isize| prev[(k + d - 1) as usize];
-        let prev_k = if k == -d || (k != d && get(k - 1) < get(k + 1)) {
+        let prev = trace.get(usize::try_from(d - 1).ok()?)?;
+        let get = |k: isize| prev.get(usize::try_from(k + d - 1).ok()?).copied();
+        let prev_k = if k == -d || (k != d && get(k - 1)? < get(k + 1)?) {
             k + 1
         } else {
             k - 1
         };
-        let (px, py) = (get(prev_k), get(prev_k) - prev_k);
+        let px = get(prev_k)?;
         let (mx, my) = if prev_k == k + 1 {
-            (px, py + 1)
+            (px, px - prev_k + 1)
         } else {
-            (px + 1, py)
+            (px + 1, px - prev_k)
         };
         while x > mx && y > my {
             rev.push(Op::Equal);
@@ -116,9 +143,12 @@ fn myers<T: PartialEq>(a: &[T], b: &[T]) -> Option<Vec<Op>> {
         } else {
             Op::Delete
         });
-        (x, y) = (px, py);
+        (x, y) = (px, px - prev_k);
     }
-    rev.extend(std::iter::repeat_n(Op::Equal, x.min(y) as usize));
+    rev.extend(std::iter::repeat_n(
+        Op::Equal,
+        usize::try_from(x.min(y)).ok()?,
+    ));
     rev.reverse();
     Some(rev)
 }
@@ -209,7 +239,7 @@ impl Ws {
                 .iter()
                 .rposition(|c| !is_space(*c))
                 .map_or(0, |i| i + 1);
-            return line[..end].to_vec();
+            return line.get(..end).unwrap_or(line).to_vec();
         }
         if !self.cr {
             return line.to_vec();
@@ -276,37 +306,29 @@ const HEADING_BYTES: usize = 80;
 
 /// git's default section heading: the nearest line above `start` (down to, not including, `floor`) that begins
 /// with a letter, `_` or `$`; a hunk with none keeps the heading before it.
-fn heading(a: &[&[u8]], start: usize, floor: isize) -> Option<String> {
-    let mut at = start as isize - 1;
-    while at > floor {
-        let line = a[at as usize];
-        if line
-            .first()
+fn heading(a: &[&[u8]], start: usize, lowest: usize) -> Option<String> {
+    let above = a.get(lowest..start.min(a.len()))?;
+    let line = above.iter().rev().find(|line| {
+        line.first()
             .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_' || *b == b'$')
-        {
-            let text = String::from_utf8_lossy(line.trim_ascii_end()).into_owned();
-            let mut end = text.len().min(HEADING_BYTES);
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            return Some(format!(" {}", &text[..end]));
-        }
-        at -= 1;
+    })?;
+    let text = String::from_utf8_lossy(line.trim_ascii_end()).into_owned();
+    let mut end = text.len().min(HEADING_BYTES);
+    while !text.is_char_boundary(end) {
+        end -= 1;
     }
-    None
+    Some(format!(" {}", &text[..end]))
 }
 
 /// Recomputes the section headings of `hunks` (cut from `old`) with `find`, which returns the heading text of a line
 /// or `None` when the line is not a heading; a hunk with no heading above it keeps the one before.
 pub fn set_headings(hunks: &mut [Hunk], old: &[u8], find: &dyn Fn(&[u8]) -> Option<Vec<u8>>) {
     let a = split_lines(old);
-    let mut floor = -1isize;
+    let mut lowest = 0;
     let mut found = String::new();
     for h in hunks {
         let start = h.old_start.saturating_sub(1).min(a.len());
-        let mut at = start as isize - 1;
-        while at > floor {
-            let line = a[at as usize];
+        for line in a.get(lowest..start).unwrap_or_default().iter().rev() {
             let line = line.strip_suffix(b"\n").unwrap_or(line);
             if let Some(text) = find(line) {
                 let text = String::from_utf8_lossy(&text).into_owned();
@@ -317,10 +339,9 @@ pub fn set_headings(hunks: &mut [Hunk], old: &[u8], find: &dyn Fn(&[u8]) -> Opti
                 found = format!(" {}", text[..end].trim_end());
                 break;
             }
-            at -= 1;
         }
         h.heading = found.clone();
-        floor = start as isize - 1;
+        lowest = start;
     }
 }
 
@@ -415,9 +436,12 @@ impl Hunk {
         }
         let mut out = Vec::new();
         for (n, (_, block_end)) in blocks.iter().enumerate() {
-            let from = if n == 0 { 0 } else { blocks[n - 1].1 };
+            let from = n
+                .checked_sub(1)
+                .and_then(|p| blocks.get(p))
+                .map_or(0, |b| b.1);
             let to = blocks.get(n + 1).map_or(self.lines.len(), |b| b.0);
-            let before = &self.lines[..from];
+            let before = self.lines.get(..from).unwrap_or_default();
             let count = |lines: &[(Op, Vec<u8>)], keep: Op| {
                 lines
                     .iter()
@@ -434,7 +458,11 @@ impl Hunk {
                 } else {
                     String::new()
                 },
-                lines: self.lines[from..to.max(*block_end)].to_vec(),
+                lines: self
+                    .lines
+                    .get(from..to.max(*block_end))
+                    .unwrap_or_default()
+                    .to_vec(),
             };
             hunk.recount();
             out.push(hunk);
@@ -454,7 +482,7 @@ impl Hunk {
             if !body.ends_with(b"\n") {
                 body.push(b'\n');
             }
-            let op = match body[0] {
+            let op = match body.first().copied().unwrap_or(b'\n') {
                 b'\\' => {
                     if let Some((_, last)) = lines.last_mut() {
                         last.pop();
@@ -475,7 +503,7 @@ impl Hunk {
                     ));
                 }
             };
-            lines.push((op, body[1..].to_vec()));
+            lines.push((op, body.get(1..).unwrap_or_default().to_vec()));
         }
         if lines.is_empty() {
             return Ok(None);
@@ -519,7 +547,7 @@ pub fn apply_hunks(content: &[u8], hunks: &[&Hunk]) -> Result<Vec<u8>, Misfit> {
         let expected = hunk.old_start.saturating_sub(1).min(lines.len());
         let start = place(&lines, &needle, expected).ok_or(Misfit(hunk.old_start))?;
         if start > done {
-            lines[done..start]
+            span(&lines, done, start)
                 .iter()
                 .for_each(|l| out.extend_from_slice(l));
             done = start;
@@ -529,7 +557,7 @@ pub fn apply_hunks(content: &[u8], hunks: &[&Hunk]) -> Result<Vec<u8>, Misfit> {
             match op {
                 Op::Equal => {
                     if at >= done {
-                        out.extend_from_slice(lines[at]);
+                        out.extend_from_slice(lines.get(at).ok_or(Misfit(hunk.old_start))?);
                         done = at + 1;
                     }
                     at += 1;
@@ -545,7 +573,9 @@ pub fn apply_hunks(content: &[u8], hunks: &[&Hunk]) -> Result<Vec<u8>, Misfit> {
             }
         }
     }
-    lines[done.min(lines.len())..]
+    lines
+        .get(done..)
+        .unwrap_or_default()
         .iter()
         .for_each(|l| out.extend_from_slice(l));
     Ok(out)
@@ -597,32 +627,27 @@ fn changes_of(ops: &[Op]) -> Vec<Change> {
     let mut out: Vec<Change> = Vec::new();
     let mut open = false;
     for op in ops {
-        match op {
+        let (del, ins) = match op {
             Op::Equal => {
                 open = false;
                 (i1, i2) = (i1 + 1, i2 + 1);
+                continue;
             }
-            _ => {
-                if !open {
-                    out.push(Change {
-                        i1,
-                        chg1: 0,
-                        i2,
-                        chg2: 0,
-                        ignore: false,
-                    });
-                    open = true;
-                }
-                let c = out.last_mut().expect("a change was just opened");
-                if *op == Op::Delete {
-                    c.chg1 += 1;
-                    i1 += 1;
-                } else {
-                    c.chg2 += 1;
-                    i2 += 1;
-                }
-            }
+            Op::Delete => (1, 0),
+            Op::Insert => (0, 1),
+        };
+        match out.last_mut() {
+            Some(c) if open => (c.chg1, c.chg2) = (c.chg1 + del, c.chg2 + ins),
+            _ => out.push(Change {
+                i1,
+                chg1: del,
+                i2,
+                chg2: ins,
+                ignore: false,
+            }),
         }
+        open = true;
+        (i1, i2) = (i1 + del, i2 + ins);
     }
     out
 }
@@ -641,10 +666,12 @@ fn next_hunk(changes: &[Change], first: &mut usize, layout: &Layout) -> Option<u
     let max_common = 2 * layout.context + layout.inter_hunk;
     let max_ignorable = layout.context;
     let mut i = *first;
-    while i < changes.len() && changes[i].ignore {
+    while let Some(c) = changes.get(i)
+        && c.ignore
+    {
         let far = changes
             .get(i + 1)
-            .is_none_or(|n| n.i1 - (changes[i].i1 + changes[i].chg1) >= max_ignorable);
+            .is_none_or(|n| n.i1 - (c.i1 + c.chg1) >= max_ignorable);
         i += 1;
         if far {
             *first = i;
@@ -655,8 +682,9 @@ fn next_hunk(changes: &[Change], first: &mut usize, layout: &Layout) -> Option<u
     }
     let mut last = *first;
     let mut ignored = 0;
-    for at in *first + 1..changes.len() {
-        let (prev, cur) = (&changes[at - 1], &changes[at]);
+    for (before, pair) in changes.windows(2).enumerate().skip(*first) {
+        let [prev, cur] = pair else { break };
+        let at = before + 1;
         let distance = cur.i1 - (prev.i1 + prev.chg1);
         if distance > max_common {
             break;
@@ -667,7 +695,9 @@ fn next_hunk(changes: &[Change], first: &mut usize, layout: &Layout) -> Option<u
         } else if distance < max_ignorable && cur.ignore {
             ignored += cur.chg2;
         } else if last != at - 1
-            && cur.i1 + ignored - (changes[last].i1 + changes[last].chg1) > max_common
+            && changes
+                .get(last)
+                .is_some_and(|l| cur.i1 + ignored - (l.i1 + l.chg1) > max_common)
         {
             break;
         } else if !cur.ignore {
@@ -699,13 +729,42 @@ fn function_line(
 ) -> Option<usize> {
     let step = if start > limit { -1 } else { 1 };
     let mut l = start;
-    while l != limit && l >= 0 && (l as usize) < a.len() {
-        if is_function(a[l as usize]) {
-            return Some(l as usize);
+    while l != limit {
+        let at = usize::try_from(l).ok()?;
+        if is_function(a.get(at)?) {
+            return Some(at);
         }
         l += step;
     }
     None
+}
+
+/// A line number as `function_line` takes it.
+fn signed(n: usize) -> isize {
+    isize::try_from(n).unwrap_or(isize::MAX)
+}
+
+/// `s[from..to]`, empty when out of range.
+fn span<T>(s: &[T], from: usize, to: usize) -> &[T] {
+    s.get(from..to).unwrap_or_default()
+}
+
+/// Whether `script` is an edit script from `a_len` lines to `b_len`: in order, in range, with equal runs between.
+fn valid_script(script: &[Edit], a_len: usize, b_len: usize) -> bool {
+    let (mut p1, mut p2) = (0usize, 0usize);
+    for &(i1, chg1, i2, chg2) in script {
+        let (Some(gap1), Some(gap2)) = (i1.checked_sub(p1), i2.checked_sub(p2)) else {
+            return false;
+        };
+        let (Some(e1), Some(e2)) = (i1.checked_add(chg1), i2.checked_add(chg2)) else {
+            return false;
+        };
+        if gap1 != gap2 || e1 > a_len || e2 > b_len {
+            return false;
+        }
+        (p1, p2) = (e1, e2);
+    }
+    a_len - p1 == b_len - p2
 }
 
 /// The hunks of a unified diff from `old` to `new` with `context` lines around each change; empty when the
@@ -753,6 +812,15 @@ pub fn hunks_from_script_with(
     is_function: &dyn Fn(&[u8]) -> bool,
 ) -> Vec<Hunk> {
     let (a, b) = (split_lines(old), split_lines(new));
+    // A script that does not fit the inputs falls back to replacing the whole file.
+    let whole = [(0, a.len(), 0, b.len())];
+    let script: &[Edit] = if valid_script(script, a.len(), b.len()) {
+        script
+    } else if a == b {
+        &[]
+    } else {
+        &whole
+    };
     let mut changes: Vec<Change> = script
         .iter()
         .map(|&(i1, chg1, i2, chg2)| Change {
@@ -765,35 +833,40 @@ pub fn hunks_from_script_with(
         .collect();
     if ws.blank_lines {
         for c in &mut changes {
-            c.ignore = a[c.i1..c.i1 + c.chg1]
+            c.ignore = span(&a, c.i1, c.i1 + c.chg1)
                 .iter()
-                .chain(&b[c.i2..c.i2 + c.chg2])
+                .chain(span(&b, c.i2, c.i2 + c.chg2))
                 .all(|l| is_blank_record(l, ws));
         }
     }
     let ctx = layout.context;
     let mut out = Vec::new();
-    let mut floor = -1isize;
+    let mut lowest = 0;
     let mut found = String::new();
     let mut first = 0;
     while first < changes.len() {
         let Some(mut last) = next_hunk(&changes, &mut first, layout) else {
             break;
         };
-        let head = &changes[first];
+        let Some(head) = changes.get(first) else {
+            break;
+        };
         let (mut s1, mut s2) = (head.i1.saturating_sub(ctx), head.i2.saturating_sub(ctx));
         if layout.function {
             // An appended block needs no pre-context when a function starts in it.
             let appended = head.i1 >= a.len();
-            let whole = appended && b[head.i2.min(b.len())..].iter().any(|l| is_function(l));
+            let whole = appended && span(&b, head.i2, b.len()).iter().any(|l| is_function(l));
             if !whole {
                 let at = if appended {
-                    a.len() as isize - 1
+                    signed(a.len()) - 1
                 } else {
-                    head.i1 as isize
+                    signed(head.i1)
                 };
                 let mut start = function_line(&a, at, -1, is_function).unwrap_or(0);
-                while start > 0 && !is_empty_record(a[start - 1]) && !is_function(a[start - 1]) {
+                while start > 0
+                    && a.get(start - 1)
+                        .is_some_and(|l| !is_empty_record(l) && !is_function(l))
+                {
                     start -= 1;
                 }
                 if start < s1 {
@@ -802,9 +875,8 @@ pub fn hunks_from_script_with(
                 }
             }
         }
-        let (mut e1, mut e2);
-        loop {
-            let tail = &changes[last];
+        let (mut e1, mut e2) = (s1, s2);
+        while let Some(tail) = changes.get(last) {
             let lctx = ctx
                 .min(a.len() - (tail.i1 + tail.chg1))
                 .min(b.len() - (tail.i2 + tail.chg2));
@@ -816,12 +888,12 @@ pub fn hunks_from_script_with(
             let mut fe1 = a.len();
             if let Some(f) = function_line(
                 &a,
-                (tail.i1 + tail.chg1) as isize,
-                a.len() as isize,
+                signed(tail.i1 + tail.chg1),
+                signed(a.len()),
                 is_function,
             ) {
                 fe1 = f;
-                while fe1 > 0 && is_empty_record(a[fe1 - 1]) {
+                while fe1 > 0 && a.get(fe1 - 1).is_some_and(|l| is_empty_record(l)) {
                     fe1 -= 1;
                 }
             }
@@ -833,7 +905,7 @@ pub fn hunks_from_script_with(
                 Some(next) => {
                     let l = next.i1.min(a.len().saturating_sub(1));
                     if l.saturating_sub(ctx) <= e1
-                        || function_line(&a, l as isize, e1 as isize, is_function).is_none()
+                        || function_line(&a, signed(l), signed(e1), is_function).is_none()
                     {
                         last += 1;
                         continue;
@@ -845,22 +917,22 @@ pub fn hunks_from_script_with(
         }
         let mut lines = Vec::new();
         let mut p2 = s2;
-        for c in &changes[first..=last] {
-            for l in &b[p2..c.i2] {
+        for c in changes.get(first..=last).unwrap_or_default() {
+            for l in span(&b, p2, c.i2) {
                 lines.push((Op::Equal, l.to_vec()));
             }
-            for l in &a[c.i1..c.i1 + c.chg1] {
+            for l in span(&a, c.i1, c.i1 + c.chg1) {
                 lines.push((Op::Delete, l.to_vec()));
             }
-            for l in &b[c.i2..c.i2 + c.chg2] {
+            for l in span(&b, c.i2, c.i2 + c.chg2) {
                 lines.push((Op::Insert, l.to_vec()));
             }
             p2 = c.i2 + c.chg2;
         }
-        for l in &b[p2..e2] {
+        for l in span(&b, p2, e2) {
             lines.push((Op::Equal, l.to_vec()));
         }
-        if let Some(h) = heading(&a, s1, floor) {
+        if let Some(h) = heading(&a, s1, lowest) {
             found = h;
         }
         out.push(Hunk {
@@ -871,7 +943,7 @@ pub fn hunks_from_script_with(
             heading: found.clone(),
             lines,
         });
-        floor = s1 as isize - 1;
+        lowest = s1;
         first = last + 1;
     }
     out
@@ -886,10 +958,12 @@ pub fn unified_hunks(old: &[u8], new: &[u8], context: usize, ignore_ws: bool) ->
 /// Whether `line` (without its marker) opens with seven of one of `<`, `=`, `>` or `|` and a space or newline.
 fn is_conflict_marker(line: &[u8]) -> bool {
     const SIZE: usize = 7;
-    line.len() > SIZE
-        && matches!(line[0], b'=' | b'>' | b'<' | b'|')
-        && line[..SIZE].iter().all(|c| *c == line[0])
-        && is_space(line[SIZE])
+    match (line.first(), line.get(..SIZE), line.get(SIZE)) {
+        (Some(&c), Some(run), Some(&after)) => {
+            matches!(c, b'=' | b'>' | b'<' | b'|') && run.iter().all(|x| *x == c) && is_space(after)
+        }
+        _ => false,
+    }
 }
 
 /// `git diff --check` for one file: a `path:line: <problem>.` line, then the offending added line, for the
@@ -1016,8 +1090,12 @@ mod tests {
         };
         let alphabet = ["a", "b", "c", "d"];
         for _ in 0..300 {
-            let a: Vec<&str> = (0..next(30)).map(|_| alphabet[next(4) as usize]).collect();
-            let b: Vec<&str> = (0..next(30)).map(|_| alphabet[next(4) as usize]).collect();
+            let a: Vec<&str> = (0..next(30))
+                .map(|_| alphabet[usize::try_from(next(4)).unwrap()])
+                .collect();
+            let b: Vec<&str> = (0..next(30))
+                .map(|_| alphabet[usize::try_from(next(4)).unwrap()])
+                .collect();
             let ops = diff(&a, &b);
             assert_eq!(apply(&a, &b, &ops), b);
         }
@@ -1327,5 +1405,24 @@ mod tests {
             check_report("f", (b"", new), &edits, &tabs, None),
             "f:1: tab in indent.\n+\tx  \nf:2: leftover conflict marker\n"
         );
+    }
+
+    #[test]
+    fn a_script_that_does_not_fit_falls_back_to_one_replace() {
+        let (old, new) = (b"a\nb\n".as_slice(), b"a\nc\n".as_slice());
+        let layout = Layout::default();
+        let whole = hunks_from_script(old, new, &layout, &Ws::default(), &[(0, 2, 0, 2)]);
+        for bad in [
+            [(5, 1, 5, 1)],
+            [(1, 1, 0, 1)],
+            [(1, 9, 1, 1)],
+            [(usize::MAX, 2, 0, 0)],
+        ] {
+            assert_eq!(
+                hunks_from_script(old, new, &layout, &Ws::default(), &bad),
+                whole
+            );
+        }
+        assert!(hunks_from_script(old, old, &layout, &Ws::default(), &[(7, 1, 7, 1)]).is_empty());
     }
 }

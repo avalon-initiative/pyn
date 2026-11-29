@@ -60,6 +60,7 @@ fn header_value(v: &str) -> String {
     v.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+#[allow(clippy::expect_used, reason = "HMAC accepts a key of any length")]
 fn hmac(key: &[u8], data: &[u8]) -> Vec<u8> {
     let mut mac = HmacSha256::new_from_slice(key).expect("HMAC takes any key length");
     mac.update(data);

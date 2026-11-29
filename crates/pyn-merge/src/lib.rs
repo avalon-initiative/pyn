@@ -3,6 +3,17 @@
 //! Changes from the two sides whose base ranges overlap or touch are merged only when they are
 //! identical; otherwise they form a conflict, as in git.
 
+#![warn(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap
+)]
+
 use pyn_diff::{Op, diff, is_binary, split_lines};
 
 /// A run of the merged sequence.
@@ -44,27 +55,26 @@ fn regions(ops: &[Op]) -> Vec<Region> {
     let mut out: Vec<Region> = Vec::new();
     let mut open = false;
     for op in ops {
-        if *op == Op::Equal {
-            (b, s) = (b + 1, s + 1);
-            open = false;
-            continue;
-        }
-        if !open {
-            out.push(Region {
-                b0: b,
+        let (db, ds) = match op {
+            Op::Equal => {
+                (b, s) = (b + 1, s + 1);
+                open = false;
+                continue;
+            }
+            Op::Delete => (1, 0),
+            Op::Insert => (0, 1),
+        };
+        (b, s) = (b + db, s + ds);
+        match out.last_mut() {
+            Some(r) if open => (r.b1, r.s1) = (b, s),
+            _ => out.push(Region {
+                b0: b - db,
                 b1: b,
-                s0: s,
+                s0: s - ds,
                 s1: s,
-            });
-            open = true;
+            }),
         }
-        if *op == Op::Delete {
-            b += 1;
-        } else {
-            s += 1;
-        }
-        let r = out.last_mut().expect("region opened above");
-        (r.b1, r.s1) = (b, s);
+        open = true;
     }
     out
 }
@@ -99,12 +109,21 @@ pub fn merge<T: PartialEq + Clone>(base: &[T], ours: &[T], theirs: &[T]) -> Vec<
 
 /// Where the unchanged `base[b]` sits in a side; an insertion exactly at `b` lies after it.
 fn locate(rs: &[Region], b: usize) -> usize {
-    let shift: isize = rs
+    let (grown, shrunk) = rs
         .iter()
         .filter(|r| r.b1 < b || (r.b1 == b && r.b0 < b))
-        .map(|r| (r.s1 - r.s0) as isize - (r.b1 - r.b0) as isize)
-        .sum();
-    (b as isize + shift) as usize
+        .fold((0, 0), |(g, s), r| (g + (r.s1 - r.s0), s + (r.b1 - r.b0)));
+    (b + grown).saturating_sub(shrunk)
+}
+
+/// The fallback when the edit scripts do not fit the inputs: the whole file is one conflict.
+fn whole_conflict<T: Clone>(base: &[T], ours: &[T], theirs: &[T]) -> Vec<Chunk<T>> {
+    vec![Chunk::Conflict(Conflict {
+        base: base.to_vec(),
+        ours: ours.to_vec(),
+        theirs: theirs.to_vec(),
+        gap: None,
+    })]
 }
 
 /// As [`merge`], resolving each conflicting hunk to `favor`'s side when given. Unchanged runs come from `ours`.
@@ -116,8 +135,10 @@ pub fn merge_favoring<T: PartialEq + Clone>(
 ) -> Vec<Chunk<T>> {
     let (ro, rt) = (regions(&diff(base, ours)), regions(&diff(base, theirs)));
     merge_regions(base, ours, theirs, favor, ro, rt)
+        .unwrap_or_else(|| whole_conflict(base, ours, theirs))
 }
 
+/// `None` when a region falls outside the inputs, which only an edit script that does not fit them causes.
 fn merge_regions<T: PartialEq + Clone>(
     base: &[T],
     ours: &[T],
@@ -125,7 +146,7 @@ fn merge_regions<T: PartialEq + Clone>(
     favor: Option<Favor>,
     ro: Vec<Region>,
     rt: Vec<Region>,
-) -> Vec<Chunk<T>> {
+) -> Option<Vec<Chunk<T>>> {
     let mut all: Vec<(bool, Region)> = ro
         .iter()
         .map(|r| (false, *r))
@@ -138,16 +159,19 @@ fn merge_regions<T: PartialEq + Clone>(
     let mut last: Option<(usize, usize, usize)> = None;
     let mut ours_pos = 0;
     let mut i = 0;
-    while i < all.len() {
-        let start = all[i].1.b0;
-        let mut end = all[i].1.b1;
+    while let Some((_, first)) = all.get(i) {
+        let start = first.b0;
+        let mut end = first.b1;
         let mut j = i;
-        while j < all.len() && all[j].1.b0 <= end {
-            end = end.max(all[j].1.b1);
+        while let Some((_, r)) = all.get(j)
+            && r.b0 <= end
+        {
+            end = end.max(r.b1);
             j += 1;
         }
+        let cluster = all.get(i..j)?;
         let pick = |theirs_side: bool| -> Vec<Region> {
-            all[i..j]
+            cluster
                 .iter()
                 .filter(|(t, _)| *t == theirs_side)
                 .map(|(_, r)| *r)
@@ -155,7 +179,7 @@ fn merge_regions<T: PartialEq + Clone>(
         };
         let (rs_ours, rs_theirs) = (pick(false), pick(true));
 
-        push_resolved(&mut out, &ours[ours_pos..locate(&ro, start)]);
+        push_resolved(&mut out, ours.get(ours_pos..locate(&ro, start))?);
         ours_pos = locate(&ro, end);
         let (side_ours, side_theirs) = (
             side_range(&rs_ours, start, end),
@@ -165,39 +189,43 @@ fn merge_regions<T: PartialEq + Clone>(
             ours_pos = b;
         }
         match (side_ours, side_theirs) {
-            (Some((a, b)), None) => push_resolved(&mut out, &ours[a..b]),
-            (None, Some((a, b))) => push_resolved(&mut out, &theirs[a..b]),
+            (Some((a, b)), None) => push_resolved(&mut out, ours.get(a..b)?),
+            (None, Some((a, b))) => push_resolved(&mut out, theirs.get(a..b)?),
             (Some((oa, ob)), Some((ta, tb))) => {
-                if ours[oa..ob] == theirs[ta..tb] {
-                    push_resolved(&mut out, &ours[oa..ob]);
+                let (o, t) = (ours.get(oa..ob)?, theirs.get(ta..tb)?);
+                if o == t {
+                    push_resolved(&mut out, o);
                 } else {
                     match favor {
-                        Some(Favor::Ours) => push_resolved(&mut out, &ours[oa..ob]),
-                        Some(Favor::Theirs) => push_resolved(&mut out, &theirs[ta..tb]),
+                        Some(Favor::Ours) => push_resolved(&mut out, o),
+                        Some(Favor::Theirs) => push_resolved(&mut out, t),
                         None => {
                             if let Some((idx, po, pt)) = last
                                 && out.len() <= idx + 2
-                                && let Chunk::Conflict(prev) = &mut out[idx]
+                                && let Some(Chunk::Conflict(prev)) = out.get_mut(idx)
                             {
-                                prev.gap = Some((ours[po..oa].to_vec(), theirs[pt..ta].to_vec()));
+                                prev.gap = Some((
+                                    ours.get(po..oa)?.to_vec(),
+                                    theirs.get(pt..ta)?.to_vec(),
+                                ));
                             }
                             last = Some((out.len(), ob, tb));
                             out.push(Chunk::Conflict(Conflict {
-                                base: base[start..end].to_vec(),
-                                ours: ours[oa..ob].to_vec(),
-                                theirs: theirs[ta..tb].to_vec(),
+                                base: base.get(start..end)?.to_vec(),
+                                ours: o.to_vec(),
+                                theirs: t.to_vec(),
                                 gap: None,
                             }));
                         }
                     }
                 }
             }
-            (None, None) => unreachable!("a cluster has at least one region"),
+            (None, None) => return None,
         }
         i = j;
     }
-    push_resolved(&mut out, &ours[ours_pos..]);
-    out
+    push_resolved(&mut out, ours.get(ours_pos..)?);
+    Some(out)
 }
 
 /// Worst-case work to merge text: the lines of all three inputs times the diff edit budget. Zero when the merge needs
@@ -262,17 +290,17 @@ pub struct Options {
     pub differ: Option<Differ>,
 }
 
-fn ops_from_edits(edits: &[(usize, usize, usize, usize)], a_len: usize) -> Vec<Op> {
+fn ops_from_edits(edits: &[(usize, usize, usize, usize)], a_len: usize) -> Option<Vec<Op>> {
     let mut ops = Vec::new();
     let mut at = 0;
     for &(a, ac, _, bc) in edits {
-        ops.extend(std::iter::repeat_n(Op::Equal, a - at));
+        ops.extend(std::iter::repeat_n(Op::Equal, a.checked_sub(at)?));
         ops.extend(std::iter::repeat_n(Op::Delete, ac));
         ops.extend(std::iter::repeat_n(Op::Insert, bc));
-        at = a + ac;
+        at = a.checked_add(ac)?;
     }
-    ops.extend(std::iter::repeat_n(Op::Equal, a_len - at));
-    ops
+    ops.extend(std::iter::repeat_n(Op::Equal, a_len.checked_sub(at)?));
+    Some(ops)
 }
 
 fn merge_by<T: PartialEq + Clone>(
@@ -284,15 +312,15 @@ fn merge_by<T: PartialEq + Clone>(
     let Some(differ) = options.differ else {
         return merge_favoring(base, ours, theirs, options.favor);
     };
-    let ro = regions(&ops_from_edits(
-        &differ(texts[0], texts[1], options.space),
-        base.len(),
-    ));
-    let rt = regions(&ops_from_edits(
-        &differ(texts[0], texts[2], options.space),
-        base.len(),
-    ));
-    merge_regions(base, ours, theirs, options.favor, ro, rt)
+    let [base_text, ours_text, theirs_text] = texts;
+    let side = |text| ops_from_edits(&differ(base_text, text, options.space), base.len());
+    let merged = match (side(ours_text), side(theirs_text)) {
+        (Some(o), Some(t)) => {
+            merge_regions(base, ours, theirs, options.favor, regions(&o), regions(&t))
+        }
+        _ => None,
+    };
+    merged.unwrap_or_else(|| whole_conflict(base, ours, theirs))
 }
 
 /// A line that equals another when their reduced forms do, and keeps its own bytes for output.
@@ -522,18 +550,27 @@ pub fn refine_two_way<T: PartialEq + Clone>(
             },
             Chunk::Conflict(c) => {
                 pending = c.gap;
+                let ops = differ(&c.ours, &c.theirs);
+                let consumes = |side: Op| {
+                    ops.iter()
+                        .filter(|op| **op == Op::Equal || **op == side)
+                        .count()
+                };
+                if consumes(Op::Delete) != c.ours.len() || consumes(Op::Insert) != c.theirs.len() {
+                    pieces.push(Piece::Conflict(c.ours, c.theirs));
+                    continue;
+                }
                 let (mut o, mut t) = (c.ours.iter(), c.theirs.iter());
                 let (mut co, mut ct) = (Vec::new(), Vec::new());
-                for op in differ(&c.ours, &c.theirs) {
+                for op in ops {
                     match op {
                         Op::Equal => {
                             flush(&mut pieces, &mut co, &mut ct);
                             t.next();
-                            let line = o.next().expect("equal consumes ours").clone();
-                            add_gap(&mut pieces, same(vec![line]));
+                            add_gap(&mut pieces, same(o.next().cloned().into_iter().collect()));
                         }
-                        Op::Delete => co.push(o.next().expect("delete consumes ours").clone()),
-                        Op::Insert => ct.push(t.next().expect("insert consumes theirs").clone()),
+                        Op::Delete => co.extend(o.next().cloned()),
+                        Op::Insert => ct.extend(t.next().cloned()),
                     }
                 }
                 flush(&mut pieces, &mut co, &mut ct);
@@ -713,6 +750,16 @@ mod zdiff3_tests {
         let c = conflict(&["b"], &["x"], &["y"]);
         assert_eq!(zealous_diff3(vec![c.clone()]), vec![c]);
     }
+
+    #[test]
+    fn a_differ_whose_script_does_not_fit_leaves_the_conflict_whole() {
+        let bad: &LineDiffer<&str> = &|_, _| vec![Op::Equal; 9];
+        let c = conflict(&["b"], &["S", "x"], &["S", "y"]);
+        assert_eq!(
+            refine_two_way(vec![c], bad),
+            vec![conflict(&[], &["S", "x"], &["S", "y"])]
+        );
+    }
 }
 
 #[cfg(test)]
@@ -808,6 +855,25 @@ E
             merge_text_with(BASE, ours, theirs, options),
             Outcome::Conflicted(_)
         ));
+    }
+
+    #[test]
+    fn a_differ_script_out_of_range_makes_the_whole_file_one_conflict() {
+        fn wild(_: &[u8], _: &[u8], _: Space) -> Vec<(usize, usize, usize, usize)> {
+            vec![(3, 9, 40, 2), (1, 1, 0, 0)]
+        }
+        let options = Options {
+            differ: Some(wild),
+            ..Options::default()
+        };
+        let (ours, theirs) = (b"A\nb\nc\nd\ne\n".as_slice(), b"a\nb\nc\nd\nE\n".as_slice());
+        let Outcome::Conflicted(chunks) = merge_text_with(BASE, ours, theirs, options) else {
+            panic!("expected a conflict");
+        };
+        assert_eq!(chunks.len(), 1);
+        assert!(
+            matches!(&chunks[0], Chunk::Conflict(c) if c.ours.len() == 5 && c.theirs.len() == 5)
+        );
     }
 
     #[test]
