@@ -518,6 +518,13 @@ pub trait AuditStore: Send + Sync {
 
     async fn list(&self, scope: &AuditScope, query: &AuditQuery) -> Result<Vec<AuditEvent>>;
 
+    /// `list` over several logs at once, newest first across all of them, each event with its scope.
+    async fn list_across(
+        &self,
+        scopes: &[AuditScope],
+        query: &AuditQuery,
+    ) -> Result<Vec<(AuditScope, AuditEvent)>>;
+
     /// Whether any log holds an event whose actor is `actor`; the comparison ignores case.
     async fn actor_appears(&self, actor: &UserId) -> Result<bool>;
 }

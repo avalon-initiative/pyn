@@ -846,6 +846,7 @@ No git equivalent; these keep their own names and are never aliased to a git com
 | `pyn org`, `pyn team` | Organizations and teams, and granting teams roles on repositories. |
 | `pyn repo` (`create`, `list`, `explore`, `star`, `unstar`, `starred`, `visibility`, `usage`, `delete`) | Repositories live on the server; `pyn init-git` starts a local git-home repository (see `git init` above). |
 | `pyn watch`, `unwatch`, `watching` | Which repositories you hear about: all activity, locks only or nothing. |
+| `pyn activity` | Recent pushes, branch, tag, lock and access changes across your repositories. |
 | `pyn setup`, `pyn admin`, `pyn usage` | First-run setup, server administration and per-owner usage and limits. |
 
 ## Not planned

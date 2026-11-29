@@ -4,6 +4,7 @@ pub mod access;
 pub mod access_service;
 pub mod access_session;
 pub mod account_self;
+pub mod activity;
 pub mod audit;
 pub mod auth;
 pub mod branch;
@@ -87,6 +88,7 @@ pub use access_session::{
 pub use account_self::{
     AccountEmail, EmailAdd, EmailRemove, NameSpan, PrimaryChange, RenameOutcome,
 };
+pub use activity::{Activity, ActivityKind, ActivityQuery};
 pub use audit::{
     Actor, AuditAction, AuditDetail, AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent,
 };

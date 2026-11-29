@@ -921,6 +921,7 @@ async fn reads_sign_in_and_releasing_a_lock_continue_under_a_freeze() {
         "/v1/repos/alice/game/usage",
         "/v1/me",
         "/v1/me/locks",
+        "/v1/me/activity",
         "/v1/owners/alice/limits",
         "/v1/owners/alice/usage",
         "/v1/owners/alice/freeze",

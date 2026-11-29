@@ -10303,6 +10303,89 @@ pub async fn audit_events_page_backwards(store: Audit) {
     );
 }
 
+pub async fn audit_events_list_across_scopes_newest_first(store: Audit) {
+    let (game, art, org) = (
+        AuditScope::Repo(RepoId::new("game")),
+        AuditScope::Repo(RepoId::new("art")),
+        AuditScope::Org(user("game")),
+    );
+    for (i, (scope, action)) in [
+        (&game, AuditAction::Checkin),
+        (&art, AuditAction::Checkout),
+        (&org, AuditAction::OrgCreated),
+        (&game, AuditAction::TokenCreated),
+        (&art, AuditAction::TagCreated),
+        (&game, AuditAction::BranchCreated),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        store
+            .record(scope, event("alice", action, None, i as i64))
+            .await
+            .unwrap();
+    }
+    let scopes = [game.clone(), art.clone()];
+    let list = |before: Option<i64>, limit: usize, actions: Vec<AuditAction>| {
+        let (store, scopes) = (store.clone(), scopes.clone());
+        async move {
+            store
+                .list_across(
+                    &scopes,
+                    &AuditQuery {
+                        actions,
+                        before,
+                        limit,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap()
+        }
+    };
+    let all = list(None, 10, vec![]).await;
+    assert_eq!(
+        all.iter().map(|(s, e)| (s, e.action)).collect::<Vec<_>>(),
+        [
+            (&game, AuditAction::BranchCreated),
+            (&art, AuditAction::TagCreated),
+            (&game, AuditAction::TokenCreated),
+            (&art, AuditAction::Checkout),
+            (&game, AuditAction::Checkin),
+        ]
+    );
+    let picked = list(
+        None,
+        2,
+        vec![
+            AuditAction::Checkin,
+            AuditAction::Checkout,
+            AuditAction::TagCreated,
+        ],
+    )
+    .await;
+    assert_eq!(
+        picked.iter().map(|(_, e)| e.action).collect::<Vec<_>>(),
+        [AuditAction::TagCreated, AuditAction::Checkout]
+    );
+    let older = list(Some(picked[1].1.id), 10, vec![AuditAction::Checkin]).await;
+    assert_eq!(older.len(), 1);
+    assert_eq!(older[0].0, game);
+    assert!(
+        store
+            .list_across(
+                &[],
+                &AuditQuery {
+                    limit: 10,
+                    ..Default::default()
+                }
+            )
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
 pub async fn audit_scopes_keep_repository_organization_and_server_logs_apart(store: Audit) {
     let scopes = [
         AuditScope::Repo(RepoId::new("game")),
@@ -10499,6 +10582,7 @@ macro_rules! audit_contract_tests {
     ($factory:expr $(, #[$attr:meta])*) => {
         $crate::audit_contract_tests!(@one $factory; [$(#[$attr])*]; audit_events_list_newest_first_with_filters);
         $crate::audit_contract_tests!(@one $factory; [$(#[$attr])*]; audit_events_page_backwards);
+        $crate::audit_contract_tests!(@one $factory; [$(#[$attr])*]; audit_events_list_across_scopes_newest_first);
         $crate::audit_contract_tests!(@one $factory; [$(#[$attr])*]; audit_scopes_keep_repository_organization_and_server_logs_apart);
         $crate::audit_contract_tests!(@one $factory; [$(#[$attr])*]; audit_events_are_hash_chained_per_scope);
         $crate::audit_contract_tests!(@one $factory; [$(#[$attr])*]; audit_events_keep_the_acting_administrator_inside_the_chain);

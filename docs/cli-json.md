@@ -32,11 +32,14 @@ field here means what it means there. Shapes are provisional until the first rel
 | `admin access-session start <user> --reason ...` | `{"version", "session": AccessSessionInfo, "secret": string}` (the secret is shown once) |
 | `admin access-session end <id>` | `{"version", "session": AccessSessionInfo}` |
 | `admin access-session list` | `{"version", "sessions": [AccessSessionInfo]}` |
+| `activity` | `{"version", "entries": [RecentActivity], "next_before": id or null}` |
 
 `Lock` is `{path, owner, acquired_at, expires_at}`; `MyLock` adds `name` (the repository) next to `owner`. `FileEntry` is
 `{path, mode, revision, file_mode, lock}` with `mode` `shared` or `exclusive`, `revision` null when the path has none yet
 and `lock` null when unlocked. `TreeEntry` is `{name, path, kind, mode, last_change, lock}`. `AccessSessionInfo` is `{id, admin, user, reason, notes, started_at, expires_at, ended_at, state, reached: [{method, route, target, refused, count, first_at, last_at}]}`. `RepoSummary` is
-`{default_branch, branch_count, files, exclusive_files, shared_files, updated_at, locks, activity}`.
+`{default_branch, branch_count, files, exclusive_files, shared_files, updated_at, locks, activity}`. `RecentActivity` is
+`{id, at, owner, name, kind, action, actor, actor_current?, actor_public?, acting_admin?, path, detail, times?}` (see
+[Recent activity](concepts/repositories.md#recent-activity)).
 
 ### `status`
 

@@ -1,0 +1,92 @@
+//! Recent activity across the repositories a caller takes part in or watches.
+
+use super::*;
+use crate::activity::{Activity, ActivityKind, ActivityQuery};
+use crate::audit::AuditQuery;
+use crate::watch::WatchLevel;
+
+impl Repositories {
+    /// Newest first across the repositories where the caller holds a role or watches, that they may still read and their
+    /// credential covers. Access changes show only where they hold `view_audit` or `manage_users`.
+    pub async fn activity(&self, who: &Identity, query: &ActivityQuery) -> Result<Vec<Activity>> {
+        if query.name.is_some() && query.owner.is_none() {
+            return Err(PynError::InvalidRequest(
+                "a repository name needs its owner".into(),
+            ));
+        }
+        let mut ids: HashSet<crate::RepoId> = match who.credential {
+            Credential::Service(_) => return Ok(Vec::new()),
+            Credential::Unrestricted => HashSet::new(),
+            _ => self.access.repos_of(&who.user).await?.into_iter().collect(),
+        };
+        ids.extend(
+            self.access
+                .watched_by(&who.user)
+                .await?
+                .into_iter()
+                .filter(|(_, level, _)| *level != WatchLevel::Ignore)
+                .map(|(id, _, _)| id),
+        );
+        let every = matches!(who.credential, Credential::Unrestricted);
+        let mut repos = HashMap::new();
+        let (mut readable, mut managed) = (Vec::new(), Vec::new());
+        for record in self.meta.list_repos(query.owner.as_ref()).await? {
+            if !(every || ids.contains(&record.id))
+                || query.name.as_ref().is_some_and(|n| *n != record.name)
+                || !self.access.covers(&record.id, who).await?
+            {
+                continue;
+            }
+            let Some(held) = self.principal_for(&record, Some(who)).await? else {
+                continue;
+            };
+            if !held.has(Permission::Read) {
+                continue;
+            }
+            let scope = AuditScope::Repo(record.id.clone());
+            if held.has(Permission::ViewAudit) || held.has(Permission::ManageUsers) {
+                managed.push(scope);
+            } else {
+                readable.push(scope);
+            }
+            repos.insert(record.id.clone(), record);
+        }
+        let kinds: Vec<_> = match query.kind {
+            Some(kind) => vec![kind],
+            None => ActivityKind::ALL.to_vec(),
+        };
+        let mut found = Vec::new();
+        for (scopes, access) in [(managed, true), (readable, false)] {
+            let actions: Vec<_> = kinds
+                .iter()
+                .filter(|k| access || **k != ActivityKind::Access)
+                .flat_map(|k| k.actions().iter().copied())
+                .collect();
+            if scopes.is_empty() || actions.is_empty() {
+                continue;
+            }
+            let audit = AuditQuery {
+                actions,
+                before: query.before,
+                limit: query.limit,
+                ..AuditQuery::default()
+            };
+            found.extend(self.audit.list_across(&scopes, &audit).await?);
+        }
+        found.sort_by_key(|(_, e)| std::cmp::Reverse(e.id));
+        found.truncate(query.limit);
+        Ok(found
+            .into_iter()
+            .filter_map(|(scope, event)| {
+                let AuditScope::Repo(id) = scope else {
+                    return None;
+                };
+                Some(Activity {
+                    repo: repos.get(&id)?.clone(),
+                    kind: ActivityKind::of(event.action)?,
+                    event,
+                })
+            })
+            .collect())
+    }
+}

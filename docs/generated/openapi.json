@@ -3056,6 +3056,95 @@
         "x-pyn-reach": "full_scope"
       }
     },
+    "/v1/me/activity": {
+      "get": {
+        "tags": [
+          "activity_api"
+        ],
+        "operationId": "my_activity",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "query",
+            "description": "only repositories of this user or organization",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "description": "only the repository `owner/name`; needs `owner`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "only this kind: push, branch, tag, lock or access",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "entries older than this id",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size, default 50, max 200",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "events in the repositories where the caller holds a role or watches (not at `ignore`), that they may read and their credential covers, newest first; access changes only where they hold view_audit or manage_users",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecentActivityPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: an unknown kind, or `name` without `owner`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "any_credential"
+      }
+    },
     "/v1/me/avatar": {
       "put": {
         "tags": [
@@ -16411,6 +16500,17 @@
           }
         }
       },
+      "ActivityKind": {
+        "type": "string",
+        "description": "What kind of change a recent activity entry records.",
+        "enum": [
+          "push",
+          "branch",
+          "tag",
+          "lock",
+          "access"
+        ]
+      },
       "AddAccountRequest": {
         "type": "object",
         "description": "An account an administrator creates with a one-time password.",
@@ -22204,6 +22304,119 @@
           "unavailable",
           "draining"
         ]
+      },
+      "RecentActivity": {
+        "type": "object",
+        "description": "One event in a repository the caller can read.",
+        "required": [
+          "id",
+          "at",
+          "owner",
+          "name",
+          "kind",
+          "action",
+          "actor",
+          "detail"
+        ],
+        "properties": {
+          "acting_admin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The administrator who acted as `actor` in an access session."
+          },
+          "action": {
+            "type": "string",
+            "description": "The audit action, such as `checkin` or `branch_created`."
+          },
+          "actor": {
+            "type": "string",
+            "description": "The name the event was recorded with."
+          },
+          "actor_current": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The actor's name now, when it differs from `actor`."
+          },
+          "actor_public": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PublicIdentity",
+                "description": "The actor's public identity; absent when no active account holds it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The audit event id; pass the last one as `before` for older entries."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ActivityKind"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string",
+            "description": "The repository's owner and name now."
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The file the event is about, for push and lock events."
+          },
+          "times": {
+            "type": "object",
+            "description": "Times the event names, by name, for clients to format; absent when none.",
+            "additionalProperties": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "RecentActivityPage": {
+        "type": "object",
+        "required": [
+          "entries",
+          "next_before"
+        ],
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecentActivity"
+            },
+            "description": "Newest first."
+          },
+          "next_before": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Pass as `before` to fetch the next, older page; null on the last page."
+          }
+        }
       },
       "RecoveryCodes": {
         "type": "object",

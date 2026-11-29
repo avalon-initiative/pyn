@@ -674,6 +674,11 @@ fn table() -> Vec<Entry> {
             profile_api::delete_org_avatar,
         ),
         get("/v1/me/locks", Reach::AnyCredential, repo_api::my_locks),
+        get(
+            "/v1/me/activity",
+            Reach::AnyCredential,
+            crate::activity_api::my_activity,
+        ),
         get("/v1/me/watching", Reach::FullScope, repo_api::list_watching),
         get("/v1/tokens", Reach::FullScope, access_api::list_tokens),
         post("/v1/tokens", Reach::FullScope, access_api::create_token),

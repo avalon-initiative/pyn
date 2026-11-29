@@ -269,8 +269,17 @@ pub fn shown_name(written: &str, current: Option<&str>) -> String {
 
 /// An audit entry's actor, with the administrator who acted as it in an access session.
 pub fn actor_with_admin(e: &api::AuditEntry) -> String {
-    let who = shown_name(&e.actor, e.actor_current.as_deref());
-    match &e.acting_admin {
+    actor_as(
+        &e.actor,
+        e.actor_current.as_deref(),
+        e.acting_admin.as_deref(),
+    )
+}
+
+/// An actor's shown name, with the administrator who acted as it.
+pub fn actor_as(actor: &str, current: Option<&str>, admin: Option<&str>) -> String {
+    let who = shown_name(actor, current);
+    match admin {
         Some(admin) => format!("{who} (as administrator {admin})"),
         None => who,
     }
@@ -598,8 +607,16 @@ pub(crate) fn audit_detail_line(detail: &str) -> String {
 
 /// An audit entry's detail on one line, with the times it names in local time (`expires_at` reads `expires ...`).
 pub(crate) fn audit_detail(e: &api::AuditEntry) -> String {
-    let mut line = time::localize(&audit_detail_line(&e.detail));
-    for (name, at) in &e.times {
+    detail_with_times(&e.detail, &e.times)
+}
+
+/// Like `audit_detail`, from the detail and times alone.
+pub(crate) fn detail_with_times(
+    detail: &str,
+    times: &std::collections::BTreeMap<String, chrono::DateTime<chrono::Utc>>,
+) -> String {
+    let mut line = time::localize(&audit_detail_line(detail));
+    for (name, at) in times {
         let label = name.strip_suffix("_at").unwrap_or(name).replace('_', " ");
         let sep = if line.is_empty() { "" } else { "; " };
         line.push_str(&format!("{sep}{label} {}", time::local(*at)));
