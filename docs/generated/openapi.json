@@ -6234,6 +6234,16 @@
               }
             }
           },
+          "400": {
+            "description": "invalid_request: an unknown base role",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "403": {
             "description": "not_org_owner, or a token without the organization grant",
             "content": {
@@ -7649,6 +7659,156 @@
           }
         },
         "x-pyn-reach": "repo_scoped:audit:read"
+      }
+    },
+    "/v1/repos/{owner}/{name}/base-role": {
+      "get": {
+        "tags": [
+          "team_api"
+        ],
+        "operationId": "get_base_role",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the role every member of the owning organization holds; `null` for none and for a repository a user owns",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepoBaseRole"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: needs manage_users",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "repo_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "repo_scoped:members:write"
+      },
+      "put": {
+        "tags": [
+          "team_api"
+        ],
+        "operationId": "set_base_role",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetBaseRoleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "the base role after the change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepoBaseRole"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request (bad role) or not_org_repo (a user owns the repository)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden: needs manage_users and every permission of the new role and of the one it replaces",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "repo_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "owner_frozen",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "repo_scoped:members:write"
       }
     },
     "/v1/repos/{owner}/{name}/branches": {
@@ -19253,7 +19413,7 @@
           },
           "role": {
             "$ref": "#/components/schemas/Role",
-            "description": "The effective role: the highest of the direct grant, team grants and organization ownership."
+            "description": "The effective role: the highest of the direct grant, team grants, organization ownership and the base role."
           },
           "source": {
             "$ref": "#/components/schemas/MemberSource"
@@ -19278,7 +19438,8 @@
         "enum": [
           "direct",
           "team",
-          "org_owner"
+          "org_owner",
+          "base"
         ]
       },
       "MergeChange": {
@@ -19957,6 +20118,17 @@
         "type": "object",
         "description": "An organization's repository defaults; a field that is absent or null is not set by the organization.",
         "properties": {
+          "base_role": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Role",
+                "description": "The base role a new repository of the organization starts with; unset means none. Existing repositories keep\ntheir own."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "exclusive_read_only": {
             "type": [
               "boolean",
@@ -22239,6 +22411,22 @@
           }
         }
       },
+      "RepoBaseRole": {
+        "type": "object",
+        "description": "The role every member of the owning organization holds on a repository; `null` is none.",
+        "properties": {
+          "role": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Role"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "RepoDiff": {
         "type": "object",
         "description": "The changes of a head against a base, with line hunks.",
@@ -23449,6 +23637,22 @@
           }
         }
       },
+      "SetBaseRoleRequest": {
+        "type": "object",
+        "description": "Sets the repository's base role; `null` or left out removes it.",
+        "properties": {
+          "role": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Role"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "SetCreationRuleRequest": {
         "type": "object",
         "required": [
@@ -23517,6 +23721,16 @@
         "type": "object",
         "description": "Replaces the organization's settings: a field left out or null is cleared.",
         "properties": {
+          "base_role": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Role"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "exclusive_read_only": {
             "type": [
               "boolean",
