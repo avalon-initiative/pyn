@@ -2042,6 +2042,63 @@ pub struct AuditPage {
     pub next_before: Option<i64>,
 }
 
+/// What kind of change a recent activity entry records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityKind {
+    /// A file version written or deleted by a checkin or push, or restored (`checkin`, `delete`, `restore`).
+    Push,
+    /// `branch_created`, `branch_deleted`, `branch_renamed`, `branch_merged`.
+    Branch,
+    /// `tag_created`, `tag_deleted`.
+    Tag,
+    /// `checkout` (a lock taken), `release`, `force_unlock`.
+    Lock,
+    /// `member_added`, `role_changed`, `role_permissions_changed`, `team_access_set`, `team_access_removed`,
+    /// `base_role_changed`; only where the caller holds `view_audit` or `manage_users`.
+    Access,
+}
+
+/// One event in a repository the caller can read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RecentActivity {
+    /// The audit event id; pass the last one as `before` for older entries.
+    pub id: i64,
+    pub at: DateTime<Utc>,
+    /// The repository's owner and name now.
+    pub owner: String,
+    pub name: String,
+    pub kind: ActivityKind,
+    /// The audit action, such as `checkin` or `branch_created`.
+    pub action: String,
+    /// The name the event was recorded with.
+    pub actor: String,
+    /// The actor's name now, when it differs from `actor`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_current: Option<String>,
+    /// The actor's public identity; absent when no active account holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_public: Option<PublicIdentity>,
+    /// The administrator who acted as `actor` in an access session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acting_admin: Option<String>,
+    /// The file the event is about, for push and lock events.
+    pub path: Option<String>,
+    pub detail: String,
+    /// Times the event names, by name, for clients to format; absent when none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub times: BTreeMap<String, DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct RecentActivityPage {
+    /// Newest first.
+    pub entries: Vec<RecentActivity>,
+    /// Pass as `before` to fetch the next, older page; null on the last page.
+    #[schema(required = true)]
+    pub next_before: Option<i64>,
+}
+
 /// What this server supports beyond the base API; a client checks it before it relies on a newer route.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ServerCapabilities {

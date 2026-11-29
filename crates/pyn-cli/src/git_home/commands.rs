@@ -407,6 +407,7 @@ pub fn run(command: Command, git: &GitHome, cwd: &Path) -> Result<()> {
         | Command::Administration(Administration::Watch { .. })
         | Command::Administration(Administration::Unwatch { .. })
         | Command::Administration(Administration::Watching)
+        | Command::History(History::Activity { .. })
         | Command::Accounts(Accounts::Org(_))
         | Command::Accounts(Accounts::Invitation(_))
         | Command::Accounts(Accounts::Team(_))

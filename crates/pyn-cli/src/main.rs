@@ -7,6 +7,7 @@ use pyn_proto as api;
 
 mod access_session;
 mod account;
+mod activity;
 mod address;
 mod admin;
 mod backend;
@@ -604,6 +605,22 @@ enum History {
         /// Skip the typed confirmation.
         #[arg(long)]
         yes: bool,
+    },
+    /// Show recent activity across the repositories you take part in or watch, newest first.
+    Activity {
+        /// Only repositories of this user or organization.
+        #[arg(long, conflicts_with = "repo")]
+        owner: Option<String>,
+        /// Only this repository, `owner/name`.
+        #[arg(long)]
+        repo: Option<String>,
+        #[arg(long, value_enum)]
+        kind: Option<activity::Kind>,
+        /// Show entries older than this id.
+        #[arg(long)]
+        before: Option<i64>,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
     },
     /// Show the audit log, newest first (needs the view_audit permission).
     Audit {
@@ -1542,6 +1559,7 @@ fn json_supported(command: &Command) -> bool {
             | Command::Locking(Locking::Files)
             | Command::Locking(Locking::Ls { .. })
             | Command::Locking(Locking::Summary)
+            | Command::History(History::Activity { .. })
             | Command::Administration(Administration::Admin(admin::AdminCommand::AccessSession(_)))
     )
 }
@@ -1823,6 +1841,7 @@ fn runs_anywhere(command: &Command) -> bool {
             | Command::Administration(Administration::Watch { .. })
             | Command::Administration(Administration::Unwatch { .. })
             | Command::Administration(Administration::Watching)
+            | Command::History(History::Activity { .. })
             | Command::Administration(Administration::Usage { .. })
             | Command::Administration(Administration::Setup { .. })
             | Command::Administration(Administration::Admin(_))
@@ -3353,6 +3372,22 @@ fn run(cli: Cli) -> Result<()> {
         Command::Locking(Locking::Unlock { .. }) => {
             unreachable!("clap requires a reason with --force")
         }
+        Command::History(History::Activity {
+            owner,
+            repo,
+            kind,
+            before,
+            limit,
+        }) => activity::activity(
+            backend.pyn_server("activity")?,
+            activity::Filter {
+                owner,
+                repo,
+                kind,
+                before,
+                limit,
+            },
+        )?,
         Command::History(History::Audit {
             path,
             actor,

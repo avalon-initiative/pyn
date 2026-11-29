@@ -24,6 +24,7 @@ use crate::store::MetadataStore;
 use crate::types::{Lock, RepoPath, UserId};
 use crate::webhook::OutboxEvent;
 
+mod activity;
 mod forks;
 mod icon;
 mod stars;

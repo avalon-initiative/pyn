@@ -1,0 +1,121 @@
+//! Recent repository activity: the repository audit events a reader may see, grouped into kinds.
+
+use std::fmt;
+use std::str::FromStr;
+
+use crate::audit::{AuditAction, AuditEvent};
+use crate::error::{PynError, Result};
+use crate::repo::RepoRecord;
+use crate::types::UserId;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ActivityKind {
+    Push,
+    Branch,
+    Tag,
+    Lock,
+    Access,
+}
+
+impl ActivityKind {
+    pub const ALL: [ActivityKind; 5] = [
+        Self::Push,
+        Self::Branch,
+        Self::Tag,
+        Self::Lock,
+        Self::Access,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Push => "push",
+            Self::Branch => "branch",
+            Self::Tag => "tag",
+            Self::Lock => "lock",
+            Self::Access => "access",
+        }
+    }
+
+    pub fn actions(self) -> &'static [AuditAction] {
+        use AuditAction::*;
+        match self {
+            Self::Push => &[Checkin, Delete, Restore],
+            Self::Branch => &[BranchCreated, BranchDeleted, BranchRenamed, BranchMerged],
+            Self::Tag => &[TagCreated, TagDeleted],
+            Self::Lock => &[Checkout, Release, ForceUnlock],
+            Self::Access => &[
+                MemberAdded,
+                RoleChanged,
+                RolePermissionsChanged,
+                TeamAccessSet,
+                TeamAccessRemoved,
+                BaseRoleChanged,
+            ],
+        }
+    }
+
+    /// The kind an action belongs to; `None` for an action the activity feed leaves out.
+    pub fn of(action: AuditAction) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|k| k.actions().contains(&action))
+    }
+}
+
+impl fmt::Display for ActivityKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for ActivityKind {
+    type Err = PynError;
+    fn from_str(s: &str) -> Result<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|k| k.as_str() == s)
+            .ok_or_else(|| {
+                let names: Vec<_> = Self::ALL.iter().map(|k| k.as_str()).collect();
+                PynError::InvalidRequest(format!(
+                    "unknown activity kind {s:?}; use {}",
+                    names.join(", ")
+                ))
+            })
+    }
+}
+
+/// Which activity to list: newest first, older than `before`, at most `limit`.
+#[derive(Debug, Clone, Default)]
+pub struct ActivityQuery {
+    pub owner: Option<UserId>,
+    /// A repository name; needs `owner`.
+    pub name: Option<String>,
+    pub kind: Option<ActivityKind>,
+    pub before: Option<i64>,
+    pub limit: usize,
+}
+
+/// One event, with the repository it happened in as that repository is now.
+#[derive(Debug, Clone)]
+pub struct Activity {
+    pub repo: RepoRecord,
+    pub kind: ActivityKind,
+    pub event: AuditEvent,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_kind_round_trips_and_no_action_is_in_two_kinds() {
+        for kind in ActivityKind::ALL {
+            assert_eq!(kind.as_str().parse::<ActivityKind>().unwrap(), kind);
+            for action in kind.actions() {
+                assert_eq!(ActivityKind::of(*action), Some(kind));
+            }
+        }
+        assert_eq!(ActivityKind::of(AuditAction::TokenCreated), None);
+        assert!("pushes".parse::<ActivityKind>().is_err());
+    }
+}

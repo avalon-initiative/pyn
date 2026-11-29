@@ -225,6 +225,14 @@ impl AuditStore for LoggedAudit {
         self.0.list(scope, query).await
     }
 
+    async fn list_across(
+        &self,
+        scopes: &[AuditScope],
+        query: &AuditQuery,
+    ) -> Result<Vec<(AuditScope, AuditEvent)>> {
+        self.0.list_across(scopes, query).await
+    }
+
     async fn actor_appears(&self, actor: &UserId) -> Result<bool> {
         self.0.actor_appears(actor).await
     }

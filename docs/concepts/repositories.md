@@ -480,6 +480,33 @@ queues the events for the notification inbox; the inbox itself and email are sep
 On the command line: `pyn watch owner/name [--level all|locks|ignore]` (`all` by default), `pyn unwatch owner/name` and
 `pyn watching` (`LEVEL`, `SINCE`, `WATCHERS` and `REPOSITORY`, most recently changed first).
 
+## Recent activity
+
+`GET /v1/me/activity` answers one page of recent events across the caller's repositories, newest first, for a dashboard. It
+reads the repositories' [audit logs](access.md#audit), so it adds no store of its own and shows what was recorded when it happened.
+
+- **Which repositories.** Those where the caller holds a role (directly, through a team, as an owner of the owning
+  organization, or through its [base role](access.md#base-role)) and those they watch at `all` or `locks`, that they can still
+  read. A fine-grained token sees only the repositories it covers. A repository the caller loses access to drops out at once,
+  history included; a deleted one is gone. Each entry carries the repository's current `owner` and `name`.
+- **Which events.** Grouped into a `kind`: `push` (`checkin`, `delete`, `restore`: one entry per file version, so a push of
+  several files shows several), `branch` (`branch_created`, `branch_deleted`, `branch_renamed`, `branch_merged`), `tag`
+  (`tag_created`, `tag_deleted`), `lock` (`checkout`, `release`, `force_unlock`) and `access` (`member_added`, `role_changed`,
+  `role_permissions_changed`, `team_access_set`, `team_access_removed`, `base_role_changed`). Access changes show only where
+  the caller holds `view_audit` or `manage_users`; everything else needs only read access. Settings, tokens, invitations and
+  the rest of the audit log stay in the log itself.
+- **Each entry** is `{id, at, owner, name, kind, action, actor, actor_current?, actor_public?, acting_admin?, path, detail,
+  times?}`, the fields meaning what they do in the audit log; `path` is the file for push and lock events.
+- **Filters and paging.** `?owner=` keeps one user's or organization's repositories, `?owner=&name=` one repository (`name`
+  alone is `400 invalid_request`), `?kind=` one kind (an unknown one is `400 invalid_request`). `?limit=` is 50 by default and
+  at most 200; pass `next_before` back as `?before=` for the next, older page, until it is null. A filter that matches no
+  readable repository answers an empty page, never an error, so it does not reveal a private repository.
+- Any signed-in credential reaches it (`401` signed out). One request covers every repository.
+
+On the command line: `pyn activity [--owner OWNER | --repo owner/name] [--kind push|branch|tag|lock|access] [--before ID]
+[--limit N]` prints `ID`, `WHEN`, `REPOSITORY`, `ACTOR`, `ACTION`, `PATH` and `DETAIL`, and the next `--before` when there is
+more; `--json` prints the page.
+
 ## API summary
 
 | Route | Purpose |
@@ -495,6 +522,7 @@ On the command line: `pyn watch owner/name [--level all|locks|ignore]` (`all` by
 | `GET /v1/users/{user}/starred` | the repositories an account starred that you may see `[{starred_at, repo}]`, newest first |
 | `GET`, `PUT`, `DELETE /v1/repos/{owner}/{name}/watch` | your watch level, set it `{level: all\|locks\|ignore}`, remove it: each answers `{level, watchers}` (full-scope credentials; see [Watching](#watching)) |
 | `GET /v1/me/watching` | the repositories you watch that you can read `[{level, updated_at, repo}]`, most recently changed first |
+| `GET /v1/me/activity` | recent events across your repositories `{entries, next_before}`, newest first (`?owner=`, `?name=`, `?kind=`, `?before=`, `?limit=`; see [Recent activity](#recent-activity)) |
 | `POST /v1/orgs` | create an organization `{name}`; you become its owner |
 | `GET /v1/orgs` | organizations you belong to, each `{id, name, created_at, role}` |
 | `GET /v1/orgs/{org}` | one organization; `role` is null when you have none (`404 org_not_found` for a user name too) |
@@ -517,7 +545,7 @@ On the command line: `pyn watch owner/name [--level all|locks|ignore]` (`all` by
 | `/v1/repos/{owner}/{name}/{members,roles,invites,users,teams,base-role}` | who has access ([base role](access.md#base-role)) |
 
 Account routes do not name a repository: `/v1/register` (and `/v1/register/verify`, `/v1/register/resend`), `/v1/admin`, `/v1/login`, `/v1/session`, `/v1/me`, `/v1/me/password`,
-`/v1/me/locks`, `/v1/keys` and `/v1/tokens`. The previous single-repository routes (`/v1/files`, `/v1/checkout` and so on) are gone.
+`/v1/me/locks`, `/v1/me/activity`, `/v1/keys` and `/v1/tokens`. The previous single-repository routes (`/v1/files`, `/v1/checkout` and so on) are gone.
 
 `GET /v1/me/locks` lists the caller's live locks across every repository they can read (a token only sees the
 repositories and permissions it carries), ordered by `owner/name` then path. Each entry is

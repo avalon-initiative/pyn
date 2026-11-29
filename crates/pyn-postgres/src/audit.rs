@@ -7,6 +7,7 @@ use pyn_core::{
     UserId,
 };
 use sqlx::Row;
+use sqlx::postgres::PgRow;
 
 use crate::{PgMetadataStore, db};
 
@@ -80,28 +81,62 @@ impl AuditStore for PgMetadataStore {
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
+        rows.iter().map(event).collect()
+    }
+
+    async fn list_across(
+        &self,
+        scopes: &[AuditScope],
+        query: &AuditQuery,
+    ) -> Result<Vec<(AuditScope, AuditEvent)>> {
+        if scopes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = sqlx::query(
+            "SELECT id, repo, at, actor, acting_admin, action, path, detail, time_names, time_values, hash, previous_hash
+             FROM audit_events
+             WHERE repo = ANY($1)
+               AND ($2::text IS NULL OR path = $2)
+               AND ($3::text IS NULL OR actor = $3)
+               AND ($4::text IS NULL OR action = $4)
+               AND ($5::bigint IS NULL OR id < $5)
+               AND (cardinality($7::text[]) = 0 OR action = ANY($7))
+             ORDER BY id DESC LIMIT $6",
+        )
+        .bind(scopes.iter().map(AuditScope::key).collect::<Vec<_>>())
+        .bind(query.path.as_ref().map(RepoPath::as_str))
+        .bind(query.actor.as_ref().map(UserId::as_str))
+        .bind(query.action.map(AuditAction::as_str))
+        .bind(query.before)
+        .bind(query.limit as i64)
+        .bind(query.actions.iter().map(|a| a.as_str()).collect::<Vec<_>>())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
         rows.iter()
-            .map(|r| {
-                Ok(AuditEvent {
-                    id: r.get("id"),
-                    at: r.get("at"),
-                    actor: UserId::new(r.get::<String, _>("actor")),
-                    acting_admin: r.get::<Option<String>, _>("acting_admin").map(UserId::new),
-                    action: AuditAction::from_str(r.get("action"))?,
-                    path: r
-                        .get::<Option<String>, _>("path")
-                        .map(RepoPath::from_stored)
-                        .transpose()?,
-                    detail: r.get("detail"),
-                    times: r
-                        .get::<Vec<String>, _>("time_names")
-                        .into_iter()
-                        .zip(r.get::<Vec<DateTime<Utc>>, _>("time_values"))
-                        .collect(),
-                    hash: r.get::<Option<String>, _>("hash").unwrap_or_default(),
-                    previous: r.get("previous_hash"),
-                })
-            })
+            .map(|r| Ok((AuditScope::from_key(r.get("repo")), event(r)?)))
             .collect()
     }
+}
+
+fn event(r: &PgRow) -> Result<AuditEvent> {
+    Ok(AuditEvent {
+        id: r.get("id"),
+        at: r.get("at"),
+        actor: UserId::new(r.get::<String, _>("actor")),
+        acting_admin: r.get::<Option<String>, _>("acting_admin").map(UserId::new),
+        action: AuditAction::from_str(r.get("action"))?,
+        path: r
+            .get::<Option<String>, _>("path")
+            .map(RepoPath::from_stored)
+            .transpose()?,
+        detail: r.get("detail"),
+        times: r
+            .get::<Vec<String>, _>("time_names")
+            .into_iter()
+            .zip(r.get::<Vec<DateTime<Utc>>, _>("time_values"))
+            .collect(),
+        hash: r.get::<Option<String>, _>("hash").unwrap_or_default(),
+        previous: r.get("previous_hash"),
+    })
 }
