@@ -1210,6 +1210,8 @@ pub enum MemberSource {
     Direct,
     Team,
     OrgOwner,
+    /// The repository's base role, held by every member of the owning organization.
+    Base,
 }
 
 /// What others may see of an account next to its name: the account name, display name and avatar address.
@@ -1320,6 +1322,11 @@ pub struct OrgSettingsInfo {
     /// repository's own `.pyn/pyn.toml` does not say; unset means the built-in default (on).
     #[serde(default)]
     pub exclusive_read_only: Option<bool>,
+    /// The base role a new repository of the organization starts with; unset means none. Existing repositories keep
+    /// their own.
+    #[serde(default)]
+    #[schema(value_type = Option<Role>)]
+    pub base_role: Option<String>,
 }
 
 /// Replaces the organization's settings: a field left out or null is cleared.
@@ -1327,6 +1334,9 @@ pub struct OrgSettingsInfo {
 pub struct SetOrgSettingsRequest {
     #[serde(default)]
     pub exclusive_read_only: Option<bool>,
+    #[serde(default)]
+    #[schema(value_type = Option<Role>)]
+    pub base_role: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -1715,7 +1725,7 @@ pub struct Member {
     /// The member's public identity; absent when the account is not active.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<PublicIdentity>,
-    /// The effective role: the highest of the direct grant, team grants and organization ownership.
+    /// The effective role: the highest of the direct grant, team grants, organization ownership and the base role.
     #[schema(value_type = Role)]
     pub role: String,
     #[schema(value_type = MemberSource)]
@@ -1732,6 +1742,21 @@ pub struct RepoTeam {
     pub description: String,
     #[schema(value_type = Role)]
     pub role: String,
+}
+
+/// The role every member of the owning organization holds on a repository; `null` is none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RepoBaseRole {
+    #[schema(value_type = Option<Role>)]
+    pub role: Option<String>,
+}
+
+/// Sets the repository's base role; `null` or left out removes it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct SetBaseRoleRequest {
+    #[serde(default)]
+    #[schema(value_type = Option<Role>)]
+    pub role: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

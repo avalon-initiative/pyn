@@ -95,7 +95,7 @@ people act on its behalf, and a request that names an organization as the signed
   (`GET /v1/orgs/{org}/members`); owners change a role (`PATCH /v1/orgs/{org}/members/{user}`) or remove a member
   (`DELETE /v1/orgs/{org}/members/{user}`), and any member can remove themselves (leave). Changing members needs, for a
   token, `administration` write on all of its account's repositories. The member role does not by itself give access to any repository: access
-  comes from a direct grant or a [team](#teams). An organization **always keeps an owner**: demoting or removing the last one
+  comes from a direct grant, a [team](#teams) or the repository's [base role](access.md#base-role). An organization **always keeps an owner**: demoting or removing the last one
   is `409 last_org_owner`.
 - **Direct grants.** A direct role on an organization's repository goes only to a member of the organization, whether it is
   given by setting a member's role or by adding a user (`409 user_not_org_member`). A repository invitation cannot be
@@ -175,23 +175,25 @@ Deleting the organization removes its policy.
 
 ### Organization settings
 
-Defaults an organization sets for its repositories, where a repository's own [`pyn.toml`](pyn-toml.md) does not say.
-They are not part of the creation policy above and are read and changed by owners only.
+Defaults an organization sets for its repositories. They are not part of the creation policy above and are read and
+changed by owners only.
 
 | Setting | Meaning |
 | --- | --- |
 | `exclusive_read_only` | Whether exclusive files are read-only in a work tree until their lock is held. Unset means on; a repository's `meta.exclusive_read_only` overrides it ([order](pyn-toml.md#read-only-default)) |
+| `base_role` | The [base role](access.md#base-role) a new repository of the organization starts with: `reader`, `writer`, `maintainer` or `admin`. Unset means none. It applies at creation only; existing repositories keep their own |
 
 | Route | Notes |
 | --- | --- |
-| `GET /v1/orgs/{org}/settings` | owners; `{exclusive_read_only}` (`null` when unset) |
-| `PUT /v1/orgs/{org}/settings` | owners; `{exclusive_read_only}` replaces the settings, and a field left out or `null` clears it; `200` with the result |
+| `GET /v1/orgs/{org}/settings` | owners; `{exclusive_read_only, base_role}` (`null` when unset) |
+| `PUT /v1/orgs/{org}/settings` | owners; `{exclusive_read_only, base_role}` replaces the settings, and a field left out or `null` clears it; `200` with the result; an unknown role is `400 invalid_request` |
 
 A token needs `org_administration` read to read them and write to change them ([access](access.md#organization-and-account-routes));
 an organization is frozen against changes like its other settings. A change is recorded in the organization log as
-`org_setting_changed`. Deleting the organization removes its settings. On the command line (owners): `pyn org settings show <org>`
-and `pyn org settings set <org> --exclusive-read-only on|off|unset`; a repository's work trees pick the new value up at their next
-`pyn update` or `pyn status`.
+`org_setting_changed`, one entry per changed setting. Deleting the organization removes its settings. On the command line
+(owners): `pyn org settings show <org>` and `pyn org settings set <org> [--exclusive-read-only on|off|unset] [--base-role <role>|none]`,
+where a setting left out is cleared; a repository's work trees pick a new read-only value up at their next `pyn update` or
+`pyn status`.
 
 ### Teams
 
@@ -512,7 +514,7 @@ On the command line: `pyn watch owner/name [--level all|locks|ignore]` (`all` by
 | `GET /v1/repos/{owner}/{name}/{tree,summary}` | [folder listing and summary](browsing.md) |
 | `/v1/repos/{owner}/{name}/{locks,files,content,checkout,release,checkin,changesets,restore,force-unlock,audit,objects,history}` | the file and lock operations |
 | `/v1/repos/{owner}/{name}/{commits,commits/{commit},snapshot}` | [commits and snapshots](commits.md) |
-| `/v1/repos/{owner}/{name}/{members,roles,invites,users}` | who has access |
+| `/v1/repos/{owner}/{name}/{members,roles,invites,users,teams,base-role}` | who has access ([base role](access.md#base-role)) |
 
 Account routes do not name a repository: `/v1/register` (and `/v1/register/verify`, `/v1/register/resend`), `/v1/admin`, `/v1/login`, `/v1/session`, `/v1/me`, `/v1/me/password`,
 `/v1/me/locks`, `/v1/keys` and `/v1/tokens`. The previous single-repository routes (`/v1/files`, `/v1/checkout` and so on) are gone.
@@ -523,5 +525,5 @@ repositories and permissions it carries), ordered by `owner/name` then path. Eac
 the audit event as usual. A lock in a repository the caller can no longer read is not listed.
 
 On the command line: `pyn repo create [owner/]name [--visibility public|private] [--lease-hours N] [--max-locks N] [--policy FILE | --no-policy] [--description TEXT] [--website URL] [--topic T ...]`, `pyn repo show owner/name`, `pyn repo edit owner/name` (see [About](#about)), `pyn repo list`, `pyn repo explore`,
-`pyn repo visibility owner/name public|private`, `pyn repo delete owner/name [--yes]` (checks that you may delete it, then asks you to type the name), `pyn locks --mine` (your locks in every repository: repository, acquired, expires, path), and `pyn clone <server>/owner/name [dir]`. A workspace records its repository in
+`pyn repo visibility owner/name public|private`, `pyn repo base-role owner/name [<role>|none]` (shows or sets the [base role](access.md#base-role)), `pyn repo delete owner/name [--yes]` (checks that you may delete it, then asks you to type the name), `pyn locks --mine` (your locks in every repository: repository, acquired, expires, path), and `pyn clone <server>/owner/name [dir]`. A workspace records its repository in
 `.pyn/local_only/config.toml`, so commands inside it need no flag; see [the `.pyn/` folder](workspace.md).

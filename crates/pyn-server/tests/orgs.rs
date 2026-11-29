@@ -857,6 +857,127 @@ async fn the_organization_read_only_default_is_owner_only_and_reaches_its_reposi
 }
 
 #[tokio::test]
+async fn a_base_role_reaches_every_member_and_the_organization_default_seeds_new_repositories() {
+    let app = server(OrgCreation::Anyone).await;
+    let (alice, bob, carol) = (
+        token_for(&app, "alice").await,
+        token_for(&app, "bob").await,
+        token_for(&app, "carol").await,
+    );
+    create_org(&app, &alice, "acme").await;
+    join(&app, &alice, "acme", "bob", &bob, "member").await;
+    assert_eq!(
+        create_in_acme(&app, &alice, "game", "private").await.status,
+        StatusCode::CREATED
+    );
+    let base = "/v1/repos/acme/game/base-role";
+    let role_of = |who: &str, repo: &'static str| {
+        let (app, who) = (app.clone(), who.to_string());
+        async move {
+            let r = call(&app, &who, "GET", &format!("/v1/repos/acme/{repo}"), None).await;
+            (r.status == StatusCode::OK).then(|| r.json::<api::RepoInfo>().role)
+        }
+    };
+
+    let r = call(&app, &alice, "GET", base, None).await;
+    assert_eq!(r.json::<api::RepoBaseRole>().role, None);
+    assert_eq!(role_of(&bob, "game").await, None, "no base role, no access");
+
+    let r = call(&app, &alice, "PUT", base, Some(json!({"role": "writer"}))).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(
+        r.json::<api::RepoBaseRole>().role.as_deref(),
+        Some("writer")
+    );
+    assert_eq!(
+        role_of(&bob, "game").await,
+        Some(Some("writer".into())),
+        "a member holds the base role"
+    );
+    assert_eq!(role_of(&carol, "game").await, None, "an outsider does not");
+    let r = call(&app, &alice, "GET", "/v1/repos/acme/game/members", None).await;
+    let rows: Vec<_> = r
+        .json::<Vec<api::Member>>()
+        .into_iter()
+        .map(|m| (m.user, m.role, m.source))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("alice".into(), "admin".into(), "org_owner".into()),
+            ("bob".into(), "writer".into(), "base".into()),
+        ]
+    );
+    let r = call(&app, &bob, "PUT", base, Some(json!({"role": null}))).await;
+    assert_eq!(
+        code(&r),
+        (403, "forbidden".into()),
+        "a writer cannot manage access"
+    );
+    let r = call(&app, &alice, "PUT", base, Some(json!({"role": "owner"}))).await;
+    assert_eq!(code(&r), (400, "invalid_request".into()));
+    let r = call(
+        &app,
+        &alice,
+        "POST",
+        "/v1/repos",
+        Some(json!({"owner": "alice", "name": "solo"})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED);
+    let r = call(
+        &app,
+        &alice,
+        "PUT",
+        "/v1/repos/alice/solo/base-role",
+        Some(json!({"role": "reader"})),
+    )
+    .await;
+    assert_eq!(code(&r), (400, "not_org_repo".into()));
+
+    let settings = "/v1/orgs/acme/settings";
+    let r = call(
+        &app,
+        &alice,
+        "PUT",
+        settings,
+        Some(json!({"base_role": "reader"})),
+    )
+    .await;
+    assert_eq!(
+        r.json::<api::OrgSettingsInfo>().base_role.as_deref(),
+        Some("reader")
+    );
+    let r = call(
+        &app,
+        &alice,
+        "PUT",
+        settings,
+        Some(json!({"base_role": "boss"})),
+    )
+    .await;
+    assert_eq!(code(&r), (400, "invalid_request".into()));
+    create_in_acme(&app, &alice, "tools", "private").await;
+    assert_eq!(role_of(&bob, "tools").await, Some(Some("reader".into())));
+    assert_eq!(
+        role_of(&bob, "game").await,
+        Some(Some("writer".into())),
+        "an existing repository keeps its own"
+    );
+
+    let r = call(&app, &alice, "PUT", base, Some(json!({}))).await;
+    assert_eq!(r.json::<api::RepoBaseRole>().role, None);
+    assert_eq!(role_of(&bob, "game").await, None, "removed");
+    let r = call(&app, &bob, "GET", "/v1/repos", None).await;
+    let names: Vec<_> = r
+        .json::<Vec<api::RepoInfo>>()
+        .into_iter()
+        .map(|i| i.name)
+        .collect();
+    assert_eq!(names, ["tools"], "the list follows the base role");
+}
+
+#[tokio::test]
 async fn the_repository_creation_policy_is_read_changed_and_applied_through_the_api() {
     let app = server(OrgCreation::Anyone).await;
     let (alice, bob, carol) = (

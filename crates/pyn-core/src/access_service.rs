@@ -61,6 +61,7 @@ use crate::webhook::{EventDraft, NewSecret, WebhookStore};
 pub const SERVER_AUDIT_ID: &str = "@server";
 
 mod access_sessions;
+mod base_role;
 mod deletion;
 mod external;
 mod freeze;
@@ -414,6 +415,20 @@ pub trait AccessStore: Send + Sync {
 
     /// The repositories where one of the user's teams holds a role, ordered by id.
     async fn team_repos_of(&self, user: &UserId) -> Result<Vec<RepoId>>;
+
+    /// The role every member of the owning organization holds on the repository, if one is set.
+    async fn base_role(&self, repo: &RepoId) -> Result<Option<Role>>;
+
+    /// Sets or clears (`None`) the base role of a repository `org` owns, returning the previous one.
+    async fn set_base_role(
+        &self,
+        repo: &RepoId,
+        org: &UserId,
+        role: Option<Role>,
+    ) -> Result<Option<Role>>;
+
+    /// The organization's repositories that have a base role, with it, ordered by repository.
+    async fn org_base_roles(&self, org: &UserId) -> Result<Vec<(RepoId, Role)>>;
 
     /// The organization's repository defaults; nothing set when none were stored.
     async fn org_settings(&self, org: &UserId) -> Result<OrgSettings>;
@@ -1541,13 +1556,13 @@ impl AccessService {
         self.config.require_approval
     }
 
-    /// The role `user` holds in `repo`: the highest of a direct grant, the grants of their teams and the implicit
-    /// admin of an owner of the owning organization. Every role lookup goes through here.
+    /// The role `user` holds in `repo`: the highest of a direct grant, the grants of their teams, the implicit admin
+    /// of an owner of the owning organization and its base role for a member. Every role lookup goes through here.
     pub async fn effective_role(&self, repo: &RepoId, user: &UserId) -> Result<Option<Role>> {
         Ok(self.resolve_role(repo, user).await?.map(|(role, _)| role))
     }
 
-    /// The effective role with the source that decides it; on a tie, direct beats team beats owner.
+    /// The effective role with the source that decides it; on a tie, direct beats team beats owner beats base.
     async fn resolve_role(
         &self,
         repo: &RepoId,
@@ -1569,8 +1584,13 @@ impl AccessService {
         let Some(record) = registry.get_repo(repo).await? else {
             return Ok(best);
         };
-        if self.store.org_role(&record.owner, user).await? == Some(OrgRole::Owner) {
-            best = stronger(best, (Role::Admin, RoleSource::OrgOwner));
+        match self.store.org_role(&record.owner, user).await? {
+            Some(OrgRole::Owner) => best = stronger(best, (Role::Admin, RoleSource::OrgOwner)),
+            Some(_) => {}
+            None => return Ok(best),
+        }
+        if let Some(role) = self.store.base_role(repo).await? {
+            best = stronger(best, (role, RoleSource::Base));
         }
         Ok(best)
     }
@@ -2315,8 +2335,8 @@ impl AccessService {
         }
     }
 
-    /// Everyone with a role in the repository, ordered by user name: direct grants, members of granted teams and
-    /// owners of the owning organization, each with the effective role and its source.
+    /// Everyone with a role in the repository, ordered by user name: direct grants, members of granted teams, owners
+    /// of the owning organization and, with a base role, its members, each with the effective role and its source.
     pub async fn members(&self, actor: &Principal, repo: &RepoId) -> Result<Vec<RepoMember>> {
         actor.require(Permission::ManageUsers)?;
         let mut best: BTreeMap<UserId, (Role, RoleSource)> = BTreeMap::new();
@@ -2339,9 +2359,13 @@ impl AccessService {
                     add(user, (role, RoleSource::Team));
                 }
             }
+            let base = self.store.base_role(repo).await?;
             for (user, role) in self.store.org_members(&org).await? {
                 if role == OrgRole::Owner {
-                    add(user, (Role::Admin, RoleSource::OrgOwner));
+                    add(user.clone(), (Role::Admin, RoleSource::OrgOwner));
+                }
+                if let Some(base) = base {
+                    add(user, (base, RoleSource::Base));
                 }
             }
         }
@@ -3481,8 +3505,8 @@ impl AccessService {
             .await
     }
 
-    /// The repositories where the user has a role: direct grants, team grants and every repository owned by an
-    /// organization they own.
+    /// The repositories where the user has a role: direct grants, team grants, every repository owned by an
+    /// organization they own and those with a base role in an organization they belong to.
     pub async fn repos_of(&self, user: &UserId) -> Result<Vec<RepoId>> {
         let mut repos = self.store.repos_of(user).await?;
         repos.extend(self.store.team_repos_of(user).await?);
@@ -3491,6 +3515,9 @@ impl AccessService {
                 if role == OrgRole::Owner {
                     let owned = registry.list_repos(Some(&org)).await?;
                     repos.extend(owned.into_iter().map(|r| r.id));
+                } else {
+                    let based = self.store.org_base_roles(&org).await?;
+                    repos.extend(based.into_iter().map(|(r, _)| r));
                 }
             }
         }

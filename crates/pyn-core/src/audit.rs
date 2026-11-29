@@ -74,6 +74,7 @@ pub enum AuditAction {
     RepoCreationRuleSet,
     RepoCreationRuleRemoved,
     OrgSettingChanged,
+    BaseRoleChanged,
     ServiceCredentialCreated,
     ServiceCredentialRevoked,
     ServiceCredentialRefused,
@@ -133,7 +134,7 @@ pub enum AuditAction {
 }
 
 impl AuditAction {
-    pub const ALL: [AuditAction; 101] = [
+    pub const ALL: [AuditAction; 102] = [
         AuditAction::Checkout,
         AuditAction::Release,
         AuditAction::Checkin,
@@ -179,6 +180,7 @@ impl AuditAction {
         AuditAction::RepoCreationRuleSet,
         AuditAction::RepoCreationRuleRemoved,
         AuditAction::OrgSettingChanged,
+        AuditAction::BaseRoleChanged,
         AuditAction::ServiceCredentialCreated,
         AuditAction::ServiceCredentialRevoked,
         AuditAction::ServiceCredentialRefused,
@@ -284,6 +286,7 @@ impl AuditAction {
             Self::RepoCreationRuleSet => "repo_creation_rule_set",
             Self::RepoCreationRuleRemoved => "repo_creation_rule_removed",
             Self::OrgSettingChanged => "org_setting_changed",
+            Self::BaseRoleChanged => "base_role_changed",
             Self::ServiceCredentialCreated => "service_credential_created",
             Self::ServiceCredentialRevoked => "service_credential_revoked",
             Self::ServiceCredentialRefused => "service_credential_refused",

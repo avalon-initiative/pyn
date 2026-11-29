@@ -130,7 +130,7 @@ fn closed_sets_are_enums() {
             "member_creation",
             &["none", "private", "both"],
         ),
-        ("Member", "source", &["direct", "team", "org_owner"]),
+        ("Member", "source", &["direct", "team", "org_owner", "base"]),
     ];
     for (schema, field, want) in cases {
         assert_eq!(&enum_values(&spec, schema, field), want, "{schema}.{field}");
@@ -171,6 +171,10 @@ fn role_enums_are_exactly_the_names_the_server_accepts() {
         ("AddUserRequest", "role"),
         ("CreateInviteRequest", "role"),
         ("InviteInfo", "role"),
+        ("RepoBaseRole", "role"),
+        ("SetBaseRoleRequest", "role"),
+        ("OrgSettingsInfo", "base_role"),
+        ("SetOrgSettingsRequest", "base_role"),
     ] {
         assert_eq!(enum_values(&spec, schema, field), want, "{schema}.{field}");
     }
