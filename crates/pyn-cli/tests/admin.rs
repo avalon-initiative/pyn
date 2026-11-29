@@ -506,3 +506,61 @@ fn server_invitations_are_created_listed_and_revoked_and_accounts_are_added() {
     );
     assert!(login.status.success(), "{}", text(&login));
 }
+
+#[test]
+fn announcements_are_published_listed_by_anyone_and_removed() {
+    let (env, home) = set_up();
+
+    let out = env.ok(
+        &home,
+        "root",
+        &[
+            "admin",
+            "announcement",
+            "add",
+            "Maintenance on Friday",
+            "--link",
+            "https://example.com/notes",
+        ],
+    );
+    assert!(out.contains("published"), "{out}");
+    env.ok(&home, "root", &["admin", "announcement", "add", "Welcome"]);
+
+    let listed = cell_rows(&env.ok(&home, "alice", &["admin", "announcement", "list"]));
+    assert_eq!(listed[0], ["ID", "POSTED", "BY", "LINK", "TITLE"]);
+    let rows: Vec<_> = listed[1..]
+        .iter()
+        .map(|r| (r[2].as_str(), r[3].as_str(), r.last().unwrap().as_str()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("root", "-", "Welcome"),
+            ("root", "https://example.com/notes", "Maintenance on Friday")
+        ]
+    );
+    let newest = listed[1][0].clone();
+
+    let login = env.run_stdin(
+        &home,
+        "-",
+        &["login", "alice", "--password-stdin"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(login.status.success(), "{}", text(&login));
+    let denied = env.fails(&home, "-", &["admin", "announcement", "add", "mine"]);
+    assert!(denied.contains("server_admin_required"), "{denied}");
+    env.ok(&home, "-", &["logout"]);
+
+    let out = env.ok(&home, "root", &["admin", "announcement", "remove", &newest]);
+    assert!(out.contains("removed"), "{out}");
+    let missing = env.fails(&home, "root", &["admin", "announcement", "remove", &newest]);
+    assert!(missing.contains("announcement_not_found"), "{missing}");
+    let listed = cell_rows(&env.ok(
+        &home,
+        "root",
+        &["admin", "announcement", "list", "--limit", "1"],
+    ));
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[1].last().unwrap(), "Maintenance on Friday");
+}

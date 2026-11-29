@@ -374,6 +374,8 @@ const UNREACHABLE: &[AuditAction] = &[
     AuditAction::ServerInvitationCreated,
     AuditAction::ServerInvitationRevoked,
     AuditAction::ServerInvitationUsed,
+    AuditAction::AnnouncementCreated,
+    AuditAction::AnnouncementDeleted,
     AuditAction::MemberAdded,
     AuditAction::RoleChanged,
     AuditAction::RolePermissionsChanged,
