@@ -1,4 +1,5 @@
-//! Server administration: first-run setup, accounts, administrators, organizations, service credentials and webhooks.
+//! Server administration: first-run setup, accounts, administrators, organizations, service credentials, webhooks and
+//! announcements.
 
 use crate::transport::Method;
 use anyhow::{Result, bail};
@@ -46,6 +47,28 @@ pub enum AdminCommand {
     /// Invitations to the server itself: a one-time code, optionally emailed, with an optional role.
     #[command(subcommand)]
     Invite(InviteCommand),
+    /// Short announcements every signed-in user sees, newest first.
+    #[command(subcommand, alias = "announcements")]
+    Announcement(AnnouncementCommand),
+}
+
+#[derive(Subcommand)]
+pub enum AnnouncementCommand {
+    /// Publish an announcement.
+    Add {
+        /// 1 to 200 characters.
+        title: String,
+        /// An http or https address to read more.
+        #[arg(long)]
+        link: Option<String>,
+    },
+    /// List announcements, newest first.
+    List {
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Remove an announcement by its id.
+    Remove { id: i64 },
 }
 
 #[derive(Subcommand)]
@@ -229,7 +252,51 @@ pub fn run(api: &Api, cmd: AdminCommand) -> Result<()> {
         AdminCommand::Limits(cmd) => crate::limits::run(api, cmd),
         AdminCommand::Webhook(cmd) => crate::webhook::run(api, cmd),
         AdminCommand::Invite(cmd) => invite(api, cmd),
+        AdminCommand::Announcement(cmd) => announcement(api, cmd),
     }
+}
+
+fn announcement(api: &Api, cmd: AnnouncementCommand) -> Result<()> {
+    match cmd {
+        AnnouncementCommand::Add { title, link } => {
+            let body = api::CreateAnnouncementRequest { title, link };
+            let made: api::Announcement = api
+                .send(
+                    api.request(Method::POST, "/v1/admin/announcements")
+                        .json(&body),
+                )?
+                .json()?;
+            println!("announcement {} published", made.id);
+        }
+        AnnouncementCommand::List { limit } => {
+            let page: api::AnnouncementPage = api
+                .send(api.get("/v1/announcements").query(&[("limit", limit)]))?
+                .json()?;
+            let rows: Vec<Vec<String>> = page
+                .announcements
+                .into_iter()
+                .map(|a| {
+                    vec![
+                        a.id.to_string(),
+                        time::local(a.created_at),
+                        a.created_by,
+                        a.link.unwrap_or_else(|| "-".into()),
+                        a.title,
+                    ]
+                })
+                .collect();
+            table::show(
+                &["ID", "POSTED", "BY", "LINK", "TITLE"],
+                &rows,
+                "no announcements",
+            );
+        }
+        AnnouncementCommand::Remove { id } => {
+            api.send(api.request(Method::DELETE, &format!("/v1/admin/announcements/{id}")))?;
+            println!("removed announcement {id}");
+        }
+    }
+    Ok(())
 }
 
 fn invite(api: &Api, cmd: InviteCommand) -> Result<()> {

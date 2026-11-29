@@ -317,6 +317,9 @@ impl AccessState {
                 swap(u);
             }
         }
+        for a in self.announcements.values_mut() {
+            swap(&mut a.created_by);
+        }
         for k in &mut self.ssh_keys {
             swap(&mut k.user);
         }

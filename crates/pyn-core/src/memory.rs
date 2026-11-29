@@ -20,6 +20,7 @@ use crate::access_session::{
     AccessSessionEnd, AccessSessionReach, AccessSessionRecord, OVERFLOW_ROUTE, ReachNote,
 };
 use crate::account_self::{AccountEmail, EmailAdd, EmailRemove, PrimaryChange, RenameOutcome};
+use crate::announcement::{Announcement, NewAnnouncement};
 use crate::audit::{AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent, brief};
 use crate::branch::{Branch, DEFAULT_BRANCH, conflicts};
 use crate::commit_record::{CommitDraft, TreeChange, TreeEdit, draft_commit};
@@ -2477,6 +2478,8 @@ struct AccessState {
     org_profiles: HashMap<UserId, OrgProfile>,
     invites: HashMap<InviteId, InviteRecord>,
     server_invitations: HashMap<InviteId, ServerInvitation>,
+    announcements: BTreeMap<i64, Announcement>,
+    last_announcement: i64,
     password_change: HashSet<UserId>,
     ssh_keys: Vec<SshKeyRecord>,
     roles: HashMap<(RepoId, UserId), Role>,
@@ -4513,6 +4516,40 @@ impl AccessStore for MemoryAccessStore {
         invitation.used_at = Some(now);
         invitation.used_by = Some(user.clone());
         Ok(true)
+    }
+
+    async fn create_announcement(&self, new: NewAnnouncement) -> Result<Announcement> {
+        let mut st = self.state.lock().unwrap();
+        st.last_announcement += 1;
+        let announcement = Announcement {
+            id: st.last_announcement,
+            title: new.title,
+            link: new.link,
+            created_by: new.created_by,
+            created_at: new.created_at,
+        };
+        st.announcements
+            .insert(announcement.id, announcement.clone());
+        Ok(announcement)
+    }
+
+    async fn list_announcements(
+        &self,
+        before: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<Announcement>> {
+        let st = self.state.lock().unwrap();
+        Ok(st
+            .announcements
+            .range(..before.unwrap_or(i64::MAX))
+            .rev()
+            .take(limit)
+            .map(|(_, a)| a.clone())
+            .collect())
+    }
+
+    async fn delete_announcement(&self, id: i64) -> Result<Option<Announcement>> {
+        Ok(self.state.lock().unwrap().announcements.remove(&id))
     }
 
     async fn set_password_change_required(&self, user: &UserId, required: bool) -> Result<()> {

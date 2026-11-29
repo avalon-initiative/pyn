@@ -8,6 +8,8 @@ use utoipa::ToSchema;
 
 mod access_session;
 pub use access_session::*;
+mod announcements;
+pub use announcements::*;
 mod account_deletion;
 pub use account_deletion::*;
 mod diff;

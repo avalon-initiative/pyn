@@ -27,6 +27,7 @@ mod access_session_api;
 pub mod access_session_sweep;
 pub mod account_deletion;
 mod admin_api;
+mod announcement_api;
 mod archive_api;
 pub mod auth;
 mod branch_api;
@@ -200,6 +201,9 @@ struct RepoAddress {
         server_invitation_api::list_invitations,
         server_invitation_api::create_invitation,
         server_invitation_api::revoke_invitation,
+        announcement_api::list_announcements,
+        announcement_api::create_announcement,
+        announcement_api::delete_announcement,
         admin_api::approve,
         admin_api::disable,
         admin_api::enable,
@@ -659,6 +663,9 @@ struct RepoAddress {
         api::ServerInvitationStatus,
         api::ServerInvitationInfo,
         api::CreatedServerInvitation,
+        api::Announcement,
+        api::AnnouncementPage,
+        api::CreateAnnouncementRequest,
         api::AddAccountRequest,
         api::UpdateStatus,
         api::AdministratorSummary,
@@ -874,6 +881,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::ReviewNotFound(_)
         | PynError::ReviewThreadNotFound(_)
         | PynError::ServerInvitationNotFound(_)
+        | PynError::AnnouncementNotFound(_)
         | PynError::WebhookSecretNotFound { .. }
         | PynError::WebhookDeliveryNotFound { .. }
         | PynError::UserNotFound(_)

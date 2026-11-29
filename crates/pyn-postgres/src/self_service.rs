@@ -335,6 +335,7 @@ impl PgMetadataStore {
             "UPDATE invites SET used_by = $2 WHERE used_by = $1",
             "UPDATE server_invitations SET used_by = $2 WHERE used_by = $1",
             "UPDATE server_invitations SET created_by = $2 WHERE created_by = $1",
+            "UPDATE announcements SET created_by = $2 WHERE created_by = $1",
             "UPDATE org_invitations SET invited_by = $2 WHERE invited_by = $1",
             "UPDATE webhook_subscriptions SET created_by = $2 WHERE created_by = $1",
         ] {

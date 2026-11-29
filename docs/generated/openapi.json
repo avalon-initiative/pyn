@@ -389,6 +389,103 @@
         "x-pyn-reach": "admin_only"
       }
     },
+    "/v1/admin/announcements": {
+      "post": {
+        "tags": [
+          "announcement_api"
+        ],
+        "operationId": "create_announcement",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAnnouncementRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "published to every signed-in user",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Announcement"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a title that is blank, over 200 characters or holds control characters, or a link that is not an http or https address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "server_admin_required: also for any service credential or narrower token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "admin_only"
+      }
+    },
+    "/v1/admin/announcements/{id}": {
+      "delete": {
+        "tags": [
+          "announcement_api"
+        ],
+        "operationId": "delete_announcement",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the announcement's id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "removed for everyone"
+          },
+          "403": {
+            "description": "server_admin_required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "announcement_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "admin_only"
+      }
+    },
     "/v1/admin/audit": {
       "get": {
         "tags": [
@@ -2692,6 +2789,49 @@
           }
         },
         "x-pyn-reach": "service:manage_webhooks"
+      }
+    },
+    "/v1/announcements": {
+      "get": {
+        "tags": [
+          "announcement_api"
+        ],
+        "operationId": "list_announcements",
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "description": "announcements older than this id",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size, default 20, max 100",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the server's announcements, newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnouncementPage"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "any_credential"
       }
     },
     "/v1/capabilities": {
@@ -16713,6 +16853,67 @@
           }
         }
       },
+      "Announcement": {
+        "type": "object",
+        "description": "A short note a server administrator published to every signed-in user.",
+        "required": [
+          "id",
+          "title",
+          "link",
+          "created_by",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_by": {
+            "type": "string",
+            "description": "The administrator who published it."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Increasing: a higher id is a newer announcement."
+          },
+          "link": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An `http` or `https` address; null when there is none."
+          },
+          "title": {
+            "type": "string",
+            "description": "1 to 200 characters, plain text."
+          }
+        }
+      },
+      "AnnouncementPage": {
+        "type": "object",
+        "required": [
+          "announcements",
+          "next_before"
+        ],
+        "properties": {
+          "announcements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Announcement"
+            },
+            "description": "Newest first."
+          },
+          "next_before": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Pass as `before` to fetch the next, older page; null on the last page."
+          }
+        }
+      },
       "AssembleObjectRequest": {
         "type": "object",
         "description": "Chunks already uploaded as objects, to be joined into one object.",
@@ -17516,6 +17717,25 @@
           "behind",
           "diverged"
         ]
+      },
+      "CreateAnnouncementRequest": {
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "link": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An `http` or `https` address, at most 200 bytes; blank or left out for none."
+          },
+          "title": {
+            "type": "string",
+            "description": "Trimmed; 1 to 200 characters without control characters."
+          }
+        }
       },
       "CreateBranchRequest": {
         "type": "object",
