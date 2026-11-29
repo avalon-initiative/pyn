@@ -1,6 +1,6 @@
 //! Account and server-level commands run from inside a git repository; commands that act on the repository refuse.
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 

@@ -1,8 +1,7 @@
 //! The HTTP contract of the owner freeze (decision #429): administrators and `manage_freeze` credentials set it,
 //! members read it, and every write route under a frozen user or organization answers `owner_frozen`.
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, WithCred};
 use std::collections::BTreeSet;
 use std::sync::Arc;

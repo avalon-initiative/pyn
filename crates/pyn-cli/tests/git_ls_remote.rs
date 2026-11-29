@@ -1,8 +1,7 @@
 //! `pyn ls-remote` against real servers: ssh through a shim and smart HTTP through `git http-backend`.
 //! Real git is the oracle for what the server holds and what `git ls-remote` prints.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
+use crate::gitsrv;
 
 use std::path::Path;
 use std::process::{Command, Output};

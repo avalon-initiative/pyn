@@ -3,7 +3,7 @@
 //! leaving it with the commits-left-behind warning. Exit status, refs, `HEAD`, reflogs and messages must agree.
 //! Needs `git` on the PATH (tests only).
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -31,7 +31,7 @@ impl Env {
     }
 
     fn git_at(&self, cwd: &Path, args: &[&str], date: i64) -> Output {
-        Command::new("git")
+        Command::new(crate::gitsrv::program("git"))
             .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
             .args(args)
             .current_dir(cwd)

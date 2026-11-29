@@ -1,8 +1,7 @@
 //! Rename and copy detection on a git repository compared with real git on the same repository: patches, stats,
 //! name-status, summaries and the short status. Real git is the oracle in these tests only.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
+use crate::gitsrv;
 
 use std::fs;
 use std::path::PathBuf;

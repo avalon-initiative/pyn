@@ -1,8 +1,7 @@
 //! Anonymous Git LFS download: a signed-out caller downloads the objects of a public repository on a public server;
 //! everything else on the LFS routes keeps needing a credential (docs/concepts/repositories.md).
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, WithCred};
 use std::sync::Arc;
 

@@ -1,6 +1,6 @@
 //! Repositories from the command line: create, list, delete, clone and remembering which one a workspace is.
 
-mod common;
+use crate::common;
 
 use common::{cell_rows, start, start_empty};
 

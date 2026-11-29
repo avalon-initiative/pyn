@@ -1,6 +1,6 @@
 //! A push and a clone through the real server with its content in an S3 bucket (the in-process S3 server).
 
-mod common;
+use crate::common;
 
 use common::real::Server;
 use pyn_s3::testing::{ACCESS_KEY, BUCKET, SECRET_KEY, Server as Bucket};

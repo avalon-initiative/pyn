@@ -1,7 +1,6 @@
 //! `GET /v1/admin/repositories` and `GET /v1/admin/organizations`: administrators only, paged, filterable.
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use std::sync::Arc;
 
 use axum::Router;

@@ -2,8 +2,7 @@
 //! check behind sensitive actions and the credentials that never reach the factor routes. Codes come from the seed the
 //! API returns, through an HMAC-SHA1 written here.
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, Sent, send};
 use std::sync::Arc;
 

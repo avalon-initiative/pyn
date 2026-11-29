@@ -1,7 +1,7 @@
 //! Git file modes in a workspace: the executable bit and symbolic links are committed, shown, and restored on clone.
 #![cfg(unix)]
 
-mod common;
+use crate::common;
 
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;

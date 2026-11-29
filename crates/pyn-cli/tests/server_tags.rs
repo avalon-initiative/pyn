@@ -1,6 +1,6 @@
 //! `pyn tag --server`, and `pyn tag` in a workspace without the local store: immutable tags on the pyn server.
 
-mod common;
+use crate::common;
 
 use std::path::PathBuf;
 

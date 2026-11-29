@@ -1,7 +1,6 @@
 //! The update check: channel and version rules, the cache, silent failure, and the admin-only endpoint. No network.
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, WithCred};
 use std::sync::Arc;
 

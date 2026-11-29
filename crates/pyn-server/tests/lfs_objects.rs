@@ -1,7 +1,6 @@
 //! The Git LFS Batch API with the basic transfer adapter (docs/concepts/lfs.md).
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, WithCred};
 use std::sync::Arc;
 
@@ -24,8 +23,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 
-#[path = "common/stock_git.rs"]
-mod stock_git;
+use crate::stock_git;
 
 const PASSWORD: &str = "correct horse battery";
 const BASE: &str = "/v1/repos/alice/game/info/lfs";

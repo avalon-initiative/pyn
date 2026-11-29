@@ -1,7 +1,7 @@
 //! Clone, push, fetch and pull over packed transfer, and the same over the JSON routes against a server that does not
 //! offer it.
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 

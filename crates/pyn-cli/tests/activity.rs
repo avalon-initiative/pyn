@@ -1,6 +1,6 @@
 //! `pyn activity`: recent events across the account's repositories, as a table and as `--json`.
 
-mod common;
+use crate::common;
 
 use common::{cell_rows, start};
 use serde_json::Value;

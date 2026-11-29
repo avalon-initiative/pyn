@@ -2,7 +2,7 @@
 //! on disk for the same commands (`fixtures/git/scenarios-writes.txt`; the tests never run git), and the refusals
 //! that must leave the repository byte for byte as it was.
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -195,7 +195,7 @@ fn every_scenario_leaves_what_git_left() {
 }
 
 /// Needs a git binary: has git check and continue what pyn wrote (`fsck --strict`, `status`, `log`, `merge --abort`)
-/// and pyn continue what git started. Run with `cargo test -p pyn-cli --test git_writes -- --ignored`.
+/// and pyn continue what git started. Run with `cargo test -p pyn-cli --test it -- --ignored git_writes::`.
 #[test]
 #[ignore = "runs the real git binary"]
 fn git_accepts_what_pyn_wrote_and_pyn_accepts_what_git_wrote() {
@@ -203,7 +203,7 @@ fn git_accepts_what_pyn_wrote_and_pyn_accepts_what_git_wrote() {
     for format in FORMATS {
         let repo = Repo::merge(format);
         let git = |args: &[&str]| -> String {
-            let out = Command::new("git")
+            let out = Command::new(crate::gitsrv::program("git"))
                 .args(args)
                 .current_dir(&repo.main)
                 .env("HOME", &repo.home)

@@ -1,7 +1,6 @@
 //! Fine-grained tokens over HTTP: owner, expiry, repository access, grants and what a token may reach.
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, WithCred};
 use std::sync::Arc;
 

@@ -2,7 +2,7 @@
 //! path below a symlink, compared with real git on twin repositories: exit status class and the resulting state.
 //! Real git is the oracle in these tests only.
 
-mod patchfix;
+use crate::patchfix;
 
 use std::fs;
 use std::os::unix::fs::symlink;

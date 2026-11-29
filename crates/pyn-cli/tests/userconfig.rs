@@ -1,6 +1,6 @@
 //! The user configuration file: alternate path, layering and the non-interactive failure.
 
-mod common;
+use crate::common;
 
 use std::process::{Command, Output, Stdio};
 

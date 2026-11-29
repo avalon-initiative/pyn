@@ -5,7 +5,7 @@ slow-timeout = { period = "60s", terminate-after = 10 }
 shared-server = { max-threads = 1 }
 
 [[profile.default.overrides]]
-filter = 'package(pyn-cli) and (binary(e2e) or binary(e2e_second) or binary(admin))'
+filter = 'package(pyn-cli) and binary(it) and (test(/^e2e::/) or test(/^e2e_second::/) or test(/^admin::/))'
 test-group = 'shared-server'
 
 [profile.ci]

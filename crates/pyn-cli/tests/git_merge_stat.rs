@@ -2,7 +2,7 @@
 //! block it, compared with the real `git merge` on a copy of the same repository: exit status, standard output,
 //! standard error and resulting `HEAD`. Needs `git` on the PATH (tests only); real git is the oracle for meaning.
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -64,7 +64,7 @@ impl Pair {
     }
 
     fn git(&self, dir: &Path, args: &[&str], columns: Option<&str>) -> Output {
-        let mut cmd = Command::new("git");
+        let mut cmd = Command::new(crate::gitsrv::program("git"));
         cmd.args(args)
             .current_dir(dir)
             .env("HOME", &self.home)

@@ -1,6 +1,6 @@
 //! Watching a repository from the command line: set a level, list the watched repositories, stop.
 
-mod common;
+use crate::common;
 
 use common::{cell_rows, start_empty};
 

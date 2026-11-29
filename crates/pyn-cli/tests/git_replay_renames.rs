@@ -2,9 +2,8 @@
 //! with the real command on a copy of the same repository: exit status class, `HEAD`, index stages, work tree and
 //! the command's in-progress state. Real git is the oracle for meaning only. Needs `git` on the PATH (tests only).
 
-mod common;
-#[path = "common/oracle.rs"]
-mod oracle;
+use crate::common;
+use crate::oracle;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -84,7 +83,7 @@ impl Pair {
     }
 
     fn git_in(&self, dir: &Path, args: &[&str]) -> Output {
-        Command::new("git")
+        Command::new(crate::gitsrv::program("git"))
             .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
             .args(args)
             .current_dir(dir)

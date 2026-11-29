@@ -45,3 +45,29 @@ or `twin.same_as(Format::Machine, Stderr::Ignored, sub, args, stdin)`; both retu
 stdout text outside the shared comparator, branches on git's version, or rewrites `pyn` to `git` in output (decision #1032). Files that
 still do are listed in `scripts/oracle_text_allowlist.txt`; the list only shrinks, so a listed file that is clean must be removed. A
 single justified line carries `// oracle-text: allowed <reason>`.
+
+## Test binaries and the two gates
+
+Each crate with integration tests builds them as one binary, `it`: `Cargo.toml` sets `autotests = false` and a single
+`[[test]]` whose root, `tests/it.rs`, declares every `tests/<name>.rs` as a module, with the shared helpers
+(`tests/common/`) declared once. Linking one binary per crate instead of one per file is most of the build time saved.
+The files stay where they are, so a test is still named by its file: `tests/locks.rs` is the module `locks`.
+`make test-modules-check` (part of `make lint` and the `fmt-docs` job) fails on a `tests/*.rs` file `it.rs` leaves out,
+since cargo would never compile it.
+
+Pick tests by module path through the test filter, not by `--test <file>`:
+
+```
+cargo test -p pyn-core --test it -- locks::                       # one former file
+cargo test -p pyn-core -- racing                                 # every test whose path contains `racing`
+cargo test -p pyn-postgres --test it -- --ignored contract::      # the Postgres contract (needs PYN_DATABASE_URL)
+cargo nextest run -p pyn-cli -E 'test(/^e2e::/)'                  # one former file, with nextest
+```
+
+Under nextest every test is its own process, as before. Plain `cargo test` runs a crate's tests as threads of one process,
+so a test must not change process-wide state (environment, current directory) without holding a lock. A command that
+sets `PATH` names its program by path (`gitsrv::program("git")`): with a bare name, `Command` forks the whole test
+process for every spawn instead of using posix_spawn, which is slow once that process holds a few gigabytes.
+
+Debug info is `line-tables-only` for the workspace and off for dependencies (`[profile.dev]` in the workspace
+`Cargo.toml`, which the test profile inherits): backtraces keep files and lines, and links need much less memory.

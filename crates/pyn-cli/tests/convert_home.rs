@@ -1,7 +1,7 @@
 //! `pyn convert --home git`: a pyn server workspace becomes a git home with the server's history, compared with the
 //! server's own commits. Real git is the oracle in one test, for semantics only.
 
-mod common;
+use crate::common;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{Read, Write};
@@ -406,7 +406,7 @@ fn a_server_error_midway_leaves_the_workspace_as_it_was() {
 }
 
 fn git(ws: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = Command::new(crate::gitsrv::program("git"))
         .arg("-C")
         .arg(ws)
         .args(args)
@@ -489,7 +489,7 @@ fn conversion_decides_which_files_the_converted_index_trusts() {
             .unwrap();
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
-    let want = status(Command::new("git").args(["status", "--porcelain"]));
+    let want = status(Command::new(crate::gitsrv::program("git")).args(["status", "--porcelain"]));
     let got = status(Command::new(env!("CARGO_BIN_EXE_pyn")).args(["status", "--porcelain"]));
     assert_eq!(want, " M crlf.txt\n");
     assert_eq!(got, want);

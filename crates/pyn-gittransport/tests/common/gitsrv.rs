@@ -19,7 +19,7 @@ pub mod script;
 pub const FORMATS: [&str; 2] = ["sha1", "sha256"];
 
 pub fn git(dir: &Path) -> Command {
-    let mut c = Command::new("git");
+    let mut c = Command::new(program("git"));
     c.current_dir(dir)
         .args([
             "-c",
@@ -125,6 +125,19 @@ pub fn fsck(dir: &Path) {
 
 pub fn path_env() -> String {
     std::env::var("PATH").unwrap_or_default()
+}
+
+/// `name` found on `PATH`, or `name` itself when it is a path. With a bare name and a `PATH` override, `Command`
+/// forks the whole test process instead of using posix_spawn, which is slow once that process is large.
+pub fn program(name: impl AsRef<Path>) -> PathBuf {
+    let name = name.as_ref();
+    if name.components().count() > 1 {
+        return name.to_path_buf();
+    }
+    std::env::split_paths(&path_env())
+        .map(|dir| dir.join(name))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| name.to_path_buf())
 }
 
 /// A script that acts as the ssh client: it logs what it was given, ignores the host and runs the remote command here.
@@ -402,7 +415,7 @@ fn cgi(app: &App, parts: &axum::http::request::Parts, body: Vec<u8>) -> Response
     use std::io::Write;
     let h = &parts.headers;
     let get = |n: &str| h.get(n).and_then(|v| v.to_str().ok()).unwrap_or("");
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::new(program("git"));
     cmd.arg("http-backend")
         .env_clear()
         .env("PATH", path_env())

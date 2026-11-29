@@ -1,10 +1,8 @@
 //! The git home's Git LFS locking against a local Locks API server: `lockable` files read-only until locked, `lock`,
 //! `unlock` and `locks`, and the pre-push check. Real git only builds the remote repository.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
-#[path = "../../pyn-gittransport/tests/common/lockssrv.rs"]
-mod lockssrv;
+use crate::gitsrv;
+use crate::lockssrv;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

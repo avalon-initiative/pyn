@@ -1,7 +1,7 @@
 //! `pyn commit` without a message (the editor), `-a` with deletions and `-u` for untracked files, on a pyn server home
 //! (with and without the local store) and on a git home.
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -30,7 +30,7 @@ fn seeded(extra: &[&str]) -> (Env, PathBuf) {
 }
 
 fn store_git(ws: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = Command::new(crate::gitsrv::program("git"))
         .arg("--git-dir")
         .arg(ws.join(".pyn/local_only/store"))
         .args(args)
@@ -365,7 +365,7 @@ impl Rig {
     }
 
     fn files(&self) -> Vec<String> {
-        let out = Command::new("git")
+        let out = Command::new(crate::gitsrv::program("git"))
             .current_dir(&self.work)
             .args(["ls-tree", "-r", "--name-only", "HEAD"])
             .env_clear()
@@ -477,7 +477,7 @@ impl Rig {
     }
 
     fn message(&self) -> String {
-        let out = Command::new("git")
+        let out = Command::new(crate::gitsrv::program("git"))
             .current_dir(&self.work)
             .args(["log", "-1", "--format=%B"])
             .env_clear()
@@ -589,7 +589,7 @@ fn git_home_editor_commit_matches_real_git() {
         fs::write(rig.work.join("a.txt"), "two\n").unwrap();
         fs::write(rig.work.join("new.txt"), "n\n").unwrap();
         let (editor, _) = rig.editor(reply);
-        let out = Command::new("git")
+        let out = Command::new(crate::gitsrv::program("git"))
             .current_dir(&rig.work)
             .args(["commit"])
             .args(args)
@@ -605,7 +605,7 @@ fn git_home_editor_commit_matches_real_git() {
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
-        let tree = Command::new("git")
+        let tree = Command::new(crate::gitsrv::program("git"))
             .current_dir(&rig.work)
             .args(["log", "-1", "--format=%T"])
             .env_clear()
@@ -632,7 +632,7 @@ fn git_home_editor_commit_matches_real_git() {
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
-        let tree = Command::new("git")
+        let tree = Command::new(crate::gitsrv::program("git"))
             .current_dir(&rig.work)
             .args(["log", "-1", "--format=%T"])
             .env_clear()

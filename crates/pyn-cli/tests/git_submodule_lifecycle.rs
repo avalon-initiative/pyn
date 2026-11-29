@@ -2,8 +2,7 @@
 //! is accepted by git (`submodule status`, `fsck`, `status`) and one git builds is operated on by pyn.
 //! Needs `git` on the PATH (tests only).
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
+use crate::gitsrv;
 
 use std::fs;
 use std::path::{Path, PathBuf};

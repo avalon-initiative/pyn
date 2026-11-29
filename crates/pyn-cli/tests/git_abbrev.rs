@@ -1,8 +1,7 @@
 //! Abbreviations on git homes, with real git as the oracle for both object formats.
 
-mod common;
-#[path = "common/oracle.rs"]
-mod oracle;
+use crate::common;
+use crate::oracle;
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -12,7 +11,7 @@ use std::process::{Command, Stdio};
 use common::gitfix::{FORMATS, Repo, copy_tree, snapshot};
 
 fn git_command(repo: &Repo, dir: &Path) -> Command {
-    let mut command = Command::new("git");
+    let mut command = Command::new(crate::gitsrv::program("git"));
     command
         .current_dir(dir)
         .env("HOME", &repo.home)
@@ -227,7 +226,7 @@ fn invalid_core_abbrev_is_rejected_even_with_an_explicit_override() {
                 )
                 .unwrap(),
             }
-            let out = Command::new("git")
+            let out = Command::new(crate::gitsrv::program("git"))
                 .args(["log", "-1", "--format=%h", "--abbrev=9"])
                 .current_dir(&repo.main)
                 .env("HOME", &repo.home)
@@ -338,7 +337,7 @@ fn a_collision_in_an_alternate_extends_output_and_duplicate_ids_do_not() {
                     .to_hex();
                 if packed {
                     let prefix = alt.join("pack/pack");
-                    let mut child = Command::new("git")
+                    let mut child = Command::new(crate::gitsrv::program("git"))
                         .arg("pack-objects")
                         .arg(prefix)
                         .current_dir(&repo.main)
@@ -367,7 +366,7 @@ fn a_collision_in_an_alternate_extends_output_and_duplicate_ids_do_not() {
 
 fn pack_blobs(repo: &Repo, count: usize) {
     // One compact pack at runtime instead of duplicating a large archived fixture.
-    let mut child = Command::new("git")
+    let mut child = Command::new(crate::gitsrv::program("git"))
         .args(["fast-import", "--quiet"])
         .current_dir(&repo.main)
         .env("HOME", &repo.home)
@@ -528,7 +527,7 @@ fn many_loose_objects_do_not_raise_the_default_abbreviation() {
 }
 
 fn patch_prompt_indices(repo: &Repo, program: &str) -> Vec<String> {
-    let mut child = Command::new(program)
+    let mut child = Command::new(crate::gitsrv::program(program))
         .args(["add", "-p", "--", "README.md"])
         .current_dir(&repo.main)
         .env("HOME", &repo.home)

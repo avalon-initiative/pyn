@@ -1,6 +1,6 @@
 //! Runs the real `pyn` binary against a real server started in this process.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 

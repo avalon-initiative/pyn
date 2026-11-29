@@ -28,7 +28,11 @@ fn side(tmp: &TempDir, name: &str) -> Side {
         home,
         system,
     };
-    let out = s.run(Command::new("git"), &s.repo, &["init", "-q"]);
+    let out = s.run(
+        Command::new(crate::gitsrv::program("git")),
+        &s.repo,
+        &["init", "-q"],
+    );
     assert_eq!(out.0, 0);
     s
 }
@@ -75,7 +79,11 @@ fn same(git: &Side, pyn: &Side, cwd: &str, args: &[&str]) {
             s.repo.join(cwd)
         }
     };
-    let want = git.run(Command::new("git"), &at(git), &[&["config"], args].concat());
+    let want = git.run(
+        Command::new(crate::gitsrv::program("git")),
+        &at(git),
+        &[&["config"], args].concat(),
+    );
     let got = pyn.run(
         Command::new(env!("CARGO_BIN_EXE_pyn")),
         &at(pyn),

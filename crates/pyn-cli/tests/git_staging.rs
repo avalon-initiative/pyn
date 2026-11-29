@@ -2,7 +2,7 @@
 //! produced from the same starting point (`fixtures/git/regenerate-staging.sh`; the tests never run git), and that
 //! pyn writes only what the command asked for.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -584,7 +584,7 @@ fn git_accepts_what_pyn_wrote() {
         repo.ok(&["commit", "-m", "from pyn"]);
         repo.ok(&["add", "-A"]);
         let git = |args: &[&str]| {
-            let out = Command::new("git")
+            let out = Command::new(crate::gitsrv::program("git"))
                 .args(args)
                 .current_dir(&repo.main)
                 .env("HOME", &repo.home)

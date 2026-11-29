@@ -2,8 +2,7 @@
 //! store back and keeps the pointer (with a warning) when an object is absent. Real git only reads the repository back;
 //! `git lfs` is used as an oracle for the pointer bytes when it is installed, and those checks are skipped otherwise.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
+use crate::gitsrv;
 
 use std::fs;
 use std::path::{Path, PathBuf};

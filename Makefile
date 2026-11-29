@@ -7,7 +7,7 @@ LOG_DIR := $(RUN_DIR)/logs
 PID_FILE := $(PID_DIR)/pyn.pid
 LOG_FILE := $(LOG_DIR)/pyn.log
 
-.PHONY: dev demo docs-check boundary-check oracle-text-check openapi help build run start stop restart status test test-live e2e docker-build docker-build-cli fmt fmt-check clippy lint check release release-skip-tests release-publish release-all release-test install-test release-smoke bench-transfer clean
+.PHONY: dev demo docs-check boundary-check oracle-text-check test-modules-check openapi help build run start stop restart status test test-live e2e docker-build docker-build-cli fmt fmt-check clippy lint check release release-skip-tests release-publish release-all release-test install-test release-smoke bench-transfer clean
 
 help:
 	@echo "pyn — local dev commands"
@@ -30,6 +30,7 @@ help:
 	@echo "  make lint          clippy + docs link check + public-boundary and oracle-text checks"
 	@echo "  make boundary-check  fail on private references, secrets, or a git spawn in runtime source"
 	@echo "  make oracle-text-check  fail on tests that compare git's message text or branch on its version"
+	@echo "  make test-modules-check  fail on a tests/*.rs file its crate's one test binary (tests/it.rs) leaves out"
 	@echo "  make openapi       regenerate docs/generated/openapi.json"
 	@echo "  make check         fmt-check + lint + test — what CI runs"
 	@echo "  make release       run the checks, bump the version on a release branch and open the pull request"
@@ -97,7 +98,7 @@ docker-build-cli:
 	docker build --target cli -t pyn-cli:$(DOCKER_TAG) .
 
 e2e:
-	cargo test -p pyn-cli --test e2e --test e2e_second --test e2e_day_one
+	cargo test -p pyn-cli --test it -- e2e:: e2e_second:: e2e_day_one::
 
 fmt:
 	cargo fmt --all
@@ -113,6 +114,7 @@ lint: clippy
 	python3 scripts/check_public_boundary.py
 	python3 scripts/check_oracle_text.py
 	python3 scripts/test_check_oracle_text.py
+	python3 scripts/check_test_modules.py
 
 DEMO_ADMIN ?= root
 DEMO_PASSWORD ?= demo-password
@@ -143,8 +145,11 @@ oracle-text-check:
 	python3 scripts/check_oracle_text.py
 	python3 scripts/test_check_oracle_text.py
 
+test-modules-check:
+	python3 scripts/check_test_modules.py
+
 openapi:
-	PYN_UPDATE_OPENAPI=1 cargo test -p pyn-server --test openapi
+	PYN_UPDATE_OPENAPI=1 cargo test -p pyn-server --test it -- openapi::
 
 check: fmt-check lint test release-test install-test
 

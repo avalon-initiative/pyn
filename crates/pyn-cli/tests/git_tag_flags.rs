@@ -1,7 +1,7 @@
 //! `pyn tag` flag mixes on a git repository: create-only flags while listing or deleting, and `-l` with `-d`, are a
 //! usage error (129, nothing on stdout) as in git; the valid forms keep working.
 
-mod common;
+use crate::common;
 
 use common::gitfix::Repo;
 

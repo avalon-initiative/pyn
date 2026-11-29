@@ -67,7 +67,7 @@ impl Twin {
         let home = self.tmp.path().join("home");
         let mut cmd = match tool {
             Tool::Git => {
-                let mut c = Command::new("git");
+                let mut c = Command::new(crate::gitsrv::program("git"));
                 c.args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"]);
                 c.env("GIT_CONFIG_NOSYSTEM", "1");
                 c

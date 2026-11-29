@@ -1,7 +1,6 @@
 //! The HTTP contract of per-owner limits and usage: opt-in, distinct error codes, admin and service access.
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, WithCred};
 use std::sync::Arc;
 

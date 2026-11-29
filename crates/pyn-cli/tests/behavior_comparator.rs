@@ -1,10 +1,6 @@
 //! Unit tests of the shared behavior comparator (`common/behavior.rs`).
 
-#[path = "common/oracle.rs"]
-mod oracle;
-
-#[path = "common/behavior.rs"]
-mod behavior;
+use crate::behavior;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -15,7 +11,7 @@ use behavior::{Format, Ran, Snapshot, Stderr, assert_same_behavior, assert_same_
 use tempfile::{TempDir, tempdir};
 
 fn git(dir: &Path, args: &[&str]) {
-    let out = Command::new("git")
+    let out = Command::new(crate::gitsrv::program("git"))
         .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
         .args(args)
         .current_dir(dir)

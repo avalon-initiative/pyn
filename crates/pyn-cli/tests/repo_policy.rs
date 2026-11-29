@@ -1,6 +1,6 @@
 //! The organization repository-creation policy from the command line.
 
-mod common;
+use crate::common;
 
 use common::{cell_rows, start_with_accounts};
 

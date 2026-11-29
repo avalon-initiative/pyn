@@ -1,6 +1,6 @@
 //! The LFS client's tus upload against the repository's own server, including a transfer that breaks off midway.
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::Path;

@@ -2,7 +2,7 @@
 //! exit status, resulting `HEAD`, index, work tree, merge state files and `AUTO_MERGE`. Real git is the oracle for
 //! meaning only; its message text is not compared. Needs `git` on the PATH (tests only).
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -90,7 +90,7 @@ impl Pair {
     }
 
     fn git_in(&self, dir: &Path, args: &[&str]) -> Output {
-        Command::new("git")
+        Command::new(crate::gitsrv::program("git"))
             .args(args)
             .current_dir(dir)
             .env("HOME", &self.home)

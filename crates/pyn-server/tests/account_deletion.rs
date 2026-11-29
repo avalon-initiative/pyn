@@ -1,8 +1,7 @@
 //! The HTTP contract of account deletion: self-service with a recovery window, the restricted pending state, and
 //! administrator deletion.
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, WithCred};
 use std::sync::Arc;
 

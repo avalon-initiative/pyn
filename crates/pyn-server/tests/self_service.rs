@@ -1,7 +1,6 @@
 //! The HTTP contract of account self-service (#982): the caller's addresses, username change and moved addresses.
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, WithCred};
 use std::sync::Arc;
 

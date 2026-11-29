@@ -3,9 +3,8 @@
 //! only); the wording of git's prompts differs between versions, so only the outcome and the pinned prompts of pyn's
 //! own transcript tests are checked.
 
-mod common;
-#[path = "common/oracle.rs"]
-mod oracle;
+use crate::common;
+use crate::oracle;
 
 use std::fs;
 use std::io::Write;
@@ -59,7 +58,7 @@ fn feed(mut cmd: Command, input: &str) -> Output {
 
 impl Pair {
     fn command(&self, program: &str, cwd: &Path) -> Command {
-        let mut cmd = Command::new(program);
+        let mut cmd = Command::new(crate::gitsrv::program(program));
         cmd.current_dir(cwd)
             .env("HOME", &self.home)
             .env("XDG_CONFIG_HOME", self.home.join("xdg"))

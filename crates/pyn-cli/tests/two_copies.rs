@@ -1,7 +1,7 @@
 //! A push through one server copy is cloned through another: two real servers on one PostgreSQL schema and one
 //! bucket (`PYN_INSTANCES=2`). Needs `PYN_DATABASE_URL`.
 
-mod common;
+use crate::common;
 
 use common::real::{PASSWORD, Server};
 use pyn_postgres::PgMetadataStore;

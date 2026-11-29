@@ -1,7 +1,7 @@
 //! `pyn convert --home pyn`: a git home repository moves to a repository on a pyn server with its history, against an
 //! in-process server. Real git builds the fixtures and checks the round trip, for semantics only.
 
-mod common;
+use crate::common;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -15,7 +15,7 @@ use pyn_proto as api;
 const NEW: &str = "alice/moved";
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = Command::new(crate::gitsrv::program("git"))
         .arg("-C")
         .arg(dir)
         .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
@@ -473,7 +473,7 @@ fn a_long_history_goes_in_several_pushes() {
     }
     stream.push_str("commit refs/heads/side\ncommitter C <c@x> 5000 +0000\ndata 5\nside\nfrom :100\nM 100644 inline g.txt\ndata 2\ng\n\n");
     stream.push_str("commit refs/heads/main\ncommitter C <c@x> 6000 +0000\ndata 6\nmerge\nmerge refs/heads/side\nM 100644 inline h.txt\ndata 2\nh\n\n");
-    let mut child = Command::new("git")
+    let mut child = Command::new(crate::gitsrv::program("git"))
         .arg("-C")
         .arg(&dir)
         .args(["fast-import", "--quiet"])
@@ -527,7 +527,7 @@ fn raw_commit(dir: &Path, file: &str, message: &str) {
     let body = format!(
         "tree {tree}\nparent {parent}\nauthor Ann <ann@example.com> 1700000000 +0000\ncommitter Cy <cy@example.com> 1700000000 +0000\n\n{message}"
     );
-    let mut child = Command::new("git")
+    let mut child = Command::new(crate::gitsrv::program("git"))
         .arg("-C")
         .arg(dir)
         .args(["hash-object", "-t", "commit", "-w", "--stdin"])

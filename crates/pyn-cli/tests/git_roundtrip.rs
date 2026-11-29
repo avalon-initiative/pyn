@@ -2,10 +2,8 @@
 //! and the two alternate. After every step both tools must agree on state (refs, trees, index, status, graph, blame),
 //! and `git fsck --strict` must pass. Never compares messages. Needs `git` on the PATH (tests only).
 
-#[path = "common/gitfix.rs"]
-mod gitfix;
-#[path = "common/oracle.rs"]
-mod oracle;
+use crate::common::gitfix;
+use crate::oracle;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -56,7 +54,7 @@ impl Rig {
         let mut cmd = match tool {
             Tool::Pyn => Command::new(env!("CARGO_BIN_EXE_pyn")),
             Tool::Git => {
-                let mut c = Command::new("git");
+                let mut c = Command::new(crate::gitsrv::program("git"));
                 c.args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"]);
                 c
             }

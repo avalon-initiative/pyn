@@ -1,6 +1,6 @@
 //! `pyn pr` on a pyn server.
 
-mod common;
+use crate::common;
 
 use std::path::PathBuf;
 

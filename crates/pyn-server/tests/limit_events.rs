@@ -719,8 +719,7 @@ async fn an_assembly_refused_at_recording_queues_nothing_and_leaves_the_storage_
     assert_one_storage_event(&w, sub, 1).await;
 }
 
-#[path = "common/failing_webhooks.rs"]
-mod failing_webhooks;
+use crate::failing_webhooks;
 
 #[derive(Clone, Default)]
 struct LogBuffer(Arc<std::sync::Mutex<Vec<u8>>>);

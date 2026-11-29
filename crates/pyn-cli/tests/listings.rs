@@ -1,6 +1,6 @@
 //! Every listing command prints a header row and aligned columns with the longest-growing column last.
 
-mod common;
+use crate::common;
 
 use common::{cell_rows, start, start_empty, start_with_repo_and_accounts};
 

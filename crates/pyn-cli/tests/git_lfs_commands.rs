@@ -1,10 +1,8 @@
 //! `pyn lfs` on a git repository: track, untrack, ls-files, fetch, pull, push and prune, against a local Batch API
 //! server. Real git only builds the remote repository.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
-#[path = "../../pyn-gittransport/tests/common/lfssrv.rs"]
-mod lfssrv;
+use crate::gitsrv;
+use crate::lfssrv;
 
 use std::fs;
 use std::path::PathBuf;

@@ -3,8 +3,7 @@
 //! meaning: exit status, refs and configuration, and the output with its spacing collapsed. Real git is the oracle in
 //! these tests only.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
+use crate::gitsrv;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

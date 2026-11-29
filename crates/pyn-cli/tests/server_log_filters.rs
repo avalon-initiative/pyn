@@ -1,6 +1,6 @@
 //! `log --author`, `--since`, `--until`, `--grep`, `<rev>..<rev>` and `<rev> -- <path>` on a pyn server.
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

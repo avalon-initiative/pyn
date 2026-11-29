@@ -1,6 +1,6 @@
 //! `remote`, `fetch`, `pull`, `push` and `branch -a`/`-r` on a pyn server home, where the one remote is the server.
 
-mod common;
+use crate::common;
 
 use std::path::PathBuf;
 

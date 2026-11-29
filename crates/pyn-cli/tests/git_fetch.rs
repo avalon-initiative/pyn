@@ -2,8 +2,7 @@
 //! compared with the real `git fetch` on a twin repository: refs, `FETCH_HEAD`, reflogs, the summary lines and the exit
 //! status. Real git is the oracle in these tests only.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
+use crate::gitsrv;
 
 use std::collections::BTreeMap;
 use std::fs;

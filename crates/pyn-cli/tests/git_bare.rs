@@ -66,7 +66,7 @@ impl Rig {
     }
 
     fn git(&self, cwd: &Path, args: &[&str]) -> Out {
-        let mut c = Command::new("git");
+        let mut c = Command::new(crate::gitsrv::program("git"));
         c.current_dir(cwd).args(args);
         self.envs(&mut c);
         out_of(c.output().unwrap())

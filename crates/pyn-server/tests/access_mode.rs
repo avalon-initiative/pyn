@@ -1,8 +1,7 @@
 //! The server access mode: a private server shows nothing signed out, a public one acts as it always did, and an
 //! administrator switches between them on a running server.
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, WithCred};
 use std::sync::Arc;
 

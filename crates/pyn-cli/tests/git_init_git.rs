@@ -71,7 +71,7 @@ impl Rig {
     }
 
     fn git(&self, cwd: &Path, args: &[&str]) -> Out {
-        let o = Command::new("git")
+        let o = Command::new(crate::gitsrv::program("git"))
             .current_dir(cwd)
             .args(args)
             .env_clear()

@@ -29,8 +29,8 @@ jobs:
         with:
           components: rustfmt
 
-      - name: Format, docs links, public boundary and oracle text
-        run: make fmt-check docs-check boundary-check oracle-text-check
+      - name: Format, docs links, public boundary, oracle text and test modules
+        run: make fmt-check docs-check boundary-check oracle-text-check test-modules-check
 
   clippy:
     runs-on: ubuntu-24.04

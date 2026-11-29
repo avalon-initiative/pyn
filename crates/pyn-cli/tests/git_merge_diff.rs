@@ -2,8 +2,7 @@
 //! dense combined (`--cc`) diffs, `-m`, `--first-parent`, `--diff-merges` and `log.diffMerges`, on SHA-1 and SHA-256
 //! repositories. Real git is the oracle in these tests only.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
+use crate::gitsrv;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

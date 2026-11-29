@@ -2,10 +2,8 @@
 //! what `add` stores, what checkout writes, and what `status` and `diff` report. Real git is the oracle in these tests
 //! only, and only blob ids, work tree bytes and report lines are compared, never wording.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
-#[path = "common/oracle.rs"]
-mod oracle;
+use crate::gitsrv;
+use crate::oracle;
 
 use std::collections::BTreeMap;
 use std::fs;

@@ -1,8 +1,7 @@
 //! `pyn-server migrate-objects` between a data directory and the in-process S3 server: the real binary for the
 //! command's behaviour, and the library over a pushed repository to show the data is intact on the other side.
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, WithCred};
 
 use std::collections::BTreeMap;

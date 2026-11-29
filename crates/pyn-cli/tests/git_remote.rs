@@ -1,7 +1,7 @@
 //! `pyn remote` on a git repository, compared with the real `git remote` on a copy of the same repository: the
 //! output, the exit status and the config, refs and reflogs left behind. Needs `git` on the PATH (tests only).
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -28,7 +28,7 @@ struct Pair {
 }
 
 fn git_cmd(home: &Path, cwd: &Path, args: &[&str]) -> Output {
-    Command::new("git")
+    Command::new(crate::gitsrv::program("git"))
         .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
         .args(args)
         .current_dir(cwd)

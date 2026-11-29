@@ -2,9 +2,8 @@
 //! compared with the real command on a copy of one repository: exit status class, `HEAD`, index stages and
 //! skip-worktree bits, work tree and in-progress state. Real git is the oracle for meaning only.
 
-mod common;
-#[path = "common/oracle.rs"]
-mod oracle;
+use crate::common;
+use crate::oracle;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -95,7 +94,7 @@ impl Pair {
     }
 
     fn git_feed(&self, dir: &Path, args: &[&str], input: &str) -> Output {
-        let mut c = Command::new("git");
+        let mut c = Command::new(crate::gitsrv::program("git"));
         c.args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
             .args(args)
             .current_dir(dir)

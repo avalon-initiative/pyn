@@ -2,7 +2,7 @@
 //! repository: exit status, standard output, resulting `HEAD`, index, work tree, merge state files, `SQUASH_MSG` and
 //! `AUTO_MERGE`, and the commit that concludes it. Needs `git` on the PATH (tests only).
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -75,7 +75,7 @@ impl Pair {
     }
 
     fn git_in(&self, dir: &Path, args: &[&str]) -> Output {
-        Command::new("git")
+        Command::new(crate::gitsrv::program("git"))
             .args(args)
             .current_dir(dir)
             .env("HOME", &self.home)

@@ -2,7 +2,7 @@
 //! `whitespace=`), compared with real git on a copy of the same repository: exit status class and the patch text.
 //! Real git is the oracle for meaning only.
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,8 +10,7 @@ use std::process::{Command, Output};
 
 use common::gitfix::{FORMATS, copy_tree};
 
-#[path = "common/oracle.rs"]
-mod oracle;
+use crate::oracle;
 
 const IDENTITY: [(&str, &str); 6] = [
     ("GIT_AUTHOR_NAME", "T"),
@@ -65,7 +64,7 @@ impl Pair {
     }
 
     fn git_in(&self, dir: &Path, args: &[&str]) -> Output {
-        Command::new("git")
+        Command::new(crate::gitsrv::program("git"))
             .args(args)
             .current_dir(dir)
             .env("HOME", &self.home)

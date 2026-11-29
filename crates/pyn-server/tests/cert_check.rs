@@ -1,8 +1,7 @@
 //! The certificate watch: real certificates made with the `openssl` command, probed on a local TLS listener.
 //! The loopback skip is a rule of `Target::from_public_url`; `probe` and `check` take a target directly.
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, WithCred};
 use std::path::Path;
 use std::process::Command;

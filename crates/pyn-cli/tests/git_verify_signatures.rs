@@ -2,8 +2,7 @@
 //! `show --show-signature`, compared with real git on the same repository (exit status class and what the reports
 //! contain), for ssh (real `ssh-keygen`), openpgp (real gpg, skipped when absent) and a scripted gpg for trust rules.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
+use crate::gitsrv;
 
 use std::fs;
 use std::io::Write;
@@ -27,7 +26,7 @@ struct Ran {
 }
 
 fn have(program: &str, flag: &str) -> bool {
-    Command::new(program)
+    Command::new(crate::gitsrv::program(program))
         .arg(flag)
         .stdout(Stdio::null())
         .stderr(Stdio::null())

@@ -1,6 +1,6 @@
 //! Archived git fixtures retain the oracle bytes, repository state and worktree metadata without running git.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -197,7 +197,7 @@ fn extracted_fixtures_are_removed_when_the_process_exits() {
     let tmp = tempfile::tempdir().unwrap();
     let path_file = tmp.path().join("extraction-path");
     let output = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "fixture_cleanup_child"])
+        .args(["--exact", "git_fixtures_archives::fixture_cleanup_child"])
         .env(CLEANUP_PATH_ENV, &path_file)
         .output()
         .unwrap();

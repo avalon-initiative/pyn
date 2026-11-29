@@ -1,6 +1,6 @@
 //! Limits and usage from the command line: opt-in, administrator-set, visible to the owner.
 
-mod common;
+use crate::common;
 
 use common::{cell_rows, start_uninitialised};
 

@@ -68,7 +68,7 @@ impl Rig {
     }
 
     fn git(&self, cwd: &Path, args: &[&str]) -> Out {
-        let mut c = Command::new("git");
+        let mut c = Command::new(crate::gitsrv::program("git"));
         c.args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
             .current_dir(cwd)
             .args(args);

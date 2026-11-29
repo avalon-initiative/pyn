@@ -2,8 +2,7 @@
 //! real `git commit` on an identical repository: the commit object, reflogs, refs, index and exit statuses, never
 //! git's wording. Real git is the oracle in these tests only.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
+use crate::gitsrv;
 
 use std::fs;
 use std::io::Write;

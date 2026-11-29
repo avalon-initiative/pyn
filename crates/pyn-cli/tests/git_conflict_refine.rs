@@ -2,8 +2,7 @@
 //! repositories: the default style splits a conflict where the sides agree for more than three lines and joins conflicts
 //! at most three lines apart; `diff3` and `zdiff3` only differ in how the edges are trimmed. Real git is the oracle.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
+use crate::gitsrv;
 
 use std::fs;
 use std::path::Path;

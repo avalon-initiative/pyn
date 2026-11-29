@@ -4,10 +4,8 @@
 //! oracle in these tests only; wording that differs between the git releases in use (quotes around the terms) is
 //! normalized on both sides.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
-
-mod common;
+use crate::common;
+use crate::gitsrv;
 
 use std::collections::BTreeSet;
 use std::fs;

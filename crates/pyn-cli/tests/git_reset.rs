@@ -2,7 +2,7 @@
 //! status and the refs, `ORIG_HEAD`, merge state, index, work tree and reflogs left behind (never the messages).
 //! Needs `git` on the PATH (tests only).
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -29,7 +29,7 @@ struct Env {
 
 impl Env {
     fn git(&self, cwd: &Path, args: &[&str]) -> Output {
-        Command::new("git")
+        Command::new(crate::gitsrv::program("git"))
             .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
             .args(args)
             .current_dir(cwd)

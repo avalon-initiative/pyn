@@ -1,10 +1,8 @@
 //! The git home's Git LFS client against a local Batch API server: download on smudge, upload before push,
 //! endpoint settings and credentials. Real git only builds the remote repository.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
-#[path = "../../pyn-gittransport/tests/common/lfssrv.rs"]
-mod lfssrv;
+use crate::gitsrv;
+use crate::lfssrv;
 
 use std::fs;
 use std::path::PathBuf;

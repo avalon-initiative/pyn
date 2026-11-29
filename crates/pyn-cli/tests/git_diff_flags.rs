@@ -1,8 +1,7 @@
 //! `pyn diff` and `pyn show` with `--shortstat`, `-w` and `--check` on a git repository compared with real git on the
 //! same repository: output and exit code. Real git is the oracle in these tests only.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
+use crate::gitsrv;
 
 use std::fs;
 use std::path::PathBuf;

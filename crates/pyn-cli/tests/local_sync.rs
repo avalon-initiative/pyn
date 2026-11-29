@@ -1,7 +1,7 @@
 //! `fetch`, `pull` and `push` against a real server with `local_store` on. Real git reads the store as an oracle for
 //! semantics only.
 
-mod common;
+use crate::common;
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -27,7 +27,7 @@ fn store(ws: &Path) -> PathBuf {
 }
 
 fn git(ws: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = Command::new(crate::gitsrv::program("git"))
         .arg("--git-dir")
         .arg(store(ws))
         .args(args)

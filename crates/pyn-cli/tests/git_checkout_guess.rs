@@ -1,8 +1,7 @@
 //! `checkout <name>` and `switch <name>` creating a tracking branch from a remote-tracking one, and `show <rev>:<path>`,
 //! compared with real git on twin repositories by resulting state and exit status class. Needs `git` on the PATH (tests only).
 
-#[path = "common/oracle.rs"]
-mod oracle;
+use crate::oracle;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,7 +10,7 @@ use std::process::{Command, Output};
 use tempfile::{TempDir, tempdir};
 
 fn git(dir: &Path, home: &Path, args: &[&str]) -> Output {
-    Command::new("git")
+    Command::new(crate::gitsrv::program("git"))
         .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
         .args(args)
         .current_dir(dir)

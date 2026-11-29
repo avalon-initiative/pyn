@@ -1,7 +1,7 @@
 //! `pyn locks --watch` against a real server: the stream's changes arrive as lines or JSON documents, and a resume
 //! cursor skips what was already seen.
 
-mod common;
+use crate::common;
 
 use std::io::{BufRead, BufReader};
 use std::process::Child;

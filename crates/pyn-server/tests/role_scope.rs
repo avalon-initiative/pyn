@@ -1,8 +1,7 @@
 //! The role and the locks `GET /v1/repos/{owner}/{name}`, `/v1/explore/repos`, `/v1/users/{user}` and `/v1/me/locks`
 //! show a repository-scoped credential: only what its grant covers, never the owner's standing elsewhere.
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, WithCred};
 use std::sync::Arc;
 

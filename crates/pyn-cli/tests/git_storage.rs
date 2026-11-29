@@ -2,10 +2,8 @@
 //! are compared with the real git on the same repository, and what pyn writes is read back with `git fsck --full` and
 //! `git verify-pack`. Real git is the oracle in these tests only; comparisons are of behaviour, not of git's exact bytes.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
-#[path = "common/oracle.rs"]
-mod oracle;
+use crate::gitsrv;
+use crate::oracle;
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -113,14 +111,14 @@ impl Fx {
     }
 
     fn oracle(&self, args: &[&str]) -> Run {
-        let mut c = Command::new("git");
+        let mut c = Command::new(crate::gitsrv::program("git"));
         c.args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"]);
         self.run(c, args)
     }
 
     /// Git as configured, so `gc.auto` applies.
     fn oracle_auto(&self, args: &[&str]) -> Run {
-        self.run(Command::new("git"), args)
+        self.run(Command::new(crate::gitsrv::program("git")), args)
     }
 
     /// Standard output byte for byte, the exit status, and whether standard error is used.
@@ -1223,7 +1221,7 @@ fn repack_keeps_packs_marked_keep() {
 fn repack_local_leaves_alternate_objects_out() {
     let f = build("sha1");
     let clone = f.root.join("clone");
-    let status = Command::new("git")
+    let status = Command::new(crate::gitsrv::program("git"))
         .args(["clone", "-q", "--shared"])
         .arg(&f.repo)
         .arg(&clone)
@@ -1499,7 +1497,7 @@ fn maintenance_works_on_a_bare_repository() {
     let f = build("sha1");
     leftovers(&f);
     let bare = f.root.join("bare.git");
-    let status = Command::new("git")
+    let status = Command::new(crate::gitsrv::program("git"))
         .args(["clone", "-q", "--bare"])
         .arg(&f.repo)
         .arg(&bare)
@@ -1735,7 +1733,7 @@ fn pack_objects_and_unpack_objects_interoperate_with_git() {
         );
         let target = f.twin("target");
         let fed = {
-            let mut c = Command::new("git");
+            let mut c = Command::new(crate::gitsrv::program("git"));
             c.args(["unpack-objects", "-q"]).current_dir(&target.repo);
             c.env_clear().env("PATH", path_env()).stdin(Stdio::piped());
             let mut child = c.spawn().unwrap();
@@ -1785,7 +1783,7 @@ fn pack_objects_and_unpack_objects_interoperate_with_git() {
         // git's pack read by pyn unpack-objects
         let git_pack = {
             let o = pack_with(
-                Command::new("git"),
+                Command::new(crate::gitsrv::program("git")),
                 "",
                 &["pack-objects", "--stdout", "--revs", "--all"],
             );
@@ -1818,7 +1816,7 @@ fn maintenance_registers_like_git() {
     let tail = |p: &Path| fs::read_to_string(p).unwrap_or_default();
     let with_global = |bin: Option<&str>, args: &[&str]| {
         let mut c = match bin {
-            Some(_) => Command::new("git"),
+            Some(_) => Command::new(crate::gitsrv::program("git")),
             None => Command::new(env!("CARGO_BIN_EXE_pyn")),
         };
         c.args(args)

@@ -1,7 +1,7 @@
 //! The Git LFS Batch client against a local server: endpoint resolution, verified and resumable downloads, uploads,
 //! credentials.
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::Path;

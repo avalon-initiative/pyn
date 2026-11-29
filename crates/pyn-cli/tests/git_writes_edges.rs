@@ -1,7 +1,7 @@
 //! Refusals that must change nothing, what pyn will not write (converted line endings, sparse checkouts), messages,
 //! settings (`core.filemode`, `core.symlinks`, `core.logAllRefUpdates`) and histories the merge cannot handle.
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

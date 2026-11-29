@@ -3,10 +3,8 @@
 //! A seeded random pathspec and tree fuzz checks the matcher against `git ls-files`. Real git is the oracle in these
 //! tests only, and only semantics git 2.43 and newer releases agree on are compared.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
-#[path = "common/oracle.rs"]
-mod oracle;
+use crate::gitsrv;
+use crate::oracle;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -69,7 +67,7 @@ impl Fx {
         args: &[&str],
         env: &[(&str, &str)],
     ) -> Ran {
-        let mut c = Command::new(program);
+        let mut c = Command::new(crate::gitsrv::program(program));
         c.args(args)
             .current_dir(repo.join(cwd))
             .env_clear()
@@ -1041,7 +1039,7 @@ fn name_formats_quote_non_ascii_names_as_git_does() {
 fn a_pathspec_file_is_read_from_standard_input() {
     let fx = build("sha1");
     let run = |program: &Path| {
-        let mut c = Command::new(program);
+        let mut c = Command::new(crate::gitsrv::program(program));
         c.args(["add", "-n", "--pathspec-from-file=-"])
             .current_dir(&fx.repo)
             .env_clear()

@@ -23,7 +23,7 @@ struct Fixture {
 
 impl Fixture {
     fn command(&self, program: &str, cwd: &Path, args: &[&str]) -> Command {
-        let mut cmd = Command::new(program);
+        let mut cmd = Command::new(crate::gitsrv::program(program));
         cmd.args(args)
             .current_dir(cwd)
             .env("HOME", &self.home)

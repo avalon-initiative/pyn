@@ -2,10 +2,8 @@
 //! with the real `git clone` of the same remote: refs, config, index, work tree, reflogs and the exit status. Real git is
 //! the oracle in these tests only; semantics are compared (ids, names, values, modes), never message wording.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
-
-mod common;
+use crate::common;
+use crate::gitsrv;
 
 use std::collections::BTreeMap;
 use std::fs;

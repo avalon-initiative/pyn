@@ -1,7 +1,7 @@
 //! `pyn status -s`, `--porcelain` and `-b` on a pyn server workspace: STAGED maps to the first column and the work
 //! tree state to the second, with git's letters (docs/concepts/git-compatibility.md).
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

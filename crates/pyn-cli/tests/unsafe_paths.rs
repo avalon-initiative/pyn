@@ -3,7 +3,7 @@
 //! a forwarding proxy swaps a stored placeholder path for the unsafe one in the file listing.
 #![cfg(unix)]
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::symlink;

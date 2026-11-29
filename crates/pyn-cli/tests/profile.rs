@@ -1,6 +1,6 @@
 //! `pyn profile` and `pyn whoami` against a real server.
 
-mod common;
+use crate::common;
 
 use common::start_with_accounts;
 

@@ -1,6 +1,6 @@
 //! A reader that goes away early ends a command quietly, as `pyn ... | head` needs.
 
-mod common;
+use crate::common;
 
 use common::start;
 

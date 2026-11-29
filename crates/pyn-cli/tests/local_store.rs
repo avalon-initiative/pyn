@@ -1,7 +1,7 @@
 //! The opt-in partial local store of a pyn server workspace (`local_store`), checked against the server's commit
 //! ids and, as an oracle for the on-disk format only, real git reading the store.
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -23,7 +23,7 @@ fn store(ws: &Path) -> PathBuf {
 }
 
 fn git(ws: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = Command::new(crate::gitsrv::program("git"))
         .arg("--git-dir")
         .arg(store(ws))
         .args(args)
@@ -89,7 +89,7 @@ fn a_local_store_clone_keeps_every_commit_and_tree_but_only_checked_out_blobs() 
     assert!(!first_tree.contains("b.cpp"), "{first_tree}");
 
     let blob = |text: &str| -> String {
-        let out = Command::new("git")
+        let out = Command::new(crate::gitsrv::program("git"))
             .arg("--git-dir")
             .arg(store(&ws))
             .args(["cat-file", "-t", text])

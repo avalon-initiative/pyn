@@ -1,6 +1,6 @@
 //! `pyn verify`: exits 0 and prints nothing when history is intact, else lists every break and exits 1.
 
-mod common;
+use crate::common;
 
 use common::start;
 use pyn_core::{RepoId, RepoPath, RevisionId};

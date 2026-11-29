@@ -1,6 +1,6 @@
 //! `pyn login` and sensitive commands with a second factor, against the in-process server.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

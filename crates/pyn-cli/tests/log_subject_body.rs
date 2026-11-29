@@ -1,7 +1,7 @@
 //! `pyn log` and the one-line views on a pyn server home split a message into a subject and a body (decision #809),
 //! with and without the local store.
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::PathBuf;

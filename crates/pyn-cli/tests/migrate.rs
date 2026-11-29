@@ -1,6 +1,6 @@
 //! `pyn migrate`, the default local clone, and the server capability check for local commits.
 
-mod common;
+use crate::common;
 
 use std::io::{Read, Write};
 use std::net::TcpListener;

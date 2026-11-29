@@ -2,8 +2,7 @@
 //! repository: whitespace modes, hunk layout, `--raw`, prefixes, `--word-diff`, `--color`, `--no-index`, the `--stat`
 //! family and `--dirstat`. Real git is the oracle in these tests only.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
+use crate::gitsrv;
 
 use std::fs;
 use std::path::{Path, PathBuf};
