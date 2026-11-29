@@ -4654,6 +4654,11 @@ async fn a_pull_request_is_opened_discussed_and_merged_through_the_api() {
     )
     .await;
     assert_eq!(r.status(), StatusCode::CONFLICT);
+    let e: api::ErrorBody = body_json(r).await;
+    assert_eq!(
+        (e.code.as_str(), e.pull_request),
+        ("pull_request_exists", Some(1))
+    );
     let r = post(
         format!("{base}/pulls"),
         serde_json::json!({"title": "", "head": "topic"}),
@@ -4672,6 +4677,17 @@ async fn a_pull_request_is_opened_discussed_and_merged_through_the_api() {
     let page: api::PullRequestPage = body_json(r).await;
     assert_eq!(page.pulls.len(), 1);
     assert_eq!((page.pulls[0].comments, page.next_before), (0, None));
+    assert_eq!(page.total, 1);
+    let r = send(
+        &app,
+        "GET",
+        &format!("{base}/pulls?state=merged"),
+        &alice,
+        None,
+    )
+    .await;
+    let page: api::PullRequestPage = body_json(r).await;
+    assert_eq!((page.pulls.len(), page.total), (0, 0));
     let r = send(
         &app,
         "GET",

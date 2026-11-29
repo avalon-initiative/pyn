@@ -11089,7 +11089,7 @@
             }
           },
           "409": {
-            "description": "pull_request_exists: an open one has the same branches",
+            "description": "pull_request_exists: an open one has the same branches; `pull_request` is its number",
             "content": {
               "application/json": {
                 "schema": {
@@ -11844,7 +11844,7 @@
             }
           },
           "409": {
-            "description": "pull_request_not_open for a merged one, pull_request_exists when an open one has the same branches",
+            "description": "pull_request_not_open for a merged one, pull_request_exists when an open one has the same branches (`pull_request` is its number)",
             "content": {
               "application/json": {
                 "schema": {
@@ -17015,6 +17015,15 @@
           },
           "message": {
             "type": "string"
+          },
+          "pull_request": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The number of the open pull request with the same branches; present only with `pull_request_exists`.",
+            "minimum": 0
           }
         }
       },
@@ -19994,7 +20003,8 @@
         "type": "object",
         "required": [
           "pulls",
-          "next_before"
+          "next_before",
+          "total"
         ],
         "properties": {
           "next_before": {
@@ -20012,6 +20022,12 @@
               "$ref": "#/components/schemas/PullRequestSummary"
             },
             "description": "Newest first."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many pull requests match the filter across every page; `before` and `limit` do not change it.",
+            "minimum": 0
           }
         }
       },

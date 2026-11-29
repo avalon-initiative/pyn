@@ -100,6 +100,7 @@ fn refusal(code: &str, message: &str) -> Response {
         code: code.into(),
         message: message.into(),
         blockers: None,
+        pull_request: None,
     };
     let mut res = (StatusCode::SERVICE_UNAVAILABLE, crate::json::Json(body)).into_response();
     res.headers_mut().insert(RETRY_AFTER, HeaderValue::from(1));
