@@ -117,7 +117,7 @@ A `branch` the server does not have is created by the push, atomically with the 
 
 The route is additive: `changesets` and `checkin` remain the direct route (decision #300), and no existing field changed.
 
-`GET /v1/capabilities` needs no credentials and answers `{local_commits: true, version, revision}` on a server with these routes. `version` is the server's release version and `revision` the commit it was built from (null when the build did not record one: `PYN_REVISION` at compile time, set by the Docker `REVISION` build arg and the release binaries). A response without `version` comes from an older server, and the CLI still reads `local_commits` from it. A client checks it before it keeps commits locally (`pyn clone`, `pyn migrate`); a server without the route (404) or with `local_commits` false is too old, and the client refuses with a message to upgrade or opt out. The direct routes stay for the web app and for use without a workspace.
+`GET /v1/capabilities` needs no credentials and answers `{local_commits: true, version, revision, packed_transfer}` on a server with these routes (`packed_transfer` is true on a server with the [packed routes](#packed-transfer)). `version` is the server's release version and `revision` the commit it was built from (null when the build did not record one: `PYN_REVISION` at compile time, set by the Docker `REVISION` build arg and the release binaries). A response without `version` comes from an older server, and the CLI still reads `local_commits` from it. A client checks it before it keeps commits locally (`pyn clone`, `pyn migrate`); a server without the route (404) or with `local_commits` false is too old, and the client refuses with a message to upgrade or opt out. The direct routes stay for the web app and for use without a workspace.
 
 Errors, as `{code, message}`: `not_fast_forward` (409), `lock_required` and `lock_held` (409), `stale_base` (409),
 `storage_limit_reached` (409), `push_invalid` (400, an id that does not hash, bytes that are not a git object, a missing tree, a merge of a commit the
@@ -159,6 +159,41 @@ commit the previous one sent, so its work follows the commits still to send rath
 at most 1,000,000 commits; a larger walk is `invalid_request`.
 
 The route is additive and nothing existing changed.
+
+### Packed transfer
+
+Decision #1545 (provisional): the same push and fetch as one streamed, compressed body each, so a repository with many
+small files costs a handful of requests instead of one per file. A server that has the routes says so with
+`packed_transfer: true` in `GET /v1/capabilities`; the JSON routes above are unchanged and stay for clients that do not
+speak it.
+
+A **pack** (`application/x-pyn-pack`, crate `pyn-pack`) is the bytes `PYNPACK` and a version byte (1), then one zstd stream
+of frames: a kind byte, a 32-byte id, a little-endian `u32` length and the body; a zero kind byte ends it. The kinds are
+`commit`, `tree` and `blob` (git bodies under their SHA-256 git id), `chunk` (a piece of a large file under the raw SHA-256
+of its bytes), `assemble` (a large file's blob id, its body the ordered chunk digests) and `meta` (JSON, under the SHA-256
+of its body). Every frame is checked against its id as it is read, as the JSON routes check theirs; a pack cut short,
+without its end marker or with anything after it, is refused. Readers hold one frame at a time.
+
+`POST /v1/repos/{owner}/{name}/push/packed?branch=` takes a pack of blobs (the CLI sends those at or under 1 MiB),
+chunks, assemblies, trees and commits, and answers as `POST .../push` does. It needs the `checkin` permission, checked
+before the body is read, and counts as an upload like `PUT .../objects` (the same upload slots, unreferenced-upload and
+storage limits). Blobs and chunks are stored as they arrive and an assembly is made when its frame arrives, its blob id
+compared with the frame's (`push_invalid` when they differ); then the commits and trees are applied as one push with
+every check of the push route: the whole push is accepted or refused, and a refusal leaves no commit, revision or branch
+move behind (content already stored stays unreferenced, as after a refused JSON push). Errors are the push route's, plus
+`invalid_request` (400) for a body that is not a pack, is cut short or malformed, or has a `meta` frame, `push_invalid`
+(400) for a frame that does not hash to its id, and `object_too_large` (413) for a frame over 16 MiB or commits and trees
+over 64 MiB in all.
+
+`POST /v1/repos/{owner}/{name}/fetch/packed` follows the fetch route's read access and takes JSON
+`{branches?, haves?, blobs_at?, blobs_since?}`. `branches` and `haves` work as in a fetch. The answer is one pack: a `meta`
+frame first, `{refs, blobs_at}`, with each wanted branch's head; then every missing commit, parents first, each after the
+trees it adds; then, when `blobs_at` names a wanted branch or a commit, the blobs of its files at or under 1 MiB that the
+commit `blobs_since` (one the client has checked out; ignored when unknown) does not hold at the same path. Larger files
+are left to `GET .../objects/{id}` and `.../content`. Pointers are not in the pack. The whole walk is one response,
+pinned to the heads of the first page, and streamed; an error after the answer has started cuts the body short, so the
+client sees a truncated pack rather than a complete one. Errors before it starts are the fetch route's, and
+`commit_not_found` (404) for a `blobs_at` that is neither a wanted branch nor a commit.
 
 ### Reading a blob by id
 
@@ -243,6 +278,10 @@ In a workspace with local commits, the default ([workspace](workspace.md#the-loc
 (decision #300); in a workspace cloned with `--no-local-store` they are unchanged (`fetch` and `pull` run `pyn update`, `push`
 says there is nothing to push).
 
+- On a server that offers [packed transfer](#packed-transfer) the commands below use the packed routes, and the JSON routes
+  otherwise; what they store and print is the same. `pyn clone` with a local store then takes one packed fetch of every
+  commit and tree with the blobs of the files at or under 1 MiB at the commit it checks out, writes those files from the
+  store, and downloads the larger ones four at a time.
 - `pyn fetch` sends the remote-tracking tips as the haves and stores the commits and trees of each page, for every branch of the server. Every commit and
   tree body is hashed and must equal the id it came with, and a commit's tree and parents must already be stored: on any
   mismatch the whole answer is refused (`... does not match its content`) and the remote-tracking ref does not move. It then
@@ -266,7 +305,8 @@ says there is nothing to push).
   `--no-rebase` mean merge; `--abort`, `--continue` and `--skip` conclude a pull in progress; other options are usage errors.
 - `pyn push` first uploads every blob the unpublished commits added or changed through the chunked object routes (not the ones
   a merge took from the fetched side), then sends the commits and the trees they need in one `POST .../push`, merge commits
-  included. The local history must contain the fetched tip, else `non-fast-forward`; a merge may only merge in commits the
+  included. With packed transfer the blobs at or under 1 MiB, the trees and the commits go in one `POST .../push/packed`;
+  a larger file's missing chunks are uploaded first, four at a time, and the pack carries its assembly. The local history must contain the fetched tip, else `non-fast-forward`; a merge may only merge in commits the
   server already has. It is accepted or refused whole. On success the
   remote-tracking ref moves to the new head, so the commits are no longer unpublished; the files take the revisions the server
   made, and exclusive files go read-only again (a deleted path leaves the workspace's state). A commit that deletes a path or

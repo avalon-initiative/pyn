@@ -2359,6 +2359,7 @@ dependencies = [
  "pyn-hash",
  "pyn-merge",
  "pyn-object",
+ "pyn-pack",
  "pyn-postgres",
  "pyn-proto",
  "pyn-s3",
@@ -2536,6 +2537,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pyn-pack"
+version = "0.3.0"
+dependencies = [
+ "pyn-object",
+ "sha2 0.11.1",
+ "thiserror",
+ "zstd",
+]
+
+[[package]]
 name = "pyn-postgres"
 version = "0.3.0"
 dependencies = [
@@ -2605,6 +2616,7 @@ dependencies = [
  "pyn-fs",
  "pyn-object",
  "pyn-oidc",
+ "pyn-pack",
  "pyn-postgres",
  "pyn-proto",
  "pyn-s3",
@@ -2627,6 +2639,7 @@ dependencies = [
  "tracing-subscriber",
  "utoipa",
  "zip",
+ "zstd",
 ]
 
 [[package]]

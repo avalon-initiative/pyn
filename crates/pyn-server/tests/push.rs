@@ -1530,3 +1530,425 @@ async fn a_merge_commit_naming_an_unknown_parent_or_three_parents_is_refused() {
     );
     assert_eq!(commit_count(&w).await, 1);
 }
+
+fn pack(build: impl FnOnce(&mut pyn_pack::PackWriter<Vec<u8>>)) -> Vec<u8> {
+    let mut w = pyn_pack::PackWriter::new(Vec::new()).unwrap();
+    build(&mut w);
+    w.finish().unwrap()
+}
+
+/// A packed push of `blobs` and the commits with their trees.
+fn packed(blobs: &[&str], parts: &[&Built]) -> Vec<u8> {
+    use pyn_pack::FrameKind;
+    pack(|w| {
+        for b in blobs {
+            w.object(FrameKind::Blob, b.as_bytes()).unwrap();
+        }
+        for part in parts {
+            for (_, tree) in &part.trees {
+                w.object(FrameKind::Tree, tree).unwrap();
+            }
+            w.object(FrameKind::Commit, &part.raw).unwrap();
+        }
+    })
+}
+
+fn blob_id(text: &[u8]) -> ObjectId {
+    hash_object(Algorithm::Sha256, Kind::Blob, text).unwrap()
+}
+
+async fn send_bytes(w: &World, token: &str, uri: &str, body: Vec<u8>) -> Reply {
+    let req = Request::post(uri)
+        .cred(&Cred::bearer(token))
+        .header("content-type", pyn_pack::CONTENT_TYPE)
+        .body(Body::from(body))
+        .unwrap();
+    let r = w.app.clone().oneshot(req).await.unwrap();
+    let (parts, body) = r.into_parts();
+    Reply {
+        status: parts.status,
+        headers: parts.headers,
+        body: body.collect().await.unwrap().to_bytes().to_vec(),
+    }
+}
+
+async fn push_packed(w: &World, token: &str, body: Vec<u8>) -> Reply {
+    send_bytes(w, token, "/v1/repos/alice/game/push/packed", body).await
+}
+
+async fn fetch_packed(w: &World, token: &str, body: serde_json::Value) -> Reply {
+    send(
+        &w.app,
+        "POST",
+        "/v1/repos/alice/game/fetch/packed",
+        token,
+        None,
+        Some(body),
+    )
+    .await
+}
+
+fn frames(r: &Reply) -> (api::PackedFetchMeta, Vec<pyn_pack::Frame>) {
+    assert_eq!(
+        r.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    assert_eq!(r.headers["content-type"], pyn_pack::CONTENT_TYPE);
+    let mut all: Vec<_> = pyn_pack::PackReader::new(r.body.as_slice(), 1 << 30)
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let meta = all.remove(0);
+    assert_eq!(meta.kind, pyn_pack::FrameKind::Meta);
+    (serde_json::from_slice(&meta.body).unwrap(), all)
+}
+
+fn of_kind(frames: &[pyn_pack::Frame], kind: pyn_pack::FrameKind) -> Vec<ObjectId> {
+    frames
+        .iter()
+        .filter(|f| f.kind == kind)
+        .map(|f| f.object_id())
+        .collect()
+}
+
+#[tokio::test]
+async fn the_capabilities_advertise_packed_transfer() {
+    let w = world().await;
+    let req = Request::get("/v1/capabilities")
+        .body(Body::empty())
+        .unwrap();
+    let r = w.app.clone().oneshot(req).await.unwrap();
+    let bytes = r.into_body().collect().await.unwrap().to_bytes();
+    let caps: api::ServerCapabilities = serde_json::from_slice(&bytes).unwrap();
+    assert!(caps.packed_transfer);
+}
+
+#[tokio::test]
+async fn a_packed_push_stores_its_blobs_and_lands_its_commits_as_one_push() {
+    let w = world().await;
+    let first = build(
+        &BTreeMap::from([("Source/a.txt", blob_id(b"alpha"))]),
+        None,
+        "first",
+        1,
+    );
+    let second = build(
+        &BTreeMap::from([
+            ("Source/a.txt", blob_id(b"alpha")),
+            ("Docs/b.txt", blob_id(b"beta")),
+        ]),
+        Some(first.id),
+        "second",
+        2,
+    );
+    let r = push_packed(&w, &w.bob, packed(&["alpha", "beta"], &[&first, &second])).await;
+    assert_eq!(
+        r.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    let done: api::PushResponse = r.json();
+    assert_eq!(done.head, second.id.to_hex());
+    assert_eq!(done.revisions.len(), 2);
+    assert!(done.revisions.iter().all(|r| r.author == "bob"));
+    let r = send(
+        &w.app,
+        "GET",
+        &format!("/v1/repos/alice/game/objects/{}", blob_id(b"beta").to_hex()),
+        &w.rita,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(r.body, b"beta");
+
+    let third = build(
+        &BTreeMap::from([("Source/a.txt", blob_id(b"gamma"))]),
+        Some(second.id),
+        "third",
+        3,
+    );
+    let r = send_bytes(
+        &w,
+        &w.bob,
+        "/v1/repos/alice/game/push/packed?branch=side",
+        packed(&["gamma"], &[&third]),
+    )
+    .await;
+    let side: api::PushResponse = r.json();
+    assert!(side.created);
+    assert_eq!(side.branch, "side");
+}
+
+#[tokio::test]
+async fn a_packed_push_assembles_a_large_file_from_its_chunks() {
+    use pyn_pack::FrameKind;
+    use sha2::Digest;
+    let w = world().await;
+    let mut seed = 1546u64;
+    let content: Vec<u8> = (0..6_000_000)
+        .map(|_| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 56) as u8
+        })
+        .collect();
+    let mut chunks = Vec::new();
+    let mut rest = content.as_slice();
+    while !rest.is_empty() {
+        let (piece, tail) = rest.split_at(pyn_chunk::cut_point(rest));
+        chunks.push(piece.to_vec());
+        rest = tail;
+    }
+    assert!(chunks.len() > 1);
+    let digests: Vec<ObjectId> = chunks
+        .iter()
+        .map(|c| ObjectId::from_bytes(Algorithm::Sha256, &sha2::Sha256::digest(c)).unwrap())
+        .collect();
+    let id = blob_id(&content);
+    let commit = build(&BTreeMap::from([("Source/big.bin", id)]), None, "big", 1);
+    let body = |assemble_as: ObjectId| {
+        pack(|w| {
+            for c in &chunks {
+                w.object(FrameKind::Chunk, c).unwrap();
+            }
+            w.assemble(&assemble_as, &digests).unwrap();
+            for (_, tree) in &commit.trees {
+                w.object(FrameKind::Tree, tree).unwrap();
+            }
+            w.object(FrameKind::Commit, &commit.raw).unwrap();
+        })
+    };
+    let r = push_packed(&w, &w.bob, body(blob_id(b"other"))).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::BAD_REQUEST, "push_invalid")
+    );
+    assert_eq!(commit_count(&w).await, 0);
+
+    let r = push_packed(&w, &w.bob, body(id)).await;
+    assert_eq!(
+        r.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    let r = send(
+        &w.app,
+        "GET",
+        &format!("/v1/repos/alice/game/objects/{}", id.to_hex()),
+        &w.rita,
+        None,
+        None,
+    )
+    .await;
+    assert!(r.body == content);
+}
+
+#[tokio::test]
+async fn a_packed_push_is_refused_whole_for_a_bad_frame_a_bad_body_or_the_usual_checks() {
+    use pyn_pack::FrameKind;
+    let w = world().await;
+    let commit = build(
+        &BTreeMap::from([("Source/a.txt", blob_id(b"alpha"))]),
+        None,
+        "first",
+        1,
+    );
+    let r = push_packed(&w, &w.bob, b"{\"commits\": []}".to_vec()).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::BAD_REQUEST, "invalid_request")
+    );
+    let mut cut = packed(&["alpha"], &[&commit]);
+    cut.truncate(cut.len() - 4);
+    let r = push_packed(&w, &w.bob, cut).await;
+    assert_eq!(r.code(), "invalid_request");
+    let r = push_packed(&w, &w.bob, packed(&[], &[&commit])).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::BAD_REQUEST, "object_missing")
+    );
+    let r = push_packed(
+        &w,
+        &w.bob,
+        pack(|w| {
+            w.object(FrameKind::Meta, b"{}").unwrap();
+        }),
+    )
+    .await;
+    assert_eq!(r.code(), "invalid_request");
+    let r = push_packed(&w, &w.rita, packed(&["alpha"], &[&commit])).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "forbidden")
+    );
+    assert_eq!(commit_count(&w).await, 0);
+
+    let map = build(
+        &BTreeMap::from([("Content/x.umap", blob_id(b"map"))]),
+        None,
+        "map",
+        1,
+    );
+    let r = push_packed(&w, &w.bob, packed(&["map"], &[&map])).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::CONFLICT, "lock_required")
+    );
+    assert_eq!(commit_count(&w).await, 0);
+
+    assert_eq!(
+        push_packed(&w, &w.bob, packed(&["alpha"], &[&commit]))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let stale = build(
+        &BTreeMap::from([("Source/a.txt", blob_id(b"beta"))]),
+        None,
+        "again",
+        2,
+    );
+    let r = push_packed(&w, &w.bob, packed(&["beta"], &[&stale])).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.code());
+    assert_eq!(commit_count(&w).await, 1);
+}
+
+#[tokio::test]
+async fn a_frame_that_does_not_hash_to_its_id_is_push_invalid() {
+    let w = world().await;
+    let mut body = packed(&["alpha"], &[]);
+    let mut raw = zstd::decode_all(&body[8..]).unwrap();
+    let at = raw.len() - 2;
+    raw[at] ^= 1;
+    body.truncate(8);
+    body.extend(zstd::encode_all(raw.as_slice(), 3).unwrap());
+    let r = push_packed(&w, &w.bob, body).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::BAD_REQUEST, "push_invalid")
+    );
+}
+
+#[tokio::test]
+async fn a_packed_push_body_is_not_read_before_the_caller_is_authorized() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let w = world().await;
+    for (token, want) in [
+        ("pyn_unknown", StatusCode::UNAUTHORIZED),
+        (w.rita.as_str(), StatusCode::FORBIDDEN),
+    ] {
+        let polled = Arc::new(AtomicBool::new(false));
+        let req = Request::post("/v1/repos/alice/game/push/packed")
+            .cred(&Cred::bearer(token))
+            .body(watched_body(polled.clone()))
+            .unwrap();
+        let r = w.app.clone().oneshot(req).await.unwrap();
+        assert_eq!(r.status(), want, "{token}");
+        assert!(!polled.load(Ordering::SeqCst), "{token}: body read");
+    }
+}
+
+#[tokio::test]
+async fn a_packed_fetch_sends_trees_before_commits_and_the_blobs_a_client_lacks() {
+    use pyn_pack::FrameKind;
+    let w = world().await;
+    let (first, second) = two_commits(&w).await;
+    let big: Vec<u8> = vec![b'x'; pyn_chunk::SMALL_OBJECT + 1];
+    let big_id = upload(&w, std::str::from_utf8(&big).unwrap()).await;
+    let third = build(
+        &BTreeMap::from([
+            ("Source/a.txt", blob_id(b"gamma")),
+            ("Docs/b.txt", blob_id(b"beta")),
+            ("Docs/big.bin", big_id),
+        ]),
+        Some(second.id),
+        "third",
+        3,
+    );
+    assert_eq!(
+        push(&w, &w.bob, push_body(&[&third])).await.status,
+        StatusCode::OK
+    );
+
+    let (meta, all) = frames(&fetch_packed(&w, &w.rita, json!({"blobs_at": "main"})).await);
+    assert_eq!(meta.refs.len(), 1);
+    assert_eq!(meta.refs[0].head, Some(third.id.to_hex()));
+    assert_eq!(meta.blobs_at, Some(third.id.to_hex()));
+    assert_eq!(
+        of_kind(&all, FrameKind::Commit),
+        [first.id, second.id, third.id]
+    );
+    let first_commit = all
+        .iter()
+        .position(|f| f.kind == FrameKind::Commit)
+        .unwrap();
+    assert!(
+        all[..first_commit]
+            .iter()
+            .all(|f| f.kind == FrameKind::Tree)
+    );
+    let mut blobs = of_kind(&all, FrameKind::Blob);
+    blobs.sort_by_key(|b| b.to_hex());
+    let mut want = vec![blob_id(b"gamma"), blob_id(b"beta")];
+    want.sort_by_key(|b| b.to_hex());
+    assert_eq!(blobs, want, "the large file is left for the object route");
+    let last_commit = all
+        .iter()
+        .rposition(|f| f.kind == FrameKind::Commit)
+        .unwrap();
+    assert!(
+        all[last_commit + 1..]
+            .iter()
+            .all(|f| f.kind == FrameKind::Blob)
+    );
+
+    let (_, all) = frames(
+        &fetch_packed(
+            &w,
+            &w.rita,
+            json!({"haves": [second.id.to_hex()], "blobs_at": third.id.to_hex(), "blobs_since": first.id.to_hex()}),
+        )
+        .await,
+    );
+    assert_eq!(of_kind(&all, FrameKind::Commit), [third.id]);
+    assert_eq!(of_kind(&all, FrameKind::Blob), [blob_id(b"gamma")]);
+    let (_, all) = frames(
+        &fetch_packed(
+            &w,
+            &w.rita,
+            json!({"haves": [third.id.to_hex()], "blobs_at": "main", "blobs_since": second.id.to_hex()}),
+        )
+        .await,
+    );
+    assert!(all.is_empty(), "{all:?}");
+
+    let (_, all) = frames(&fetch_packed(&w, &w.rita, json!({"haves": [third.id.to_hex()]})).await);
+    assert!(all.is_empty());
+    let r = fetch_packed(&w, &w.rita, json!({"branches": ["nope"]})).await;
+    assert_eq!(r.code(), "branch_not_found");
+    let r = fetch_packed(&w, &w.rita, json!({"blobs_at": "nope"})).await;
+    assert_eq!(r.code(), "commit_not_found");
+}
+
+#[tokio::test]
+async fn a_packed_fetch_follows_the_repositorys_read_access() {
+    let w = world().await;
+    two_commits(&w).await;
+    let req = Request::post("/v1/repos/alice/game/fetch/packed")
+        .header("content-type", "application/json")
+        .body(Body::from("{}"))
+        .unwrap();
+    let r = w.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    let eve = sign_up(&w.app, "eve").await;
+    assert_eq!(
+        fetch_packed(&w, &eve, json!({})).await.status,
+        StatusCode::NOT_FOUND
+    );
+}

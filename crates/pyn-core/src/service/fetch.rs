@@ -246,6 +246,52 @@ impl RepoService {
         Ok(out)
     }
 
+    /// The blobs of commit `at`'s files that commit `since` does not hold at the same path, each once. An unknown
+    /// `since` leaves nothing out.
+    pub async fn blobs_between(
+        &self,
+        at: &ObjectId,
+        since: Option<&ObjectId>,
+    ) -> Result<Vec<ObjectId>> {
+        let root = self.get_commit(at).await?.tree;
+        let old_root = match since {
+            Some(id) => self.meta.get_commit(&self.repo, id).await?.map(|c| c.tree),
+            None => None,
+        };
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        let mut stack = vec![(root, old_root)];
+        while let Some((tree, against)) = stack.pop() {
+            if against == Some(tree) {
+                continue;
+            }
+            let entries = parse_tree(REPO_ALGORITHM, &self.tree_body(&tree).await?)
+                .map_err(|e| PynError::Storage(format!("tree {tree}: {e}")))?;
+            let old = match against {
+                Some(id) => parse_tree(REPO_ALGORITHM, &self.tree_body(&id).await?)
+                    .map_err(|e| PynError::Storage(format!("tree {id}: {e}")))?,
+                None => Vec::new(),
+            };
+            let old: HashMap<&[u8], (bool, ObjectId)> = old
+                .iter()
+                .map(|o| (o.name.as_slice(), (o.mode.is_tree(), o.id)))
+                .collect();
+            for e in &entries {
+                let before = old.get(e.name.as_slice()).copied();
+                if e.mode.is_tree() {
+                    let before = before.filter(|(tree, _)| *tree).map(|(_, id)| id);
+                    stack.push((e.id, before));
+                } else if e.mode != pyn_object::FileMode::Gitlink
+                    && before != Some((false, e.id))
+                    && seen.insert(e.id)
+                {
+                    out.push(e.id);
+                }
+            }
+        }
+        Ok(out)
+    }
+
     async fn tree_body(&self, id: &ObjectId) -> Result<Vec<u8>> {
         self.meta
             .get_tree(&self.repo, id)
