@@ -7,14 +7,19 @@ use anyhow::{Context, Result, bail};
 use pyn_proto as api;
 
 use crate::backend::Backend;
+use crate::client::Api;
 use crate::local_commit::{Change, Unpublished};
 use crate::local_store::LocalStore;
+use crate::local_store::parse_id;
 use crate::localfile;
 use crate::short_status::{self, Format, Row};
 use crate::snapshot::short;
 use crate::staging;
 use crate::table;
 use crate::workspace::{FileState, Settings, Workspace, set_read_only};
+use crate::{packed, transfer, workspace};
+use pyn_gitwork::Pathspec;
+use pyn_object::Kind;
 
 pub fn mode_name(mode: api::Mode) -> &'static str {
     match mode {
@@ -61,8 +66,19 @@ pub fn fetch(
     let target = ws.dest_with_parents(&entry.path)?;
     set_read_only(&target, false)?;
     let (_, hash) = backend.download(&entry.path, Some(revision), &target)?;
-    localfile::apply(&target, &entry.path, entry.file_mode)?;
-    set_read_only(&target, wants_read_only(ws, entry, me))?;
+    placed(ws, entry, &target, (revision, hash), me)
+}
+
+/// The state of a file just written to `target`, once its mode and read-only bit are applied.
+fn placed(
+    ws: &Workspace,
+    entry: &api::FileEntry,
+    target: &Path,
+    (revision, hash): (u64, String),
+    me: &str,
+) -> Result<FileState> {
+    localfile::apply(target, &entry.path, entry.file_mode)?;
+    set_read_only(target, wants_read_only(ws, entry, me))?;
     Ok(FileState {
         revision,
         hash,
@@ -142,16 +158,32 @@ pub fn clone_into(
         ws.remember_exclusive_read_only(on)?;
     }
     let me = backend.whoami()?;
-    let mut state = BTreeMap::new();
-    for entry in entries {
-        let Some(revision) = entry.revision else {
-            continue;
-        };
-        state.insert(
-            entry.path.clone(),
-            fetch(backend, &ws, &entry, revision, &me)?,
-        );
-    }
+    let packed = match backend.pyn_server("clone") {
+        Ok(api) if local_store && packed::offered(api) => Some(api),
+        _ => None,
+    };
+    let state = match packed {
+        Some(api) => {
+            let at = match commit {
+                Some(c) => Some(c.to_string()),
+                None => backend.head_commit()?,
+            };
+            clone_packed(api, &ws, &entries, at, &me)?
+        }
+        None => {
+            let mut state = BTreeMap::new();
+            for entry in entries {
+                let Some(revision) = entry.revision else {
+                    continue;
+                };
+                state.insert(
+                    entry.path.clone(),
+                    fetch(backend, &ws, &entry, revision, &me)?,
+                );
+            }
+            state
+        }
+    };
     ws.save_state(&state)?;
     crate::local_store::refresh(backend, &ws)?;
     let at = commit.map_or(String::new(), |c| format!(" at {}", short(c)));
@@ -161,6 +193,71 @@ pub fn clone_into(
         root.display()
     );
     Ok(())
+}
+
+/// Clone with packed transfer: one pack brings every commit and tree and the small files at commit `at` into the
+/// store, and the larger files download in parallel.
+fn clone_packed(
+    api: &Api,
+    ws: &Workspace,
+    entries: &[api::FileEntry],
+    at: Option<String>,
+    me: &str,
+) -> Result<BTreeMap<String, FileState>> {
+    let branch = crate::branch::name(Some(ws));
+    let store = LocalStore::open_or_create(ws, &branch)?;
+    let (heads, at) = store.fetch_packed(
+        api,
+        &api::PackedFetchRequest {
+            branches: Vec::new(),
+            haves: Vec::new(),
+            blobs_at: at,
+            blobs_since: None,
+        },
+    )?;
+    store.move_fetched(heads, &branch)?;
+    let at = at.map(|a| parse_id(&a)).transpose()?;
+    let files = store
+        .repo()
+        .flatten(store.tree_of(at)?.as_ref(), &Pathspec::default())?;
+    let objects = store.repo().objects();
+    let mut state = BTreeMap::new();
+    let mut large = Vec::new();
+    for entry in entries {
+        let Some(revision) = entry.revision else {
+            continue;
+        };
+        let found = match files.get(entry.path.as_bytes()) {
+            Some(file) => objects.read_opt(&file.id)?,
+            None => None,
+        };
+        let Some(found) = found.filter(|f| f.kind == Kind::Blob) else {
+            large.push((entry, revision));
+            continue;
+        };
+        let target = ws.dest_with_parents(&entry.path)?;
+        set_read_only(&target, false)?;
+        std::fs::write(&target, &found.data)
+            .with_context(|| format!("writing {}", target.display()))?;
+        let hash = workspace::hash_of(&found.data);
+        state.insert(
+            entry.path.clone(),
+            placed(ws, entry, &target, (revision, hash), me)?,
+        );
+    }
+    let done = std::sync::Mutex::new(Vec::new());
+    packed::in_parallel(&large, |(entry, revision)| {
+        let target = ws.dest_with_parents(&entry.path)?;
+        set_read_only(&target, false)?;
+        let (_, hash) = transfer::download(api, &entry.path, Some(*revision), &target)?;
+        let file = placed(ws, entry, &target, (*revision, hash), me)?;
+        done.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((entry.path.clone(), file));
+        Ok(())
+    })?;
+    state.extend(done.into_inner().unwrap_or_else(|e| e.into_inner()));
+    Ok(state)
 }
 
 /// "7h 59m", "2d 3h" or "<1m" until `expires_at`; "expired" once past.
@@ -729,27 +826,49 @@ pub fn after_commit(
     hash: &str,
     file_mode: api::FileMode,
 ) -> Result<()> {
+    after_commits(backend, ws, &[(path, revision, hash, file_mode)])
+}
+
+/// `after_commit` for many paths, reading and writing the workspace state once.
+pub fn after_commits(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    revisions: &[(&str, u64, &str, api::FileMode)],
+) -> Result<()> {
     let mut state = ws.load_state()?;
-    let mode = match state.get(path) {
-        Some(k) => k.mode.clone(),
-        None => backend
-            .list_files()?
-            .into_iter()
-            .find(|e| e.path == path)
-            .map_or_else(|| "shared".to_string(), |e| mode_name(e.mode).to_string()),
-    };
-    if mode == "exclusive" {
-        ws.lock_down(&ws.dest(path)?)?;
+    let mut listed: Option<BTreeMap<String, api::Mode>> = None;
+    for &(path, revision, hash, file_mode) in revisions {
+        let mode = match state.get(path) {
+            Some(k) => k.mode.clone(),
+            None => {
+                let listed = match &mut listed {
+                    Some(listed) => listed,
+                    None => listed.insert(
+                        backend
+                            .list_files()?
+                            .into_iter()
+                            .map(|e| (e.path, e.mode))
+                            .collect(),
+                    ),
+                };
+                listed
+                    .get(path)
+                    .map_or_else(|| "shared".to_string(), |m| mode_name(*m).to_string())
+            }
+        };
+        if mode == "exclusive" {
+            ws.lock_down(&ws.dest(path)?)?;
+        }
+        state.insert(
+            path.to_string(),
+            FileState {
+                revision,
+                hash: hash.to_string(),
+                legacy: false,
+                mode,
+                file_mode,
+            },
+        );
     }
-    state.insert(
-        path.to_string(),
-        FileState {
-            revision,
-            hash: hash.to_string(),
-            legacy: false,
-            mode,
-            file_mode,
-        },
-    );
     ws.save_state(&state)
 }

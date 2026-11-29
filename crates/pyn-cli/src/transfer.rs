@@ -43,8 +43,8 @@ pub fn upload_bytes(api: &Api, bytes: Vec<u8>) -> Result<String> {
     Ok(stored)
 }
 
-/// Cuts the file into chunks, reading it once, and returns them with the file's blob id.
-fn pieces_of(file: &mut File, len: u64) -> Result<(Vec<Piece>, String)> {
+/// Cuts the content into chunks, reading it once, and returns them with its blob id.
+fn pieces_of(file: &mut impl Read, len: u64) -> Result<(Vec<Piece>, String)> {
     let mut whole = ObjectHasher::blob(Algorithm::Sha256, len);
     let mut pieces = Vec::new();
     let mut buf: Vec<u8> = Vec::new();
@@ -90,6 +90,37 @@ fn missing(api: &Api, hashes: &[&str]) -> Result<HashSet<String>> {
     Ok(out)
 }
 
+/// Uploads the chunks the server lacks, several at once; `read` gives a chunk's bytes.
+fn upload_pieces(
+    api: &Api,
+    pieces: &[Piece],
+    read: impl Fn(&Piece) -> Result<Vec<u8>> + Sync,
+) -> Result<()> {
+    let hashes: Vec<&str> = pieces.iter().map(|p| p.hash.as_str()).collect();
+    let mut need = missing(api, &hashes)?;
+    let todo: Vec<&Piece> = pieces.iter().filter(|p| need.remove(&p.hash)).collect();
+    crate::packed::in_parallel(&todo, |piece| {
+        let stored = put_bytes(api, "/objects/chunk", read(piece)?)?;
+        if stored != piece.hash {
+            bail!(
+                "the server stored a chunk as {stored}, expected {}",
+                piece.hash
+            );
+        }
+        Ok(())
+    })
+}
+
+/// Uploads the chunks of `bytes` the server lacks and returns every chunk's digest in order, for an assembly.
+pub fn upload_chunks(api: &Api, bytes: &[u8]) -> Result<(Vec<String>, String)> {
+    let (pieces, id) = pieces_of(&mut &bytes[..], bytes.len() as u64)?;
+    upload_pieces(api, &pieces, |piece| {
+        let at = piece.offset as usize;
+        Ok(bytes[at..at + piece.len].to_vec())
+    })?;
+    Ok((pieces.into_iter().map(|p| p.hash).collect(), id))
+}
+
 /// Uploads `path` and returns its blob id. Small files go up whole; larger ones go up as chunks and only the
 /// chunks the server lacks are sent, so repeating a failed upload continues where it stopped.
 pub fn upload_file(api: &Api, path: &Path) -> Result<String> {
@@ -109,23 +140,14 @@ pub fn upload_file(api: &Api, path: &Path) -> Result<String> {
         return Ok(stored);
     }
     let (pieces, expected) = pieces_of(&mut file, len)?;
-    let hashes: Vec<&str> = pieces.iter().map(|p| p.hash.as_str()).collect();
-    let mut need = missing(api, &hashes)?;
-    for piece in &pieces {
-        if !need.remove(&piece.hash) {
-            continue;
-        }
+    drop(file);
+    upload_pieces(api, &pieces, |piece| {
+        let mut file = File::open(path).with_context(|| format!("reading {}", path.display()))?;
         file.seek(SeekFrom::Start(piece.offset))?;
         let mut bytes = vec![0u8; piece.len];
         file.read_exact(&mut bytes)?;
-        let stored = put_bytes(api, "/objects/chunk", bytes)?;
-        if stored != piece.hash {
-            bail!(
-                "the server stored a chunk as {stored}, expected {}",
-                piece.hash
-            );
-        }
-    }
+        Ok(bytes)
+    })?;
     let body = api::AssembleObjectRequest {
         chunks: pieces.iter().map(|p| p.hash.clone()).collect(),
     };

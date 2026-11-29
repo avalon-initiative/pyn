@@ -52,6 +52,7 @@ mod migrate;
 mod mv_plan;
 mod no_index;
 mod org_settings;
+mod packed;
 mod pathspec;
 mod policy;
 mod policy_lint;

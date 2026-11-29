@@ -54,8 +54,10 @@ Over HTTP a client can send a large file as chunks (decision #76: plain HTTP, no
 
 Repeating the sequence after a failure uploads only what is still missing. `GET .../content` sends `X-Pyn-Content` (the
 content's blob id) and honours `Range`, so the CLI downloads through a `.pyn-part` file, continues a partial one with a `Range`
-request, verifies the blob id, and only then moves the file into place. Files at or under 1 MiB use the single `PUT`. Parallel
-chunk transfer is not done yet.
+request, verifies the blob id, and only then moves the file into place. Files at or under 1 MiB use the single `PUT`. The CLI
+uploads the missing chunks of a file four at a time, and a clone downloads the files over 1 MiB four at a time. With
+[packed transfer](commits.md#packed-transfer) files at or under 1 MiB travel inside the pack instead, and a large file's
+assembly is a frame of the packed push rather than its own request; its chunks still go up through `PUT .../objects/chunk`.
 
 ## Per-repository visibility
 

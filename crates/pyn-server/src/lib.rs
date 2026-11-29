@@ -53,6 +53,7 @@ mod org_api;
 mod org_settings_api;
 pub mod origin;
 mod owner_path;
+mod pack_api;
 mod passkeys_api;
 pub mod passwords;
 mod profile_api;
@@ -351,6 +352,8 @@ struct RepoAddress {
         pulls_api::merge_pull,
         push_api::push,
         push_api::fetch,
+        pack_api::push_packed,
+        pack_api::fetch_packed,
         push_api::get_object
     ),
     components(schemas(
@@ -398,6 +401,8 @@ struct RepoAddress {
         api::FetchRef,
         api::FetchCommit,
         api::FetchResponse,
+        api::PackedFetchRequest,
+        api::PackedFetchMeta,
         api::MergeRequest,
         api::MergeResolution,
         api::MergeOutcome,
@@ -1084,6 +1089,7 @@ async fn capabilities(State(s): State<AppState>) -> Json<api::ServerCapabilities
         revision: option_env!("PYN_REVISION")
             .filter(|r| !r.is_empty())
             .map(str::to_string),
+        packed_transfer: true,
     })
 }
 

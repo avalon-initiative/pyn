@@ -8884,6 +8884,79 @@
         "x-pyn-reach": "public_repo_read:contents:read"
       }
     },
+    "/v1/repos/{owner}/{name}/fetch/packed": {
+      "post": {
+        "tags": [
+          "pack_api"
+        ],
+        "summary": "The negotiation of `/fetch` answered with one pack: the branch heads, then every missing commit after its trees,\nthen the blobs at or under 1 MiB of `blobs_at` that `blobs_since` lacks.",
+        "operationId": "fetch_packed",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PackedFetchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "a pack (docs/concepts/commits.md#packed-transfer): a meta frame holding a PackedFetchMeta, tree and commit frames parents first, then blob frames",
+            "content": {
+              "application/x-pyn-pack": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request for a malformed id or too many haves",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "branch_not_found for a branch the repository does not have; commit_not_found when blobs_at names neither a wanted branch nor a commit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "public_repo_read:contents:read"
+      }
+    },
     "/v1/repos/{owner}/{name}/files": {
       "get": {
         "tags": [],
@@ -11956,6 +12029,142 @@
           },
           "422": {
             "description": "push_unsupported: a commit with more than two parents or the same parent twice, a submodule, an empty commit, or the removal of the policy file from the default branch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "repo_scoped:contents:write"
+      }
+    },
+    "/v1/repos/{owner}/{name}/push/packed": {
+      "post": {
+        "tags": [
+          "pack_api"
+        ],
+        "summary": "Like `/push`, with the blobs, chunks and large-file assemblies in the same body: they are stored as they arrive,\nthen the commits and trees are applied as one push.",
+        "operationId": "push_packed",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "branch",
+            "in": "query",
+            "description": "the branch to push to; the default branch if omitted",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "a pack (docs/concepts/commits.md#packed-transfer): blob, chunk, assemble, tree and commit frames",
+          "content": {
+            "application/x-pyn-pack": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request for a body that is not a pack, a cut-short or malformed one, an unknown frame kind or a meta frame; push_invalid for a frame that does not hash to its id, an assembly that does not give its id, and as for /push; object_missing for a blob neither sent nor stored or a chunk an assembly lacks; invalid_rules",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden, as for /push",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "commit_not_found for an unknown parent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "as for /push: branch_exists, not_fast_forward, merge_conflict, lock_required, lock_held, stale_base, storage_limit_reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "object_too_large for a frame over 16 MiB or commits and trees over 64 MiB in all; push_too_large as for /push",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "push_unsupported, as for /push",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "uploads_busy: too many uploads by this user or on the server; Retry-After says how many seconds to wait",
             "content": {
               "application/json": {
                 "schema": {
@@ -18995,6 +19204,63 @@
           }
         }
       },
+      "PackedFetchMeta": {
+        "type": "object",
+        "description": "The JSON of the first frame of a packed fetch.",
+        "required": [
+          "refs"
+        ],
+        "properties": {
+          "blobs_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The commit `blobs_at` named; null without one."
+          },
+          "refs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FetchRef"
+            },
+            "description": "Each wanted branch with the head the fetch is pinned to."
+          }
+        }
+      },
+      "PackedFetchRequest": {
+        "type": "object",
+        "description": "A packed fetch: the JSON fetch's negotiation, answered with one pack of every missing commit and tree, and blobs.",
+        "properties": {
+          "blobs_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A wanted branch, or a commit id, whose files at or under 1 MiB are sent as blobs; none when omitted."
+          },
+          "blobs_since": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A commit whose files the client already has, so their blobs are left out; ignored when the repository lacks it."
+          },
+          "branches": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The branches to fetch; every branch if empty."
+          },
+          "haves": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Commits the client already has, normally its branch heads; ids the repository does not know are ignored."
+          }
+        }
+      },
       "Passkey": {
         "type": "object",
         "description": "A passkey or security key the account has registered.",
@@ -21472,6 +21738,10 @@
           "local_commits": {
             "type": "boolean",
             "description": "The server accepts pushed commits and serves fetches (`/push`, `/fetch`), so a client may keep commits locally."
+          },
+          "packed_transfer": {
+            "type": "boolean",
+            "description": "The server takes and serves packed transfers (`/push/packed`, `/fetch/packed`); false from an older server."
           },
           "passkeys": {
             "type": "boolean",

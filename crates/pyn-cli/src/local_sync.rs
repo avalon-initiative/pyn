@@ -14,18 +14,20 @@ use pyn_proto as api;
 
 use crate::backend::Backend;
 use crate::branch;
+use crate::client::Api;
 use crate::client::ApiError;
 use crate::git_home::ServerPush;
 use crate::local_commit::signature;
 use crate::local_merge::{self, Control};
-use crate::local_store::{ALGORITHM, Files, LocalStore, build_trees, parse_id};
+use crate::local_store::{ALGORITHM, Files, LocalStore, Trees, build_trees, parse_id};
 use crate::lockcheck::{Gap, Locks};
 use crate::snapshot::{self, short};
 use crate::staging::Index;
 use crate::stranded;
 use crate::transport::Method;
 use crate::workspace::{Workspace, hash_of, set_read_only};
-use crate::{localfile, merging, sync};
+use crate::{localfile, merging, packed, sync, transfer};
+use pyn_pack::{FrameKind, PackWriter};
 
 /// A refusal reported the way git reports one: the message, then exit status 1.
 #[derive(Debug)]
@@ -50,6 +52,9 @@ impl std::fmt::Display for LockRejected {
 }
 
 impl std::error::Error for LockRejected {}
+
+/// Each fetched branch and its head on the server.
+pub(crate) type Heads = BTreeMap<String, Option<String>>;
 
 pub struct Fetched {
     pub previous: Option<ObjectId>,
@@ -216,7 +221,32 @@ impl LocalStore {
             .iter()
             .map(|(_, id)| id.to_hex())
             .collect();
-        let (mut cursor, mut heads) = (None, std::collections::BTreeMap::new());
+        let packed = remote
+            .pyn_server("fetch")
+            .ok()
+            .filter(|api| packed::offered(api));
+        let heads = match packed {
+            Some(api) => {
+                let request = api::PackedFetchRequest {
+                    branches: branches.to_vec(),
+                    haves,
+                    blobs_at: None,
+                    blobs_since: None,
+                };
+                self.fetch_packed(api, &request)?.0
+            }
+            None => self.fetch_pages(remote, branches, haves)?,
+        };
+        self.move_fetched(heads, current)
+    }
+
+    fn fetch_pages(
+        &self,
+        remote: &dyn Backend,
+        branches: &[String],
+        haves: Vec<String>,
+    ) -> Result<Heads> {
+        let (mut cursor, mut heads) = (None, BTreeMap::new());
         loop {
             let page = remote.fetch_page(&api::FetchRequest {
                 branches: branches.to_vec(),
@@ -230,9 +260,60 @@ impl LocalStore {
             self.store_page(&page.commits)?;
             match page.next {
                 Some(next) => cursor = Some(next),
-                None => break,
+                None => return Ok(heads),
             }
         }
+    }
+
+    /// Stores the objects of a packed fetch as they arrive, each verified against its id; a commit needs its tree
+    /// and parents stored before it. Returns the branch heads and the commit whose blobs were asked for.
+    pub(crate) fn fetch_packed(
+        &self,
+        api: &Api,
+        request: &api::PackedFetchRequest,
+    ) -> Result<(Heads, Option<String>)> {
+        let (meta, pack) = packed::fetch(api, request)?;
+        let objects = self.repo().objects();
+        for frame in pack {
+            let frame = frame.map_err(|e| {
+                anyhow::anyhow!("{e}; the server's answer is refused and no branch moved")
+            })?;
+            match frame.kind {
+                FrameKind::Tree => objects.write(Kind::Tree, &frame.body)?,
+                FrameKind::Blob => objects.write(Kind::Blob, &frame.body)?,
+                FrameKind::Commit => {
+                    let id = frame.object_id();
+                    let record = Commit::parse_lenient(ALGORITHM, &frame.body)
+                        .with_context(|| format!("commit {id} from the server cannot be read"))?
+                        .object;
+                    if !self.has(&record.tree)? {
+                        bail!("commit {id} came without its tree {}", record.tree);
+                    }
+                    if let Some(missing) = record
+                        .parents
+                        .iter()
+                        .find(|p| !self.has(p).unwrap_or(false))
+                    {
+                        bail!("commit {id} came without its parent {missing}");
+                    }
+                    objects.write(Kind::Commit, &frame.body)?
+                }
+                other => bail!(
+                    "the server's pack holds an unexpected {} frame",
+                    other.name()
+                ),
+            };
+        }
+        let heads = meta.refs.into_iter().map(|r| (r.branch, r.head)).collect();
+        Ok((heads, meta.blobs_at))
+    }
+
+    /// Moves the remote-tracking ref of each fetched branch, and creates the `current` local branch if it is missing.
+    pub(crate) fn move_fetched(
+        &self,
+        heads: Heads,
+        current: &str,
+    ) -> Result<Vec<(String, Fetched)>> {
         let refs = self.repo().refs();
         let mut done = Vec::new();
         for (branch, head) in heads {
@@ -1134,23 +1215,31 @@ fn push_branch(
     }
     check_locks(backend, store, &outgoing, (local, branch))?;
     let (blobs, commits, trees) = store.plan(&outgoing)?;
-    for id in &blobs {
-        let bytes = store
-            .repo()
-            .blob(id)
-            .with_context(|| format!("blob {id} is not in the local store"))?;
-        let sent = backend.upload_bytes(bytes)?;
-        if sent != id.to_hex() {
-            bail!("the server stored a file as {sent}, not {id}");
+    let packed = backend
+        .pyn_server("push")
+        .ok()
+        .filter(|api| packed::offered(api));
+    let response = match packed {
+        Some(api) => push_packed(api, store, branch, &blobs, (&commits, &trees)),
+        None => {
+            for id in &blobs {
+                let bytes = store
+                    .repo()
+                    .blob(id)
+                    .with_context(|| format!("blob {id} is not in the local store"))?;
+                let sent = backend.upload_bytes(bytes)?;
+                if sent != id.to_hex() {
+                    bail!("the server stored a file as {sent}, not {id}");
+                }
+            }
+            backend.push_commits(&api::PushRequest {
+                branch: Some(branch.to_string()),
+                commits: commits.iter().map(|(id, body)| encode(id, body)).collect(),
+                trees: trees.iter().map(|(id, body)| encode(id, body)).collect(),
+            })
         }
     }
-    let response = backend
-        .push_commits(&api::PushRequest {
-            branch: Some(branch.to_string()),
-            commits: commits.iter().map(|(id, body)| encode(id, body)).collect(),
-            trees: trees.iter().map(|(id, body)| encode(id, body)).collect(),
-        })
-        .map_err(|e| explain_push(e, branch))?;
+    .map_err(|e| explain_push(e, branch))?;
     let mut head = parse_id(&response.head)?;
     // A policy commit can make the server add conversion commits on top; `fetch` brings them in.
     let policy_pushed = response.revisions.iter().any(|r| r.path == ".pyn/pyn.toml");
@@ -1171,22 +1260,58 @@ fn push_branch(
         last.retain(|r| r.path != rev.path);
         last.push(rev);
     }
-    let mut gone = Vec::new();
-    for rev in last {
-        if rev.deleted {
-            gone.push(rev.path.as_str());
-        } else {
-            sync::after_commit(backend, ws, &rev.path, rev.id, &rev.content, rev.file_mode)?;
-        }
-    }
+    let (gone, kept): (Vec<_>, Vec<_>) = last.into_iter().partition(|r| r.deleted);
+    let kept: Vec<_> = kept
+        .iter()
+        .map(|r| (r.path.as_str(), r.id, r.content.as_str(), r.file_mode))
+        .collect();
+    sync::after_commits(backend, ws, &kept)?;
     if !gone.is_empty() {
         let mut state = ws.load_state()?;
-        for path in gone {
-            state.remove(path);
+        for rev in gone {
+            state.remove(&rev.path);
         }
         ws.save_state(&state)?;
     }
     print_pushed(backend, (published, head), (local, branch), &response)
+}
+
+/// One packed push: small blobs, the assemblies of large ones (their chunks go up first, in parallel), trees and
+/// commits.
+fn push_packed(
+    api: &Api,
+    store: &LocalStore,
+    branch: &str,
+    blobs: &[ObjectId],
+    (commits, trees): (&Trees, &Trees),
+) -> Result<api::PushResponse> {
+    let mut pack = PackWriter::new(Vec::new())?;
+    for id in blobs {
+        let bytes = store
+            .repo()
+            .blob(id)
+            .with_context(|| format!("blob {id} is not in the local store"))?;
+        if bytes.len() <= pyn_chunk::SMALL_OBJECT {
+            pack.object(FrameKind::Blob, &bytes)?;
+            continue;
+        }
+        let (chunks, whole) = transfer::upload_chunks(api, &bytes)?;
+        if whole != id.to_hex() {
+            bail!("blob {id} hashed as {whole} while it was cut into chunks");
+        }
+        let chunks = chunks
+            .iter()
+            .map(|c| parse_id(c))
+            .collect::<Result<Vec<_>>>()?;
+        pack.assemble(id, &chunks)?;
+    }
+    for (_, body) in trees {
+        pack.object(FrameKind::Tree, body)?;
+    }
+    for (_, body) in commits {
+        pack.object(FrameKind::Commit, body)?;
+    }
+    packed::push(api, branch, pack.finish()?)
 }
 
 /// Refuses before sending when an exclusive path in the unpublished commits lacks the pusher's live lock; the server

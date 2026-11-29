@@ -1094,6 +1094,8 @@ const REPOSITORY_ROUTES: &[(&str, &str, &str)] = &[
     ("POST", "/branches", "repo_scoped:contents:write"),
     ("POST", "/push", "repo_scoped:contents:write"),
     ("POST", "/fetch", "public_repo_read:contents:read"),
+    ("POST", "/push/packed", "repo_scoped:contents:write"),
+    ("POST", "/fetch/packed", "public_repo_read:contents:read"),
     ("GET", "/objects/{id}", "public_repo_read:contents:read"),
     ("POST", "/merge", "repo_scoped:contents:write"),
     ("POST", "/merge/preview", "repo_scoped:contents:read"),
