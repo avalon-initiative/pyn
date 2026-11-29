@@ -242,6 +242,12 @@ fn write_cases(owner: &str, org: bool, content: &str) -> Vec<Case> {
             Some(json!({"branch": "side", "commits": [], "trees": []})),
         ),
         case(
+            "push_packed",
+            "POST",
+            format!("{repo}/push/packed?branch=side"),
+            Some(json!({})),
+        ),
+        case(
             "create_branch",
             "POST",
             format!("{repo}/branches"),
@@ -522,6 +528,7 @@ const EXEMPT: &[(&str, &str)] = &[
     ("release", "releasing a lock continues"),
     ("force_unlock", "removing a lock continues"),
     ("fetch", "a read"),
+    ("fetch_packed", "a read"),
     ("preview_merge", "a read"),
     ("preview_policy", "a read"),
     ("missing_objects", "a read"),

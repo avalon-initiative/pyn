@@ -49,6 +49,8 @@ pub struct PullRequestPage {
     /// Pass as `before` to fetch the next, older page; null on the last page.
     #[schema(required = true)]
     pub next_before: Option<u64>,
+    /// How many pull requests match the filter across every page; `before` and `limit` do not change it.
+    pub total: u64,
 }
 
 /// A path whose merge would conflict.

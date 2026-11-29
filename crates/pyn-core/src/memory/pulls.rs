@@ -77,6 +77,13 @@ impl PullData {
     }
 }
 
+fn matches(filter: &PullFilter, p: &PullRequest) -> bool {
+    filter.state.is_none_or(|s| p.state == s)
+        && filter.base.as_ref().is_none_or(|b| &p.base == b)
+        && filter.head.as_ref().is_none_or(|h| &p.head == h)
+        && filter.author.as_ref().is_none_or(|a| &p.author == a)
+}
+
 #[async_trait::async_trait]
 impl PullStore for MemoryMetadataStore {
     async fn create_pull(&self, repo: &RepoId, new: NewPull) -> Result<PullRequest> {
@@ -131,16 +138,17 @@ impl PullStore for MemoryMetadataStore {
         let mut found: Vec<_> = d
             .pulls
             .iter()
-            .filter(|p| {
-                before.is_none_or(|b| p.number < b)
-                    && filter.state.is_none_or(|s| p.state == s)
-                    && filter.base.as_ref().is_none_or(|b| &p.base == b)
-                    && filter.head.as_ref().is_none_or(|h| &p.head == h)
-                    && filter.author.as_ref().is_none_or(|a| &p.author == a)
-            })
+            .filter(|p| before.is_none_or(|b| p.number < b) && matches(filter, p))
             .collect();
         found.sort_by_key(|p| std::cmp::Reverse(p.number));
         Ok(found.into_iter().take(limit).map(|p| d.view(p)).collect())
+    }
+
+    async fn count_pulls(&self, repo: &RepoId, filter: &PullFilter) -> Result<u64> {
+        let st = self.state.lock().unwrap();
+        Ok(st.pulls.get(repo).map_or(0, |d| {
+            d.pulls.iter().filter(|p| matches(filter, p)).count() as u64
+        }))
     }
 
     async fn edit_pull(

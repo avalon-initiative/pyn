@@ -76,8 +76,8 @@ fn classify(method: &Method, path: &str) -> Class {
         (Some("objects"), Some("chunk")) if method == Method::PUT => Class::Streaming,
         (Some("objects"), Some("assemble")) if post => Class::Streaming,
         (Some("objects"), Some(_)) if get => Class::Streaming,
-        (Some("push"), None) if post => Class::Streaming,
-        (Some("fetch"), None) if post => Class::Expensive,
+        (Some("push"), None | Some("packed")) if post => Class::Streaming,
+        (Some("fetch"), None | Some("packed")) if post => Class::Expensive,
         (Some("merge"), Some("preview")) if post => Class::Expensive,
         (
             Some("history" | "verify" | "snapshot" | "summary" | "compare" | "diff" | "archive"),
@@ -100,6 +100,7 @@ fn refusal(code: &str, message: &str) -> Response {
         code: code.into(),
         message: message.into(),
         blockers: None,
+        pull_request: None,
     };
     let mut res = (StatusCode::SERVICE_UNAVAILABLE, crate::json::Json(body)).into_response();
     res.headers_mut().insert(RETRY_AFTER, HeaderValue::from(1));
@@ -222,6 +223,8 @@ mod tests {
         assert!(at(Method::POST, "info/lfs/objects/batch") == Class::Plain);
         assert!(at(Method::GET, "info/lfs/locks") == Class::Timed);
         assert!(at(Method::POST, "fetch") == Class::Expensive);
+        assert!(at(Method::POST, "fetch/packed") == Class::Expensive);
+        assert!(at(Method::POST, "push/packed") == Class::Streaming);
         assert!(at(Method::POST, "merge/preview") == Class::Expensive);
         assert!(at(Method::GET, "history") == Class::Expensive);
         assert!(at(Method::GET, "compare") == Class::Expensive);

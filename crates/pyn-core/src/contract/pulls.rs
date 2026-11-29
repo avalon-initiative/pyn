@@ -135,6 +135,55 @@ pub async fn a_pull_request_is_opened_listed_and_found_by_number(store: Store) {
     assert!(matches!(err, PynError::PullRequestNotFound(9)), "{err}");
 }
 
+pub async fn pull_requests_are_counted_by_filter_across_pages(store: Store) {
+    let h = with_branch(store).await;
+    let none = PullFilter::default();
+    assert_eq!(h.svc.count_pulls(&none).await.unwrap(), 0);
+    h.svc.open_pull(&writer("alice"), open("f")).await.unwrap();
+    h.svc.close_pull(&writer("alice"), 1).await.unwrap();
+    h.svc.open_pull(&writer("bob"), open("f")).await.unwrap();
+    branch_at(&h, "g").await;
+    put_on(&h, "g", "alice", &path("Source/c.txt"), "c\n", None).await;
+    h.svc.open_pull(&writer("alice"), open("g")).await.unwrap();
+
+    let page = h.svc.list_pulls(&none, None, Some(1)).await.unwrap();
+    assert_eq!(page.len(), 1);
+    assert_eq!(h.svc.count_pulls(&none).await.unwrap(), 3);
+    let count = |f: PullFilter| {
+        let h = &h;
+        async move { h.svc.count_pulls(&f).await.unwrap() }
+    };
+    let open_only = PullFilter {
+        state: Some(PullState::Open),
+        ..Default::default()
+    };
+    assert_eq!(count(open_only.clone()).await, 2);
+    assert_eq!(
+        count(PullFilter {
+            author: Some(user("alice")),
+            ..open_only
+        })
+        .await,
+        1
+    );
+    assert_eq!(
+        count(PullFilter {
+            head: Some("f".into()),
+            ..Default::default()
+        })
+        .await,
+        2
+    );
+    assert_eq!(
+        count(PullFilter {
+            base: Some("g".into()),
+            ..Default::default()
+        })
+        .await,
+        0
+    );
+}
+
 pub async fn opening_a_pull_request_is_checked(store: Store) {
     let h = with_branch(store).await;
     let reader = limited("rita", &[Permission::Read]);

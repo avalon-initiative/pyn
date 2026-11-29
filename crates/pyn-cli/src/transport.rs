@@ -171,6 +171,11 @@ impl Reply {
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
+    /// The body as a stream, for a response read as it arrives.
+    pub fn into_reader(self) -> Box<dyn Read + Send> {
+        self.body
+    }
+
     pub fn copy_to(&mut self, out: &mut dyn Write) -> Result<u64> {
         Ok(std::io::copy(&mut self.body, out)?)
     }

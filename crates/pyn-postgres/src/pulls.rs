@@ -220,6 +220,26 @@ impl PullStore for PgMetadataStore {
         rows.iter().map(pull_from).collect()
     }
 
+    async fn count_pulls(&self, repo: &RepoId, filter: &PullFilter) -> Result<u64> {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pull_requests
+             WHERE repo = $1
+               AND ($2::text IS NULL OR state = $2)
+               AND ($3::text IS NULL OR base = $3)
+               AND ($4::text IS NULL OR head = $4)
+               AND ($5::text IS NULL OR author = $5)",
+        )
+        .bind(repo.as_str())
+        .bind(filter.state.map(PullState::as_str))
+        .bind(filter.base.as_deref())
+        .bind(filter.head.as_deref())
+        .bind(filter.author.as_ref().map(UserId::as_str))
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(n as u64)
+    }
+
     async fn edit_pull(
         &self,
         repo: &RepoId,
