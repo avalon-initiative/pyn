@@ -2024,6 +2024,19 @@ impl MetadataStore for PgMetadataStore {
         Ok(Some(commit))
     }
 
+    async fn commits_by_id(&self, repo: &RepoId, ids: &[ObjectId]) -> Result<Vec<Commit>> {
+        let ids: Vec<String> = ids.iter().map(ObjectId::to_hex).collect();
+        let rows = sqlx::query(AssertSqlSafe(format!(
+            "SELECT {COMMIT_COLUMNS} FROM commits WHERE repo = $1 AND id = ANY($2)"
+        )))
+        .bind(repo.as_str())
+        .bind(&ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.iter().map(commit_from).collect()
+    }
+
     async fn commits_by_prefix(
         &self,
         repo: &RepoId,

@@ -42,6 +42,7 @@ pub mod repositories;
 pub mod review;
 pub mod rules;
 pub mod service;
+pub mod signing;
 pub mod source_range;
 pub mod store;
 pub mod stranded;
@@ -167,6 +168,7 @@ pub use service::{
     TUS_APPEND_LEASE_MINUTES, TUS_MAX_SESSIONS_PER_USER, TUS_SESSION_TTL_HOURS, TusAppended,
     TusError, TusStatus, VERIFY_BUDGET, is_lfs_oid, sweep_tus_sessions,
 };
+pub use signing::{SignatureCheck, UnverifiedReason, Verification};
 pub use store::{MetadataStore, UploadReservation};
 pub use stranded::{ConversionNote, StrandedVersion};
 pub use tag::{Tag, validate_tag_name};

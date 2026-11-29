@@ -16,7 +16,8 @@ A commit carries what a git commit carries:
   whose author and committer times differ keeps both;
 - the **parents**: none for the first commit of a repository, else the head of the branch it was made on;
 - the **message**;
-- room for a **signature** (a `gpgsig` header), which a signed commit fills (see [signing](git-compatibility.md#signing));
+- room for a **signature** (a `gpgsig` header), which a signed commit fills (see [signing](git-compatibility.md#signing)
+  and [signed commits](#signed-commits));
 - the **tree**: a git tree of every file in the repository as of this commit, with nested trees and per-entry git file
   modes (`100644`, `100755`, `120000`) and blob ids. The tree is a plain git tree, built with `pyn-object`.
 
@@ -41,6 +42,41 @@ the API are unchanged: the server keeps and returns the text as written, and eac
 the subject alone wherever a message sits on one line (the `MESSAGE` column of `pyn log`, `pyn ls`, `pyn restore`, `pyn branch`,
 `pyn commit`'s summary line, `--oneline`), and `pyn log` prints a body indented below its row. Leading blank lines are not part
 of the subject, and the server drops them when it stores a message.
+
+## Signed commits
+
+A commit pushed with a signature shows whether that signature is **verified** (provisional, #1427). The server works it out
+each time the commit is read, so registering or removing a key, or verifying or removing an address, changes the answer
+for every commit at once; nothing is stored. A commit is verified when all of these hold:
+
+- it is signed with SSH, as `gpg.format=ssh` makes it: an `SSH SIGNATURE` under the header git verifies for the
+  repository's object format (`gpgsig` for SHA-1, `gpgsig-sha256` for SHA-256, so a pyn server's repositories use
+  `gpgsig-sha256`), in the `git` namespace;
+- the signature is good over the commit's exact bytes without any `gpgsig` header, the payload git signs and checks;
+- the signing key is an SSH key an account registered (`POST /v1/keys`, see [access](access.md));
+- the committer email is one of that account's verified addresses. The committer, not the author, is who signed, as on
+  other git hosts; matching ignores case.
+
+Otherwise a signed commit is **unverified**, with a reason: `unsupported_format` (OpenPGP, X.509, or a signature under the
+other format's header; OpenPGP keys cannot be registered yet), `bad_signature` (malformed, another namespace, or the bytes
+changed), `unknown_key` (no account registered the key) or `email_mismatch` (the key's account does not hold the committer
+email as a verified address). A commit with no signature is **unsigned**. Commits the server writes itself (a web edit, a
+checkin) are unsigned.
+
+The commit responses (`GET .../commits` and `GET .../commits/{commit}`) carry it as `verification`:
+
+```json
+{"state": "verified", "key_fingerprint": "SHA256:x9kh...", "signer": "alice"}
+{"state": "unverified", "reason": "unknown_key", "key_fingerprint": "SHA256:x9kh..."}
+{"state": "unsigned"}
+```
+
+`key_fingerprint` is the signing key's, as `ssh-keygen -l` prints it, whenever the signature names a key; `signer` is the
+account, only when verified. The same object is on each revision of those commits, on the revisions of a history page
+(`GET .../history`, with or without `path`) and on each tree entry's `last_change` (`GET .../tree`), so a history row or a
+file view can show a badge without asking for the commit. A page reads its commits in one query and looks each distinct
+key and committer email up once. Other responses that hold a revision leave `verification` out, and a server that
+predates it never sends it.
 
 ## The tree of a commit
 
@@ -452,7 +488,7 @@ name a later commit to rewrite only the newest ones. Published history is never 
 
 The CLI follows git where it has an equivalent; the differences are listed below.
 
-- `pyn log --commits [--limit n]` lists commits (`COMMIT`, `AUTHOR`, `WHEN`, `FILES`, `MESSAGE`); `COMMIT` is the abbreviated hash and `MESSAGE` the subject. `pyn log` keeps listing revisions.
+- `pyn log --commits [--limit n]` lists commits (`COMMIT`, `AUTHOR`, `WHEN`, `FILES`, `MESSAGE`); `COMMIT` is the abbreviated hash, followed by `(verified)` or `(unverified)` for a [signed commit](#signed-commits), and `MESSAGE` the subject. `pyn log` keeps listing revisions.
 - A commit is written as its hash or an abbreviation of at least 4 hex digits (`pyn log --commits` shows 10), `HEAD` (the
   head of the workspace's [branch](branches.md)), or either followed by `~N` (N commits back along the first parent), `^` (the
   parent; `^^` is two back) or `^N` (the Nth parent of a merge; `^0` is the commit itself). `pyn show` on a merge prints the diff against each parent in turn, headed `diff against parent N`. An argument that is also the name of something in the current
@@ -472,6 +508,7 @@ The CLI follows git where it has an equivalent; the differences are listed below
   `--allow-empty-message`, `--cleanup`, `--reset-author`, `--trailer`, `-C`, ...) are a usage error (`129`) naming the flag;
   [the full list](git-compatibility.md#commit-flags-on-a-git-home) says which a git repository takes.
 - `pyn show [<commit>]` prints `commit <full hash>`, `Author: <name> <<email>>`, `Date:` and the message, then what the commit changed against its parent (the newest if none is named).
+  With `--show-signature` a signed commit gets a `Signature:` line after its first line: `verified, signed by <account> with key <fingerprint>`, or `unverified (<why>)` with the key when there is one ([signed commits](#signed-commits)).
 - `pyn diff` prints a [unified diff](#diff-output).
 
 ### `pyn diff`

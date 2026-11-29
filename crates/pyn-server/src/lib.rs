@@ -74,6 +74,7 @@ mod session_api;
 pub mod settings;
 mod setup_api;
 pub mod shutdown;
+mod signatures;
 pub mod storage;
 mod tag_api;
 mod team_api;
@@ -385,6 +386,9 @@ struct RepoAddress {
         api::VerifyReport,
         api::VerifyProblem,
         api::Commit,
+        api::SignatureVerification,
+        api::VerificationState,
+        api::UnverifiedReason,
         api::CommitPage,
         api::Branch,
         api::BranchComparison,
@@ -1040,6 +1044,7 @@ fn revision_dto(r: pyn_core::Revision) -> api::Revision {
         previous: r.previous.map(|h| h.to_string()),
         base: r.base.map(|b| b.0),
         stranded: Vec::new(),
+        verification: None,
     }
 }
 
@@ -1105,7 +1110,12 @@ fn file_mode_from(m: Option<api::FileMode>) -> pyn_core::FileMode {
     }
 }
 
-fn commit_dto(c: pyn_core::Commit) -> api::Commit {
+/// The commit with its signature's verification, which its revisions share.
+fn commit_dto(c: pyn_core::Commit, verification: api::SignatureVerification) -> api::Commit {
+    let mut revisions: Vec<_> = c.revisions.into_iter().map(revision_dto).collect();
+    for r in &mut revisions {
+        r.verification = Some(verification.clone());
+    }
     api::Commit {
         id: c.id.to_hex(),
         parents: c.parents.iter().map(|p| p.to_hex()).collect(),
@@ -1118,8 +1128,9 @@ fn commit_dto(c: pyn_core::Commit) -> api::Commit {
         authored_at: Some(c.authored_at),
         message: c.message,
         signature: c.signature,
+        verification: Some(verification),
         changeset: c.changeset,
-        revisions: c.revisions.into_iter().map(revision_dto).collect(),
+        revisions,
     }
 }
 
@@ -1596,6 +1607,7 @@ async fn history(
             .await?;
         let mut revisions: Vec<_> = page.revisions.into_iter().map(revision_dto).collect();
         self_service_api::annotate_revisions(&s, &mut revisions).await?;
+        signatures::annotate_revisions(&s, &repo.service, &mut revisions).await?;
         return Ok(Json(api::HistoryPage {
             revisions,
             next_cursor: page.next.map(encode_path_cursor),
@@ -1610,6 +1622,7 @@ async fn history(
         .await?;
     let mut revisions: Vec<_> = page.revisions.into_iter().map(revision_dto).collect();
     self_service_api::annotate_revisions(&s, &mut revisions).await?;
+    signatures::annotate_revisions(&s, &repo.service, &mut revisions).await?;
     Ok(Json(api::HistoryPage {
         revisions,
         next_cursor: page.next.map(|c| c.encode()),
@@ -1812,7 +1825,13 @@ async fn list_commits(
             q.limit,
         )
         .await?;
-    let mut commits: Vec<_> = page.commits.into_iter().map(commit_dto).collect();
+    let checks = signatures::verify_commits(&s, &page.commits).await?;
+    let mut commits: Vec<_> = page
+        .commits
+        .into_iter()
+        .zip(checks)
+        .map(|(c, v)| commit_dto(c, v))
+        .collect();
     self_service_api::annotate_commits(&s, &mut commits).await?;
     Ok(Json(api::CommitPage {
         commits,
@@ -1832,7 +1851,9 @@ async fn get_commit(
     Path((_, _, commit)): Path<(String, String, String)>,
 ) -> ApiResult<Json<api::Commit>> {
     let id = repo.service.resolve_commit(&commit).await?;
-    let mut commit = [commit_dto(repo.service.get_commit(&id).await?)];
+    let found = repo.service.get_commit(&id).await?;
+    let check = signatures::verify_commit(&s, &found).await?;
+    let mut commit = [commit_dto(found, check)];
     self_service_api::annotate_commits(&s, &mut commit).await?;
     let [commit] = commit;
     Ok(Json(commit))
@@ -1994,6 +2015,12 @@ async fn tree(
     let entries = repo.service.tree_at(&at, dir.as_ref()).await?;
     let mut entries: Vec<_> = entries.into_iter().map(tree_entry_dto).collect();
     self_service_api::annotate_tree(&s, &mut entries).await?;
+    signatures::annotate_revisions(
+        &s,
+        &repo.service,
+        entries.iter_mut().filter_map(|e| e.last_change.as_mut()),
+    )
+    .await?;
     Ok(Json(api::TreeListing {
         path: trimmed.to_string(),
         entries,

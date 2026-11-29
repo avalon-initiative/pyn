@@ -40,6 +40,7 @@ fn api_commit(store: &LocalStore, id: &ObjectId) -> Result<api::Commit> {
         authored_at: Some(at(c.author.time)),
         message: String::from_utf8_lossy(&c.message).into_owned(),
         signature: None,
+        verification: None,
         changeset: None,
         revisions: Vec::new(),
     })

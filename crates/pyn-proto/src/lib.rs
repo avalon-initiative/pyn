@@ -132,6 +132,47 @@ pub struct Revision {
     /// versions on other branches that the change stranded. Empty, and omitted, everywhere else.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stranded: Vec<StrandedVersion>,
+    /// Whether the signature of the commit the revision belongs to verifies; filled in history pages and tree
+    /// listings, absent elsewhere and from servers that predate it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<SignatureVerification>,
+}
+
+/// Whether a commit's signature verifies against an SSH key registered on this server, computed when read so it
+/// follows keys and verified addresses as they change (docs/concepts/commits.md#signed-commits).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SignatureVerification {
+    pub state: VerificationState,
+    /// Why a signed commit is unverified; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<UnverifiedReason>,
+    /// The signing key's `SHA256:...` fingerprint, when the signature names a key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_fingerprint: Option<String>,
+    /// The account the key is registered to; only when verified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signer: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VerificationState {
+    Verified,
+    Unverified,
+    Unsigned,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UnverifiedReason {
+    /// Not an SSH signature (OpenPGP, X.509), or not in the header the repository's hash verifies.
+    UnsupportedFormat,
+    /// Malformed, outside the `git` namespace, or not a signature of the commit's bytes.
+    BadSignature,
+    /// No account registered the signing key.
+    UnknownKey,
+    /// The key's account does not hold the committer email as a verified address.
+    EmailMismatch,
 }
 
 /// A shared version a branch holds of a path that became exclusive on the default branch (decision #38). It stays in
@@ -187,6 +228,9 @@ pub struct Commit {
     pub message: String,
     /// The commit's `gpgsig` header, when it is signed.
     pub signature: Option<String>,
+    /// Whether `signature` verifies; absent from servers that predate it and for commits not yet on a server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<SignatureVerification>,
     /// Set when the commit was made as a changeset.
     pub changeset: Option<String>,
     /// The revisions the commit made, ordered by path.

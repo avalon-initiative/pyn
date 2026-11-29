@@ -376,3 +376,80 @@ impl Tag {
         crate::hash_object(algorithm, Kind::Tag, &self.encode(algorithm)?)
     }
 }
+
+/// The signature of a raw commit and the payload it signs: the commit without any `gpgsig*` header, as git verifies.
+/// `None` when the commit carries no signature header for `algorithm`'s name (`gpgsig`, or `gpgsig-sha256`).
+pub fn signed_payload(algorithm: Algorithm, body: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    let wanted: &[u8] = match algorithm {
+        Algorithm::Sha1 => b"gpgsig ",
+        _ => b"gpgsig-sha256 ",
+    };
+    let (mut payload, mut signature) = (Vec::new(), Vec::new());
+    let (mut in_signature, mut other, mut saw) = (false, false, false);
+    let mut rest = body;
+    while !rest.is_empty() {
+        let end = rest
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(rest.len(), |i| i + 1);
+        let line = &rest[..end];
+        if line == b"\n" {
+            payload.extend_from_slice(rest);
+            break;
+        }
+        let sig = if in_signature && line[0] == b' ' {
+            Some(&line[1..])
+        } else if let Some(v) = line.strip_prefix(wanted) {
+            other = false;
+            Some(v)
+        } else {
+            if line.starts_with(b"gpgsig") {
+                other = true;
+            } else if other && line[0] != b' ' {
+                other = false;
+            }
+            None
+        };
+        match sig {
+            Some(v) => {
+                signature.extend_from_slice(v);
+                (saw, in_signature) = (true, true);
+            }
+            None => {
+                if !other {
+                    payload.extend_from_slice(line);
+                }
+                in_signature = false;
+            }
+        }
+        rest = &rest[end..];
+    }
+    saw.then_some((payload, signature))
+}
+
+#[cfg(test)]
+mod signed_payload_tests {
+    use super::*;
+
+    #[test]
+    fn strips_every_signature_header_and_returns_the_named_one() {
+        let body = b"tree 1\nauthor a\ngpgsig -----BEGIN-----\n sig\n -----END-----\ngpgsig-sha256 other\n x\ncommitter c\n\nmsg\n gpgsig not a header\n";
+        let (payload, sig) = signed_payload(Algorithm::Sha1, body).unwrap();
+        assert_eq!(
+            payload,
+            b"tree 1\nauthor a\ncommitter c\n\nmsg\n gpgsig not a header\n"
+        );
+        assert_eq!(sig, b"-----BEGIN-----\nsig\n-----END-----\n");
+        let (payload, sig) = signed_payload(Algorithm::Sha256, body).unwrap();
+        assert_eq!(
+            payload,
+            b"tree 1\nauthor a\ncommitter c\n\nmsg\n gpgsig not a header\n"
+        );
+        assert_eq!(sig, b"other\nx\n");
+    }
+
+    #[test]
+    fn an_unsigned_commit_has_no_payload() {
+        assert_eq!(signed_payload(Algorithm::Sha1, b"tree 1\n\nmsg\n"), None);
+    }
+}

@@ -8,7 +8,7 @@ mod id;
 mod name;
 mod tree;
 
-pub use commit::{Commit, Raw, Signature, Tag};
+pub use commit::{Commit, Raw, Signature, Tag, signed_payload};
 pub use hasher::ObjectHasher;
 pub use id::{Algorithm, Kind, ObjectId, hash_object};
 pub use name::{fold_name, is_git_dir_name, names_dir};

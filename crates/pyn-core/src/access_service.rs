@@ -79,6 +79,7 @@ mod requirements;
 mod self_service;
 mod server_invitations;
 mod setup;
+mod signatures;
 mod stars;
 mod teams;
 mod two_factor;

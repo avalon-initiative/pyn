@@ -498,6 +498,7 @@ mod tests {
             previous: None,
             base: None,
             stranded: Vec::new(),
+            verification: None,
         }
     }
 
@@ -533,6 +534,7 @@ mod tests {
             authored_at: None,
             message: format!("commit {at}"),
             signature: None,
+            verification: None,
             changeset: None,
             revisions: Vec::new(),
         };

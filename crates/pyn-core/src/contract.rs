@@ -2240,6 +2240,22 @@ pub async fn every_write_is_one_commit_and_a_changeset_is_one(store: Store) {
     let unknown = ObjectId::from_hex(crate::REPO_ALGORITHM, &"0".repeat(64)).unwrap();
     let err = h.svc.get_commit(&unknown).await.unwrap_err();
     assert!(matches!(err, PynError::CommitNotFound(_)), "{err}");
+
+    let found = h
+        .svc
+        .commits_by_id(&[ids[2], unknown, ids[1]])
+        .await
+        .unwrap();
+    let mut want = pair.clone();
+    want.revisions.clear();
+    assert_eq!(found.len(), 2);
+    assert!(found.contains(&want));
+    assert!(
+        found
+            .iter()
+            .any(|c| c.id == ids[2] && c.revisions.is_empty())
+    );
+    assert!(h.svc.commits_by_id(&[]).await.unwrap().is_empty());
 }
 
 pub async fn a_commit_is_a_real_git_commit_over_a_git_tree(store: Store) {
@@ -4804,6 +4820,14 @@ impl MetadataStore for HookedMeta {
         id: &ObjectId,
     ) -> crate::Result<Option<crate::Commit>> {
         self.inner.get_commit(repo, id).await
+    }
+
+    async fn commits_by_id(
+        &self,
+        repo: &RepoId,
+        ids: &[ObjectId],
+    ) -> crate::Result<Vec<crate::Commit>> {
+        self.inner.commits_by_id(repo, ids).await
     }
 
     async fn commits_by_prefix(

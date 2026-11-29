@@ -872,6 +872,14 @@ impl MetadataStore for BudgetGateStore {
         self.inner.get_commit(repo, id).await
     }
 
+    async fn commits_by_id(
+        &self,
+        repo: &RepoId,
+        ids: &[ObjectId],
+    ) -> crate::Result<Vec<crate::Commit>> {
+        self.inner.commits_by_id(repo, ids).await
+    }
+
     async fn commits_by_prefix(
         &self,
         repo: &RepoId,

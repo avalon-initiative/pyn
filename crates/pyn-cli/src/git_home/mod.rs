@@ -442,6 +442,7 @@ impl GitHome {
             authored_at: DateTime::<Utc>::from_timestamp(c.author.time, 0),
             message: String::from_utf8_lossy(&c.message).into_owned(),
             signature,
+            verification: None,
             changeset: None,
             revisions: Vec::new(),
         })
