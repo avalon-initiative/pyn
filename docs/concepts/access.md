@@ -52,24 +52,48 @@ What someone may do in a repository is decided by one function in the server: th
    repository when they are not an owner).
 2. A grant to a [team](repositories.md#teams) the person is in (the highest, when several teams hold a role).
 3. Owning the organization that owns the repository: `admin`.
+4. The repository's [base role](#base-role), for any member of the organization that owns it.
 
-A token or session then narrows the result. Every lookup (the repository's `me`, the repository list, token creation, role
-checks) uses this one function. Being a plain organization member grants nothing by itself; a direct grant on an
+A token or session then narrows the result, and reading a [public repository](repositories.md#visibility) needs no role at
+all. Every lookup (the repository's `me`, the repository list, token creation, role checks) uses this one function. Being a
+plain organization member grants nothing by itself unless the repository has a base role; a direct grant on an
 organization's repository goes only to a member of that organization (see
-[organizations](repositories.md#organizations)). The repository list (`GET /v1/repos`) includes those reached through a team. Nothing caches a role: it is read on every request, so adding or removing a team member, changing a team
-grant or demoting an organization owner applies at once, to tokens as well.
+[organizations](repositories.md#organizations)). The repository list (`GET /v1/repos`) includes those reached through a
+team or a base role. Nothing caches a role: it is read on every request, so adding or removing a team member, changing a
+team grant or a base role, leaving the organization or demoting an organization owner applies at once, to tokens as well.
 
 `GET /v1/repos/{owner}/{name}/roles` lists what each role grants and is for members only: someone who can merely read a
 [public repository](repositories.md#visibility) and holds no role gets `403 not_repo_member`.
 
 `GET /v1/repos/{owner}/{name}/members` (needs `manage_users`) lists everyone with access, one row per person:
-`{user, role, source}`, where `role` is the effective role and `source` is what decides it: `direct`, `team` or
-`org_owner` (on a tie, direct comes first, then team). The teams that hold roles are listed at
-`GET /v1/repos/{owner}/{name}/teams`.
+`{user, role, source}`, where `role` is the effective role and `source` is what decides it: `direct`, `team`, `org_owner`
+or `base` (on a tie, direct comes first, then team, then owner, then base). With a base role every member of the
+organization is listed. The teams that hold roles are listed at `GET /v1/repos/{owner}/{name}/teams`.
 
-On the command line, `pyn member list` prints these as `ROLE SOURCE USER`, and `pyn team access [<owner>/<repo>]` lists the
+On the command line, `pyn member list` prints these as `ROLE SOURCE USER`, `pyn repo base-role <owner>/<repo> [<role>|none]`
+shows or sets the base role, and `pyn team access [<owner>/<repo>]` lists the
 teams. Teams are managed with `pyn team ...` (see [teams](repositories.md#teams)). Who may create repositories in an organization is managed with `pyn org policy ...` (see
 [repository creation policy](repositories.md#repository-creation-policy)).
+
+### Base role
+
+An organization's repository may have a base role: one of the repository roles that every member of the organization
+holds on it, so access does not need a grant per person or a team holding everyone. It is a floor, never a cap: a direct or
+team grant above it still wins, and an organization owner is still `admin`. Without one (the default) a plain member has
+no access beyond public reading. A user-owned repository has no base role.
+
+| Route | |
+| --- | --- |
+| `GET /v1/repos/{owner}/{name}/base-role` | `{role}`, `null` for none; needs `manage_users` |
+| `PUT /v1/repos/{owner}/{name}/base-role` | `{role}` sets it, `null` or left out removes it; `200` with the result. Needs `manage_users` and, like a team grant, every permission of the new role and of the one it replaces; `400 not_org_repo` for a user's repository |
+
+A change is recorded in the repository's audit log as `base_role_changed` (`base role: none -> reader`). The base role
+counts as managing who may reach the repository, so an [access session](#what-a-session-reaches) cannot change it.
+
+The organization's `base_role` [setting](repositories.md#organization-settings) is the base role a new repository of the
+organization starts with, including a fork into it, recorded as `base role: none -> reader (organization default)`. It is a
+default at creation only: changing or clearing it leaves existing repositories as they are, and each repository's own base
+role is the one in force (provisional: a later change may add applying the default to existing repositories on request).
 
 ## Accounts and signing in
 
@@ -836,7 +860,7 @@ a reach the session is not listed for refuses it, so a new route is closed to se
 | --- | --- |
 | `open`, `public`, `optional_sign_in` | reaches them, as the account (the account's private repositories and fields, where the route narrows by viewer) |
 | `any_credential` | reaches them, as the account: `GET /v1/me`, the repository list, `/v1/me/locks`, an organization lookup |
-| `repo_scoped`, `public_repo_read`, `public_lfs_read` | reach them as the account's role allows: files, history, locks, check-in and restore, branches, policy and audit where the role holds the permission. Refused: `members:write` and `administration:write` (adding or changing members, invitations, teams and roles, renaming or deleting the repository, the usage breakdown), because they decide who can reach a repository afterwards or whether it exists; creating accounts and invitations in a repository is also refused (full scope) |
+| `repo_scoped`, `public_repo_read`, `public_lfs_read` | reach them as the account's role allows: files, history, locks, check-in and restore, branches, policy and audit where the role holds the permission. Refused: `members:write` and `administration:write` (adding or changing members, invitations, teams, the base role and roles, renaming or deleting the repository, the usage breakdown), because they decide who can reach a repository afterwards or whether it exists; creating accounts and invitations in a repository is also refused (full scope) |
 | `optional_full_scope` | refused: the people directory is not for a narrower credential |
 | `full_scope`, `full_scope_pending`, `full_scope_enrolment`, `namespace`, `session` | refused. These are the account's own credentials and standing: tokens, SSH keys, [passwords](#accounts-and-signing-in), [two-factor](#two-factor-authentication) and passkeys, emails and username, [deleting the account](#deleting-an-account), creating and forking repositories and creating organizations, accepting invitations, signing out |
 | `org_scoped`, `account_scoped` | refused: organization administration (members, teams, settings, repository policy, audit) and the account's own profile, avatar and SSH keys. The account's role in an organization still applies to the organization's repositories through the repository routes |
@@ -1051,7 +1075,7 @@ A read of a public repository skips the grant check: any caller, signed out or w
 | `locks:admin` | force-unlock |
 | `policy:write` | policy preview |
 | `members:read` | list roles |
-| `members:write` | list members, invitations and teams; add a member, an invitation or a team; remove or change them; add a user (an invitation and a new user also need a full-scope credential, so no token reaches them) |
+| `members:write` | list members, invitations and teams, and read the base role; add a member, an invitation or a team; remove or change them; set the base role; add a user (an invitation and a new user also need a full-scope credential, so no token reaches them) |
 | `administration:write` | rename, delete, set and remove the icon, define roles, the usage breakdown |
 | `audit:read` | the audit log |
 

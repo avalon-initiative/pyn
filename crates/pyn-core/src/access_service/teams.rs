@@ -259,7 +259,7 @@ impl AccessService {
     }
 
     /// The organization that owns `repo`; `NotOrgRepo` when a user owns it.
-    async fn repo_org(&self, repo: &RepoId) -> Result<(UserId, String)> {
+    pub(super) async fn repo_org(&self, repo: &RepoId) -> Result<(UserId, String)> {
         let record = match &self.registry {
             Some(registry) => registry.get_repo(repo).await?,
             None => None,

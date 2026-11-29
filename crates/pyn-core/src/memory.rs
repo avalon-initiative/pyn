@@ -2470,6 +2470,8 @@ struct AccessState {
     teams: BTreeMap<(UserId, String), TeamRecord>,
     team_members: BTreeSet<(UserId, String, UserId)>,
     team_roles: BTreeMap<(RepoId, UserId, String), Role>,
+    /// Repository to (owning organization, base role).
+    base_roles: BTreeMap<RepoId, (UserId, Role)>,
     member_creation: HashMap<UserId, MemberCreation>,
     org_settings: HashMap<UserId, OrgSettings>,
     creation_rules: BTreeMap<(UserId, CreationSubject, CreationEffect), CreationScope>,
@@ -2786,6 +2788,7 @@ impl AccessStore for MemoryAccessStore {
         st.stars.retain(|(r, _), _| r != repo);
         st.roles.retain(|(r, _), _| r != repo);
         st.team_roles.retain(|(r, _, _), _| r != repo);
+        st.base_roles.remove(repo);
         st.definitions.remove(repo);
         st.invites.retain(|_, i| &i.repo != repo);
         Ok(())
@@ -2900,6 +2903,7 @@ impl AccessStore for MemoryAccessStore {
         st.teams.retain(|(o, _), _| o != org);
         st.team_members.retain(|(o, _, _)| o != org);
         st.team_roles.retain(|(_, o, _), _| o != org);
+        st.base_roles.retain(|_, (o, _)| o != org);
         st.member_creation.remove(org);
         st.org_settings.remove(org);
         st.creation_rules.retain(|(o, _, _), _| o != org);
@@ -3336,6 +3340,35 @@ impl AccessStore for MemoryAccessStore {
         out.sort();
         out.dedup();
         Ok(out)
+    }
+
+    async fn base_role(&self, repo: &RepoId) -> Result<Option<Role>> {
+        let st = self.state.lock().unwrap();
+        Ok(st.base_roles.get(repo).map(|(_, role)| *role))
+    }
+
+    async fn set_base_role(
+        &self,
+        repo: &RepoId,
+        org: &UserId,
+        role: Option<Role>,
+    ) -> Result<Option<Role>> {
+        let mut st = self.state.lock().unwrap();
+        let old = match role {
+            Some(role) => st.base_roles.insert(repo.clone(), (org.clone(), role)),
+            None => st.base_roles.remove(repo),
+        };
+        Ok(old.map(|(_, role)| role))
+    }
+
+    async fn org_base_roles(&self, org: &UserId) -> Result<Vec<(RepoId, Role)>> {
+        let st = self.state.lock().unwrap();
+        Ok(st
+            .base_roles
+            .iter()
+            .filter(|(_, (o, _))| o == org)
+            .map(|(r, (_, role))| (r.clone(), *role))
+            .collect())
     }
 
     async fn org_settings(&self, org: &UserId) -> Result<OrgSettings> {

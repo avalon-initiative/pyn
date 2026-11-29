@@ -25,6 +25,10 @@ pub enum OrgSettingsCommand {
         /// not say. `unset` follows the built-in default (on).
         #[arg(long, value_enum)]
         exclusive_read_only: Option<Switch>,
+        /// The base role new repositories start with: `reader`, `writer`, `maintainer` or `admin`; `none` for none.
+        /// Existing repositories keep theirs.
+        #[arg(long)]
+        base_role: Option<String>,
     },
 }
 
@@ -34,7 +38,12 @@ fn show(org: &str, settings: &api::OrgSettingsInfo) {
         Some(false) => "off",
         None => "unset (on)",
     };
-    println!("{org}: exclusive files read-only until locked  {word}");
+    let role = settings.base_role.as_deref().unwrap_or("none");
+    println!(
+        "{org}: {:<40}{word}",
+        "exclusive files read-only until locked"
+    );
+    println!("{org}: {:<40}{role}", "base role of new repositories");
 }
 
 pub fn run(api: &Api, cmd: OrgSettingsCommand) -> Result<()> {
@@ -48,6 +57,7 @@ pub fn run(api: &Api, cmd: OrgSettingsCommand) -> Result<()> {
         OrgSettingsCommand::Set {
             org,
             exclusive_read_only,
+            base_role,
         } => {
             let body = api::SetOrgSettingsRequest {
                 exclusive_read_only: match exclusive_read_only {
@@ -55,6 +65,7 @@ pub fn run(api: &Api, cmd: OrgSettingsCommand) -> Result<()> {
                     Some(Switch::Off) => Some(false),
                     Some(Switch::Unset) | None => None,
                 },
+                base_role: base_role.filter(|r| r != "none"),
             };
             let set: api::OrgSettingsInfo = api
                 .send(

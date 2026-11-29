@@ -943,6 +943,13 @@ enum RepoCommand {
         /// `public` or `private`.
         visibility: String,
     },
+    /// Show or set the role every member of the owning organization holds on a repository. Needs `manage_users`.
+    BaseRole {
+        /// `owner/name` of an organization's repository.
+        name: String,
+        /// `reader`, `writer`, `maintainer` or `admin`, or `none` to remove it; omit to show it.
+        role: Option<String>,
+    },
     /// Show the stored bytes, cap, files and revisions of a repository.
     Usage {
         /// `owner/name`.
@@ -4301,6 +4308,24 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
                     .json(&body),
             )?;
             println!("{name} is now {visibility}");
+        }
+        RepoCommand::BaseRole { name, role } => {
+            let (owner, short) = address::split_repo(&name)?;
+            let route = format!("/v1/repos/{owner}/{short}/base-role");
+            let current: api::RepoBaseRole = match role {
+                None => api.send(api.get(&route))?.json()?,
+                Some(role) => {
+                    let body = api::SetBaseRoleRequest {
+                        role: (role != "none").then_some(role),
+                    };
+                    api.send(api.request(Method::PUT, &route).json(&body))?
+                        .json()?
+                }
+            };
+            println!(
+                "{name}: base role {}",
+                current.role.as_deref().unwrap_or("none")
+            );
         }
         RepoCommand::Usage { name, breakdown } => {
             let (owner, short) = address::split_repo(&name)?;

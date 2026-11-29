@@ -24,13 +24,23 @@ impl AccessService {
         self.require_org_owner(org, &actor.user).await?;
         self.ensure_owner_writable(org).await?;
         let old = self.store.set_org_settings(org, settings).await?;
+        let show = |v: Option<String>| v.unwrap_or_else(|| "unset".to_string());
+        let mut changes = Vec::new();
         if old.exclusive_read_only != settings.exclusive_read_only {
-            let show = |v: Option<bool>| v.map_or("unset".to_string(), |b| b.to_string());
-            let detail = format!(
+            changes.push(format!(
                 "exclusive_read_only: {} -> {}",
-                show(old.exclusive_read_only),
-                show(settings.exclusive_read_only)
-            );
+                show(old.exclusive_read_only.map(|b| b.to_string())),
+                show(settings.exclusive_read_only.map(|b| b.to_string()))
+            ));
+        }
+        if old.base_role != settings.base_role {
+            changes.push(format!(
+                "base_role: {} -> {}",
+                show(old.base_role.map(|r| r.to_string())),
+                show(settings.base_role.map(|r| r.to_string()))
+            ));
+        }
+        for detail in changes {
             self.record(
                 AuditScope::Org(org.clone()),
                 actor.into(),

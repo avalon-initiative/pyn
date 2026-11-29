@@ -388,6 +388,7 @@ const UNREACHABLE: &[AuditAction] = &[
     AuditAction::RepoCreationRuleSet,
     AuditAction::RepoCreationRuleRemoved,
     AuditAction::OrgSettingChanged,
+    AuditAction::BaseRoleChanged,
     AuditAction::ServiceCredentialCreated,
     AuditAction::ServiceCredentialRevoked,
     AuditAction::ServiceCredentialRefused,

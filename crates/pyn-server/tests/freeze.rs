@@ -447,6 +447,12 @@ fn write_cases(owner: &str, org: bool, content: &str) -> Vec<Case> {
                 None,
             ),
             case(
+                "set_base_role",
+                "PUT",
+                format!("{repo}/base-role"),
+                Some(json!({"role": "reader"})),
+            ),
+            case(
                 "update_org_profile",
                 "PUT",
                 format!("{base}/profile"),

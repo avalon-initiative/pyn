@@ -626,6 +626,7 @@ impl AccessStore for PgMetadataStore {
             "DELETE FROM repo_stars WHERE repo = $1",
             "DELETE FROM memberships WHERE repo = $1",
             "DELETE FROM team_repo_roles WHERE repo = $1",
+            "DELETE FROM repo_base_roles WHERE repo = $1",
             "DELETE FROM role_permissions WHERE repo = $1",
             "DELETE FROM invites WHERE repo = $1",
         ] {
@@ -831,40 +832,101 @@ impl AccessStore for PgMetadataStore {
         Ok(())
     }
 
+    async fn base_role(&self, repo: &RepoId) -> Result<Option<Role>> {
+        let role: Option<String> =
+            sqlx::query_scalar("SELECT role FROM repo_base_roles WHERE repo = $1")
+                .bind(repo.as_str())
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(db)?;
+        role.map(|r| Role::from_str(&r)).transpose()
+    }
+
+    async fn set_base_role(
+        &self,
+        repo: &RepoId,
+        org: &UserId,
+        role: Option<Role>,
+    ) -> Result<Option<Role>> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let old: Option<String> =
+            sqlx::query_scalar("SELECT role FROM repo_base_roles WHERE repo = $1 FOR UPDATE")
+                .bind(repo.as_str())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?;
+        match role {
+            Some(role) => sqlx::query(
+                "INSERT INTO repo_base_roles (repo, org, role) VALUES ($1, $2, $3)
+                 ON CONFLICT (repo) DO UPDATE SET org = EXCLUDED.org, role = EXCLUDED.role",
+            )
+            .bind(repo.as_str())
+            .bind(org.as_str())
+            .bind(role.as_str()),
+            None => sqlx::query("DELETE FROM repo_base_roles WHERE repo = $1").bind(repo.as_str()),
+        }
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        old.map(|r| Role::from_str(&r)).transpose()
+    }
+
+    async fn org_base_roles(&self, org: &UserId) -> Result<Vec<(RepoId, Role)>> {
+        let rows =
+            sqlx::query("SELECT repo, role FROM repo_base_roles WHERE org = $1 ORDER BY repo")
+                .bind(org.as_str())
+                .fetch_all(&self.pool)
+                .await
+                .map_err(db)?;
+        rows.iter()
+            .map(|r| {
+                Ok((
+                    RepoId::new(r.get::<String, _>("repo")),
+                    Role::from_str(r.get("role"))?,
+                ))
+            })
+            .collect()
+    }
+
     async fn org_settings(&self, org: &UserId) -> Result<OrgSettings> {
-        let row: Option<Option<bool>> =
-            sqlx::query_scalar("SELECT exclusive_read_only FROM org_settings WHERE org = $1")
+        let row =
+            sqlx::query("SELECT exclusive_read_only, base_role FROM org_settings WHERE org = $1")
                 .bind(org.as_str())
                 .fetch_optional(&self.pool)
                 .await
                 .map_err(db)?;
-        Ok(OrgSettings {
-            exclusive_read_only: row.flatten(),
-        })
+        row.as_ref()
+            .map(org_settings_row)
+            .transpose()
+            .map(Option::unwrap_or_default)
     }
 
     async fn set_org_settings(&self, org: &UserId, settings: OrgSettings) -> Result<OrgSettings> {
         let mut tx = self.pool.begin().await.map_err(db)?;
-        let old: Option<Option<bool>> = sqlx::query_scalar(
-            "SELECT exclusive_read_only FROM org_settings WHERE org = $1 FOR UPDATE",
+        let old = sqlx::query(
+            "SELECT exclusive_read_only, base_role FROM org_settings WHERE org = $1 FOR UPDATE",
         )
         .bind(org.as_str())
         .fetch_optional(&mut *tx)
         .await
         .map_err(db)?;
         sqlx::query(
-            "INSERT INTO org_settings (org, exclusive_read_only) VALUES ($1, $2)
-             ON CONFLICT (org) DO UPDATE SET exclusive_read_only = EXCLUDED.exclusive_read_only",
+            "INSERT INTO org_settings (org, exclusive_read_only, base_role) VALUES ($1, $2, $3)
+             ON CONFLICT (org) DO UPDATE SET exclusive_read_only = EXCLUDED.exclusive_read_only,
+                                             base_role = EXCLUDED.base_role",
         )
         .bind(org.as_str())
         .bind(settings.exclusive_read_only)
+        .bind(settings.base_role.map(Role::as_str))
         .execute(&mut *tx)
         .await
         .map_err(db)?;
         tx.commit().await.map_err(db)?;
-        Ok(OrgSettings {
-            exclusive_read_only: old.flatten(),
-        })
+        old.as_ref()
+            .map(org_settings_row)
+            .transpose()
+            .map(Option::unwrap_or_default)
     }
 
     async fn repo_policy(&self, org: &UserId) -> Result<RepoPolicy> {
@@ -3403,4 +3465,14 @@ async fn locked_member(
         }
     }
     Ok(found.map(|role| (role, owners)))
+}
+
+fn org_settings_row(row: &PgRow) -> Result<OrgSettings> {
+    Ok(OrgSettings {
+        exclusive_read_only: row.get("exclusive_read_only"),
+        base_role: row
+            .get::<Option<String>, _>("base_role")
+            .map(|r| Role::from_str(&r))
+            .transpose()?,
+    })
 }
