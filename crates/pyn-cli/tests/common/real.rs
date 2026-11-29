@@ -16,7 +16,11 @@ fn server_binary() -> PathBuf {
     let pyn = Path::new(env!("CARGO_BIN_EXE_pyn"));
     let path = pyn.with_file_name("pyn-server");
     static BUILD: Once = Once::new();
+    // `make test` builds the workspace, server included; a build here would be a second feature set of it.
     BUILD.call_once(|| {
+        if std::env::var_os("E2E_SERVER_PREBUILT").is_some() {
+            return;
+        }
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
         let status = Command::new(cargo)
             .args(["build", "-p", "pyn-server"])
@@ -26,6 +30,26 @@ fn server_binary() -> PathBuf {
     });
     assert!(path.is_file(), "{} was not built", path.display());
     path
+}
+
+/// The address the server took on port 0, from its listening log line.
+fn bound_addr(child: &mut Child, log: &Path) -> String {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        let text = std::fs::read_to_string(log).unwrap_or_default();
+        if let Some((_, rest)) = text.split_once("pyn-server listening on ") {
+            return rest.split_whitespace().next().unwrap().to_string();
+        }
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "pyn-server exited: {text}"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "pyn-server never started: {text}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// A spawned `pyn-server` with an in-memory store, set up with an open registration.
@@ -42,14 +66,10 @@ impl Server {
 
     /// Like `start`, with extra environment variables for the server process.
     pub fn start_with_env(vars: &[(&str, &str)]) -> Self {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let addr = format!("127.0.0.1:{port}");
-        let child = Command::new(server_binary())
-            .env("PYN_ADDR", &addr)
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("server.log");
+        let mut child = Command::new(server_binary())
+            .env("PYN_ADDR", "127.0.0.1:0")
             .env("PYN_SETUP_TOKEN", SETUP_TOKEN)
             .env("PYN_REGISTRATION", "open")
             .env("PYN_EMAIL_VERIFICATION", "false")
@@ -57,14 +77,15 @@ impl Server {
             .env_remove("PYN_DATA_DIR")
             .env_remove("PYN_CONFIG")
             .envs(vars.iter().copied())
-            .stdout(Stdio::null())
+            .stdout(std::fs::File::create(&log).unwrap())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
+        let addr = bound_addr(&mut child, &log);
         let server = Self {
             child,
             url: format!("http://{addr}"),
-            tmp: tempfile::tempdir().unwrap(),
+            tmp,
         };
         server.wait_until_healthy(&addr);
         server

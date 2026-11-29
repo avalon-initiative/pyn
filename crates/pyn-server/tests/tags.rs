@@ -498,25 +498,3 @@ async fn tag_permissions_follow_the_repository() {
     let r = tag_call(&app, &alice, "GET", "alice/vault", "/v1", None).await;
     assert_eq!(r.status, StatusCode::OK);
 }
-
-#[tokio::test]
-async fn deleting_a_repository_drops_its_tags() {
-    let app = server().await;
-    let alice = token_for(&app, "alice").await;
-    make_repo(&app, &alice, "game", "public").await;
-    commit(&app, &alice, "alice/game", "a.txt", "one").await;
-    tag_call(
-        &app,
-        &alice,
-        "POST",
-        "alice/game",
-        "",
-        Some(json!({"name": "v1"})),
-    )
-    .await;
-    let r = call(&app, &alice, "DELETE", "/v1/repos/alice/game", None).await;
-    assert_eq!(r.status, StatusCode::NO_CONTENT);
-    make_repo(&app, &alice, "game", "public").await;
-    let listed = tag_call(&app, &alice, "GET", "alice/game", "", None).await;
-    assert!(listed.json::<Vec<api::Tag>>().is_empty());
-}

@@ -609,7 +609,8 @@ async fn main() -> anyhow::Result<()> {
     );
 
     let listener = tokio::net::TcpListener::bind(&addr).await?;
-    tracing::info!("pyn-server listening on {addr} with {meta_kind} storage");
+    let bound = listener.local_addr()?;
+    tracing::info!("pyn-server listening on {bound} with {meta_kind} storage");
     let server = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),

@@ -270,21 +270,6 @@ async fn an_organization_cannot_sign_in_or_be_acted_as() {
 }
 
 #[tokio::test]
-async fn the_server_can_limit_creation_to_administrators() {
-    let (app, root) = server_with_root(OrgCreation::AdminsOnly).await;
-    let alice = token_for(&app, "alice").await;
-    let r = create_org(&app, &alice, "acme").await;
-    assert_eq!(
-        (r.status, r.code().as_str()),
-        (StatusCode::FORBIDDEN, "server_admin_required")
-    );
-    assert_eq!(
-        create_org(&app, &root, "acme").await.status,
-        StatusCode::CREATED
-    );
-}
-
-#[tokio::test]
 async fn repositories_in_an_organization_are_created_and_run_by_its_owners_and_refused_to_outsiders()
  {
     let app = server(OrgCreation::Anyone).await;

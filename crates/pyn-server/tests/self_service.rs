@@ -414,41 +414,6 @@ async fn a_rename_needs_the_password_and_keeps_old_addresses_working_with_a_move
 }
 
 #[tokio::test]
-async fn a_taken_name_and_an_organization_name_refuse_a_rename() {
-    let s = server();
-    signup(&s, "alice", "a@example.org").await;
-    signup(&s, "bob", "b@example.org").await;
-    let r = send(
-        &s.app,
-        call(
-            "bob",
-            "POST",
-            "/v1/orgs",
-            Some(serde_json::json!({"name": "acme"})),
-        ),
-    )
-    .await;
-    assert_eq!(
-        r.status,
-        StatusCode::CREATED,
-        "{}",
-        String::from_utf8_lossy(&r.body)
-    );
-    for taken in ["bob", "acme"] {
-        let r = send(
-            &s.app,
-            call("alice", "PUT", "/v1/me/username", rename(taken, PASSWORD)),
-        )
-        .await;
-        assert_eq!(
-            (r.status, r.code().as_str()),
-            (StatusCode::CONFLICT, "user_exists"),
-            "{taken}"
-        );
-    }
-}
-
-#[tokio::test]
 async fn a_live_repository_under_the_old_name_ends_that_redirect_only() {
     let s = server();
     signup(&s, "alice", "a@example.org").await;

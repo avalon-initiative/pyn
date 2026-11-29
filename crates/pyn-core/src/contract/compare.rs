@@ -1,5 +1,6 @@
 //! Branch comparison every `MetadataStore` must satisfy, through `RepoService`.
 
+use super::push::{Files, build, objects, set};
 use super::{Harness, Store, blob, harness, path, put_on, who};
 use crate::merge::{FastForward, MergeRequest};
 use crate::service::{COMPARE_MAX_COMMITS, COMPARE_MAX_PATHS};
@@ -226,27 +227,43 @@ pub async fn a_comparison_lists_a_bounded_number_of_paths(store: Store) {
 
 pub async fn a_comparison_caps_its_commit_counts(store: Store) {
     let h = harness(store);
-    let a = path("Source/a.cpp");
-    put_on(&h, "main", "alice", &a, "0", None).await;
-    branch_at(&h, "f", "main").await;
     let content = blob(&h, "x").await;
+    let mut files = Files::new();
+    set(&mut files, "Source/a.cpp", content);
+    let base = build(&files, None, "base", 0);
+    let alice = who("alice");
+    h.svc
+        .push_commits(&alice, "main", objects(&[&base]))
+        .await
+        .unwrap();
+    branch_at(&h, "f", "main").await;
+    let mut commits = Vec::new();
+    let mut parent = base.id;
     for i in 0..=COMPARE_MAX_COMMITS {
-        let entry = ChangeEntry {
-            path: path(&format!("Source/gen/c{i:04}.cpp")),
+        // Small folders keep each commit's trees small.
+        set(
+            &mut files,
+            &format!("Source/gen/{:02}/c{i:04}.cpp", i / 32),
             content,
-            file_mode: FileMode::Regular,
-            base: None,
-        };
-        h.svc
-            .checkin_changes_on("f", &who("alice"), vec![entry], Vec::new(), "c".into())
-            .await
-            .unwrap();
-        if i + 1 == COMPARE_MAX_COMMITS {
-            let c = h.svc.compare(None, "f").await.unwrap();
-            assert_eq!(c.ahead as usize, COMPARE_MAX_COMMITS);
-            assert!(!c.counts_capped && !c.changes_truncated);
-        }
+        );
+        let commit = build(&files, Some(parent), "c", i as i64 + 1);
+        parent = commit.id;
+        commits.push(commit);
     }
+    let (first, last) = commits.split_at(COMPARE_MAX_COMMITS);
+    let first: Vec<_> = first.iter().collect();
+    h.svc
+        .push_commits(&alice, "f", objects(&first))
+        .await
+        .unwrap();
+    let c = h.svc.compare(None, "f").await.unwrap();
+    assert_eq!(c.ahead as usize, COMPARE_MAX_COMMITS);
+    assert!(!c.counts_capped && !c.changes_truncated);
+
+    h.svc
+        .push_commits(&alice, "f", objects(&[&last[0]]))
+        .await
+        .unwrap();
     let c = h.svc.compare(None, "f").await.unwrap();
     assert_eq!((c.ahead as usize, c.behind), (COMPARE_MAX_COMMITS, 0));
     assert!(c.counts_capped && c.changes_truncated);

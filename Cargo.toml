@@ -20,3 +20,32 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# Hashing and compression optimized even in debug builds: unoptimized, a password hash takes about a second
+# and hashing and compressing git objects slows the git-home tests.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
+[profile.dev.package.sha1-checked]
+opt-level = 3
+
+[profile.dev.package.sha1]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
+[profile.dev.package.adler2]
+opt-level = 3
+
+[profile.dev.package.crc32fast]
+opt-level = 3
+
+[profile.dev.package.zlib-rs]
+opt-level = 3

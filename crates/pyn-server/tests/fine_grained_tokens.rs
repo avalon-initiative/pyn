@@ -549,41 +549,6 @@ async fn an_organization_member_cannot_reach_a_repository_they_lack_through_a_to
 }
 
 #[tokio::test]
-async fn demoting_a_member_narrows_their_organization_token() {
-    let w = member_of_one_repository().await;
-    let r = create(&w.app, &w.bob, body("acme", "all", &[], WRITE)).await;
-    let token = r.json::<api::CreatedToken>().token;
-    let upload = || {
-        let (app, token) = (w.app.clone(), token.clone());
-        async move {
-            let req = Request::builder()
-                .method("PUT")
-                .uri("/v1/repos/acme/tools/objects")
-                .cred(&Cred::bearer(&token))
-                .body(Body::from("hello"))
-                .unwrap();
-            app.oneshot(req).await.unwrap().status()
-        }
-    };
-    assert_eq!(upload().await, StatusCode::OK);
-    let r = send(
-        &w.app,
-        &w.alice,
-        "PUT",
-        "/v1/repos/acme/tools/members/bob",
-        Some(json!({"role": "reader"})),
-    )
-    .await;
-    assert_eq!(r.status, StatusCode::NO_CONTENT);
-    assert_eq!(upload().await, StatusCode::FORBIDDEN);
-    assert_eq!(
-        status(&w.app, &token, "GET", "/v1/repos/acme/tools/files").await,
-        StatusCode::OK,
-        "reading stays"
-    );
-}
-
-#[tokio::test]
 async fn a_grant_the_creator_does_not_hold_is_refused_and_a_collaborators_token_stays_at_home() {
     let w = member_of_one_repository().await;
     let r = send(

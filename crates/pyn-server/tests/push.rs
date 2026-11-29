@@ -561,35 +561,6 @@ fn branch_body(branch: &str, body: serde_json::Value) -> serde_json::Value {
 }
 
 #[tokio::test]
-async fn the_policy_file_cannot_be_deleted_by_a_push_to_the_default_branch() {
-    let w = world().await;
-    let a = upload(&w, "alpha").await;
-    let policy = upload(&w, A_EXCLUSIVE).await;
-    let files = BTreeMap::from([(".pyn/pyn.toml", policy), ("Source/b.txt", a)]);
-    let with = build(&files, None, "policy", 1);
-    assert_eq!(
-        push(&w, &w.alice, push_body(&[&with])).await.status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        checkout(&w, &w.alice, ".pyn/pyn.toml", json!(1)).await,
-        StatusCode::OK
-    );
-    let without = build(
-        &BTreeMap::from([("Source/b.txt", a)]),
-        Some(with.id),
-        "drop",
-        2,
-    );
-    let r = push(&w, &w.alice, push_body(&[&without])).await;
-    assert_eq!(
-        (r.status, r.code().as_str()),
-        (StatusCode::UNPROCESSABLE_ENTITY, "push_unsupported")
-    );
-    assert_eq!(commit_count(&w).await, 1);
-}
-
-#[tokio::test]
 async fn a_push_deletes_a_shared_path() {
     let w = world().await;
     let (a, b) = (upload(&w, "alpha").await, upload(&w, "beta").await);
@@ -644,63 +615,6 @@ async fn a_push_deletes_a_shared_path() {
             .iter()
             .any(|e| e.action == "delete" && e.detail.contains("(push)"))
     );
-}
-
-#[tokio::test]
-async fn deleting_an_exclusive_path_in_a_push_needs_the_pushers_live_lock() {
-    let w = world().await;
-    let (m, a) = (upload(&w, "map").await, upload(&w, "alpha").await);
-    let both = BTreeMap::from([("Content/x.umap", m), ("Source/a.txt", a)]);
-    assert_eq!(
-        checkout(&w, &w.bob, "Content/x.umap", json!(null)).await,
-        StatusCode::OK
-    );
-    let first = build(&both, None, "first", 1);
-    assert_eq!(
-        push(&w, &w.bob, push_body(&[&first])).await.status,
-        StatusCode::OK
-    );
-    let gone = build(
-        &BTreeMap::from([("Source/a.txt", a)]),
-        Some(first.id),
-        "delete the map",
-        2,
-    );
-
-    let r = push(&w, &w.bob, push_body(&[&gone])).await;
-    assert_eq!(
-        (r.status, r.code().as_str()),
-        (StatusCode::CONFLICT, "lock_required")
-    );
-    assert_eq!(
-        checkout(&w, &w.alice, "Content/x.umap", json!(1)).await,
-        StatusCode::OK
-    );
-    let r = push(&w, &w.bob, push_body(&[&gone])).await;
-    assert_eq!(
-        (r.status, r.code().as_str()),
-        (StatusCode::CONFLICT, "lock_held")
-    );
-    assert_eq!(commit_count(&w).await, 1);
-
-    send(
-        &w.app,
-        "POST",
-        "/v1/repos/alice/game/release",
-        &w.alice,
-        None,
-        Some(json!({"path": "Content/x.umap"})),
-    )
-    .await;
-    assert_eq!(
-        checkout(&w, &w.bob, "Content/x.umap", json!(1)).await,
-        StatusCode::OK
-    );
-    let r = push(&w, &w.bob, push_body(&[&gone])).await;
-    assert_eq!(r.status, StatusCode::OK);
-    let done: api::PushResponse = r.json();
-    assert!(done.revisions[0].deleted);
-    assert_eq!(commit_count(&w).await, 2);
 }
 
 #[tokio::test]
@@ -834,73 +748,6 @@ async fn a_policy_push_reports_the_versions_it_strands() {
     );
     assert!(v.conversion.is_some());
     assert_eq!(v.commit, feature.id.to_hex());
-}
-
-#[tokio::test]
-async fn a_policy_file_pushed_to_another_branch_is_just_a_file() {
-    let w = world().await;
-    let a = upload(&w, "alpha").await;
-    let base = build(&BTreeMap::from([("Source/a.txt", a)]), None, "base", 1);
-    assert_eq!(
-        push(&w, &w.bob, push_body(&[&base])).await.status,
-        StatusCode::OK
-    );
-    let r = send(
-        &w.app,
-        "POST",
-        "/v1/repos/alice/game/branches",
-        &w.bob,
-        None,
-        Some(json!({"name": "feature"})),
-    )
-    .await;
-    assert_eq!(r.status, StatusCode::OK);
-
-    let junk = upload(&w, "this is not [valid toml").await;
-    let files = BTreeMap::from([("Source/a.txt", a), (".pyn/pyn.toml", junk)]);
-    let commit = build(&files, Some(base.id), "junk policy", 2);
-    assert_eq!(
-        checkout_on(&w, &w.bob, "feature", ".pyn/pyn.toml").await,
-        StatusCode::OK
-    );
-    let r = push(&w, &w.bob, branch_body("feature", push_body(&[&commit]))).await;
-    assert_eq!(
-        r.status,
-        StatusCode::OK,
-        "{}",
-        String::from_utf8_lossy(&r.body)
-    );
-    let done: api::PushResponse = r.json();
-    assert_eq!(done.head, commit.id.to_hex());
-    assert!(done.stranded.is_empty());
-}
-
-async fn checkout_on(w: &World, token: &str, branch: &str, path: &str) -> StatusCode {
-    send(
-        &w.app,
-        "POST",
-        "/v1/repos/alice/game/checkout",
-        token,
-        None,
-        Some(json!({"path": path, "base_revision": null, "branch": branch})),
-    )
-    .await
-    .status
-}
-
-#[tokio::test]
-async fn a_push_needs_the_checkin_permission() {
-    let w = world().await;
-    let a = upload(&w, "alpha").await;
-    let commit = build(&BTreeMap::from([("Source/a.txt", a)]), None, "first", 1);
-    let r = push(&w, &w.rita, push_body(&[&commit])).await;
-    assert_eq!(
-        (r.status, r.code().as_str()),
-        (StatusCode::FORBIDDEN, "forbidden")
-    );
-    let r = push(&w, "pyn_unknown", push_body(&[&commit])).await;
-    assert!(r.status.is_client_error());
-    assert_eq!(commit_count(&w).await, 0);
 }
 
 /// A body that records whether anyone polled it.

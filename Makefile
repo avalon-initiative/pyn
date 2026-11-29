@@ -81,6 +81,8 @@ status:
 	fi
 
 # nextest runs tests in parallel (and skips doctests); NEXTEST_ARGS adds options such as a partition. Plain cargo test is the fallback.
+# A workspace run builds pyn-server itself, so the end-to-end tests skip their own build of it.
+test test-live: export E2E_SERVER_PREBUILT = 1
 test:
 	@if cargo nextest --version >/dev/null 2>&1; then \
 		cargo nextest run --workspace $(NEXTEST_ARGS) && cargo test --workspace --doc; \

@@ -1,5 +1,7 @@
 //! The crate's integration tests as one binary (docs/ci.md): every tests/*.rs is a module here.
 
+#[path = "common/bound.rs"]
+mod bound;
 #[path = "common/cred.rs"]
 mod cred;
 #[path = "common/failing_webhooks.rs"]

@@ -2,11 +2,13 @@
 //! `branch.autoSetupRebase`), compared with real git on twin repositories by resulting configuration and exit status class.
 //! Needs `git` on the PATH (tests only).
 
+use crate::common::gitfix::copy_tree;
 use crate::oracle;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::Mutex;
 
 use tempfile::{TempDir, tempdir};
 
@@ -57,10 +59,45 @@ struct World {
     home: PathBuf,
 }
 
+/// The worlds built so far in this process, by the remotes that hold `topic`.
+static BUILT: Mutex<Vec<(Vec<String>, TempDir)>> = Mutex::new(Vec::new());
+
+extern "C" fn remove_built() {
+    if let Ok(built) = BUILT.lock() {
+        for (_, dir) in built.iter() {
+            let _ = fs::remove_dir_all(dir.path());
+        }
+    }
+}
+
 impl World {
+    /// A copy of the world built once per process for `topic_on`: building one runs git some forty times.
     fn new(topic_on: &[&str]) -> Self {
+        let key: Vec<String> = topic_on.iter().map(|s| s.to_string()).collect();
         let tmp = tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
+        {
+            let mut built = BUILT.lock().unwrap_or_else(|e| e.into_inner());
+            if built.is_empty() {
+                assert!(shutdown_hooks::add_shutdown_hook(remove_built));
+            }
+            if !built.iter().any(|(k, _)| *k == key) {
+                let template = tempdir().unwrap();
+                Self::build(&template.path().canonicalize().unwrap(), topic_on);
+                built.push((key.clone(), template));
+            }
+            let (_, template) = built.iter().find(|(k, _)| *k == key).unwrap();
+            copy_tree(&template.path().canonicalize().unwrap(), &root);
+        }
+        Self {
+            _tmp: tmp,
+            work: ["git", "pyn"].map(|n| root.join(n)),
+            home: root.join("home"),
+        }
+    }
+
+    /// Twin work trees in `root`, whose remotes are bare repositories in `root` that no test changes.
+    fn build(root: &Path, topic_on: &[&str]) {
         let home = root.join("home");
         fs::create_dir_all(&home).unwrap();
         let seed = root.join("seed");
@@ -81,7 +118,7 @@ impl World {
             for name in ["origin", "other"] {
                 let bare = root.join(format!("{name}-{i}.git"));
                 ok(
-                    &root,
+                    root,
                     &home,
                     &["init", "-q", "--bare", bare.to_str().unwrap()],
                 );
@@ -103,11 +140,6 @@ impl World {
             ok(w, &home, &["reset", "-q", "--hard", "origin/main"]);
             ok(w, &home, &["branch", "feat"]);
             ok(w, &home, &["tag", "v1"]);
-        }
-        Self {
-            _tmp: tmp,
-            work,
-            home,
         }
     }
 
