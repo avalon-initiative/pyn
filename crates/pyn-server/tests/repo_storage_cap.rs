@@ -1,7 +1,6 @@
 //! The HTTP contract of a repository's own storage cap and usage breakdown: routes, error code, access and downgrade.
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, WithCred};
 use std::sync::Arc;
 

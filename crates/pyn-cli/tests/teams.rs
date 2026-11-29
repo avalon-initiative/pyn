@@ -1,6 +1,6 @@
 //! Teams from the command line: lifecycle, members, repository grants and where a role comes from.
 
-mod common;
+use crate::common;
 
 use common::{cell_rows, start_with_accounts};
 

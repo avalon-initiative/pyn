@@ -2,8 +2,7 @@
 //! repository, compared byte for byte with the real git on the same repository: standard output, the exit status and
 //! whether standard error carries anything. Real git is the oracle in these tests only.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
+use crate::gitsrv;
 
 use std::fs;
 use std::io::Write;
@@ -85,7 +84,13 @@ impl Fx {
     }
 
     fn same_in(&self, cwd: &Path, args: &[&str], stdin: &[u8]) {
-        let want = self.run(Command::new("git"), cwd, args, stdin, true);
+        let want = self.run(
+            Command::new(crate::gitsrv::program("git")),
+            cwd,
+            args,
+            stdin,
+            true,
+        );
         let got = self.run(
             Command::new(env!("CARGO_BIN_EXE_pyn")),
             cwd,
@@ -363,7 +368,7 @@ fn rev_parse_matches_git() {
 fn rev_parse_past_the_root_fails_like_git() {
     each(|f| {
         let bare = f.root.join("bare.git");
-        let out = Command::new("git")
+        let out = Command::new(crate::gitsrv::program("git"))
             .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
             .args(["clone", "-q", "--bare"])
             .arg(&f.repo)

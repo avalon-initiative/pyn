@@ -1,6 +1,6 @@
 //! The policy a new repository starts with, through the real binaries (decision #1165).
 
-mod common;
+use crate::common;
 
 use common::real::Server;
 

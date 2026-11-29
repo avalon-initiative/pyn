@@ -1,7 +1,7 @@
 //! The Git LFS Locks client against a local Locks API server: create, list, verify, unlock, force unlock, the ref, paging
 //! and credentials.
 
-mod common;
+use crate::common;
 
 use std::path::Path;
 

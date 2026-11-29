@@ -1,6 +1,6 @@
 //! `log` with `--stat`, `--shortstat`, `--name-only`, `--name-status`, `-p` and `-U<n>` on a pyn server.
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 

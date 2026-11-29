@@ -1,6 +1,5 @@
 //! The verified state of signed commits on the commit, history and tree responses (#1427).
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, WithCred};
 use std::sync::Arc;
 

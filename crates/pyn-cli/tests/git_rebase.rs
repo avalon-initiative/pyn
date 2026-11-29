@@ -3,9 +3,8 @@
 //! (never the messages; the reflog subjects of `HEAD` only where a test sets `Pair::reflog`). Needs `git` on the PATH
 //! (tests only).
 
-mod common;
-#[path = "../../pyn-gittransport/tests/common/script.rs"]
-mod script;
+use crate::common;
+use crate::script;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -34,7 +33,7 @@ impl Env {
     }
 
     fn git_env(&self, cwd: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
-        Command::new("git")
+        Command::new(crate::gitsrv::program("git"))
             .args([
                 "-c",
                 "gc.auto=0",
@@ -473,7 +472,7 @@ fn commit_all(env: &Env, dir: &Path, message: &str) {
 
 fn commit_at(env: &Env, dir: &Path, message: &str, tick: u64) {
     env.ok(dir, &["add", "-A"]);
-    let out = Command::new("git")
+    let out = Command::new(crate::gitsrv::program("git"))
         .args([
             "-c",
             "gc.auto=0",

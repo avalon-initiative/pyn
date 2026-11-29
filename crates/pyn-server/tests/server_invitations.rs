@@ -1,7 +1,6 @@
 //! The HTTP contract of server invitations, administrator-added accounts, resending a confirmation and the email status.
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{BROWSER_ORIGIN, Cred, WithCred};
 use std::sync::Arc;
 

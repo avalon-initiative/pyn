@@ -2,8 +2,7 @@
 //! compared with the real `git pull` on a twin repository: resulting refs, index, work tree, merge state and exit
 //! status. Real git is the oracle in these tests only, and only for meaning, never for its wording.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
+use crate::gitsrv;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

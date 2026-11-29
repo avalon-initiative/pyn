@@ -1,6 +1,6 @@
 //! Short-id enumeration over pack indexes, loose objects, multiple packs and alternates.
 
-mod common;
+use crate::common;
 
 use std::fs;
 

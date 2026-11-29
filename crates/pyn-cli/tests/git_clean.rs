@@ -1,7 +1,7 @@
 //! `pyn clean` on a git repository, compared with the real `git clean` on a copy of the same work tree: the exit
 //! status, the work tree afterwards and the set of `Would remove` / `Removing` lines. Needs `git` on the PATH (tests only).
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -40,7 +40,7 @@ fn run_with(mut cmd: Command, input: &str) -> Output {
 
 impl Env {
     fn git_cmd(&self, cwd: &Path, args: &[&str]) -> Command {
-        let mut cmd = Command::new("git");
+        let mut cmd = Command::new(crate::gitsrv::program("git"));
         cmd.args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
             .args(args)
             .current_dir(cwd)

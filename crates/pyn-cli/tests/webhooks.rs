@@ -1,6 +1,6 @@
 //! Webhook subscription administration from the command line.
 
-mod common;
+use crate::common;
 
 use common::{cell_rows, start_uninitialised};
 

@@ -1,8 +1,7 @@
 //! The HTTP contract of passkeys and security keys (#1105): registration, passkey sign-in, the fresh check, managing
 //! the account's own passkeys and a server that cannot offer them. A software authenticator plays the browser.
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, Sent, send};
 use std::sync::Arc;
 

@@ -1,8 +1,7 @@
 //! Commands that write the work tree of a git repository refuse a tree holding a path that is not safe to
 //! materialize, and write nothing. The served trees are built with the repository's own object writers.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
+use crate::gitsrv;
 
 use std::collections::BTreeMap;
 use std::fs;

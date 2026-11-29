@@ -2,8 +2,7 @@
 //! the same command with real git and with pyn against twin remotes and compare the remote's refs, the exit status
 //! and the refusals by meaning. Real git is the oracle in these tests only.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
+use crate::gitsrv;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

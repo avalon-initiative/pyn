@@ -1,6 +1,6 @@
 //! `pyn version --check` against an in-process server whose release source is a fake.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

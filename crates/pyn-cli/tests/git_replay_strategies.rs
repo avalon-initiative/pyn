@@ -1,7 +1,7 @@
 //! `pyn rebase`, `cherry-pick` and `revert` with `-s`/`--strategy` and `-X`, compared with real git on a copy of the same
 //! repository: exit status class and the resulting state. Real git is the oracle for meaning only. Needs `git` on the PATH.
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -62,7 +62,7 @@ impl Pair {
     }
 
     fn git_in(&self, dir: &Path, args: &[&str]) -> Output {
-        Command::new("git")
+        Command::new(crate::gitsrv::program("git"))
             .args(args)
             .current_dir(dir)
             .env("HOME", &self.home)

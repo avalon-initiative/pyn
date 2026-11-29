@@ -2,8 +2,7 @@
 
 use std::sync::Arc;
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

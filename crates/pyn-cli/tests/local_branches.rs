@@ -2,7 +2,7 @@
 //! branches, switchable offline with unpublished commits, and tied to a server branch only by their upstream. Real git
 //! reads the store as an oracle for semantics only.
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -14,7 +14,7 @@ fn store(ws: &Path) -> PathBuf {
 }
 
 fn git(ws: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = Command::new(crate::gitsrv::program("git"))
         .arg("--git-dir")
         .arg(store(ws))
         .args(args)

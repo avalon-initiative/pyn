@@ -1,7 +1,6 @@
 //! Repository icons over HTTP: uploaded and cleared by the owner, served to readers, on every repository payload.
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use std::sync::Arc;
 
 use axum::Router;

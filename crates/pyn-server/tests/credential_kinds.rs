@@ -17,8 +17,7 @@ use pyn_server::auth::{BearerAuth, DevHeaderAuth};
 use pyn_server::{AppState, router};
 use serde_json::json;
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, Sent, send};
 
 const PASSWORD: &str = "correct horse battery";

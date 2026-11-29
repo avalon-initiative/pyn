@@ -1,7 +1,7 @@
 //! `pyn rebase` over unpublished local commits in a workspace with `local_store` on, against a real server. Real git
 //! reads the store as an oracle for semantics only.
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -9,7 +9,7 @@ use std::process::Command;
 use common::{Env, REPO, start};
 
 fn git(ws: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = Command::new(crate::gitsrv::program("git"))
         .arg("--git-dir")
         .arg(ws.join(".pyn/local_only/store"))
         .args(args)

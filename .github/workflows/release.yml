@@ -14,7 +14,6 @@ permissions:
 
 env:
   IMAGE: ghcr.io/avalon-initiative/pyn-core
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 concurrency:
   group: release-${{ github.ref }}

@@ -1,7 +1,6 @@
-use std::collections::BTreeMap;
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, WithCred};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Router;

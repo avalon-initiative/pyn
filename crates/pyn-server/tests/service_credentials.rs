@@ -1,7 +1,6 @@
 //! The HTTP contract of service credentials: scopes, revocation, audit, and what they cannot reach.
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, WithCred};
 use std::sync::Arc;
 

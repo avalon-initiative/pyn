@@ -2,7 +2,7 @@
 //! the exit status, the commits made (same ids), the refs, the index, the work tree, the state files in `.git` and the
 //! reflogs (never the messages). Needs `git` on the PATH (tests only).
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -27,7 +27,7 @@ struct Env {
 
 impl Env {
     fn git(&self, cwd: &Path, args: &[&str]) -> Output {
-        Command::new("git")
+        Command::new(crate::gitsrv::program("git"))
             .args([
                 "-c",
                 "gc.auto=0",

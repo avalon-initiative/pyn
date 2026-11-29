@@ -1,7 +1,7 @@
 //! `add`, `commit`, `status` and `branch` against the local store (`local_store`): a commit is recorded locally in git's
 //! encoding and not published. Real git reads the store as an oracle for semantics only.
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -23,7 +23,7 @@ fn store(ws: &Path) -> PathBuf {
 }
 
 fn git(ws: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = Command::new(crate::gitsrv::program("git"))
         .arg("--git-dir")
         .arg(store(ws))
         .args(args)

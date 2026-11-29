@@ -1,6 +1,6 @@
 //! Count binary id accesses inside the real pack search, including internal enumeration.
 
-mod common;
+use crate::common;
 
 use common::fixture_dir;
 use pyn_git::{ObjectDb, counters};

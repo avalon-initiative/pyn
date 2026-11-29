@@ -1,6 +1,6 @@
 //! Organizations from the command line: create, list, show, delete, members, audit and repositories they own.
 
-mod common;
+use crate::common;
 
 use common::{cell_rows, start_with_accounts};
 

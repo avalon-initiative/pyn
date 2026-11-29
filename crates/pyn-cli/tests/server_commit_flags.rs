@@ -1,6 +1,6 @@
 //! `pyn commit -F` and `--allow-empty` on a pyn server home, with and without the local store.
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -18,7 +18,7 @@ fn clone_with(env: &Env, name: &str, extra: &[&str]) -> PathBuf {
 }
 
 fn git(ws: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = Command::new(crate::gitsrv::program("git"))
         .arg("--git-dir")
         .arg(ws.join(".pyn/local_only/store"))
         .args(args)

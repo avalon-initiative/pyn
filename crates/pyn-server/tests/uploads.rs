@@ -1,7 +1,6 @@
 //! Upload admission, quota reservation and cleanup through the HTTP API.
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, WithCred};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

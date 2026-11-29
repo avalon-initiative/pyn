@@ -1,6 +1,6 @@
 //! Where `pyn commit` finds its editor: each source in turn, in the documented order, with a scripted editor.
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -47,7 +47,7 @@ fn commit(env: &Env, ws: &Path, n: usize, vars: &[(&str, &str)]) -> Output {
 }
 
 fn subject(ws: &Path) -> String {
-    let out = Command::new("git")
+    let out = Command::new(crate::gitsrv::program("git"))
         .arg("--git-dir")
         .arg(ws.join(".pyn/local_only/store"))
         .args(["log", "-1", "--format=%s", "main"])

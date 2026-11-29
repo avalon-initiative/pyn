@@ -1,6 +1,6 @@
 //! Server administration from the command line: setup, accounts, administrators, service credentials, organizations.
 
-mod common;
+use crate::common;
 
 use common::{cell_rows, start_uninitialised};
 

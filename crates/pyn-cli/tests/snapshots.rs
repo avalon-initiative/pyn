@@ -1,6 +1,6 @@
 //! Commits, whole-tree snapshots (clone, status and update at a commit) and `pyn diff` / `pyn show`.
 
-mod common;
+use crate::common;
 
 use common::{REPO, start};
 

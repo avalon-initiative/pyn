@@ -1,8 +1,7 @@
 //! `pyn status -s`, `--porcelain` and `-b` on a git repository compared with the real `git status` on the same
 //! repository: the set of lines, never git's wording. Real git is the oracle in these tests only.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
+use crate::gitsrv;
 
 use std::fs;
 use std::os::unix::fs::symlink;

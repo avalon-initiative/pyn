@@ -1,7 +1,6 @@
 //! The HTTP contract of instance announcements: administrators publish and remove, every signed-in user reads.
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, WithCred};
 use std::sync::Arc;
 

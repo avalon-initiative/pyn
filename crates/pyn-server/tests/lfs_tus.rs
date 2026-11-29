@@ -1,7 +1,6 @@
 //! The tus transfer adapter of the Git LFS Batch API (docs/concepts/lfs.md).
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, WithCred};
 use std::sync::Arc;
 

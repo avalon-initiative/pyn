@@ -2,10 +2,8 @@
 //! real git on identical repositories: the staged blob ids, work tree bytes, `status` and `diff`. Real git is the
 //! oracle in these tests only; exit statuses are compared by class and never wording.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
-#[path = "common/oracle.rs"]
-mod oracle;
+use crate::gitsrv;
+use crate::oracle;
 
 use std::collections::BTreeMap;
 use std::fs;

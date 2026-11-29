@@ -1,7 +1,6 @@
 //! The remote end-to-end matrix (#312): every transport against every hash format, with real git as the oracle server.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
+use crate::gitsrv;
 
 use std::collections::BTreeMap;
 use std::fs;

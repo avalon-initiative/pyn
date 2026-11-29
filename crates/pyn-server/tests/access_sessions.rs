@@ -1,8 +1,7 @@
 //! Administrator access sessions (decision #1024): start, reason, one hour, early end, what the session reaches,
 //! the audit trail and the account's notification.
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, WithCred};
 use std::sync::Arc;
 

@@ -1,6 +1,6 @@
 //! `pyn branch`, `pyn switch` and `pyn checkout` on a pyn server, and the workspace following its branch.
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 

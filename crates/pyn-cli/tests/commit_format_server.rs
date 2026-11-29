@@ -1,6 +1,6 @@
 //! `log` and `show` with `--oneline`, `--format` and `-s` on a pyn server, whose commits convert to the git-home renderer's view.
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 

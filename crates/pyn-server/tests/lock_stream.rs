@@ -1,8 +1,7 @@
 //! The lock change stream: every lock transition appears once and in order, a cursor resumes without a gap, and the
 //! route is authorised like the lock list.
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, WithCred};
 use std::sync::Arc;
 

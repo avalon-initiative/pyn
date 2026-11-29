@@ -1,6 +1,6 @@
 //! The `pyn status` table: stable columns, a summary line and the wording for lock-only paths.
 
-mod common;
+use crate::common;
 
 use common::{REPO, start};
 

@@ -2,7 +2,7 @@
 //! on a twin: the text around the binary data is identical, and a patch pyn writes applies with git (`git am`) to
 //! the same tree. The deflated data and the literal-or-delta choice are not compared. Real git is the oracle here only.
 
-mod patchfix;
+use crate::patchfix;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

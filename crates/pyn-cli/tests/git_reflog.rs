@@ -2,9 +2,8 @@
 //! repository: the reflog lines every write leaves behind, what `HEAD@{n}`, `@{-n}`, `@{u}` and `@{push}` name, and
 //! what `reflog show`, `expire` and `delete` print and leave. Needs `git` on the PATH (tests only).
 
-mod common;
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
+use crate::common;
+use crate::gitsrv;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -33,7 +32,7 @@ impl Env {
     }
 
     fn git_at(&self, cwd: &Path, args: &[&str], date: i64) -> Output {
-        Command::new("git")
+        Command::new(crate::gitsrv::program("git"))
             .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
             .args(args)
             .current_dir(cwd)

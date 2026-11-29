@@ -3,9 +3,8 @@
 //! semantics are compared: the exit status class (success, usage error, other failure), whether standard output and
 //! standard error carry anything, and that a line both tools print goes to the same stream.
 
-mod common;
-#[path = "common/oracle.rs"]
-mod oracle;
+use crate::common;
+use crate::oracle;
 
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -114,7 +113,7 @@ struct Run {
 }
 
 fn run(bin: &str, args: &[&str], cwd: &Path, home: &Path, ceiling: &Path) -> Run {
-    let mut cmd = Command::new(bin);
+    let mut cmd = Command::new(crate::gitsrv::program(bin));
     cmd.args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())

@@ -1,8 +1,7 @@
 //! What an administrator does in an access session names the administrator beside the account: in every audit event
 //! and every lock webhook event it produces, inside the hash chain, and not at all for an ordinary request.
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, WithCred};
 use std::collections::BTreeSet;
 use std::sync::Arc;

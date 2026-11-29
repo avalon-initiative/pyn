@@ -1,7 +1,6 @@
 //! The Git LFS Locks API over pyn locks (docs/concepts/lfs.md).
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, WithCred};
 use std::sync::Arc;
 
@@ -21,8 +20,7 @@ use pyn_server::{AppState, router};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-#[path = "common/stock_git.rs"]
-mod stock_git;
+use crate::stock_git;
 
 const RULES: &str = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\"]\n";
 const REPO_ID: &str = "t";

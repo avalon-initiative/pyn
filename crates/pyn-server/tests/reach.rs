@@ -1,8 +1,7 @@
 //! Credential reach: every route declares what it accepts in `routes.rs`, the OpenAPI document mirrors it, and each
 //! credential kind meets exactly the routes it should.
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, WithCred, grants_body};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;

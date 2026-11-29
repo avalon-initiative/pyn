@@ -1,8 +1,7 @@
 //! `GET /v1/me` and `GET /v1/account/deletion` per credential kind: a credential that is not full-scope never reads
 //! the owner's hidden profile fields, visibility settings or `has_password`, nor the deletion status.
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, WithCred};
 use std::sync::Arc;
 

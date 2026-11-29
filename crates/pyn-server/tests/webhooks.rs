@@ -1,7 +1,6 @@
 //! The HTTP contract of webhook subscription administration: access, secrets shown once, validation, audit.
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, WithCred};
 use std::sync::Arc;
 

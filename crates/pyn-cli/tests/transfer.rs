@@ -1,6 +1,6 @@
 //! Large files: chunked upload that only sends what the server lacks, and verified, resumable downloads.
 
-mod common;
+use crate::common;
 
 use common::{REPO, start};
 

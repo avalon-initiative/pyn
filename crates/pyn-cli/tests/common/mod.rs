@@ -1,5 +1,4 @@
 //! Starts a real server in this process and runs the real `pyn` binary against it.
-//! Each test binary uses a different part of this, so unused helpers are expected.
 #![allow(dead_code)]
 
 pub mod gitfix;

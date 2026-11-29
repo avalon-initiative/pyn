@@ -2,9 +2,8 @@
 //! with the real `git stash` on a copy of the same repository: exit status, messages, work tree, index, refs and
 //! reflogs (so the stash commits have the same ids). Needs `git` on the PATH (tests only).
 
-mod common;
-#[path = "common/oracle.rs"]
-mod oracle;
+use crate::common;
+use crate::oracle;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -30,7 +29,7 @@ struct Pair {
 
 impl Pair {
     fn git_in(&self, cwd: &Path, args: &[&str]) -> Output {
-        Command::new("git")
+        Command::new(crate::gitsrv::program("git"))
             .args(["-c", "gc.auto=0", "-c", "merge.conflictStyle=diff3"])
             .args(args)
             .current_dir(cwd)

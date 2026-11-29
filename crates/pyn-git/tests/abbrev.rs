@@ -1,6 +1,6 @@
 //! Prefix uniqueness over pack indexes, loose fan-out directories and alternates.
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::Path;

@@ -1,7 +1,7 @@
 //! `pyn restore --ours`, `--theirs` and `--merge` on a git repository, compared with the real `git restore` on a copy
 //! of the same conflicted work tree: exit status, messages, work tree and index. Needs `git` on the PATH (tests only).
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -25,7 +25,7 @@ struct Env {
 
 impl Env {
     fn git(&self, cwd: &Path, args: &[&str]) -> Output {
-        Command::new("git")
+        Command::new(crate::gitsrv::program("git"))
             .args(["-c", "gc.auto=0"])
             .args(args)
             .current_dir(cwd)

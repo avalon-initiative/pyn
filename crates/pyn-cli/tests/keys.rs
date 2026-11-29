@@ -1,6 +1,6 @@
 //! Linking SSH public keys to an account with the real `pyn` binary.
 
-mod common;
+use crate::common;
 
 use std::path::PathBuf;
 

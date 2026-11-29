@@ -3,9 +3,8 @@
 //! the real `git merge` on a copy of the same repository: exit status class, `HEAD` (so the message), index, status,
 //! the merge state files, stashes and the work tree. Standard output is not compared. Needs `git` on the PATH.
 
-mod common;
-#[path = "common/oracle.rs"]
-mod oracle;
+use crate::common;
+use crate::oracle;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -78,7 +77,7 @@ impl Pair {
     }
 
     fn git_in(&self, dir: &Path, args: &[&str]) -> Output {
-        Command::new("git")
+        Command::new(crate::gitsrv::program("git"))
             .args(args)
             .current_dir(dir)
             .env("HOME", &self.home)
@@ -99,7 +98,7 @@ impl Pair {
                 .env_remove("PYN_REPO");
             c
         } else {
-            let mut c = Command::new("git");
+            let mut c = Command::new(crate::gitsrv::program("git"));
             c.current_dir(&self.git).env("GIT_CONFIG_NOSYSTEM", "1");
             c
         };

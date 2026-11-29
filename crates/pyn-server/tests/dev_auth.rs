@@ -1,8 +1,7 @@
 //! Development auth: the header is only read when the flag is on, never outranks a bearer token, never changes what
 //! a service credential may do, and the flag shows on `/healthz`; the startup bind check.
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, send};
 use std::sync::Arc;
 

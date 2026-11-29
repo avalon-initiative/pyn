@@ -2,10 +2,8 @@
 //! repository: every layout, line ranges, renames, merges, boundaries, a dirty work tree and seeded random histories, on
 //! SHA-1 and SHA-256 repositories. Real git is the oracle in these tests only.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
-#[path = "common/oracle.rs"]
-mod oracle;
+use crate::gitsrv;
+use crate::oracle;
 
 use std::cell::Cell;
 use std::fs;

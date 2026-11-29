@@ -2,10 +2,8 @@
 //! standard input, working directory and environment and must cause the same abort or continue. Real git is the oracle in
 //! these tests only; wording is never compared.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
-#[path = "common/oracle.rs"]
-mod oracle;
+use crate::gitsrv;
+use crate::oracle;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

@@ -1,7 +1,6 @@
 //! The HTTP contract of open-registration protection: verification, approval, rate limits, account administration.
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, WithCred};
 use std::sync::Arc;
 

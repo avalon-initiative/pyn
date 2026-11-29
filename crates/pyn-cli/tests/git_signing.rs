@@ -2,8 +2,7 @@
 //! with real git given the same program (object ids, headers, signer arguments, exit statuses), and with a real
 //! `ssh-keygen -Y sign` verified by git. Real git is the oracle in these tests only.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
+use crate::gitsrv;
 
 use std::fs;
 use std::io::Write;
@@ -699,7 +698,7 @@ fn a_stopped_pick_or_rebase_keeps_the_key_for_continue() {
 
 /// Whether `ssh-keygen -Y verify` accepts the signature in commit `rev`, checked over the commit without its signature.
 fn ssh_verifies(pair: &Pair, rev: &str, allowed: &Path) -> bool {
-    let raw = Command::new("git")
+    let raw = Command::new(crate::gitsrv::program("git"))
         .current_dir(&pair.ours)
         .args(["cat-file", "commit", rev])
         .output()

@@ -2,10 +2,8 @@
 //! `shortlog`, `blame` and `check-mailmap`, over the line forms, the sources and their order, on SHA-1 and SHA-256.
 //! Real git is the oracle in these tests only.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
-#[path = "common/oracle.rs"]
-mod oracle;
+use crate::gitsrv;
+use crate::oracle;
 
 use std::fs;
 use std::io::Write;

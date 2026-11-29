@@ -1,8 +1,7 @@
 //! Webhooks end to end: the admin API, the outbox, the delivery worker and a local receiver that follows the receiver guide.
 //! Time is a manual clock; nothing sleeps.
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, WithCred};
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};

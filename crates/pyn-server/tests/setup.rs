@@ -1,7 +1,6 @@
 //! The HTTP contract of first-run setup: what a fresh server serves, the token and the one-time administrator.
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, WithCred};
 use std::sync::Arc;
 

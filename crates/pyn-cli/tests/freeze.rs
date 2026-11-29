@@ -1,6 +1,6 @@
 //! Owner freeze from the command line: an administrator freezes, writes are refused with `owner_frozen`, reads continue.
 
-mod common;
+use crate::common;
 
 use common::start_uninitialised;
 

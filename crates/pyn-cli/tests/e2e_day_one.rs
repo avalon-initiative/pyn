@@ -2,10 +2,8 @@
 //! server, locked and checked in by two people, and moved back. Real git only builds the remote and is the oracle for
 //! what the repositories hold afterwards.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
-
-mod common;
+use crate::common;
+use crate::gitsrv;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

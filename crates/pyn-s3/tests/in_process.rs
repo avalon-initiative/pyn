@@ -1,6 +1,6 @@
 //! S3-specific behaviour against the in-process server: layout, spooling, multipart, credentials.
 
-mod common;
+use crate::common;
 
 use std::time::Duration;
 

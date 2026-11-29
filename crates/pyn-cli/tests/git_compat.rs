@@ -1,6 +1,6 @@
 //! Git alignment (decision #218): aliases, argument shapes, exit codes and the git-only command messages.
 
-mod common;
+use crate::common;
 
 use common::start;
 

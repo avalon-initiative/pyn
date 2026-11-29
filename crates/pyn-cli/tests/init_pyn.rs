@@ -1,6 +1,6 @@
 //! `pyn init`: starts a pyn repository in a folder that is not tracked (#570). No git binary is used.
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::{Path, PathBuf};

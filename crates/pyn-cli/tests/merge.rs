@@ -1,6 +1,6 @@
 //! `pyn merge` on a pyn server: fast-forward, merge commits, conflicts, resolution, abort and the guards around them.
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 

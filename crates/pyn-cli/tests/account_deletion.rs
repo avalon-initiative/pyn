@@ -1,6 +1,6 @@
 //! Account deletion from the command line: `pyn account`, and `pyn admin user delete`.
 
-mod common;
+use crate::common;
 
 use common::start_uninitialised;
 

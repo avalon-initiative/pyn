@@ -1,6 +1,6 @@
 //! `--json` output: the versioned shapes in docs/cli-json.md, the server's error codes and the unchanged exit codes.
 
-mod common;
+use crate::common;
 
 use common::{REPO, start};
 use serde_json::Value;

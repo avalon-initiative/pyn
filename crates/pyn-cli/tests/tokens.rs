@@ -1,6 +1,6 @@
 //! Fine-grained tokens made from the command line against the in-process server.
 
-mod common;
+use crate::common;
 
 use common::{cell_rows, start, start_with_accounts};
 

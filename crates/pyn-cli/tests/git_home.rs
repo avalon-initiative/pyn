@@ -2,7 +2,7 @@
 //! repositories (fixtures built once with the real git binary, see `fixtures/git/regenerate.sh`; the tests never run git),
 //! the refusals, `init`, and that nothing git sees is ever changed.
 
-mod common;
+use crate::common;
 
 use std::fs;
 

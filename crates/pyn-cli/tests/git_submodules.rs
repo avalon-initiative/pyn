@@ -1,11 +1,8 @@
 //! Gitlink status and diff compared with real git; lifecycle operations only build the fixtures.
 
-#[path = "common/gitfix.rs"]
-mod gitfix;
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
-#[path = "common/oracle.rs"]
-mod oracle;
+use crate::common::gitfix;
+use crate::gitsrv;
+use crate::oracle;
 
 use std::fs;
 use std::path::PathBuf;

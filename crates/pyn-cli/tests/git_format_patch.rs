@@ -3,7 +3,7 @@
 //! carries anything. Only the signature line (git's version, pyn's own) and the date of a cover letter are masked.
 //! Real git is the oracle in these tests only.
 
-mod patchfix;
+use crate::patchfix;
 
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};

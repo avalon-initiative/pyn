@@ -1,8 +1,7 @@
 //! The work tree patch of `pyn diff` for a path with both an `ours` and a `theirs` stage prints git's combined diff;
 //! compared with real git on identical conflicted repositories. Real git is the oracle for the patch text only.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
+use crate::gitsrv;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

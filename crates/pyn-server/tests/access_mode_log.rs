@@ -1,7 +1,6 @@
 //! The access mode change is written to the server log.
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, WithCred};
 use std::sync::{Arc, Mutex};
 

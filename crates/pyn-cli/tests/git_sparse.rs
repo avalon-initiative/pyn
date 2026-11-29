@@ -3,8 +3,7 @@
 //! skip-worktree tags of `git ls-files -t` and the files in the work tree. Real git is the oracle in these tests only;
 //! comparisons are of behaviour, not of git's exact bytes.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
+use crate::gitsrv;
 
 use std::fs;
 use std::io::Write;
@@ -155,7 +154,12 @@ impl Pair {
     }
 
     fn git_in(&self, dir: &Path, args: &[&str], stdin: &str) -> Run {
-        self.run(Command::new("git"), dir, args, stdin)
+        self.run(
+            Command::new(crate::gitsrv::program("git")),
+            dir,
+            args,
+            stdin,
+        )
     }
 
     /// Runs `args` with pyn on one copy and git on the other and requires the same exit status.

@@ -1,8 +1,7 @@
 //! The HTTP contract of required second factors (#1106): the grace period and its signal, the enrolment-only state
 //! after it, who may require it, the administrator's reset and the account's notices.
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, Sent, send};
 use std::sync::Arc;
 

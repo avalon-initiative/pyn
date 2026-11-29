@@ -3,7 +3,7 @@
 //! agree. Needs `git` on the PATH (tests only). The menu is the same in git 2.43 and 2.55; the hunk prompt of the
 //! `patch` command is only compared from 2.55 on.
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::io::Write;
@@ -48,7 +48,7 @@ fn feed(mut cmd: Command, input: &str) -> Output {
 
 impl Pair {
     fn command(&self, program: &str, cwd: &Path) -> Command {
-        let mut cmd = Command::new(program);
+        let mut cmd = Command::new(crate::gitsrv::program(program));
         cmd.current_dir(cwd)
             .env("HOME", &self.home)
             .env("XDG_CONFIG_HOME", self.home.join("xdg"))

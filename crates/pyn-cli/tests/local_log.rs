@@ -1,6 +1,6 @@
 //! `pyn log` on a pyn home with a local store lists the unpublished commits, marked `local`, above the server's revisions.
 
-mod common;
+use crate::common;
 
 use std::path::PathBuf;
 

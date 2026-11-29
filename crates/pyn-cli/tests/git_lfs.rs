@@ -1,8 +1,7 @@
 //! Git LFS pointer files on a git home: clone, fetch, switch and pull keep them byte for byte and warn once per
 //! invocation when `filter=lfs` applies. Real git only builds the remote; wording is not compared.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
+use crate::gitsrv;
 
 use std::fs;
 use std::path::{Path, PathBuf};

@@ -2,7 +2,7 @@
 //! (so authors, dates and messages), the exit status, standard output, whether standard error carries anything,
 //! the session files in `.git/rebase-apply` and the resulting work tree and index. Real git is the oracle here only.
 
-mod patchfix;
+use crate::patchfix;
 
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};

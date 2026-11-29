@@ -2,10 +2,8 @@
 //! --deepen/--depth/--unshallow` against real git on twin clones, comparing the shallow file, refs, config and what
 //! history commands print. Real git is the oracle in these tests only; semantics are compared, never message wording.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
-#[path = "common/oracle.rs"]
-mod oracle;
+use crate::gitsrv;
+use crate::oracle;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -259,7 +257,10 @@ impl Rig {
 }
 
 fn has_http_client() -> bool {
-    let out = Command::new("git").arg("--exec-path").output().unwrap();
+    let out = Command::new(crate::gitsrv::program("git"))
+        .arg("--exec-path")
+        .output()
+        .unwrap();
     let dir = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     Path::new(&dir).join("git-remote-http").exists()
 }

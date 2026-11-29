@@ -54,7 +54,7 @@ pub struct Snapshot {
 }
 
 fn plumbing(dir: &Path, args: &[&str]) -> Vec<String> {
-    let out = Command::new("git")
+    let out = Command::new(crate::gitsrv::program("git"))
         .args(args)
         .current_dir(dir)
         .env("GIT_CONFIG_NOSYSTEM", "1")

@@ -2,19 +2,12 @@
 //! the two tools do on them. Real git is the oracle in these tests only.
 #![allow(dead_code)]
 
-#[path = "../../../pyn-gittransport/tests/common/gitsrv.rs"]
-pub mod gitsrv;
-
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-#[path = "../common/oracle.rs"]
-pub mod oracle;
-
-#[path = "../common/behavior.rs"]
-pub mod behavior;
+pub(crate) use crate::{behavior, gitsrv, oracle};
 
 pub use behavior::{Format, Ran as Out, Stderr, assert_same_behavior};
 pub use gitsrv::{FORMATS, git, init, path_env};
@@ -91,7 +84,7 @@ impl Twin {
     }
 
     pub fn exec(&self, bin: &str, cwd: &Path, args: &[&str], stdin: &[u8]) -> Out {
-        let mut c = Command::new(bin);
+        let mut c = Command::new(crate::gitsrv::program(bin));
         c.args(args)
             .current_dir(cwd)
             .env_clear()

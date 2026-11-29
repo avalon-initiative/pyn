@@ -1,10 +1,8 @@
 //! `check-attr` and `ls-files --eol` on a git repository, compared with real git on the same repository.
 //! Real git is the oracle in these tests only; reports are compared, never wording.
 
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
-#[path = "common/oracle.rs"]
-mod oracle;
+use crate::gitsrv;
+use crate::oracle;
 
 use std::cell::RefCell;
 use std::fs;
@@ -85,7 +83,12 @@ impl Rig {
     }
 
     fn git(&self, dir: &Path, args: &[&str], stdin: &[u8]) -> Out {
-        self.exec(Command::new("git"), dir, args, stdin)
+        self.exec(
+            Command::new(crate::gitsrv::program("git")),
+            dir,
+            args,
+            stdin,
+        )
     }
 
     /// Sets (or with `None` removes) an environment variable for the tools run after this.

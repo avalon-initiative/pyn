@@ -1,6 +1,6 @@
 //! `pyn account`: email addresses and renames with the real `pyn` binary.
 
-mod common;
+use crate::common;
 
 use common::{cell_rows, start_with_accounts};
 

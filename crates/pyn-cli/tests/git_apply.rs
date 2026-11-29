@@ -2,7 +2,7 @@
 //! status, standard output, whether standard error carries anything, and the resulting work tree, index and
 //! `HEAD`. Real git is the oracle in these tests only.
 
-mod patchfix;
+use crate::patchfix;
 
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};

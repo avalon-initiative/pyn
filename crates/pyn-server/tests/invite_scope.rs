@@ -1,7 +1,6 @@
 //! Creating an invitation is server-wide account creation, so it needs a full-scope credential.
 
-#[path = "common/cred.rs"]
-mod cred;
+use crate::cred;
 use cred::{Cred, WithCred};
 use std::sync::Arc;
 
