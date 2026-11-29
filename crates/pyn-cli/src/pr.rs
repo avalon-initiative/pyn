@@ -71,7 +71,7 @@ pub enum PrCommand {
     Close { number: u64 },
     /// Reopen a closed pull request.
     Reopen { number: u64 },
-    /// Add a comment to a pull request.
+    /// Add a comment to a pull request, to one line of its diff (`--path` and `--line`), or to a thread (`--reply`).
     Comment {
         number: u64,
         #[arg(short, long, conflicts_with = "body_file")]
@@ -79,7 +79,217 @@ pub enum PrCommand {
         /// Read the comment from a file (`-` for standard input).
         #[arg(short = 'F', long)]
         body_file: Option<String>,
+        /// The changed file to comment on.
+        #[arg(long, requires = "line", conflicts_with = "reply")]
+        path: Option<String>,
+        /// The line, counted in the file on `--side`.
+        #[arg(long, requires = "path")]
+        line: Option<u32>,
+        /// `right` (the head's file, the default) or `left` (the merge base's).
+        #[arg(long, default_value = "right", requires = "path")]
+        side: String,
+        /// Reply to this thread.
+        #[arg(long)]
+        reply: Option<u64>,
     },
+    /// Review a pull request: approve, request changes or comment.
+    Review {
+        number: u64,
+        #[arg(long, group = "verdict")]
+        approve: bool,
+        #[arg(long, group = "verdict")]
+        request_changes: bool,
+        #[arg(long, group = "verdict")]
+        comment: bool,
+        #[arg(short, long, conflicts_with = "body_file")]
+        body: Option<String>,
+        /// Read the review from a file (`-` for standard input).
+        #[arg(short = 'F', long)]
+        body_file: Option<String>,
+    },
+    /// List a pull request's reviews.
+    Reviews { number: u64 },
+    /// Dismiss an approval or a request for changes.
+    Dismiss {
+        number: u64,
+        review: u64,
+        #[arg(short, long)]
+        message: String,
+    },
+    /// List a pull request's line comment threads.
+    Threads { number: u64 },
+    /// Resolve a line comment thread, or reopen it with `--undo`.
+    Resolve {
+        number: u64,
+        thread: u64,
+        #[arg(long)]
+        undo: bool,
+    },
+    /// Ask people to review a pull request, or withdraw the request with `--remove`.
+    Reviewers {
+        number: u64,
+        #[arg(required = true)]
+        users: Vec<String>,
+        #[arg(long)]
+        remove: bool,
+    },
+    /// Show the repository's review rule, or change it.
+    Rule {
+        /// Approvals a pull request needs to merge, 0 to 10.
+        #[arg(long)]
+        approvals: Option<u32>,
+        /// Count only approvals given on the current head commit: `on` or `off`.
+        #[arg(long)]
+        dismiss_stale: Option<String>,
+        /// Refuse the merge while changes are requested: `on` or `off`.
+        #[arg(long)]
+        block_on_changes: Option<String>,
+    },
+}
+
+fn on_off(flag: &str, value: Option<String>) -> Result<Option<bool>> {
+    match value.as_deref() {
+        None => Ok(None),
+        Some("on") => Ok(Some(true)),
+        Some("off") => Ok(Some(false)),
+        Some(other) => bail!("{flag} takes on or off, not {other:?}"),
+    }
+}
+
+fn review_state_name(s: api::PullReviewState) -> &'static str {
+    match s {
+        api::PullReviewState::Comment => "commented",
+        api::PullReviewState::Approve => "approved",
+        api::PullReviewState::RequestChanges => "requested changes",
+    }
+}
+
+fn print_body(body: &str) {
+    for line in body.trim_end().lines() {
+        println!("    {line}");
+    }
+}
+
+fn show_review(r: &api::PullReviewStatus) {
+    let rule = &r.rule;
+    if rule.required_approvals > 0 {
+        let stale = if r.stale_approvals > 0 {
+            format!(
+                " ({} on an earlier commit{})",
+                r.stale_approvals,
+                if rule.dismiss_stale_approvals {
+                    ", not counted"
+                } else {
+                    ""
+                }
+            )
+        } else {
+            String::new()
+        };
+        println!(
+            "approvals: {} of {} required{stale}",
+            r.approvals, rule.required_approvals
+        );
+    }
+    if !r.reviewers.is_empty() {
+        let rows: Vec<Vec<String>> = r
+            .reviewers
+            .iter()
+            .map(|v| {
+                vec![
+                    who(&v.reviewer).to_string(),
+                    review_state_name(v.state).to_string(),
+                    if v.stale { "earlier commit" } else { "head" }.to_string(),
+                ]
+            })
+            .collect();
+        println!(
+            "{}",
+            table::render(&["REVIEWER", "REVIEW", "ON"], &rows).trim_end()
+        );
+    }
+    if !r.requested_reviewers.is_empty() {
+        let names: Vec<&str> = r
+            .requested_reviewers
+            .iter()
+            .map(|q| who(&q.reviewer))
+            .collect();
+        println!("review requested from {}", names.join(", "));
+    }
+    if r.unresolved_threads > 0 {
+        println!("{} unresolved line comment threads", r.unresolved_threads);
+    }
+    match r.blocked_by {
+        Some(api::PullReviewBlock::ApprovalsRequired) => {
+            println!("merge blocked: more approvals are required");
+        }
+        Some(api::PullReviewBlock::ChangesRequested) => {
+            let names: Vec<&str> = r.changes_requested_by.iter().map(who).collect();
+            println!("merge blocked: changes requested by {}", names.join(", "));
+        }
+        None => {}
+    }
+}
+
+fn threads(api: &Api, number: u64) -> Result<()> {
+    let list: Vec<api::PullThread> = api
+        .send(api.get(&pull_route(api, number, "/threads")?))?
+        .json()?;
+    if list.is_empty() {
+        println!("no line comments");
+        return Ok(());
+    }
+    for (i, t) in list.iter().enumerate() {
+        if i > 0 {
+            println!();
+        }
+        let at = match t.line {
+            Some(l) => format!("{}:{l}", t.path),
+            None => format!("{}:{} (outdated)", t.path, t.original_line),
+        };
+        let side = match t.side {
+            api::DiffSide::Left => " left",
+            api::DiffSide::Right => "",
+        };
+        let state = if t.resolved { " resolved" } else { "" };
+        println!("thread {} on {at}{side}{state}", t.id);
+        for c in &t.comments {
+            println!("  {} {}", who(&c.author), time::local(c.created_at));
+            print_body(&c.body);
+        }
+    }
+    Ok(())
+}
+
+fn rule(
+    api: &Api,
+    approvals: Option<u32>,
+    dismiss_stale: Option<String>,
+    block_on_changes: Option<String>,
+) -> Result<()> {
+    let route = api.repo_route("/review-rule")?;
+    let mut r: api::PullReviewRule = api.send(api.get(&route))?.json()?;
+    let dismiss = on_off("--dismiss-stale", dismiss_stale)?;
+    let block = on_off("--block-on-changes", block_on_changes)?;
+    if approvals.is_some() || dismiss.is_some() || block.is_some() {
+        r.required_approvals = approvals.unwrap_or(r.required_approvals);
+        r.dismiss_stale_approvals = dismiss.unwrap_or(r.dismiss_stale_approvals);
+        r.block_on_requested_changes = block.unwrap_or(r.block_on_requested_changes);
+        r = api
+            .send(api.request(Method::PUT, &route).json(&r))?
+            .json()?;
+    }
+    let word = |b: bool| if b { "on" } else { "off" };
+    println!("required approvals      {}", r.required_approvals);
+    println!(
+        "dismiss stale approvals {}",
+        word(r.dismiss_stale_approvals)
+    );
+    println!(
+        "block on changes        {}",
+        word(r.block_on_requested_changes)
+    );
+    Ok(())
 }
 
 fn text(body: Option<String>, file: Option<String>) -> Result<Option<String>> {
@@ -215,6 +425,7 @@ fn show(api: &Api, number: u64, commits: bool) -> Result<()> {
             .collect();
         println!("{}", table::render(&["HOLDER", "EXPIRES", "PATH"], &rows));
     }
+    show_review(&p.review);
     if !p.body.trim().is_empty() {
         println!("\n{}", p.body.trim_end());
     }
@@ -244,17 +455,25 @@ fn show(api: &Api, number: u64, commits: bool) -> Result<()> {
         )?
         .json()?;
     for e in events {
+        let subject = e.subject.as_ref().map_or("", who);
         let what = match e.kind {
-            api::PullEventKind::Comment => "commented",
-            api::PullEventKind::Merged => "merged",
-            api::PullEventKind::Closed => "closed",
-            api::PullEventKind::Reopened => "reopened",
+            api::PullEventKind::Comment => "commented".to_string(),
+            api::PullEventKind::Merged => "merged".to_string(),
+            api::PullEventKind::Closed => "closed".to_string(),
+            api::PullEventKind::Reopened => "reopened".to_string(),
+            api::PullEventKind::Reviewed => e
+                .review_state
+                .map_or("reviewed", review_state_name)
+                .to_string(),
+            api::PullEventKind::ReviewDismissed => format!("dismissed the review of {subject}"),
+            api::PullEventKind::ReviewRequested => format!("requested a review from {subject}"),
+            api::PullEventKind::ReviewRequestRemoved => {
+                format!("withdrew the review request for {subject}")
+            }
         };
         println!("\n{} {what} {}", who(&e.actor), time::local(e.at));
         if let Some(body) = e.body {
-            for line in body.trim_end().lines() {
-                println!("    {line}");
-            }
+            print_body(&body);
         }
     }
     Ok(())
@@ -337,15 +556,177 @@ pub fn pr_command(backend: &dyn Backend, cmd: PrCommand) -> Result<()> {
             number,
             body,
             body_file,
+            path,
+            line,
+            side,
+            reply,
         } => {
             let body =
                 text(body, body_file)?.context("give the comment with --body or --body-file")?;
-            api.send(
-                api.request(Method::POST, &pull_route(api, number, "/comments")?)
-                    .json(&api::CommentPullRequest { body }),
-            )?;
-            println!("commented on #{number}");
+            if let Some(thread) = reply {
+                api.send(
+                    api.request(
+                        Method::POST,
+                        &pull_route(api, number, &format!("/threads/{thread}/replies"))?,
+                    )
+                    .json(&api::ReplyPullThread { body }),
+                )?;
+                println!("replied on #{number} thread {thread}");
+            } else if let (Some(path), Some(line)) = (path, line) {
+                let side = match side.as_str() {
+                    "right" => api::DiffSide::Right,
+                    "left" => api::DiffSide::Left,
+                    other => bail!("unknown side {other:?}: use right or left"),
+                };
+                let req = api::CreatePullThread {
+                    comment: api::PullLineComment {
+                        path,
+                        side,
+                        line,
+                        body,
+                    },
+                    commit: None,
+                };
+                let t: api::PullThread = api
+                    .send(
+                        api.request(Method::POST, &pull_route(api, number, "/threads")?)
+                            .json(&req),
+                    )?
+                    .json()?;
+                println!(
+                    "commented on #{number} {}:{} (thread {})",
+                    t.path, t.original_line, t.id
+                );
+            } else {
+                api.send(
+                    api.request(Method::POST, &pull_route(api, number, "/comments")?)
+                        .json(&api::CommentPullRequest { body }),
+                )?;
+                println!("commented on #{number}");
+            }
         }
+        PrCommand::Review {
+            number,
+            approve,
+            request_changes,
+            comment: _,
+            body,
+            body_file,
+        } => {
+            let state = if approve {
+                api::PullReviewState::Approve
+            } else if request_changes {
+                api::PullReviewState::RequestChanges
+            } else {
+                api::PullReviewState::Comment
+            };
+            let req = api::SubmitPullReview {
+                state,
+                body: text(body, body_file)?,
+                commit: None,
+                comments: Vec::new(),
+            };
+            let r: api::PullReview = api
+                .send(
+                    api.request(Method::POST, &pull_route(api, number, "/reviews")?)
+                        .json(&req),
+                )?
+                .json()?;
+            println!(
+                "{} #{number} at {}",
+                review_state_name(r.state),
+                short(&r.commit)
+            );
+        }
+        PrCommand::Reviews { number } => {
+            let list: Vec<api::PullReview> = api
+                .send(api.get(&pull_route(api, number, "/reviews")?))?
+                .json()?;
+            let rows: Vec<Vec<String>> = list
+                .iter()
+                .map(|r| {
+                    let state = if r.dismissed.is_some() {
+                        "dismissed"
+                    } else {
+                        review_state_name(r.state)
+                    };
+                    vec![
+                        r.id.to_string(),
+                        state.to_string(),
+                        short(&r.commit).to_string(),
+                        time::local(r.submitted_at),
+                        who(&r.reviewer).to_string(),
+                    ]
+                })
+                .collect();
+            table::show(
+                &["ID", "REVIEW", "COMMIT", "SUBMITTED", "REVIEWER"],
+                &rows,
+                "no reviews",
+            );
+        }
+        PrCommand::Dismiss {
+            number,
+            review,
+            message,
+        } => {
+            api.send(
+                api.request(
+                    Method::POST,
+                    &pull_route(api, number, &format!("/reviews/{review}/dismiss"))?,
+                )
+                .json(&api::DismissPullReview { message }),
+            )?;
+            println!("dismissed review {review} on #{number}");
+        }
+        PrCommand::Threads { number } => threads(api, number)?,
+        PrCommand::Resolve {
+            number,
+            thread,
+            undo,
+        } => {
+            let verb = if undo { "unresolve" } else { "resolve" };
+            api.send(api.request(
+                Method::POST,
+                &pull_route(api, number, &format!("/threads/{thread}/{verb}"))?,
+            ))?;
+            println!("{verb}d thread {thread} on #{number}");
+        }
+        PrCommand::Reviewers {
+            number,
+            users,
+            remove,
+        } => {
+            let mut left: Vec<api::PullReviewRequest> = Vec::new();
+            if remove {
+                for u in &users {
+                    left = api
+                        .send(api.request(
+                            Method::DELETE,
+                            &pull_route(api, number, &format!("/reviewers/{u}"))?,
+                        ))?
+                        .json()?;
+                }
+            } else {
+                left = api
+                    .send(
+                        api.request(Method::POST, &pull_route(api, number, "/reviewers")?)
+                            .json(&api::RequestPullReviewers { reviewers: users }),
+                    )?
+                    .json()?;
+            }
+            let names: Vec<&str> = left.iter().map(|r| who(&r.reviewer)).collect();
+            if names.is_empty() {
+                println!("no reviews requested on #{number}");
+            } else {
+                println!("review requested on #{number} from {}", names.join(", "));
+            }
+        }
+        PrCommand::Rule {
+            approvals,
+            dismiss_stale,
+            block_on_changes,
+        } => rule(api, approvals, dismiss_stale, block_on_changes)?,
     }
     Ok(())
 }

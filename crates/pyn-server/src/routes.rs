@@ -22,8 +22,8 @@ use crate::{
     AppState, access_api, access_session_api, admin_api, branch_api, caller, deletion_api,
     diff_api, freeze_api, lfs_api, limits_api, merge_api, oidc_api, org_api, org_settings_api,
     pack_api, passkeys_api, profile_api, pulls_api, push_api, repo_api, repo_policy_api,
-    requirements_api, self_service_api, server_invitation_api, session_api, setup_api, tag_api,
-    team_api, two_factor_api, webhook_api,
+    requirements_api, reviews_api, self_service_api, server_invitation_api, session_api, setup_api,
+    tag_api, team_api, two_factor_api, webhook_api,
 };
 
 const fn need(resource: TokenResource, level: GrantLevel) -> GrantNeed {
@@ -1217,6 +1217,66 @@ fn table() -> Vec<Entry> {
             "/v1/repos/{owner}/{name}/pulls/{number}/merge",
             Reach::RepoScoped(need(Contents, Write)),
             pulls_api::merge_pull,
+        ),
+        get(
+            "/v1/repos/{owner}/{name}/pulls/{number}/reviews",
+            Reach::PublicRepoRead(need(Contents, Read)),
+            reviews_api::list_reviews,
+        ),
+        post(
+            "/v1/repos/{owner}/{name}/pulls/{number}/reviews",
+            Reach::RepoScoped(need(Contents, Read)),
+            reviews_api::submit_review,
+        ),
+        post(
+            "/v1/repos/{owner}/{name}/pulls/{number}/reviews/{review}/dismiss",
+            Reach::RepoScoped(need(Administration, Write)),
+            reviews_api::dismiss_review,
+        ),
+        get(
+            "/v1/repos/{owner}/{name}/pulls/{number}/threads",
+            Reach::PublicRepoRead(need(Contents, Read)),
+            reviews_api::list_threads,
+        ),
+        post(
+            "/v1/repos/{owner}/{name}/pulls/{number}/threads",
+            Reach::RepoScoped(need(Contents, Read)),
+            reviews_api::create_thread,
+        ),
+        post(
+            "/v1/repos/{owner}/{name}/pulls/{number}/threads/{thread}/replies",
+            Reach::RepoScoped(need(Contents, Read)),
+            reviews_api::reply_thread,
+        ),
+        post(
+            "/v1/repos/{owner}/{name}/pulls/{number}/threads/{thread}/resolve",
+            Reach::RepoScoped(need(Contents, Read)),
+            reviews_api::resolve_thread,
+        ),
+        post(
+            "/v1/repos/{owner}/{name}/pulls/{number}/threads/{thread}/unresolve",
+            Reach::RepoScoped(need(Contents, Read)),
+            reviews_api::unresolve_thread,
+        ),
+        post(
+            "/v1/repos/{owner}/{name}/pulls/{number}/reviewers",
+            Reach::RepoScoped(need(Contents, Read)),
+            reviews_api::request_reviewers,
+        ),
+        delete(
+            "/v1/repos/{owner}/{name}/pulls/{number}/reviewers/{reviewer}",
+            Reach::RepoScoped(need(Contents, Read)),
+            reviews_api::remove_reviewer,
+        ),
+        get(
+            "/v1/repos/{owner}/{name}/review-rule",
+            Reach::PublicRepoRead(need(Contents, Read)),
+            reviews_api::get_review_rule,
+        ),
+        put(
+            "/v1/repos/{owner}/{name}/review-rule",
+            Reach::RepoScoped(need(Administration, Write)),
+            reviews_api::set_review_rule,
         ),
         post(
             "/v1/repos/{owner}/{name}/branches",

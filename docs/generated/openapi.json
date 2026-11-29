@@ -6234,16 +6234,6 @@
               }
             }
           },
-          "400": {
-            "description": "invalid_request: an unknown base role",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
           "403": {
             "description": "not_org_owner, or a token without the organization grant",
             "content": {
@@ -7659,156 +7649,6 @@
           }
         },
         "x-pyn-reach": "repo_scoped:audit:read"
-      }
-    },
-    "/v1/repos/{owner}/{name}/base-role": {
-      "get": {
-        "tags": [
-          "team_api"
-        ],
-        "operationId": "get_base_role",
-        "parameters": [
-          {
-            "name": "owner",
-            "in": "path",
-            "description": "The namespace that owns the repository.",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "name",
-            "in": "path",
-            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "the role every member of the owning organization holds; `null` for none and for a repository a user owns",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RepoBaseRole"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "forbidden: needs manage_users",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "repo_not_found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        },
-        "x-pyn-reach": "repo_scoped:members:write"
-      },
-      "put": {
-        "tags": [
-          "team_api"
-        ],
-        "operationId": "set_base_role",
-        "parameters": [
-          {
-            "name": "owner",
-            "in": "path",
-            "description": "The namespace that owns the repository.",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "name",
-            "in": "path",
-            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SetBaseRoleRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "the base role after the change",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RepoBaseRole"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "invalid_request (bad role) or not_org_repo (a user owns the repository)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "forbidden: needs manage_users and every permission of the new role and of the one it replaces",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "repo_not_found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "owner_frozen",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        },
-        "x-pyn-reach": "repo_scoped:members:write"
       }
     },
     "/v1/repos/{owner}/{name}/branches": {
@@ -11985,7 +11825,7 @@
             }
           },
           "409": {
-            "description": "pull_request_not_open, pull_request_draft, merge_conflict, merge_stale, not_fast_forward, or pull_locks_held when others hold locks on changed paths and the caller lacks force_unlock",
+            "description": "pull_request_not_open, pull_request_draft, pull_changes_requested or pull_approvals_required when the review rule is not met (`review.blocked_by` on the pull request says which), merge_conflict, merge_stale, not_fast_forward, or pull_locks_held when others hold locks on changed paths and the caller lacks force_unlock",
             "content": {
               "application/json": {
                 "schema": {
@@ -12078,6 +11918,901 @@
           },
           "409": {
             "description": "pull_request_not_open for a merged one, pull_request_exists when an open one has the same branches (`pull_request` is its number)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "repo_scoped:contents:read"
+      }
+    },
+    "/v1/repos/{owner}/{name}/pulls/{number}/reviewers": {
+      "post": {
+        "tags": [
+          "reviews_api"
+        ],
+        "summary": "Ask people to review a pull request.",
+        "operationId": "request_reviewers",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "description": "the pull request's number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequestPullReviewers"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "every open request, oldest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PullReviewRequest"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: no reviewers or too many, the author, or an account without the checkin permission here",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "only the author, or someone with the checkin permission",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "pull_request_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "pull_request_not_open",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "repo_scoped:contents:read"
+      }
+    },
+    "/v1/repos/{owner}/{name}/pulls/{number}/reviewers/{reviewer}": {
+      "delete": {
+        "tags": [
+          "reviews_api"
+        ],
+        "summary": "Withdraw a review request.",
+        "operationId": "remove_reviewer",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "description": "the pull request's number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "reviewer",
+            "in": "path",
+            "description": "the requested account",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the requests that remain; removing one that is not there changes nothing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PullReviewRequest"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "only the author, or someone with the checkin permission",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "pull_request_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "repo_scoped:contents:read"
+      }
+    },
+    "/v1/repos/{owner}/{name}/pulls/{number}/reviews": {
+      "get": {
+        "tags": [
+          "reviews_api"
+        ],
+        "summary": "The reviews of a pull request.",
+        "operationId": "list_reviews",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "description": "the pull request's number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "every review, oldest first, dismissed ones included",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PullReview"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "pull_request_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "public_repo_read:contents:read"
+      },
+      "post": {
+        "tags": [
+          "reviews_api"
+        ],
+        "summary": "Review a pull request: comment, approve or request changes, with line comments.",
+        "operationId": "submit_review",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "description": "the pull request's number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubmitPullReview"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PullReview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a missing body, the author approving or requesting changes, a line that is not in the diff",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "approve and request_changes need the checkin permission",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "pull_request_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "pull_request_not_open, or pull_head_moved when `commit` is not the head",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "repo_scoped:contents:read"
+      }
+    },
+    "/v1/repos/{owner}/{name}/pulls/{number}/reviews/{review}/dismiss": {
+      "post": {
+        "tags": [
+          "reviews_api"
+        ],
+        "summary": "Dismiss an approval or a request for changes so it no longer counts.",
+        "operationId": "dismiss_review",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "description": "the pull request's number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "review",
+            "in": "path",
+            "description": "the review's id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DismissPullReview"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PullReview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: no message, a comment review, or one already dismissed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "needs the manage_roles permission",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "pull_request_not_found or review_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "repo_scoped:administration:write"
+      }
+    },
+    "/v1/repos/{owner}/{name}/pulls/{number}/threads": {
+      "get": {
+        "tags": [
+          "reviews_api"
+        ],
+        "summary": "The line comment threads of a pull request.",
+        "operationId": "list_threads",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "description": "the pull request's number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the line comment threads, oldest first, placed on the diff as it is now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PullThread"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "pull_request_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "public_repo_read:contents:read"
+      },
+      "post": {
+        "tags": [
+          "reviews_api"
+        ],
+        "summary": "Comment on a line of an open pull request's diff, starting a thread.",
+        "operationId": "create_thread",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "description": "the pull request's number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePullThread"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PullThread"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: an empty body, or a path or line that is not in the diff",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "needs the read permission",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "pull_request_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "pull_request_not_open, or pull_head_moved when `commit` is not the head",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "repo_scoped:contents:read"
+      }
+    },
+    "/v1/repos/{owner}/{name}/pulls/{number}/threads/{thread}/replies": {
+      "post": {
+        "tags": [
+          "reviews_api"
+        ],
+        "summary": "Reply to a line comment thread.",
+        "operationId": "reply_thread",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "description": "the pull request's number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "thread",
+            "in": "path",
+            "description": "the thread's id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplyPullThread"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PullThreadComment"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request for an empty or oversized reply",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "needs the read permission",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "pull_request_not_found or review_thread_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "repo_scoped:contents:read"
+      }
+    },
+    "/v1/repos/{owner}/{name}/pulls/{number}/threads/{thread}/resolve": {
+      "post": {
+        "tags": [
+          "reviews_api"
+        ],
+        "summary": "Mark a line comment thread resolved.",
+        "operationId": "resolve_thread",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "description": "the pull request's number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "thread",
+            "in": "path",
+            "description": "the thread's id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PullThread"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "only the thread's author, the pull request's author, or someone with the checkin permission",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "pull_request_not_found or review_thread_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "repo_scoped:contents:read"
+      }
+    },
+    "/v1/repos/{owner}/{name}/pulls/{number}/threads/{thread}/unresolve": {
+      "post": {
+        "tags": [
+          "reviews_api"
+        ],
+        "summary": "Reopen a resolved line comment thread.",
+        "operationId": "unresolve_thread",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "description": "the pull request's number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "thread",
+            "in": "path",
+            "description": "the thread's id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PullThread"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "only the thread's author, the pull request's author, or someone with the checkin permission",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "pull_request_not_found or review_thread_not_found",
             "content": {
               "application/json": {
                 "schema": {
@@ -12464,6 +13199,117 @@
           }
         },
         "x-pyn-reach": "repo_scoped:contents:write"
+      }
+    },
+    "/v1/repos/{owner}/{name}/review-rule": {
+      "get": {
+        "tags": [
+          "reviews_api"
+        ],
+        "summary": "The repository's review rule.",
+        "operationId": "get_review_rule",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the rule pull requests must meet to merge; all zero and false when none is set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PullReviewRule"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "public_repo_read:contents:read"
+      },
+      "put": {
+        "tags": [
+          "reviews_api"
+        ],
+        "summary": "Set the repository's review rule.",
+        "operationId": "set_review_rule",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PullReviewRule"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PullReviewRule"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request for more than 10 required approvals",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "needs the manage_roles permission",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "repo_scoped:administration:write"
       }
     },
     "/v1/repos/{owner}/{name}/roles": {
@@ -16584,6 +17430,25 @@
           }
         }
       },
+      "CreatePullThread": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/PullLineComment"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "commit": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The head commit the commenter saw; a different head is `409 pull_head_moved`."
+              }
+            }
+          }
+        ]
+      },
       "CreateRepoRequest": {
         "type": "object",
         "required": [
@@ -17263,6 +18128,14 @@
           "delete"
         ]
       },
+      "DiffSide": {
+        "type": "string",
+        "description": "Which file of the diff a line counts in: `left` the merge base's, `right` the head's.",
+        "enum": [
+          "left",
+          "right"
+        ]
+      },
       "DisableAccountRequest": {
         "type": "object",
         "properties": {
@@ -17272,6 +18145,18 @@
               "null"
             ],
             "description": "Shown to administrators; not to the account holder."
+          }
+        }
+      },
+      "DismissPullReview": {
+        "type": "object",
+        "required": [
+          "message"
+        ],
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Why it no longer counts."
           }
         }
       },
@@ -18368,7 +19253,7 @@
           },
           "role": {
             "$ref": "#/components/schemas/Role",
-            "description": "The effective role: the highest of the direct grant, team grants, organization ownership and the base role."
+            "description": "The effective role: the highest of the direct grant, team grants and organization ownership."
           },
           "source": {
             "$ref": "#/components/schemas/MemberSource"
@@ -18393,8 +19278,7 @@
         "enum": [
           "direct",
           "team",
-          "org_owner",
-          "base"
+          "org_owner"
         ]
       },
       "MergeChange": {
@@ -19073,17 +19957,6 @@
         "type": "object",
         "description": "An organization's repository defaults; a field that is absent or null is not set by the organization.",
         "properties": {
-          "base_role": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/Role",
-                "description": "The base role a new repository of the organization starts with; unset means none. Existing repositories keep\ntheir own."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "exclusive_read_only": {
             "type": [
               "boolean",
@@ -20318,7 +21191,7 @@
               "string",
               "null"
             ],
-            "description": "The commit a `merged` event wrote."
+            "description": "The commit a `merged` event wrote, or the head a `reviewed` one was given on."
           },
           "id": {
             "type": "string",
@@ -20326,6 +21199,36 @@
           },
           "kind": {
             "$ref": "#/components/schemas/PullEventKind"
+          },
+          "review": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The review a `reviewed` or `review_dismissed` event is about.",
+            "minimum": 0
+          },
+          "review_state": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PullReviewState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "subject": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PublicIdentity",
+                "description": "The reviewer a `review_requested`, `review_request_removed` or `review_dismissed` event names."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -20335,8 +21238,41 @@
           "comment",
           "merged",
           "closed",
-          "reopened"
+          "reopened",
+          "reviewed",
+          "review_dismissed",
+          "review_requested",
+          "review_request_removed"
         ]
+      },
+      "PullLineComment": {
+        "type": "object",
+        "description": "A comment on one line of the pull request's diff.",
+        "required": [
+          "path",
+          "side",
+          "line",
+          "body"
+        ],
+        "properties": {
+          "body": {
+            "type": "string",
+            "description": "Markdown, up to 64 KiB."
+          },
+          "line": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1-based, in the file on `side`.",
+            "minimum": 0
+          },
+          "path": {
+            "type": "string",
+            "description": "A path the pull request changes (its new name when renamed)."
+          },
+          "side": {
+            "$ref": "#/components/schemas/DiffSide"
+          }
+        }
       },
       "PullRequest": {
         "allOf": [
@@ -20352,7 +21288,8 @@
               "additions",
               "deletions",
               "locks",
-              "participants"
+              "participants",
+              "review"
             ],
             "properties": {
               "additions": {
@@ -20431,6 +21368,10 @@
                   "$ref": "#/components/schemas/PublicIdentity"
                 },
                 "description": "The author and everyone who commented, in order of first appearance."
+              },
+              "review": {
+                "$ref": "#/components/schemas/PullReviewStatus",
+                "description": "The reviews against the repository's review rule; `blocked_by` says why the rule refuses the merge."
               }
             }
           }
@@ -20552,6 +21493,350 @@
           },
           "title": {
             "type": "string"
+          }
+        }
+      },
+      "PullReview": {
+        "type": "object",
+        "required": [
+          "id",
+          "reviewer",
+          "state",
+          "body",
+          "commit",
+          "submitted_at",
+          "stale"
+        ],
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "commit": {
+            "type": "string",
+            "description": "The head commit it was given on."
+          },
+          "dismissed": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PullReviewDismissal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "reviewer": {
+            "$ref": "#/components/schemas/PublicIdentity"
+          },
+          "stale": {
+            "type": "boolean",
+            "description": "Given on an earlier head commit than the pull request's head now."
+          },
+          "state": {
+            "$ref": "#/components/schemas/PullReviewState"
+          },
+          "submitted_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "PullReviewBlock": {
+        "type": "string",
+        "description": "Why the review rule refuses the merge; the same code a merge answers with.",
+        "enum": [
+          "pull_approvals_required",
+          "pull_changes_requested"
+        ]
+      },
+      "PullReviewDismissal": {
+        "type": "object",
+        "required": [
+          "by",
+          "at",
+          "message"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "by": {
+            "$ref": "#/components/schemas/PublicIdentity"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "PullReviewRequest": {
+        "type": "object",
+        "required": [
+          "reviewer",
+          "requested_by",
+          "requested_at"
+        ],
+        "properties": {
+          "requested_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "requested_by": {
+            "$ref": "#/components/schemas/PublicIdentity"
+          },
+          "reviewer": {
+            "$ref": "#/components/schemas/PublicIdentity"
+          }
+        }
+      },
+      "PullReviewRule": {
+        "type": "object",
+        "description": "The repository's rule for merging pull requests. Provisional: the first rule of the rulesets of decision #153.",
+        "required": [
+          "required_approvals",
+          "dismiss_stale_approvals",
+          "block_on_requested_changes"
+        ],
+        "properties": {
+          "block_on_requested_changes": {
+            "type": "boolean",
+            "description": "A standing request for changes blocks the merge."
+          },
+          "dismiss_stale_approvals": {
+            "type": "boolean",
+            "description": "Only approvals given on the current head commit count."
+          },
+          "required_approvals": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Approvals from people other than the author, 0 to 10.",
+            "minimum": 0
+          }
+        }
+      },
+      "PullReviewState": {
+        "type": "string",
+        "enum": [
+          "comment",
+          "approve",
+          "request_changes"
+        ]
+      },
+      "PullReviewStatus": {
+        "type": "object",
+        "description": "Where the reviews stand against the review rule, for the merge box.",
+        "required": [
+          "rule",
+          "approvals",
+          "stale_approvals",
+          "changes_requested_by",
+          "reviewers",
+          "requested_reviewers",
+          "unresolved_threads",
+          "blocked_by"
+        ],
+        "properties": {
+          "approvals": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Approvals that count toward `rule.required_approvals`.",
+            "minimum": 0
+          },
+          "blocked_by": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PullReviewBlock",
+                "description": "Null when the rule lets it merge."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "changes_requested_by": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicIdentity"
+            }
+          },
+          "requested_reviewers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PullReviewRequest"
+            }
+          },
+          "reviewers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PullReviewer"
+            }
+          },
+          "rule": {
+            "$ref": "#/components/schemas/PullReviewRule"
+          },
+          "stale_approvals": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Approvals given on an earlier head commit (counted unless the rule dismisses them).",
+            "minimum": 0
+          },
+          "unresolved_threads": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "PullReviewer": {
+        "type": "object",
+        "description": "A reviewer's standing review: their latest approval or request for changes unless dismissed, otherwise their\nlatest comment review.",
+        "required": [
+          "reviewer",
+          "state",
+          "review",
+          "commit",
+          "submitted_at",
+          "stale"
+        ],
+        "properties": {
+          "commit": {
+            "type": "string"
+          },
+          "review": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "reviewer": {
+            "$ref": "#/components/schemas/PublicIdentity"
+          },
+          "stale": {
+            "type": "boolean"
+          },
+          "state": {
+            "$ref": "#/components/schemas/PullReviewState"
+          },
+          "submitted_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "PullThread": {
+        "type": "object",
+        "description": "A thread of comments on one line.",
+        "required": [
+          "id",
+          "path",
+          "side",
+          "line",
+          "original_line",
+          "commit",
+          "outdated",
+          "resolved",
+          "comments"
+        ],
+        "properties": {
+          "comments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PullThreadComment"
+            },
+            "description": "Oldest first; the first starts the thread."
+          },
+          "commit": {
+            "type": "string",
+            "description": "The head commit the thread started on."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "line": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Where the line is in the diff now; null when outdated.",
+            "minimum": 0
+          },
+          "original_line": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The line when the thread started.",
+            "minimum": 0
+          },
+          "outdated": {
+            "type": "boolean",
+            "description": "The line changed, or the path left the diff, since the thread started."
+          },
+          "path": {
+            "type": "string"
+          },
+          "resolved": {
+            "type": "boolean"
+          },
+          "resolved_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "resolved_by": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PublicIdentity"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "side": {
+            "$ref": "#/components/schemas/DiffSide"
+          }
+        }
+      },
+      "PullThreadComment": {
+        "type": "object",
+        "required": [
+          "id",
+          "author",
+          "body",
+          "created_at"
+        ],
+        "properties": {
+          "author": {
+            "$ref": "#/components/schemas/PublicIdentity"
+          },
+          "body": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "review": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The review it was submitted with.",
+            "minimum": 0
           }
         }
       },
@@ -20943,19 +22228,14 @@
           }
         }
       },
-      "RepoBaseRole": {
+      "ReplyPullThread": {
         "type": "object",
-        "description": "The role every member of the owning organization holds on a repository; `null` is none.",
+        "required": [
+          "body"
+        ],
         "properties": {
-          "role": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/Role"
-              },
-              {
-                "type": "null"
-              }
-            ]
+          "body": {
+            "type": "string"
           }
         }
       },
@@ -21652,6 +22932,21 @@
           }
         }
       },
+      "RequestPullReviewers": {
+        "type": "object",
+        "required": [
+          "reviewers"
+        ],
+        "properties": {
+          "reviewers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Account names, 1 to 20; each needs the checkin permission in the repository."
+          }
+        }
+      },
       "ResendVerificationRequest": {
         "type": "object",
         "required": [
@@ -22154,22 +23449,6 @@
           }
         }
       },
-      "SetBaseRoleRequest": {
-        "type": "object",
-        "description": "Sets the repository's base role; `null` or left out removes it.",
-        "properties": {
-          "role": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/Role"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        }
-      },
       "SetCreationRuleRequest": {
         "type": "object",
         "required": [
@@ -22238,16 +23517,6 @@
         "type": "object",
         "description": "Replaces the organization's settings: a field left out or null is cleared.",
         "properties": {
-          "base_role": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/Role"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "exclusive_read_only": {
             "type": [
               "boolean",
@@ -22752,6 +24021,38 @@
             "format": "int64",
             "description": "The stranded revision of the path.",
             "minimum": 0
+          }
+        }
+      },
+      "SubmitPullReview": {
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Markdown; needed for `request_changes`, and for `comment` without line comments."
+          },
+          "comments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PullLineComment"
+            },
+            "description": "Line comments, each starting a thread; at most 100."
+          },
+          "commit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The head commit the reviewer saw; a different head is `409 pull_head_moved`."
+          },
+          "state": {
+            "$ref": "#/components/schemas/PullReviewState"
           }
         }
       },

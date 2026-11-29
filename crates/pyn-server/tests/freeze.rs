@@ -310,6 +310,62 @@ fn write_cases(owner: &str, org: bool, content: &str) -> Vec<Case> {
             Some(json!({})),
         ),
         case(
+            "submit_review",
+            "POST",
+            format!("{repo}/pulls/1/reviews"),
+            Some(json!({"state": "comment", "body": "b"})),
+        ),
+        case(
+            "dismiss_review",
+            "POST",
+            format!("{repo}/pulls/1/reviews/1/dismiss"),
+            Some(json!({"message": "m"})),
+        ),
+        case(
+            "create_thread",
+            "POST",
+            format!("{repo}/pulls/1/threads"),
+            Some(json!({"path": "a", "side": "right", "line": 1, "body": "b"})),
+        ),
+        case(
+            "reply_thread",
+            "POST",
+            format!("{repo}/pulls/1/threads/1/replies"),
+            Some(json!({"body": "b"})),
+        ),
+        case(
+            "resolve_thread",
+            "POST",
+            format!("{repo}/pulls/1/threads/1/resolve"),
+            None,
+        ),
+        case(
+            "unresolve_thread",
+            "POST",
+            format!("{repo}/pulls/1/threads/1/unresolve"),
+            None,
+        ),
+        case(
+            "request_reviewers",
+            "POST",
+            format!("{repo}/pulls/1/reviewers"),
+            Some(json!({"reviewers": ["bob"]})),
+        ),
+        case(
+            "remove_reviewer",
+            "DELETE",
+            format!("{repo}/pulls/1/reviewers/bob"),
+            None,
+        ),
+        case(
+            "set_review_rule",
+            "PUT",
+            format!("{repo}/review-rule"),
+            Some(
+                json!({"required_approvals": 1, "dismiss_stale_approvals": false, "block_on_requested_changes": false}),
+            ),
+        ),
+        case(
             "assemble_object",
             "POST",
             format!("{repo}/objects/assemble"),

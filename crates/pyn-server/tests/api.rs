@@ -4806,6 +4806,293 @@ async fn a_pull_request_is_opened_discussed_and_merged_through_the_api() {
 }
 
 #[tokio::test]
+async fn a_pull_request_is_reviewed_and_the_review_rule_gates_its_merge() {
+    let app = router(state_with(false, RegistrationMode::Open).await);
+    let alice = register_and_sign_in(&app, "alice").await;
+    let bob = register_and_sign_in(&app, "bob").await;
+    let rita = register_and_sign_in(&app, "rita").await;
+    create_repo(&app, &alice, "game").await;
+    let base = "/v1/repos/alice/game";
+    for (who, role) in [("bob", "writer"), ("rita", "reader")] {
+        let r = send(
+            &app,
+            "PUT",
+            &format!("{base}/members/{who}"),
+            &alice,
+            Some(serde_json::json!({"role": role})),
+        )
+        .await;
+        assert!(r.status().is_success(), "{who}");
+    }
+    let one = put_blob(&app, "game", &alice, "1\n2\n3\n").await;
+    let two = put_blob(&app, "game", &alice, "1\ntwo\n3\n").await;
+    let call = |method: &'static str, uri: String, token: &String, body: serde_json::Value| {
+        let (app, token) = (app.clone(), token.clone());
+        async move { send(&app, method, &uri, &token, Some(body)).await }
+    };
+    for body in [
+        serde_json::json!({"path": "a.txt", "content": one, "base_revision": null, "message": "m"}),
+        serde_json::json!({"name": "topic"}),
+        serde_json::json!({"path": "a.txt", "content": two, "base_revision": 1, "message": "edit", "branch": "topic"}),
+        serde_json::json!({"title": "Edit a", "head": "topic"}),
+    ] {
+        let uri = if body.get("name").is_some() {
+            format!("{base}/branches")
+        } else if body.get("title").is_some() {
+            format!("{base}/pulls")
+        } else {
+            format!("{base}/checkin")
+        };
+        let r = call("POST", uri, &alice, body).await;
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+
+    let r = call(
+        "PUT",
+        format!("{base}/review-rule"),
+        &bob,
+        serde_json::json!({"required_approvals": 1, "dismiss_stale_approvals": true, "block_on_requested_changes": true}),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let r = call(
+        "PUT",
+        format!("{base}/review-rule"),
+        &alice,
+        serde_json::json!({"required_approvals": 1, "dismiss_stale_approvals": true, "block_on_requested_changes": true}),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = send(&app, "GET", &format!("{base}/review-rule"), &rita, None).await;
+    let rule: api::PullReviewRule = body_json(r).await;
+    assert_eq!(rule.required_approvals, 1);
+
+    let r = call(
+        "POST",
+        format!("{base}/pulls/1/reviewers"),
+        &alice,
+        serde_json::json!({"reviewers": ["rita"]}),
+    )
+    .await;
+    let err: api::ErrorBody = body_json(r).await;
+    assert_eq!(err.code, "invalid_request", "a reader cannot be asked");
+    let r = call(
+        "POST",
+        format!("{base}/pulls/1/reviewers"),
+        &alice,
+        serde_json::json!({"reviewers": ["bob"]}),
+    )
+    .await;
+    let requested: Vec<api::PullReviewRequest> = body_json(r).await;
+    assert_eq!(requested[0].reviewer.user, "bob");
+
+    let r = call(
+        "POST",
+        format!("{base}/pulls/1/merge"),
+        &alice,
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    let err: api::ErrorBody = body_json(r).await;
+    assert_eq!(err.code, "pull_approvals_required");
+    let r = send(&app, "GET", &format!("{base}/pulls/1"), &rita, None).await;
+    let p: api::PullRequest = body_json(r).await;
+    assert_eq!(
+        p.review.blocked_by,
+        Some(api::PullReviewBlock::ApprovalsRequired)
+    );
+    assert_eq!(p.review.requested_reviewers[0].reviewer.user, "bob");
+
+    let r = call(
+        "POST",
+        format!("{base}/pulls/1/threads"),
+        &rita,
+        serde_json::json!({"path": "a.txt", "side": "right", "line": 2, "body": "why two?"}),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let thread: api::PullThread = body_json(r).await;
+    assert_eq!(
+        (thread.line, thread.original_line, thread.outdated),
+        (Some(2), 2, false)
+    );
+    let r = call(
+        "POST",
+        format!("{base}/pulls/1/threads"),
+        &rita,
+        serde_json::json!({"path": "a.txt", "side": "right", "line": 9, "body": "x"}),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let r = call(
+        "POST",
+        format!("{base}/pulls/1/threads/{}/replies", thread.id),
+        &alice,
+        serde_json::json!({"body": "it reads better"}),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = call(
+        "POST",
+        format!("{base}/pulls/1/threads/{}/resolve", thread.id),
+        &alice,
+        serde_json::json!({}),
+    )
+    .await;
+    let resolved: api::PullThread = body_json(r).await;
+    assert!(resolved.resolved && resolved.comments.len() == 2);
+    assert_eq!(
+        resolved.resolved_by.map(|u| u.user).as_deref(),
+        Some("alice")
+    );
+
+    let r = call(
+        "POST",
+        format!("{base}/pulls/1/reviews"),
+        &rita,
+        serde_json::json!({"state": "approve"}),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let r = call(
+        "POST",
+        format!("{base}/pulls/1/reviews"),
+        &bob,
+        serde_json::json!({"state": "request_changes", "body": "rename it", "commit": "00"}),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let r = call(
+        "POST",
+        format!("{base}/pulls/1/reviews"),
+        &bob,
+        serde_json::json!({"state": "request_changes", "body": "rename it", "commit": p.head_commit,
+                           "comments": [{"path": "a.txt", "side": "left", "line": 2, "body": "keep 2"}]}),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let changes: api::PullReview = body_json(r).await;
+    assert_eq!(
+        (changes.state, changes.stale),
+        (api::PullReviewState::RequestChanges, false)
+    );
+    let r = call(
+        "POST",
+        format!("{base}/pulls/1/merge"),
+        &alice,
+        serde_json::json!({}),
+    )
+    .await;
+    let err: api::ErrorBody = body_json(r).await;
+    assert_eq!(err.code, "pull_changes_requested");
+
+    let r = call(
+        "POST",
+        format!("{base}/pulls/1/reviews/{}/dismiss", changes.id),
+        &bob,
+        serde_json::json!({"message": "mine"}),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let r = call(
+        "POST",
+        format!("{base}/pulls/1/reviews/{}/dismiss", changes.id),
+        &alice,
+        serde_json::json!({"message": "handled in a follow-up"}),
+    )
+    .await;
+    let dismissed: api::PullReview = body_json(r).await;
+    assert_eq!(dismissed.dismissed.unwrap().by.user, "alice");
+    let r = call(
+        "POST",
+        format!("{base}/pulls/1/reviews"),
+        &bob,
+        serde_json::json!({"state": "approve"}),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+
+    let r = send(&app, "GET", &format!("{base}/pulls/1"), &rita, None).await;
+    let p: api::PullRequest = body_json(r).await;
+    assert_eq!((p.review.approvals, p.review.blocked_by), (1, None));
+    assert!(
+        p.review.requested_reviewers.is_empty(),
+        "reviewing answers the request"
+    );
+    assert_eq!(
+        p.review
+            .reviewers
+            .iter()
+            .map(|v| (v.reviewer.user.as_str(), v.state))
+            .collect::<Vec<_>>(),
+        [("bob", api::PullReviewState::Approve)]
+    );
+    assert_eq!(p.review.unresolved_threads, 1);
+    let r = send(&app, "GET", &format!("{base}/pulls/1/reviews"), &rita, None).await;
+    let reviews: Vec<api::PullReview> = body_json(r).await;
+    assert_eq!(reviews.len(), 2);
+    let r = send(&app, "GET", &format!("{base}/pulls/1/threads"), &rita, None).await;
+    let threads: Vec<api::PullThread> = body_json(r).await;
+    assert_eq!(
+        threads
+            .iter()
+            .map(|t| (t.side, t.line, t.comments[0].review.is_some()))
+            .collect::<Vec<_>>(),
+        [
+            (api::DiffSide::Right, Some(2), false),
+            (api::DiffSide::Left, Some(2), true)
+        ]
+    );
+    let r = send(&app, "GET", &format!("{base}/pulls/1/events"), &rita, None).await;
+    let events: Vec<api::PullEvent> = body_json(r).await;
+    let kinds: Vec<_> = events
+        .iter()
+        .map(|e| (e.kind, e.subject.as_ref().map(|s| s.user.as_str())))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (api::PullEventKind::ReviewRequested, Some("bob")),
+            (api::PullEventKind::Reviewed, None),
+            (api::PullEventKind::ReviewDismissed, Some("bob")),
+            (api::PullEventKind::Reviewed, None),
+        ]
+    );
+    assert_eq!(
+        events[1].review_state,
+        Some(api::PullReviewState::RequestChanges)
+    );
+
+    let r = call(
+        "POST",
+        format!("{base}/pulls/1/merge"),
+        &alice,
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = send(&app, "GET", &format!("{base}/audit?limit=50"), &alice, None).await;
+    let page: serde_json::Value = body_json(r).await;
+    let actions: Vec<&str> = page["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["action"].as_str())
+        .filter(|a| a.contains("review"))
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            "pull_review_submitted",
+            "pull_review_dismissed",
+            "pull_review_submitted",
+            "review_rule_changed"
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_branch_is_compared_summarised_and_dated() {
     let app = router(state_with(false, RegistrationMode::Open).await);
     let alice = register_and_sign_in(&app, "alice").await;
