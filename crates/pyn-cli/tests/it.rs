@@ -3,16 +3,10 @@
 #[path = "common/behavior.rs"]
 mod behavior;
 mod common;
-#[path = "../../pyn-gittransport/tests/common/gitsrv.rs"]
-mod gitsrv;
-#[path = "../../pyn-gittransport/tests/common/lfssrv.rs"]
-mod lfssrv;
-#[path = "../../pyn-gittransport/tests/common/lockssrv.rs"]
-mod lockssrv;
 #[path = "common/oracle.rs"]
 mod oracle;
 mod patchfix;
-use gitsrv::script;
+use pyn_testkit::{gitsrv, lfssrv, lockssrv, script};
 
 mod account;
 mod account_deletion;

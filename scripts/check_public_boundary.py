@@ -13,7 +13,9 @@ CARGO_EXTERNAL = re.compile(r"\b(git|registry|registry-index)\s*=\s*\"")
 CARGO_PATH = re.compile(r'path\s*=\s*"([^"]+)"')
 LOCK_SOURCE = re.compile(r'^source = "(?!registry\+https://github\.com/rust-lang/crates\.io-index)(.+)"', re.M)
 GIT_SPAWN = re.compile(r'(Command::new|\.command)\(\s*"git(-[\w-]+)?"')
-RUNTIME_SOURCE = re.compile(r"crates/[^/]+/(src/.+\.rs|build\.rs)$")
+RUNTIME_SOURCE = re.compile(r"crates/(?!pyn-testkit/)[^/]+/(src/.+\.rs|build\.rs)$")
+TESTKIT_DEP = re.compile(r"^pyn-testkit\s*=", re.M)
+SECTION = re.compile(r"^\[([^\]]+)\]", re.M)
 SECRET_NAME = re.compile(r"(^|/)(\.env(\..*)?|\.npmrc|\.netrc|id_(rsa|dsa|ecdsa|ed25519)|.*\.(pem|p12|pfx|key))$")
 SECRET_ALLOWED = {".env.example", "deploy/.env.example", "deploy/.env.server.example", "deploy/.env.web.example"}
 SECRET_CONTENT = [
@@ -54,6 +56,10 @@ for name in files:
     if base == "Cargo.toml":
         if CARGO_EXTERNAL.search(text):
             problems.append(f"{name}: git or alternate-registry dependency")
+        for dep in TESTKIT_DEP.finditer(text):
+            sections = SECTION.findall(text[: dep.start()])
+            if not sections or sections[-1] != "dev-dependencies":
+                problems.append(f"{name}: pyn-testkit outside [dev-dependencies]; it is for tests only")
         for target in CARGO_PATH.findall(text):
             if not (path.parent / target).resolve().is_relative_to(ROOT):
                 problems.append(f"{name}: path dependency outside the repository ({target})")

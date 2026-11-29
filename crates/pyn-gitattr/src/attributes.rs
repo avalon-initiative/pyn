@@ -340,6 +340,25 @@ fn assign(
 mod tests {
     use super::*;
 
+    #[test]
+    fn unquote_reads_c_escapes_and_returns_the_rest() {
+        let (name, rest) = unquote(b"\"a\\tb\\\"c\\303\\251\" tail").unwrap();
+        assert_eq!(name, "a\tb\"c\u{e9}".as_bytes());
+        assert_eq!(rest, b" tail");
+        assert_eq!(
+            unquote(b"\"\\a\\b\\f\\v\\r\\n\"").unwrap().0,
+            b"\x07\x08\x0c\x0b\r\n"
+        );
+    }
+
+    #[test]
+    fn unquote_refuses_bad_escapes_and_an_open_quote() {
+        assert_eq!(unquote(b"\"a\\qb\""), None);
+        assert_eq!(unquote(b"\"\\39x\""), None);
+        assert_eq!(unquote(b"\"\\400\""), None);
+        assert_eq!(unquote(b"\"open"), None);
+    }
+
     fn engine(root: &str, subs: &[(&str, &str)], info: &str) -> Attributes {
         let files: HashMap<Vec<u8>, Vec<u8>> =
             std::iter::once((Vec::new(), root.as_bytes().to_vec()))

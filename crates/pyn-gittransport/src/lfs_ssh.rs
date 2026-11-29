@@ -11,7 +11,7 @@ use serde::Deserialize;
 use crate::env::Env;
 use crate::error::Result;
 use crate::lfs::{endpoint, lfs};
-use crate::ssh::{SshTransport, shell_quote};
+use crate::ssh::SshTransport;
 use crate::url::{RemoteUrl, SshUrl, rewrite};
 
 /// Headers are renewed this long before they lapse.
@@ -127,7 +127,7 @@ pub fn authenticate(
 ) -> Result<Grant> {
     let out = exec.exec(&format!(
         "git-lfs-authenticate {} {operation}",
-        shell_quote(url.path.strip_prefix('/').unwrap_or(&url.path))
+        pyn_git::sq_quote(url.path.strip_prefix('/').unwrap_or(&url.path))
     ))?;
     parse_grant(&out, now)
 }

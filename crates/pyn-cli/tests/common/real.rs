@@ -32,26 +32,6 @@ fn server_binary() -> PathBuf {
     path
 }
 
-/// The address the server took on port 0, from its listening log line.
-fn bound_addr(child: &mut Child, log: &Path) -> String {
-    let deadline = Instant::now() + Duration::from_secs(120);
-    loop {
-        let text = std::fs::read_to_string(log).unwrap_or_default();
-        if let Some((_, rest)) = text.split_once("pyn-server listening on ") {
-            return rest.split_whitespace().next().unwrap().to_string();
-        }
-        assert!(
-            child.try_wait().unwrap().is_none(),
-            "pyn-server exited: {text}"
-        );
-        assert!(
-            Instant::now() < deadline,
-            "pyn-server never started: {text}"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
 /// A spawned `pyn-server` with an in-memory store, set up with an open registration.
 pub struct Server {
     child: Child,
@@ -81,7 +61,7 @@ impl Server {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let addr = bound_addr(&mut child, &log);
+        let addr = pyn_testkit::server::bound_addr(&mut child, &log).expect("pyn-server exited");
         let server = Self {
             child,
             url: format!("http://{addr}"),

@@ -46,6 +46,7 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2
 workspace = true
 
 [dev-dependencies]
+pyn-testkit = { path = "../pyn-testkit" }
 pyn-core = { path = "../pyn-core", features = ["contract", "test-support"] }
 http-body-util = "0.1.5"
 pyn-oidc = { path = "../pyn-oidc", features = ["test-support"] }

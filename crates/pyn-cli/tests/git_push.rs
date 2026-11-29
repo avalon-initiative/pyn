@@ -170,7 +170,7 @@ impl Twin {
         for b in &self.bare {
             let path = b.join("hooks").join(name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
-            script::write_script(&path, &format!("{script}\n"));
+            pyn_testkit::script::write_script(&path, &format!("{script}\n"));
         }
     }
 

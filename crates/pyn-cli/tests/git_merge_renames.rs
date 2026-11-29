@@ -10,14 +10,7 @@ use std::process::{Command, Output};
 
 use common::gitfix::{FORMATS, copy_tree, snapshot};
 
-const IDENTITY: [(&str, &str); 6] = [
-    ("GIT_AUTHOR_NAME", "T"),
-    ("GIT_AUTHOR_EMAIL", "t@example.com"),
-    ("GIT_COMMITTER_NAME", "T"),
-    ("GIT_COMMITTER_EMAIL", "t@example.com"),
-    ("GIT_AUTHOR_DATE", "1700000000 +0000"),
-    ("GIT_COMMITTER_DATE", "1700000000 +0000"),
-];
+use crate::gitsrv::IDENTITY;
 
 /// Two copies of one repository: one for git, one for pyn.
 struct Pair {

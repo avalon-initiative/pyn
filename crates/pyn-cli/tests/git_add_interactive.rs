@@ -13,14 +13,7 @@ use std::process::{Command, Output, Stdio};
 
 use common::gitfix::{copy_tree, tree_dump};
 
-const IDENTITY: [(&str, &str); 6] = [
-    ("GIT_AUTHOR_NAME", "T"),
-    ("GIT_AUTHOR_EMAIL", "t@example.com"),
-    ("GIT_COMMITTER_NAME", "T"),
-    ("GIT_COMMITTER_EMAIL", "t@example.com"),
-    ("GIT_AUTHOR_DATE", "1700000000 +0000"),
-    ("GIT_COMMITTER_DATE", "1700000000 +0000"),
-];
+use crate::gitsrv::IDENTITY;
 
 struct Pair {
     _tmp: tempfile::TempDir,

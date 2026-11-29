@@ -5,6 +5,7 @@ use std::sync::atomic::AtomicBool;
 
 use super::apply_ws::{Action, check_added};
 use pyn_diff::whitespace::Rule;
+use pyn_gitattr::attributes::unquote;
 
 /// While set, diagnostics are not printed: `am --3way` tries a plain apply first without reporting it.
 pub(super) static QUIET: AtomicBool = AtomicBool::new(false);
@@ -177,46 +178,6 @@ fn strip_components(name: &[u8], n: usize) -> Option<Vec<u8>> {
         rest = next;
     }
     (!rest.is_empty()).then(|| rest.to_vec())
-}
-
-/// Reads a C-quoted name at the start of `s`; returns the bytes and what follows the closing quote.
-fn unquote(s: &[u8]) -> Option<(Vec<u8>, &[u8])> {
-    let mut out = Vec::new();
-    let mut i = 1;
-    while i < s.len() {
-        match s[i] {
-            b'"' => return Some((out, &s[i + 1..])),
-            b'\\' => {
-                i += 1;
-                let c = *s.get(i)?;
-                match c {
-                    b'a' => out.push(7),
-                    b'b' => out.push(8),
-                    b'f' => out.push(12),
-                    b'n' => out.push(b'\n'),
-                    b'r' => out.push(b'\r'),
-                    b't' => out.push(b'\t'),
-                    b'v' => out.push(11),
-                    b'"' | b'\\' => out.push(c),
-                    b'0'..=b'3' => {
-                        let digits = s.get(i..i + 3)?;
-                        if !digits.iter().all(|d| (b'0'..=b'7').contains(d)) {
-                            return None;
-                        }
-                        let v = digits
-                            .iter()
-                            .fold(0u32, |acc, d| acc * 8 + u32::from(d - b'0'));
-                        out.push(u8::try_from(v).ok()?);
-                        i += 2;
-                    }
-                    _ => return None,
-                }
-            }
-            c => out.push(c),
-        }
-        i += 1;
-    }
-    None
 }
 
 /// The name on a `---`, `+++`, `rename` or `copy` line: up to a tab or the end of the line, `/dev/null` as `None`.

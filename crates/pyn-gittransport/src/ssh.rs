@@ -194,25 +194,7 @@ impl SshTransport {
 
 /// `git-upload-pack '<path>'` with the path quoted for the remote shell.
 pub fn remote_command(service: Service, path: &str) -> String {
-    format!("{} {}", service.name(), shell_quote(path))
-}
-
-/// Single-quotes `s`; a quote or `!` inside is closed, escaped and reopened (git's `sq_quote`).
-pub fn shell_quote(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('\'');
-    for c in s.chars() {
-        match c {
-            '\'' | '!' => {
-                out.push_str("'\\");
-                out.push(c);
-                out.push('\'');
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('\'');
-    out
+    format!("{} {}", service.name(), pyn_git::sq_quote(path))
 }
 
 impl Transport for SshTransport {
@@ -367,10 +349,6 @@ mod tests {
 
     #[test]
     fn quoting_survives_a_shell() {
-        assert_eq!(shell_quote("/srv/r.git"), "'/srv/r.git'");
-        assert_eq!(shell_quote("a b"), "'a b'");
-        assert_eq!(shell_quote("it's"), "'it'\\''s'");
-        assert_eq!(shell_quote("a!b"), "'a'\\!'b'");
         assert_eq!(
             remote_command(Service::ReceivePack, "x;rm -rf ~"),
             "git-receive-pack 'x;rm -rf ~'"

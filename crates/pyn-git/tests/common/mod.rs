@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use pyn_object::{Algorithm, ObjectId};
+pub use pyn_testkit::fs::copy_dir;
 
 pub struct Fixture {
     pub name: &'static str,
@@ -54,20 +55,6 @@ pub fn expected(name: &str, file: &str) -> Vec<Vec<String>> {
         .collect()
 }
 
-pub fn copy_dir(from: &Path, to: &Path) {
-    fs::create_dir_all(to).unwrap();
-    for entry in fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_dir(&entry.path(), &target);
-        } else {
-            fs::copy(entry.path(), &target).unwrap();
-            make_writable(&target);
-        }
-    }
-}
-
 /// Copies a fixture's `dot-git` to `<tmp>/<dest>` and returns that path.
 pub fn copy_git_dir(name: &str, tmp: &Path, dest: &str) -> PathBuf {
     let to = tmp.join(dest);
@@ -77,11 +64,6 @@ pub fn copy_git_dir(name: &str, tmp: &Path, dest: &str) -> PathBuf {
 
 pub fn id(algorithm: Algorithm, hex: &str) -> ObjectId {
     ObjectId::from_hex(algorithm, hex).unwrap()
-}
-
-pub fn make_writable(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
 }
 
 /// A small index-only pack with occupied first/last buckets and a null-adjacent collision.

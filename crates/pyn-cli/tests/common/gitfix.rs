@@ -66,30 +66,15 @@ pub fn fixtures() -> PathBuf {
     .to_path_buf()
 }
 
+/// Copies a fixture tree, restoring the `.gitignore` files stored as `dot-gitignore`.
 pub fn copy_tree(from: &Path, to: &Path) {
-    fs::create_dir_all(to).unwrap();
-    for entry in fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let name = entry.file_name();
-        let name = if name == "dot-gitignore" {
+    pyn_testkit::fs::copy_dir_renaming(from, to, &|name| {
+        if name == "dot-gitignore" {
             ".gitignore".into()
         } else {
-            name
-        };
-        let target = to.join(name);
-        let kind = entry.file_type().unwrap();
-        if kind.is_symlink() {
-            std::os::unix::fs::symlink(fs::read_link(entry.path()).unwrap(), &target).unwrap();
-        } else if kind.is_dir() {
-            copy_tree(&entry.path(), &target);
-        } else {
-            fs::copy(entry.path(), &target).unwrap();
-            let mut perms = fs::metadata(&target).unwrap().permissions();
-            let mode = perms.mode() | 0o600;
-            perms.set_mode(mode);
-            fs::set_permissions(&target, perms).unwrap();
+            name.to_owned()
         }
-    }
+    });
 }
 
 /// The scenario repository of one object format, with a linked worktree, in a temporary directory.
@@ -327,14 +312,6 @@ impl Repo {
     }
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
 /// The work tree as the fixture script dumps it: every file and link, with permissions and content hash.
 pub fn tree_dump(root: &Path) -> String {
     fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
@@ -360,7 +337,7 @@ pub fn tree_dump(root: &Path) -> String {
                 };
                 out.push(format!(
                     "{rel} {mode:o} {}",
-                    sha256_hex(&fs::read(&path).unwrap())
+                    crate::lfssrv::sha256_hex(&fs::read(&path).unwrap())
                 ));
             }
         }

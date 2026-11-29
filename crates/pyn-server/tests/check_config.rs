@@ -313,7 +313,7 @@ fn a_normal_start_warns_about_unknown_variables_and_still_starts() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let started = crate::bound::bound_addr(&mut child, &log);
+    let started = pyn_testkit::server::bound_addr(&mut child, &log);
     let _ = child.kill();
     let _ = child.wait();
     let text = std::fs::read_to_string(&log).unwrap();

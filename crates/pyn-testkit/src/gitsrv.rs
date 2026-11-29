@@ -1,5 +1,4 @@
 //! Real git as an oracle server, for tests only: bare repositories, an ssh shim, and `git http-backend` behind axum.
-#![allow(dead_code)]
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -13,11 +12,22 @@ use axum::extract::State;
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::Response;
 
-#[path = "script.rs"]
-pub mod script;
+use crate::script;
 
 pub const FORMATS: [&str; 2] = ["sha1", "sha256"];
 
+/// The fixed author and committer that twin tests give both git and pyn.
+pub const IDENTITY: [(&str, &str); 6] = [
+    ("GIT_AUTHOR_NAME", "T"),
+    ("GIT_AUTHOR_EMAIL", "t@example.com"),
+    ("GIT_COMMITTER_NAME", "T"),
+    ("GIT_COMMITTER_EMAIL", "t@example.com"),
+    ("GIT_AUTHOR_DATE", "1700000000 +0000"),
+    ("GIT_COMMITTER_DATE", "1700000000 +0000"),
+];
+
+/// Real git in `dir` with no system or global configuration and no background maintenance, committing as `t` at a
+/// fixed time (the identity the git-home tests configure for pyn), so its ids are reproducible.
 pub fn git(dir: &Path) -> Command {
     let mut c = Command::new(program("git"));
     c.current_dir(dir)
@@ -27,6 +37,8 @@ pub fn git(dir: &Path) -> Command {
             "-c",
             "maintenance.auto=false",
             "-c",
+            "core.fsync=none",
+            "-c",
             "init.defaultBranch=main",
             "-c",
             "advice.detachedHead=false",
@@ -35,6 +47,7 @@ pub fn git(dir: &Path) -> Command {
         ])
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_AUTHOR_NAME", "t")
         .env("GIT_AUTHOR_EMAIL", "t@example.com")
         .env("GIT_COMMITTER_NAME", "t")
@@ -319,22 +332,9 @@ impl Via {
 }
 
 pub fn basic(user: &str, pass: &str) -> String {
-    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let data = format!("{user}:{pass}").into_bytes();
-    let mut out = String::from("Basic ");
-    for c in data.chunks(3) {
-        let n = (u32::from(c[0]) << 16)
-            | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
-            | u32::from(*c.get(2).unwrap_or(&0));
-        for i in 0..4 {
-            if i <= c.len() {
-                out.push(T[((n >> (18 - 6 * i)) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
+    use base64::Engine as _;
+    let engine = base64::engine::general_purpose::STANDARD;
+    format!("Basic {}", engine.encode(format!("{user}:{pass}")))
 }
 
 fn headers_of(h: &HeaderMap) -> BTreeMap<String, String> {
@@ -469,4 +469,62 @@ fn cgi(app: &App, parts: &axum::http::request::Parts, body: Vec<u8>) -> Response
         r = r.header(k, v);
     }
     r.body(Body::from(payload)).unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bare_name_resolves_on_path_and_a_path_is_kept() {
+        let sh = program("sh");
+        assert!(sh.is_absolute() && sh.is_file(), "{}", sh.display());
+        assert_eq!(program("/bin/true"), Path::new("/bin/true"));
+        assert_eq!(
+            program("pyn-testkit-no-such-program"),
+            Path::new("pyn-testkit-no-such-program")
+        );
+    }
+
+    #[test]
+    fn commits_are_reproducible() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ids: Vec<String> = ["a", "b"]
+            .iter()
+            .map(|name| {
+                let dir = tmp.path().join(name);
+                init(&dir, "sha1", false);
+                commit(&dir, "f.txt", b"same\n", "same")
+            })
+            .collect();
+        assert_eq!(ids[0], ids[1]);
+        let author = run(
+            &tmp.path().join("a"),
+            &["log", "-1", "--format=%an <%ae> %at"],
+        );
+        assert_eq!(author.trim(), "t <t@example.com> 1700000000");
+    }
+
+    #[test]
+    fn basic_credentials_are_base64() {
+        assert_eq!(basic("alice", "s3cret"), "Basic YWxpY2U6czNjcmV0");
+    }
+
+    #[test]
+    fn the_sample_bare_repository_lists_its_refs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bare = sample_bare(tmp.path(), "sha1");
+        fsck(&bare);
+        let refs = oracle_refs(&bare, &[]);
+        for name in [
+            "HEAD",
+            "refs/heads/main",
+            "refs/heads/feature",
+            "refs/tags/v1",
+            "refs/tags/v2",
+            "refs/tags/v2^{}",
+        ] {
+            assert!(refs.contains_key(name), "{name} missing from {refs:?}");
+        }
+    }
 }

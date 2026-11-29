@@ -16,14 +16,10 @@ pub mod promisor;
 mod ssh;
 mod url;
 
-#[cfg(all(test, unix))]
-#[path = "../tests/common/script.rs"]
-mod script;
-
 pub use connect::{Connection, Connector, user_config};
 pub use env::Env;
 pub use error::{Error, Result};
 pub use http::{HttpTransport, USER_AGENT};
 pub use local::LocalTransport;
-pub use ssh::{SshTransport, Variant, remote_command, shell_quote};
+pub use ssh::{SshTransport, Variant, remote_command};
 pub use url::{RemoteUrl, SshUrl, redact_text, rewrite};

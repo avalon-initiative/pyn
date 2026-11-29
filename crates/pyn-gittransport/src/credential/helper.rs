@@ -158,7 +158,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let prog = tmp.path().join("git-credential-fake");
         let log = tmp.path().join("log");
-        crate::script::write_script(
+        pyn_testkit::script::write_script(
             &prog,
             &format!(
                 "for a in \"$@\"; do op=$a; done\ncat > '{log}.in'\necho \"$op\" >> '{log}'\nif [ \"$op\" = get ]; then printf 'username=u1\\npassword=p1\\nquit=1\\n'; fi\n",

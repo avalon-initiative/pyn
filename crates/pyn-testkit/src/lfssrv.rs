@@ -1,11 +1,11 @@
 //! A local Git LFS Batch API server for tests: `basic` transfer, optional Basic authentication, a request log and a
 //! few switches for misbehaviour.
-#![allow(dead_code)]
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
+use crate::server::Served;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::{Request, State};
@@ -61,24 +61,17 @@ pub struct Inner {
 pub struct LfsServer {
     pub addr: SocketAddr,
     pub state: Arc<Mutex<Inner>>,
-    _rt: tokio::runtime::Runtime,
+    _served: Served,
 }
 
 impl LfsServer {
     pub fn start() -> Self {
-        let rt = tokio::runtime::Runtime::new().unwrap();
         let state = Arc::new(Mutex::new(Inner::default()));
-        let app = Router::new().fallback(handle).with_state(state.clone());
-        let addr = rt.block_on(async {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let addr = listener.local_addr().unwrap();
-            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            addr
-        });
+        let served = Served::start(Router::new().fallback(handle).with_state(state.clone()));
         Self {
-            addr,
+            addr: served.addr,
             state,
-            _rt: rt,
+            _served: served,
         }
     }
 

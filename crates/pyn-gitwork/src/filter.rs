@@ -211,22 +211,6 @@ impl Filters {
     }
 }
 
-fn sq_quote(path: &[u8]) -> String {
-    let mut out = String::from("'");
-    for c in String::from_utf8_lossy(path).chars() {
-        match c {
-            '\'' | '!' => {
-                out.push_str("'\\");
-                out.push(c);
-                out.push('\'');
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('\'');
-    out
-}
-
 /// Expands `%f` to the quoted path and `%%` to `%`.
 fn expand(cmd: &str, path: &[u8]) -> String {
     let mut out = String::new();
@@ -235,7 +219,7 @@ fn expand(cmd: &str, path: &[u8]) -> String {
         match (c, chars.peek()) {
             ('%', Some('f')) => {
                 chars.next();
-                out.push_str(&sq_quote(path));
+                out.push_str(&pyn_git::sq_quote(&String::from_utf8_lossy(path)));
             }
             ('%', Some('%')) => {
                 chars.next();

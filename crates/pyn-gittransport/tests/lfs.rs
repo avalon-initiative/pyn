@@ -331,7 +331,7 @@ mod ssh_endpoint {
     use super::*;
     use pyn_gittransport::lfs_ssh::resolve;
 
-    use super::common::gitsrv::script;
+    use pyn_testkit::script;
 
     /// An ssh client that logs the remote command and answers `git-lfs-authenticate` with `answer` (or fails when empty).
     fn shim(dir: &Path, answer: &str) -> String {

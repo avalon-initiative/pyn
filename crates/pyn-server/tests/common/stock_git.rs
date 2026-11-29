@@ -66,10 +66,7 @@ async fn record(State(trace): State<Trace>, req: Request, next: Next) -> Respons
 pub async fn serve(app: Router) -> (SocketAddr, Trace) {
     let trace = Trace::default();
     let app = app.layer(from_fn_with_state(trace.clone(), record));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (addr, trace)
+    (pyn_testkit::server::spawn(app).await, trace)
 }
 
 pub struct Git {

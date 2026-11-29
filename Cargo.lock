@@ -2364,6 +2364,7 @@ dependencies = [
  "pyn-proto",
  "pyn-s3",
  "pyn-server",
+ "pyn-testkit",
  "regex",
  "reqwest",
  "rpassword",
@@ -2441,6 +2442,7 @@ dependencies = [
  "crc32fast",
  "flate2",
  "pyn-object",
+ "pyn-testkit",
  "sha1-checked",
  "sha2 0.11.1",
  "tempfile",
@@ -2455,12 +2457,11 @@ version = "0.3.1"
 name = "pyn-gittransport"
 version = "0.3.1"
 dependencies = [
- "axum",
- "base64 0.23.1",
  "flate2",
  "pyn-git",
  "pyn-gitwire",
  "pyn-object",
+ "pyn-testkit",
  "reqwest",
  "rpassword",
  "serde",
@@ -2468,7 +2469,6 @@ dependencies = [
  "sha2 0.11.1",
  "tempfile",
  "thiserror",
- "tokio",
 ]
 
 [[package]]
@@ -2476,6 +2476,7 @@ name = "pyn-gitwire"
 version = "0.3.1"
 dependencies = [
  "pyn-object",
+ "pyn-testkit",
  "tempfile",
  "thiserror",
 ]
@@ -2488,6 +2489,7 @@ dependencies = [
  "pyn-git",
  "pyn-gitattr",
  "pyn-object",
+ "pyn-testkit",
  "sha2 0.11.1",
  "tempfile",
  "thiserror",
@@ -2621,6 +2623,7 @@ dependencies = [
  "pyn-proto",
  "pyn-s3",
  "pyn-smtp",
+ "pyn-testkit",
  "pyn-webauthn",
  "reqwest",
  "rustls",
@@ -2652,6 +2655,18 @@ dependencies = [
  "pyn-core",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "pyn-testkit"
+version = "0.3.1"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

@@ -224,7 +224,7 @@ fn ls_remote_over_http_with_credentials_and_redaction() {
     assert!(bad.stderr().starts_with("fatal: "), "{}", bad.stderr());
 
     let ask = tmp.path().join("ask.sh");
-    script::write_script(
+    pyn_testkit::script::write_script(
         &ask,
         "case \"$1\" in Username*) echo alice;; *) echo s3cret;; esac\n",
     );
