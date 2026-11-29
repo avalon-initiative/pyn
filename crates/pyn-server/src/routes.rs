@@ -23,8 +23,7 @@ use crate::{
     diff_api, freeze_api, lfs_api, limits_api, merge_api, oidc_api, org_api, org_settings_api,
     pack_api, passkeys_api, profile_api, pulls_api, push_api, repo_api, repo_policy_api,
     requirements_api, reviews_api, self_service_api, server_invitation_api, session_api, setup_api,
-    tag_api,
-    team_api, two_factor_api, webhook_api,
+    tag_api, team_api, two_factor_api, webhook_api,
 };
 
 const fn need(resource: TokenResource, level: GrantLevel) -> GrantNeed {
