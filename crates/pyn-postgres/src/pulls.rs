@@ -6,6 +6,7 @@ use pyn_core::pull::{
     NewPull, PullEdit, PullEvent, PullEventKind, PullFilter, PullRequest, PullState, PullStore,
     PullTransition,
 };
+use pyn_core::review::ReviewState;
 use pyn_core::{ObjectId, PynError, RepoId, Result, UserId};
 use sqlx::postgres::PgRow;
 use sqlx::{Postgres, Row, Transaction};
@@ -70,6 +71,12 @@ fn event_from(row: &PgRow) -> Result<PullEvent> {
         at: row.get("at"),
         body: row.get("body"),
         commit: optional_id(row, "commit_id")?,
+        review: row.get::<Option<i64>, _>("review").map(|r| r as u64),
+        review_state: row
+            .get::<Option<String>, _>("review_state")
+            .map(|s| ReviewState::parse(&s))
+            .transpose()?,
+        subject: row.get::<Option<String>, _>("subject").map(UserId::new),
     })
 }
 
@@ -95,7 +102,7 @@ impl PgMetadataStore {
         Ok(n.unwrap_or(0) as u64)
     }
 
-    async fn locked_pull(
+    pub(super) async fn locked_pull(
         tx: &mut Transaction<'_, Postgres>,
         repo: &RepoId,
         number: u64,
@@ -382,7 +389,7 @@ impl PullStore for PgMetadataStore {
             .map_err(db)?;
         let row = sqlx::query(
             "INSERT INTO pull_events (repo, number, kind, actor, at, body) VALUES ($1, $2, 'comment', $3, $4, $5)
-             RETURNING id, number, kind, actor, at, body, commit_id",
+             RETURNING id, number, kind, actor, at, body, commit_id, review, review_state, subject",
         )
         .bind(repo.as_str())
         .bind(number as i64)
@@ -404,7 +411,7 @@ impl PullStore for PgMetadataStore {
         limit: usize,
     ) -> Result<Vec<PullEvent>> {
         let rows = sqlx::query(
-            "SELECT id, number, kind, actor, at, body, commit_id FROM pull_events
+            "SELECT id, number, kind, actor, at, body, commit_id, review, review_state, subject FROM pull_events
              WHERE repo = $1 AND number = $2 AND ($3::bigint IS NULL OR id > $3)
              ORDER BY id LIMIT $4",
         )

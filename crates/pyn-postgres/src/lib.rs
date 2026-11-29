@@ -38,6 +38,7 @@ mod hashing;
 mod history_migration;
 mod profile;
 mod pulls;
+mod reviews;
 mod self_service;
 mod tus;
 mod two_factor;
@@ -3391,6 +3392,11 @@ impl MetadataStore for PgMetadataStore {
             "DELETE FROM upload_reservations WHERE repo = $1",
             "DELETE FROM pull_requests WHERE repo = $1",
             "DELETE FROM pull_events WHERE repo = $1",
+            "DELETE FROM pull_reviews WHERE repo = $1",
+            "DELETE FROM pull_thread_comments WHERE repo = $1",
+            "DELETE FROM pull_threads WHERE repo = $1",
+            "DELETE FROM pull_review_requests WHERE repo = $1",
+            "DELETE FROM pull_review_rules WHERE repo = $1",
         ] {
             sqlx::query(stmt)
                 .bind(id.as_str())

@@ -289,6 +289,29 @@ async fn write_everything(w: &World, who: &Cred) {
     send(w, who, "DELETE", &format!("{repo}/tags/v1"), None)
         .await
         .ok("delete tag");
+    let steps: Vec<(&str, &str, Value)> = vec![
+        ("branch to propose", "/branches", json!({"name": "review"})),
+        (
+            "check-in to propose",
+            "/checkin",
+            json!({"path": "Source/d.cpp", "content": v2, "base_revision": null, "message": "d", "branch": "review"}),
+        ),
+        (
+            "pull request",
+            "/pulls",
+            json!({"title": "Add d", "head": "review"}),
+        ),
+        (
+            "review",
+            "/pulls/1/reviews",
+            json!({"state": "comment", "body": "one more look"}),
+        ),
+    ];
+    for (what, uri, body) in steps {
+        send(w, who, "POST", &format!("{repo}{uri}"), Some(body))
+            .await
+            .ok(what);
+    }
 }
 
 async fn lfs_lock_id(w: &World, who: &Cred) -> String {
@@ -340,6 +363,7 @@ const REACHABLE: &[AuditAction] = &[
     AuditAction::TagCreated,
     AuditAction::TagDeleted,
     AuditAction::Delete,
+    AuditAction::PullReviewSubmitted,
 ];
 
 /// Actions no access session can produce, because the routes that write them are refused to it (`access_session_not_allowed`,
@@ -429,6 +453,8 @@ const UNREACHABLE: &[AuditAction] = &[
     AuditAction::AccessSessionStarted,
     AuditAction::AccessSessionReached,
     AuditAction::AccessSessionEnded,
+    AuditAction::PullReviewDismissed,
+    AuditAction::ReviewRuleChanged,
 ];
 
 #[test]
