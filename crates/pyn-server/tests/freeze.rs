@@ -569,6 +569,8 @@ const EXEMPT: &[(&str, &str)] = &[
         "an operator action; a grant into a frozen owner is refused (tests/server_invitations.rs)",
     ),
     ("revoke_server_invitation", "an operator action"),
+    ("create_announcement", "server-wide, not under an owner"),
+    ("delete_announcement", "server-wide, not under an owner"),
     ("disable", "an operator action"),
     ("enable", "an operator action"),
     ("admin_delete_account", "an operator action"),

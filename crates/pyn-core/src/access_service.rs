@@ -21,6 +21,7 @@ use crate::access_session::{
     AccessSessionView, ReachNote, session_credential,
 };
 use crate::account_self::{AccountEmail, EmailAdd, EmailRemove, PrimaryChange, RenameOutcome};
+use crate::announcement::{Announcement, NewAnnouncement};
 use crate::audit::{
     Actor, AuditAction, AuditDetail, AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent,
 };
@@ -61,6 +62,7 @@ use crate::webhook::{EventDraft, NewSecret, WebhookStore};
 pub const SERVER_AUDIT_ID: &str = "@server";
 
 mod access_sessions;
+mod announcements;
 mod base_role;
 mod deletion;
 mod external;
@@ -546,6 +548,19 @@ pub trait AccessStore: Send + Sync {
         user: &UserId,
         now: DateTime<Utc>,
     ) -> Result<bool>;
+
+    /// Stores the announcement under the next id, above every earlier one.
+    async fn create_announcement(&self, new: NewAnnouncement) -> Result<Announcement>;
+
+    /// Announcements newest first (highest id first), only those below `before` when set.
+    async fn list_announcements(
+        &self,
+        before: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<Announcement>>;
+
+    /// Removes the announcement and returns it; none if there was none.
+    async fn delete_announcement(&self, id: i64) -> Result<Option<Announcement>>;
 
     /// Marks the account's password as one the person must replace at their next sign-in, or clears the mark.
     async fn set_password_change_required(&self, user: &UserId, required: bool) -> Result<()>;
