@@ -168,6 +168,9 @@ pub trait PullStore: Send + Sync {
         limit: usize,
     ) -> Result<Vec<PullRequest>>;
 
+    /// How many pull requests match the filter, across every page.
+    async fn count_pulls(&self, repo: &RepoId, filter: &PullFilter) -> Result<u64>;
+
     /// Edits an open pull request; `PullRequestNotFound`, or `PullRequestNotOpen`.
     async fn edit_pull(
         &self,

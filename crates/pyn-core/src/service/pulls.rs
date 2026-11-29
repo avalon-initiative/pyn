@@ -134,6 +134,11 @@ impl RepoService {
             .await
     }
 
+    /// How many pull requests match the filter, across every page.
+    pub async fn count_pulls(&self, filter: &PullFilter) -> Result<u64> {
+        self.meta.pulls().count_pulls(&self.repo, filter).await
+    }
+
     /// The ends of a pull request: the commits frozen when it closed, otherwise the two branch heads (the base
     /// is `None` when its branch has no commits).
     async fn pull_ends(&self, p: &PullRequest) -> Result<(Option<ObjectId>, ObjectId)> {

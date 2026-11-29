@@ -2584,6 +2584,9 @@ pub struct ErrorBody {
     /// What blocks the account's deletion; present only with `account_owns_resources`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blockers: Option<DeletionBlockers>,
+    /// The number of the open pull request with the same branches; present only with `pull_request_exists`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_request: Option<u64>,
 }
 
 /// Response header carrying the revision number of returned content.

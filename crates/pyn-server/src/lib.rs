@@ -908,6 +908,10 @@ impl IntoResponse for ApiError {
                 }),
                 _ => None,
             },
+            pull_request: match self.0 {
+                PynError::PullRequestExists(n) => Some(n),
+                _ => None,
+            },
         };
         let mut res = (status, Json(body)).into_response();
         if internal {
