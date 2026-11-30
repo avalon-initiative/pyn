@@ -1,0 +1,25 @@
+---
+title: "pyn update"
+description: "Fetch new and newer files; files with local changes are left alone."
+audience: user
+---
+
+# pyn update
+
+Fetch new and newer files; files with local changes are left alone.
+
+See also: [Working in a workspace](../concepts/workspace.md#working-in-a-workspace).
+
+## Usage
+
+```text
+pyn update [OPTIONS] [PATHS]...
+```
+
+## Arguments
+
+- `[<PATHS>...]`: Only these paths; everything if omitted.
+
+## Options
+
+- `--revision <REVISION>`: Bring the files to the repository as of this commit (`HEAD~N`, a commit hash), older or newer than the workspace.

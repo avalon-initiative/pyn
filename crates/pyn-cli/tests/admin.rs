@@ -527,10 +527,17 @@ fn announcements_are_published_listed_by_anyone_and_removed() {
     env.ok(&home, "root", &["admin", "announcement", "add", "Welcome"]);
 
     let listed = cell_rows(&env.ok(&home, "alice", &["admin", "announcement", "list"]));
-    assert_eq!(listed[0], ["ID", "POSTED", "BY", "LINK", "TITLE"]);
+    assert_eq!(
+        listed[0],
+        ["ID", "POSTED", "EXPIRES", "BY", "LINK", "TITLE"]
+    );
+    let n = listed[0].len();
     let rows: Vec<_> = listed[1..]
         .iter()
-        .map(|r| (r[2].as_str(), r[3].as_str(), r.last().unwrap().as_str()))
+        .map(|r| {
+            let c = &r[r.len() - n..];
+            (c[3].as_str(), c[4].as_str(), c[5].as_str())
+        })
         .collect();
     assert_eq!(
         rows,
@@ -563,4 +570,94 @@ fn announcements_are_published_listed_by_anyone_and_removed() {
     ));
     assert_eq!(listed.len(), 2);
     assert_eq!(listed[1].last().unwrap(), "Maintenance on Friday");
+}
+
+#[test]
+fn an_announcement_has_a_body_from_a_file_and_an_expiry_that_is_extended_and_cleared() {
+    let (env, home) = set_up();
+    let out = env.run_stdin(
+        &home,
+        "root",
+        &[
+            "admin",
+            "announcement",
+            "add",
+            "Release notes",
+            "--body-file",
+            "-",
+            "--expires-in",
+            "12h",
+        ],
+        "# Release\n\nWhat changed.\n",
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    let published = text(&out);
+    assert!(published.contains("published, expires"), "{published}");
+    let id = published
+        .split_whitespace()
+        .nth(1)
+        .expect("an id")
+        .to_string();
+
+    let shown = env.ok(&home, "alice", &["admin", "announcement", "show", &id]);
+    assert!(shown.starts_with("Release notes\n"), "{shown}");
+    assert!(shown.contains("# Release\n\nWhat changed."), "{shown}");
+
+    let kept = env.ok(
+        &home,
+        "root",
+        &["admin", "announcement", "add", "Pinned", "--no-expiry"],
+    );
+    assert!(kept.contains("never expires"), "{kept}");
+    let listed = cell_rows(&env.ok(&home, "alice", &["admin", "announcement", "list"]));
+    let titles: Vec<_> = listed[1..]
+        .iter()
+        .map(|r| r.last().unwrap().as_str())
+        .collect();
+    assert_eq!(titles, ["Pinned", "Release notes"]);
+    assert!(listed[1].contains(&"never".to_string()), "{listed:?}");
+
+    let out = env.ok(
+        &home,
+        "root",
+        &[
+            "admin",
+            "announcement",
+            "update",
+            &id,
+            "--no-expiry",
+            "--title",
+            "Notes",
+        ],
+    );
+    assert!(out.contains("updated, never expires"), "{out}");
+    let out = env.ok(
+        &home,
+        "root",
+        &[
+            "admin",
+            "announcement",
+            "update",
+            &id,
+            "--expires-in",
+            "3d",
+            "--body",
+            "",
+        ],
+    );
+    assert!(out.contains("updated, expires"), "{out}");
+    let shown = env.ok(&home, "alice", &["admin", "announcement", "show", &id]);
+    assert!(
+        shown.starts_with("Notes\n") && !shown.contains("What changed"),
+        "{shown}"
+    );
+
+    let bad = env.fails(
+        &home,
+        "root",
+        &["admin", "announcement", "add", "x", "--expires-in", "1w"],
+    );
+    assert!(bad.contains("hours or days"), "{bad}");
+    let all = cell_rows(&env.ok(&home, "root", &["admin", "announcement", "list", "--all"]));
+    assert_eq!(all.len(), 3);
 }

@@ -390,6 +390,57 @@
       }
     },
     "/v1/admin/announcements": {
+      "get": {
+        "tags": [
+          "announcement_api"
+        ],
+        "operationId": "list_all_announcements",
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "description": "announcements older than this id",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size, default 20, max 100",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "every announcement, expired ones included and marked, newest first, each with an excerpt and no body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnouncementPage"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "server_admin_required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "admin_only"
+      },
       "post": {
         "tags": [
           "announcement_api"
@@ -407,7 +458,7 @@
         },
         "responses": {
           "201": {
-            "description": "published to every signed-in user",
+            "description": "published to every signed-in user until it expires",
             "content": {
               "application/json": {
                 "schema": {
@@ -417,7 +468,7 @@
             }
           },
           "400": {
-            "description": "invalid_request: a title that is blank, over 200 characters or holds control characters, or a link that is not an http or https address",
+            "description": "invalid_request: a title that is blank, over 200 characters or holds control characters, a body over 65536 bytes or with control characters, a link that is not an http or https address, or an expiry outside 1 to 8760 hours",
             "content": {
               "application/json": {
                 "schema": {
@@ -461,6 +512,77 @@
         "responses": {
           "204": {
             "description": "removed for everyone"
+          },
+          "403": {
+            "description": "server_admin_required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "announcement_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "admin_only"
+      },
+      "patch": {
+        "tags": [
+          "announcement_api"
+        ],
+        "operationId": "update_announcement",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the announcement's id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateAnnouncementRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "the announcement as edited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Announcement"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a field outside the bounds of create",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "403": {
             "description": "server_admin_required",
@@ -2821,11 +2943,54 @@
         ],
         "responses": {
           "200": {
-            "description": "the server's announcements, newest first",
+            "description": "the server's announcements that have not expired, newest first, each with an excerpt and no body",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AnnouncementPage"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "any_credential"
+      }
+    },
+    "/v1/announcements/{id}": {
+      "get": {
+        "tags": [
+          "announcement_api"
+        ],
+        "operationId": "get_announcement",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the announcement's id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the announcement with its whole body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Announcement"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "announcement_not_found: also for an expired one, except to a server administrator",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -17184,15 +17349,26 @@
       },
       "Announcement": {
         "type": "object",
-        "description": "A short note a server administrator published to every signed-in user.",
+        "description": "A note a server administrator published to every signed-in user.",
         "required": [
           "id",
           "title",
+          "excerpt",
+          "body",
           "link",
           "created_by",
-          "created_at"
+          "created_at",
+          "expires_at",
+          "expired"
         ],
         "properties": {
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The whole Markdown body. Null in a list page (use `excerpt` and read the announcement by id) and when there is\nno body."
+          },
           "created_at": {
             "type": "string",
             "format": "date-time"
@@ -17200,6 +17376,25 @@
           "created_by": {
             "type": "string",
             "description": "The administrator who published it."
+          },
+          "excerpt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The start of the body as one line of plain text, at most 200 characters and an ellipsis, Markdown syntax as\nwritten; null when there is no body."
+          },
+          "expired": {
+            "type": "boolean",
+            "description": "Whether `expires_at` has passed by the server's clock; only an administrator sees an expired one."
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When it drops out of the list for everyone but administrators; null when it stays until deleted."
           },
           "id": {
             "type": "integer",
@@ -18091,6 +18286,22 @@
           "title"
         ],
         "properties": {
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Markdown, at most 65536 bytes without control characters other than newline and tab; blank or left out for\nnone."
+          },
+          "expires_in_hours": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Hours from now until it expires, 1 to 8760. Left out: 168 (7 days); `null`: it never expires.",
+            "minimum": 0
+          },
           "link": {
             "type": [
               "string",
@@ -25712,6 +25923,42 @@
           "unknown_key",
           "email_mismatch"
         ]
+      },
+      "UpdateAnnouncementRequest": {
+        "type": "object",
+        "description": "Fields left out stay as they are.",
+        "properties": {
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Markdown as on create; `null` or blank removes it."
+          },
+          "expires_in_hours": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Hours from now until it expires, 1 to 8760, which extends or shortens it and revives an expired one; `null`\nremoves the expiry.",
+            "minimum": 0
+          },
+          "link": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An `http` or `https` address; `null` or blank removes it."
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Trimmed; 1 to 200 characters without control characters."
+          }
+        }
       },
       "UpdateOrgProfileRequest": {
         "type": "object",
