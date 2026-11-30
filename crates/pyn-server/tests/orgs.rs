@@ -305,7 +305,7 @@ async fn repositories_in_an_organization_are_created_and_run_by_its_owners_and_r
     );
 
     let r = call(&app, &alice, "GET", "/v1/repos", None).await;
-    let repos = r.json::<Vec<api::RepoInfo>>();
+    let repos = r.json::<api::RepoPage>().repos;
     assert_eq!(repos.len(), 1);
     assert_eq!(repos[0].role.as_deref(), Some("admin"));
     let r = call(&app, &alice, "GET", "/v1/repos/acme/game/me", None).await;
@@ -954,7 +954,8 @@ async fn a_base_role_reaches_every_member_and_the_organization_default_seeds_new
     assert_eq!(role_of(&bob, "game").await, None, "removed");
     let r = call(&app, &bob, "GET", "/v1/repos", None).await;
     let names: Vec<_> = r
-        .json::<Vec<api::RepoInfo>>()
+        .json::<api::RepoPage>()
+        .repos
         .into_iter()
         .map(|i| i.name)
         .collect();

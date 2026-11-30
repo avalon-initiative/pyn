@@ -55,7 +55,7 @@ copy a client already displays outlives it.
 | `GET /v1/users` | The people directory: browse and search accounts. Signed out on a `public` server, rate limited. |
 | `GET /v1/users/{user}` | The public profile. Works signed out on a `public` server. |
 | `GET /v1/users/{user}/avatar` | The avatar image. Works signed out on a `public` server. |
-| `GET /v1/users/{user}/starred` | The repositories the user starred that the viewer may see, newest first; empty when the user hides it. Works signed out on a `public` server. |
+| `GET /v1/users/{user}/starred` | The repositories the user starred that the viewer may see, newest first, [paged](repositories.md#paged-lists) (`before`, `limit`); empty when the user hides it. Works signed out on a `public` server. |
 | `PUT /v1/me/profile` | Replaces your display name, bio, location, company and links. A field left out is cleared. |
 | `PUT /v1/me/avatar` | Sets your avatar from the request body (the raw image bytes). |
 | `DELETE /v1/me/avatar` | Removes your avatar. |

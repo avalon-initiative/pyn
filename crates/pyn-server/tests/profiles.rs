@@ -963,7 +963,7 @@ async fn org_owned_repositories_carry_the_organizations_identity() {
     );
 
     let r = call(&app, &alice, "GET", "/v1/repos", None).await;
-    let repos = r.json::<Vec<api::RepoInfo>>();
+    let repos = r.json::<api::RepoPage>().repos;
     let acme: Vec<_> = repos.iter().filter(|r| r.owner == "acme").collect();
     assert!(acme.iter().all(|r| r.owner_identity.is_some()));
 }
@@ -982,11 +982,11 @@ async fn alice_repo_payloads(app: &Router, viewer: &str) -> Vec<(String, api::Re
     let r = call(app, viewer, "GET", "/v1/users/alice", None).await;
     take("profile", r.json::<api::PublicProfile>().repositories);
     let r = call(app, viewer, "GET", "/v1/users/bob/starred", None).await;
-    let starred = r.json::<Vec<api::StarredRepo>>();
+    let starred = r.json::<api::StarredRepoPage>().repos;
     take("starred", starred.into_iter().map(|s| s.repo).collect());
     if !viewer.is_empty() {
         let r = call(app, viewer, "GET", "/v1/repos", None).await;
-        take("list", r.json());
+        take("list", r.json::<api::RepoPage>().repos);
     }
     out
 }
@@ -1027,7 +1027,7 @@ async fn user_owned_repositories_carry_the_owners_public_identity() {
     let fork = r.json::<api::RepoInfo>().owner_identity.expect("fork");
     assert_eq!((fork.user.as_str(), fork.display_name), ("bob", None));
     let r = call(&app, &alice, "GET", "/v1/repos/alice/tools/forks", None).await;
-    let forks = r.json::<Vec<api::RepoInfo>>();
+    let forks = r.json::<api::RepoPage>().repos;
     assert_eq!(forks[0].owner_identity.as_ref().unwrap().user, "bob");
 
     for viewer in ["", bob.as_str(), alice.as_str()] {

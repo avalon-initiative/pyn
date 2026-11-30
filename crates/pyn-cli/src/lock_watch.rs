@@ -207,18 +207,31 @@ pub fn run(
     }
 }
 
+/// Every live lock, following pages; `None` when a page failed in a way worth retrying.
 fn list(api: &Api) -> Result<Option<BTreeMap<String, api::Lock>>> {
-    let reply = match api.transport.send(api.get(&api.repo_route("/locks")?)) {
-        Ok(r) => r,
-        Err(_) => return Ok(None),
-    };
-    if !reply.is_success() && retryable(reply.status) {
-        return Ok(None);
+    let mut all = BTreeMap::new();
+    let mut after: Option<String> = None;
+    loop {
+        let mut req = api
+            .get(&api.repo_route("/locks")?)
+            .query(&[("limit", crate::client::PAGE_MAX)]);
+        if let Some(a) = &after {
+            req = req.query(&[("after", a)]);
+        }
+        let reply = match api.transport.send(req) {
+            Ok(r) => r,
+            Err(_) => return Ok(None),
+        };
+        if !reply.is_success() && retryable(reply.status) {
+            return Ok(None);
+        }
+        let page: api::LockPage = ok(reply)?.json()?;
+        all.extend(page.locks.into_iter().map(|l| (l.path.clone(), l)));
+        match page.next_after {
+            Some(next) => after = Some(next),
+            None => return Ok(Some(all)),
+        }
     }
-    let locks: Vec<api::Lock> = ok(reply)?.json()?;
-    Ok(Some(
-        locks.into_iter().map(|l| (l.path.clone(), l)).collect(),
-    ))
 }
 
 fn change(kind: &'static str, lock: &api::Lock, at: DateTime<Utc>) -> Change {
@@ -400,7 +413,11 @@ mod tests {
                 expires_at: Some(t(*expires)),
             })
             .collect();
-        Step::Answer(200, serde_json::to_string(&locks).unwrap())
+        let page = api::LockPage {
+            locks,
+            next_after: None,
+        };
+        Step::Answer(200, serde_json::to_string(&page).unwrap())
     }
 
     fn error(status: u16, code: &str) -> Step {
