@@ -153,11 +153,8 @@ pub(super) struct Reader<'a> {
 }
 
 fn line_at(buf: &[u8], pos: usize) -> &[u8] {
-    let rest = &buf[pos..];
-    match rest.iter().position(|b| *b == b'\n') {
-        Some(i) => &rest[..=i],
-        None => rest,
-    }
+    let rest = buf.get(pos..).unwrap_or_default();
+    rest.split_inclusive(|b| *b == b'\n').next().unwrap_or(rest)
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -171,7 +168,7 @@ fn strip_components(name: &[u8], n: usize) -> Option<Vec<u8>> {
     let mut rest = name;
     for _ in 0..n {
         let slash = rest.iter().position(|b| *b == b'/')?;
-        let mut next = &rest[slash + 1..];
+        let mut next = rest.get(slash + 1..).unwrap_or_default();
         while let [b'/', tail @ ..] = next {
             next = tail;
         }
@@ -215,7 +212,10 @@ fn git_header_name(rest: &[u8], strip: usize) -> Option<Vec<u8>> {
         if *b != b' ' {
             continue;
         }
-        let (left, right) = (&rest[..i], &rest[i + 1..]);
+        let (left, right) = (
+            rest.get(..i).unwrap_or_default(),
+            rest.get(i + 1..).unwrap_or_default(),
+        );
         let right = if right.first() == Some(&b'"') {
             match unquote(right) {
                 Some((name, [])) => name,
@@ -524,8 +524,8 @@ impl<'a> Reader<'a> {
         let (first, second) = (self.peek(), line_at(self.buf, self.pos + self.peek().len()));
         let line_no = self.line;
         let strip = self.strip;
-        let a = header_name(&first[4..], strip);
-        let b = header_name(&second[4..], strip);
+        let a = header_name(first.get(4..).unwrap_or_default(), strip);
+        let b = header_name(second.get(4..).unwrap_or_default(), strip);
         match (a, b) {
             (Some(None), Some(Some(name))) => {
                 p.is_new = 1;
@@ -591,10 +591,10 @@ impl<'a> Reader<'a> {
                 return Err(self.corrupt());
             }
             let line = self.peek();
-            if !line.ends_with(b"\n") {
+            let Some((&first, rest)) = line.split_first().filter(|_| line.ends_with(b"\n")) else {
                 return Err(self.corrupt());
-            }
-            match line[0] {
+            };
+            match first {
                 b'\n' | b' ' => {
                     if old_left == 0 || new_left == 0 {
                         return Err(self.corrupt());
@@ -602,7 +602,7 @@ impl<'a> Reader<'a> {
                     old_left -= 1;
                     new_left -= 1;
                     trailing += 1;
-                    let body = if line[0] == b'\n' { line } else { &line[1..] };
+                    let body = if first == b'\n' { line } else { rest };
                     if self.action == Action::Fix && !self.reverse {
                         self.check_line(patch, body);
                     }
@@ -617,9 +617,9 @@ impl<'a> Reader<'a> {
                     trailing = 0;
                     changed = true;
                     if self.action.reports() && self.reverse {
-                        self.check_line(patch, &line[1..]);
+                        self.check_line(patch, rest);
                     }
-                    lines.push((b'-', line[1..].to_vec()));
+                    lines.push((b'-', rest.to_vec()));
                     numbers.push(self.line);
                 }
                 b'+' => {
@@ -627,12 +627,12 @@ impl<'a> Reader<'a> {
                         return Err(self.corrupt());
                     }
                     if self.action.reports() && !self.reverse {
-                        self.check_line(patch, &line[1..]);
+                        self.check_line(patch, rest);
                     }
                     new_left -= 1;
                     trailing = 0;
                     changed = true;
-                    lines.push((b'+', line[1..].to_vec()));
+                    lines.push((b'+', rest.to_vec()));
                     numbers.push(self.line);
                 }
                 b'\\' => {
@@ -700,10 +700,14 @@ fn index_line(p: &mut FilePatch, rest: &[u8]) {
     let Some(dots) = rest.windows(2).position(|w| w == b"..") else {
         return;
     };
-    let old = String::from_utf8_lossy(&rest[..dots]).into_owned();
-    let tail = &rest[dots + 2..];
-    let end = tail.iter().position(|b| *b == b' ').unwrap_or(tail.len());
-    let new = String::from_utf8_lossy(&tail[..end]).into_owned();
+    let (old, tail) = rest.split_at_checked(dots).unwrap_or_default();
+    let old = String::from_utf8_lossy(old).into_owned();
+    let tail = tail.get(2..).unwrap_or_default();
+    let (new, mode) = match tail.iter().position(|b| *b == b' ') {
+        Some(end) => (tail.get(..end).unwrap_or_default(), tail.get(end + 1..)),
+        None => (tail, None),
+    };
+    let new = String::from_utf8_lossy(new).into_owned();
     if old.bytes().all(|b| b == b'0') {
         p.old_id = None;
     } else {
@@ -712,7 +716,7 @@ fn index_line(p: &mut FilePatch, rest: &[u8]) {
     if !new.bytes().all(|b| b == b'0') {
         p.new_id = Some(new);
     }
-    if end < tail.len() {
-        p.old_mode = octal(&tail[end + 1..]);
+    if let Some(mode) = mode {
+        p.old_mode = octal(mode);
     }
 }

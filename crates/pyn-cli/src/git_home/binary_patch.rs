@@ -8,6 +8,8 @@ use flate2::{Compression, write::ZlibEncoder};
 const ALPHABET: &[u8; 85] =
     b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~";
 const LINE_BYTES: usize = 52;
+/// The length character of a line: `A`-`Z` for 1-26 bytes, `a`-`z` for 27-52.
+const LENGTHS: &[u8; LINE_BYTES] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
 /// Forward then reverse section, each ending in a blank line.
 pub(super) fn body(old: &[u8], new: &[u8]) -> Result<String> {
@@ -44,19 +46,24 @@ fn section(base: &[u8], target: &[u8]) -> Result<String> {
     };
     let mut out = format!("{kind} {size}\n");
     for chunk in data.chunks(LINE_BYTES) {
-        let n = chunk.len();
-        out.push(if n <= 26 {
-            b'A' + n as u8 - 1
-        } else {
-            b'a' + n as u8 - 27
-        } as char);
+        out.extend(
+            LENGTHS
+                .get(chunk.len().wrapping_sub(1))
+                .map(|c| char::from(*c)),
+        );
         for quad in chunk.chunks(4) {
             let mut bytes = [0u8; 4];
-            bytes[..quad.len()].copy_from_slice(quad);
+            for (b, q) in bytes.iter_mut().zip(quad) {
+                *b = *q;
+            }
             let mut v = u32::from_be_bytes(bytes);
             let mut digits = [0u8; 5];
             for d in digits.iter_mut().rev() {
-                *d = ALPHABET[(v % 85) as usize];
+                *d = usize::try_from(v % 85)
+                    .ok()
+                    .and_then(|i| ALPHABET.get(i))
+                    .copied()
+                    .unwrap_or_default();
                 v /= 85;
             }
             out.extend(digits.iter().map(|d| *d as char));

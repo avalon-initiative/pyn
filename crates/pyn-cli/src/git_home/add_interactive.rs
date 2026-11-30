@@ -76,14 +76,17 @@ impl Items {
 
     fn sorted(&self) -> Vec<usize> {
         let mut order: Vec<usize> = (0..self.rows.len()).collect();
-        order.sort_by(|a, b| self.rows[*a].name.cmp(&self.rows[*b].name));
+        order.sort_by_key(|&i| self.rows.get(i).map(|r| r.name.as_slice()));
         order
     }
 
     fn find_unique_prefixes(&mut self) {
         let order = self.sorted();
-        for (at, &i) in order.iter().enumerate() {
-            let name = self.rows[i].name.clone();
+        let names: Vec<Vec<u8>> = order
+            .iter()
+            .filter_map(|&i| self.rows.get(i).map(|r| r.name.clone()))
+            .collect();
+        for ((at, &i), name) in order.iter().enumerate().zip(&names) {
             let mut len = 0;
             while len < 1 {
                 match name.get(len) {
@@ -94,38 +97,42 @@ impl Items {
                     }
                 }
             }
-            if at > 0 {
-                extend_prefix(&name, &mut len, &self.rows[order[at - 1]].name);
+            if let Some(prev) = at.checked_sub(1).and_then(|p| names.get(p)) {
+                extend_prefix(name, &mut len, prev);
             }
-            if at + 1 < order.len() {
-                extend_prefix(&name, &mut len, &self.rows[order[at + 1]].name);
+            if let Some(next) = names.get(at + 1) {
+                extend_prefix(name, &mut len, next);
             }
-            self.rows[i].prefix = len;
+            if let Some(row) = self.rows.get_mut(i) {
+                row.prefix = len;
+            }
         }
     }
 
     fn find_unique(&self, given: &[u8]) -> Option<usize> {
         let order = self.sorted();
-        let name = |at: usize| self.rows[order[at]].name.as_slice();
-        let at = order.partition_point(|&i| self.rows[i].name.as_slice() < given);
-        if at < order.len() && name(at) == given {
-            return Some(order[at]);
+        let name = |at: usize| order.get(at).and_then(|&i| name_of(&self.rows, i));
+        let at = order.partition_point(|&i| name_of(&self.rows, i) < Some(given));
+        if name(at) == Some(given) {
+            return order.get(at).copied();
         }
-        if at > 0 && name(at - 1).starts_with(given) {
+        let starts = |n: Option<&[u8]>| n.is_some_and(|n| n.starts_with(given));
+        if starts(at.checked_sub(1).and_then(&name)) || starts(name(at + 1)) {
             return None;
         }
-        if at + 1 < order.len() && name(at + 1).starts_with(given) {
-            return None;
-        }
-        if at < order.len() && name(at).starts_with(given) {
-            return Some(order[at]);
+        if starts(name(at)) {
+            return order.get(at).copied();
         }
         None
     }
 }
 
+fn name_of(rows: &[Row], i: usize) -> Option<&[u8]> {
+    rows.get(i).map(|r| r.name.as_slice())
+}
+
 fn extend_prefix(name: &[u8], len: &mut usize, other: &[u8]) {
-    if *len == 0 || name[..*len] != other[..(*len).min(other.len())] || other.len() < *len {
+    if *len == 0 || name.get(..*len) != other.get(..*len) {
         return;
     }
     loop {
@@ -146,22 +153,24 @@ fn extend_prefix(name: &[u8], len: &mut usize, other: &[u8]) {
 
 /// A prefix the prompt would read as something else is not highlighted.
 fn valid_prefix(name: &[u8], len: usize) -> bool {
-    let prefix = &name[..len];
-    len > 0
-        && !prefix.iter().any(|b| SEPARATORS.contains(b))
-        && prefix[0] != b'-'
-        && !prefix[0].is_ascii_digit()
-        && !(len == 1 && matches!(prefix[0], b'*' | b'?'))
+    let Some(prefix @ [first, ..]) = name.get(..len) else {
+        return false;
+    };
+    !prefix.iter().any(|b| SEPARATORS.contains(b))
+        && *first != b'-'
+        && !first.is_ascii_digit()
+        && !(len == 1 && matches!(first, b'*' | b'?'))
 }
 
 fn highlighted(row: &Row) -> String {
     let text = String::from_utf8_lossy(&row.name).into_owned();
-    if row.prefix > 0 && valid_prefix(&row.name, row.prefix) {
-        let head = String::from_utf8_lossy(&row.name[..row.prefix]);
-        let tail = String::from_utf8_lossy(&row.name[row.prefix..]);
-        format!("[{head}]{tail}")
-    } else {
-        text
+    match row.name.split_at_checked(row.prefix) {
+        Some((head, tail)) if valid_prefix(&row.name, row.prefix) => format!(
+            "[{}]{}",
+            String::from_utf8_lossy(head),
+            String::from_utf8_lossy(tail)
+        ),
+        _ => text,
     }
 }
 
@@ -209,7 +218,7 @@ fn print_list(items: &Items, selected: bool, style: &Style) {
     }
     let mut last_lf = false;
     for (i, row) in items.rows.iter().enumerate() {
-        let mark = if selected && items.selected[i] {
+        let mark = if selected && items.selected.get(i) == Some(&true) {
             '*'
         } else {
             ' '
@@ -245,8 +254,9 @@ fn print_list(items: &Items, selected: bool, style: &Style) {
 
 fn strtoul(text: &[u8]) -> (u64, usize) {
     let digits = text.iter().take_while(|b| b.is_ascii_digit()).count();
-    let value = std::str::from_utf8(&text[..digits])
-        .ok()
+    let value = text
+        .get(..digits)
+        .and_then(|d| std::str::from_utf8(d).ok())
         .and_then(|d| d.parse::<u64>().ok())
         .unwrap_or(u64::MAX);
     (value, digits)
@@ -259,7 +269,7 @@ fn list_and_choose(items: &mut Items, style: &Style) -> isize {
     let mut res: isize = if singleton { ERROR } else { 0 };
     items.selected = vec![false; items.rows.len()];
     items.find_unique_prefixes();
-    let n = items.rows.len() as i64;
+    let n = i64::try_from(items.rows.len()).unwrap_or(i64::MAX);
     loop {
         print_list(items, !singleton, style);
         say(&format!(
@@ -288,33 +298,34 @@ fn list_and_choose(items: &mut Items, style: &Style) -> isize {
                 .position(|b| SEPARATORS.contains(b))
                 .unwrap_or(p.len());
             if sep == 0 {
-                if p.is_empty() {
+                let Some((_, rest)) = p.split_first() else {
                     break;
-                }
-                p = &p[1..];
+                };
+                p = rest;
                 continue;
             }
             let mut choose = true;
-            if p[0] == b'-' {
+            if let Some(rest) = p.strip_prefix(b"-") {
                 choose = false;
-                p = &p[1..];
+                p = rest;
                 sep -= 1;
             }
             let (mut from, mut to): (i64, i64) = (-1, -1);
-            if sep == 1 && p[0] == b'*' {
+            if sep == 1 && p.first() == Some(&b'*') {
                 from = 0;
                 to = n;
             } else if p.first().is_some_and(u8::is_ascii_digit) {
                 let (first, used) = strtoul(p);
-                from = first.wrapping_sub(1) as i64;
+                // 0 and numbers past i64 select nothing, as git's wrapped value does
+                from = i64::try_from(first).map_or(-1, |f| f - 1);
                 if used == sep {
-                    to = from.wrapping_add(1);
-                } else if p[used] == b'-' {
-                    let rest = &p[used + 1..];
+                    to = from + 1;
+                } else if p.get(used) == Some(&b'-') {
+                    let rest = p.get(used + 1..).unwrap_or_default();
                     let mut end = used + 1;
                     if rest.first().is_some_and(u8::is_ascii_digit) {
                         let (last, len) = strtoul(rest);
-                        to = last as i64;
+                        to = i64::try_from(last).unwrap_or(i64::MAX);
                         end += len;
                     } else {
                         to = n;
@@ -324,33 +335,31 @@ fn list_and_choose(items: &mut Items, style: &Style) -> isize {
                     }
                 }
             }
-            let token = &p[..sep];
+            let token = p.get(..sep).unwrap_or(p);
             let advance = if p.len() > sep { sep + 1 } else { sep };
             if from < 0
                 && let Some(i) = items.find_unique(token)
             {
-                from = i as i64;
-                to = from + 1;
+                from = i64::try_from(i).unwrap_or(i64::MAX);
+                to = from.saturating_add(1);
             }
             if from < 0 || from >= n || (singleton && from + 1 != to) {
                 eprintln!("Huh ({})?", String::from_utf8_lossy(token));
                 break;
             } else if singleton {
-                res = from as isize;
+                res = isize::try_from(from).unwrap_or(ERROR);
                 break;
             }
             // git compares the signed end with an unsigned count, so a missing end (-1) means "to the end"
-            let to = if to as u64 > n as u64 { n } else { to };
-            let mut at = from;
-            while at < to {
-                let slot = &mut items.selected[at as usize];
+            let to = if to < 0 || to > n { n } else { to };
+            let span = usize::try_from(from).unwrap_or(0)..usize::try_from(to).unwrap_or(0);
+            for slot in items.selected.get_mut(span).unwrap_or_default() {
                 if *slot != choose {
                     *slot = choose;
                     res += if choose { 1 } else { -1 };
                 }
-                at += 1;
             }
-            p = &p[advance..];
+            p = p.get(advance..).unwrap_or_default();
         }
         if (immediate && res != ERROR) || input == b"*" {
             break;
@@ -770,22 +779,13 @@ impl Session<'_> {
                 .filter(|(_, s)| **s)
                 .map(|(r, _)| r)
                 .collect();
-            let mut at = 0;
-            while at < chosen.len() {
-                if chosen[at].unmerged {
-                    say(&format!(
-                        "* Unmerged path {}\n",
-                        path_string(&chosen[at].name)
-                    ));
-                    at += 1;
-                    continue;
+            for group in chosen.chunk_by(|a, b| !a.unmerged && !b.unmerged) {
+                match group {
+                    [row] if row.unmerged => {
+                        say(&format!("* Unmerged path {}\n", path_string(&row.name)));
+                    }
+                    _ => self.show_diff(group)?,
                 }
-                let end = chosen[at..]
-                    .iter()
-                    .position(|r| r.unmerged)
-                    .map_or(chosen.len(), |n| at + n);
-                self.show_diff(&chosen[at..end])?;
-                at = end;
             }
         }
         say("\n");

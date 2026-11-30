@@ -65,6 +65,12 @@ fn line_after<'a>(body: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
         .map(|r| r.split(|b| *b == b'\n').next().unwrap_or(r))
 }
 
+/// What follows the `prefix` line whose value `line_after` returned.
+fn next_line<'a>(rest: &'a [u8], prefix: &[u8], value: &[u8]) -> &'a [u8] {
+    let after = rest.get(prefix.len() + value.len()..).unwrap_or_default();
+    after.strip_prefix(b"\n").unwrap_or(after)
+}
+
 /// Checks an `author`/`committer`/`tagger` value (everything after the keyword).
 fn ident(value: &[u8]) -> Option<Finding> {
     if value.first() == Some(&b'<') {
@@ -74,7 +80,9 @@ fn ident(value: &[u8]) -> Option<Finding> {
         ));
     }
     let stop = |from: usize| {
-        value[from..]
+        value
+            .get(from..)
+            .unwrap_or_default()
             .iter()
             .position(|b| matches!(b, b'<' | b'>'))
             .map_or(value.len(), |p| from + p)
@@ -92,7 +100,7 @@ fn ident(value: &[u8]) -> Option<Finding> {
             ));
         }
     }
-    if lt == 0 || value[lt - 1] != b' ' {
+    if lt.checked_sub(1).and_then(|i| value.get(i)) != Some(&b' ') {
         return Some(error(
             "missingSpaceBeforeEmail",
             "invalid author/committer line - missing space before email",
@@ -105,7 +113,7 @@ fn ident(value: &[u8]) -> Option<Finding> {
             "invalid author/committer line - bad email",
         ));
     }
-    let rest = &value[gt + 1..];
+    let rest = value.get(gt + 1..).unwrap_or_default();
     let Some(rest) = rest.strip_prefix(b" ") else {
         return Some(error(
             "missingSpaceBeforeDate",
@@ -122,8 +130,9 @@ fn ident(value: &[u8]) -> Option<Finding> {
     if digits == 0 || rest.get(digits) != Some(&b' ') {
         return Some(error("badDate", "invalid author/committer line - bad date"));
     }
-    if std::str::from_utf8(&rest[..digits])
-        .ok()
+    if rest
+        .get(..digits)
+        .and_then(|d| std::str::from_utf8(d).ok())
         .and_then(|d| d.parse::<u64>().ok())
         .is_none()
     {
@@ -132,9 +141,8 @@ fn ident(value: &[u8]) -> Option<Finding> {
             "invalid author/committer line - date causes integer overflow",
         ));
     }
-    let tz = &rest[digits + 1..];
-    let ok =
-        tz.len() == 5 && matches!(tz[0], b'+' | b'-') && tz[1..5].iter().all(u8::is_ascii_digit);
+    let tz = rest.get(digits + 1..).unwrap_or_default();
+    let ok = matches!(tz, [b'+' | b'-', hhmm @ ..] if hhmm.len() == 4 && hhmm.iter().all(u8::is_ascii_digit));
     (!ok).then(|| {
         error(
             "badTimezone",
@@ -148,18 +156,16 @@ pub(super) fn commit(alg: Algorithm, id: &ObjectId, body: &[u8]) -> Checked {
     let valid_hex = |v: &[u8]| v.len() == hex && v.iter().all(u8::is_ascii_hexdigit);
     let mut rest = body;
     match line_after(rest, b"tree ") {
-        Some(v) if valid_hex(v) => rest = &rest[5 + hex..],
+        Some(v) if valid_hex(v) => rest = next_line(rest, b"tree ", v),
         _ => return Err(Unparsable(vec![format!("error: bogus commit object {id}")])),
     }
-    rest = rest.strip_prefix(b"\n").unwrap_or(rest);
     while let Some(v) = line_after(rest, b"parent ") {
         if !valid_hex(v) {
             return Err(Unparsable(vec![format!(
                 "error: bad parents in commit {id}"
             )]));
         }
-        rest = &rest[7 + hex..];
-        rest = rest.strip_prefix(b"\n").unwrap_or(rest);
+        rest = next_line(rest, b"parent ", v);
     }
     let mut out = Vec::new();
     if let Some(f) = terminated(body) {
@@ -174,8 +180,7 @@ pub(super) fn commit(alg: Algorithm, id: &ObjectId, body: &[u8]) -> Checked {
         return Ok(out);
     };
     out.extend(ident(author));
-    rest = &rest[7 + author.len()..];
-    rest = rest.strip_prefix(b"\n").unwrap_or(rest);
+    rest = next_line(rest, b"author ", author);
     let Some(committer) = line_after(rest, b"committer ") else {
         out.push(error(
             "missingCommitter",
@@ -194,11 +199,11 @@ pub(super) fn tag(alg: Algorithm, body: &[u8]) -> Checked {
     if obj.len() != hex || !obj.iter().all(u8::is_ascii_hexdigit) {
         return Err(unparsable());
     }
-    let mut rest = &body[8 + hex..];
+    let mut rest = next_line(body, b"object ", obj);
     let ty = line_after(rest, b"type ").ok_or_else(unparsable)?;
-    rest = &rest[6 + ty.len()..];
+    rest = next_line(rest, b"type ", ty);
     let name = line_after(rest, b"tag ").ok_or_else(unparsable)?;
-    rest = &rest[5 + name.len()..];
+    rest = next_line(rest, b"tag ", name);
     let mut out = Vec::new();
     if let Some(f) = terminated(body) {
         out.push(f);
@@ -289,4 +294,31 @@ pub(super) fn tree(alg: Algorithm, body: &[u8], strict: bool) -> Checked {
         warn("nullSha1", "contains entries pointing to null sha1"),
     );
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HEX: &[u8] = b"0123456789012345678901234567890123456789";
+
+    #[test]
+    fn a_tag_cut_off_after_a_header_line_is_unparsable() {
+        for body in [
+            [b"object ", HEX].concat(),
+            [b"object ", HEX, b"\ntype commit"].concat(),
+            [b"object ", HEX, b"\ntype commit\ntag v1"].concat(),
+        ] {
+            assert!(!tag(Algorithm::Sha1, &body).is_ok_and(|f| f.is_empty()));
+        }
+    }
+
+    #[test]
+    fn an_ident_cut_off_anywhere_is_a_finding() {
+        let full = b"A U Thor <a@example.com> 1700000000 +0000";
+        for end in 0..full.len() {
+            assert!(ident(&full[..end]).is_some(), "{end}");
+        }
+        assert!(ident(full).is_none());
+    }
 }

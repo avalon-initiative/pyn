@@ -77,7 +77,10 @@ pub(super) fn warn_lfs_in_commit(git: &GitHome, commit: &ObjectId) -> Result<()>
     for (path, entry) in &files {
         let name = path.rsplit(|b| *b == b'/').next().unwrap_or(path);
         if name == b".gitattributes" && !skipped(entry.mode) {
-            let dir = path[..path.len().saturating_sub(name.len() + 1)].to_vec();
+            let dir = path
+                .get(..path.len().saturating_sub(name.len() + 1))
+                .unwrap_or_default()
+                .to_vec();
             attribute_files.insert(dir, git.repo.blob(&entry.id)?);
         }
     }

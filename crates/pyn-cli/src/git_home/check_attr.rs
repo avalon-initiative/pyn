@@ -55,7 +55,8 @@ pub(super) fn check_attr(git: &GitHome, cwd: &Path, args: CheckAttrArgs) -> Resu
     } else if args.stdin {
         (args.rest.clone(), Vec::new())
     } else {
-        (args.rest[..1].to_vec(), args.rest[1..].to_vec())
+        let (attr, paths) = args.rest.split_at_checked(1).unwrap_or_default();
+        (attr.to_vec(), paths.to_vec())
     };
     if args.stdin {
         if !files.is_empty() {

@@ -86,16 +86,27 @@ pub(super) struct FileDiff {
 
 impl FileDiff {
     fn text(&self, at: usize) -> String {
-        match &self.items[at] {
-            Item::Mode { old, new } => format!("old mode {old}\nnew mode {new}\n"),
-            Item::Hunk(h) => h.render(),
-            Item::Whole => String::new(),
+        match self.items.get(at) {
+            Some(Item::Mode { old, new }) => format!("old mode {old}\nnew mode {new}\n"),
+            Some(Item::Hunk(h)) => h.render(),
+            Some(Item::Whole) | None => String::new(),
+        }
+    }
+
+    /// The choice made for item `at`; a missing one reads as decided.
+    fn use_of(&self, at: usize) -> Use {
+        self.uses.get(at).copied().unwrap_or(Use::No)
+    }
+
+    fn set_use(&mut self, at: usize, choice: Use) {
+        if let Some(slot) = self.uses.get_mut(at) {
+            *slot = choice;
         }
     }
 
     fn what(&self, at: usize) -> &'static str {
-        match &self.items[at] {
-            Item::Mode { .. } => "mode change",
+        match self.items.get(at) {
+            Some(Item::Mode { .. }) => "mode change",
             _ if self.deleted => "deletion",
             _ if self.added => "addition",
             _ => "this hunk",
@@ -103,7 +114,7 @@ impl FileDiff {
     }
 
     fn can_edit(&self, at: usize) -> bool {
-        self.items[at].hunk().is_some() && !self.deleted
+        self.items.get(at).and_then(Item::hunk).is_some() && !self.deleted
     }
 
     fn fits(&self, hunk: &Hunk) -> Result<(), Misfit> {
@@ -115,7 +126,7 @@ impl FileDiff {
     }
 
     fn summary(&self, at: usize) -> String {
-        let Some(h) = self.items[at].hunk() else {
+        let Some(h) = self.items.get(at).and_then(Item::hunk) else {
             return String::new();
         };
         let mut out = format!(
@@ -180,21 +191,26 @@ fn update_file(
     let mut flow = Flow::Next;
     loop {
         let n = file.items.len();
+        if n == 0 {
+            break;
+        }
         if at >= n {
             at = 0;
         }
-        let undecided = |i: &usize| file.uses[*i] == Use::Undecided;
+        let undecided = |i: &usize| file.use_of(*i) == Use::Undecided;
         let next = (at + 1..n).chain(0..at).find(undecided);
         let prev = (0..at).rev().chain((at + 1..n).rev()).find(undecided);
-        if next.is_none() && file.uses[at] != Use::Undecided {
+        if next.is_none() && file.use_of(at) != Use::Undecided {
             break;
         }
         if shown != Some(at) {
             io.out(&file.text(at));
             shown = Some(at);
         }
-        let splittable = file.items[at]
-            .hunk()
+        let splittable = file
+            .items
+            .get(at)
+            .and_then(Item::hunk)
             .is_some_and(|h| h.splittable_into() > 1);
         let mut keys = String::from("y,n,q,a,d");
         for (allowed, key) in [
@@ -214,7 +230,7 @@ fn update_file(
             "({}/{n}) {}{} [{keys},p,P,?]? ",
             at + 1,
             w.prompt(file.what(at)),
-            match file.uses[at] {
+            match file.use_of(at) {
                 Use::Yes => " (was: y)",
                 Use::No => " (was: n)",
                 Use::Undecided => "",
@@ -235,11 +251,12 @@ fn update_file(
         }
         match first {
             'y' | 'Y' | 'n' | 'N' => {
-                file.uses[at] = if first.eq_ignore_ascii_case(&'y') {
+                let choice = if first.eq_ignore_ascii_case(&'y') {
                     Use::Yes
                 } else {
                     Use::No
                 };
+                file.set_use(at, choice);
                 at = next.unwrap_or(at);
             }
             'a' | 'A' | 'd' | 'D' => {
@@ -248,17 +265,17 @@ fn update_file(
                 } else {
                     Use::No
                 };
-                for u in &mut file.uses[at..] {
+                for u in file.uses.iter_mut().skip(at) {
                     if *u == Use::Undecided {
                         *u = choice;
                     }
                 }
                 at = (0..n)
-                    .find(|i| file.uses[*i] == Use::Undecided)
+                    .find(|i| file.use_of(*i) == Use::Undecided)
                     .unwrap_or(at);
             }
             'q' | 'Q' => {
-                for u in &mut file.uses[at..] {
+                for u in file.uses.iter_mut().skip(at) {
                     if *u == Use::Undecided {
                         *u = Use::No;
                     }
@@ -303,7 +320,7 @@ fn update_file(
             }
             'e' if file.can_edit(at) => {
                 if edit(file, at, w, io) {
-                    file.uses[at] = Use::Yes;
+                    file.set_use(at, Use::Yes);
                     at = next.unwrap_or(at);
                     shown = None;
                 }
@@ -363,13 +380,13 @@ enum Goto {
 
 fn goto(file: &FileDiff, at: usize, given: &str, io: &mut dyn Io) -> Goto {
     let n = file.items.len();
-    let first_listed = usize::from(matches!(file.items[0], Item::Mode { .. }));
+    let first_listed = usize::from(matches!(file.items.first(), Some(Item::Mode { .. })));
     let mut answer = given.to_string();
     let mut from = at.saturating_sub(LIST_LINES / 2).max(first_listed);
     while answer.is_empty() {
         let end = (from + LIST_LINES).min(n);
         for i in from..end {
-            let mark = match file.uses[i] {
+            let mark = match file.use_of(i) {
                 Use::Yes => '+',
                 Use::No => '-',
                 Use::Undecided => ' ',
@@ -432,15 +449,15 @@ fn search(file: &FileDiff, at: usize, given: &str, io: &mut dyn Io) -> Goto {
 }
 
 fn split(file: &mut FileDiff, at: usize, io: &mut dyn Io) -> bool {
-    let parts = match &file.items[at] {
-        Item::Hunk(h) if h.splittable_into() > 1 => h.split(),
+    let parts = match file.items.get(at) {
+        Some(Item::Hunk(h)) if h.splittable_into() > 1 => h.split(),
         _ => {
             say(io, "Sorry, cannot split this hunk");
             return false;
         }
     };
     let count = parts.len();
-    let used = file.uses[at];
+    let used = file.use_of(at);
     file.items
         .splice(at..=at, parts.into_iter().map(Item::Hunk));
     file.uses.splice(at..=at, vec![used; count]);
@@ -455,7 +472,7 @@ const EDIT_GUIDE: &str = "# ---\n\
 
 /// Lets the person edit the hunk; true when the edited hunk replaced it.
 fn edit(file: &mut FileDiff, at: usize, w: &Wording, io: &mut dyn Io) -> bool {
-    let Some(original) = file.items[at].hunk().cloned() else {
+    let Some(original) = file.items.get(at).and_then(Item::hunk).cloned() else {
         return false;
     };
     let mut text = String::new();
@@ -476,7 +493,10 @@ fn edit(file: &mut FileDiff, at: usize, w: &Wording, io: &mut dyn Io) -> bool {
                     Ok(None) => return false,
                     Ok(Some(hunk)) => match file.fits(&hunk) {
                         Ok(()) => {
-                            file.items[at] = Item::Hunk(hunk);
+                            let Some(slot) = file.items.get_mut(at) else {
+                                return false;
+                            };
+                            *slot = Item::Hunk(hunk);
                             return true;
                         }
                         Err(Misfit(line)) => {

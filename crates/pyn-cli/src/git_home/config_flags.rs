@@ -270,7 +270,9 @@ fn read(
             }
         }
         _ => {
-            let key = &f.words[0];
+            let Some(key) = f.words.first() else {
+                usage("wrong number of arguments");
+            };
             parse_key(key);
             let values = config.get_all(key);
             let shown: &[&str] = match (action, values.last()) {
@@ -293,18 +295,25 @@ fn read(
 }
 
 fn write(action: &Action, words: &[String], target: &Path) -> Result<()> {
-    let key = parse_key(&words[0]);
+    let (Some(word), value) = (words.first(), words.get(1)) else {
+        usage("wrong number of arguments");
+    };
+    let value = || match value {
+        Some(v) => v.as_str(),
+        None => usage("wrong number of arguments"),
+    };
+    let key = parse_key(word);
     let mut file = ConfigFile::read(target)?;
     let (section, sub, name) = (key.section.as_str(), key.sub.as_deref(), key.name.as_str());
     match action {
-        Action::Add => file.add(section, sub, name, &words[1])?,
-        Action::Set => match file.set(section, sub, name, &words[1]) {
+        Action::Add => file.add(section, sub, name, value())?,
+        Action::Set => match file.set(section, sub, name, value()) {
             Err(pyn_git::Error::MultipleValues(k)) => {
                 eprintln!("warning: {k} has multiple values");
                 exit_error(
                     &format!(
                         "cannot overwrite multiple values with a single value\n       Use a regexp, --add or --replace-all to change {}.",
-                        words[0]
+                        word
                     ),
                     5,
                 );
@@ -317,12 +326,12 @@ fn write(action: &Action, words: &[String], target: &Path) -> Result<()> {
                 std::process::exit(5);
             }
             if have > 1 && matches!(action, Action::Unset) {
-                eprintln!("warning: {} has multiple values", words[0]);
+                eprintln!("warning: {word} has multiple values");
                 std::process::exit(5);
             }
             file.unset_all(section, sub, name);
         }
-        _ => unreachable!("read actions do not write"),
+        _ => bail!("read actions do not write"),
     }
     if let Err(e) = file.write(target) {
         exit_error(

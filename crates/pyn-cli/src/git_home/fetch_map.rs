@@ -130,10 +130,10 @@ pub fn select(
     } else {
         &spec.src
     };
-    match find_ref(refs, name) {
-        Some(r) => Ok(vec![Entry {
+    match find_ref(refs, name).and_then(|r| Some((r, r.id?))) {
+        Some((r, id)) => Ok(vec![Entry {
             name: r.name.clone(),
-            id: r.id.expect("find_ref skips unborn refs"),
+            id,
             local: spec.dst.as_deref().and_then(local_ref),
             force: spec.force,
             status: Status::NotForMerge,
@@ -244,10 +244,17 @@ pub fn build(inp: &Inputs<'_>) -> Result<Map, MapError> {
             dst: None,
         };
         entries = select(inp.remote_refs, &spec, false)?;
-        entries[0].status = Status::Merge;
+        if let Some(first) = entries.first_mut() {
+            first.status = Status::Merge;
+        }
     }
     if inp.tags == TagMode::All {
-        let all = Refspec::parse("refs/tags/*:refs/tags/*").expect("a valid refspec");
+        let all = Refspec {
+            force: false,
+            negative: false,
+            src: "refs/tags/*".into(),
+            dst: Some("refs/tags/*".into()),
+        };
         entries.extend(select(inp.remote_refs, &all, false)?);
     } else if inp.tags == TagMode::Default && autotags {
         let followed = (inp.follow)(&entries);

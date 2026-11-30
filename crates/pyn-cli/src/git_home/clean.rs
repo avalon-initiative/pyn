@@ -296,28 +296,26 @@ impl Cleaner<'_> {
 }
 
 pub(super) fn relative(path: &[u8], cwd: &[u8]) -> Vec<u8> {
-    let mut p: Vec<&[u8]> = path
+    let p: Vec<&[u8]> = path
         .split(|b| *b == b'/')
         .filter(|s| !s.is_empty())
         .collect();
-    let mut c: Vec<&[u8]> = cwd
+    let c: Vec<&[u8]> = cwd
         .split(|b| *b == b'/')
         .filter(|s| !s.is_empty())
         .collect();
-    while !p.is_empty() && !c.is_empty() && p[0] == c[0] {
-        p.remove(0);
-        c.remove(0);
-    }
+    let common = p.iter().zip(&c).take_while(|(a, b)| a == b).count();
     let mut out = Vec::new();
-    for _ in &c {
+    for _ in c.get(common..).unwrap_or_default() {
         out.extend_from_slice(b"../");
     }
-    out.extend_from_slice(&p.join(&b'/'));
+    out.extend_from_slice(&p.get(common..).unwrap_or_default().join(&b'/'));
     out
 }
 
 fn holds_cwd(dir: &[u8], cwd: &[u8]) -> bool {
-    cwd.starts_with(dir) && (cwd.len() == dir.len() || cwd[dir.len()] == b'/')
+    cwd.strip_prefix(dir)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"))
 }
 
 /// Lists what is in a folder that holds the current folder, one entry each, descending only towards the current folder.
@@ -419,7 +417,9 @@ fn choose(items: Vec<Item>, cwd: &[u8]) -> Option<Vec<Item>> {
             item.display = Some(text);
         }
         match entries.last_mut() {
-            Some(last) if last.items[0].group.as_ref() == Some(&group) => last.items.push(item),
+            Some(last) if last.items.first().and_then(|i| i.group.as_ref()) == Some(&group) => {
+                last.items.push(item);
+            }
             _ => {
                 shown.push(b'/');
                 entries.push(Entry {
@@ -442,7 +442,7 @@ fn choose(items: Vec<Item>, cwd: &[u8]) -> Option<Vec<Item>> {
     Some(
         picked
             .into_iter()
-            .filter_map(|i| slots[i].take())
+            .filter_map(|i| slots.get_mut(i).and_then(Option::take))
             .flat_map(|e| e.items)
             .collect(),
     )
@@ -475,11 +475,8 @@ pub fn clean(git: &GitHome, cwd: &Path, args: &CleanArgs) -> Result<bool> {
     let mut dirs = HashSet::new();
     for e in &opened.index.entries {
         files.insert(e.path.clone());
-        let mut end = 0;
-        while let Some(i) = e.path[end..].iter().position(|b| *b == b'/') {
-            end += i;
-            dirs.insert(e.path[..end].to_vec());
-            end += 1;
+        for (end, _) in e.path.iter().enumerate().filter(|(_, b)| **b == b'/') {
+            dirs.extend(e.path.get(..end).map(<[u8]>::to_vec));
         }
     }
     let standard = !args.ignored;

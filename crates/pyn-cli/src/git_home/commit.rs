@@ -242,7 +242,7 @@ pub(crate) fn append_trailer(message: Vec<u8>, line: &str) -> Vec<u8> {
         .rposition(|l| l.is_empty())
         .map_or(0, |i| i + 1);
     let mut out = text.trim_end_matches('\n').as_bytes().to_vec();
-    if start == 0 || !is_trailer_block(&lines[start..]) {
+    if start == 0 || !lines.get(start..).is_some_and(is_trailer_block) {
         out.push(b'\n');
     }
     out.extend_from_slice(format!("\n{line}\n").as_bytes());
@@ -323,7 +323,10 @@ fn trailer_separator(arg: &str) -> Option<usize> {
 fn append_trailers(mut message: Vec<u8>, trailers: &[String]) -> Vec<u8> {
     for t in trailers {
         let (token, value) = match trailer_separator(t) {
-            Some(i) => (t[..i].trim(), t[i + 1..].trim()),
+            Some(i) => (
+                t.get(..i).unwrap_or_default().trim(),
+                t.get(i + 1..).unwrap_or_default().trim(),
+            ),
             None => (t.trim(), ""),
         };
         let line = if value.is_empty() {
@@ -350,19 +353,24 @@ fn only_signoffs(message: &[u8]) -> bool {
 /// Splits a trailing block of `#` lines (a merge's `# Conflicts:` list) from the message above it.
 fn split_comment_block(message: &[u8]) -> (&[u8], &[u8]) {
     let lines: Vec<&[u8]> = message.split_inclusive(|b| *b == b'\n').collect();
-    let mut end = lines.len();
-    while end > 0 && lines[end - 1].iter().all(u8::is_ascii_whitespace) {
-        end -= 1;
-    }
-    let mut start = end;
-    while start > 0 && lines[start - 1].starts_with(b"#") {
-        start -= 1;
-    }
-    if start == end || start == 0 {
+    let blank_tail = lines
+        .iter()
+        .rev()
+        .take_while(|l| l.iter().all(u8::is_ascii_whitespace))
+        .count();
+    let end = lines.len() - blank_tail;
+    let comments = lines
+        .iter()
+        .take(end)
+        .rev()
+        .take_while(|l| l.starts_with(b"#"))
+        .count();
+    let start = end - comments;
+    if comments == 0 || start == 0 {
         return (message, &[]);
     }
-    let at = lines[..start].iter().map(|l| l.len()).sum();
-    message.split_at(at)
+    let at = lines.iter().take(start).map(|l| l.len()).sum();
+    message.split_at_checked(at).unwrap_or((message, &[]))
 }
 
 /// Adds the sign-off and the trailers above a trailing comment block, as git does.
@@ -965,7 +973,7 @@ impl Drop for IndexLock {
 fn reduce_heads(git: &GitHome, parents: &[ObjectId]) -> Result<Vec<ObjectId>> {
     let mut kept: Vec<ObjectId> = Vec::new();
     for (i, id) in parents.iter().enumerate() {
-        let mut covered = parents[..i].contains(id);
+        let mut covered = parents.iter().take(i).any(|p| p == id);
         for other in parents.iter().filter(|o| *o != id) {
             covered = covered || git.is_ancestor(id, other)?;
         }

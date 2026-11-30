@@ -360,9 +360,10 @@ fn load_patch(git: &GitHome, state: &State) -> Result<bool> {
     let mut body = clean_bytes(&body);
     let mut subject = subject;
     if subject.is_empty() && !body.is_empty() {
-        let end = body.iter().position(|b| *b == b'\n').unwrap_or(body.len());
-        subject = String::from_utf8_lossy(&body[..end]).into_owned();
-        body = clean_bytes(&body[(end + 1).min(body.len())..]);
+        let mut parts = body.splitn(2, |b| *b == b'\n');
+        let first = parts.next().unwrap_or_default();
+        subject = String::from_utf8_lossy(first).into_owned();
+        body = clean_bytes(parts.next().unwrap_or_default());
     }
     let mut message = subject.clone().into_bytes();
     if !body.is_empty() {

@@ -208,7 +208,11 @@ impl Fsck<'_> {
         ids.dedup();
         self.seen.extend(ids.iter().copied());
         for id in ids {
-            let path = shown_path(&self.paths[&id]);
+            let path = self
+                .paths
+                .get(&id)
+                .map(|p| shown_path(p))
+                .unwrap_or_default();
             let object = match db.read_opt(&id) {
                 Ok(Some(o)) => o,
                 other => {
@@ -386,7 +390,9 @@ impl Fsck<'_> {
         }
         let mut broken: Vec<(Kind, ObjectId, Kind, ObjectId)> = Vec::new();
         while let Some(id) = stack.pop() {
-            let info = &self.infos[&id];
+            let Some(info) = self.infos.get(&id) else {
+                continue;
+            };
             let parent_kind = info.kind;
             let shallow = parent_kind == Kind::Commit && db.is_shallow(&id);
             let own = self.names.get(&id);
@@ -496,7 +502,9 @@ impl Fsck<'_> {
         ids.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
         if args.root {
             for id in &ids {
-                let info = &self.infos[id];
+                let Some(info) = self.infos.get(id) else {
+                    continue;
+                };
                 if info.kind == Kind::Commit
                     && reachable.contains(id)
                     && info.links.iter().flatten().all(|l| l.kind != Kind::Commit)
@@ -507,7 +515,9 @@ impl Fsck<'_> {
         }
         if args.tags {
             for id in &ids {
-                let info = &self.infos[id];
+                let Some(info) = self.infos.get(id) else {
+                    continue;
+                };
                 if info.kind != Kind::Tag || !reachable.contains(id) {
                     continue;
                 }
@@ -533,7 +543,9 @@ impl Fsck<'_> {
             if reachable.contains(id) {
                 continue;
             }
-            let kind = self.infos[id].kind;
+            let Some(kind) = self.infos.get(id).map(|i| i.kind) else {
+                continue;
+            };
             if args.unreachable {
                 writeln!(self.out, "unreachable {} {id}", kind.name())?;
             } else if show_dangling && !used.contains(id) {

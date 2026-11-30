@@ -12,7 +12,7 @@ use super::repack::{self, Repack};
 use super::{reflog, worktrees};
 
 const DEFAULT_AUTO: i64 = 6700;
-const DEFAULT_AUTO_PACK_LIMIT: usize = 50;
+const DEFAULT_AUTO_PACK_LIMIT: i64 = 50;
 const DEFAULT_PRUNE_EXPIRE: &str = "2.weeks.ago";
 
 /// Clean up unnecessary files and optimize the local repository.
@@ -53,17 +53,23 @@ pub struct GcArgs {
 fn config_int(git: &GitHome, key: &str, default: i64) -> i64 {
     git.config()
         .get(key)
-        .and_then(|v| {
-            let v = v.trim().to_ascii_lowercase();
-            let (digits, scale) = match v.chars().last()? {
-                'k' => (&v[..v.len() - 1], 1 << 10),
-                'm' => (&v[..v.len() - 1], 1 << 20),
-                'g' => (&v[..v.len() - 1], 1 << 30),
-                _ => (v.as_str(), 1),
-            };
-            digits.parse::<i64>().ok().map(|n| n.saturating_mul(scale))
-        })
+        .and_then(super::scaled_int)
         .unwrap_or(default)
+}
+
+/// A count setting, with a negative value read as zero.
+fn config_count(git: &GitHome, key: &str, default: usize) -> usize {
+    let default = i64::try_from(default).unwrap_or(i64::MAX);
+    usize::try_from(config_int(git, key, default)).unwrap_or(0)
+}
+
+/// The loose objects one of the 256 folders may hold before `gc.auto` is reached.
+fn loose_per_dir(threshold: i64) -> i64 {
+    threshold.saturating_add(255) / 256
+}
+
+fn count_i64(n: usize) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
 }
 
 /// Whether the repository has outgrown its loose objects or its packs, per `gc.auto` and `gc.autoPackLimit`.
@@ -73,25 +79,28 @@ fn auto_need(git: &GitHome) -> Result<Option<bool>> {
         return Ok(None);
     }
     let db = git.repo.git().objects()?;
-    let limit = config_int(git, "gc.autopacklimit", DEFAULT_AUTO_PACK_LIMIT as i64);
-    let packs = db
-        .packs()
-        .iter()
-        .filter(|p| !p.pack_path().with_extension("keep").exists())
-        .count() as i64;
+    let limit = config_int(git, "gc.autopacklimit", DEFAULT_AUTO_PACK_LIMIT);
+    let packs = count_i64(
+        db.packs()
+            .iter()
+            .filter(|p| !p.pack_path().with_extension("keep").exists())
+            .count(),
+    );
     if limit > 0 && packs > limit {
         return Ok(Some(true));
     }
-    let per_dir = (threshold + 255) / 256;
+    let per_dir = loose_per_dir(threshold);
     let rest = git.algorithm().digest_len() * 2 - 2;
     let in_seventeen = fs::read_dir(db.dir().join("17"))
         .map(|rd| {
-            rd.flatten()
-                .filter(|e| {
-                    let n = e.file_name().to_string_lossy().into_owned();
-                    n.len() == rest && n.bytes().all(|b| b.is_ascii_hexdigit())
-                })
-                .count() as i64
+            count_i64(
+                rd.flatten()
+                    .filter(|e| {
+                        let n = e.file_name().to_string_lossy().into_owned();
+                        n.len() == rest && n.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+                    .count(),
+            )
         })
         .unwrap_or(0);
     Ok((in_seventeen > per_dir).then_some(false))
@@ -175,11 +184,11 @@ fn big_packs(git: &GitHome, largest: bool, all: bool) -> Result<Vec<String>> {
     if all && threshold > 0 {
         keep = sized
             .into_iter()
-            .filter(|(size, _)| *size as i64 >= threshold)
+            .filter(|(size, _)| i64::try_from(*size).unwrap_or(i64::MAX) >= threshold)
             .map(|(_, n)| n)
             .collect();
-        let limit = config_int(git, "gc.autopacklimit", DEFAULT_AUTO_PACK_LIMIT as i64);
-        if limit > 0 && keep.len() as i64 >= limit {
+        let limit = config_int(git, "gc.autopacklimit", DEFAULT_AUTO_PACK_LIMIT);
+        if limit > 0 && count_i64(keep.len()) >= limit {
             keep.clear();
         }
     }
@@ -202,13 +211,13 @@ fn run(git: &GitHome, gc: &Gc) -> Result<()> {
     let defaults = PackOptions::default();
     let (window, depth) = if gc.aggressive {
         (
-            config_int(git, "gc.aggressivewindow", 250) as usize,
-            config_int(git, "gc.aggressivedepth", 50) as usize,
+            config_count(git, "gc.aggressivewindow", 250),
+            config_count(git, "gc.aggressivedepth", 50),
         )
     } else {
         (
-            config_int(git, "pack.window", defaults.window as i64) as usize,
-            config_int(git, "pack.depth", defaults.depth as i64) as usize,
+            config_count(git, "pack.window", defaults.window),
+            config_count(git, "pack.depth", defaults.depth),
         )
     };
     let now = gc.prune_expire.as_deref() == Some("now");
@@ -336,7 +345,7 @@ fn report_last_error(git: &GitHome) -> bool {
         .and_then(|m| m.modified())
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(i64::MAX, |d| d.as_secs() as i64);
+        .map_or(i64::MAX, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
     if modified <= cutoff {
         let _ = fs::remove_file(&log);
         return false;
@@ -377,5 +386,16 @@ fn plain_args(auto: bool, quiet: bool) -> GcArgs {
         no_detach: false,
         cruft: false,
         no_cruft: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_largest_gc_auto_does_not_overflow() {
+        assert_eq!(loose_per_dir(6700), 27);
+        assert_eq!(loose_per_dir(i64::MAX), i64::MAX / 256);
     }
 }

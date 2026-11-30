@@ -370,9 +370,9 @@ impl<'g> Session<'g> {
             if name.chars().count() > cap {
                 let chars: Vec<char> = name.chars().collect();
                 let from = chars.len() + 3 - cap;
-                let tail: String = chars[from..].iter().collect();
-                let tail = match tail.find('/') {
-                    Some(i) => tail[i..].to_string(),
+                let tail: String = chars.get(from..).unwrap_or_default().iter().collect();
+                let tail = match tail.split_once('/') {
+                    Some((_, rest)) => format!("/{rest}"),
                     None => tail,
                 };
                 name = format!("...{tail}");
@@ -697,7 +697,7 @@ impl<'g> Session<'g> {
     /// A leading directory of `name` that is currently a file or a link cannot hold it.
     fn check_parents(&self, name: &[u8]) -> Result<(), Fail> {
         for (at, _) in name.iter().enumerate().filter(|(_, b)| **b == b'/') {
-            let Some(slot) = self.current(&name[..at])? else {
+            let Some(slot) = self.current(name.get(..at).unwrap_or_default())? else {
                 continue;
             };
             if slot.mode == 0o040000 {
@@ -721,7 +721,7 @@ impl<'g> Session<'g> {
 
     /// In the index alone a folder shows only as paths below `name`.
     fn check_no_children(&self, name: &[u8]) -> Result<(), Fail> {
-        let below = |p: &[u8]| p.len() > name.len() && p.starts_with(name) && p[name.len()] == b'/';
+        let below = |p: &[u8]| p.strip_prefix(name).is_some_and(|r| r.starts_with(b"/"));
         let kept = self
             .index_slots
             .keys()
@@ -812,9 +812,9 @@ impl<'g> Session<'g> {
                 None => put_entry(e, entry),
                 Some(ids) => {
                     remove_entry(e, path);
-                    for (n, id) in ids.iter().enumerate() {
+                    for (stage, id) in (1..=3).zip(ids) {
                         let mut staged = IndexEntry::new(path.clone(), raw_mode(mode), *id);
-                        staged.stage = n as u8 + 1;
+                        staged.stage = stage;
                         e.insert((path.clone(), staged.stage), staged);
                     }
                 }

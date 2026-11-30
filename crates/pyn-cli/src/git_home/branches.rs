@@ -92,7 +92,7 @@ fn list(git: &GitHome, args: &BranchArgs) -> Result<()> {
     }
     if !remotes_only {
         for (full, id) in git.repo.refs().list(BRANCHES)? {
-            let name = full[BRANCHES.len()..].to_string();
+            let name = full.strip_prefix(BRANCHES).unwrap_or(&full).to_string();
             if !wanted(&name) {
                 continue;
             }
@@ -122,7 +122,7 @@ fn list(git: &GitHome, args: &BranchArgs) -> Result<()> {
     }
     if args.all || args.remotes {
         for (full, id) in git.repo.refs().list(REMOTES)? {
-            let short_name = &full[REMOTES.len()..];
+            let short_name = full.strip_prefix(REMOTES).unwrap_or(&full);
             if !wanted(short_name) {
                 continue;
             }

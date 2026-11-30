@@ -170,7 +170,11 @@ fn by_prefix(names: &[&str], word: &str) -> Pick {
         return Pick::Huh;
     }
     let word = word.to_lowercase();
-    let mut hits = (0..names.len()).filter(|i| names[*i].to_lowercase().starts_with(&word));
+    let mut hits = names
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.to_lowercase().starts_with(&word))
+        .map(|(i, _)| i);
     match (hits.next(), hits.next()) {
         (Some(i), None) => Pick::Items(vec![i]),
         _ => Pick::Huh,
@@ -237,7 +241,7 @@ fn command<R: BufRead, W: Write>(io: &mut Console<R, W>) -> Option<usize> {
         match pick(&names, word, false) {
             Pick::Huh => io.say(&format!("Huh ({word})?\n")),
             Pick::Items(found) if !unselect => {
-                if found[0] == 4 {
+                if found.first() == Some(&4) {
                     io.say("Bye.\n");
                 }
                 return found.first().copied();
@@ -248,7 +252,11 @@ fn command<R: BufRead, W: Write>(io: &mut Console<R, W>) -> Option<usize> {
 }
 
 fn print_names<R: BufRead, W: Write>(io: &mut Console<R, W>, names: &[&str], live: &[usize]) {
-    let cells: Vec<String> = live.iter().map(|i| names[*i].to_string()).collect();
+    let cells: Vec<String> = live
+        .iter()
+        .filter_map(|i| names.get(*i))
+        .map(ToString::to_string)
+        .collect();
     io.table(&cells, false);
 }
 
@@ -258,7 +266,8 @@ fn excluded(ignore: &Ignore, levels: &[Level], name: &str) -> bool {
     let bare = name.strip_suffix('/').unwrap_or(name);
     let above = bare
         .match_indices('/')
-        .any(|(at, _)| ignore.is_ignored(levels, &bare.as_bytes()[..at], true));
+        .filter_map(|(at, _)| bare.as_bytes().get(..at))
+        .any(|dir| ignore.is_ignored(levels, dir, true));
     above
         || ignore.is_ignored(levels, bare.as_bytes(), is_dir)
         || (is_dir && ignore.is_ignored(levels, name.as_bytes(), true))
@@ -279,7 +288,7 @@ fn filter<R: BufRead, W: Write>(io: &mut Console<R, W>, names: &[&str], live: &m
         let levels = [Level::new(b"", parse_rules(patterns.join("\n").as_bytes()))];
         let ignore = Ignore::default();
         let before = live.len();
-        live.retain(|i| !excluded(&ignore, &levels, names[*i]));
+        live.retain(|i| names.get(*i).is_none_or(|n| !excluded(&ignore, &levels, n)));
         if live.len() == before {
             io.say(&format!("WARNING: Cannot find items matched by: {line}\n"));
         } else if live.is_empty() {
@@ -291,7 +300,10 @@ fn filter<R: BufRead, W: Write>(io: &mut Console<R, W>, names: &[&str], live: &m
 }
 
 fn select<R: BufRead, W: Write>(io: &mut Console<R, W>, names: &[&str], live: &mut Vec<usize>) {
-    let shown: Vec<&str> = live.iter().map(|i| names[*i]).collect();
+    let shown: Vec<&str> = live
+        .iter()
+        .map(|i| names.get(*i).copied().unwrap_or_default())
+        .collect();
     let mut marked = vec![false; shown.len()];
     loop {
         let cells = numbered(&shown, &marked);
@@ -315,7 +327,13 @@ fn select<R: BufRead, W: Write>(io: &mut Console<R, W>, names: &[&str], live: &m
                 None => (true, word),
             };
             match pick(&shown, word, true) {
-                Pick::Items(found) => found.into_iter().for_each(|i| marked[i] = on),
+                Pick::Items(found) => {
+                    for i in found {
+                        if let Some(m) = marked.get_mut(i) {
+                            *m = on;
+                        }
+                    }
+                }
                 Pick::Huh => io.say(&format!("Huh ({word})?\n")),
             }
         }
@@ -338,7 +356,8 @@ fn ask_each<R: BufRead, W: Write>(
     let mut keep = Vec::new();
     for i in live {
         if !ended {
-            io.say(&format!("Remove {} [y/N]? ", names[*i]));
+            let name = names.get(*i).copied().unwrap_or_default();
+            io.say(&format!("Remove {name} [y/N]? "));
             if !io.line(&mut confirm) {
                 io.say("\n");
                 ended = true;
