@@ -278,3 +278,13 @@ async fn revoked_access_stops_notifications() {
         (store.clone(), store.clone(), store.clone());
     pyn_core::contract::revoked_access_stops_notifications(meta, access, hooks).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn an_expiring_lease_raises_one_event_across_servers() {
+    let store = pg().await;
+    let (meta, access, hooks): (Store, Access, Webhooks) =
+        (store.clone(), store.clone(), store.clone());
+    pyn_core::contract::an_expiring_lease_raises_one_event_across_servers(meta, access, hooks)
+        .await;
+}

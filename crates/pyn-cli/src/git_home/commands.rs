@@ -379,7 +379,13 @@ pub fn run(command: Command, git: &GitHome, cwd: &Path) -> Result<()> {
         Command::Locking(Locking::Lock { base: Some(_), .. }) => {
             bail!("`pyn lock --base` compares revisions, which a git repository does not have")
         }
-        Command::Locking(Locking::Lock { path, .. }) => super::lfs_lock::lock(git, cwd, &path),
+        Command::Locking(Locking::Lock { renew: true, .. }) => server_only("lock --renew"),
+        Command::Locking(Locking::Lock { paths, .. }) => {
+            let [path] = paths.as_slice() else {
+                bail!("`pyn lock` takes one path")
+            };
+            super::lfs_lock::lock(git, cwd, path)
+        }
         Command::Locking(Locking::Edit { paths }) => super::lfs_lock::edit(git, cwd, &paths),
         Command::Locking(Locking::Unlock { path, force, .. }) => {
             super::lfs_lock::unlock(git, cwd, &path, force)

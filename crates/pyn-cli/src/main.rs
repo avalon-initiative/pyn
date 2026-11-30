@@ -468,12 +468,17 @@ enum Locking {
     },
     /// Show the repository summary: counts, locks and recent activity.
     Summary,
-    /// Take the lock on an exclusive file.
+    /// Take the lock on an exclusive file; with --renew, extend the leases of locks you already hold.
     Lock {
-        path: String,
+        /// The file to lock; with --renew, the locks to renew (by default every lock you hold in the repository).
+        #[arg(required_unless_present = "renew", value_name = "PATH")]
+        paths: Vec<String>,
         /// Revision your copy is at; by default the workspace's, or the server's head outside a workspace.
-        #[arg(long, value_parser = revision_number)]
+        #[arg(long, value_parser = revision_number, conflicts_with = "renew")]
         base: Option<u64>,
+        /// Extend the lease of locks you hold instead of taking one; takes no new slot.
+        #[arg(long)]
+        renew: bool,
     },
     /// Give up your lock without committing; with --force, remove someone else's (needs force_unlock and a reason).
     Unlock {
@@ -2906,9 +2911,46 @@ fn run(cli: Cli) -> Result<()> {
                 usage_error("`pyn config` needs a subcommand (list, get, set, init) or a git flag")
             }
         },
-        Command::Locking(Locking::Lock { path, base }) => {
+        Command::Locking(Locking::Lock {
+            paths, renew: true, ..
+        }) => {
+            let api = backend.pyn_server("lock --renew")?;
+            let body = api::RenewRequest {
+                paths: paths.iter().map(|p| rp(p)).collect::<Result<_>>()?,
+            };
+            let r: api::RenewResponse = api
+                .send(
+                    api.request(Method::POST, &api.repo_route("/renew")?)
+                        .json(&body),
+                )?
+                .json()?;
+            if json_out::on() {
+                json_out::print(serde_json::json!({
+                    "renewed": r.renewed,
+                    "at_limit": r.at_limit,
+                }));
+            } else {
+                for l in &r.renewed {
+                    println!("renewed {} until {}", l.path, time::local(l.expires_at));
+                }
+                for l in &r.at_limit {
+                    println!(
+                        "not renewed {}: held as long as the policy allows, until {}; commit or unlock it",
+                        l.path,
+                        time::local(l.expires_at)
+                    );
+                }
+                if r.renewed.is_empty() && r.at_limit.is_empty() {
+                    println!("no locks to renew");
+                }
+            }
+        }
+        Command::Locking(Locking::Lock { paths, base, .. }) => {
             let api = backend.pyn_server("lock")?;
-            let path = rp(&path)?;
+            let [path] = paths.as_slice() else {
+                usage_error("`pyn lock` takes one path; `pyn lock --renew` takes several")
+            };
+            let path = rp(path)?;
             let known = ws
                 .as_ref()
                 .and_then(|w| w.load_state().ok())

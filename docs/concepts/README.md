@@ -61,8 +61,26 @@ The server is the only enforcer. A commit of an exclusive path is rejected unles
 the base revision equals the current head, so bypassing the CLI (uploading directly) cannot skip the lock. The
 read-only bit on disk is a convenience that stops editors from silently making unshippable edits.
 
-Locks expire so abandoned work cannot block a file forever. The same holder locking again renews the lease. One user may hold only a limited number of locks in a repository (5
+Locks expire so abandoned work cannot block a file forever. One user may hold only a limited number of locks in a repository (5
 by default); see [the lock limit](pyn-toml.md#lock-limit).
+
+## Leases and renewal
+
+A lock is a lease: it lasts the repository's `lease_hours` (8 by default) and then lapses by itself. The holder extends it
+with `pyn lock --renew [<path>...]` (`POST /v1/repos/{owner}/{name}/renew`), which moves the lease of the named locks, or of
+every lock the caller holds in the repository when none are named, to now plus the lease. Renewing only extends locks the
+caller already holds: it never takes a lock, never counts against the lock limit, and a named path the caller does not hold
+(someone else's, a free one, or a lease that already lapsed) is refused with `not_lock_holder` and renews nothing. Locking
+the path again as the holder renews it the same way. A frozen owner's repositories refuse renewal like any other write.
+
+Before a lease ends the server raises `lock.expiring` ([lock events](events.md#lock-events)), so `pyn locks --watch`, webhooks
+and editor integrations can warn the holder in time to renew or commit. The warning comes the server's
+`PYN_LOCK_EXPIRING_MINUTES` before the end (30 by default) and once per lease: a renewal starts a new lease, which is warned
+again when it nears its end.
+
+The policy can cap how long one lock may be held in all, renewals included, with `meta.max_lease_hours`
+([lease cap](pyn-toml.md#lease-cap)); past it a renewal is refused with `lease_limit_reached`, and the holder commits or
+unlocks. An administrator can always remove a lock with a forced unlock.
 
 ## Force unlock and the audit log
 

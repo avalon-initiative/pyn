@@ -154,6 +154,16 @@ fn every_domain_event() -> Vec<DomainEvent> {
             holder: u(),
             expires_at: now,
         },
+        DomainEvent::LockExpiring {
+            owner: u(),
+            owner_id: id(),
+            repo: "g".into(),
+            repo_id: repo(),
+            path: path(),
+            holder: u(),
+            expires_at: now,
+            renewable_until: None,
+        },
         DomainEvent::LockForced {
             owner: u(),
             owner_id: id(),

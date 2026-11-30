@@ -83,6 +83,8 @@ mod push_merge;
 pub use push_merge::*;
 mod lock_base;
 pub use lock_base::*;
+mod lease;
+pub use lease::*;
 mod uploads;
 pub use uploads::*;
 mod lfs;
@@ -3609,6 +3611,12 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; revisions_keep_the_mode_they_were_made_under);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; racing_checkouts_have_exactly_one_winner);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; holder_can_renew_and_the_lease_moves_forward);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; renewing_extends_held_leases_and_takes_no_slot);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; renewing_a_lock_the_caller_does_not_hold_changes_nothing);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_policy_cap_stops_renewal_at_the_longest_hold);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_cap_shorter_than_the_lease_shortens_the_first_lease);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_expiring_lease_is_claimed_once_per_lease);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_new_lock_on_a_warned_path_can_be_warned_again);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; expired_lease_frees_the_file);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; expired_holder_cannot_check_in);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; exclusive_checkin_requires_the_lock);
@@ -4578,6 +4586,7 @@ impl MetadataStore for HookedMeta {
         now: chrono::DateTime<Utc>,
         expires_at: chrono::DateTime<Utc>,
         max_locks: u32,
+        max_hold: Option<chrono::Duration>,
         base: Option<crate::LockBase<'_>>,
         events: Option<crate::LockEventBuilder<'_>>,
     ) -> crate::Result<crate::Lock> {
@@ -4586,7 +4595,23 @@ impl MetadataStore for HookedMeta {
             hook().await;
         }
         self.inner
-            .acquire_lock_with_events(repo, path, owner, now, expires_at, max_locks, base, events)
+            .acquire_lock_with_events(
+                repo, path, owner, now, expires_at, max_locks, max_hold, base, events,
+            )
+            .await
+    }
+
+    async fn renew_locks(
+        &self,
+        repo: &RepoId,
+        owner: &UserId,
+        paths: Option<&[RepoPath]>,
+        now: chrono::DateTime<Utc>,
+        expires_at: chrono::DateTime<Utc>,
+        max_hold: Option<chrono::Duration>,
+    ) -> crate::Result<crate::LeaseRenewal> {
+        self.inner
+            .renew_locks(repo, owner, paths, now, expires_at, max_hold)
             .await
     }
 

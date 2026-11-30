@@ -13,6 +13,7 @@ for a missing or mistyped field), and the message names the field. The usual one
 | `lock_required` | The path is exclusive and you committed without a live lock, or your lease lapsed. | `pyn lock <path>`, then commit again. |
 | `not_lock_holder` | You tried to unlock or commit a path locked by someone else, or not locked by you. | `pyn locks` to see the holder. |
 | `lock_limit_reached` | You already hold the per-user maximum of locks in this repository (5 by default). | Unlock one first, or have the limit raised in the policy ([lock limit](concepts/pyn-toml.md#lock-limit)). |
+| `lease_limit_reached` | `pyn lock --renew` named a lock that is already held as long as the policy allows (`meta.max_lease_hours`). | Commit and push, or unlock; then lock the path again ([lease cap](concepts/pyn-toml.md#lease-cap)). |
 | `not_exclusive` | You tried to lock a path that is shared. | Nothing to do: edit it freely. To make it exclusive, change `.pyn/pyn.toml`. |
 | `stale_base` | The change is based on an older version than the branch has. | `pyn pull`, resolve any conflict, push again. |
 | `not_fast_forward` | The push does not build on the branch tip. | `pyn pull` (or `pyn pull --rebase`), then push. |
@@ -20,8 +21,8 @@ for a missing or mistyped field), and the message names the field. The usual one
 | `merge_stale` | The branch moved while the merge was computed. | Merge again. |
 
 A file you cannot save in your editor is a read-only exclusive file: take the lock first. If the lease ran out during a long edit, the
-commit is refused with `lock_required`; lock again and commit before doing anything else. Locks last 8 hours by default, and locking again as
-the holder renews the lease.
+commit is refused with `lock_required`; lock again and commit before doing anything else. Locks last 8 hours by default; `pyn lock --renew`
+(or locking again as the holder) renews the lease, and `pyn locks --watch` shows `lock.expiring` before it ends.
 
 ## Transfers and limits
 
