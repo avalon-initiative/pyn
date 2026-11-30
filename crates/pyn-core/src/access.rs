@@ -1139,7 +1139,7 @@ pub mod account {
     const MAX_EMAIL_LENGTH: usize = 254;
 
     /// Names that routes or pages use, so no user or organization may take them.
-    pub const RESERVED_NAMES: [&str; 32] = [
+    pub const RESERVED_NAMES: [&str; 33] = [
         "_",
         "-",
         "about",
@@ -1158,6 +1158,7 @@ pub mod account {
         "notifications",
         "openapi",
         "orgs",
+        "platform",
         "pricing",
         "privacy",
         "readyz",
@@ -2068,7 +2069,7 @@ mod tests {
         }
         assert!(validate_username(&"x".repeat(40)).is_err());
         assert!(validate_username(&"X".repeat(39)).is_ok());
-        for reserved in ["Admin", " ORGS ", "_", " - ", "Settings"] {
+        for reserved in ["Admin", " ORGS ", "_", " - ", "Settings", "Platform"] {
             assert!(
                 matches!(validate_username(reserved), Err(PynError::ReservedName(_))),
                 "{reserved:?}"

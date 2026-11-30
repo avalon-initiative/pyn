@@ -171,7 +171,7 @@ async fn names_share_one_namespace_and_reserved_names_are_refused() {
         "sign-up cannot take it: {err}"
     );
 
-    for reserved in ["_", "orgs", "settings", "admin", "-"] {
+    for reserved in ["_", "orgs", "settings", "admin", "-", "platform"] {
         let err = w.access.create_org(&alice, reserved).await.unwrap_err();
         assert!(
             matches!(err, PynError::ReservedName(_)),
