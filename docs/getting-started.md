@@ -1,3 +1,9 @@
+---
+title: "Getting started"
+description: "Install a server with the installer script or by hand, set it up in the browser and connect the CLI."
+audience: operator
+---
+
 # Getting started
 
 Run a pyn server from a release, set it up in the browser and connect the `pyn` command to it. The quickest way is the
@@ -14,7 +20,7 @@ tools are already installed (nothing is installed for you), and macOS can run Do
 curl -fsSL https://raw.githubusercontent.com/avalon-initiative/pyn/main/scripts/install.sh | bash
 ```
 
-No network on that machine, or you would rather read it first? Copy [`scripts/install.sh`](../scripts/install.sh) over and
+No network on that machine, or you would rather read it first? Copy [`scripts/install.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/install.sh) over and
 run it: `scp scripts/install.sh host:` then `ssh -t host sudo bash install.sh`. It asks its questions on the terminal, so
 both routes work interactively.
 
@@ -188,7 +194,7 @@ if the only one is lost, [recovery](deployment.md#recovery) explains the way bac
 
 ## 4. Start it
 
-Optionally check what you wrote first (it needs only `bash` and, for the server's own check on a release that has one, Docker): `scripts/check-env.sh .` from a checkout, or download [`scripts/check-env.sh`](../scripts/check-env.sh) next to the files ([what it checks](deployment.md#checking-your-env-before-an-upgrade)).
+Optionally check what you wrote first (it needs only `bash` and, for the server's own check on a release that has one, Docker): `scripts/check-env.sh .` from a checkout, or download [`scripts/check-env.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/check-env.sh) next to the files ([what it checks](deployment.md#checking-your-env-before-an-upgrade)).
 
 ```bash
 docker compose up --detach --wait

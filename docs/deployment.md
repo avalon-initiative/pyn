@@ -1,7 +1,13 @@
+---
+title: "Deployment and backups"
+description: "Docker Compose, a native systemd install, TLS, upgrades, backup and restore."
+audience: operator
+---
+
 # Deployment and backups
 
 New here? [Getting started](getting-started.md) leads with an installer script (`scripts/install.sh`) and keeps the step-by-step version, with image-only Compose files in
-[`deploy/`](../deploy/docker-compose.yml). This page covers running a server you keep: one node with Docker Compose, TLS in front, upgrades, several copies, and backups with a
+[`deploy/`](https://github.com/avalon-initiative/pyn/blob/main/deploy/docker-compose.yml). This page covers running a server you keep: one node with Docker Compose, TLS in front, upgrades, several copies, and backups with a
 tested restore. Provisional: the default image-only Compose file in `deploy/` has been run against the releases `v0.1.0-alpha` to `v0.1.3-alpha` (the smoke test starts it from the published images and completes setup); the server-only and web-only files have not been run against a release yet.
 
 ## What runs
@@ -12,14 +18,14 @@ tested restore. Provisional: the default image-only Compose file in `deploy/` ha
 - The `pyn` CLI is a client; install it from the release archives ([releasing](releasing.md)).
 
 The server image is `ghcr.io/avalon-initiative/pyn-core`, tagged with the plain version only (`v1.0.0`, also for a release titled `v1.0.0-first-stable`). There is no `latest`.
-The [`Dockerfile`](../Dockerfile) builds it with `--locked` from pinned base images (tag and digest); it runs as the
+The [`Dockerfile`](https://github.com/avalon-initiative/pyn/blob/main/Dockerfile) builds it with `--locked` from pinned base images (tag and digest); it runs as the
 non-root user `pyn` (uid 10001) and works with a read-only root filesystem: it writes only to `/data` (a volume) and
 `/tmp`. It has a `HEALTHCHECK` on `GET /healthz`. `make docker-build` builds `pyn-core:local` from a checkout for anyone
 with Docker; a deployment normally pulls a release instead.
 
 ## Single node with Compose
 
-[`docker-compose.yml`](../docker-compose.yml) runs the server, PostgreSQL 16 and two named volumes: `pyn-db` (database)
+[`docker-compose.yml`](https://github.com/avalon-initiative/pyn/blob/main/docker-compose.yml) runs the server, PostgreSQL 16 and two named volumes: `pyn-db` (database)
 and `pyn-objects` (`/data`, the object store).
 
 ```bash
@@ -699,7 +705,7 @@ alone is not enough, since file content lives only in the object store. Keep the
 native install) too, in a secret store: it holds the secret key and the database password, and `scripts/backup.sh` never
 copies it, on purpose, so it does not sit next to the dump. See [Recovery](#recovery) for what each loss costs.
 
-[`scripts/backup.sh`](../scripts/backup.sh) writes `pyn-<UTC timestamp>/` containing `db.dump` (`pg_dump --format custom`),
+[`scripts/backup.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/backup.sh) writes `pyn-<UTC timestamp>/` containing `db.dump` (`pg_dump --format custom`),
 `objects.tar` and `SHA256SUMS`, then removes backups older than `RETENTION_DAYS` (default 14).
 
 ```bash
@@ -717,7 +723,7 @@ a backup: restore into a throwaway deployment now and then.
 
 ### Restore
 
-[`scripts/restore.sh`](../scripts/restore.sh) replaces the database and objects of the Compose deployment with a backup:
+[`scripts/restore.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/restore.sh) replaces the database and objects of the Compose deployment with a backup:
 
 ```bash
 scripts/restore.sh --yes /srv/pyn-backups/pyn-20260101T040000Z

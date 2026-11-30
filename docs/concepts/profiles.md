@@ -1,3 +1,9 @@
+---
+title: "Profiles"
+description: "Display name, bio, links and avatar on an account, and who sees what."
+audience: user
+---
+
 # Profiles
 
 An account can carry a small public profile: who this person is and what they work on. A profile is optional; an account
@@ -53,6 +59,7 @@ copy a client already displays outlives it.
 | `PUT /v1/me/profile` | Replaces your display name, bio, location, company and links. A field left out is cleared. |
 | `PUT /v1/me/avatar` | Sets your avatar from the request body (the raw image bytes). |
 | `DELETE /v1/me/avatar` | Removes your avatar. |
+| `GET /v1/me/preferences`, `PATCH /v1/me/preferences` | Your [preferences](#preferences); the `PATCH` changes only the fields it carries. |
 | `GET /v1/me` | Your account, with `has_password`, your `profile` and `commit_email`. A credential that is not full-scope gets only the account `id`, `user`, `commit_email` and the public view of the profile. |
 
 Editing needs a full-scope credential (a session, or a sign-in token from `pyn login`; a fine-grained token never is, whatever it holds).
@@ -173,6 +180,24 @@ displays a copy without asking the server (an open page, or an image it has alre
 Replacing or removing an avatar does not delete the old bytes. The object store is shared and content-addressed, so another
 record may name the same object. An account may change its avatar 30 times an hour.
 
+## Preferences
+
+Preferences are display choices kept on the server, so they follow the account to every device and client. Only the account's
+owner sees or changes them, through a full-scope credential, like the profile. They are a small typed object; each preference
+has a default that applies until the account sets it:
+
+| Preference | Values | Default | What it does |
+| --- | --- | --- | --- |
+| `comment_order` | `oldest_first`, `newest_first` | `oldest_first` | The order a client lists a pull request's [comments and events](pull-requests.md#comments-and-events) in. The server's own lists stay oldest first; the client applies the choice. |
+
+- `GET /v1/me/preferences` gives every preference, defaults filled in: `{"comment_order": "oldest_first"}`.
+- `PATCH /v1/me/preferences` merges: each field present replaces that preference and each absent (or null) one keeps its value, so a
+  client that knows only some preferences never resets the others. It answers the whole object as it now stands. An unknown
+  field or value is `422 invalid_request`, and nothing changes. A preference is set back by sending its default.
+
+Preferences are removed with the account when it is [purged](access.md#deleting-an-account), and follow it through a rename. They
+are not audited.
+
 ## CLI
 
 ```bash
@@ -182,6 +207,8 @@ pyn profile set --name "" --link ""        # an empty value clears a field; --li
 pyn profile avatar set me.png
 pyn profile avatar remove
 pyn whoami                                 # alice (Ada) once a display name is set
+pyn account preferences                    # PREFERENCE VALUE table
+pyn account preferences --comment-order newest_first
 ```
 
 `pyn profile set` leaves fields it is not given as they are, and `--link` replaces the whole list.

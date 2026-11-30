@@ -575,6 +575,7 @@ const EXEMPT: &[(&str, &str)] = &[
     ),
     ("revoke_server_invitation", "an operator action"),
     ("create_announcement", "server-wide, not under an owner"),
+    ("update_announcement", "server-wide, not under an owner"),
     ("delete_announcement", "server-wide, not under an owner"),
     ("disable", "an operator action"),
     ("enable", "an operator action"),
@@ -626,6 +627,7 @@ const EXEMPT: &[(&str, &str)] = &[
     ("set_primary_email", "contact details stay manageable"),
     ("delete_email", "contact details stay manageable"),
     ("set_commit_email", "contact details stay manageable"),
+    ("update_preferences", "display choices stay manageable"),
     (
         "rename_account",
         "refused as owner_frozen while frozen (core self_service tests)",

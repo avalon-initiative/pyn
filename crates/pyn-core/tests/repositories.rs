@@ -549,12 +549,19 @@ async fn public_repositories_grant_read_to_anyone_and_private_ones_only_to_membe
             [Permission::Read].into(),
             "read and nothing more"
         );
+        assert!(p.outsider, "no role: an outsider");
     }
-    let member = w.repos.principal_for(&public, Some(&alice)).await.unwrap();
+    let member = w
+        .repos
+        .principal_for(&public, Some(&alice))
+        .await
+        .unwrap()
+        .unwrap();
     assert!(
-        member.unwrap().has(Permission::Restore),
+        member.has(Permission::Restore),
         "a role keeps its permissions"
     );
+    assert!(!member.outsider);
 }
 
 #[tokio::test]
@@ -589,6 +596,7 @@ async fn a_stricter_role_still_reads_a_public_repository() {
         .unwrap()
         .unwrap();
     assert!(p.has(Permission::Read) && p.has(Permission::Lock));
+    assert!(!p.outsider, "any role makes a member");
 }
 
 #[tokio::test]

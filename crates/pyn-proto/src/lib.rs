@@ -29,15 +29,22 @@ pub use server_invitations::*;
 mod webhooks;
 pub use webhooks::*;
 
+/// A live lock. A caller with no role in a public repository sees only `path`: the holder and the times are member-only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Lock {
     pub path: String,
-    pub owner: String,
-    /// The owner's public identity; absent when the account is gone or not active.
+    /// The holder. Member-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// The owner's public identity; absent when the account is gone or not active. Member-only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<PublicIdentity>,
-    pub acquired_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    /// Member-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acquired_at: Option<DateTime<Utc>>,
+    /// Member-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 /// A live lock the caller holds, with the repository it is in.
@@ -888,7 +895,10 @@ pub struct TreeListing {
 pub struct ActivityEntry {
     pub id: i64,
     pub at: DateTime<Utc>,
-    pub actor: String,
+    /// Who acted. Member-only: absent, with `actor_current` and `actor_public`, for a caller with no role in a public
+    /// repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
     /// The actor's name now, when it differs from `actor`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor_current: Option<String>,
@@ -911,7 +921,7 @@ pub struct RepoSummary {
     pub shared_files: u64,
     /// Time of the newest revision; absent for an empty repository.
     pub updated_at: Option<DateTime<Utc>>,
-    /// Live locks with their holders, ordered by path.
+    /// Live locks ordered by path, with their holders for a member.
     pub locks: Vec<Lock>,
     /// Newest first.
     pub activity: Vec<ActivityEntry>,
@@ -1423,10 +1433,10 @@ pub struct RepoInfo {
     #[serde(default)]
     #[schema(required = true)]
     pub description: Option<String>,
-    /// An http or https link for the About block; null when unset.
+    /// Named links for the About block, shown as `<name>: <url>`, in the owner's order; empty when none.
     #[serde(default)]
     #[schema(required = true)]
-    pub website: Option<String>,
+    pub links: Vec<RepoLink>,
     /// Lowercase labels set by the owner, in their order; empty when none.
     #[serde(default)]
     #[schema(required = true)]
@@ -1653,15 +1663,24 @@ pub struct CreateRepoRequest {
     /// One line, at most 350 characters; blank means none.
     #[serde(default)]
     pub description: Option<String>,
-    /// An http or https link; blank means none.
+    /// At most two named links; entries with a blank name and url are dropped.
     #[serde(default)]
-    pub website: Option<String>,
+    pub links: Option<Vec<RepoLink>>,
     /// At most 20 topics of 1 to 50 lowercase letters, digits or `-`; uppercase is lowered and repeats dropped.
     #[serde(default)]
     pub topics: Option<Vec<String>>,
     /// Whether people who can read the repository may fork it while it is private. Defaults to `false`.
     #[serde(default)]
     pub allow_private_forks: Option<bool>,
+}
+
+/// A named link in a repository's About block.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RepoLink {
+    /// 1 to 40 characters with no control characters, trimmed.
+    pub name: String,
+    /// An http or https link of at most 200 bytes, without credentials.
+    pub url: String,
 }
 
 /// Fields left out stay as they are.
@@ -1688,14 +1707,9 @@ pub struct UpdateRepoRequest {
     )]
     #[schema(value_type = Option<String>)]
     pub description: Option<Option<String>>,
-    /// An http or https link; `null` or blank clears it.
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schema(value_type = Option<String>)]
-    pub website: Option<Option<String>>,
+    /// Replaces every link, at most two; `[]` removes them all and entries with a blank name and url are dropped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub links: Option<Vec<RepoLink>>,
     /// Replaces every topic; `[]` removes them all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topics: Option<Vec<String>>,
@@ -2141,8 +2155,10 @@ pub struct RecentActivity {
     pub kind: ActivityKind,
     /// The audit action, such as `checkin` or `branch_created`.
     pub action: String,
-    /// The name the event was recorded with.
-    pub actor: String,
+    /// The name the event was recorded with. Member-only: absent, with `actor_current`, `actor_public` and
+    /// `acting_admin`, in a public repository where the caller has no role (one they watch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
     /// The actor's name now, when it differs from `actor`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor_current: Option<String>,
@@ -2653,6 +2669,30 @@ pub struct SetCommitEmailRequest {
     pub keep_private: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,
+}
+
+/// The order a pull request's conversation lists its comments in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CommentOrder {
+    #[default]
+    OldestFirst,
+    NewestFirst,
+}
+
+/// The account's preferences, each at its default until the account sets it. Only the account's owner sees these.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct Preferences {
+    pub comment_order: CommentOrder,
+}
+
+/// A partial change to the preferences: a field that is present replaces that preference, an absent one keeps it.
+/// Unknown fields and values are refused.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdatePreferencesRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment_order: Option<CommentOrder>,
 }
 
 /// A username change; the old name is free for anyone to take afterwards.

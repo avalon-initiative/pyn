@@ -1,3 +1,9 @@
+---
+title: "Concepts"
+description: "The pyn model: file history, collaboration policy and branch state, locks, deletions, restores and the audit log."
+audience: user
+---
+
 # Concepts
 
 New here? [Shared and exclusive paths](shared-and-exclusive.md) is the model on one page.
@@ -7,7 +13,7 @@ server hosts many, addressed as `owner/name`.
 
 1. **File content history.** Every path has immutable, numbered revisions (1, 2, 3, ...). A restore appends a new
    revision with old content; nothing is ever rewritten.
-   Commits are named by hash (decision #245). Numbered revisions remain for exclusive paths and for per-path history on a
+   Commits are named by hash. Numbered revisions remain for exclusive paths and for per-path history on a
    pyn server home; a shared path is identified by its content.
 2. **Collaboration policy.** Each path is `shared` (git-style: concurrent edits are allowed; merged by [`pyn merge`](merging.md), see [git compatibility](git-compatibility.md)) or
    `exclusive` (one editor at a time, enforced by the server). Policy is decided by [`pyn.toml`](pyn-toml.md) and is
@@ -22,6 +28,10 @@ grants a **leased lock** (8 hours by default) if nobody else holds it and the us
 several paths, `pyn lock` and `pyn unlock` treat each on its own: a refused path is reported and the others still go
 through, and the command then exits `128` naming how many were not done.
 `pyn commit` (see [git compatibility](git-compatibility.md)) uploads the new content, creates the next revision and releases the lock; `pyn unlock <path>...` gives the lock up without committing.
+
+![The Locks tab of a repository: one lock on locked/castle.blend, held by qa-erin, mode Exclusive, taken 3 hours ago, with the time left on its lease, and filters for all, mine, expiring soon and stale locks.](../images/locks.png)
+
+*Every live lock in a repository, with its holder and how long the lease has left.*
 
 `pyn commit a b c -m "message"` commits several paths as one **changeset**, and so does `pyn commit -m "message"` for what
 `pyn add` staged (see [staging](workspace.md#staging)): one message, and every stale-base and lock
@@ -115,8 +125,7 @@ restores.
 
 ## Exclusive files and branches
 
-A lock covers a path across every branch, so writers are serialized. The revisions of an exclusive path form a tree
-(decision #299): each records the revision it was based on, and a commit must be based on the committing branch's own
+A lock covers a path across every branch, so writers are serialized. The revisions of an exclusive path form a tree: each records the revision it was based on, and a commit must be based on the committing branch's own
 revision of the path, so a branch's value is never moved by another branch's commit. Each commit has a revision of every
 path (for an exclusive path, derived from the commit's ancestry and cached per commit; see [branches](branches.md)), which
 is how a past state of the whole project is shown. Rolling a branch back moves its pointers only.

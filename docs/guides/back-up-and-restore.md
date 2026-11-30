@@ -1,0 +1,90 @@
+---
+title: "Back up and restore a server"
+description: "Take a backup of a Compose deployment, and restore it on the same host or a new one."
+audience: operator
+---
+
+# Back up and restore a server
+
+Goal: a backup you have proven you can restore, holding the database, the stored file content and, kept apart, the secret key.
+
+## Before you start
+
+- A Docker Compose deployment ([getting started](../getting-started.md), [quickstart](../quickstart.md)) and a shell on its
+  host, in the folder that holds `docker-compose.yml` and `.env`. For a native install, see the note at the end.
+- A copy of `.env` in a password manager or secret store. It holds `PYN_SECRET_KEY`, which the backup deliberately leaves out.
+
+## Get the scripts
+
+The scripts expect to sit in a `scripts/` folder next to `docker-compose.yml` (or set `COMPOSE_FILE`). Take them from the
+same release as the server:
+
+```bash
+mkdir -p scripts
+for s in backup.sh restore.sh; do
+  curl -fsSL https://raw.githubusercontent.com/avalon-initiative/pyn/$TAG/scripts/$s -o scripts/$s
+done
+chmod +x scripts/backup.sh scripts/restore.sh
+```
+
+`$TAG` is the release tag, as in the [quickstart](../quickstart.md#1-start-a-server).
+
+## Back up
+
+1. Run a backup; the server can keep running:
+
+   ```bash
+   scripts/backup.sh /srv/pyn-backups
+   ```
+
+   You see `backup written to /srv/pyn-backups/pyn-<UTC timestamp>`, a folder holding `db.dump`, `objects.tar` and
+   `SHA256SUMS`, and a reminder that `.env` and `PYN_SECRET_KEY` are not included. Backups older than 14 days are removed
+   (`RETENTION_DAYS=30 scripts/backup.sh ...` keeps more).
+
+2. Schedule it, for example a daily cron entry:
+
+   ```text
+   0 4 * * * cd /srv/pyn && scripts/backup.sh /srv/pyn-backups
+   ```
+
+3. Copy the backup folder off the host. Keep it apart from `.env`.
+
+## Restore
+
+1. On a new host only: put the original `.env` in place (the same `PYN_SECRET_KEY`; a new `POSTGRES_PASSWORD` is fine), with
+   `docker-compose.yml` and the scripts, and start the database:
+
+   ```bash
+   docker compose up --detach --wait db
+   ```
+
+2. Restore. This replaces the deployment's database and stored content:
+
+   ```bash
+   scripts/restore.sh --yes /srv/pyn-backups/pyn-20260101T040000Z
+   ```
+
+   The script checks `SHA256SUMS` first and stops if a file is damaged. Then it stops the server, recreates the database,
+   refills the object store, starts the server, and prints `restored from <folder>`.
+
+3. Check the server and the history:
+
+   ```bash
+   curl -fsS http://localhost:8080/healthz
+   pyn verify -v --repo alice/game
+   ```
+
+   `pyn verify` prints nothing for intact history, and with `-v` ends `... : ok`; a break is printed as a row and exits 1.
+
+4. Restore into a throwaway deployment now and then: a backup that has not been restored is not yet a backup.
+
+A native (systemd) install has no Compose services for the scripts to use; the same two parts apply by hand:
+`pg_dump --format custom` of the database, then an archive of `PYN_DATA_DIR`, in that order.
+
+## Related
+
+- [Deployment: backups](../deployment.md#backups) and [restore](../deployment.md#restore): what is in a backup and why the
+  dump comes first.
+- [Recovery](../deployment.md#recovery): a lost administrator, [secret key](../deployment.md#lost-secret-key), database password or `.env`.
+- [Tamper-evident history](../concepts/integrity.md): what `pyn verify` checks.
+- [Content storage](../concepts/storage.md) and [moving the object store](../deployment.md#moving-the-object-store).

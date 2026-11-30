@@ -25,7 +25,7 @@ pub struct Change {
     pub kind: &'static str,
     pub at: DateTime<Utc>,
     pub path: String,
-    pub holder: String,
+    pub holder: Option<String>,
     pub expires_at: Option<DateTime<Utc>>,
     /// The latest a renewal can move the lease to; only `lock.expiring` carries it, and only under a lease cap.
     pub renewable_until: Option<DateTime<Utc>>,
@@ -69,7 +69,7 @@ impl Change {
             "{}  {:<8}  {:<10}  {:<24}  {}",
             crate::time::local(self.at),
             self.kind.trim_start_matches("lock."),
-            self.holder,
+            self.holder.as_deref().unwrap_or(crate::lock_view::UNNAMED),
             detail,
             self.path
         )
@@ -88,7 +88,7 @@ fn from_stream(item: &api::LockStreamEvent) -> Option<Change> {
             holder: d.holder.clone(),
             expires_at: Some(d.expires_at),
             renewable_until: None,
-            actor: Some(d.holder.clone()),
+            actor: d.holder.clone(),
             reason: None,
         },
         api::EventData::LockReleased(d) => Change {
@@ -99,7 +99,7 @@ fn from_stream(item: &api::LockStreamEvent) -> Option<Change> {
             holder: d.holder.clone(),
             expires_at: None,
             renewable_until: None,
-            actor: Some(d.holder.clone()),
+            actor: d.holder.clone(),
             reason: d.reason.clone(),
         },
         api::EventData::LockExpiring(d) => Change {
@@ -107,7 +107,7 @@ fn from_stream(item: &api::LockStreamEvent) -> Option<Change> {
             kind: "lock.expiring",
             at,
             path: d.path.clone(),
-            holder: d.holder.clone(),
+            holder: Some(d.holder.clone()),
             expires_at: Some(d.expires_at),
             renewable_until: d.renewable_until,
             actor: None,
@@ -132,7 +132,7 @@ fn from_stream(item: &api::LockStreamEvent) -> Option<Change> {
             holder: d.holder.clone(),
             expires_at: None,
             renewable_until: None,
-            actor: Some(d.actor.clone()),
+            actor: d.actor.clone(),
             reason: d.reason.clone(),
         },
         _ => return None,
@@ -237,9 +237,9 @@ fn change(kind: &'static str, lock: &api::Lock, at: DateTime<Utc>) -> Change {
         at,
         path: lock.path.clone(),
         holder: lock.owner.clone(),
-        expires_at: (kind != "lock.released").then_some(lock.expires_at),
+        expires_at: lock.expires_at.filter(|_| kind != "lock.released"),
         renewable_until: None,
-        actor: acquired.then(|| lock.owner.clone()),
+        actor: lock.owner.clone().filter(|_| acquired),
         reason: None,
     }
 }
@@ -257,7 +257,7 @@ fn diff(
             .get(path)
             .is_some_and(|l| l.owner == old.owner && l.acquired_at == old.acquired_at);
         if !same {
-            let kind = if old.expires_at <= now {
+            let kind = if old.expires_at.is_some_and(|e| e <= now) {
                 "lock.expired"
             } else {
                 "lock.released"
@@ -382,7 +382,7 @@ mod tests {
                     repo: "r".into(),
                     repo_id: "r1".into(),
                     path: path.into(),
-                    holder: holder.into(),
+                    holder: Some(holder.into()),
                     acting_admin: None,
                     expires_at: t(480),
                 }),
@@ -403,10 +403,10 @@ mod tests {
             .iter()
             .map(|(path, owner, acquired, expires)| api::Lock {
                 path: path.to_string(),
-                owner: owner.to_string(),
+                owner: Some(owner.to_string()),
                 identity: None,
-                acquired_at: t(*acquired),
-                expires_at: t(*expires),
+                acquired_at: Some(t(*acquired)),
+                expires_at: Some(t(*expires)),
             })
             .collect();
         Step::Answer(200, serde_json::to_string(&locks).unwrap())
@@ -453,7 +453,13 @@ mod tests {
         assert!(waits.is_empty());
         let paths: Vec<_> = got
             .iter()
-            .map(|c| (c.kind, c.path.as_str(), c.holder.as_str()))
+            .map(|c| {
+                (
+                    c.kind,
+                    c.path.as_str(),
+                    c.holder.as_deref().unwrap_or_default(),
+                )
+            })
             .collect();
         assert_eq!(
             paths,
@@ -600,10 +606,10 @@ mod tests {
         let mut before = BTreeMap::new();
         let lock = |path: &str, owner: &str, acquired: i64, expires: i64| api::Lock {
             path: path.into(),
-            owner: owner.into(),
+            owner: Some(owner.into()),
             identity: None,
-            acquired_at: t(acquired),
-            expires_at: t(expires),
+            acquired_at: Some(t(acquired)),
+            expires_at: Some(t(expires)),
         };
         for l in [
             lock("renewed", "a", 0, 10),
@@ -631,10 +637,10 @@ mod tests {
     fn a_lock_taken_over_between_two_polls_is_a_release_and_an_acquisition() {
         let lock = |owner: &str, acquired: i64| api::Lock {
             path: "p".into(),
-            owner: owner.into(),
+            owner: Some(owner.into()),
             identity: None,
-            acquired_at: t(acquired),
-            expires_at: t(500),
+            acquired_at: Some(t(acquired)),
+            expires_at: Some(t(500)),
         };
         let before = BTreeMap::from([("p".to_string(), lock("alice", 0))]);
         let after = BTreeMap::from([("p".to_string(), lock("bob", 5))]);
@@ -645,8 +651,8 @@ mod tests {
         assert_eq!(
             kinds,
             [
-                ("lock.released", "alice".to_string()),
-                ("lock.acquired", "bob".to_string())
+                ("lock.released", Some("alice".to_string())),
+                ("lock.acquired", Some("bob".to_string()))
             ]
         );
     }

@@ -23,7 +23,7 @@ use crate::account_self::{
     AccountEmail, CommitEmailChange, CommitEmailChoice, EmailAdd, EmailRemove, PrimaryChange,
     RenameOutcome,
 };
-use crate::announcement::{Announcement, NewAnnouncement};
+use crate::announcement::{Announcement, AnnouncementEdit, NewAnnouncement};
 use crate::audit::{AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent, brief};
 use crate::branch::{Branch, DEFAULT_BRANCH, conflicts};
 use crate::commit_record::{CommitDraft, TreeChange, TreeEdit, draft_commit};
@@ -39,6 +39,7 @@ use crate::merge::{MergeWrite, MergeWritten};
 use crate::object::{KeyHasher, Keying, ObjectRead, ObjectReader, ObjectStore};
 use crate::oidc::{ExternalCreate, ExternalIdentity, IdentityUnlink, NewExternalAccount, OidcFlow};
 use crate::org_settings::OrgSettings;
+use crate::preferences::{Preferences, PreferencesUpdate};
 use crate::profile::{
     Avatar, OrgProfile, OrgProfileFields, OwnerProfile, Profile, ProfileFields, ProfileVisibility,
 };
@@ -2418,8 +2419,8 @@ impl MetadataStore for MemoryMetadataStore {
         if let Some(description) = update.description {
             repo.about.description = description;
         }
-        if let Some(website) = update.website {
-            repo.about.website = website;
+        if let Some(links) = update.links {
+            repo.about.links = links;
         }
         if let Some(topics) = update.topics {
             repo.about.topics = topics;
@@ -2680,6 +2681,8 @@ struct AccessState {
     emails: Vec<self_service::EmailRow>,
     /// Keyed by account id, which survives renames and is never reissued.
     commit_emails: HashMap<AccountId, String>,
+    /// Keyed by account id, like `commit_emails`.
+    preferences: HashMap<AccountId, Preferences>,
     spans: Vec<crate::account_self::NameSpan>,
     two_factor: two_factor::TwoFactorState,
 }
@@ -3721,6 +3724,18 @@ impl AccessStore for MemoryAccessStore {
         Ok(self.state.locked().set_commit_email(user, address))
     }
 
+    async fn preferences(&self, user: &UserId) -> Result<Option<Preferences>> {
+        Ok(self.state.locked().preferences(user))
+    }
+
+    async fn update_preferences(
+        &self,
+        user: &UserId,
+        update: &PreferencesUpdate,
+    ) -> Result<Option<Preferences>> {
+        Ok(self.state.locked().update_preferences(user, update))
+    }
+
     async fn factors_of(&self, user: &UserId) -> Result<Vec<FactorRecord>> {
         Ok(self.state.locked().two_factor.factors_of(user))
     }
@@ -4384,6 +4399,7 @@ impl AccessStore for MemoryAccessStore {
             .retain(|_, f| f.link_user.as_ref() != Some(user));
         st.limits.remove(user);
         st.deletions.remove(user);
+        st.preferences.remove(&record.id);
         let name = user.as_str().to_lowercase();
         st.name_reservations.insert(
             name.clone(),
@@ -4637,9 +4653,11 @@ impl AccessStore for MemoryAccessStore {
         let announcement = Announcement {
             id: st.last_announcement,
             title: new.title,
+            body: new.body,
             link: new.link,
             created_by: new.created_by,
             created_at: new.created_at,
+            expires_at: new.expires_at,
         };
         st.announcements
             .insert(announcement.id, announcement.clone());
@@ -4650,15 +4668,46 @@ impl AccessStore for MemoryAccessStore {
         &self,
         before: Option<i64>,
         limit: usize,
+        live_at: Option<DateTime<Utc>>,
     ) -> Result<Vec<Announcement>> {
         let st = self.state.locked();
         Ok(st
             .announcements
             .range(..before.unwrap_or(i64::MAX))
             .rev()
+            .map(|(_, a)| a)
+            .filter(|a| live_at.is_none_or(|now| !a.is_expired(now)))
             .take(limit)
-            .map(|(_, a)| a.clone())
+            .cloned()
             .collect())
+    }
+
+    async fn announcement(&self, id: i64) -> Result<Option<Announcement>> {
+        Ok(self.state.locked().announcements.get(&id).cloned())
+    }
+
+    async fn update_announcement(
+        &self,
+        id: i64,
+        edit: &AnnouncementEdit,
+    ) -> Result<Option<Announcement>> {
+        let mut st = self.state.locked();
+        let Some(a) = st.announcements.get_mut(&id) else {
+            return Ok(None);
+        };
+        if let Some(title) = &edit.title {
+            a.title.clone_from(title);
+        }
+        if let Some(body) = &edit.body {
+            a.body.clone_from(body);
+        }
+        if let Some(link) = &edit.link {
+            a.link.clone_from(link);
+        }
+        if let Some(expires_at) = edit.expires_at {
+            a.expires_at = expires_at;
+        }
+        Ok(Some(a.clone()))
     }
 
     async fn delete_announcement(&self, id: i64) -> Result<Option<Announcement>> {

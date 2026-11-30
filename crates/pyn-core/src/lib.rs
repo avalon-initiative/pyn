@@ -41,6 +41,7 @@ pub mod object;
 pub mod oidc;
 pub mod org_settings;
 pub mod passwords;
+pub mod preferences;
 pub mod profile;
 pub mod profiles;
 pub mod pull;
@@ -104,7 +105,11 @@ pub use account_self::{
     PrimaryChange, RenameOutcome, noreply_domain, private_commit_address,
 };
 pub use activity::{Activity, ActivityKind, ActivityQuery};
-pub use announcement::{ANNOUNCEMENT_TITLE_CHARS, Announcement, NewAnnouncement};
+pub use announcement::{
+    ANNOUNCEMENT_BODY_BYTES, ANNOUNCEMENT_DEFAULT_HOURS, ANNOUNCEMENT_EXCERPT_CHARS,
+    ANNOUNCEMENT_MAX_HOURS, ANNOUNCEMENT_TITLE_CHARS, Announcement, AnnouncementChange,
+    AnnouncementDraft, AnnouncementEdit, NewAnnouncement,
+};
 pub use audit::{
     Actor, AuditAction, AuditDetail, AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent,
 };
@@ -150,6 +155,7 @@ pub use oidc::{
 };
 pub use org_settings::{OrgSettings, ReadOnlyDefault, ReadOnlySource};
 pub use passwords::{InlinePasswords, PasswordWorker};
+pub use preferences::{CommentOrder, Preferences, PreferencesUpdate};
 pub use profile::{
     Avatar, ImageKind, OrgProfile, OrgProfileFields, OwnerProfile, Profile, ProfileFields,
     ProfileVisibility,
@@ -161,8 +167,8 @@ pub use ratelimit::{RateLimitStore, RateState};
 pub use read_at::{ReadAt, RefKind};
 pub use repo::{
     DEFAULT_MAX_FORKS_PER_OWNER, DEFAULT_MAX_FORKS_PER_REPOSITORY, DEFAULT_MAX_LOCKS_PER_USER,
-    ForkCopy, ForkLimits, MAX_LOCKS_PER_USER_CEILING, RepoAbout, RepoRecord, RepoSettings,
-    RepoUpdate, Visibility, subtree_ids, validate_max_locks,
+    ForkCopy, ForkLimits, MAX_LOCKS_PER_USER_CEILING, RepoAbout, RepoLink, RepoRecord,
+    RepoSettings, RepoUpdate, Visibility, subtree_ids, validate_max_locks,
 };
 pub use repo_policy::{
     CreationEffect, CreationRule, CreationScope, CreationSubject, MemberCreation, RepoPolicy,

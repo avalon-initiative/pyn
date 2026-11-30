@@ -63,11 +63,19 @@ fn file_dto(f: FileDiff) -> api::DiffFile {
     }
 }
 
-/// The wire form of a diff, with lock holders' identities filled in.
-pub(crate) async fn diff_dto(s: &AppState, d: Diff) -> ApiResult<api::RepoDiff> {
+/// The wire form of a diff, with lock holders' identities filled in for a member.
+pub(crate) async fn diff_dto(
+    s: &AppState,
+    viewer: &pyn_core::Principal,
+    d: Diff,
+) -> ApiResult<api::RepoDiff> {
     let mut files: Vec<api::DiffFile> = d.files.into_iter().map(file_dto).collect();
-    crate::self_service_api::annotate_held(s, files.iter_mut().filter_map(|f| f.lock.as_mut()))
-        .await?;
+    crate::self_service_api::annotate_held(
+        s,
+        viewer,
+        files.iter_mut().filter_map(|f| f.lock.as_mut()),
+    )
+    .await?;
     Ok(api::RepoDiff {
         base: d.base,
         base_commit: d.base_commit.to_hex(),
@@ -100,7 +108,9 @@ pub(crate) struct DiffQuery {
 /// The changes of `head` against `base` with line hunks, per path, with each path's mode and live lock.
 pub(crate) async fn diff(
     State(s): State<AppState>,
-    RepoReader { repo, .. }: RepoReader,
+    RepoReader {
+        repo, principal, ..
+    }: RepoReader,
     Query(q): Query<DiffQuery>,
 ) -> ApiResult<Json<api::RepoDiff>> {
     let options = DiffOptions {
@@ -111,7 +121,7 @@ pub(crate) async fn diff(
         .service
         .diff(q.base.as_deref(), &q.head, options)
         .await?;
-    Ok(Json(diff_dto(&s, d).await?))
+    Ok(Json(diff_dto(&s, &principal, d).await?))
 }
 
 #[derive(Deserialize)]

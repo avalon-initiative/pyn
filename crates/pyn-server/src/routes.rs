@@ -213,10 +213,20 @@ fn table() -> Vec<Entry> {
             Reach::AdminOnly,
             server_invitation_api::revoke_invitation,
         ),
+        get(
+            "/v1/admin/announcements",
+            Reach::AdminOnly,
+            announcement_api::list_all_announcements,
+        ),
         post(
             "/v1/admin/announcements",
             Reach::AdminOnly,
             announcement_api::create_announcement,
+        ),
+        patch(
+            "/v1/admin/announcements/{id}",
+            Reach::AdminOnly,
+            announcement_api::update_announcement,
         ),
         delete(
             "/v1/admin/announcements/{id}",
@@ -616,6 +626,16 @@ fn table() -> Vec<Entry> {
             Reach::FullScope,
             self_service_api::set_commit_email,
         ),
+        get(
+            "/v1/me/preferences",
+            Reach::FullScope,
+            self_service_api::get_preferences,
+        ),
+        patch(
+            "/v1/me/preferences",
+            Reach::FullScope,
+            self_service_api::update_preferences,
+        ),
         put(
             "/v1/me/username",
             Reach::FullScope,
@@ -641,6 +661,11 @@ fn table() -> Vec<Entry> {
             "/v1/announcements",
             Reach::AnyCredential,
             announcement_api::list_announcements,
+        ),
+        get(
+            "/v1/announcements/{id}",
+            Reach::AnyCredential,
+            announcement_api::get_announcement,
         ),
         put(
             "/v1/me/profile",

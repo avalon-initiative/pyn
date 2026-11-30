@@ -1,3 +1,9 @@
+---
+title: "Branches"
+description: "Branch heads, commits on a branch, and how exclusive paths behave across branches."
+audience: user
+---
+
 # Branches
 
 A **branch** is a name that points at a [commit](commits.md). Commits are git commits, so a commit's id covers its parents,
@@ -7,7 +13,7 @@ and a branch moves only by committing on it. Decisions #233 and #245 set the mod
 ## Branches and the default branch
 
 - A repository has one **default branch**, `main`, created with the repository. Its `.pyn/pyn.toml` is the repository's
-  policy (decision #38). The default branch cannot be deleted or renamed.
+  policy. The default branch cannot be deleted or renamed.
 - Any other branch is created from a commit (a branch's head, or any commit by id) and starts there. A repository with no
   commits has nothing to branch from, so only the default branch exists until the first commit.
 - A branch moves only by a commit made on it: there is no reset. Deleting a branch removes the name; its commits,
@@ -62,7 +68,7 @@ A snapshot, a folder listing, a file's content at the branch head and the base c
 
 ## Policy and modes
 
-The policy is the default branch's `.pyn/pyn.toml` (decision #38), and a path's mode changes only by a commit to that file
+The policy is the default branch's `.pyn/pyn.toml`, and a path's mode changes only by a commit to that file
 on the default branch (decision #233, owner comments). A branch cannot change a path's mode; it takes a change when it gets
 the commit that made it, by [merge or update](merging.md) from the default branch (decision #195: the change "takes effect
 for a branch when that branch has the policy commit").
@@ -120,7 +126,7 @@ Because a branch keeps its policy until it picks up a later one:
 
 ## Tags
 
-A **tag** is an immutable name that points at a [commit](commits.md) (#1424). Unlike a branch it never moves; the branch picker's
+A **tag** is an immutable name that points at a [commit](commits.md). Unlike a branch it never moves; the branch picker's
 Tags tab, a releases list and the file view at a tag read them.
 
 - Names follow the same ref rules as branch names (`invalid_tag_name`, 400), and a name cannot also be a folder of another tag's

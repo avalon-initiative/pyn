@@ -1,3 +1,9 @@
+---
+title: "Ignored files, attributes and pathspecs"
+description: "How a git home reads ignore rules, .gitattributes (line endings, diff, merge and filter drivers) and pathspecs."
+audience: user
+---
+
 # Ignored files, attributes and pathspecs
 
 Part of [Git compatibility](../git-compatibility.md). How a git home reads ignore rules, `.gitattributes` (line endings, diff, merge and filter drivers) and pathspecs.
@@ -59,7 +65,7 @@ repository) converts it by `core.autocrlf` and `core.eol` and the line-ending at
 attributes (`diff`, `whitespace`) there come from the system and global attributes files only, as in git; the per-folder
 files and `info/attributes` do not apply. Covered by
 `crates/pyn-cli/tests/git_attributes.rs`, which compares blob ids, work tree bytes and `status`
-and `diff` output with git (#273), `crates/pyn-cli/tests/git_check_attr.rs` (`check-attr`, `ls-files --eol`, attributes read
+and `diff` output with git, `crates/pyn-cli/tests/git_check_attr.rs` (`check-attr`, `ls-files --eol`, attributes read
 from the index and trees, `blame` and `diff --no-index`), and `git_diff_attributes.rs` and `git_merge_attributes.rs` for
 the next section. git has no way to point its system attributes file elsewhere (only `GIT_ATTR_NOSYSTEM` switches it off), so
 its precedence is covered by a unit test in `pyn-gitwork` that gives the engine another path, not by an oracle test. The path is
@@ -139,7 +145,7 @@ too, as in git.
 Not built: the `delay` capability (pyn does not advertise it, so a filter never delays a file), the `ref`, `treeish` and `blob`
 metadata that git sends with `smudge` requests, and `restore` rewrites every matching path rather than only the changed ones, which a
 `smudge` that does not invert `clean` makes visible. Covered by `crates/pyn-cli/tests/git_filters.rs`, which compares blob
-ids, work tree bytes, `status`, `diff` and exit status class with git (#628).
+ids, work tree bytes, `status`, `diff` and exit status class with git.
 
 ## Pathspecs
 
