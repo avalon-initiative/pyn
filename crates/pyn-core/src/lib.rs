@@ -105,7 +105,11 @@ pub use account_self::{
     PrimaryChange, RenameOutcome, noreply_domain, private_commit_address,
 };
 pub use activity::{Activity, ActivityKind, ActivityQuery};
-pub use announcement::{ANNOUNCEMENT_TITLE_CHARS, Announcement, NewAnnouncement};
+pub use announcement::{
+    ANNOUNCEMENT_BODY_BYTES, ANNOUNCEMENT_DEFAULT_HOURS, ANNOUNCEMENT_EXCERPT_CHARS,
+    ANNOUNCEMENT_MAX_HOURS, ANNOUNCEMENT_TITLE_CHARS, Announcement, AnnouncementChange,
+    AnnouncementDraft, AnnouncementEdit, NewAnnouncement,
+};
 pub use audit::{
     Actor, AuditAction, AuditDetail, AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent,
 };

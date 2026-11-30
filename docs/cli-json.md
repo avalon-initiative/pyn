@@ -11,8 +11,10 @@ flag (`pyn locks --json`, `pyn --json locks`) and works against a pyn server; on
 server and repository selection are unchanged (`--server`, `--token`, `--repo`, `PYN_SERVER`, `PYN_TOKEN`, `PYN_REPO`, the
 workspace and user config), so an integration inherits the user's sign-in.
 
-Supported: `whoami`, `status`, `branch` (the list form), `log`, `locks` (and `--mine`, and `--watch`, which prints one document per line: see below), `lock` (and `--renew`), `unlock` (and `--force`), `files`, `ls`, `summary`, `activity` and `admin access-session start|end|list`. Any other
+Supported: `whoami`, `version --check`, `status`, `branch` (the list form), `log`, `locks` (and `--mine`, and `--watch`, which prints one document per line: see below), `lock` (and `--renew`), `unlock` (and `--force`), `files`, `ls`, `summary`, `activity` and `admin access-session start|end|list`. Any other
 command with `--json` is a usage error (exit 129). `status --json` cannot be combined with `--short`, `--porcelain` or `-b`.
+
+Every command's arguments and options are in the [CLI reference](cli/README.md).
 
 ## Versioning
 
@@ -27,6 +29,7 @@ field here means what it means there. Shapes are provisional until the first rel
 | --- | --- |
 | `whoami` in a repository | `{"version", "user", "user_id", "repo", "permissions": [string]}` |
 | `whoami` elsewhere | `{"version", "user", "user_id", "display_name": string or null, "admin": bool}` |
+| `version --check` | `{"version", "update": UpdateStatus}` (see [below](#version---check)) |
 | `locks` | `{"version", "locks": [Lock]}` |
 | `locks --mine` | `{"version", "locks": [MyLock]}` |
 | `lock <path>` | `{"version", "lock": Lock}` (one path: `lock` and `unlock` with several paths refuse `--json` with exit 129), plus the fields of [a copy edited on an older revision](#lock-on-a-copy-edited-on-an-older-revision) |
@@ -82,6 +85,19 @@ does (`lock.owner` names them). `pyn push` refuses both; `counts.needs_lock` and
 `needs_resolve` is for an exclusive file with changes on an older revision than the head its lock was taken at
 ([below](#lock-on-a-copy-edited-on-an-older-revision)); `counts.needs_resolve` totals them, and commit and push refuse them.
 `lock.mine` is true when the signed-in user holds it. `pyn edit` has no `--json` document.
+
+### `version --check`
+
+```json
+{"version": 1, "update": {"enabled": true, "current": "0.3.1", "latest": "0.4.0", "prerelease": false, "url": "...", "checked_at": "2030-01-01T12:00:00Z"}}
+```
+
+`UpdateStatus` is the server's answer to `GET /v1/admin/update`. `current` is the server's version and `enabled` whether
+the server runs the update check (`PYN_UPDATE_CHECK`); with it off, every other field is absent. `latest` is the newest
+release on the server's channel, absent when the server is up to date or has not learned it yet, with `prerelease` and
+`url` (its release notes) beside it. `checked_at` is when the last lookup finished, absent while none has. Only server
+administrators may ask: anyone else, or a server without the check, gets an [error document](#errors). `pyn version`
+without `--check` has no `--json` document.
 
 ### `lock` on a copy edited on an older revision
 
