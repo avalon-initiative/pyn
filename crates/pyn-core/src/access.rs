@@ -1137,14 +1137,17 @@ pub mod account {
     const MAX_EMAIL_LENGTH: usize = 254;
 
     /// Names that routes or pages use, so no user or organization may take them.
-    pub const RESERVED_NAMES: [&str; 25] = [
+    pub const RESERVED_NAMES: [&str; 32] = [
         "_",
         "-",
         "about",
         "admin",
         "api",
         "assets",
+        "contact",
+        "enterprise",
         "explore",
+        "features",
         "healthz",
         "help",
         "login",
@@ -1154,12 +1157,16 @@ pub mod account {
         "openapi",
         "orgs",
         "pricing",
+        "privacy",
         "readyz",
         "register",
         "search",
+        "security",
         "settings",
         "signup",
         "static",
+        "status",
+        "terms",
         "user",
         "users",
         "v1",
