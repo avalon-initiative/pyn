@@ -60,6 +60,12 @@ impl Backend for PynServer {
         Ok(me.user)
     }
 
+    fn commit_identity(&self) -> Result<(String, Option<String>)> {
+        let api = &self.api;
+        let me: api::Account = api.send(api.get("/v1/me"))?.json()?;
+        Ok((me.user, me.commit_email))
+    }
+
     fn list_files(&self) -> Result<Vec<api::FileEntry>> {
         self.api.list_files()
     }

@@ -20,6 +20,14 @@ use crate::types::{
     RepoPath, Revision, RevisionId, TusCancel, TusClaim, TusSession, UserId,
 };
 
+/// The revision a lock is granted on: the path's pointer at the head of `branch`, a deletion included; `None` for no
+/// revision there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LockBase<'a> {
+    pub branch: &'a str,
+    pub head: Option<RevisionId>,
+}
+
 /// A hold on part of a repository's unreferenced-upload budget while an upload streams in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UploadReservation(pub i64);
@@ -39,12 +47,13 @@ pub trait MetadataStore: Send + Sync {
         expires_at: DateTime<Utc>,
         max_locks: u32,
     ) -> Result<Lock> {
-        self.acquire_lock_with_events(repo, path, owner, now, expires_at, max_locks, None)
+        self.acquire_lock_with_events(repo, path, owner, now, expires_at, max_locks, None, None)
             .await
     }
 
     /// Like `acquire_lock`, queueing in the same transaction `Expired` for a lapsed lease it replaces and `Acquired`
-    /// for a new one; a renewal and a refusal queue nothing.
+    /// for a new one; a renewal and a refusal queue nothing. With a `base`, the path's pointer on its branch must
+    /// still be `base.head` in the same step (`StaleBase`), so no commit can move it between a check and the grant.
     #[allow(clippy::too_many_arguments)]
     async fn acquire_lock_with_events(
         &self,
@@ -54,6 +63,7 @@ pub trait MetadataStore: Send + Sync {
         now: DateTime<Utc>,
         expires_at: DateTime<Utc>,
         max_locks: u32,
+        base: Option<LockBase<'_>>,
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<Lock>;
 

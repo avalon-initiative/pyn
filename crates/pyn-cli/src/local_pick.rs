@@ -337,7 +337,7 @@ fn apply(backend: &dyn Backend, ws: &Workspace, args: PickArgs, op: Op) -> Resul
             .flatten(Some(&commit.tree), &Pathspec::default())?;
         pyn_gitwork::check_paths(files.keys().map(Vec::as_slice))?;
     }
-    let who = signature(&backend.whoami()?);
+    let who = signature(backend, Some(ws))?;
     local_merge::begin_pick(
         backend,
         ws,

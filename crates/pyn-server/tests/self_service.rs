@@ -612,3 +612,64 @@ async fn every_history_surface_shows_the_current_name_and_the_rename_reaches_the
     );
     assert_eq!(lfs.moved_to.as_deref(), Some("alicia/game"));
 }
+
+#[tokio::test]
+async fn the_commit_email_is_private_by_default_and_can_be_a_verified_address() {
+    let s = server();
+    signup(&s, "alice", "a@example.org").await;
+    let r = send(&s.app, call("alice", "GET", "/v1/me", None)).await;
+    let me: api::Account = r.json();
+    let private = format!("{}+alice@users.noreply.pyn.example", me.id);
+    assert_eq!(me.commit_email.as_deref(), Some(private.as_str()));
+
+    let r = send(&s.app, call("alice", "GET", "/v1/me/commit-email", None)).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(
+        r.json::<api::CommitEmail>(),
+        api::CommitEmail {
+            keep_private: true,
+            private_address: private.clone(),
+            chosen: None,
+            address: private.clone(),
+        }
+    );
+
+    let set = |body: serde_json::Value| call("alice", "PUT", "/v1/me/commit-email", Some(body));
+    let r = send(
+        &s.app,
+        set(serde_json::json!({"keep_private": false, "address": "zzz@example.org"})),
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::NOT_FOUND, "email_not_found")
+    );
+    let r = send(
+        &s.app,
+        set(serde_json::json!({"keep_private": true, "address": "a@example.org"})),
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::BAD_REQUEST, "invalid_request")
+    );
+    let r = send(
+        &s.app,
+        set(serde_json::json!({"keep_private": false, "address": "A@example.org"})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let chosen: api::CommitEmail = r.json();
+    assert_eq!(
+        (chosen.keep_private, chosen.address.as_str()),
+        (false, "a@example.org")
+    );
+    let r = send(&s.app, call("alice", "GET", "/v1/me", None)).await;
+    assert_eq!(
+        r.json::<api::Account>().commit_email.as_deref(),
+        Some("a@example.org")
+    );
+
+    let r = send(&s.app, set(serde_json::json!({"keep_private": true}))).await;
+    assert_eq!(r.json::<api::CommitEmail>().address, private);
+}

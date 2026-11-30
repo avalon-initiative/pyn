@@ -63,6 +63,11 @@ pub trait Backend {
     /// The signed-in user's name.
     fn whoami(&self) -> Result<String>;
 
+    /// The signed-in user's name and the email the server records on their commits, when it reports one.
+    fn commit_identity(&self) -> Result<(String, Option<String>)> {
+        Ok((self.whoami()?, None))
+    }
+
     fn list_files(&self) -> Result<Vec<api::FileEntry>>;
 
     /// The repository's effective read-only default for exclusive files, when the home reports one.

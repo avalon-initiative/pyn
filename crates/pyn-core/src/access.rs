@@ -288,7 +288,8 @@ impl Identity {
 pub struct Principal {
     pub user: UserId,
     pub permissions: BTreeSet<Permission>,
-    /// The account's email, recorded as the author's in the commits the caller makes.
+    /// The account's commit email (its private address unless it chose a verified one), recorded on the commits the
+    /// caller makes.
     pub email: Option<String>,
     /// The administrator acting as `user` in an access session; audit and webhook events name it beside `user`.
     pub acting_admin: Option<UserId>,

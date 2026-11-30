@@ -566,6 +566,7 @@ async fn disabling_an_account_ends_its_access_and_enabling_restores_it() {
                 ..Default::default()
             },
             two_factor_required: None,
+            commit_email: Some(format!("{}+alice@users.noreply.pyn.example", account.id)),
         }
     );
 

@@ -15,7 +15,98 @@ pub struct AccountRename {
     pub repositories: Vec<String>,
 }
 
+/// The email the server records on an account's commits: its private address unless it chose a verified one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitEmail {
+    pub private_address: String,
+    pub chosen: Option<String>,
+}
+
+impl CommitEmail {
+    pub fn keep_private(&self) -> bool {
+        self.chosen.is_none()
+    }
+
+    pub fn address(&self) -> &str {
+        self.chosen.as_deref().unwrap_or(&self.private_address)
+    }
+}
+
 impl AccessService {
+    async fn commit_email_of(&self, user: &UserId) -> Result<Option<CommitEmail>> {
+        let public_url = self.public_url();
+        Ok(self.store.commit_email(user).await?.map(|c| CommitEmail {
+            private_address: crate::account_self::private_commit_address(
+                &c.account,
+                user,
+                &public_url,
+            ),
+            chosen: c.chosen,
+        }))
+    }
+
+    /// The address commits recorded for `user` carry; `None` without an account.
+    pub async fn commit_address(&self, user: &UserId) -> Result<Option<String>> {
+        Ok(self
+            .commit_email_of(user)
+            .await?
+            .map(|c| c.address().to_string()))
+    }
+
+    /// The caller's commit email setting.
+    pub async fn commit_email(&self, actor: &Identity) -> Result<CommitEmail> {
+        actor.require_full_scope()?;
+        self.existing_account(&actor.user).await?;
+        self.commit_email_of(&actor.user)
+            .await?
+            .ok_or_else(|| PynError::UserNotFound(actor.user.to_string()))
+    }
+
+    /// Keeps the caller's email private, or records `address` (the primary when omitted), a verified address of
+    /// theirs, on their commits.
+    pub async fn set_commit_email(
+        &self,
+        actor: &Identity,
+        keep_private: bool,
+        address: Option<&str>,
+    ) -> Result<CommitEmail> {
+        actor.require_full_scope()?;
+        let account = self.existing_account(&actor.user).await?;
+        let address = match (keep_private, address) {
+            (true, Some(_)) => {
+                return Err(PynError::InvalidRequest(
+                    "an address cannot be chosen while the email is kept private".into(),
+                ));
+            }
+            (true, None) => None,
+            (false, Some(a)) => Some(account::normalize_email(a)?),
+            (false, None) => Some(account.email.ok_or(PynError::EmailNotFound)?),
+        };
+        match self
+            .store
+            .set_commit_email(&actor.user, address.as_deref())
+            .await?
+        {
+            CommitEmailChange::Changed => {}
+            CommitEmailChange::NotFound => return Err(PynError::EmailNotFound),
+            CommitEmailChange::Unverified => {
+                return Err(PynError::EmailRefused(
+                    "the commit email must be a verified address".into(),
+                ));
+            }
+        }
+        self.record_server(
+            actor.into(),
+            AuditAction::CommitEmailChanged,
+            match &address {
+                Some(a) => format!("{} records {a} on their commits", actor.user),
+                None => format!("{} keeps their email private on commits", actor.user),
+            },
+        )
+        .await?;
+        self.commit_email(actor).await
+    }
+
     /// The caller's own addresses, the primary first.
     pub async fn list_emails(&self, actor: &Identity) -> Result<Vec<AccountEmail>> {
         actor.require_full_scope()?;

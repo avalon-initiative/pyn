@@ -96,6 +96,43 @@ pub(crate) async fn delete_email(
     Ok(StatusCode::NO_CONTENT)
 }
 
+fn commit_email_dto(c: pyn_core::CommitEmail) -> api::CommitEmail {
+    api::CommitEmail {
+        keep_private: c.keep_private(),
+        address: c.address().to_string(),
+        private_address: c.private_address,
+        chosen: c.chosen,
+    }
+}
+
+#[utoipa::path(get, path = "/v1/me/commit-email", responses(
+    (status = 200, body = api::CommitEmail, description = "the email the server records on the caller's commits"),
+))]
+pub(crate) async fn get_commit_email(
+    State(s): State<AppState>,
+    FullScopeCaller(who): FullScopeCaller,
+) -> ApiResult<Json<api::CommitEmail>> {
+    Ok(Json(commit_email_dto(s.access.commit_email(&who).await?)))
+}
+
+#[utoipa::path(put, path = "/v1/me/commit-email", request_body = api::SetCommitEmailRequest, responses(
+    (status = 200, body = api::CommitEmail, description = "the setting as it now stands"),
+    (status = 400, body = api::ErrorBody, description = "invalid_request: an address with keep_private, or not a valid address"),
+    (status = 404, body = api::ErrorBody, description = "email_not_found: not an address of the caller (or no primary to default to)"),
+    (status = 409, body = api::ErrorBody, description = "email_refused: the address is not verified"),
+))]
+pub(crate) async fn set_commit_email(
+    State(s): State<AppState>,
+    FullScopeCaller(who): FullScopeCaller,
+    Json(req): Json<api::SetCommitEmailRequest>,
+) -> ApiResult<Json<api::CommitEmail>> {
+    let set = s
+        .access
+        .set_commit_email(&who, req.keep_private, req.address.as_deref())
+        .await?;
+    Ok(Json(commit_email_dto(set)))
+}
+
 #[utoipa::path(put, path = "/v1/me/username", request_body = api::RenameRequest, responses(
     (status = 200, body = api::Renamed, description = "renamed; the old name is free for anyone, and each repository's old address redirects until a live repository takes it"),
     (status = 400, body = api::ErrorBody, description = "invalid_request or reserved_name"),

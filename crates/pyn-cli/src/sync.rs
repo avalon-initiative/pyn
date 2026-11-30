@@ -151,6 +151,7 @@ pub fn clone_into(
         repo: Some(repo.to_string()),
         local_store: local_store.then(|| "true".to_string()),
         editor: None,
+        email: None,
     }
     .save(&ws.config_path())?;
 

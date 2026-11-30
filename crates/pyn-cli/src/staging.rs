@@ -650,7 +650,7 @@ fn commit_local(
             "the local store has no history of branch '{branch}' yet; run `pyn update` to bring it up to date"
         );
     }
-    let who = local_commit::signature(&backend.whoami()?);
+    let who = local_commit::signature(backend, Some(ws))?;
     let author = flags.server_author(&who)?;
     let Some(made) = store.commit_staged(&branch, &changes, message, &author, &who)? else {
         eprintln!("nothing to commit; the staged changes match the local branch");

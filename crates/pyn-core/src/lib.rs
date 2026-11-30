@@ -82,10 +82,10 @@ pub use access::{
 };
 pub use access_service::{
     ACCOUNT_DELETION_ACTOR, AccessConfig, AccessService, AccessStore, AccountDisable, AdminRevoke,
-    CreatedServerInvitation, DEFAULT_SERVER_INVITE_DAYS, DEFAULT_TOKEN_DAYS, EmailStatus,
-    ExternalPolicy, ExternalSignIn, MAX_INVITE_HOURS, MAX_SERVER_INVITE_DAYS, MailCheck,
-    MailFailure, NewServerInvitation, NewToken, OidcBegin, OidcFinish, OidcStart, OrgAdd,
-    OrgDeleteMark, OrgMemberChange, OwnerFreezeState, OwnerLimits, PasskeyAssertion,
+    CommitEmail, CreatedServerInvitation, DEFAULT_SERVER_INVITE_DAYS, DEFAULT_TOKEN_DAYS,
+    EmailStatus, ExternalPolicy, ExternalSignIn, MAX_INVITE_HOURS, MAX_SERVER_INVITE_DAYS,
+    MailCheck, MailFailure, NewServerInvitation, NewToken, OidcBegin, OidcFinish, OidcStart,
+    OrgAdd, OrgDeleteMark, OrgMemberChange, OwnerFreezeState, OwnerLimits, PasskeyAssertion,
     PasskeyAttestation, PasskeyCreation, PasskeyRegistered, PasskeyRequest, RateLimits,
     Registration, RepoMember, SERVER_AUDIT_ID, ServiceCredentialLimits, SetupRequest, SetupStatus,
     SignUp, TeamDetail, TestEmail, TokenExpiry, generate_setup_token,
@@ -100,7 +100,8 @@ pub use access_session::{
     AccessSessionView, OVERFLOW_ROUTE, ReachNote, session_credential,
 };
 pub use account_self::{
-    AccountEmail, EmailAdd, EmailRemove, NameSpan, PrimaryChange, RenameOutcome,
+    AccountEmail, CommitEmailChange, CommitEmailChoice, EmailAdd, EmailRemove, NameSpan,
+    PrimaryChange, RenameOutcome, noreply_domain, private_commit_address,
 };
 pub use activity::{Activity, ActivityKind, ActivityQuery};
 pub use announcement::{ANNOUNCEMENT_TITLE_CHARS, Announcement, NewAnnouncement};
@@ -181,7 +182,7 @@ pub use service::{
     TusError, TusStatus, VERIFY_BUDGET, is_lfs_oid, sweep_tus_sessions,
 };
 pub use signing::{SignatureCheck, UnverifiedReason, Verification};
-pub use store::{MetadataStore, UploadReservation};
+pub use store::{LockBase, MetadataStore, UploadReservation};
 pub use stranded::{ConversionNote, StrandedVersion};
 pub use tag::{Tag, validate_tag_name};
 pub use tree::{EntryKind, EntryMode, HeadCounts, RepoSummary, TREE_MAX_PATHS, TreeEntry};

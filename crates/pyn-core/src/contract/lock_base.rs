@@ -3,8 +3,9 @@
 
 use super::push::{build, build_merge, objects, set};
 use super::push_merge::{push, seeded, server_moved};
-use super::{Harness, Store, blob, harness, path, user, who};
-use crate::{Lock, ObjectId, PynError, RevisionId};
+use super::{Harness, HookedMeta, Store, blob, harness, path, user, who};
+use crate::clock::Clock;
+use crate::{Lock, LockBase, ObjectId, PynError, RevisionId};
 
 const E: &str = "Content/e.umap";
 
@@ -243,4 +244,127 @@ pub async fn a_base_commit_is_checked_after_the_path_branch_and_repository(store
         .unwrap_err();
     assert_eq!(err.code(), "ambiguous_commit", "{err}");
     assert!(h.svc.locks().await.unwrap().is_empty());
+}
+
+pub async fn a_pushed_merge_between_the_base_check_and_the_grant_refuses_the_lock(store: Store) {
+    let meta = HookedMeta::over(store);
+    let h = harness(meta.clone());
+    let (files, base) = seeded(&h).await;
+    let mut on_feature = files.clone();
+    set(&mut on_feature, "Source/b.cpp", blob(&h, "feature\n").await);
+    let f1 = build(&on_feature, Some(base.id), "start feature", 2);
+    h.svc
+        .push_commits(&who("alice"), "feature", objects(&[&f1]))
+        .await
+        .unwrap();
+    h.svc
+        .checkout_on("feature", &path(E), &user("alice"), Some(RevisionId(1)))
+        .await
+        .unwrap();
+    set(&mut on_feature, E, blob(&h, "e on feature").await);
+    let f2 = build(&on_feature, Some(f1.id), "e on feature", 3);
+    h.svc
+        .push_commits(&who("alice"), "feature", objects(&[&f2]))
+        .await
+        .unwrap();
+    let mut on_main = files.clone();
+    set(&mut on_main, "Source/a.cpp", blob(&h, "main\n").await);
+    let m1 = build(&on_main, Some(base.id), "main work", 4);
+    push(&h, "bob", &[&m1]).await.unwrap();
+    let mut merged = on_main.clone();
+    set(&mut merged, "Source/b.cpp", on_feature["Source/b.cpp"].1);
+    set(&mut merged, E, on_feature[E].1);
+    let merge = build_merge(&merged, vec![m1.id, f2.id], "merge feature", 5);
+    let merged_id = merge.id;
+
+    // Carol's copy is main's current r1; the merge adopts feature's r2 after her base check, before the grant.
+    let svc = h.svc.clone();
+    meta.on_acquire(Box::new(move || {
+        Box::pin(async move {
+            svc.push_commits_recorded(&who("bob"), "main", objects(&[&merge]))
+                .await
+                .unwrap();
+        })
+    }));
+    stale(&h, "main", &m1.id, 1, 2).await;
+    assert_eq!(
+        h.svc
+            .revision_on("main", &path(E))
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        RevisionId(2),
+        "the merge adopted feature's revision"
+    );
+    granted_and_released(&h, "main", &merged_id).await;
+}
+
+pub async fn a_lock_grant_compares_its_base_with_the_branch_in_the_same_step(store: Store) {
+    let h = harness(store.clone());
+    let (files, base) = seeded(&h).await;
+    server_moved(&h, &files, &base).await;
+    let (repo, now) = (h.svc.repo(), h.clock.now());
+    let grant = |p: &'static str, branch: &'static str, head: Option<u64>| {
+        let store = store.clone();
+        async move {
+            let base = LockBase {
+                branch,
+                head: head.map(RevisionId),
+            };
+            store
+                .acquire_lock_with_events(
+                    repo,
+                    &path(p),
+                    &user("carol"),
+                    now,
+                    now + chrono::Duration::hours(1),
+                    10,
+                    Some(base),
+                    None,
+                )
+                .await
+        }
+    };
+
+    let err = grant(E, "main", Some(1)).await.unwrap_err();
+    assert!(
+        matches!(
+            err,
+            PynError::StaleBase {
+                expected: Some(RevisionId(1)),
+                actual: Some(RevisionId(2)),
+                ..
+            }
+        ),
+        "{err}"
+    );
+    assert_eq!(err.code(), "stale_base");
+    let err = grant("Content/new.umap", "main", Some(1))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            PynError::StaleBase {
+                expected: Some(RevisionId(1)),
+                actual: None,
+                ..
+            }
+        ),
+        "{err}"
+    );
+    let err = grant(E, "nope", Some(2)).await.unwrap_err();
+    assert!(matches!(err, PynError::BranchNotFound(_)), "{err}");
+    assert!(
+        store.list_locks(repo, now).await.unwrap().is_empty(),
+        "a refusal takes no lock"
+    );
+
+    grant(E, "main", Some(2)).await.unwrap();
+    grant("Content/new.umap", "main", None).await.unwrap();
+    // A renewal is compared too.
+    let err = grant(E, "main", Some(1)).await.unwrap_err();
+    assert!(matches!(err, PynError::StaleBase { .. }), "{err}");
+    assert_eq!(store.list_locks(repo, now).await.unwrap().len(), 2);
 }

@@ -348,7 +348,10 @@ fn show_prints_the_commit_and_what_it_changed() {
         lines[0].len() == "commit ".len() + 64 && lines[0].starts_with("commit "),
         "{out}"
     );
-    assert_eq!(lines[1], "Author: alice <alice@pyn.invalid>");
+    assert_eq!(
+        lines[1],
+        format!("Author: alice <{}>", env.commit_email("alice"))
+    );
     assert!(lines[2].starts_with("Date:   "), "{out}");
     assert_eq!(lines[3], "");
     assert_eq!(lines[4], "    seed");

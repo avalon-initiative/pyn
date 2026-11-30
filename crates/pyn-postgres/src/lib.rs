@@ -14,11 +14,11 @@ use pyn_core::merge::{MergeWrite, MergeWritten};
 use pyn_core::{
     BREAKDOWN_PATHS, Branch, ChangesetItem, Commit, CommitFilter, EventDraft, FileMode,
     FolderUsage, ForkCopy, ForkLimits, HeadCounts, HistoryBy, HistoryCursor, HistoryScan,
-    LfsObject, Lock, LockChange, LockEventBuilder, MetadataStore, Mode, ObjectId, PathFilter,
-    PathUsage, Person, PushedCommit, PynError, REPO_ALGORITHM, RepoAbout, RepoBreakdown, RepoId,
-    RepoPath, RepoRecord, RepoSettings, RepoUpdate, RepoUsage, Result, Revision, RevisionHash,
-    RevisionId, StorageCap, Tag, TusCancel, TusClaim, TusSession, UploadReservation, Usage, UserId,
-    Visibility, subtree_ids,
+    LfsObject, Lock, LockBase, LockChange, LockEventBuilder, MetadataStore, Mode, ObjectId,
+    PathFilter, PathUsage, Person, PushedCommit, PynError, REPO_ALGORITHM, RepoAbout,
+    RepoBreakdown, RepoId, RepoPath, RepoRecord, RepoSettings, RepoUpdate, RepoUsage, Result,
+    Revision, RevisionHash, RevisionId, StorageCap, Tag, TusCancel, TusClaim, TusSession,
+    UploadReservation, Usage, UserId, Visibility, subtree_ids,
 };
 use sqlx::migrate::MigrateDatabase;
 use sqlx::postgres::{PgPoolOptions, PgRow};
@@ -873,6 +873,54 @@ async fn pointers<'e, E: sqlx::Executor<'e, Database = Postgres>>(
     .map_err(db)
 }
 
+/// `StaleBase` unless the path's pointer at the head of `base.branch` is `base.head`. Share-locks the row every commit
+/// to the repository takes first (`next_commit`), so no commit can move the pointer until `tx` ends.
+async fn lock_base_holds(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    repo: &RepoId,
+    path: &RepoPath,
+    base: LockBase<'_>,
+) -> Result<()> {
+    sqlx::query("SELECT last FROM repo_commits WHERE repo = $1 FOR SHARE")
+        .bind(repo.as_str())
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(db)?;
+    let head: Option<Option<String>> =
+        sqlx::query_scalar("SELECT head FROM branches WHERE repo = $1 AND name = $2")
+            .bind(repo.as_str())
+            .bind(base.branch)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(db)?;
+    let head = match head {
+        Some(head) => head,
+        None if base.branch == DEFAULT_BRANCH => None,
+        None => return Err(PynError::BranchNotFound(base.branch.to_string())),
+    };
+    let actual = match head {
+        Some(h) => {
+            let only = [path.as_str().to_string()];
+            let found =
+                pointers(&mut **tx, repo, &object_id(&h, "branch head")?, Some(&only)).await?;
+            found
+                .into_iter()
+                .next()
+                .map(|(_, id)| stored(id, "revision id").map(RevisionId))
+                .transpose()?
+        }
+        None => None,
+    };
+    if actual != base.head {
+        return Err(PynError::StaleBase {
+            path: path.clone(),
+            expected: base.head,
+            actual,
+        });
+    }
+    Ok(())
+}
+
 async fn commit_known(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     repo: &RepoId,
@@ -1091,6 +1139,7 @@ impl MetadataStore for PgMetadataStore {
         now: DateTime<Utc>,
         expires_at: DateTime<Utc>,
         max_locks: u32,
+        base: Option<LockBase<'_>>,
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<Lock> {
         // The WHERE clause makes the upsert a no-op when a live lock belongs to someone else.
@@ -1107,6 +1156,9 @@ impl MetadataStore for PgMetadataStore {
 
         for _ in 0..3 {
             let mut tx = self.pool.begin().await.map_err(db)?;
+            if let Some(base) = base {
+                lock_base_holds(&mut tx, repo, path, base).await?;
+            }
             // Serializes one user's acquisitions in a repository so the count below cannot go stale.
             sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
                 .bind(format!("{}/{}", repo.as_str(), owner.as_str()))
