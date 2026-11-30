@@ -1,0 +1,162 @@
+//! `pyn show <rev>:<path>`, `pyn show <rev>` and `pyn get --commit` read unpublished commits from the local store
+//! first, then the server.
+
+use crate::common;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use common::{Env, REPO, start};
+
+fn seeded() -> (Env, PathBuf) {
+    let env = start();
+    env.seed("alice", "Source/a.cpp", "one", None);
+    let ws = env.dir("ws");
+    let source = env.source(REPO);
+    env.ok(
+        &env.dir("home"),
+        "alice",
+        &["clone", source.as_str(), ws.to_str().unwrap()],
+    );
+    (env, ws.canonicalize().unwrap())
+}
+
+fn commit(env: &Env, ws: &Path, path: &str, text: &str, message: &str) {
+    std::fs::write(ws.join(path), text).unwrap();
+    env.ok(ws, "alice", &["add", path]);
+    env.ok(ws, "alice", &["commit", "-m", message]);
+}
+
+fn rev_parse(ws: &Path, rev: &str) -> String {
+    let out = Command::new(crate::gitsrv::program("git"))
+        .arg("--git-dir")
+        .arg(ws.join(".pyn/local_only/store"))
+        .args(["rev-parse", rev])
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[test]
+fn show_reads_a_file_at_head_and_at_an_unpublished_hash() {
+    let (env, ws) = seeded();
+    commit(&env, &ws, "Source/a.cpp", "two", "first local");
+    commit(&env, &ws, "Source/a.cpp", "three", "second local");
+    commit(&env, &ws, "Source/new.cpp", "fresh", "third local");
+    let first = rev_parse(&ws, "main~2");
+
+    let at = |rev: &str| env.ok(&ws, "alice", &["show", &format!("{rev}:Source/a.cpp")]);
+    assert_eq!(at("HEAD"), "three");
+    assert_eq!(at("HEAD~1"), "three");
+    assert_eq!(at("HEAD~2"), "two");
+    assert_eq!(
+        at("HEAD~3"),
+        "one",
+        "a published commit read through the store"
+    );
+    assert_eq!(at(&first), "two");
+    assert_eq!(at(&first[..12]), "two");
+    assert_eq!(
+        env.ok(&ws, "alice", &["show", "HEAD:Source/new.cpp"]),
+        "fresh"
+    );
+
+    let shown = env.ok(&ws, "alice", &["show", &first[..12]]);
+    assert!(shown.contains("first local"), "{shown}");
+}
+
+#[test]
+fn a_path_missing_at_a_local_commit_fails() {
+    let (env, ws) = seeded();
+    let server = env.run(&ws, "alice", &["show", "HEAD:Source/none.cpp"]);
+    commit(&env, &ws, "Source/a.cpp", "two", "local");
+    let local = env.run(&ws, "alice", &["show", "HEAD:Source/none.cpp"]);
+    assert!(!local.status.success() && !local.stderr.is_empty());
+    assert_eq!(local.status.code(), server.status.code());
+    env.fails(&ws, "alice", &["show", "HEAD:Source"]);
+    env.fails(
+        &ws,
+        "alice",
+        &["get", "Source/none.cpp", "--commit", "HEAD"],
+    );
+}
+
+#[test]
+fn get_commit_reads_local_and_published_commits() {
+    let (env, ws) = seeded();
+    commit(&env, &ws, "Source/a.cpp", "two", "local");
+    let local = rev_parse(&ws, "main");
+    let get = |rev: &str| env.ok(&ws, "alice", &["get", "Source/a.cpp", "--commit", rev]);
+    assert_eq!(get("HEAD"), "two");
+    assert_eq!(get(&local), "two");
+    assert_eq!(get("HEAD~1"), "one");
+
+    let out = ws.join("out.txt");
+    env.ok(
+        &ws,
+        "alice",
+        &[
+            "get",
+            "Source/a.cpp",
+            "--commit",
+            "HEAD",
+            "-o",
+            out.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "two");
+
+    let sub = ws.join("Source");
+    assert_eq!(
+        env.ok(&sub, "alice", &["get", "a.cpp", "--commit", "HEAD"]),
+        "two",
+        "the path is relative to the working folder, as for get"
+    );
+
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(
+        get(&local),
+        "two",
+        "the pushed commit, now read from the server"
+    );
+    assert_eq!(get("HEAD"), "two");
+    assert!(
+        !env.run(
+            &ws,
+            "alice",
+            &["get", "Source/a.cpp", "--rev", "1", "--commit", "HEAD"]
+        )
+        .status
+        .success()
+    );
+}
+
+#[test]
+fn a_local_commit_on_another_branch_is_found_by_hash() {
+    let (env, ws) = seeded();
+    env.ok(&ws, "alice", &["switch", "-c", "topic"]);
+    commit(&env, &ws, "Source/a.cpp", "topic", "on topic");
+    let topic = rev_parse(&ws, "topic");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    assert_eq!(
+        env.ok(&ws, "alice", &["show", &format!("{topic}:Source/a.cpp")]),
+        "topic"
+    );
+    assert_eq!(env.ok(&ws, "alice", &["show", "HEAD:Source/a.cpp"]), "one");
+}
+
+#[test]
+fn a_local_tag_names_the_commit_to_read() {
+    let (env, ws) = seeded();
+    commit(&env, &ws, "Source/a.cpp", "two", "local");
+    env.ok(&ws, "alice", &["tag", "v1"]);
+    commit(&env, &ws, "Source/a.cpp", "three", "later");
+    assert_eq!(env.ok(&ws, "alice", &["show", "v1:Source/a.cpp"]), "two");
+    assert_eq!(
+        env.ok(&ws, "alice", &["get", "Source/a.cpp", "--commit", "v1"]),
+        "two"
+    );
+}

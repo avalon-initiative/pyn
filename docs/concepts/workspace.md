@@ -339,7 +339,11 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   local commits changed alone. It reports such a file as skipped only when the server has a newer revision than the local
   work builds on; after a pull merged or rebased onto the server's commits, the file is recorded at the server's revision.
 - `pyn log --commits` lists the unpublished commits above the server's (the hash is marked `(local)`), and `pyn show [<commit>]`
-  shows one (`HEAD` or a hash of an unpublished commit; anything else is read from the server). `pyn log` and
+  shows one (`HEAD` or a hash of an unpublished commit; anything else is read from the server). `pyn show <commit>:<path>` and
+  `pyn get <path> --commit <commit>` read a file at one the same way: `HEAD` while the branch has unpublished commits, `HEAD~N`
+  from there, a local tag, and the hash of an unpublished commit on any local branch come from the store (a blob it lacks is
+  read from the server by id); anything else, and `HEAD` with nothing unpublished, is read from the server. A path the commit
+  does not have, or a folder, fails. `pyn log` and
   `pyn log <path>` list the unpublished commits first, newest first, one row per changed path with `local` as the `REV`
   and `(deleted)` after the message when the commit removes the path; `--filter` and `-n`/`--limit` apply to them too.
 - `pyn commit <path>` on a file that has not changed since its last revision says `nothing to commit` (exit `1`).
