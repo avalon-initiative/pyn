@@ -2899,37 +2899,69 @@ fn run(cli: Cli) -> Result<()> {
                 .as_ref()
                 .and_then(|w| w.load_state().ok())
                 .and_then(|s| s.get(&path).map(|k| k.revision));
+            let explicit = base.is_some();
             let (base, committed) = match (base, &ws) {
                 (Some(b), _) => (LockBase::at_revision(&backend, &path, Some(b))?, false),
                 (None, Some(_)) => local_base(&backend, ws.as_ref(), &path, known)?,
                 (None, None) => (server_head(&backend, &path)?, false),
             };
-            let body = api::CheckoutRequest {
-                path: path.clone(),
-                base_commit: base.commit,
-                base_revision: base.revision,
-                branch: api.branch.clone(),
-            };
-            let l: api::Lock = api
-                .send(
+            let take = |base: LockBase| -> Result<api::Lock> {
+                let body = api::CheckoutRequest {
+                    path: path.clone(),
+                    base_commit: base.commit,
+                    base_revision: base.revision,
+                    branch: api.branch.clone(),
+                };
+                api.send(
                     api.request(Method::POST, &api.repo_route("/checkout")?)
                         .json(&body),
-                )
+                )?
+                .json()
+            };
+            let unmodified = match &ws {
+                Some(w) if !explicit && !committed => sync::unmodified(w, &path)?,
+                _ => false,
+            };
+            let (taken, forwarded) = match take(base) {
+                Err(e) if unmodified && is_stale_base(&e) => {
+                    match server_head_revision(&backend, &path)?
+                        .filter(|r| !r.deleted && Some(r.id) != known)
+                    {
+                        Some(head) => {
+                            let base = LockBase {
+                                commit: Some(head.commit.clone()),
+                                revision: None,
+                            };
+                            (take(base), Some(head))
+                        }
+                        None => (Err(e), None),
+                    }
+                }
+                taken => (taken, None),
+            };
+            let l = taken
                 .map_err(|e| {
                     if committed {
                         stale_local_hint(e)
+                    } else if ws.is_some() && !explicit && known.is_some() {
+                        changed_copy_hint(e)
                     } else {
                         behind_hint(e, ws.is_some())
                     }
                 })
-                .map_err(|e| held_by(api, &path, e))?
-                .json()?;
+                .map_err(|e| held_by(api, &path, e))?;
             if let Some(w) = &ws {
                 sync::after_lock(w, &path)?;
+                if let Some(head) = &forwarded {
+                    sync::fast_forward(&backend, w, head, &l)?;
+                }
             }
             if json_out::on() {
                 json_out::print_as("lock", &l);
             } else {
+                if let Some(head) = &forwarded {
+                    println!("updated {} to revision {}", head.path, head.id);
+                }
                 println!("locked {} until {}", l.path, time::local(l.expires_at));
             }
         }
@@ -5057,21 +5089,30 @@ fn local_base(
 /// The commit of the head revision of `path` on the server's branch: outside a workspace there is no local copy to be
 /// stale. No base when the listing is refused (a missing folder, a locks-only token): the lock request gets the real answer.
 fn server_head(backend: &PynServer, path: &str) -> Result<LockBase> {
+    Ok(LockBase {
+        commit: server_head_revision(backend, path)?.map(|r| r.commit),
+        revision: None,
+    })
+}
+
+/// The head revision of `path` on the server's branch; none when the path has none or the listing is refused.
+fn server_head_revision(backend: &PynServer, path: &str) -> Result<Option<api::Revision>> {
     let folder = path.rsplit_once('/').map(|(dir, _)| dir);
     let listing = match backend.tree(folder) {
         Ok(listing) => listing,
-        Err(e) if e.downcast_ref::<client::ApiError>().is_some() => return Ok(LockBase::default()),
+        Err(e) if e.downcast_ref::<client::ApiError>().is_some() => return Ok(None),
         Err(e) => return Err(e),
     };
-    let head = listing
+    Ok(listing
         .entries
         .into_iter()
         .find(|e| e.path == path && e.kind == api::TreeEntryKind::File)
-        .and_then(|e| e.last_change);
-    Ok(LockBase {
-        commit: head.map(|r| r.commit),
-        revision: None,
-    })
+        .and_then(|e| e.last_change))
+}
+
+fn is_stale_base(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<client::ApiError>()
+        .is_some_and(|a| a.code == "stale_base")
 }
 
 /// A stale-base refusal for a path a local commit changed: the newer revision has to be pulled in and resolved first.
@@ -5113,6 +5154,18 @@ fn path_commit_hint(err: anyhow::Error, ws: Option<&Workspace>) -> anyhow::Error
         }
         _ => behind_hint(err, ws.is_some()),
     }
+}
+
+/// A stale lock on a tracked copy is left only for one changed on an older revision: an unchanged one is brought up to
+/// date instead.
+fn changed_copy_hint(err: anyhow::Error) -> anyhow::Error {
+    let text = err.to_string();
+    if !text.starts_with("stale_base") || text.ends_with("head is none") {
+        return err;
+    }
+    err.context(
+        "the server has a newer revision and your copy has changes on an older one; set them aside and run `pyn update` first",
+    )
 }
 
 fn interactive() -> bool {
