@@ -1032,10 +1032,28 @@ impl Repositories {
         Ok(updated)
     }
 
+    /// Whether `delete` would pass its permission checks for the actor, as its credential narrows its role.
+    pub async fn may_delete(&self, actor: &Identity, record: &RepoRecord) -> Result<bool> {
+        match self.require_deletable(actor, record).await {
+            Ok(()) => Ok(true),
+            Err(
+                PynError::NotNamespaceOwner(_)
+                | PynError::NotOrgOwner(_)
+                | PynError::Forbidden(_)
+                | PynError::OwnerFrozen { .. },
+            ) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn require_deletable(&self, actor: &Identity, record: &RepoRecord) -> Result<()> {
+        self.require_owner_admin(actor, record).await?;
+        self.access.ensure_owner_writable(&record.owner).await
+    }
+
     /// Removes the repository, its locks, revisions and access. Its audit log and stored content stay.
     pub async fn delete(&self, actor: &Identity, record: &RepoRecord) -> Result<()> {
-        self.require_owner_admin(actor, record).await?;
-        self.access.ensure_owner_writable(&record.owner).await?;
+        self.require_deletable(actor, record).await?;
         let detail = format!("deleted {}", record.address());
         self.record(record, actor.into(), AuditAction::RepoDeleted, detail)
             .await?;

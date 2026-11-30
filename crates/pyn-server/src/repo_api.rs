@@ -9,9 +9,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use chrono::Duration;
 use pyn_core::{
-    AccountStatus, InviteId, InviteRecord, LockLimit, MAX_INVITE_HOURS, OwnerProfile, Permission,
-    PynError, ReadOnlySource, RepoAbout, RepoRecord, RepoSettings, RepoUpdate, Role, UserId,
-    WatchLevel,
+    AccountStatus, GrantLevel, GrantNeed, InviteId, InviteRecord, LockLimit, MAX_INVITE_HOURS,
+    OwnerProfile, Permission, PynError, ReadOnlySource, RepoAbout, RepoRecord, RepoSettings,
+    RepoUpdate, Role, TokenResource, UserId, WatchLevel,
 };
 use pyn_proto as api;
 use serde::Deserialize;
@@ -681,12 +681,19 @@ pub(crate) async fn list_watching(
 ))]
 pub(crate) async fn repo_me(
     State(s): State<AppState>,
-    RepoCaller { principal: who, .. }: RepoCaller,
+    caller: RepoCaller,
 ) -> ApiResult<Json<api::Me>> {
+    let delete_reach = GrantNeed::new(TokenResource::Administration, GrantLevel::Write);
+    let can_delete = caller.require(delete_reach).is_ok()
+        && s.repos
+            .may_delete(&caller.identity, &caller.repo.record)
+            .await?;
+    let who = caller.principal;
     Ok(Json(api::Me {
         user_id: s.access.account_id(&who.user).await?.to_string(),
         user: who.user.to_string(),
         permissions: names(&who.permissions),
+        can_delete,
     }))
 }
 
