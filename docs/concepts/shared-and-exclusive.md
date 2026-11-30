@@ -79,6 +79,12 @@ The base is compared by revision, not by content. So the rollback cases go as fo
 A request without `base_commit` may still name the revision itself (`base_revision`, which must be the branch's current
 one); that form is deprecated and kept only for older clients.
 
+The base check sees only what the client states. A commit recorded in a local store names its parent, and a push is
+accepted when that parent is the head. If the content was edited from an older revision and committed on top of the head,
+the server sees a change based on the head and cannot tell. The CLI therefore refuses such a commit, and refuses to push
+one an older CLI made, until the person keeps one side
+([local commits](workspace.md#local-commits)).
+
 ## Choosing a mode
 
 - Mergeable text (source, configuration, documents, text scenes): `shared`.
