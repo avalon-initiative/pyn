@@ -23,7 +23,7 @@ use crate::account_self::{
     AccountEmail, CommitEmailChange, CommitEmailChoice, EmailAdd, EmailRemove, PrimaryChange,
     RenameOutcome,
 };
-use crate::announcement::{Announcement, NewAnnouncement};
+use crate::announcement::{Announcement, AnnouncementEdit, NewAnnouncement};
 use crate::audit::{AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent, brief};
 use crate::branch::{Branch, DEFAULT_BRANCH, conflicts};
 use crate::commit_record::{CommitDraft, TreeChange, TreeEdit, draft_commit};
@@ -4653,9 +4653,11 @@ impl AccessStore for MemoryAccessStore {
         let announcement = Announcement {
             id: st.last_announcement,
             title: new.title,
+            body: new.body,
             link: new.link,
             created_by: new.created_by,
             created_at: new.created_at,
+            expires_at: new.expires_at,
         };
         st.announcements
             .insert(announcement.id, announcement.clone());
@@ -4666,15 +4668,46 @@ impl AccessStore for MemoryAccessStore {
         &self,
         before: Option<i64>,
         limit: usize,
+        live_at: Option<DateTime<Utc>>,
     ) -> Result<Vec<Announcement>> {
         let st = self.state.locked();
         Ok(st
             .announcements
             .range(..before.unwrap_or(i64::MAX))
             .rev()
+            .map(|(_, a)| a)
+            .filter(|a| live_at.is_none_or(|now| !a.is_expired(now)))
             .take(limit)
-            .map(|(_, a)| a.clone())
+            .cloned()
             .collect())
+    }
+
+    async fn announcement(&self, id: i64) -> Result<Option<Announcement>> {
+        Ok(self.state.locked().announcements.get(&id).cloned())
+    }
+
+    async fn update_announcement(
+        &self,
+        id: i64,
+        edit: &AnnouncementEdit,
+    ) -> Result<Option<Announcement>> {
+        let mut st = self.state.locked();
+        let Some(a) = st.announcements.get_mut(&id) else {
+            return Ok(None);
+        };
+        if let Some(title) = &edit.title {
+            a.title.clone_from(title);
+        }
+        if let Some(body) = &edit.body {
+            a.body.clone_from(body);
+        }
+        if let Some(link) = &edit.link {
+            a.link.clone_from(link);
+        }
+        if let Some(expires_at) = edit.expires_at {
+            a.expires_at = expires_at;
+        }
+        Ok(Some(a.clone()))
     }
 
     async fn delete_announcement(&self, id: i64) -> Result<Option<Announcement>> {
