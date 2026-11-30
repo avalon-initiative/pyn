@@ -9,8 +9,10 @@ use pyn_gitwork::{Entry, Pathspec};
 use pyn_object::{Commit, Kind, ObjectId, Signature, hash_object};
 use pyn_proto as api;
 
+use crate::backend::Backend;
 use crate::git_home::clean_message;
 use crate::local_store::{ALGORITHM, Files, LocalStore, build_trees, file_mode};
+use crate::workspace::{Settings, Workspace};
 
 /// A staged change: the new mode and content of a path, or `None` for its removal.
 pub struct Staged {
@@ -61,11 +63,29 @@ fn clean(text: &str) -> Vec<u8> {
         .to_vec()
 }
 
-/// The signature the server gives an account without an email, at the current time.
-pub fn signature(user: &str) -> Signature {
+/// The local commit identity at the current time: the account's name, with the `email` setting (the workspace's, else
+/// the user's), else the commit email the server reports, else the `.invalid` placeholder.
+pub fn signature(backend: &dyn Backend, ws: Option<&Workspace>) -> Result<Signature> {
+    let (user, server_email) = backend.commit_identity()?;
+    let setting = ws.and_then(|w| w.settings().email).or_else(|| {
+        crate::userconfig::path()
+            .ok()
+            .and_then(|p| Settings::load(&p).ok())
+            .and_then(|s| s.email)
+    });
+    Ok(signature_of(
+        &user,
+        setting.or(server_email).as_deref(),
+        chrono::Utc::now().timestamp(),
+    ))
+}
+
+fn signature_of(user: &str, email: Option<&str>, time: i64) -> Signature {
     let name = clean(user);
-    let mut email = name.clone();
-    email.extend_from_slice(b"@pyn.invalid");
+    let email = match email.map(clean).filter(|e| !e.is_empty()) {
+        Some(e) => e,
+        None => [name.as_slice(), b"@pyn.invalid"].concat(),
+    };
     Signature {
         name: if name.is_empty() {
             b"unknown".to_vec()
@@ -73,7 +93,7 @@ pub fn signature(user: &str) -> Signature {
             name
         },
         email,
-        time: chrono::Utc::now().timestamp(),
+        time,
         offset_minutes: chrono::Local::now().offset().local_minus_utc() / 60,
     }
 }
@@ -308,11 +328,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_signature_is_the_servers_placeholder_identity() {
-        let s = signature("al<i>ce\n");
+    fn the_signature_takes_the_email_given_else_the_placeholder() {
+        let s = signature_of("al<i>ce\n", None, 0);
         assert_eq!(s.name, b"alice");
         assert_eq!(s.email, b"alice@pyn.invalid");
-        assert_eq!(signature("<>").name, b"unknown");
+        assert_eq!(signature_of("<>", None, 0).name, b"unknown");
+        let s = signature_of("alice", Some("u1+alice@users.noreply.example.org"), 0);
+        assert_eq!(s.email, b"u1+alice@users.noreply.example.org");
     }
 
     #[test]

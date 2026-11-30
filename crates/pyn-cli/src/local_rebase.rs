@@ -363,7 +363,7 @@ fn start(
         }
     }
     let moves = guard.moves(&names, items)?;
-    let who = signature(&backend.whoami()?);
+    let who = signature(backend, Some(ws))?;
     local_merge::begin_rewrite(
         backend,
         ws,

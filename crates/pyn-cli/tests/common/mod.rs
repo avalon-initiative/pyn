@@ -29,6 +29,7 @@ pub struct Env {
     pub requests: Arc<Mutex<Vec<String>>>,
     pub meta: Arc<MemoryMetadataStore>,
     pub audit: Arc<MemoryAuditStore>,
+    access: Arc<AccessService>,
     default_repo: Option<&'static str>,
     _runtime: tokio::runtime::Runtime,
     config: tempfile::TempDir,
@@ -205,7 +206,9 @@ fn build_full(
         repos,
         objects,
         access: access.clone(),
-        auth: Arc::new(BearerAuth { access }),
+        auth: Arc::new(BearerAuth {
+            access: access.clone(),
+        }),
         dev_auth: Some(Arc::new(DevHeaderAuth) as Arc<dyn AuthProvider>),
         trust_forwarded: false,
         trusted_proxies: 1,
@@ -231,6 +234,7 @@ fn build_full(
         requests,
         meta,
         audit,
+        access,
         default_repo: with_repo.then_some(REPO),
         _runtime: runtime,
         config: tempfile::tempdir().unwrap(),
@@ -259,6 +263,14 @@ async fn recorded(
 }
 
 impl Env {
+    /// The email the server records on `user`'s commits, once the account exists.
+    pub fn commit_email(&self, user: &str) -> String {
+        self._runtime
+            .block_on(self.access.commit_address(&UserId::new(user)))
+            .unwrap()
+            .expect("an account")
+    }
+
     /// The requests logged since the last call.
     pub fn take_requests(&self) -> Vec<String> {
         std::mem::take(&mut *self.requests.lock().unwrap())

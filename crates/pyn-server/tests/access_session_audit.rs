@@ -426,6 +426,7 @@ const UNREACHABLE: &[AuditAction] = &[
     AuditAction::EmailVerified,
     AuditAction::EmailPrimaryChanged,
     AuditAction::EmailRemoved,
+    AuditAction::CommitEmailChanged,
     AuditAction::TwoFactorAdded,
     AuditAction::TwoFactorRemoved,
     AuditAction::RecoveryCodesRegenerated,

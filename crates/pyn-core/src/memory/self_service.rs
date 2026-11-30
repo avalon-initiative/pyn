@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::account_self::{
-    AccountEmail, EmailAdd, EmailRemove, NameSpan, PrimaryChange, RenameOutcome,
+    AccountEmail, CommitEmailChange, CommitEmailChoice, EmailAdd, EmailRemove, NameSpan,
+    PrimaryChange, RenameOutcome,
 };
 
 /// An address held beside the account's primary one.
@@ -151,6 +152,41 @@ impl AccessState {
         PrimaryChange::Changed
     }
 
+    pub(super) fn commit_email(&self, user: &UserId) -> Option<CommitEmailChoice> {
+        let account = self.accounts.get(user)?;
+        let chosen = self.commit_emails.get(&account.id).filter(|address| {
+            self.emails_of(user)
+                .iter()
+                .any(|e| &&e.address == address && e.verified_at.is_some())
+        });
+        Some(CommitEmailChoice {
+            account: account.id.clone(),
+            chosen: chosen.cloned(),
+        })
+    }
+
+    pub(super) fn set_commit_email(
+        &mut self,
+        user: &UserId,
+        address: Option<&str>,
+    ) -> CommitEmailChange {
+        let Some(id) = self.accounts.get(user).map(|a| a.id.clone()) else {
+            return CommitEmailChange::NotFound;
+        };
+        let Some(address) = address else {
+            self.commit_emails.remove(&id);
+            return CommitEmailChange::Changed;
+        };
+        match self.emails_of(user).iter().find(|e| e.address == address) {
+            None => CommitEmailChange::NotFound,
+            Some(e) if e.verified_at.is_none() => CommitEmailChange::Unverified,
+            Some(_) => {
+                self.commit_emails.insert(id, address.to_string());
+                CommitEmailChange::Changed
+            }
+        }
+    }
+
     pub(super) fn remove_email(
         &mut self,
         user: &UserId,
@@ -181,6 +217,10 @@ impl AccessState {
         };
         if keep_verified && removing_verified && verified_now == 1 {
             return EmailRemove::LastVerified;
+        }
+        let id = account.id.clone();
+        if self.commit_emails.get(&id).is_some_and(|c| c == address) {
+            self.commit_emails.remove(&id);
         }
         if !primary {
             if let Some(r) = row {

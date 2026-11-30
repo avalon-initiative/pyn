@@ -606,6 +606,16 @@ fn table() -> Vec<Entry> {
             Reach::FullScope,
             self_service_api::set_primary_email,
         ),
+        get(
+            "/v1/me/commit-email",
+            Reach::FullScope,
+            self_service_api::get_commit_email,
+        ),
+        put(
+            "/v1/me/commit-email",
+            Reach::FullScope,
+            self_service_api::set_commit_email,
+        ),
         put(
             "/v1/me/username",
             Reach::FullScope,

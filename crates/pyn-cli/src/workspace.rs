@@ -27,9 +27,11 @@ pub struct Settings {
     pub local_store: Option<String>,
     /// The editor command for messages and todo lists, such as `code --wait`.
     pub editor: Option<String>,
+    /// The author and committer email of local-store commits, instead of the account's commit email.
+    pub email: Option<String>,
 }
 
-pub const SETTING_KEYS: [&str; 5] = ["server", "user", "repo", "local_store", "editor"];
+pub const SETTING_KEYS: [&str; 6] = ["server", "user", "repo", "local_store", "editor", "email"];
 
 impl Settings {
     pub fn load(path: &Path) -> Result<Self> {
@@ -61,6 +63,7 @@ impl Settings {
             "repo" => Ok(self.repo.as_ref()),
             "local_store" => Ok(self.local_store.as_ref()),
             "editor" => Ok(self.editor.as_ref()),
+            "email" => Ok(self.email.as_ref()),
             other => bail!(
                 "unknown setting {other:?}; the settings are {}",
                 SETTING_KEYS.join(", ")
@@ -83,6 +86,12 @@ impl Settings {
                 self.local_store = Some(value);
             }
             "editor" => self.editor = Some(value),
+            "email" => {
+                if value.contains(['<', '>', '\n', '\0']) || !value.contains('@') {
+                    bail!("email is an address such as you@example.org, not {value:?}");
+                }
+                self.email = Some(value.trim().to_string());
+            }
             other => bail!(
                 "unknown setting {other:?}; the settings are {}",
                 SETTING_KEYS.join(", ")
