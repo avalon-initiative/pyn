@@ -103,7 +103,10 @@ you are inside the workspace and take paths relative to your current directory.
   - `pyn lock --keep-mine <path>` keeps the changes as an edit of the head: the copy is recorded at the head revision,
     still modified, and the next commit publishes it as the revision after the head.
   - `pyn lock --take-theirs <path>` moves the copy to `<path>.mine` (refused if that file exists), takes it out of the
-    staged changes and writes the head revision in its place, writable under the lock.
+    staged changes and writes the head revision in its place, writable under the lock. A tracked file of `.pyn/` (the
+    policy file is exclusive under the starter policy) cannot have a `.mine` beside it, since every other name there is
+    reserved, so its copy goes to `.pyn/local_only/<name>.mine` instead: `.pyn/local_only/pyn.toml.mine` for the policy.
+    The command, and `set_aside` with `--json`, name the file it wrote.
 
   On a terminal `pyn lock` asks which side to keep (`m`, `t`, or `l` to decide later); otherwise, and always with `--json`,
   it reports the path as needing a resolve and exits `0`, since the lock was granted. Running `pyn lock` with either flag

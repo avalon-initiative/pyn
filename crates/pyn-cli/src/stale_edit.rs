@@ -137,13 +137,29 @@ pub fn keep_mine(backend: &dyn Backend, ws: &Workspace, head: &api::Revision) ->
     crate::local_store::refresh(backend, ws)
 }
 
-/// Where take theirs sets the local copy aside.
-fn mine_path(ws: &Workspace, path: &str) -> Result<(String, PathBuf)> {
-    let aside = format!("{path}.mine");
-    Ok((aside.clone(), ws.dest(&aside)?))
+/// Where take theirs sets the local copy aside: `<path>.mine`, or `.pyn/local_only/<name>.mine` for a tracked file of
+/// `.pyn/`, where any other name is reserved.
+pub fn aside_name(path: &str) -> String {
+    match path.strip_prefix(".pyn/") {
+        Some(name) => format!(".pyn/local_only/{name}.mine"),
+        None => format!("{path}.mine"),
+    }
 }
 
-/// Take theirs: moves the local copy to `<path>.mine`, unstages the path and writes `head` in its place.
+fn mine_path(ws: &Workspace, path: &str) -> Result<(String, PathBuf)> {
+    let aside = aside_name(path);
+    let at = match path.strip_prefix(".pyn/") {
+        Some(name) => {
+            let dir = ws.dir.join("local_only");
+            std::fs::create_dir_all(&dir)?;
+            dir.join(format!("{name}.mine"))
+        }
+        None => ws.dest(&aside)?,
+    };
+    Ok((aside, at))
+}
+
+/// Take theirs: moves the local copy aside (see [`aside_name`]), unstages the path and writes `head` in its place.
 pub fn take_theirs(
     backend: &dyn Backend,
     ws: &Workspace,
@@ -179,9 +195,12 @@ pub fn ask(
         out,
         "{path}: your changes are on revision {}, the server is at revision {}.\n  \
          m  keep mine as the next revision\n  \
-         t  take theirs (revision {}) and keep mine as {path}.mine\n  \
+         t  take theirs (revision {}) and keep mine as {}\n  \
          l  decide later (commit and push refuse the file until then)",
-        pending.base, pending.head, pending.head
+        pending.base,
+        pending.head,
+        pending.head,
+        aside_name(path)
     )?;
     loop {
         write!(out, "keep which side? [m/t/l] ")?;
@@ -216,6 +235,13 @@ mod tests {
         assert_eq!(answer("\n"), None);
         assert_eq!(answer("l\n"), None);
         assert_eq!(answer(""), None);
+    }
+
+    #[test]
+    fn a_file_of_the_pyn_folder_is_set_aside_under_local_only() {
+        assert_eq!(aside_name("Content/a.umap"), "Content/a.umap.mine");
+        assert_eq!(aside_name(".pyn/pyn.toml"), ".pyn/local_only/pyn.toml.mine");
+        assert_eq!(aside_name(".pyn/ignore"), ".pyn/local_only/ignore.mine");
     }
 
     #[test]
