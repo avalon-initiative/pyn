@@ -6,7 +6,7 @@ use std::fs::Metadata;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use pyn_git::{Index, IndexEntry, Timestamp};
+use pyn_git::{Index, IndexEntry, Timestamp, stat_word};
 use pyn_gitwork::{
     Entry, Kind, Level, MagicSet, Pathspec, Tracker, fs_path, parse_rules, worktree_mode,
 };
@@ -217,12 +217,14 @@ impl Ignores {
         let mut dir: &[u8] = b"";
         loop {
             levels.extend(Self::level(git, dir)?);
-            let rest = &path[dir_end..];
+            let rest = path.get(dir_end..).unwrap_or_default();
             let Some(slash) = rest.iter().position(|b| *b == b'/') else {
                 break;
             };
             dir_end += slash;
-            let next = &path[..dir_end];
+            let Some(next) = path.get(..dir_end) else {
+                break;
+            };
             if self.ignore.is_ignored(&levels, next, true) {
                 return Ok(true);
             }
@@ -368,11 +370,8 @@ fn plan(git: &GitHome, index: &Index, specs: &Specs, update: bool, force: bool) 
     let tracked: HashSet<&[u8]> = index.entries.iter().map(|e| e.path.as_slice()).collect();
     let mut dirs: HashSet<Vec<u8>> = HashSet::new();
     for path in &tracked {
-        let mut end = 0;
-        while let Some(i) = path[end..].iter().position(|b| *b == b'/') {
-            end += i;
-            dirs.insert(path[..end].to_vec());
-            end += 1;
+        for (end, _) in path.iter().enumerate().filter(|(_, b)| **b == b'/') {
+            dirs.insert(path.get(..end).unwrap_or_default().to_vec());
         }
     }
     let gitlinks: HashSet<&[u8]> = index
@@ -441,21 +440,21 @@ pub(super) fn link_target(path: &Path) -> Result<Vec<u8>> {
 pub(super) fn stat_fields(entry: &mut IndexEntry, meta: &Metadata) {
     use std::os::unix::fs::MetadataExt;
     let time = |s: i64, n: i64| Timestamp {
-        seconds: s as u32,
-        nanos: n as u32,
+        seconds: stat_word(s.cast_unsigned()),
+        nanos: stat_word(n.cast_unsigned()),
     };
     entry.ctime = time(meta.ctime(), meta.ctime_nsec());
     entry.mtime = time(meta.mtime(), meta.mtime_nsec());
-    entry.dev = meta.dev() as u32;
-    entry.ino = meta.ino() as u32;
+    entry.dev = stat_word(meta.dev());
+    entry.ino = stat_word(meta.ino());
     entry.uid = meta.uid();
     entry.gid = meta.gid();
-    entry.size = meta.len() as u32;
+    entry.size = stat_word(meta.len());
 }
 
 #[cfg(not(unix))]
 pub(super) fn stat_fields(entry: &mut IndexEntry, meta: &Metadata) {
-    entry.size = meta.len() as u32;
+    entry.size = stat_word(meta.len());
     let _ = Timestamp::default();
 }
 
@@ -537,8 +536,9 @@ pub(super) fn put_entry(entries: &mut Entries, entry: IndexEntry) {
     let path = entry.path.clone();
     for (i, b) in path.iter().enumerate() {
         if *b == b'/' {
+            let folder = path.get(..i).unwrap_or_default();
             for stage in 0..=3 {
-                entries.remove(&(path[..i].to_vec(), stage));
+                entries.remove(&(folder.to_vec(), stage));
             }
         }
     }
@@ -633,7 +633,7 @@ fn beyond_symlink(git: &GitHome, text: &[u8]) -> Result<bool> {
         .enumerate()
         .filter(|(i, b)| **b == b'/' && *i > 0)
         .any(|(i, _)| {
-            std::fs::symlink_metadata(fs_path(root, &text[..i]))
+            std::fs::symlink_metadata(fs_path(root, text.get(..i).unwrap_or_default()))
                 .is_ok_and(|m| m.file_type().is_symlink())
         }))
 }
@@ -788,31 +788,34 @@ fn write_dir(
 ) -> Result<ObjectId> {
     let mut entries: Vec<TreeEntry> = Vec::new();
     let mut i = 0;
-    while i < items.len() {
-        let rest = &items[i].0[depth..];
+    while let Some(&(path, mode, id)) = items.get(i) {
+        let rest = path.get(depth..).unwrap_or_default();
         match rest.iter().position(|b| *b == b'/') {
             Some(slash) => {
-                let name = &rest[..slash];
+                let name = rest.get(..slash).unwrap_or_default();
                 let member = |p: &[u8]| {
                     p.get(depth..depth + slash) == Some(name) && p.get(depth + slash) == Some(&b'/')
                 };
-                let mut j = i;
-                while j < items.len() && member(items[j].0) {
-                    j += 1;
-                }
-                let id = write_dir(git, &items[i..j], depth + slash + 1)?;
+                let size = items
+                    .get(i..)
+                    .unwrap_or_default()
+                    .iter()
+                    .take_while(|item| member(item.0))
+                    .count();
+                let group = items.get(i..i + size).unwrap_or_default();
+                let id = write_dir(git, group, depth + slash + 1)?;
                 entries.push(TreeEntry {
                     mode: FileMode::Tree,
                     name: name.to_vec(),
                     id,
                 });
-                i = j;
+                i += size;
             }
             None => {
                 entries.push(TreeEntry {
-                    mode: items[i].1,
+                    mode,
                     name: rest.to_vec(),
-                    id: items[i].2,
+                    id,
                 });
                 i += 1;
             }
@@ -858,14 +861,14 @@ pub(super) fn parse_date(text: &str) -> Result<(i64, i32)> {
             return Ok((seconds, local_offset_minutes()));
         }
         if zone.len() == 5
-            && let (Some(sign), Ok(h), Ok(m)) = (
-                match zone.as_bytes()[0] {
-                    b'+' => Some(1),
-                    b'-' => Some(-1),
+            && let (Some(sign), Some(Ok(h)), Some(Ok(m))) = (
+                match zone.as_bytes().first() {
+                    Some(b'+') => Some(1),
+                    Some(b'-') => Some(-1),
                     _ => None,
                 },
-                zone[1..3].parse::<i32>(),
-                zone[3..5].parse::<i32>(),
+                zone.get(1..3).map(str::parse::<i32>),
+                zone.get(3..5).map(str::parse::<i32>),
             )
         {
             return Ok((seconds, sign * (h * 60 + m)));
@@ -957,7 +960,7 @@ pub(super) fn clean_bytes(text: &[u8]) -> Vec<u8> {
             .iter()
             .rposition(|b| !b.is_ascii_whitespace() && *b != 0x0b)
             .map_or(0, |i| i + 1);
-        let line = &line[..end];
+        let line = line.get(..end).unwrap_or_default();
         if line.is_empty() && lines.last().is_none_or(|l| l.is_empty()) {
             continue;
         }
@@ -1091,6 +1094,12 @@ pub(super) fn pending_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_date_zone_split_inside_a_character_is_refused() {
+        assert!(parse_date("100 +1\u{e9}2").is_err());
+        assert_eq!(parse_date("100 +0130").unwrap(), (100, 90));
+    }
 
     #[test]
     fn messages_get_git_whitespace_cleanup() {

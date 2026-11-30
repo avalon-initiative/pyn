@@ -16,7 +16,7 @@ pub(crate) trait Commits {
     fn find(&self, spec: &str) -> Option<ObjectId>;
     /// Server local-store sheets retain their existing width.
     fn abbreviate(&self, id: &ObjectId) -> Result<String> {
-        Ok(id.to_hex()[..7].to_string())
+        Ok(id.to_hex().chars().take(7).collect())
     }
     fn subject(&self, id: &ObjectId) -> Result<String>;
     /// The text after the id on a sheet line: the subject, or `rebase.instructionFormat` applied.
@@ -479,27 +479,33 @@ const HELP_ABORT: &str = "# However, if you remove everything, the rebase will b
 
 /// The command a `fixup!`, `amend!` (when `amend` is set) or `squash!` subject asks for, and the subject it names.
 fn fixup_target(subject: &str, amend: bool) -> Option<(Cmd, Flag, &str)> {
-    let strip = |s: &str| -> Option<(Cmd, Flag, usize)> {
+    fn strip(s: &str, amend: bool) -> Option<(Cmd, Flag, &str)> {
         for (prefix, cmd, flag) in [
             ("fixup! ", Cmd::Fixup, Flag::None),
             ("amend! ", Cmd::Fixup, Flag::Replace),
             ("squash! ", Cmd::Squash, Flag::None),
         ] {
-            if s.starts_with(prefix) && (amend || flag != Flag::Replace) {
-                return Some((cmd, flag, prefix.len()));
+            if let Some(rest) = s.strip_prefix(prefix)
+                && (amend || flag != Flag::Replace)
+            {
+                return Some((cmd, flag, rest));
             }
         }
         None
-    };
-    let (cmd, flag, len) = strip(subject)?;
-    let mut rest = subject[len..].trim_start();
-    while let Some((_, _, len)) = strip(rest) {
-        rest = rest[len..].trim_start();
+    }
+    let (cmd, flag, rest) = strip(subject, amend)?;
+    let mut rest = rest.trim_start();
+    while let Some((_, _, after)) = strip(rest, amend) {
+        rest = after.trim_start();
     }
     Some((cmd, flag, rest))
 }
 
 /// Moves each `fixup! <subject>` and `squash! <subject>` commit under the commit it names, as `--autosquash` does.
+#[allow(
+    clippy::indexing_slicing,
+    reason = "every index is below items.len(), the length of each table"
+)]
 pub(crate) fn autosquash(git: &dyn Commits, items: Vec<Item>, amend: bool) -> Result<Vec<Item>> {
     let subjects: Vec<String> = items
         .iter()

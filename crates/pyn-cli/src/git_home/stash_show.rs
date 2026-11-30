@@ -39,7 +39,7 @@ pub(super) fn show(git: &GitHome, args: ShowArgs) -> Result<()> {
     let all = Pathspec::default();
     let (mut old, mut new) = (Tree::new(), Tree::new());
     if !only_untracked {
-        let base = commit_tree(git, &stash.parents[0])?;
+        let base = commit_tree(git, &super::stash::stash_parent(&stash, 0)?)?;
         let changes = git.repo.diff_trees(Some(&base), Some(&stash.tree), &all)?;
         add_changes(git, &mut old, &mut new, &changes)?;
         if wants_harder(git, &args.format.build()) {

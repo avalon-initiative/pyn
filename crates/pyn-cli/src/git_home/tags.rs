@@ -84,7 +84,7 @@ pub(crate) fn list(repo: &Repo, patterns: &[String]) -> Result<()> {
         .map(|p| Glob::new(p).map(|g| g.compile_matcher()))
         .collect::<std::result::Result<_, _>>()?;
     for (full, _) in repo.refs().list(TAGS)? {
-        let name = &full[TAGS.len()..];
+        let name = full.strip_prefix(TAGS).unwrap_or(&full);
         if matchers.is_empty() || matchers.iter().any(|m| m.is_match(name)) {
             println!("{name}");
         }

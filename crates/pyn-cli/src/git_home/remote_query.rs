@@ -22,7 +22,6 @@ const HEADS: &str = "refs/heads/";
 struct Target {
     name: String,
     url: String,
-    urls: Vec<String>,
     push_urls: Vec<String>,
     specs: Vec<Refspec>,
 }
@@ -38,8 +37,7 @@ fn target(git: &GitHome, name: &str) -> Target {
     };
     Target {
         name: name.to_owned(),
-        url: or_name(&remote.urls)[0].clone(),
-        urls: or_name(&remote.urls),
+        url: remote.urls.first().map_or(name, String::as_str).to_owned(),
         push_urls: or_name(remote.push_targets()),
         specs: remote.fetch_specs(),
     }
@@ -141,16 +139,19 @@ fn rebase_verb(value: Option<&str>) -> Option<&'static str> {
 /// The local branches set up to pull from the remote, in git's columns.
 fn pull_lines(git: &GitHome, name: &str) -> Vec<String> {
     let config = git.config();
-    let rows: Vec<(String, Vec<String>, Option<&'static str>)> = branches_tracking(config, name)
+    type Row = (String, String, Vec<String>, Option<&'static str>);
+    let rows: Vec<Row> = branches_tracking(config, name)
         .into_iter()
         .filter_map(|b| {
-            let merge: Vec<String> = tracking(config, &b)
+            let mut merge = tracking(config, &b)
                 .merge
                 .iter()
                 .map(|m| m.strip_prefix(HEADS).unwrap_or(m).to_owned())
-                .collect();
+                .collect::<Vec<_>>()
+                .into_iter();
+            let first = merge.next()?;
             let verb = rebase_verb(config.get(&format!("branch.{b}.rebase")));
-            (!merge.is_empty()).then_some((b, merge, verb))
+            Some((b, first, merge.collect(), verb))
         })
         .collect();
     if rows.is_empty() {
@@ -162,21 +163,20 @@ fn pull_lines(git: &GitHome, name: &str) -> Vec<String> {
     } else {
         "  Local branches configured for 'git pull':"
     };
-    let pad = if rows.iter().any(|r| r.2.is_some()) {
+    let pad = if rows.iter().any(|r| r.3.is_some()) {
         " "
     } else {
         ""
     };
     let mut lines = vec![heading.to_owned()];
-    for (branch, merge, verb) in rows {
+    for (branch, first, rest, verb) in rows {
         match verb {
-            Some(verb) => lines.push(format!("    {branch:<width$} {verb} remote {}", merge[0])),
+            Some(verb) => lines.push(format!("    {branch:<width$} {verb} remote {first}")),
             None => {
                 lines.push(format!(
-                    "    {branch:<width$} {pad}merges with remote {}",
-                    merge[0]
+                    "    {branch:<width$} {pad}merges with remote {first}"
                 ));
-                for more in &merge[1..] {
+                for more in &rest {
                     lines.push(format!("    {:<width$} {pad}   and with remote {more}", ""));
                 }
             }
@@ -388,7 +388,7 @@ fn show_one(git: &GitHome, name: &str, no_query: bool) -> Result<()> {
     };
     let mut lines = vec![
         format!("* remote {name}"),
-        format!("  Fetch URL: {}", t.urls[0]),
+        format!("  Fetch URL: {}", t.url),
     ];
     lines.extend(t.push_urls.iter().map(|u| format!("  Push  URL: {u}")));
     let states: BTreeMap<String, Option<State>> = match &refs {

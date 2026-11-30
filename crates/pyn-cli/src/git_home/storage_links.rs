@@ -27,6 +27,12 @@ pub(super) struct RawEntry<'a> {
 }
 
 /// The entries of a tree body, or git's complaint about the first malformed one.
+/// The bytes before the first `sep` and those after it.
+fn cut(bytes: &[u8], sep: u8) -> Option<(&[u8], &[u8])> {
+    let mut parts = bytes.splitn(2, |b| *b == sep);
+    Some((parts.next()?, parts.next()?))
+}
+
 pub(super) fn tree_entries(
     alg: Algorithm,
     body: &[u8],
@@ -34,28 +40,19 @@ pub(super) fn tree_entries(
     let mut out = Vec::new();
     let mut rest = body;
     while !rest.is_empty() {
-        let sp = rest
-            .iter()
-            .position(|b| *b == b' ')
-            .ok_or("too-short tree object")?;
-        let mode = &rest[..sp];
+        let (mode, after) = cut(rest, b' ').ok_or("too-short tree object")?;
         if mode.is_empty() || !mode.iter().all(|b| (b'0'..=b'7').contains(b)) {
             return Err("malformed mode in tree entry");
         }
-        rest = &rest[sp + 1..];
-        let nul = rest
-            .iter()
-            .position(|b| *b == 0)
-            .ok_or("too-short tree object")?;
-        let name = &rest[..nul];
+        let (name, after) = cut(after, 0).ok_or("too-short tree object")?;
         if name.is_empty() {
             return Err("empty filename in tree entry");
         }
-        rest = &rest[nul + 1..];
-        let n = alg.digest_len();
-        let raw = rest.get(..n).ok_or("too-short tree object")?;
+        let (raw, after) = after
+            .split_at_checked(alg.digest_len())
+            .ok_or("too-short tree object")?;
         let id = ObjectId::from_bytes(alg, raw).map_err(|_| "too-short tree object")?;
-        rest = &rest[n..];
+        rest = after;
         out.push(RawEntry { mode, name, id });
     }
     Ok(out)

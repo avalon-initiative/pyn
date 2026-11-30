@@ -119,9 +119,13 @@ fn notes_refs(git: &GitHome) -> Result<Vec<String>> {
 fn glob(pattern: &[u8], text: &[u8]) -> bool {
     match pattern.split_first() {
         None => text.is_empty(),
-        Some((b'*', rest)) => (0..=text.len()).any(|i| glob(rest, &text[i..])),
-        Some((b'?', rest)) => !text.is_empty() && glob(rest, &text[1..]),
-        Some((c, rest)) => text.first() == Some(c) && glob(rest, &text[1..]),
+        Some((b'*', rest)) => {
+            (0..=text.len()).any(|i| glob(rest, text.get(i..).unwrap_or_default()))
+        }
+        Some((b'?', rest)) => text.split_first().is_some_and(|(_, t)| glob(rest, t)),
+        Some((c, rest)) => text
+            .split_first()
+            .is_some_and(|(t0, t)| t0 == c && glob(rest, t)),
     }
 }
 
@@ -139,36 +143,44 @@ fn read_notes(git: &GitHome, tree: &ObjectId, prefix: &str, out: &mut Notes) -> 
     Ok(())
 }
 
+type Fanned<'a> = (
+    Vec<(&'a str, &'a ObjectId)>,
+    BTreeMap<&'a str, Vec<(&'a String, &'a ObjectId)>>,
+);
+
+/// Splits notes at `depth` into files here and two-character folders; a name too short to split stays a file.
+fn fan_out<'a>(notes: &[(&'a String, &'a ObjectId)], depth: usize, split: bool) -> Fanned<'a> {
+    let (mut leaves, mut groups) = (Vec::new(), BTreeMap::<_, Vec<_>>::new());
+    for &(hex, blob) in notes {
+        match hex.get(depth * 2..depth * 2 + 2).filter(|_| split) {
+            Some(dir) => groups.entry(dir).or_default().push((hex, blob)),
+            None => leaves.push((hex.get(depth * 2..).unwrap_or(hex), blob)),
+        }
+    }
+    (leaves, groups)
+}
+
 fn write_level(
     git: &GitHome,
     notes: &[(&String, &ObjectId)],
     depth: usize,
     fanout: usize,
 ) -> Result<ObjectId> {
-    let mut entries: Vec<TreeEntry> = Vec::new();
-    if depth == fanout {
-        for (hex, blob) in notes {
-            entries.push(TreeEntry {
-                mode: FileMode::Regular,
-                name: hex.as_bytes()[depth * 2..].to_vec(),
-                id: **blob,
-            });
-        }
-    } else {
-        let mut groups: BTreeMap<&str, Vec<(&String, &ObjectId)>> = BTreeMap::new();
-        for n in notes {
-            groups
-                .entry(&n.0[depth * 2..depth * 2 + 2])
-                .or_default()
-                .push(*n);
-        }
-        for (dir, group) in groups {
-            entries.push(TreeEntry {
-                mode: FileMode::Tree,
-                name: dir.as_bytes().to_vec(),
-                id: write_level(git, &group, depth + 1, fanout)?,
-            });
-        }
+    let (leaves, groups) = fan_out(notes, depth, depth < fanout);
+    let mut entries: Vec<TreeEntry> = leaves
+        .into_iter()
+        .map(|(name, blob)| TreeEntry {
+            mode: FileMode::Regular,
+            name: name.as_bytes().to_vec(),
+            id: *blob,
+        })
+        .collect();
+    for (dir, group) in groups {
+        entries.push(TreeEntry {
+            mode: FileMode::Tree,
+            name: dir.as_bytes().to_vec(),
+            id: write_level(git, &group, depth + 1, fanout)?,
+        });
     }
     let body = encode_tree(git.algorithm(), &entries)?;
     Ok(git.repo.objects().write(Kind::Tree, &body)?)
@@ -270,4 +282,32 @@ pub(super) fn copy_notes(git: &GitHome, dir: &Path) -> Result<()> {
         copy_into(git, &name, &list, mode)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pyn_object::Algorithm;
+
+    #[test]
+    fn note_names_too_short_or_not_ascii_stay_files() {
+        let id = ObjectId::zero(Algorithm::Sha1);
+        let names = [
+            "abcd".to_string(),
+            "x".to_string(),
+            "\u{20ac}ab".to_string(),
+        ];
+        let notes: Vec<(&String, &ObjectId)> = names.iter().map(|n| (n, &id)).collect();
+        let (leaves, groups) = fan_out(&notes, 0, true);
+        assert_eq!(groups.keys().copied().collect::<Vec<_>>(), ["ab"]);
+        assert_eq!(
+            leaves.iter().map(|l| l.0).collect::<Vec<_>>(),
+            ["x", "\u{20ac}ab"]
+        );
+        let (leaves, _) = fan_out(&notes, 1, false);
+        assert_eq!(
+            leaves.iter().map(|l| l.0).collect::<Vec<_>>(),
+            ["cd", "x", "\u{20ac}ab"]
+        );
+    }
 }

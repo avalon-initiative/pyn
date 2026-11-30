@@ -60,15 +60,16 @@ fn header_time(raw: &[u8], who: &[u8]) -> i64 {
 pub(super) fn split_commit(git: &GitHome, raw: &[u8]) -> Option<Signed> {
     let name = header_name(git.algorithm());
     let (head, body) = match raw.windows(2).position(|w| w == b"\n\n") {
-        Some(at) => raw.split_at(at + 1),
-        None => (raw, &raw[raw.len()..]),
+        Some(at) => raw.split_at_checked(at + 1).unwrap_or((raw, &[])),
+        None => (raw, &[][..]),
     };
     let (mut payload, mut sig, mut inside) = (Vec::new(), Vec::new(), false);
     for line in head.split_inclusive(|b| *b == b'\n') {
         let first = line.starts_with(name) && line.get(name.len()) == Some(&b' ');
         if first || (inside && line.starts_with(b" ")) {
             inside = true;
-            sig.extend_from_slice(&line[if first { name.len() + 1 } else { 1 }..]);
+            let skip = if first { name.len() + 1 } else { 1 };
+            sig.extend_from_slice(line.get(skip..).unwrap_or_default());
         } else {
             inside = false;
             payload.extend_from_slice(line);
@@ -90,9 +91,10 @@ pub(super) fn split_tag(raw: &[u8]) -> Option<Signed> {
     let mut at = 0;
     for line in raw.split_inclusive(|b| *b == b'\n') {
         if MARKERS.iter().any(|(m, _)| line.starts_with(m)) {
+            let (payload, sig) = raw.split_at_checked(at)?;
             return Some(Signed {
-                payload: raw[..at].to_vec(),
-                sig: raw[at..].to_vec(),
+                payload: payload.to_vec(),
+                sig: sig.to_vec(),
                 when: header_time(raw, b"tagger "),
             });
         }
@@ -115,7 +117,10 @@ fn run(mut cmd: Command, input: &[u8]) -> std::io::Result<Output> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    let mut stdin = child.stdin.take().expect("piped");
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| std::io::Error::other("the child's standard input is not open"))?;
     let data = input.to_vec();
     let feeder = std::thread::spawn(move || stdin.write_all(&data));
     let out = child.wait_with_output()?;

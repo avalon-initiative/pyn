@@ -143,7 +143,7 @@ pub fn glob_map(src_pat: &str, dst_pat: &str, name: &str) -> Option<String> {
     if name.len() < pre.len() + post.len() || !name.starts_with(pre) || !name.ends_with(post) {
         return None;
     }
-    let middle = &name[pre.len()..name.len() - post.len()];
+    let middle = name.strip_prefix(pre)?.strip_suffix(post)?;
     Some(match dst_pat.split_once('*') {
         Some((dpre, dpost)) => format!("{dpre}{middle}{dpost}"),
         None => dst_pat.to_owned(),
@@ -252,12 +252,13 @@ impl Matcher<'_> {
                 _ => Ok(()),
             };
         }
-        let found = matching(&spec.src, self.local.refs.iter().map(|(n, _)| n.as_str()));
+        let found: Vec<&(String, ObjectId)> =
+            matching(&spec.src, self.local.refs.iter().map(|(n, _)| n.as_str()))
+                .into_iter()
+                .filter_map(|one| self.local.refs.iter().find(|(n, _)| n == one))
+                .collect();
         let (name, id, resolved): (String, ObjectId, Option<String>) = match found.as_slice() {
-            [one] => {
-                let id = self.local.refs.iter().find(|(n, _)| n == one).unwrap().1;
-                ((*one).to_owned(), id, Some((*one).to_owned()))
-            }
+            [(one, id)] => (one.clone(), *id, Some(one.clone())),
             [] => match (self.local.rev)(&spec.src) {
                 Some(id) => {
                     let head = (spec.src == "HEAD" || spec.src == "@")

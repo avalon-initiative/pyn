@@ -90,8 +90,7 @@ const RULES: [(&str, &str); 6] = [
 /// The shortest name for `full` that still names only it, as `--abbrev-ref` prints.
 pub(super) fn shorten_ref(git: &GitHome, full: &str, strict: bool) -> String {
     let exists = |name: &str| git.repo.refs().read(name).ok().flatten().is_some();
-    for i in (1..RULES.len()).rev() {
-        let (head, tail) = RULES[i];
+    for (i, (head, tail)) in RULES.iter().enumerate().skip(1).rev() {
         let Some(short) = full
             .strip_prefix(head)
             .and_then(|s| s.strip_suffix(tail))
@@ -100,9 +99,12 @@ pub(super) fn shorten_ref(git: &GitHome, full: &str, strict: bool) -> String {
             continue;
         };
         let limit = if strict { RULES.len() } else { i };
-        let clash = (0..limit)
-            .filter(|j| *j != i)
-            .any(|j| exists(&format!("{}{short}{}", RULES[j].0, RULES[j].1)));
+        let clash = RULES
+            .iter()
+            .take(limit)
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .any(|(_, (h, t))| exists(&format!("{h}{short}{t}")));
         if !clash {
             return short.to_string();
         }
@@ -131,13 +133,14 @@ impl Resolver<'_> {
             return self.index_entry(rest);
         }
         if let Some(at) = tree_colon(spec) {
-            let Some(tree) = self.rev_with(&spec[..at], grafts)? else {
+            let (rev, path) = spec.split_at_checked(at).unwrap_or((spec, ""));
+            let Some(tree) = self.rev_with(rev, grafts)? else {
                 return Ok(None);
             };
             let Some(tree) = peel(self.git, &tree, Some(Kind::Tree))? else {
                 return Ok(None);
             };
-            let path = self.join(&spec[at + 1..]);
+            let path = self.join(path.strip_prefix(':').unwrap_or(path));
             if path.is_empty() {
                 return Ok(Some(tree));
             }
@@ -173,7 +176,7 @@ impl Resolver<'_> {
 
     fn index_entry(&self, rest: &str) -> Result<Option<ObjectId>> {
         let (stage, path) = match rest.as_bytes() {
-            [d @ b'0'..=b'3', b':', ..] => (d - b'0', &rest[2..]),
+            [d @ b'0'..=b'3', b':', ..] => (d - b'0', rest.get(2..).unwrap_or_default()),
             _ => (0, rest),
         };
         if path.starts_with('/') || path.is_empty() {
@@ -201,21 +204,24 @@ impl Resolver<'_> {
         let Some(mut id) = self.base(base)? else {
             return Ok(None);
         };
-        while let Some(op) = ops.chars().next() {
-            ops = &ops[1..];
+        let mut chars = ops.chars();
+        while let Some(op) = chars.next() {
+            ops = chars.as_str();
             if op == '^'
                 && let Some(inner) = ops.strip_prefix('{')
             {
                 let Some(end) = inner.find('}') else {
                     return Ok(None);
                 };
-                let want = match &inner[..end] {
+                let (name, after) = inner.split_at(end);
+                let after = after.strip_prefix('}').unwrap_or(after);
+                let want = match name {
                     "" => None,
                     "object" => {
                         if kind_of(self.git, &id)?.is_none() {
                             return Ok(None);
                         }
-                        ops = &inner[end + 1..];
+                        chars = after.chars();
                         continue;
                     }
                     name => match Kind::from_name(name.as_bytes()) {
@@ -223,7 +229,7 @@ impl Resolver<'_> {
                         None => return Ok(None),
                     },
                 };
-                ops = &inner[end + 1..];
+                chars = after.chars();
                 match peel(self.git, &id, want)? {
                     Some(p) => id = p,
                     None => return Ok(None),
@@ -231,8 +237,9 @@ impl Resolver<'_> {
                 continue;
             }
             let digits = ops.find(|c: char| !c.is_ascii_digit()).unwrap_or(ops.len());
-            let n: Option<usize> = ops[..digits].parse().ok();
-            ops = &ops[digits..];
+            let (count, after) = ops.split_at(digits);
+            let n: Option<usize> = count.parse().ok();
+            chars = after.chars();
             let Some(commit) = peel(self.git, &id, Some(Kind::Commit))? else {
                 return Ok(None);
             };
@@ -284,14 +291,21 @@ impl Resolver<'_> {
     }
 }
 
+/// The index after the `}` closing the `@{` at `at`, or the end of `spec`.
+fn past_brace(spec: &str, at: usize) -> usize {
+    spec.get(at..)
+        .and_then(|rest| rest.find('}'))
+        .map_or(spec.len(), |e| at + e + 1)
+}
+
 /// Splits a revision at its first `~` or `^` outside an `@{...}`.
 fn split_base(spec: &str) -> (&str, &str) {
     let bytes = spec.as_bytes();
     let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
+    while let Some(b) = bytes.get(i) {
+        match b {
             b'@' if bytes.get(i + 1) == Some(&b'{') => {
-                i += spec[i..].find('}').map_or(bytes.len() - i, |e| e + 1);
+                i = past_brace(spec, i);
                 continue;
             }
             b'~' | b'^' => break,
@@ -306,10 +320,10 @@ fn split_base(spec: &str) -> (&str, &str) {
 pub(super) fn tree_colon(spec: &str) -> Option<usize> {
     let bytes = spec.as_bytes();
     let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
+    while let Some(b) = bytes.get(i) {
+        match b {
             b'@' if bytes.get(i + 1) == Some(&b'{') => {
-                i += spec[i..].find('}').map_or(bytes.len() - i, |e| e + 1);
+                i = past_brace(spec, i);
                 continue;
             }
             b':' => return (i > 0).then_some(i),
@@ -318,4 +332,51 @@ pub(super) fn tree_colon(spec: &str) -> Option<usize> {
         i += 1;
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pyn_object::{Commit, Signature, encode_tree};
+
+    #[test]
+    fn a_multibyte_character_after_a_step_names_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let dot = root.join(".git");
+        std::fs::create_dir_all(dot.join("objects")).unwrap();
+        std::fs::create_dir_all(dot.join("refs/heads")).unwrap();
+        std::fs::write(dot.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(dot.join("config"), "[core]\n").unwrap();
+        let git = GitHome::open_at(&root).unwrap();
+        let alg = git.algorithm();
+        let objects = git.repo.objects();
+        let tree = objects
+            .write(Kind::Tree, &encode_tree(alg, &[]).unwrap())
+            .unwrap();
+        let who = Signature {
+            name: b"a".to_vec(),
+            email: b"a@b".to_vec(),
+            time: 0,
+            offset_minutes: 0,
+        };
+        let commit = Commit {
+            tree,
+            parents: Vec::new(),
+            author: who.clone(),
+            committer: who,
+            extra_headers: Vec::new(),
+            message: b"m\n".to_vec(),
+        };
+        let id = objects
+            .write(Kind::Commit, &commit.encode(alg).unwrap())
+            .unwrap();
+        let resolver = Resolver {
+            git: &git,
+            prefix: b"",
+        };
+        assert_eq!(resolver.rev(&format!("{id}^0")).unwrap(), Some(id));
+        assert_eq!(resolver.rev(&format!("{id}^0\u{e9}")).unwrap(), None);
+        assert_eq!(resolver.rev(&format!("{id}^{{}}\u{e9}")).unwrap(), None);
+    }
 }

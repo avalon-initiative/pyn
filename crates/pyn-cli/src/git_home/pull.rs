@@ -303,24 +303,21 @@ struct Origin<'a> {
 fn title(found: &[&Candidate]) -> String {
     let mut origins: Vec<Origin> = Vec::new();
     for c in found {
-        let at = match origins.iter().position(|o| o.url == c.url) {
-            Some(at) => at,
-            None => {
-                origins.push(Origin {
-                    url: &c.url,
-                    head: false,
-                    items: Vec::new(),
-                });
-                origins.len() - 1
-            }
+        if !origins.iter().any(|o| o.url == c.url) {
+            origins.push(Origin {
+                url: &c.url,
+                head: false,
+                items: Vec::new(),
+            });
+        }
+        let Some(origin) = origins.iter_mut().find(|o| o.url == c.url) else {
+            continue;
         };
         match &c.what {
-            None => origins[at].head = true,
+            None => origin.head = true,
             Some(what) => {
                 let kind = if c.kind.is_empty() { "commit" } else { &c.kind };
-                origins[at]
-                    .items
-                    .push((kind.to_owned(), format!("'{what}'")));
+                origin.items.push((kind.to_owned(), format!("'{what}'")));
             }
         }
     }
@@ -641,14 +638,14 @@ fn pull_inner(git: &GitHome, args: PullArgs) -> Result<()> {
 
     let git = &git.reopen()?;
     let found = candidates(git)?;
-    if found.is_empty() {
+    let Some(candidate) = found.first() else {
         no_candidates(git, &args, branch);
-    }
+    };
     let Some(ours) = git.repo.head_commit()? else {
         if found.len() > 1 {
             die("Cannot merge multiple branches into empty head.");
         }
-        let theirs = peel(git, &found[0])?;
+        let theirs = peel(git, candidate)?;
         QUIET.store(true, Ordering::Relaxed);
         return initial_checkout(git, &theirs, "pull: initial pull");
     };
@@ -659,12 +656,11 @@ fn pull_inner(git: &GitHome, args: PullArgs) -> Result<()> {
     if several && how.stated && how.ff_only {
         die("Cannot fast-forward to multiple branches.");
     }
-    let candidate = &found[0];
-    let mut heads = Vec::new();
-    for c in &found {
+    let theirs = peel(git, candidate)?;
+    let mut heads = vec![theirs];
+    for c in found.iter().skip(1) {
         heads.push(peel(git, c)?);
     }
-    let theirs = heads[0];
     if let Rebase::On(mode) = rebase {
         let interactive = mode == PullMode::Interactive;
         if !interactive && git.is_ancestor(&theirs, &ours)? {
@@ -803,7 +799,7 @@ fn pull_inner(git: &GitHome, args: PullArgs) -> Result<()> {
         git,
         MergeArgs {
             source: Some(theirs.to_hex()),
-            more_sources: heads[1..].iter().map(ObjectId::to_hex).collect(),
+            more_sources: heads.iter().skip(1).map(ObjectId::to_hex).collect(),
             message: if own_message {
                 cfg.message.clone()
             } else {

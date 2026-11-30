@@ -140,7 +140,8 @@ pub(super) fn plan(
         Some((remote, src)) => (Some(remote), vec![src]),
         None => (None, vec![real]),
     };
-    let short = merges[0].strip_prefix(BRANCHES).unwrap_or(&merges[0]);
+    let merge = merges.first().map_or("", String::as_str);
+    let short = merge.strip_prefix(BRANCHES).unwrap_or(merge);
     if mode == Mode::Simple && short != new {
         return Ok(None);
     }

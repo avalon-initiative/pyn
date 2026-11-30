@@ -56,18 +56,15 @@ fn unescape(text: &[u8]) -> Vec<u8> {
 }
 
 fn under_any(set: &BTreeSet<Vec<u8>>, dir: &[u8]) -> bool {
-    let mut end = 0;
-    loop {
-        let stop = dir[end..].iter().position(|b| *b == b'/');
-        let prefix = &dir[..stop.map_or(dir.len(), |i| end + i)];
-        if set.contains(prefix) {
-            return true;
-        }
-        match stop {
-            Some(i) => end += i + 1,
-            None => return false,
-        }
-    }
+    set.contains(dir) || folders_above(dir).any(|prefix| set.contains(prefix))
+}
+
+/// Every proper prefix of `path` that ends before a `/`.
+fn folders_above(path: &[u8]) -> impl Iterator<Item = &[u8]> {
+    path.iter()
+        .enumerate()
+        .filter(|(_, b)| **b == b'/')
+        .filter_map(|(i, _)| path.get(..i))
 }
 
 impl Patterns {
@@ -117,18 +114,15 @@ impl Patterns {
                 let Some(slash) = path.iter().rposition(|b| *b == b'/') else {
                     return true;
                 };
-                let dir = &path[..slash];
+                let dir = path.get(..slash).unwrap_or_default();
                 parent.contains(dir) || under_any(recursive, dir)
             }
             Self::Rules(rules) => {
                 let mut state = false;
-                let mut end = 0;
-                while let Some(i) = path[end..].iter().position(|b| *b == b'/') {
-                    end += i;
-                    if let Some(hit) = verdict(rules, &path[..end], true, false) {
+                for folder in folders_above(path) {
+                    if let Some(hit) = verdict(rules, folder, true, false) {
                         state = hit;
                     }
-                    end += 1;
                 }
                 verdict(rules, path, false, false).unwrap_or(state)
             }
@@ -138,12 +132,7 @@ impl Patterns {
     fn cone_text(recursive: &BTreeSet<Vec<u8>>, parent: &BTreeSet<Vec<u8>>) -> Vec<u8> {
         let mut parents = parent.clone();
         for dir in recursive {
-            let mut end = 0;
-            while let Some(i) = dir[end..].iter().position(|b| *b == b'/') {
-                end += i;
-                parents.insert(dir[..end].to_vec());
-                end += 1;
-            }
+            parents.extend(folders_above(dir).map(<[u8]>::to_vec));
         }
         let mut out = DEFAULT_PATTERNS.as_bytes().to_vec();
         for dir in parents.iter().filter(|d| !under_any(recursive, d)) {
@@ -675,27 +664,23 @@ fn unquote(text: &[u8]) -> Vec<u8> {
         return text.to_vec();
     };
     let mut out = Vec::new();
-    let mut i = 0;
-    while i < inner.len() {
-        if inner[i] != b'\\' || i + 1 >= inner.len() {
-            out.push(inner[i]);
-            i += 1;
+    let mut rest = inner;
+    while let Some((&c, after)) = rest.split_first() {
+        rest = after;
+        let (b'\\', Some((&e, after))) = (c, rest.split_first()) else {
+            out.push(c);
             continue;
-        }
-        i += 1;
-        match inner[i] {
-            b'n' => out.push(b'\n'),
-            b't' => out.push(b'\t'),
-            b'0'..=b'3' if inner[i..].len() >= 3 => {
-                let v = inner[i..i + 3]
-                    .iter()
-                    .fold(0u32, |a, d| a * 8 + u32::from(d - b'0'));
-                out.push(v as u8);
-                i += 2;
+        };
+        rest = after;
+        match (e, rest) {
+            (b'n', _) => out.push(b'\n'),
+            (b't', _) => out.push(b'\t'),
+            (b'0'..=b'3', [d1 @ b'0'..=b'7', d2 @ b'0'..=b'7', after @ ..]) => {
+                out.push((e - b'0') * 64 + (d1 - b'0') * 8 + (d2 - b'0'));
+                rest = after;
             }
-            c => out.push(c),
+            _ => out.push(e),
         }
-        i += 1;
     }
     out
 }
@@ -747,4 +732,25 @@ pub(super) fn refuse_outside(outside: &[String]) -> bool {
     eprintln!("hint: * Disable or modify the sparsity rules.");
     eprintln!("hint: Disable this message with \"git config advice.updateSparsePath false\"");
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_quoted_path_with_a_bad_octal_escape_is_kept_literally() {
+        assert_eq!(unquote(b"\"a\\303\\251\""), "a\u{e9}".as_bytes());
+        assert_eq!(unquote(b"\"\\3!!\""), b"3!!");
+        assert_eq!(unquote(b"\"x\\\""), b"x\\");
+        assert_eq!(unquote(b"\"\\n\\q\""), b"\nq");
+    }
+
+    #[test]
+    fn folders_above_a_path_are_its_slash_prefixes() {
+        let got: Vec<&[u8]> = folders_above(b"a/b/c").collect();
+        assert_eq!(got, [&b"a"[..], b"a/b"]);
+        let set: BTreeSet<Vec<u8>> = [b"a/b".to_vec()].into();
+        assert!(under_any(&set, b"a/b/c") && under_any(&set, b"a/b") && !under_any(&set, b"a"));
+    }
 }

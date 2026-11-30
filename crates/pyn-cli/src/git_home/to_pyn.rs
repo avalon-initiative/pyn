@@ -78,8 +78,11 @@ fn rewrite_commit(body: &[u8], tree: &ObjectId, parents: &[ObjectId]) -> Vec<u8>
         }
         if in_headers && line.starts_with(b"tree ") {
             out.extend_from_slice(format!("tree {}\n", tree.to_hex()).as_bytes());
-        } else if in_headers && line.starts_with(b"parent ") {
-            out.extend_from_slice(format!("parent {}\n", parents[next].to_hex()).as_bytes());
+        } else if in_headers
+            && line.starts_with(b"parent ")
+            && let Some(parent) = parents.get(next)
+        {
+            out.extend_from_slice(format!("parent {}\n", parent.to_hex()).as_bytes());
             next += 1;
         } else {
             out.extend_from_slice(line);
@@ -111,6 +114,13 @@ fn unpushable(body: &[u8]) -> Option<String> {
         return Some("its message or a name is not UTF-8".to_string());
     }
     (!commit.message.ends_with(b"\n")).then(|| "its message is empty".to_string())
+}
+
+/// The new id the conversion gave `id`.
+fn converted(map: &HashMap<ObjectId, ObjectId>, id: &ObjectId) -> Result<ObjectId> {
+    map.get(id)
+        .copied()
+        .with_context(|| format!("object {id} was not converted"))
 }
 
 impl Rewrite {
@@ -165,21 +175,32 @@ impl Rewrite {
         let mapped = parse_tree(self.from, &object.data)?
             .into_iter()
             .map(|e| {
-                let new = if e.mode.is_tree() {
-                    self.trees[&e.id]
+                let map = if e.mode.is_tree() {
+                    &self.trees
                 } else {
-                    self.blobs[&e.id]
+                    &self.blobs
                 };
-                TreeEntry { id: new, ..e }
+                Ok(TreeEntry {
+                    id: converted(map, &e.id)?,
+                    ..e
+                })
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>>>()?;
         Ok(encode_tree(TARGET, &mapped)?)
     }
 
     fn commit_body(&self, git: &GitHome, id: &ObjectId) -> Result<Vec<u8>> {
         let (body, parsed) = read_commit(git, id)?;
-        let parents: Vec<ObjectId> = parsed.parents.iter().map(|p| self.commits[p]).collect();
-        Ok(rewrite_commit(&body, &self.trees[&parsed.tree], &parents))
+        let parents = parsed
+            .parents
+            .iter()
+            .map(|p| converted(&self.commits, p))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(rewrite_commit(
+            &body,
+            &converted(&self.trees, &parsed.tree)?,
+            &parents,
+        ))
     }
 }
 
@@ -220,9 +241,7 @@ fn analyse(git: &GitHome, tips: &[ObjectId]) -> Result<(Rewrite, Vec<ObjectId>)>
         let (_, parsed) = read_commit(git, id)?;
         let shown = id.to_hex();
         roots += usize::from(parsed.parents.is_empty());
-        if parsed.parents.len() > 2
-            || (parsed.parents.len() == 2 && parsed.parents[0] == parsed.parents[1])
-        {
+        if parsed.parents.len() > 2 || matches!(parsed.parents.as_slice(), [a, b] if a == b) {
             problems.add(format!("commit {shown} is a merge of {} parents; the server stores merges of two different commits", parsed.parents.len()));
         }
         let new_tree = rw.tree(git, &parsed.tree, &mut problems)?;
@@ -324,7 +343,7 @@ struct Pusher<'a> {
 
 impl Pusher<'_> {
     fn parents(&self, id: &ObjectId) -> &[ObjectId] {
-        &self.rw.parents[id]
+        self.rw.parents.get(id).map_or(&[], Vec::as_slice)
     }
 
     /// The first-parent chain ending at `tip`, oldest first: back to the first commit the server holds, or to the root.
@@ -366,7 +385,7 @@ impl Pusher<'_> {
         seen: &mut HashSet<ObjectId>,
         out: &mut Vec<(ObjectId, Vec<u8>)>,
     ) -> Result<()> {
-        let new = self.rw.trees[tree];
+        let new = converted(&self.rw.trees, tree)?;
         if self.sent_trees.contains(&new) || !seen.insert(new) {
             return Ok(());
         }
@@ -380,15 +399,13 @@ impl Pusher<'_> {
     }
 
     fn push_chain(&mut self, branch: &str, chain: &[ObjectId]) -> Result<()> {
-        let mut at = 0;
-        while at < chain.len() {
+        let mut rest = chain;
+        while let Some(first) = rest.first() {
             let (mut commits, mut trees, mut seen) = (Vec::new(), Vec::new(), HashSet::new());
             let (mut changes, mut bytes) = (0, 0);
-            while at < chain.len() && commits.len() < BATCH_COMMITS {
-                let id = &chain[at];
+            for id in rest.iter().take(BATCH_COMMITS) {
                 // the server accounts a merge against the commit before the push, so a push holding the root has none
-                let rooted =
-                    !commits.is_empty() && self.parents(&chain[at - commits.len()]).is_empty();
+                let rooted = !commits.is_empty() && self.parents(first).is_empty();
                 if rooted && self.parents(id).len() > 1 {
                     break;
                 }
@@ -396,19 +413,22 @@ impl Pusher<'_> {
                 let tree = read_commit(self.git, id)?.1.tree;
                 self.new_trees(&tree, &mut seen, &mut trees)?;
                 let body = self.rw.commit_body(self.git, id)?;
-                let size: usize =
-                    body.len() + trees[before..].iter().map(|(_, b)| b.len()).sum::<usize>();
-                let step = self.rw.changes[id];
+                let size: usize = body.len()
+                    + trees
+                        .iter()
+                        .skip(before)
+                        .map(|(_, b)| b.len())
+                        .sum::<usize>();
+                let step = self.rw.changes.get(id).copied().unwrap_or(0);
                 if !commits.is_empty()
                     && (changes + step > BATCH_CHANGES || bytes + size > BATCH_BYTES)
                 {
                     trees.truncate(before);
                     break;
                 }
-                commits.push((self.rw.commits[id], body));
+                commits.push((converted(&self.rw.commits, id)?, body));
                 changes += step;
                 bytes += size;
-                at += 1;
             }
             let encode = |(id, body): &(ObjectId, Vec<u8>)| api::PushObject {
                 id: id.to_hex(),
@@ -437,8 +457,9 @@ impl Pusher<'_> {
                 );
             }
             self.sent_trees.extend(trees.iter().map(|(id, _)| *id));
-            self.known
-                .extend(chain[at - commits.len()..at].iter().copied());
+            let (sent, after) = rest.split_at_checked(commits.len()).unwrap_or((rest, &[]));
+            self.known.extend(sent.iter().copied());
+            rest = after;
         }
         Ok(())
     }
@@ -623,9 +644,12 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     let names = name_branches(&heads, &current);
     let tips: Vec<ObjectId> = heads.values().copied().collect();
     let (rw, order) = analyse(&git, &tips)?;
-    let tip_tree = read_commit(&git, &heads[&current])?.1.tree;
+    let current_tip = heads
+        .get(&current)
+        .with_context(|| format!("branch '{current}' is not under refs/heads"))?;
+    let tip_tree = read_commit(&git, current_tip)?.1.tree;
     let tracked = git.repo.flatten(Some(&tip_tree), &Pathspec::default())?;
-    warn_lfs_in_commit(&git, &heads[&current])?;
+    warn_lfs_in_commit(&git, current_tip)?;
 
     let local_policy = std::fs::read(root.join(POLICY_PATH)).ok();
     let tracked_policy = tracked.contains_key(POLICY_PATH.as_bytes());
@@ -721,13 +745,15 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             )
         });
         for (local, server) in ordered {
-            let tip = &heads[local];
+            let tip = heads
+                .get(local)
+                .with_context(|| format!("branch '{local}' is not under refs/heads"))?;
             let is_default = server == branch::DEFAULT_BRANCH;
             let chain = pusher.ready_chain(tip, is_default)?;
             if chain.is_empty() {
                 let body = api::CreateBranchRequest {
                     name: server.clone(),
-                    start: Some(rw.commits[tip].to_hex()),
+                    start: Some(converted(&rw.commits, tip)?.to_hex()),
                 };
                 api.send(
                     api.request(Method::POST, &api.repo_route("/branches")?)
@@ -753,7 +779,10 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             .map(|b| (b.name, b.commit))
             .collect();
         for (local, server) in &names {
-            let want = rw.commits[&heads[local]].to_hex();
+            let tip = heads
+                .get(local)
+                .with_context(|| format!("branch '{local}' is not under refs/heads"))?;
+            let want = converted(&rw.commits, tip)?.to_hex();
             let got = on_server.get(server).cloned().flatten();
             if got.as_deref() != Some(want.as_str()) && !tracked_policy {
                 bail!(
@@ -783,14 +812,15 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             .context("the history is on the server, but its policy was not accepted; the folder was not changed")?;
     }
 
-    let workspace_branch = names[&current].clone();
+    let workspace_branch = names.get(&current).unwrap_or(&current).clone();
     let blob_of = |path: &str| -> Option<String> {
         if path == POLICY_PATH {
             return policy.as_ref().map(|b| hash_of(b));
         }
         tracked
             .get(path.as_bytes())
-            .map(|e| rw.blobs[&e.id].to_hex())
+            .and_then(|e| rw.blobs.get(&e.id))
+            .map(ObjectId::to_hex)
     };
     finish(
         &backend,
@@ -932,6 +962,13 @@ mod tests {
         assert!(
             text.contains("gpgsig -----BEGIN\n parent 9999\n -----END\n\nmessage\nparent 4444\n")
         );
+    }
+
+    #[test]
+    fn more_parent_lines_than_parsed_parents_are_kept() {
+        let old = b"tree 1111\nparent 2222\nparent 3333\nauthor A <a@x> 1 +0000\n\nm\n";
+        let text = String::from_utf8(rewrite_commit(old, &id('a'), &[id('b')])).unwrap();
+        assert!(text.contains(&format!("parent {}\nparent 3333\n", id('b'))));
     }
 
     #[test]

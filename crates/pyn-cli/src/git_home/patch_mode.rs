@@ -569,7 +569,9 @@ fn choose(
         &mode.wording,
         &mut Terminal { git },
         &mut |d, io| {
-            let mut c = pending.next().expect("a choice for every file");
+            let Some(mut c) = pending.next() else {
+                return;
+            };
             for (item, used) in d.items.iter().zip(&d.uses) {
                 if *used == Use::Yes {
                     match item {

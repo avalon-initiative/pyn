@@ -162,7 +162,7 @@ fn ancestors(path: &[u8]) -> Vec<&[u8]> {
     path.iter()
         .enumerate()
         .filter(|(_, b)| **b == b'/')
-        .map(|(i, _)| &path[..i])
+        .filter_map(|(i, _)| path.get(..i))
         .collect()
 }
 

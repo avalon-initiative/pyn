@@ -193,17 +193,23 @@ fn anonymize(url: &str) -> String {
     let Some(at) = url.find('@') else {
         return url.to_owned();
     };
-    let anon = |keep: usize| format!("{}{}", &url[..keep], &url[at + 1..]);
+    let anon = |keep: usize| {
+        let (head, tail) = (url.get(..keep), url.get(at + 1..));
+        format!("{}{}", head.unwrap_or_default(), tail.unwrap_or_default())
+    };
     match url.find("://") {
         None => {
-            if url[at..].contains(':') && !url.starts_with('/') {
+            if url.get(at..).is_some_and(|rest| rest.contains(':')) && !url.starts_with('/') {
                 anon(0)
             } else {
                 url.to_owned()
             }
         }
         Some(scheme) => {
-            let slash = url[scheme + 3..].find('/').map(|i| i + scheme + 3);
+            let slash = url
+                .get(scheme + 3..)
+                .and_then(|rest| rest.find('/'))
+                .map(|i| i + scheme + 3);
             if slash.is_some_and(|s| s < at) {
                 url.to_owned()
             } else {
@@ -329,23 +335,23 @@ fn default_spec(git: &GitHome, target: &Target, branch: Option<&str>, mode: &str
                 target.shown
             );
         }
-        if merge.len() != 1 {
+        let [merge] = merge.as_slice() else {
             bail!("The current branch {b} has multiple upstream branches, refusing to push.");
-        }
+        };
         if triangular {
             bail!(
                 "You are pushing to remote '{}', which is not the upstream of\nyour current branch '{b}', without telling me what to push\nto update which remote branch.",
                 target.shown
             );
         }
-        if simple && merge[0] != format!("refs/heads/{b}") {
+        if simple && *merge != format!("refs/heads/{b}") {
             bail!(
                 "The upstream branch of your current branch does not match\nthe name of your current branch.  To push to the upstream branch\non the remote, use\n\n    pyn push {r} HEAD:{m}\n\nTo push to the branch of the same name on the remote, use\n\n    pyn push {r} HEAD\n\nTo choose either option permanently, see push.default in 'pyn config'.\n",
                 r = target.shown,
-                m = merge[0]
+                m = merge
             );
         }
-        Ok(Spec::parse(&format!("refs/heads/{b}:{}", merge[0])))
+        Ok(Spec::parse(&format!("refs/heads/{b}:{merge}")))
     };
     match mode {
         "nothing" => {

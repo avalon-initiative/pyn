@@ -160,11 +160,10 @@ fn block(
         _ => Vec::new(),
     };
     text.push_str(":\n");
-    for (mark, id) in lines.into_iter().take(if limit < 0 {
-        usize::MAX
-    } else {
-        limit as usize
-    }) {
+    for (mark, id) in lines
+        .into_iter()
+        .take(usize::try_from(limit).unwrap_or(usize::MAX))
+    {
         let message = child.repo.commit(&id)?.message;
         let subject = String::from_utf8_lossy(&message);
         let subject = subject.lines().next().unwrap_or("");
@@ -196,31 +195,31 @@ fn ordered(
     left: Vec<ObjectId>,
     right: Vec<ObjectId>,
 ) -> Result<Vec<(char, ObjectId)>> {
-    let sides = [('<', left), ('>', right)];
-    let mut next = [0usize; 2];
-    let mut queued: Vec<(i64, u64, usize)> = Vec::new();
-    let mut seq = 0;
-    let time = |side: usize, at: usize| -> Result<i64> {
-        Ok(child.repo.commit(&sides[side].1[at])?.committer.time)
-    };
-    for (side, (_, ids)) in sides.iter().enumerate() {
-        if !ids.is_empty() {
-            queued.push((time(side, 0)?, seq, side));
+    type Head = Option<(i64, u64, ObjectId)>;
+    let time = |id: &ObjectId| -> Result<i64> { Ok(child.repo.commit(id)?.committer.time) };
+    let mut sides: [(char, std::vec::IntoIter<ObjectId>, Head); 2] = [
+        ('<', left.into_iter(), None),
+        ('>', right.into_iter(), None),
+    ];
+    let mut seq = 0u64;
+    for (_, ids, head) in &mut sides {
+        if let Some(id) = ids.next() {
+            *head = Some((time(&id)?, seq, id));
             seq += 1;
         }
     }
     let mut out = Vec::new();
-    while let Some(best) = queued
-        .iter()
-        .enumerate()
-        .min_by_key(|(_, (t, s, _))| (std::cmp::Reverse(*t), *s))
-        .map(|(i, _)| i)
+    while let Some((mark, ids, head)) = sides
+        .iter_mut()
+        .filter(|s| s.2.is_some())
+        .min_by_key(|s| s.2.map(|(t, q, _)| (std::cmp::Reverse(t), q)))
     {
-        let (_, _, side) = queued.remove(best);
-        out.push((sides[side].0, sides[side].1[next[side]]));
-        next[side] += 1;
-        if next[side] < sides[side].1.len() {
-            queued.push((time(side, next[side])?, seq, side));
+        let Some((_, _, id)) = head.take() else {
+            break;
+        };
+        out.push((*mark, id));
+        if let Some(next) = ids.next() {
+            *head = Some((time(&next)?, seq, next));
             seq += 1;
         }
     }

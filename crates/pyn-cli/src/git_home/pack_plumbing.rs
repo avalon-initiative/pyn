@@ -150,8 +150,9 @@ fn read_ids(git: &GitHome, args: &PackObjectsArgs) -> Result<Vec<ObjectId>> {
 }
 
 pub(super) fn pack_objects(git: &GitHome, args: PackObjectsArgs) -> Result<()> {
+    const USAGE: &str = "usage: pyn pack-objects (--stdout | <base-name>) [options]";
     if args.stdout == args.base_name.is_some() {
-        bail!("usage: pyn pack-objects (--stdout | <base-name>) [options]");
+        bail!(USAGE);
     }
     let db = git.repo.git().objects()?;
     let mut ids = read_ids(git, &args)?;
@@ -183,7 +184,9 @@ pub(super) fn pack_objects(git: &GitHome, args: PackObjectsArgs) -> Result<()> {
     let Some(name) = db.write_packfile(&items, &options)? else {
         return Ok(());
     };
-    let base = args.base_name.expect("checked above");
+    let Some(base) = args.base_name else {
+        bail!(USAGE);
+    };
     let from = db.dir().join("pack").join(format!("pack-{name}"));
     let to = PathBuf::from(format!("{base}-{name}"));
     if from != to {

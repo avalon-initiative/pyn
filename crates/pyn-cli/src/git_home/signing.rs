@@ -176,7 +176,10 @@ impl Signer {
             .stderr(Stdio::piped())
             .spawn()
             .with_context(|| format!("cannot run {} to sign the data", self.program))?;
-        let mut stdin = child.stdin.take().expect("piped");
+        let mut stdin = child
+            .stdin
+            .take()
+            .with_context(|| format!("cannot write to {}", self.program))?;
         let data = payload.to_vec();
         let feeder = std::thread::spawn(move || stdin.write_all(&data));
         let out = child.wait_with_output()?;

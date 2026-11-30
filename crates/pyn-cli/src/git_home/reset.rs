@@ -59,14 +59,14 @@ fn split(git: &GitHome, cwd: &Path, args: &ResetArgs) -> Result<(Option<String>,
         list.push("--".into());
         list.extend(args.paths.iter().cloned());
     }
-    let Some(first) = list.first() else {
+    let Some((first, after)) = list.split_first() else {
         return Ok((None, Vec::new()));
     };
     if first == "--" {
-        return Ok((None, list[1..].to_vec()));
+        return Ok((None, after.to_vec()));
     }
-    if list.get(1).is_some_and(|s| s == "--") {
-        return Ok((Some(first.clone()), list[2..].to_vec()));
+    if let Some((_, paths)) = after.split_first().filter(|(dash, _)| *dash == "--") {
+        return Ok((Some(first.clone()), paths.to_vec()));
     }
     if git.repo.resolve(first).is_ok() {
         if exists(git, cwd, first) {
@@ -76,7 +76,7 @@ fn split(git: &GitHome, cwd: &Path, args: &ResetArgs) -> Result<(Option<String>,
                  'pyn <command> [<revision>...] -- [<file>...]'"
             );
         }
-        return Ok((Some(first.clone()), list[1..].to_vec()));
+        return Ok((Some(first.clone()), after.to_vec()));
     }
     if !exists(git, cwd, first) {
         bail!(
