@@ -1,6 +1,6 @@
 //! The second factor at sign-in and the fresh check before sensitive actions.
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use pyn_proto as api;
 
 use crate::client::{Api, ApiError};
@@ -47,7 +47,7 @@ pub fn login(api: &Api, username: &str, password: &str) -> Result<api::CreatedTo
             Err(e) => return Err(e),
         }
     }
-    unreachable!("the last attempt returns")
+    bail!("the second factor was not accepted")
 }
 
 /// Passes the second factor again so the credential may do sensitive actions for a while.
@@ -67,5 +67,5 @@ pub fn fresh_check(api: &Api) -> Result<()> {
             Err(e) => return Err(e),
         }
     }
-    unreachable!("the last attempt returns")
+    bail!("the second factor was not accepted")
 }

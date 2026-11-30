@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use globset::{Glob, GlobSet, GlobSetBuilder};
-use pyn_object::{Algorithm, Kind};
+use pyn_object::Kind;
 use pyn_proto as api;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -125,9 +125,7 @@ pub struct Workspace {
 
 /// The git blob id of `bytes` as the server computes it.
 pub fn hash_of(bytes: &[u8]) -> String {
-    pyn_object::hash_object(Algorithm::Sha256, Kind::Blob, bytes)
-        .expect("hashing a whole buffer cannot fail")
-        .to_hex()
+    hex::encode(pyn_object::hash_object_sha256(Kind::Blob, bytes))
 }
 
 impl FileState {

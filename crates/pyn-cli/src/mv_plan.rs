@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use clap::Args;
 use pyn_gitwork::fs_path;
 
@@ -60,11 +60,13 @@ fn base(path: &[u8]) -> &[u8] {
 fn parent(path: &[u8]) -> &[u8] {
     path.iter()
         .rposition(|b| *b == b'/')
-        .map_or(&[][..], |i| &path[..i])
+        .and_then(|i| path.get(..i))
+        .unwrap_or_default()
 }
 
 fn under(path: &[u8], dir: &[u8]) -> bool {
-    path.len() > dir.len() && path.starts_with(dir) && path[dir.len()] == b'/'
+    path.strip_prefix(dir)
+        .is_some_and(|rest| rest.first() == Some(&b'/'))
 }
 
 fn below<'a>(set: &'a BTreeSet<Vec<u8>>, dir: &[u8]) -> impl Iterator<Item = &'a Vec<u8>> {
@@ -95,7 +97,10 @@ impl World<'_> {
                 return Err("can not move directory into itself");
             }
             let moving: Vec<_> = below(self.tracked, src)
-                .map(|f| (f.clone(), join(dst, &f[src.len() + 1..])))
+                .filter_map(|f| {
+                    let inner = f.strip_prefix(src)?.strip_prefix(b"/".as_slice())?;
+                    Some((f.clone(), join(dst, inner)))
+                })
                 .collect();
             if below(self.unmerged, src).next().is_some() {
                 return Err("conflicted");
@@ -147,7 +152,9 @@ pub fn plan(
     args: &MvArgs,
     named: &[Named],
 ) -> Result<Vec<Pair>> {
-    let (dst, srcs) = named.split_last().expect("at least two paths");
+    let (dst, srcs) = named
+        .split_last()
+        .context("mv needs a source and a destination")?;
     let dst_bytes = dst.1.as_bytes();
     let dst_dir = is_dir(root, dst_bytes);
     let into = srcs.len() > 1 || dst_dir;

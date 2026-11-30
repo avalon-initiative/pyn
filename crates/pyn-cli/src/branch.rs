@@ -755,15 +755,8 @@ pub fn checkout_command(
     };
     match before.as_slice() {
         [] => bail!("missing branch name; see `pyn branch`"),
-        [target] if found.is_some() => {
-            let (store, found) = (store.as_ref().expect("found needs a store"), found.as_ref());
-            crate::local_switch::go(
-                backend,
-                ws,
-                store,
-                (target, found.expect("checked")),
-                (force, false),
-            )
+        [target] if let (Some(store), Some(found)) = (store.as_ref(), found.as_ref()) => {
+            crate::local_switch::go(backend, ws, store, (target, found), (force, false))
         }
         [target] if store.is_none() && find(api, target)?.is_some() => {
             go(backend, api, ws, target, force)
@@ -773,11 +766,10 @@ pub fn checkout_command(
         }
         [target] if matches!(target.as_str(), "HEAD" | "@") && store.is_some() => Ok(()),
         [target]
-            if store
+            if let Some(store) = store
                 .as_ref()
-                .is_some_and(|s| crate::local_switch::resolve(s, ws, target).is_ok()) =>
+                .filter(|s| crate::local_switch::resolve(s, ws, target).is_ok()) =>
         {
-            let store = store.as_ref().expect("checked");
             crate::local_switch::detach(backend, ws, store, target, force)
         }
         [target] if snapshot::parse_commit(target).is_some() => bail!(
@@ -1050,11 +1042,16 @@ fn restore_paths(
     for path in &chosen {
         let (entry, revision) = match &snap {
             Some(s) => {
-                let w = s.iter().find(|e| &e.path == path).expect("chosen from it");
+                let w = s
+                    .iter()
+                    .find(|e| &e.path == path)
+                    .with_context(|| format!("{path} is not in the snapshot"))?;
                 (file_entry(w, &locks), w.revision)
             }
             None => {
-                let k = &state[path];
+                let k = state
+                    .get(path)
+                    .with_context(|| format!("{path} is not tracked"))?;
                 let mode = if k.mode == "exclusive" {
                     api::Mode::Exclusive
                 } else {

@@ -171,12 +171,18 @@ pub fn expiry(
 ) -> Result<(Option<DateTime<Utc>>, bool)> {
     if let Some(d) = days {
         ensure!(d > 0, "--expires-days must be positive");
-        return Ok((Some(now + Duration::days(d)), false));
+        let at = Duration::try_days(d)
+            .and_then(|d| now.checked_add_signed(d))
+            .context("--expires-days is too far ahead")?;
+        return Ok((Some(at), false));
     }
     if let Some(text) = date {
         let day = NaiveDate::parse_from_str(text, "%Y-%m-%d")
             .with_context(|| format!("--expires {text:?} must be a date like 2027-01-31"))?;
-        let at = day.and_hms_opt(23, 59, 59).unwrap().and_utc();
+        let at = day
+            .and_hms_opt(23, 59, 59)
+            .context("the end of the day is a valid time")?
+            .and_utc();
         ensure!(at > now, "--expires {text} is in the past");
         return Ok((Some(at), false));
     }
@@ -259,6 +265,8 @@ mod tests {
         assert!(expiry(None, Some("2026-01-31"), false, now).is_err());
         assert!(expiry(None, Some("soon"), false, now).is_err());
         assert!(expiry(Some(0), None, false, now).is_err());
+        assert!(expiry(Some(i64::MAX), None, false, now).is_err());
+        assert!(expiry(Some(1 << 40), None, false, now).is_err());
     }
 
     #[test]

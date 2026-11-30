@@ -43,7 +43,13 @@ pub struct Policy {
 impl Policy {
     /// The policy of a repository that has no policy file: everything exclusive.
     pub fn none() -> Self {
-        Self::build(File::default()).expect("the empty policy is valid")
+        Self {
+            default: api::Mode::Exclusive,
+            exclusive_read_only: None,
+            exact: HashMap::new(),
+            dirs: Vec::new(),
+            globs: Vec::new(),
+        }
     }
 
     pub fn parse(text: &str) -> Option<Self> {

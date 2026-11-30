@@ -93,23 +93,28 @@ fn build_level(files: &[(&[u8], Entry)], out: &mut Trees, depth: usize) -> Resul
         );
     }
     let mut entries = Vec::new();
-    let mut i = 0;
-    while i < files.len() {
-        let (path, leaf) = files[i];
-        let Some(at) = path.iter().position(|b| *b == b'/') else {
+    let mut rest = files;
+    while let Some(&(path, leaf)) = rest.first() {
+        let mut parts = path.splitn(2, |b| *b == b'/');
+        let (Some(dir), Some(_)) = (parts.next(), parts.next()) else {
             entries.push(TreeEntry {
                 mode: leaf.mode,
                 name: path.to_vec(),
                 id: leaf.id,
             });
-            i += 1;
+            rest = rest.get(1..).unwrap_or_default();
             continue;
         };
-        let dir = &path[..at];
         let mut group = Vec::new();
-        while i < files.len() && files[i].0.starts_with(dir) && files[i].0.get(at) == Some(&b'/') {
-            group.push((&files[i].0[at + 1..], files[i].1));
-            i += 1;
+        while let Some(&(path, leaf)) = rest.first() {
+            let Some(inner) = path
+                .strip_prefix(dir)
+                .and_then(|p| p.strip_prefix(b"/".as_slice()))
+            else {
+                break;
+            };
+            group.push((inner, leaf));
+            rest = rest.get(1..).unwrap_or_default();
         }
         entries.push(TreeEntry {
             mode: FileMode::Tree,
@@ -259,7 +264,9 @@ impl LocalStore {
             pending.insert(id, c);
         }
         for id in oldest_first(&pending)? {
-            self.store_commit(remote, &pending[&id])?;
+            if let Some(c) = pending.get(&id) {
+                self.store_commit(remote, c)?;
+            }
         }
         self.move_refs(branch, &tip)
     }
@@ -397,7 +404,7 @@ impl LocalStore {
 /// Parents before children, among the commits in `pending`.
 fn oldest_first(pending: &HashMap<ObjectId, api::Commit>) -> Result<Vec<ObjectId>> {
     let mut starts: Vec<&ObjectId> = pending.keys().collect();
-    starts.sort_by_key(|id| (pending[id].created_at, id.to_hex()));
+    starts.sort_by_key(|id| (pending.get(*id).map(|c| c.created_at), id.to_hex()));
     let mut order = Vec::new();
     let mut done = HashSet::new();
     for start in starts {
@@ -591,7 +598,8 @@ mod tests {
                 .map(|_| {
                     let n = self.0.get() + 1;
                     self.0.set(n);
-                    let mut c = commit(None, &[("a", "x")], &[("a", "x", false)], n as i64);
+                    let at = i64::try_from(n).unwrap();
+                    let mut c = commit(None, &[("a", "x")], &[("a", "x", false)], at);
                     c.id = format!("{n:064x}");
                     c
                 })
@@ -602,13 +610,13 @@ mod tests {
             })
         }
         fn fetch_commit(&self, _: &str) -> Result<api::Commit> {
-            unreachable!("every commit arrives in a page")
+            bail!("every commit arrives in a page")
         }
         fn fetch_snapshot(&self, _: &str) -> Result<Vec<api::SnapshotEntry>> {
-            unreachable!()
+            bail!("no snapshots")
         }
         fn fetch_object(&self, _: &str) -> Result<Vec<u8>> {
-            unreachable!()
+            bail!("no objects")
         }
     }
 

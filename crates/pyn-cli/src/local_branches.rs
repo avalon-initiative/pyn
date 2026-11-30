@@ -68,7 +68,7 @@ impl LocalStore {
             .refs()
             .list(HEADS)?
             .into_iter()
-            .map(|(n, id)| (n[HEADS.len()..].to_owned(), id))
+            .filter_map(|(n, id)| Some((n.strip_prefix(HEADS)?.to_owned(), id)))
             .filter(|(n, _)| n != DETACHED)
             .collect())
     }
@@ -80,7 +80,7 @@ impl LocalStore {
             .refs()
             .list(REMOTES)?
             .into_iter()
-            .map(|(n, id)| (n[REMOTES.len()..].to_owned(), id))
+            .filter_map(|(n, id)| Some((n.strip_prefix(REMOTES)?.to_owned(), id)))
             .collect())
     }
 

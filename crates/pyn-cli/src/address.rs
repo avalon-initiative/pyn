@@ -86,10 +86,7 @@ pub enum Kind {
 
 /// `host:path`: a colon before the first slash, with no scheme.
 pub fn is_scp_like(text: &str) -> bool {
-    match text.find([':', '/']) {
-        Some(i) => text.as_bytes()[i] == b':' && i > 0,
-        None => false,
-    }
+    matches!(text.find([':', '/']), Some(i) if i > 0 && text.as_bytes().get(i) == Some(&b':'))
 }
 
 pub fn kind(text: &str) -> Result<Kind> {

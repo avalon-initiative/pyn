@@ -26,8 +26,10 @@ pub fn prompt(
 ) -> Result<Settings> {
     let mut settings = current.clone();
     let server = current.server.as_deref().unwrap_or(DEFAULT_SERVER);
-    let answer = ask(input, out, "Server URL", Some(server))?.expect("has a default");
-    settings.server = Some(crate::address::normalize_server(&answer)?);
+    let answer = ask(input, out, "Server URL", Some(server))?;
+    settings.server = Some(crate::address::normalize_server(
+        answer.as_deref().unwrap_or(server),
+    )?);
     settings.user = ask(
         input,
         out,

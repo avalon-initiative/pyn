@@ -325,24 +325,20 @@ fn who(i: &api::PublicIdentity) -> &str {
 }
 
 fn short(id: &str) -> &str {
-    &id[..id.len().min(10)]
+    id.get(..10).unwrap_or(id)
 }
 
-fn list(api: &Api, cmd: PrCommand) -> Result<()> {
-    let PrCommand::List {
-        state,
-        author,
-        base,
-        head,
-        limit,
-    } = cmd
-    else {
-        unreachable!("only list reaches here");
-    };
+/// `(author, base, head)` filter the list.
+fn list(
+    api: &Api,
+    state: &str,
+    (author, base, head): (Option<String>, Option<String>, Option<String>),
+    limit: usize,
+) -> Result<()> {
     let mut query: Vec<(&str, String)> = vec![("limit", limit.clamp(1, 100).to_string())];
-    match state.as_str() {
+    match state {
         "all" => {}
-        "open" | "merged" | "closed" => query.push(("state", state.clone())),
+        "open" | "merged" | "closed" => query.push(("state", state.to_string())),
         other => bail!("unknown state {other:?}: use open, merged, closed or all"),
     }
     for (k, v) in [("author", author), ("base", base), ("head", head)] {
@@ -511,7 +507,13 @@ pub fn pr_command(backend: &dyn Backend, cmd: PrCommand) -> Result<()> {
                 p.summary.number, p.summary.head, p.summary.base
             );
         }
-        PrCommand::List { .. } => list(api, cmd)?,
+        PrCommand::List {
+            state,
+            author,
+            base,
+            head,
+            limit,
+        } => list(api, &state, (author, base, head), limit)?,
         PrCommand::Show { number, commits } => show(api, number, commits)?,
         PrCommand::Merge {
             number,
@@ -729,4 +731,16 @@ pub fn pr_command(backend: &dyn Backend, cmd: PrCommand) -> Result<()> {
         } => rule(api, approvals, dismiss_stale, block_on_changes)?,
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_ids_from_the_server_never_split_a_character() {
+        assert_eq!(short("0123456789abcdef"), "0123456789");
+        assert_eq!(short("abc"), "abc");
+        assert_eq!(short("aéééééé"), "aéééééé");
+    }
 }

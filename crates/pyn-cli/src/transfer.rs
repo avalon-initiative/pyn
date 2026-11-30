@@ -57,17 +57,18 @@ fn pieces_of(file: &mut impl Read, len: u64) -> Result<(Vec<Piece>, String)> {
             if n == 0 {
                 eof = true;
             } else {
-                buf.extend_from_slice(&block[..n]);
+                buf.extend_from_slice(block.get(..n).context("a read past its buffer")?);
             }
         }
         let cut = cut_point(&buf);
-        whole.update(&buf[..cut])?;
+        let piece = buf.get(..cut).context("a chunk cut past its buffer")?;
+        whole.update(piece)?;
         pieces.push(Piece {
             offset,
             len: cut,
-            hash: hex::encode(Sha256::digest(&buf[..cut])),
+            hash: hex::encode(Sha256::digest(piece)),
         });
-        offset += cut as u64;
+        offset = offset.saturating_add(u64::try_from(cut)?);
         buf.drain(..cut);
     }
     Ok((pieces, whole.finish()?.to_hex()))
@@ -113,10 +114,14 @@ fn upload_pieces(
 
 /// Uploads the chunks of `bytes` the server lacks and returns every chunk's digest in order, for an assembly.
 pub fn upload_chunks(api: &Api, bytes: &[u8]) -> Result<(Vec<String>, String)> {
-    let (pieces, id) = pieces_of(&mut &bytes[..], bytes.len() as u64)?;
+    let (pieces, id) = pieces_of(&mut &bytes[..], u64::try_from(bytes.len())?)?;
     upload_pieces(api, &pieces, |piece| {
-        let at = piece.offset as usize;
-        Ok(bytes[at..at + piece.len].to_vec())
+        let at = usize::try_from(piece.offset)?;
+        let piece = at
+            .checked_add(piece.len)
+            .and_then(|end| bytes.get(at..end))
+            .context("a chunk outside the content")?;
+        Ok(piece.to_vec())
     })?;
     Ok((pieces.into_iter().map(|p| p.hash).collect(), id))
 }
@@ -126,8 +131,8 @@ pub fn upload_chunks(api: &Api, bytes: &[u8]) -> Result<(Vec<String>, String)> {
 pub fn upload_file(api: &Api, path: &Path) -> Result<String> {
     let mut file = File::open(path).with_context(|| format!("reading {}", path.display()))?;
     let len = file.metadata()?.len();
-    if len as usize <= SMALL_OBJECT {
-        let mut bytes = Vec::with_capacity(len as usize);
+    if let Some(small) = usize::try_from(len).ok().filter(|&l| l <= SMALL_OBJECT) {
+        let mut bytes = Vec::with_capacity(small);
         file.read_to_end(&mut bytes)?;
         let expected = hash_of(&bytes);
         let stored = put_bytes(api, "/objects", bytes)?;
@@ -196,7 +201,7 @@ fn hash_file(path: &Path) -> Result<String> {
         if n == 0 {
             return Ok(hasher.finish()?.to_hex());
         }
-        hasher.update(&buf[..n])?;
+        hasher.update(buf.get(..n).context("a read past its buffer")?)?;
     }
 }
 

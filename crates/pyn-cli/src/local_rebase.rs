@@ -343,7 +343,12 @@ fn start(
         items = todo::with_exec(items, &args.exec);
     }
     if args.interactive {
-        let span = format!("{}..{}", &upstream.to_hex()[..7], &tip.to_hex()[..7]);
+        let (upstream, tip) = (upstream.to_hex(), tip.to_hex());
+        let span = format!(
+            "{}..{}",
+            upstream.get(..7).unwrap_or(&upstream),
+            tip.get(..7).unwrap_or(&tip)
+        );
         let text = todo::editor_text(&names, &items, &span, &base)?;
         let edited = edit_sheet(ws, &text)?;
         items = todo::parse(&names, &todo::stripspace(&edited), false)

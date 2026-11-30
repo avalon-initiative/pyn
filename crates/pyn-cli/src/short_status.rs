@@ -149,8 +149,8 @@ pub(crate) fn relative(prefix: &[u8], path: &[u8]) -> Vec<u8> {
     };
     let (from, to) = (split(prefix), split(trimmed));
     let common = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
-    let mut out = b"../".repeat(from.len() - common);
-    let rest = to[common..].join(&b'/');
+    let mut out = b"../".repeat(from.len().saturating_sub(common));
+    let rest = to.get(common..).unwrap_or_default().join(&b'/');
     if rest.is_empty() {
         if out.is_empty() {
             out.extend_from_slice(b"./");

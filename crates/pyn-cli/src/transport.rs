@@ -51,9 +51,9 @@ impl Call {
         match serde_json::to_value(pairs) {
             Ok(serde_json::Value::Array(items)) => {
                 for item in items {
-                    match item {
-                        serde_json::Value::Array(kv) if kv.len() == 2 => {
-                            self.query.push((scalar(&kv[0]), scalar(&kv[1])));
+                    match &item {
+                        serde_json::Value::Array(kv) if let [k, v] = kv.as_slice() => {
+                            self.query.push((scalar(k), scalar(v)));
                         }
                         _ => self.encode_error = Some("query pairs must be (key, value)".into()),
                     }
@@ -152,7 +152,7 @@ impl Reply {
     fn json_capped<T: DeserializeOwned>(mut self, max: u64) -> Result<T> {
         let mut bytes = Vec::new();
         (&mut self.body)
-            .take(max + 1)
+            .take(max.saturating_add(1))
             .read_to_end(&mut bytes)
             .context("reading the response body")?;
         if bytes.len() as u64 > max {
