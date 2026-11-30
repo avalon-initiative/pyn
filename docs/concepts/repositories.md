@@ -566,6 +566,7 @@ more; `--json` prints the page.
 | `GET /v1/repos/{owner}/{name}/me` | who you are and what you may do there |
 | `GET /v1/repos/{owner}/{name}/{tree,summary}` | [folder listing and summary](browsing.md) |
 | `/v1/repos/{owner}/{name}/{locks,files,content,checkout,release,checkin,changesets,restore,force-unlock,audit,objects,history}` | the file and lock operations |
+| `GET /v1/owners/{owner}/locks`, `POST /v1/owners/{owner}/force-unlock` | locks across an owner's repositories, filtered and paged, and their forced removal; see [across an owner's repositories](README.md#across-an-owners-repositories) |
 | `/v1/repos/{owner}/{name}/{commits,commits/{commit},snapshot}` | [commits and snapshots](commits.md) |
 | `/v1/repos/{owner}/{name}/{members,roles,invites,users,teams,base-role}` | who has access ([base role](access.md#base-role)) |
 

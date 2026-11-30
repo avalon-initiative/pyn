@@ -28,6 +28,10 @@ use crate::webhook::OutboxEvent;
 mod activity;
 mod forks;
 mod icon;
+mod owner_locks;
+pub use owner_locks::{
+    ExpiringWithin, ForcedReleases, OwnerLock, OwnerLockFilter, OwnerLockRefusal,
+};
 mod stars;
 pub use stars::StarState;
 mod visible;

@@ -112,12 +112,12 @@ In the order `pyn --help` lists them.
 | [`key`](key.md) | Link SSH public keys to your account. |
 | [`invite`](invite.md) | Create, list and revoke invitations. |
 | [`user`](user.md) | Add accounts to the current repository (needs manage_users). |
-| [`locks`](locks.md) | List live locks in the repository, or with --mine yours in every repository. |
+| [`locks`](locks.md) | List live locks in the repository, with --mine yours in every repository, or with --all those across an owner's repositories (--repo then takes a repository name to narrow to). |
 | [`files`](files.md) | List files with their mode, head revision and lock. |
 | [`ls`](ls.md) | List a folder of the repository (the root by default) with each entry's mode, last change and lock. |
 | [`summary`](summary.md) | Show the repository summary: counts, locks and recent activity. |
 | [`lock`](lock.md) | Take the lock on exclusive files, each on its own; with --renew, extend the leases of locks you already hold. |
-| [`unlock`](unlock.md) | Give up your locks without committing; with --force, remove someone else's (needs force_unlock and a reason). |
+| [`unlock`](unlock.md) | Give up your locks without committing; with --force, remove someone else's (needs force_unlock and a reason). With --force --all, remove the locks the filters select across an owner's repositories, after confirming. |
 | [`edit`](edit.md) | Make a read-only exclusive file writable for offline work, without the server and without taking a lock. |
 | [`add`](add.md) | Stage changes for the next commit: paths, folders or `.`. An exclusive path needs your lock only to publish. |
 | [`rm`](rm.md) | Remove files from the work tree and stage the removal (`--cached` keeps the files). Exclusive paths need your lock. |

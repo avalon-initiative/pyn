@@ -58,6 +58,7 @@ mod migrate;
 mod mv_plan;
 mod no_index;
 mod org_settings;
+mod owner_locks;
 mod packed;
 mod pathspec;
 mod policy;
@@ -119,6 +120,9 @@ struct Cli {
     /// The repository as owner/name; falls back to the workspace's setting, then your user setting.
     #[arg(long, env = "PYN_REPO", global = true)]
     repo: Option<String>,
+    /// `--repo` as typed on the command line, not taken from `PYN_REPO`.
+    #[arg(skip)]
+    repo_typed: Option<String>,
     /// Machine-readable output for whoami, version --check, status, branch, log, locks, lock, unlock, files, ls, summary, activity and admin access-session; see docs/cli-json.md.
     #[arg(long, global = true)]
     json: bool,
@@ -449,10 +453,16 @@ enum Identity {
 
 #[derive(Subcommand)]
 enum Locking {
-    /// List live locks in the repository, or with --mine yours in every repository.
+    /// List live locks in the repository, with --mine yours in every repository, or with --all those across an owner's
+    /// repositories (--repo then takes a repository name to narrow to).
     Locks {
         #[arg(long)]
         mine: bool,
+        /// Every repository of a user or organization that you can read.
+        #[arg(long, conflicts_with_all = ["mine", "watch"])]
+        all: bool,
+        #[command(flatten)]
+        filters: owner_locks::Filters,
         /// Keep running and print a line per lock change (with --json, one document per line).
         #[arg(long, conflicts_with = "mine")]
         watch: bool,
@@ -493,8 +503,9 @@ enum Locking {
         renew: bool,
     },
     /// Give up your locks without committing; with --force, remove someone else's (needs force_unlock and a reason).
+    /// With --force --all, remove the locks the filters select across an owner's repositories, after confirming.
     Unlock {
-        #[arg(required = true)]
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
         paths: Vec<String>,
         /// Remove another user's lock instead of giving up your own.
         #[arg(long, requires = "reason")]
@@ -502,6 +513,14 @@ enum Locking {
         /// Why the lock is removed; recorded in the audit log.
         #[arg(long, requires = "force")]
         reason: Option<String>,
+        /// Every repository of a user or organization where you hold force_unlock; --repo then takes a name.
+        #[arg(long, requires = "force")]
+        all: bool,
+        #[command(flatten)]
+        filters: owner_locks::Filters,
+        /// With --all, remove without asking.
+        #[arg(long, requires = "all")]
+        yes: bool,
     },
     /// Make a read-only exclusive file writable for offline work, without the server and without taking a lock.
     Edit {
@@ -1427,6 +1446,9 @@ fn parse_cli(args: Vec<std::ffi::OsString>) -> Result<Cli, clap::Error> {
     let mut cli = Cli::from_arg_matches(&matches)?;
     // A set but empty PYN_TOKEN means no token, so the saved sign-in applies.
     cli.token = cli.token.filter(|t| !t.is_empty());
+    if matches.value_source("repo") == Some(clap::parser::ValueSource::CommandLine) {
+        cli.repo_typed = cli.repo.clone();
+    }
     if let Command::Branching(Branching::Merge(merge)) = &mut cli.command
         && let Some(("merge", sub)) = matches.subcommand()
     {
@@ -2169,6 +2191,7 @@ fn run(cli: Cli) -> Result<()> {
         Some(s) => Some(s.repo.clone()),
         None => resolve(cli.repo, mine.repo.as_ref(), yours.repo.as_ref(), None),
     };
+    let repo_flag = cli.repo_typed;
     let base = server.trim_end_matches('/').to_string();
     let token = credentials::token_for(cli.token, &base)?;
     if matches!(cli.command, Command::Accounts(Accounts::Login { .. })) {
@@ -2504,6 +2527,9 @@ fn run(cli: Cli) -> Result<()> {
             limits::usage(backend.pyn_server("usage")?, owner)?
         }
         Command::Accounts(Accounts::Team(cmd)) => team_command(backend.pyn_server("team")?, cmd)?,
+        Command::Locking(Locking::Locks {
+            all: true, filters, ..
+        }) => owner_locks::list(backend.pyn_server("locks")?, &filters, repo_flag.as_deref())?,
         Command::Locking(Locking::Locks { mine: true, .. }) => {
             let api = backend.pyn_server("locks")?;
             let locks: Vec<api::MyLock> = api.send(api.get("/v1/me/locks"))?.json()?;
@@ -3620,6 +3646,19 @@ fn run(cli: Cli) -> Result<()> {
                 Ok(())
             })?;
         }
+        Command::Locking(Locking::Unlock {
+            all: true,
+            reason: Some(reason),
+            filters,
+            yes,
+            ..
+        }) => owner_locks::force_release(
+            backend.pyn_server("unlock")?,
+            &filters,
+            repo_flag.as_deref(),
+            &reason,
+            yes,
+        )?,
         Command::Locking(Locking::Unlock {
             paths,
             reason: Some(reason),

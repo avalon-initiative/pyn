@@ -57,6 +57,7 @@ mod openapi;
 mod orgs;
 mod outbox_events;
 mod outsiders;
+mod owner_locks;
 mod passkeys;
 mod profiles;
 mod push;

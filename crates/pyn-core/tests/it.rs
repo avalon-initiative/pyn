@@ -32,6 +32,7 @@ mod object_store_memory;
 mod objects;
 mod org_invitations;
 mod organizations;
+mod owner_locks;
 mod passkeys;
 mod policy;
 mod profiles;

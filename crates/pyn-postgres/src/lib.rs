@@ -1546,6 +1546,27 @@ impl MetadataStore for PgMetadataStore {
             .collect()
     }
 
+    async fn list_locks_in_namespace(
+        &self,
+        namespace: &UserId,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<(RepoId, Lock)>> {
+        let rows = sqlx::query(
+            "SELECT l.repo, l.path, l.owner, l.acquired_at, l.expires_at FROM locks l
+             JOIN repositories r ON r.id = l.repo
+             WHERE r.owner = $1 AND l.expires_at > COALESCE($2, now())
+             ORDER BY l.repo COLLATE \"C\", l.path COLLATE \"C\"",
+        )
+        .bind(namespace.as_str())
+        .bind(self.bound_now(now))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.iter()
+            .map(|r| Ok((RepoId::new(r.get::<String, _>("repo")), lock_from(r)?)))
+            .collect()
+    }
+
     async fn head_revision(&self, repo: &RepoId, path: &RepoPath) -> Result<Option<Revision>> {
         let row = sqlx::query(
             "SELECT id, path, content, author, message, created_at, restored_from, mode, changeset, commit_no, hash, previous_hash, content_v1, commit_id, file_mode, author_name, author_email, author_offset, hash_version, base_id, deleted FROM revisions

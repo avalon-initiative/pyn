@@ -11,7 +11,7 @@ flag (`pyn locks --json`, `pyn --json locks`) and works against a pyn server; on
 server and repository selection are unchanged (`--server`, `--token`, `--repo`, `PYN_SERVER`, `PYN_TOKEN`, `PYN_REPO`, the
 workspace and user config), so an integration inherits the user's sign-in.
 
-Supported: `whoami`, `version --check`, `status`, `branch` (the list form), `log`, `locks` (and `--mine`, and `--watch`, which prints one document per line: see below), `lock` (and `--renew`), `unlock` (and `--force`), `files`, `ls`, `summary`, `activity` and `admin access-session start|end|list`. Any other
+Supported: `whoami`, `version --check`, `status`, `branch` (the list form), `log`, `locks` (and `--mine`, `--all`, and `--watch`, which prints one document per line: see below), `lock` (and `--renew`), `unlock` (and `--force`, and `--force --all`), `files`, `ls`, `summary`, `activity` and `admin access-session start|end|list`. Any other
 command with `--json` is a usage error (exit 129). `status --json` cannot be combined with `--short`, `--porcelain` or `-b`.
 
 Every command's arguments and options are in the [CLI reference](cli/README.md).
@@ -32,10 +32,12 @@ field here means what it means there. Shapes are provisional until the first rel
 | `version --check` | `{"version", "update": UpdateStatus}` (see [below](#version---check)) |
 | `locks` | `{"version", "locks": [Lock]}` |
 | `locks --mine` | `{"version", "locks": [MyLock]}` |
+| `locks --all` | `{"version", "locks": [OwnerLock]}` (every page) |
 | `lock <path>` | `{"version", "lock": Lock}` (one path: `lock` and `unlock` with several paths refuse `--json` with exit 129), plus the fields of [a copy edited on an older revision](#lock-on-a-copy-edited-on-an-older-revision) |
 | `lock --renew [<path>...]` | `{"version", "renewed": [Lock], "at_limit": [Lock]}` (`at_limit`: locks left as they were because they already end at the policy's [lease cap](concepts/pyn-toml.md#lease-cap); only when no path is named) |
 | `unlock <path>` | `{"version", "unlocked": path}` |
 | `unlock --force <path> --reason ...` | `{"version", "removed": Lock}` (the lock that was removed) |
+| `unlock --force --all --reason ...` | `{"version", "result": {released: [OwnerLock], refused: [{owner, name, path, code, message}]}}` (exit 1 when any is refused) |
 | `files` | `{"version", "files": [FileEntry]}` |
 | `ls [path] [--ref <ref>]` | `{"version", "path", "entries": [TreeEntry], "ref": ReadRef}` |
 | `summary` | `{"version", "summary": RepoSummary}` |
@@ -47,7 +49,7 @@ field here means what it means there. Shapes are provisional until the first rel
 | `activity` | `{"version", "entries": [RecentActivity], "next_before": id or null}` |
 
 `Lock` is `{path, owner, acquired_at, expires_at}`, only `{path}` in a public repository where the caller has no role
-(the server leaves the rest out; text output shows the holder as `someone`); `MyLock` adds `name` (the repository) next to `owner`. `FileEntry` is
+(the server leaves the rest out; text output shows the holder as `someone`); `MyLock` adds `name` (the repository) next to `owner`. `OwnerLock` is `{owner, name, lock: Lock}`, `owner` and `name` naming the repository. `FileEntry` is
 `{path, mode, revision, file_mode, lock}` with `mode` `shared` or `exclusive`, `revision` null when the path has none yet
 and `lock` null when unlocked. `TreeEntry` is `{name, path, kind, mode, last_change, lock}`. `AccessSessionInfo` is `{id, admin, user, reason, notes, started_at, expires_at, ended_at, state, reached: [{method, route, target, refused, count, first_at, last_at}]}`. `RepoSummary` is
 `{default_branch, branch_count, files, exclusive_files, shared_files, updated_at, locks, activity}`. `RecentActivity` is

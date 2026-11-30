@@ -1100,6 +1100,24 @@ impl MetadataStore for MemoryMetadataStore {
         Ok(out)
     }
 
+    async fn list_locks_in_namespace(
+        &self,
+        namespace: &UserId,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<(RepoId, Lock)>> {
+        let st = self.state.locked();
+        let mut out: Vec<(RepoId, Lock)> = st
+            .locks
+            .iter()
+            .filter(|((r, _), l)| {
+                live(l, now) && st.repos.get(r).is_some_and(|rec| &rec.owner == namespace)
+            })
+            .map(|((r, _), l)| (r.clone(), l.clone()))
+            .collect();
+        out.sort_by(|a, b| (&a.0, &a.1.path).cmp(&(&b.0, &b.1.path)));
+        Ok(out)
+    }
+
     async fn head_revision(&self, repo: &RepoId, path: &RepoPath) -> Result<Option<Revision>> {
         let st = self.state.locked();
         Ok(st

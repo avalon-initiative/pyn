@@ -444,7 +444,7 @@ fn confirm_over_locks(api: &Api, number: u64, over_locks: bool) -> Result<()> {
     bail!("not merged; to merge over the locks, run `pyn pr merge {number} --over-locks`")
 }
 
-fn ask(question: &str, input: &mut impl BufRead, out: &mut impl Write) -> Result<bool> {
+pub(crate) fn ask(question: &str, input: &mut impl BufRead, out: &mut impl Write) -> Result<bool> {
     write!(out, "{question}")?;
     out.flush()?;
     let mut line = String::new();

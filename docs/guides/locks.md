@@ -82,6 +82,17 @@ pyn unlock --force --reason "Ana is away until Monday" Content/Maps/Arena.umap
 
 You see `removed <holder>'s lock on <path>`. The reason is recorded in the audit log.
 
+To find and clear locks across a whole organization (someone left, or is on leave):
+
+```bash
+pyn locks --all --owner studio --holder ana --older-than 2d
+pyn unlock --force --all --owner studio --holder ana --reason "Ana left the team"
+```
+
+The second command lists what it would remove and asks first. Each lock is removed in its own repository, with the
+reason in that repository's audit log; one you may not remove is reported and the others still go. See
+[across an owner's repositories](../concepts/README.md#across-an-owners-repositories).
+
 ## Related
 
 - [Exclusive files and locks](../concepts/README.md#exclusive-files-and-locks), [leases and renewal](../concepts/README.md#leases-and-renewal)

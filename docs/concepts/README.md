@@ -99,6 +99,36 @@ unlocks. An administrator can always remove a lock with a forced unlock.
 Locks expire, but sometimes one has to be removed at once. `pyn unlock --force --reason "..." <path>` removes someone else's live
 lock. It needs the `force_unlock` permission, and the reason is mandatory because it is recorded.
 
+### Across an owner's repositories
+
+Abandoned locks (the holder is away, or left) are found across every repository of a user or organization at once
+(provisional):
+
+- `GET /v1/owners/{owner}/locks` lists the live locks in the owner's repositories the caller can read and the credential
+  covers, each `{owner, name, lock}`, ordered by `owner/name` then path and paged
+  (`?limit=`, default 50, maximum 200; `?after=owner/name/path`, answering `{locks, next_after}`, with `next_after` null on
+  the last page and a malformed cursor `400 invalid_request`). Filters, all optional and combined: `holder`,
+  `repo` (a repository name of the owner), `older_than_minutes` (held at least that long), `expiring_within_minutes` (the
+  lease ends within that long) or `expiring=true` (within the `lock.expiring` lead, `PYN_LOCK_EXPIRING_MINUTES`, 30
+  minutes when that is 0). In a public repository where the caller has no role a lock carries only its path, as
+  everywhere ([visibility](repositories.md#visibility)); a holder or time filter leaves such repositories out, since
+  filtering on hidden fields would reveal them. An unknown owner lists nothing.
+- `POST /v1/owners/{owner}/force-unlock` with `{reason, holder?, repo?, older_than_minutes?, expiring_within_minutes?,
+  expiring?}` removes what the same filters select, in the repositories where the caller holds a role. A reason and at
+  least one filter are required (`400 invalid_request`). **Each lock is removed on its own**: it is recorded in its own
+  repository's audit log with the reason, exactly as a single forced unlock, and raises `lock.forced`. A lock is refused,
+  and reported in `refused` with `{owner, name, path, code, message}`, when the caller lacks `force_unlock` in its
+  repository (or a token lacks `locks` admin there): `forbidden`; or when it was released or lapsed before it was reached:
+  `not_locked`. A refusal never stops or undoes the others, so the answer `{released, refused}` lists every lock removed
+  and every one left. Like a single forced unlock, it stays open while the owner is frozen.
+
+On the command line, `pyn locks --all [--owner OWNER] [--holder USER] [--expiring [4h]] [--older-than 2d] [--repo NAME]`
+prints `REPOSITORY`, `HOLDER`, `ACQUIRED`, `EXPIRES` and `PATH` across every page (durations take `m`, `h`, `d` or `w`;
+`--expiring` alone uses the server's lead; the owner defaults to the current repository's, then the signed-in account).
+`pyn unlock --force --all --reason "..." [same filters]` shows the locks it would remove and asks first on a terminal
+(`--yes` skips the question and is required otherwise), then prints each removal and each refusal, failing when any lock
+was not removed.
+
 The audit log is an append-only record of lock, revision and access events: checkout, release, checkin, delete, restore, force unlock,
 member added, role changed, role permissions changed, token created, token revoked, repository created, updated and deleted, and a [version stranded](pyn-toml.md#stranded-versions) by a policy change, each with who, when, the path and a short detail (for a force unlock, whose lock was removed and why). `pyn audit` shows it
 newest first and can filter by path, user and action; it needs the `view_audit` permission. A commit message in a detail shows as its subject. Events are never changed or

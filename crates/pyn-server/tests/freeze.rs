@@ -538,6 +538,7 @@ const UPLOADS: [&str; 2] = ["put_object", "put_chunk"];
 const EXEMPT: &[(&str, &str)] = &[
     ("release", "releasing a lock continues"),
     ("force_unlock", "removing a lock continues"),
+    ("owner_force_unlock", "removing a lock continues"),
     ("fetch", "a read"),
     ("fetch_packed", "a read"),
     ("preview_merge", "a read"),
