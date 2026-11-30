@@ -39,11 +39,13 @@ again. Every user, organization and repository therefore also has an `id`, gener
 never derived from the name, unchanged by a rename and never issued again after a delete. `RepoInfo` carries `id` and `owner_id`;
 see [events](events.md#stable-ids) for the format and for how integrations should key their data.
 
-**Reserved names.** `_`, `-`, `about`, `admin`, `api`, `assets`, `explore`, `healthz`, `help`, `login`, `logout`, `new`,
-`notifications`, `openapi`, `orgs`, `pricing`, `readyz`, `register`, `search`, `settings`, `signup`, `static`, `user`, `users` and
-`v1` cannot be a user name or an organization name, because the web app and the API use them as routes. The answer is
-`400 reserved_name`. (A repository name cannot be `-` either, since it must start with a letter or digit, which is what
-lets the web app keep `/:owner/-/...` for organization pages.)
+**Reserved names.** `_`, `-`, `about`, `admin`, `api`, `assets`, `contact`, `enterprise`, `explore`, `features`, `healthz`,
+`help`, `login`, `logout`, `new`, `notifications`, `openapi`, `orgs`, `pricing`, `privacy`, `readyz`, `register`, `search`,
+`security`, `settings`, `signup`, `static`, `status`, `terms`, `user`, `users` and `v1` cannot be a user name or an organization
+name, because the web app and the API use them as routes, and a build may add public pages (pricing, contact, status, legal
+pages) at them. Accounts that already hold one of the later additions keep it; only new names are refused. The answer is `400
+reserved_name`. (A repository name cannot be `-` either, since it must start with a letter or digit, which is what lets the web
+app keep `/:owner/-/...` for organization pages.)
 
 ### Renamed owners and address redirects
 
