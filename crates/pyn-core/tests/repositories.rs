@@ -272,22 +272,31 @@ async fn listing_shows_the_repositories_you_belong_to() {
             .collect()
     };
     assert_eq!(
-        names(w.repos.list(&alice, None).await.unwrap()),
+        names(w.repos.list(&alice, None, None, 200).await.unwrap().0),
         ["alice/one:admin", "alice/two:admin"]
     );
     assert_eq!(
-        names(w.repos.list(&bob, None).await.unwrap()),
+        names(w.repos.list(&bob, None, None, 200).await.unwrap().0),
         ["alice/one:reader", "bob/three:admin"]
     );
     assert_eq!(
-        names(w.repos.list(&bob, Some(&user("bob"))).await.unwrap()),
+        names(
+            w.repos
+                .list(&bob, Some(&user("bob")), None, 200)
+                .await
+                .unwrap()
+                .0
+        ),
         ["bob/three:admin"]
     );
     let dev = Identity {
         user: user("dev"),
         credential: Credential::Unrestricted,
     };
-    assert_eq!(w.repos.list(&dev, None).await.unwrap().len(), 3);
+    assert_eq!(
+        w.repos.list(&dev, None, None, 200).await.unwrap().0.len(),
+        3
+    );
 }
 
 #[tokio::test]
@@ -606,7 +615,14 @@ async fn my_locks_follow_visibility_for_someone_without_a_role() {
         .checkout(&map, &user("bob"), None)
         .await
         .unwrap();
-    assert!(w.repos.locks_of(&bob).await.unwrap().is_empty());
+    assert!(
+        w.repos
+            .locks_of(&bob, None, 200)
+            .await
+            .unwrap()
+            .0
+            .is_empty()
+    );
 
     let update = |visibility| RepoUpdate {
         name: None,
@@ -619,7 +635,7 @@ async fn my_locks_follow_visibility_for_someone_without_a_role() {
         .update(&alice, &rec, update(Visibility::Public))
         .await
         .unwrap();
-    assert_eq!(w.repos.locks_of(&bob).await.unwrap().len(), 1);
+    assert_eq!(w.repos.locks_of(&bob, None, 200).await.unwrap().0.len(), 1);
 }
 
 #[tokio::test]
@@ -828,11 +844,11 @@ async fn my_locks_of_a_scoped_token_are_only_in_its_repositories() {
         locks.into_iter().map(|(r, _)| r.name).collect::<Vec<_>>()
     };
     assert_eq!(
-        names(s.w.repos.locks_of(&s.full).await.unwrap()),
+        names(s.w.repos.locks_of(&s.full, None, 200).await.unwrap().0),
         ["game", "lobby"]
     );
     assert_eq!(
-        names(s.w.repos.locks_of(&s.scoped).await.unwrap()),
+        names(s.w.repos.locks_of(&s.scoped, None, 200).await.unwrap().0),
         ["game"]
     );
 }

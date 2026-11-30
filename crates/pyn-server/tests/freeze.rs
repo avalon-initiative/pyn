@@ -975,7 +975,7 @@ async fn reads_sign_in_and_releasing_a_lock_continue_under_a_freeze() {
     .await;
     assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.code());
     let r = send(&f.app, held, "GET", "/v1/repos/alice/game/locks", None).await;
-    assert_eq!(r.json::<Vec<api::Lock>>().len(), 0);
+    assert_eq!(r.json::<api::LockPage>().locks.len(), 0);
     let r = send(
         &f.app,
         held,

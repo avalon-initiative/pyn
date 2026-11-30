@@ -383,6 +383,7 @@ struct RepoAddress {
     ),
     components(schemas(
         api::Lock,
+        api::LockPage,
         api::Revision,
         api::HistoryPage,
         api::HistoryAuthors,
@@ -394,6 +395,7 @@ struct RepoAddress {
         api::UnverifiedReason,
         api::CommitPage,
         api::Branch,
+        api::BranchPage,
         api::BranchComparison,
         api::CompareChange,
         api::PullRequestState,
@@ -586,6 +588,7 @@ struct RepoAddress {
         api::ProfileVisibility,
         api::PublicProfile,
         api::MyLock,
+        api::MyLockPage,
         api::Me,
         api::OrgInfo,
         api::OrgInvitation,
@@ -605,10 +608,12 @@ struct RepoAddress {
         api::ForkRepoRequest,
         api::StarState,
         api::StarredRepo,
+        api::StarredRepoPage,
         api::WatchLevel,
         api::WatchState,
         api::SetWatchRequest,
         api::WatchedRepo,
+        api::WatchedRepoPage,
         api::CreateRepoRequest,
         api::UpdateRepoRequest,
         api::CreateTokenRequest,
@@ -1165,22 +1170,60 @@ async fn capabilities(State(s): State<AppState>) -> Json<api::ServerCapabilities
     })
 }
 
+/// A page size from a `limit` parameter: 50 when omitted, at least 1 and at most 200.
+pub(crate) fn page_size(limit: Option<usize>) -> usize {
+    limit.unwrap_or(50).clamp(1, 200)
+}
+
+#[derive(Deserialize)]
+struct LockListQuery {
+    filter: Option<String>,
+    after: Option<String>,
+    limit: Option<usize>,
+}
+
 /// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/locks", params(RepoAddress),
-    responses((status = 200, body = Vec<api::Lock>)))]
+#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/locks",
+    params(RepoAddress,
+           ("filter" = Option<String>, Query, description = "`mine`: only the caller's locks (none without a sign-in); `expiring`: only leases ending within the server's `lock.expiring` lead (30 minutes by default); every live lock if omitted"),
+           ("after" = Option<String>, Query, description = "return locks after this path"),
+           ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
+    responses((status = 200, body = api::LockPage, description = "live locks ordered by path"),
+              (status = 400, body = api::ErrorBody, description = "invalid_request for an unknown filter, or invalid_path for a malformed `after`")))]
 async fn list_locks(
     State(s): State<AppState>,
-    RepoReader { repo, .. }: RepoReader,
-) -> ApiResult<Json<Vec<api::Lock>>> {
-    let mut locks: Vec<_> = repo
+    RepoReader {
+        repo,
+        principal,
+        identity,
+    }: RepoReader,
+    Query(q): Query<LockListQuery>,
+) -> ApiResult<Json<api::LockPage>> {
+    let view = match q.filter.as_deref() {
+        None => pyn_core::LockView::All,
+        Some("mine") if identity.is_some() => pyn_core::LockView::HeldBy(principal.user),
+        Some("mine") => {
+            return Ok(Json(api::LockPage {
+                locks: Vec::new(),
+                next_after: None,
+            }));
+        }
+        Some("expiring") => pyn_core::LockView::ExpiringWithin(s.repos.lock_expiring_lead()),
+        Some(other) => {
+            return Err(PynError::InvalidRequest(format!(
+                "filter is not mine or expiring: {other:?}"
+            ))
+            .into());
+        }
+    };
+    let after = q.after.map(RepoPath::new).transpose()?;
+    let (found, next_after) = repo
         .service
-        .locks()
-        .await?
-        .into_iter()
-        .map(lock_dto)
-        .collect();
+        .lock_page(&view, after.as_ref(), page_size(q.limit))
+        .await?;
+    let mut locks: Vec<_> = found.into_iter().map(lock_dto).collect();
     self_service_api::annotate_identities(&s, &mut locks).await?;
-    Ok(Json(locks))
+    Ok(Json(api::LockPage { locks, next_after }))
 }
 
 #[utoipa::path(post, path = "/v1/repos/{owner}/{name}/checkout", params(RepoAddress), request_body = api::CheckoutRequest, responses(

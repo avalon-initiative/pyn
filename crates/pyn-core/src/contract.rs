@@ -116,6 +116,8 @@ mod object_store;
 pub use object_store::*;
 mod announcements;
 pub use announcements::*;
+mod paging;
+pub use paging::*;
 
 struct Harness {
     store: Store,
@@ -3635,6 +3637,10 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; release_is_holder_only);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; checkin_of_unknown_content_is_refused);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; files_lists_heads_and_locks);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; branch_pages_put_the_default_first_and_follow_names_bytewise);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_empty_repository_pages_its_default_branch);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; lock_pages_follow_paths_bytewise_and_keep_only_what_the_view_asks_for);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; fork_pages_follow_owner_then_name_bytewise);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; tree_lists_a_directory_with_last_change_mode_and_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; tree_rejects_missing_directories_and_files);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; summary_counts_files_locks_and_file_activity);

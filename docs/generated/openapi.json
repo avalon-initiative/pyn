@@ -3939,16 +3939,44 @@
           "repo_api"
         ],
         "operationId": "my_locks",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "description": "return locks after this `owner/name/path`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size, default 50, max 200",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "live locks in repositories the caller can read (a scoped token: only its repositories), ordered by repository then path",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/MyLock"
-                  }
+                  "$ref": "#/components/schemas/MyLockPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a malformed `after`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -4930,16 +4958,44 @@
           "repo_api"
         ],
         "operationId": "list_watching",
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "description": "the previous page's `next_before`; omit for the first page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size, default 50, max 200",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "the repositories the caller watches (an ignored one included) that they can still read, most recently changed first; one they lost access to is left out until access returns",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/WatchedRepo"
-                  }
+                  "$ref": "#/components/schemas/WatchedRepoPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a malformed `before`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -7495,6 +7551,25 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "return repositories after this `owner/name`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size, default 50, max 200",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
@@ -7503,10 +7578,17 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/RepoInfo"
-                  }
+                  "$ref": "#/components/schemas/RepoPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a malformed `after`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -8154,6 +8236,25 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "return branches after this branch name",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size, default 50, max 200",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
@@ -8162,10 +8263,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/Branch"
-                  }
+                  "$ref": "#/components/schemas/BranchPage"
                 }
               }
             }
@@ -9615,6 +9713,25 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "return forks after this `owner/name`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size, default 50, max 200",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
@@ -9623,10 +9740,17 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/RepoInfo"
-                  }
+                  "$ref": "#/components/schemas/RepoPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a malformed `after`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -10494,17 +10618,53 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "filter",
+            "in": "query",
+            "description": "`mine`: only the caller's locks (none without a sign-in); `expiring`: only leases ending within the server's `lock.expiring` lead (30 minutes by default); every live lock if omitted",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "return locks after this path",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size, default 50, max 200",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
           "200": {
+            "description": "live locks ordered by path",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/Lock"
-                  }
+                  "$ref": "#/components/schemas/LockPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request for an unknown filter, or invalid_path for a malformed `after`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -16121,6 +16281,25 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "the previous page's `next_before`; omit for the first page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size, default 50, max 200",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
@@ -16129,10 +16308,17 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/StarredRepo"
-                  }
+                  "$ref": "#/components/schemas/StarredRepoPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a malformed `before`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -17503,6 +17689,29 @@
           "truncated": {
             "type": "boolean",
             "description": "`changes` is incomplete: more paths changed than listed, or more commits than `max_commits`."
+          }
+        }
+      },
+      "BranchPage": {
+        "type": "object",
+        "required": [
+          "branches",
+          "next_after"
+        ],
+        "properties": {
+          "branches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Branch"
+            },
+            "description": "The default branch first, then by name."
+          },
+          "next_after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `after` to fetch the next page; null on the last page."
           }
         }
       },
@@ -19799,6 +20008,29 @@
           }
         }
       },
+      "LockPage": {
+        "type": "object",
+        "required": [
+          "locks",
+          "next_after"
+        ],
+        "properties": {
+          "locks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Lock"
+            },
+            "description": "Ordered by path."
+          },
+          "next_after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `after` to fetch the next page; null on the last page."
+          }
+        }
+      },
       "LockReleasedData": {
         "type": "object",
         "description": "`lock.released`: the holder released the lock, or a check-in consumed it.",
@@ -20503,6 +20735,29 @@
           },
           "path": {
             "type": "string"
+          }
+        }
+      },
+      "MyLockPage": {
+        "type": "object",
+        "required": [
+          "locks",
+          "next_after"
+        ],
+        "properties": {
+          "locks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MyLock"
+            },
+            "description": "Ordered by repository (`owner/name`), then path."
+          },
+          "next_after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `after` to fetch the next page; null on the last page."
           }
         }
       },
@@ -24890,6 +25145,29 @@
           }
         }
       },
+      "StarredRepoPage": {
+        "type": "object",
+        "required": [
+          "repos",
+          "next_before"
+        ],
+        "properties": {
+          "next_before": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `before` to fetch the next, older page; null on the last page."
+          },
+          "repos": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StarredRepo"
+            },
+            "description": "Newest star first."
+          }
+        }
+      },
       "StartAccessSessionRequest": {
         "type": "object",
         "description": "Starts an access session on the account named in the path.",
@@ -26042,6 +26320,29 @@
             "type": "string",
             "format": "date-time",
             "description": "When the level was last set."
+          }
+        }
+      },
+      "WatchedRepoPage": {
+        "type": "object",
+        "required": [
+          "repos",
+          "next_before"
+        ],
+        "properties": {
+          "next_before": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `before` to fetch the next, older page; null on the last page."
+          },
+          "repos": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WatchedRepo"
+            },
+            "description": "Most recently changed first."
           }
         }
       },

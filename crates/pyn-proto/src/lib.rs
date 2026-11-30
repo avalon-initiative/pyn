@@ -50,6 +50,24 @@ pub struct MyLock {
     pub expires_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct LockPage {
+    /// Ordered by path.
+    pub locks: Vec<Lock>,
+    /// Pass as `after` to fetch the next page; null on the last page.
+    #[schema(required = true)]
+    pub next_after: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct MyLockPage {
+    /// Ordered by repository (`owner/name`), then path.
+    pub locks: Vec<MyLock>,
+    /// Pass as `after` to fetch the next page; null on the last page.
+    #[schema(required = true)]
+    pub next_after: Option<String>,
+}
+
 /// Git's file mode for a file: regular, executable or symbolic link (whose content is the link target).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub enum FileMode {
@@ -304,6 +322,15 @@ pub struct Branch {
     /// Not stale: the default branch and every branch committed to within the stale period.
     #[serde(default)]
     pub active: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BranchPage {
+    /// The default branch first, then by name.
+    pub branches: Vec<Branch>,
+    /// Pass as `after` to fetch the next page; null on the last page.
+    #[schema(required = true)]
+    pub next_after: Option<String>,
 }
 
 /// A tag: an immutable name pointing at a commit. It never moves; deleting it frees the name.
@@ -1569,6 +1596,15 @@ pub struct WatchedRepo {
     pub repo: RepoInfo,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct WatchedRepoPage {
+    /// Most recently changed first.
+    pub repos: Vec<WatchedRepo>,
+    /// Pass as `before` to fetch the next, older page; null on the last page.
+    #[schema(required = true)]
+    pub next_before: Option<String>,
+}
+
 /// A repository's star count and whether the caller starred it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct StarState {
@@ -1581,6 +1617,15 @@ pub struct StarState {
 pub struct StarredRepo {
     pub starred_at: DateTime<Utc>,
     pub repo: RepoInfo,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct StarredRepoPage {
+    /// Newest star first.
+    pub repos: Vec<StarredRepo>,
+    /// Pass as `before` to fetch the next, older page; null on the last page.
+    #[schema(required = true)]
+    pub next_before: Option<String>,
 }
 
 /// A repository in the administrator's listing.

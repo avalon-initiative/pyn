@@ -271,9 +271,10 @@ async fn a_fork_copies_files_and_history_links_its_source_and_starts_without_loc
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
     let history = call(&app, &bob, "GET", "/v1/repos/bob/game/history", None).await;
     assert_eq!(history.status, StatusCode::OK, "{}", history.text());
-    let locks: Vec<serde_json::Value> = call(&app, &bob, "GET", "/v1/repos/bob/game/locks", None)
+    let locks = call(&app, &bob, "GET", "/v1/repos/bob/game/locks", None)
         .await
-        .json();
+        .json::<api::LockPage>()
+        .locks;
     assert!(
         locks.is_empty(),
         "a lock on the source means nothing to the fork"
@@ -296,9 +297,10 @@ async fn a_fork_copies_files_and_history_links_its_source_and_starts_without_loc
         (r.status, r.code()),
         (StatusCode::CONFLICT, "repo_exists".into())
     );
-    let forks: Vec<api::RepoInfo> = call(&app, "", "GET", "/v1/repos/alice/game/forks", None)
+    let forks = call(&app, "", "GET", "/v1/repos/alice/game/forks", None)
         .await
-        .json();
+        .json::<api::RepoPage>()
+        .repos;
     let names: Vec<_> = forks
         .iter()
         .map(|f| format!("{}/{}", f.owner, f.name))
@@ -491,8 +493,12 @@ async fn lfs_file(
 async fn ref_names(app: &Router, who: &str, repo: &str, kind: &str) -> Vec<String> {
     let r = call(app, who, "GET", &format!("/v1/repos/{repo}/{kind}"), None).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
-    let mut names: Vec<String> = r
-        .json::<Vec<serde_json::Value>>()
+    let listed = r.json::<serde_json::Value>();
+    let mut names: Vec<String> = listed
+        .get("branches")
+        .unwrap_or(&listed)
+        .as_array()
+        .unwrap()
         .iter()
         .map(|b| b["name"].as_str().unwrap().to_string())
         .collect();

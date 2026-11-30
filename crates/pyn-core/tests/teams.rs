@@ -121,9 +121,10 @@ async fn setup() -> World {
 async fn game(w: &World) -> pyn_core::RepoId {
     let all = w
         .repos
-        .list(&session("alice"), Some(&user("acme")))
+        .list(&session("alice"), Some(&user("acme")), None, 200)
         .await
-        .unwrap();
+        .unwrap()
+        .0;
     all[0].0.id.clone()
 }
 
@@ -336,9 +337,10 @@ async fn a_team_slug_is_derived_from_its_name() {
 async fn repo_id(w: &World, name: &str) -> pyn_core::RepoId {
     let all = w
         .repos
-        .list(&session("alice"), Some(&user("acme")))
+        .list(&session("alice"), Some(&user("acme")), None, 200)
         .await
-        .unwrap();
+        .unwrap()
+        .0;
     all.into_iter().find(|(r, _)| r.name == name).unwrap().0.id
 }
 
