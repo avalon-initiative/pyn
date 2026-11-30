@@ -29,6 +29,10 @@ several paths, `pyn lock` and `pyn unlock` treat each on its own: a refused path
 through, and the command then exits `128` naming how many were not done.
 `pyn commit` (see [git compatibility](git-compatibility.md)) uploads the new content, creates the next revision and releases the lock; `pyn unlock <path>...` gives the lock up without committing.
 
+![The Locks tab of a repository: one lock on locked/castle.blend, held by qa-erin, mode Exclusive, taken 3 hours ago, with the time left on its lease, and filters for all, mine, expiring soon and stale locks.](../images/locks.png)
+
+*Every live lock in a repository, with its holder and how long the lease has left.*
+
 `pyn commit a b c -m "message"` commits several paths as one **changeset**, and so does `pyn commit -m "message"` for what
 `pyn add` staged (see [staging](workspace.md#staging)): one message, and every stale-base and lock
 check must pass or nothing is applied (no revision is written and no lock is released). The revisions of a changeset share
