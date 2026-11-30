@@ -615,10 +615,11 @@ impl MetadataStore for BudgetGateStore {
         now: chrono::DateTime<Utc>,
         expires_at: chrono::DateTime<Utc>,
         max_locks: u32,
+        base: Option<crate::LockBase<'_>>,
         events: Option<crate::LockEventBuilder<'_>>,
     ) -> crate::Result<crate::Lock> {
         self.inner
-            .acquire_lock_with_events(repo, path, owner, now, expires_at, max_locks, events)
+            .acquire_lock_with_events(repo, path, owner, now, expires_at, max_locks, base, events)
             .await
     }
 
