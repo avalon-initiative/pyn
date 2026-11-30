@@ -36,6 +36,16 @@ fn visibility_from(v: api::Visibility) -> pyn_core::Visibility {
     }
 }
 
+fn links_from(links: Vec<api::RepoLink>) -> Vec<pyn_core::RepoLink> {
+    links
+        .into_iter()
+        .map(|l| pyn_core::RepoLink {
+            name: l.name,
+            url: l.url,
+        })
+        .collect()
+}
+
 pub(crate) async fn repo_info(
     s: &AppState,
     r: RepoRecord,
@@ -145,7 +155,15 @@ async fn info_with_owner(
         owner_identity,
         name: r.name,
         description: r.about.description,
-        website: r.about.website,
+        links: r
+            .about
+            .links
+            .into_iter()
+            .map(|l| api::RepoLink {
+                name: l.name,
+                url: l.url,
+            })
+            .collect(),
         topics: r.about.topics,
         icon_url,
         language: languages.first().map(|l| l.name.clone()),
@@ -299,7 +317,7 @@ pub(crate) async fn my_locks(
 
 #[utoipa::path(post, path = "/v1/repos", request_body = api::CreateRepoRequest, responses(
     (status = 201, body = api::RepoInfo, description = "the caller becomes its admin"),
-    (status = 400, body = api::ErrorBody, description = "invalid_repo_name or invalid_request (a lease or lock limit out of range, a description or website that does not validate)"),
+    (status = 400, body = api::ErrorBody, description = "invalid_repo_name or invalid_request (a lease or lock limit out of range, a description or link that does not validate)"),
     (status = 403, body = api::ErrorBody, description = "not_namespace_owner; in an organization not_org_member or repo_create_forbidden (the policy refuses that visibility); or a token without manage_roles or limited to repositories"),
     (status = 409, body = api::ErrorBody, description = "repo_exists, or org_deleting: the organization is being deleted"),
 ))]
@@ -340,7 +358,7 @@ pub(crate) async fn create_repo(
             starter,
             RepoAbout {
                 description: req.description,
-                website: req.website,
+                links: req.links.map(links_from).unwrap_or_default(),
                 topics: req.topics.unwrap_or_default(),
                 icon: None,
             },
@@ -374,7 +392,7 @@ pub(crate) async fn get_repo(
 
 #[utoipa::path(patch, path = "/v1/repos/{owner}/{name}", params(RepoAddress), request_body = api::UpdateRepoRequest, responses(
     (status = 200, body = api::RepoInfo),
-    (status = 400, body = api::ErrorBody, description = "invalid_request, including a lock limit change while the policy file sets one and a description or website that does not validate"),
+    (status = 400, body = api::ErrorBody, description = "invalid_request, including a lock limit change while the policy file sets one and a description or link that does not validate"),
     (status = 403, body = api::ErrorBody, description = "only the owner, with admin rights in the repository"),
     (status = 404, body = api::ErrorBody, description = "repo_not_found"),
     (status = 409, body = api::ErrorBody, description = "repo_exists"),
@@ -405,7 +423,7 @@ pub(crate) async fn update_repo(
             }
         }),
         description: req.description,
-        website: req.website,
+        links: req.links.map(links_from),
         topics: req.topics,
         ..RepoUpdate::default()
     };

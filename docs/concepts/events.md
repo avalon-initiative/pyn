@@ -576,7 +576,7 @@ When an administrator caused the change while acting as that account in an [acce
 
 ### Following a repository's lock changes
 
-`GET /v1/repos/{owner}/{name}/locks/events` returns the repository's lock events from the same outbox, in the same envelope, oldest first. It needs what `GET /v1/repos/{owner}/{name}/locks` needs: read access (`locks:read` for a token), and a public repository is readable like the lock list is. Someone without read access gets the same refusal as the lock list.
+`GET /v1/repos/{owner}/{name}/locks/events` returns the repository's lock events from the same outbox, in the same envelope, oldest first. It needs what `GET /v1/repos/{owner}/{name}/locks` needs: read access (`locks:read` for a token), and a public repository is readable like the lock list is. Someone without read access gets the same refusal as the lock list. Someone with no role in a public repository gets the same events with `holder`, `actor` and `acting_admin` left out and a `lock.forced` `reason` of null ([visibility](repositories.md#visibility)); a webhook delivery always carries them.
 
 It is a cursor long-poll rather than a server-sent stream. A client holds one request open and reconnects with the last cursor it saw, so a dropped connection, a restart or a deploy loses nothing, it works through any proxy a plain request does, and it needs no connection state shared between server replicas: every replica answers from the outbox.
 

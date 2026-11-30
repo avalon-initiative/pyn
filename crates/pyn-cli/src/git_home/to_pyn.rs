@@ -710,7 +710,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             starter_policy: Some(false),
             starter_default: None,
             description: None,
-            website: None,
+            links: None,
             topics: None,
             allow_private_forks: None,
         };

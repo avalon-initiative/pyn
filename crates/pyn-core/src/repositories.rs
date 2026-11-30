@@ -434,8 +434,8 @@ impl Repositories {
         }
     }
 
-    /// What the caller may do in the repository: their role, plus read on a public one for anyone, signed in or not.
-    /// `None` hides a private repository from someone with no part in it.
+    /// What the caller may do in the repository: their role, plus read on a public one for anyone, signed in or not,
+    /// as an outsider when that is all they hold. `None` hides a private repository from someone with no part in it.
     pub async fn principal_for(
         &self,
         record: &RepoRecord,
@@ -462,6 +462,7 @@ impl Repositories {
                 permissions: [Permission::Read].into(),
                 email: None,
                 acting_admin: None,
+                outsider: true,
             }),
             _ => None,
         })
@@ -991,8 +992,8 @@ impl Repositories {
         if let Some(description) = update.description.take() {
             update.description = Some(repo::validate_description(description)?);
         }
-        if let Some(website) = update.website.take() {
-            update.website = Some(repo::validate_website(website)?);
+        if let Some(links) = update.links.take() {
+            update.links = Some(repo::validate_links(links)?);
         }
         if let Some(topics) = update.topics.take() {
             update.topics = Some(crate::languages::validate_topics(topics)?);
@@ -1030,7 +1031,7 @@ impl Repositories {
                 "description",
                 record.about.description != updated.about.description,
             ),
-            ("website", record.about.website != updated.about.website),
+            ("links", record.about.links != updated.about.links),
             ("topics", record.about.topics != updated.about.topics),
             ("icon", record.about.icon != updated.about.icon),
         ];

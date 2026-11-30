@@ -198,14 +198,16 @@ async fn every_lock_transition_is_in_the_stream_in_order() {
     );
     let data: Vec<_> = page.events.iter().map(|e| &e.event.data).collect();
     assert!(matches!(data[0], api::EventData::LockAcquired(d)
-        if d.owner == "alice" && d.repo == "game" && d.path == "Content/a.umap" && d.holder == "alice"));
+        if d.owner == "alice" && d.repo == "game" && d.path == "Content/a.umap" && d.holder.as_deref() == Some("alice")));
     assert!(matches!(data[3], api::EventData::LockForced(d)
-        if d.holder == "alice" && d.actor == "bob" && d.reason.as_deref() == Some("stuck")));
+        if d.holder.as_deref() == Some("alice") && d.actor.as_deref() == Some("bob") && d.reason.as_deref() == Some("stuck")));
     assert!(matches!(data[5], api::EventData::LockReleased(d)
         if d.reason.as_deref() == Some("checkin")));
     assert!(matches!(data[7], api::EventData::LockExpired(d)
-        if d.holder == "alice" && d.expires_at == held.expires_at));
-    assert!(matches!(data[8], api::EventData::LockAcquired(d) if d.holder == "bob"));
+        if d.holder.as_deref() == Some("alice") && d.expires_at == held.expires_at));
+    assert!(
+        matches!(data[8], api::EventData::LockAcquired(d) if d.holder.as_deref() == Some("bob"))
+    );
     let cursors: Vec<i64> = page
         .events
         .iter()
@@ -398,10 +400,10 @@ async fn renewal_over_the_api_and_the_expiring_warning_reach_the_stream() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let renewed: api::RenewResponse = serde_json::from_value(body).unwrap();
     assert_eq!(renewed.renewed.len(), 1);
-    assert_eq!(renewed.renewed[0].acquired_at, first.acquired_at);
+    assert_eq!(renewed.renewed[0].acquired_at, Some(first.acquired_at));
     assert_eq!(
         renewed.renewed[0].expires_at,
-        first.expires_at + Duration::hours(2)
+        Some(first.expires_at + Duration::hours(2))
     );
     assert!(renewed.at_limit.is_empty());
 
@@ -413,7 +415,7 @@ async fn renewal_over_the_api_and_the_expiring_warning_reach_the_stream() {
     assert!(
         matches!(&page.events[1].event.data, api::EventData::LockExpiring(d)
         if d.holder == "alice" && d.path == "Content/a.umap"
-            && d.expires_at == renewed.renewed[0].expires_at && d.renewable_until.is_none())
+            && Some(d.expires_at) == renewed.renewed[0].expires_at && d.renewable_until.is_none())
     );
 }
 
@@ -450,6 +452,6 @@ async fn a_renewal_past_the_policy_cap_is_refused_with_its_own_code() {
     assert_eq!(all.at_limit[0].path, "Content/a.umap");
     assert_eq!(
         all.at_limit[0].expires_at,
-        lock.acquired_at + Duration::hours(9)
+        Some(lock.acquired_at + Duration::hours(9))
     );
 }

@@ -84,6 +84,7 @@ fn writer(name: &str) -> Principal {
         permissions: BTreeSet::from([Permission::Read, Permission::Lock, Permission::Checkin]),
         email: None,
         acting_admin: None,
+        outsider: false,
     }
 }
 

@@ -278,18 +278,21 @@ follows the server) and `max_locks_set_by_policy` (true when `.pyn/pyn.toml` set
 
 ### About
 
-A repository may carry a short **description**, a **website** and **topics**, shown in its About block and on repository lists, next to
-the **languages** and the **update time** the server derives from its content. The first three are
-optional and are set at creation (`description` and `website` in `POST /v1/repos`) or changed with `PATCH /v1/repos/{owner}/{name}`
-by whoever may change the repository's settings (the owner, holding `manage_roles`). In a `PATCH`, a field left out stays as it is, and
-`null` or a blank value clears a description or website. Every repository payload carries all of them (`null` or an empty list when
-unset), so whoever can see the repository sees them.
+A repository may carry a short **description**, up to two named **links** and **topics**, shown in its About block and on repository
+lists, next to the **languages** and the **update time** the server derives from its content. The first three are
+optional and are set at creation (`description`, `links` and `topics` in `POST /v1/repos`) or changed with `PATCH /v1/repos/{owner}/{name}`
+by whoever may change the repository's settings (the owner, holding `manage_roles`). In a `PATCH`, a field left out stays as it is,
+`null` or a blank value clears a description, and a `links` list replaces every link (`[]` removes them). Every repository payload
+carries all of them (`null` or an empty list when unset), so whoever can see the repository sees them.
 
 - **Description:** plain text on one line, trimmed, at most 350 characters, with no control characters. A newline is refused.
-- **Website:** an `http` or `https` address of at most 200 bytes, ASCII with no spaces or backslashes and no user name or password, as
-  for an organization's [url](profiles.md#organization-profiles).
+- **Links:** a list of at most two `{name, url}` entries, kept in the order given and shown as `<name>: <url>`. A name is trimmed, 1 to
+  40 characters, with no control characters; a url is an `http` or `https` address of at most 200 bytes, ASCII with no spaces or
+  backslashes and no user name or password, as for an organization's [url](profiles.md#organization-profiles). An entry whose name and
+  url are both blank is dropped; one with only one of them is refused. A repository's former single website became one link named
+  `Website`.
 - Anything else is `400 invalid_request`, and a refused create leaves no repository behind. A change is part of the `repo_updated` audit
-  event, whose detail ends with `changed` and the fields (`description`, `website`, `topics`): the log names the fields, never their content.
+  event, whose detail ends with `changed` and the fields (`description`, `links`, `topics`): the log names the fields, never their content.
 
 - **Topics:** up to 20 labels of 1 to 50 lowercase letters, digits or `-`, starting with a letter or digit (`topics` in
   `POST /v1/repos`, and in `PATCH`, where the list replaces every topic and `[]` removes them). Uppercase is lowered, repeats are
@@ -320,9 +323,10 @@ unset), so whoever can see the repository sees them.
   disabled or not yet approved user). A listing reads the owners once for the whole page, not once per row.
 - **Forks:** `fork_of`, `fork_count` and `allow_private_forks`; see [Forks](#forks).
 
-On the command line: `pyn repo create name --description TEXT --website URL --topic T ...`, `pyn repo edit owner/name [--description TEXT]
-[--website URL] [--topic T ... | --no-topics]` (an empty value clears the field, and `--topic` replaces every topic) and `pyn repo show
-owner/name` (description, website, topics, icon address, languages as percentages, updated, visibility, created, stars, watchers and your
+On the command line: `pyn repo create name --description TEXT --link NAME=URL --topic T ...`, `pyn repo edit owner/name [--description TEXT]
+[--link NAME=URL ... | --no-links] [--topic T ... | --no-topics]` (an empty description clears it, `--link` (at most twice) replaces every
+link and `--topic` every topic; `NAME=URL` splits at the first `=`) and `pyn repo show owner/name` (description, links as `NAME: URL`
+one per line, topics, icon address, languages as percentages, updated, visibility, created, stars, watchers and your
 role). `pyn repo icon set owner/name FILE` uploads an icon and `pyn repo icon clear owner/name` removes it.
 
 ## Forks
@@ -338,7 +342,7 @@ A fork is a copy of a repository under another owner, to work on without access 
   behind. With `default_branch_only: false` everything is copied: every branch and tag, their commits, trees and revisions, the
   recorded uploads and the LFS objects. The policy
   comes along as part of the content (`.pyn/pyn.toml` at each copied branch head, and the source's initial policy), so the fork has its own
-  copy from then on; its lease and lock limit settings and its description are copied too, its topics, website, icon and storage cap are not.
+  copy from then on; its lease and lock limit settings and its description are copied too, its topics, links, icon and storage cap are not.
   Nothing else is: **no locks** (a lock on the source means nothing to the fork, and the fork's locks mean nothing to the source),
   no members, roles, invitations, tokens, watches, stars, upload sessions or pull requests. The caller becomes the fork's `admin`
   (an organization's owners are already), and its audit log starts with a `repo_created` event whose detail reads `forked
@@ -416,6 +420,18 @@ tokens, password), create repositories in its own namespace and read public repo
   content at any revision, history, summary, locks and repository info, and the [Git LFS](lfs.md#authentication) objects of the repository (download only: LFS uploads and LFS lock routes still need a credential). A role keeps the permissions it already has.
   Everything else needs a role: lock, checkin, restore, upload, force-unlock, audit, members, roles and invitations
   answer `403` to a signed-in person without the permission and `401` to an anonymous request.
+- **Who is working on what stays with members.** Someone with no role in a public repository, signed out or signed in,
+  reads everything above but no account names: a lock is only its `path` (no `owner`, `identity`, `acquired_at` or
+  `expires_at`), so a path shows as locked or free; [summary](browsing.md#summary) activity keeps its entries and counts
+  without `actor`, `actor_current` or `actor_public`; the [lock stream](events.md#following-a-repositorys-lock-changes) leaves out `holder`, `actor`
+  and `acting_admin` and nulls a forced unlock's `reason`; [recent activity](#recent-activity) from a public repository
+  they only watch leaves out the actor fields and reads `lock removed` for a forced unlock's detail; and the Git LFS lock
+  list and verify leave out `owner` and `locked_at`. The same rule covers every route that carries a lock (the lock list,
+  files, tree, summary, diff, a pull request and its diff), and the fields are left out rather than blanked. Members, and
+  any role at all, see them as before. Commit authorship stays, as in any version history, with the
+  [commit address](access.md#your-commit-email) each author chose.
+- Writes, locks and pushes need a role: an account with no role fetches and clones a public repository (shared and
+  exclusive content alike) and is refused (`403`) everything that changes it.
 - **Private** answers `404 repo_not_found` to anyone without a role, which is also what a repository that does not exist
   answers; a token limited to other repositories gets the same `404`, with the same body. A request that presents a credential that is wrong or expired is `401` either way.
 - A token limited to other repositories, or a role without `read`, still reads a public repository (`read` only); its writes there, rename and delete included, answer `403`, never `401`.
@@ -497,7 +513,8 @@ reads the repositories' [audit logs](access.md#audit), so it adds no store of it
 - **Which repositories.** Those where the caller holds a role (directly, through a team, as an owner of the owning
   organization, or through its [base role](access.md#base-role)) and those they watch at `all` or `locks`, that they can still
   read. A fine-grained token sees only the repositories it covers. A repository the caller loses access to drops out at once,
-  history included; a deleted one is gone. Each entry carries the repository's current `owner` and `name`.
+  history included; a deleted one is gone. Each entry carries the repository's current `owner` and `name`. An entry from a
+  public repository the caller only watches names no actor (see [visibility](#visibility)).
 - **Which events.** Grouped into a `kind`: `push` (`checkin`, `delete`, `restore`: one entry per file version, so a push of
   several files shows several), `branch` (`branch_created`, `branch_deleted`, `branch_renamed`, `branch_merged`), `tag`
   (`tag_created`, `tag_deleted`), `lock` (`checkout`, `release`, `force_unlock`) and `access` (`member_added`, `role_changed`,
@@ -583,6 +600,6 @@ repositories and permissions it carries), ordered by `owner/name` then path. Eac
 `{owner, name, path, acquired_at, expires_at}`; remove one with the repository's own `POST .../release` (`pyn unlock`), which records
 the audit event as usual. A lock in a repository the caller can no longer read is not listed.
 
-On the command line: `pyn repo create [owner/]name [--visibility public|private] [--lease-hours N] [--max-locks N] [--policy FILE | --no-policy] [--description TEXT] [--website URL] [--topic T ...]`, `pyn repo show owner/name`, `pyn repo edit owner/name` (see [About](#about)), `pyn repo list`, `pyn repo explore`,
+On the command line: `pyn repo create [owner/]name [--visibility public|private] [--lease-hours N] [--max-locks N] [--policy FILE | --no-policy] [--description TEXT] [--link NAME=URL ...] [--topic T ...]`, `pyn repo show owner/name`, `pyn repo edit owner/name` (see [About](#about)), `pyn repo list`, `pyn repo explore`,
 `pyn repo visibility owner/name public|private`, `pyn repo base-role owner/name [<role>|none]` (shows or sets the [base role](access.md#base-role)), `pyn repo delete owner/name [--yes]` (checks that you may delete it, then asks you to type the name), `pyn locks --mine` (your locks in every repository: repository, acquired, expires, path), and `pyn clone <server>/owner/name [dir]`. A workspace records its repository in
 `.pyn/local_only/config.toml`, so commands inside it need no flag; see [the `.pyn/` folder](workspace.md).

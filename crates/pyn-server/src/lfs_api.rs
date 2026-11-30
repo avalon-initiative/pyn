@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
-use pyn_core::{Lock, Permission, PynError, RepoPath, is_lfs_oid};
+use pyn_core::{Lock, Permission, Principal, PynError, RepoPath, is_lfs_oid};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
@@ -24,12 +24,15 @@ const LFS_TYPE: &str = "application/vnd.git-lfs+json";
 const DEFAULT_LIMIT: usize = 100;
 const MAX_LIMIT: usize = 1000;
 
+/// A caller with no role in a public repository gets neither the holder nor the time.
 #[derive(Serialize)]
 struct LfsLock {
     id: String,
     path: String,
-    locked_at: DateTime<Utc>,
-    owner: LfsOwner,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    locked_at: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    owner: Option<LfsOwner>,
 }
 
 #[derive(Serialize)]
@@ -226,11 +229,20 @@ fn lfs_lock(l: &Lock) -> LfsLock {
     LfsLock {
         id: lock_id(&l.path),
         path: l.path.to_string(),
-        locked_at: l.acquired_at,
-        owner: LfsOwner {
+        locked_at: Some(l.acquired_at),
+        owner: Some(LfsOwner {
             name: l.owner.to_string(),
-        },
+        }),
     }
+}
+
+fn lfs_lock_for(viewer: &Principal, l: &Lock) -> LfsLock {
+    let mut lock = lfs_lock(l);
+    if viewer.outsider {
+        lock.locked_at = None;
+        lock.owner = None;
+    }
+    lock
 }
 
 fn encode_cursor(path: &RepoPath) -> String {
@@ -319,7 +331,7 @@ pub(crate) async fn list_locks(
     Path((owner, name)): Path<(String, String)>,
     Query(q): Query<ListQuery>,
 ) -> LfsResult {
-    let (repo, _, _) = caller
+    let (repo, viewer, _) = caller
         .authorize(&with_bearer(&headers), &owner, repo_name(&name))
         .await?;
     let mut locks = repo.service.locks().await?;
@@ -333,7 +345,7 @@ pub(crate) async fn list_locks(
     Ok(Lfs(
         StatusCode::OK,
         LockList {
-            locks: locks.iter().map(lfs_lock).collect(),
+            locks: locks.iter().map(|l| lfs_lock_for(&viewer, l)).collect(),
             next_cursor,
         },
     )
@@ -360,8 +372,8 @@ pub(crate) async fn verify_locks(
     Ok(Lfs(
         StatusCode::OK,
         VerifyList {
-            ours: ours.into_iter().map(lfs_lock).collect(),
-            theirs: theirs.into_iter().map(lfs_lock).collect(),
+            ours: ours.into_iter().map(|l| lfs_lock_for(&who, l)).collect(),
+            theirs: theirs.into_iter().map(|l| lfs_lock_for(&who, l)).collect(),
             next_cursor,
         },
     )

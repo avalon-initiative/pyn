@@ -327,7 +327,7 @@ async fn files_listing_shows_mode_and_lock() {
         (entry.path.as_str(), entry.mode, entry.revision),
         ("Content/a.umap", api::Mode::Exclusive, None)
     );
-    assert_eq!(entry.lock.as_ref().unwrap().owner, "alice");
+    assert_eq!(entry.lock.as_ref().unwrap().owner.as_deref(), Some("alice"));
     assert!(page.next_after.is_none());
 }
 
@@ -550,7 +550,10 @@ async fn tree_and_summary_describe_the_landing_page() {
     assert_eq!(status, StatusCode::OK);
     let content: api::TreeListing = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(content.path, "Content");
-    assert_eq!(content.entries[0].lock.as_ref().unwrap().owner, "alice");
+    assert_eq!(
+        content.entries[0].lock.as_ref().unwrap().owner.as_deref(),
+        Some("alice")
+    );
 
     let (status, bytes) = get_as(&app, "/v1/repos/owner/game/tree?path=Nope", "alice").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -572,7 +575,7 @@ async fn tree_and_summary_describe_the_landing_page() {
     let acts: Vec<_> = sum
         .activity
         .iter()
-        .map(|a| (a.actor.as_str(), a.action.as_str()))
+        .map(|a| (a.actor.as_deref().unwrap_or_default(), a.action.as_str()))
         .collect();
     assert_eq!(acts, [("bob", "checkin"), ("alice", "checkout")]);
 
@@ -1225,7 +1228,7 @@ async fn force_unlock_needs_the_permission_and_a_reason_and_is_audited() {
         .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
     let removed: api::Lock = body_json(r).await;
-    assert_eq!(removed.owner, "wendy");
+    assert_eq!(removed.owner.as_deref(), Some("wendy"));
     let r = app
         .clone()
         .oneshot(with_token(

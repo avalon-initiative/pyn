@@ -1,13 +1,17 @@
-//! The caller's own email addresses and username (#982), the moved-address header and current author names.
+//! The caller's own email addresses, username (#982) and preferences, the moved-address header and current author
+//! names.
 
 use crate::json::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::Response;
-use pyn_core::{AccountEmail, PynError, UserId};
+use pyn_core::{
+    AccountEmail, CommentOrder, Preferences, PreferencesUpdate, Principal, PynError, UserId,
+};
 use pyn_proto as api;
 
 use crate::caller::FullScopeCaller;
+use crate::outsiders::Hide;
 use crate::{ApiResult, AppState};
 
 fn email_dto(e: AccountEmail) -> api::AccountEmail {
@@ -133,6 +137,49 @@ pub(crate) async fn set_commit_email(
     Ok(Json(commit_email_dto(set)))
 }
 
+fn comment_order_dto(o: CommentOrder) -> api::CommentOrder {
+    match o {
+        CommentOrder::OldestFirst => api::CommentOrder::OldestFirst,
+        CommentOrder::NewestFirst => api::CommentOrder::NewestFirst,
+    }
+}
+
+fn preferences_dto(p: Preferences) -> api::Preferences {
+    api::Preferences {
+        comment_order: comment_order_dto(p.comment_order),
+    }
+}
+
+#[utoipa::path(get, path = "/v1/me/preferences", responses(
+    (status = 200, body = api::Preferences, description = "the caller's preferences, defaults for those never set"),
+))]
+pub(crate) async fn get_preferences(
+    State(s): State<AppState>,
+    FullScopeCaller(who): FullScopeCaller,
+) -> ApiResult<Json<api::Preferences>> {
+    Ok(Json(preferences_dto(s.access.preferences(&who).await?)))
+}
+
+#[utoipa::path(patch, path = "/v1/me/preferences", request_body = api::UpdatePreferencesRequest, responses(
+    (status = 200, body = api::Preferences, description = "the preferences as they now stand; absent fields kept"),
+    (status = 422, body = api::ErrorBody, description = "invalid_request: an unknown preference or value"),
+))]
+pub(crate) async fn update_preferences(
+    State(s): State<AppState>,
+    FullScopeCaller(who): FullScopeCaller,
+    Json(req): Json<api::UpdatePreferencesRequest>,
+) -> ApiResult<Json<api::Preferences>> {
+    let update = PreferencesUpdate {
+        comment_order: req.comment_order.map(|o| match o {
+            api::CommentOrder::OldestFirst => CommentOrder::OldestFirst,
+            api::CommentOrder::NewestFirst => CommentOrder::NewestFirst,
+        }),
+    };
+    Ok(Json(preferences_dto(
+        s.access.update_preferences(&who, &update).await?,
+    )))
+}
+
 #[utoipa::path(put, path = "/v1/me/username", request_body = api::RenameRequest, responses(
     (status = 200, body = api::Renamed, description = "renamed; the old name is free for anyone, and each repository's old address redirects until a live repository takes it"),
     (status = 400, body = api::ErrorBody, description = "invalid_request or reserved_name"),
@@ -199,7 +246,7 @@ pub(crate) trait Identified {
 
 impl Identified for api::Lock {
     fn user(&self) -> UserId {
-        UserId::new(&self.owner)
+        UserId::new(self.owner.as_deref().unwrap_or_default())
     }
     fn set_identity(&mut self, who: Option<api::PublicIdentity>) {
         self.identity = who;
@@ -265,7 +312,10 @@ impl Named for api::Commit {
 
 impl Named for api::ActivityEntry {
     fn written(&self) -> (UserId, chrono::DateTime<chrono::Utc>) {
-        (UserId::new(&self.actor), self.at)
+        (
+            UserId::new(self.actor.as_deref().unwrap_or_default()),
+            self.at,
+        )
     }
     fn set_current(&mut self, now: Option<String>) {
         self.actor_current = now;
@@ -277,7 +327,10 @@ impl Named for api::ActivityEntry {
 
 impl Named for api::RecentActivity {
     fn written(&self) -> (UserId, chrono::DateTime<chrono::Utc>) {
-        (UserId::new(&self.actor), self.at)
+        (
+            UserId::new(self.actor.as_deref().unwrap_or_default()),
+            self.at,
+        )
     }
     fn set_current(&mut self, now: Option<String>) {
         self.actor_current = now;
@@ -393,7 +446,11 @@ pub(crate) async fn annotate_commits(s: &AppState, commits: &mut [api::Commit]) 
 }
 
 /// Like `annotate`, for each tree entry's last change and lock holder.
-pub(crate) async fn annotate_tree(s: &AppState, entries: &mut [api::TreeEntry]) -> ApiResult<()> {
+pub(crate) async fn annotate_tree(
+    s: &AppState,
+    viewer: &Principal,
+    entries: &mut [api::TreeEntry],
+) -> ApiResult<()> {
     let asked: Vec<_> = entries
         .iter()
         .filter_map(|e| e.last_change.as_ref())
@@ -405,18 +462,42 @@ pub(crate) async fn annotate_tree(s: &AppState, entries: &mut [api::TreeEntry]) 
         r.set_current(now);
         r.set_public(who);
     }
-    annotate_held(s, entries.iter_mut().filter_map(|e| e.lock.as_mut())).await
+    annotate_held(
+        s,
+        viewer,
+        entries.iter_mut().filter_map(|e| e.lock.as_mut()),
+    )
+    .await
 }
 
-/// Fills the public identity of each lock holder.
+/// Fills the public identity of each lock holder for a member; an outsider sees only that the path is locked. Every
+/// response carrying a lock goes through here.
 pub(crate) async fn annotate_held<'a>(
     s: &AppState,
+    viewer: &Principal,
     locks: impl Iterator<Item = &'a mut api::Lock>,
 ) -> ApiResult<()> {
     let mut locks: Vec<_> = locks.collect();
+    if viewer.outsider {
+        locks.iter_mut().for_each(|l| l.hide_people());
+        return Ok(());
+    }
     let users: Vec<_> = locks.iter().map(|l| l.user()).collect();
     for (l, who) in locks.iter_mut().zip(identities(s, &users).await?) {
         l.set_identity(who);
     }
     Ok(())
+}
+
+/// Fills each actor's current name and identity for a member; an outsider sees what happened but not who did it.
+pub(crate) async fn annotate_activity(
+    s: &AppState,
+    viewer: &Principal,
+    entries: &mut [api::ActivityEntry],
+) -> ApiResult<()> {
+    if viewer.outsider {
+        entries.iter_mut().for_each(Hide::hide_people);
+        return Ok(());
+    }
+    annotate(s, entries).await
 }

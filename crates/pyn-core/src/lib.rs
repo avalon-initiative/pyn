@@ -42,6 +42,7 @@ pub mod oidc;
 pub mod org_settings;
 pub mod paging;
 pub mod passwords;
+pub mod preferences;
 pub mod profile;
 pub mod profiles;
 pub mod pull;
@@ -151,6 +152,7 @@ pub use oidc::{
 };
 pub use org_settings::{OrgSettings, ReadOnlyDefault, ReadOnlySource};
 pub use passwords::{InlinePasswords, PasswordWorker};
+pub use preferences::{CommentOrder, Preferences, PreferencesUpdate};
 pub use profile::{
     Avatar, ImageKind, OrgProfile, OrgProfileFields, OwnerProfile, Profile, ProfileFields,
     ProfileVisibility,
@@ -162,8 +164,8 @@ pub use ratelimit::{RateLimitStore, RateState};
 pub use read_at::{ReadAt, RefKind};
 pub use repo::{
     DEFAULT_MAX_FORKS_PER_OWNER, DEFAULT_MAX_FORKS_PER_REPOSITORY, DEFAULT_MAX_LOCKS_PER_USER,
-    ForkCopy, ForkLimits, MAX_LOCKS_PER_USER_CEILING, RepoAbout, RepoRecord, RepoSettings,
-    RepoUpdate, Visibility, subtree_ids, validate_max_locks,
+    ForkCopy, ForkLimits, MAX_LOCKS_PER_USER_CEILING, RepoAbout, RepoLink, RepoRecord,
+    RepoSettings, RepoUpdate, Visibility, subtree_ids, validate_max_locks,
 };
 pub use repo_policy::{
     CreationEffect, CreationRule, CreationScope, CreationSubject, MemberCreation, RepoPolicy,
