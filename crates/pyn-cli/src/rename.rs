@@ -10,7 +10,7 @@ use crate::diff::{Blob, Tree, blob_bytes};
 
 pub const MAX_SCORE: u64 = 60_000;
 pub const DEFAULT_SCORE: u64 = 30_000;
-pub const DEFAULT_LIMIT: usize = 1000;
+pub const DEFAULT_LIMIT: i64 = 1000;
 const DEFAULT_BREAK: u64 = 30_000;
 const DEFAULT_MERGE: u64 = 36_000;
 const MINIMUM_BREAK_SIZE: u64 = 400;
@@ -44,10 +44,6 @@ pub struct Options {
     pub harder: bool,
 }
 
-fn default_limit() -> i64 {
-    i64::try_from(DEFAULT_LIMIT).unwrap_or(i64::MAX)
-}
-
 impl Options {
     pub fn renames() -> Self {
         Self {
@@ -55,7 +51,7 @@ impl Options {
             brk: None,
             mode: Mode::Renames,
             score: DEFAULT_SCORE,
-            limit: default_limit(),
+            limit: DEFAULT_LIMIT,
             harder: false,
         }
     }
@@ -72,7 +68,7 @@ impl Default for Defaults {
     fn default() -> Self {
         Self {
             mode: None,
-            limit: default_limit(),
+            limit: DEFAULT_LIMIT,
         }
     }
 }

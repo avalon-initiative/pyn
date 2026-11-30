@@ -501,7 +501,7 @@ impl GitHome {
                 .unwrap_or(Some(Mode::Renames)),
             limit: limit_of(format!("{scope}.renameLimit"))
                 .or_else(|| limit_of("diff.renameLimit".into()))
-                .unwrap_or(i64::try_from(crate::rename::DEFAULT_LIMIT).unwrap_or(i64::MAX)),
+                .unwrap_or(crate::rename::DEFAULT_LIMIT),
         }
     }
 }
