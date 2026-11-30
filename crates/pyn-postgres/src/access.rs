@@ -9,8 +9,8 @@ use pyn_core::two_factor::{
 use pyn_core::{
     AccessMode, AccessSessionEnd, AccessSessionReach, AccessSessionReason, AccessSessionRecord,
     AccessStore, AccountDeletion, AccountDisable, AccountEmail, AccountId, AccountKind,
-    AccountPurge, AccountRecord, AccountStatus, AdminRevoke, Announcement, Avatar,
-    CommitEmailChange, CommitEmailChoice, CreationEffect, CreationRule, CreationScope,
+    AccountPurge, AccountRecord, AccountStatus, AdminRevoke, Announcement, AnnouncementEdit,
+    Avatar, CommitEmailChange, CommitEmailChoice, CreationEffect, CreationRule, CreationScope,
     CreationSubject, DeletionSchedule, EmailAdd, EmailRemove, EventDraft, ExternalCreate,
     ExternalIdentity, GrantLevel, IdentityUnlink, InvitationAccept, InvitationCreate,
     InvitationGrant, InviteId, InviteRecord, Limits, LimitsChange, LimitsEvent, MemberCreation,
@@ -24,8 +24,8 @@ use pyn_core::{
     TokenResource, UserId, VerificationRecord, WatchLevel,
 };
 use pyn_core::{Notification, OutboxEvent};
-use sqlx::Row;
 use sqlx::postgres::PgRow;
+use sqlx::{AssertSqlSafe, Row};
 
 use crate::num::{column, column_i32, row_limit, stored};
 use crate::{PgMetadataStore, db};
@@ -256,11 +256,15 @@ fn announcement_from(row: &PgRow) -> Announcement {
     Announcement {
         id: row.get("id"),
         title: row.get("title"),
+        body: row.get("body"),
         link: row.get("link"),
         created_by: UserId::new(row.get::<String, _>("created_by")),
         created_at: row.get("created_at"),
+        expires_at: row.get("expires_at"),
     }
 }
+
+const ANNOUNCEMENT_COLUMNS: &str = "id, title, body, link, created_by, created_at, expires_at";
 
 fn server_invitation_from(row: &PgRow) -> Result<ServerInvitation> {
     let repo: Option<String> = row.get("repo");
@@ -1324,21 +1328,26 @@ impl AccessStore for PgMetadataStore {
 
     async fn create_announcement(&self, new: NewAnnouncement) -> Result<Announcement> {
         let id: i64 = sqlx::query_scalar(
-            "INSERT INTO announcements (title, link, created_by, created_at) VALUES ($1, $2, $3, $4) RETURNING id",
+            "INSERT INTO announcements (title, body, link, created_by, created_at, expires_at)
+             VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
         )
         .bind(&new.title)
+        .bind(&new.body)
         .bind(&new.link)
         .bind(new.created_by.as_str())
         .bind(new.created_at)
+        .bind(new.expires_at)
         .fetch_one(&self.pool)
         .await
         .map_err(db)?;
         Ok(Announcement {
             id,
             title: new.title,
+            body: new.body,
             link: new.link,
             created_by: new.created_by,
             created_at: new.created_at,
+            expires_at: new.expires_at,
         })
     }
 
@@ -1346,23 +1355,65 @@ impl AccessStore for PgMetadataStore {
         &self,
         before: Option<i64>,
         limit: usize,
+        live_at: Option<DateTime<Utc>>,
     ) -> Result<Vec<Announcement>> {
-        let rows = sqlx::query(
-            "SELECT id, title, link, created_by, created_at FROM announcements
-             WHERE $1::bigint IS NULL OR id < $1 ORDER BY id DESC LIMIT $2",
-        )
+        let rows = sqlx::query(AssertSqlSafe(format!(
+            "SELECT {ANNOUNCEMENT_COLUMNS} FROM announcements
+             WHERE ($1::bigint IS NULL OR id < $1)
+               AND ($3::timestamptz IS NULL OR expires_at IS NULL OR expires_at > $3)
+             ORDER BY id DESC LIMIT $2"
+        )))
         .bind(before)
         .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .bind(live_at)
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
         Ok(rows.iter().map(announcement_from).collect())
     }
 
+    async fn announcement(&self, id: i64) -> Result<Option<Announcement>> {
+        let row = sqlx::query(AssertSqlSafe(format!(
+            "SELECT {ANNOUNCEMENT_COLUMNS} FROM announcements WHERE id = $1"
+        )))
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(row.as_ref().map(announcement_from))
+    }
+
+    async fn update_announcement(
+        &self,
+        id: i64,
+        edit: &AnnouncementEdit,
+    ) -> Result<Option<Announcement>> {
+        let row = sqlx::query(AssertSqlSafe(format!(
+            "UPDATE announcements SET
+                 title = COALESCE($2, title),
+                 body = CASE WHEN $3 THEN $4 ELSE body END,
+                 link = CASE WHEN $5 THEN $6 ELSE link END,
+                 expires_at = CASE WHEN $7 THEN $8 ELSE expires_at END
+             WHERE id = $1 RETURNING {ANNOUNCEMENT_COLUMNS}"
+        )))
+        .bind(id)
+        .bind(&edit.title)
+        .bind(edit.body.is_some())
+        .bind(edit.body.clone().flatten())
+        .bind(edit.link.is_some())
+        .bind(edit.link.clone().flatten())
+        .bind(edit.expires_at.is_some())
+        .bind(edit.expires_at.flatten())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(row.as_ref().map(announcement_from))
+    }
+
     async fn delete_announcement(&self, id: i64) -> Result<Option<Announcement>> {
-        let row = sqlx::query(
-            "DELETE FROM announcements WHERE id = $1 RETURNING id, title, link, created_by, created_at",
-        )
+        let row = sqlx::query(AssertSqlSafe(format!(
+            "DELETE FROM announcements WHERE id = $1 RETURNING {ANNOUNCEMENT_COLUMNS}"
+        )))
         .bind(id)
         .fetch_optional(&self.pool)
         .await

@@ -105,7 +105,11 @@ pub use account_self::{
     PrimaryChange, RenameOutcome, noreply_domain, private_commit_address,
 };
 pub use activity::{Activity, ActivityKind, ActivityQuery};
-pub use announcement::{ANNOUNCEMENT_TITLE_CHARS, Announcement, NewAnnouncement};
+pub use announcement::{
+    ANNOUNCEMENT_BODY_BYTES, ANNOUNCEMENT_DEFAULT_HOURS, ANNOUNCEMENT_EXCERPT_CHARS,
+    ANNOUNCEMENT_MAX_HOURS, ANNOUNCEMENT_TITLE_CHARS, Announcement, AnnouncementChange,
+    AnnouncementDraft, AnnouncementEdit, NewAnnouncement,
+};
 pub use audit::{
     Actor, AuditAction, AuditDetail, AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent,
 };
@@ -195,7 +199,7 @@ pub use tree::{EntryKind, EntryMode, HeadCounts, RepoSummary, TREE_MAX_PATHS, Tr
 pub use two_factor::{
     ChallengePurpose, ChallengeRecord, FactorKind, FactorRecord, FactorRemoval, MAX_GRACE_DAYS,
     MAX_PASSKEYS, NOTICE_PASSKEY_CLONE_SUSPECTED, NOTICE_TWO_FACTOR_RESET, NoticeRecord,
-    PasskeyRecord, RequiredBy, Requirement, TwoFactorPolicy, rotate_seed_key,
+    PasskeyRecord, RequiredBy, Requirement, SecondFactorMethod, TwoFactorPolicy, rotate_seed_key,
 };
 pub use types::{
     AccountId, ChangesetItem, Commit, CommitFilter, LfsObject, Lock, MAX_CHANGESET_ITEMS,

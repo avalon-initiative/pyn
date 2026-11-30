@@ -314,7 +314,7 @@ fn rule(
     Ok(())
 }
 
-fn text(body: Option<String>, file: Option<String>) -> Result<Option<String>> {
+pub(crate) fn text(body: Option<String>, file: Option<String>) -> Result<Option<String>> {
     match (body, file) {
         (Some(b), _) => Ok(Some(b)),
         (None, Some(f)) if f == "-" => {
