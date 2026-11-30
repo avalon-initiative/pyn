@@ -30,7 +30,9 @@ repository.
 4. Ana runs `pyn commit` and `pyn push`. The new level version is uploaded and her lock is released. Ben can now lock the level, and
    starts from her version, not an older one: a lock is only granted when the caller's copy is based on a commit whose revision
    of the file is the current one.
-5. If Ana had left for a holiday without unlocking, the lease would run out by itself. An administrator can also remove a lock at
+5. A long session can outlast the lease. Ana's editor shows a warning when the lease is about to end (`lock.expiring`), and
+   `pyn lock --renew` extends it ([leases and renewal](README.md#leases-and-renewal)).
+6. If Ana had left for a holiday without unlocking, the lease would run out by itself. An administrator can also remove a lock at
    once with `pyn unlock --force --reason "..."`; the reason is recorded in the audit log.
 
 ## What the server enforces

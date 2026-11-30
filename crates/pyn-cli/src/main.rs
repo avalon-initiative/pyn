@@ -469,19 +469,23 @@ enum Locking {
     },
     /// Show the repository summary: counts, locks and recent activity.
     Summary,
-    /// Take the lock on exclusive files, each on its own: one refused does not stop the others.
+    /// Take the lock on exclusive files, each on its own; with --renew, extend the leases of locks you already hold.
     Lock {
-        #[arg(required = true)]
+        /// The files to lock; with --renew, the locks to renew (by default every lock you hold in the repository).
+        #[arg(required_unless_present = "renew", value_name = "PATH")]
         paths: Vec<String>,
         /// Revision your copy is at; by default the workspace's, or the server's head outside a workspace. One path only.
-        #[arg(long, value_parser = revision_number)]
+        #[arg(long, value_parser = revision_number, conflicts_with = "renew")]
         base: Option<u64>,
         /// For a copy edited on an older revision: keep your changes as the next revision of the head.
-        #[arg(long, conflicts_with_all = ["base", "take_theirs"])]
+        #[arg(long, conflicts_with_all = ["base", "take_theirs", "renew"])]
         keep_mine: bool,
         /// For a copy edited on an older revision: take the head and set your copy aside as `<file>.mine`.
-        #[arg(long, conflicts_with = "base")]
+        #[arg(long, conflicts_with_all = ["base", "renew"])]
         take_theirs: bool,
+        /// Extend the lease of locks you hold instead of taking one; takes no new slot.
+        #[arg(long)]
+        renew: bool,
     },
     /// Give up your locks without committing; with --force, remove someone else's (needs force_unlock and a reason).
     Unlock {
@@ -2922,6 +2926,40 @@ fn run(cli: Cli) -> Result<()> {
             }
         },
         Command::Locking(Locking::Lock {
+            paths, renew: true, ..
+        }) => {
+            let api = backend.pyn_server("lock --renew")?;
+            let body = api::RenewRequest {
+                paths: paths.iter().map(|p| rp(p)).collect::<Result<_>>()?,
+            };
+            let r: api::RenewResponse = api
+                .send(
+                    api.request(Method::POST, &api.repo_route("/renew")?)
+                        .json(&body),
+                )?
+                .json()?;
+            if json_out::on() {
+                json_out::print(serde_json::json!({
+                    "renewed": r.renewed,
+                    "at_limit": r.at_limit,
+                }));
+            } else {
+                for l in &r.renewed {
+                    println!("renewed {} until {}", l.path, time::local(l.expires_at));
+                }
+                for l in &r.at_limit {
+                    println!(
+                        "not renewed {}: held as long as the policy allows, until {}; commit or unlock it",
+                        l.path,
+                        time::local(l.expires_at)
+                    );
+                }
+                if r.renewed.is_empty() && r.at_limit.is_empty() {
+                    println!("no locks to renew");
+                }
+            }
+        }
+        Command::Locking(Locking::Lock {
             base: Some(_),
             paths,
             ..
@@ -2931,6 +2969,7 @@ fn run(cli: Cli) -> Result<()> {
             base,
             keep_mine,
             take_theirs,
+            ..
         }) => {
             let side = match (keep_mine, take_theirs) {
                 (true, _) => Some(stale_edit::Side::Mine),

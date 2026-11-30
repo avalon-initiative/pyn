@@ -48,7 +48,7 @@ use crate::repo_policy::{
     CreationEffect, CreationRule, CreationScope, CreationSubject, MemberCreation, RepoPolicy,
 };
 use crate::rules::{Mode, PathFilter};
-use crate::store::{LockBase, MetadataStore, UploadReservation};
+use crate::store::{LeaseRenewal, LockBase, MetadataStore, UploadReservation};
 use crate::sync::Locked;
 use crate::tag::Tag;
 use crate::tree::HeadCounts;
@@ -78,6 +78,8 @@ type Key = (RepoId, RepoPath);
 #[derive(Default, Clone)]
 struct State {
     locks: HashMap<Key, Lock>,
+    /// The expiry each path's `lock.expiring` was raised for.
+    expiry_warned: HashMap<Key, DateTime<Utc>>,
     revisions: HashMap<Key, Vec<Revision>>,
     repos: HashMap<RepoId, RepoRecord>,
     /// Length of each distinct content in each repository.
@@ -815,6 +817,7 @@ impl MetadataStore for MemoryMetadataStore {
         now: DateTime<Utc>,
         expires_at: DateTime<Utc>,
         max_locks: u32,
+        max_hold: Option<chrono::Duration>,
         base: Option<LockBase<'_>>,
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<Lock> {
@@ -852,6 +855,13 @@ impl MetadataStore for MemoryMetadataStore {
             Some(l) if live(l, now) => (l.acquired_at, true),
             _ => (now, false),
         };
+        let expires_at = match st.locks.get(&key) {
+            Some(l) if renewal => crate::store::renewed_expiry(l, expires_at, max_hold),
+            _ => max_hold.map_or(expires_at, |m| expires_at.min(now + m)),
+        };
+        if !renewal {
+            st.expiry_warned.remove(&key);
+        }
         let lock = Lock {
             path: path.clone(),
             owner: owner.clone(),
@@ -870,6 +880,109 @@ impl MetadataStore for MemoryMetadataStore {
         }
         st.locks.insert(key, lock.clone());
         Ok(lock)
+    }
+
+    async fn renew_locks(
+        &self,
+        repo: &RepoId,
+        owner: &UserId,
+        paths: Option<&[RepoPath]>,
+        now: DateTime<Utc>,
+        expires_at: DateTime<Utc>,
+        max_hold: Option<chrono::Duration>,
+    ) -> Result<LeaseRenewal> {
+        let mut st = self.state.locked();
+        let held = |l: &Lock| &l.owner == owner && live(l, now);
+        let targets: Vec<Lock> = match paths {
+            Some(paths) => {
+                let mut out = Vec::with_capacity(paths.len());
+                for p in paths {
+                    let Some(l) = st.locks.get(&(repo.clone(), p.clone())).filter(|l| held(l))
+                    else {
+                        return Err(PynError::NotLockHolder(p.clone()));
+                    };
+                    if let Some(until) = crate::store::hold_reached(l, max_hold) {
+                        return Err(PynError::LeaseLimitReached {
+                            path: p.clone(),
+                            until,
+                        });
+                    }
+                    out.push(l.clone());
+                }
+                out
+            }
+            None => st
+                .locks
+                .iter()
+                .filter(|((r, _), l)| r == repo && held(l))
+                .map(|(_, l)| l.clone())
+                .collect(),
+        };
+        let mut renewal = LeaseRenewal::default();
+        for mut lock in targets {
+            if crate::store::hold_reached(&lock, max_hold).is_some() {
+                renewal.at_limit.push(lock);
+                continue;
+            }
+            lock.expires_at = crate::store::renewed_expiry(&lock, expires_at, max_hold);
+            st.locks
+                .insert((repo.clone(), lock.path.clone()), lock.clone());
+            renewal.renewed.push(lock);
+        }
+        renewal.renewed.sort_by(|a, b| a.path.cmp(&b.path));
+        renewal.at_limit.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(renewal)
+    }
+
+    async fn expiring_locks(
+        &self,
+        now: DateTime<Utc>,
+        lead: chrono::Duration,
+        limit: u32,
+    ) -> Result<Vec<(RepoId, Lock)>> {
+        let st = self.state.locked();
+        let mut out: Vec<(RepoId, Lock)> = st
+            .locks
+            .iter()
+            .filter(|(k, l)| {
+                live(l, now)
+                    && l.expires_at <= now + lead
+                    && st.expiry_warned.get(*k) != Some(&l.expires_at)
+            })
+            .map(|((r, _), l)| (r.clone(), l.clone()))
+            .collect();
+        out.sort_by_key(|(_, l)| l.expires_at);
+        out.truncate(limit as usize);
+        Ok(out)
+    }
+
+    async fn warn_expiring_lock_with_events(
+        &self,
+        repo: &RepoId,
+        path: &RepoPath,
+        now: DateTime<Utc>,
+        lead: chrono::Duration,
+        events: Option<LockEventBuilder<'_>>,
+    ) -> Result<Option<Lock>> {
+        let mut st = self.state.locked();
+        let key = (repo.clone(), path.clone());
+        let Some(lock) = st
+            .locks
+            .get(&key)
+            .filter(|l| {
+                live(l, now)
+                    && l.expires_at <= now + lead
+                    && st.expiry_warned.get(&key) != Some(&l.expires_at)
+            })
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        if let Some(build) = events {
+            self.outbox.queue(&[build(LockChange::Expiring(&lock))?])?;
+        }
+        st.expiry_warned.insert(key, lock.expires_at);
+        Ok(Some(lock))
     }
 
     async fn release_lock_with_events(
@@ -922,6 +1035,7 @@ impl MetadataStore for MemoryMetadataStore {
         if let Some(build) = events {
             self.outbox.queue(&[build(LockChange::Expired(lapsed))?])?;
         }
+        st.expiry_warned.remove(&key);
         Ok(st.locks.remove(&key))
     }
 
@@ -2336,6 +2450,7 @@ impl MetadataStore for MemoryMetadataStore {
         }
         self.outbox.queue(events)?;
         st.locks.retain(|(r, _), _| r != id);
+        st.expiry_warned.retain(|(r, _), _| r != id);
         st.revisions.retain(|(r, _), _| r != id);
         st.sizes.retain(|(r, _), _| r != id);
         st.commits.remove(id);

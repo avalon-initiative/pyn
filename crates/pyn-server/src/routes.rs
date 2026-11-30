@@ -1093,6 +1093,11 @@ fn table() -> Vec<Entry> {
             crate::release,
         ),
         post(
+            "/v1/repos/{owner}/{name}/renew",
+            Reach::RepoScoped(need(Locks, Write)),
+            crate::renew,
+        ),
+        post(
             "/v1/repos/{owner}/{name}/checkin",
             Reach::RepoScoped(need(Contents, Write)),
             crate::checkin,

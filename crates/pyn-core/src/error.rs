@@ -51,6 +51,13 @@ pub enum PynError {
     )]
     LockLimitReached { limit: u32 },
     #[error(
+        "{path} cannot be renewed past {until}, the longest the policy lets one lock be held; check it in or unlock it"
+    )]
+    LeaseLimitReached {
+        path: RepoPath,
+        until: DateTime<Utc>,
+    },
+    #[error(
         "repository limit reached: {owner} may own at most {limit} {} on this server",
         if *limit == 1 { "repository" } else { "repositories" }
     )]
@@ -473,6 +480,7 @@ impl PynError {
             Self::InvalidRules(_) => "invalid_rules",
             Self::LockHeld { .. } => "lock_held",
             Self::LockLimitReached { .. } => "lock_limit_reached",
+            Self::LeaseLimitReached { .. } => "lease_limit_reached",
             Self::RepoLimitReached { .. } => "repo_limit_reached",
             Self::MemberLimitReached { .. } => "member_limit_reached",
             Self::StorageLimitReached { .. } | Self::ForkStorageLimitReached { .. } => {

@@ -10,10 +10,10 @@ use pyn_proto::{
     AccountApprovedData, AccountCreatedData, AccountDeletedData, AccountDeletionRestoredData,
     AccountDeletionScheduledData, AccountDisabledData, AccountEnabledData, AccountRenamedData,
     Event, EventData, LimitKind as WireLimitKind, Limits, LockAcquiredData, LockExpiredData,
-    LockForcedData, LockReleasedData, OrganizationCreatedData, OrganizationDeletedData,
-    OwnerFrozenData, OwnerKind, OwnerLimitReachedData, OwnerLimitsChangedData, OwnerUnfrozenData,
-    RepositoryCreatedData, RepositoryDeletedData, RepositoryRenamedData,
-    RepositoryStorageCapChangedData,
+    LockExpiringData, LockForcedData, LockReleasedData, OrganizationCreatedData,
+    OrganizationDeletedData, OwnerFrozenData, OwnerKind, OwnerLimitReachedData,
+    OwnerLimitsChangedData, OwnerUnfrozenData, RepositoryCreatedData, RepositoryDeletedData,
+    RepositoryRenamedData, RepositoryStorageCapChangedData,
 };
 
 /// Builds webhook envelopes for the domain's limit refusals.
@@ -323,6 +323,25 @@ impl LimitEvents for WebhookLimitEvents {
                 holder: name(holder),
                 reason,
                 acting_admin: acting_admin.map(name),
+            }),
+            DomainEvent::LockExpiring {
+                owner,
+                owner_id,
+                repo,
+                repo_id,
+                path,
+                holder,
+                expires_at,
+                renewable_until,
+            } => EventData::LockExpiring(LockExpiringData {
+                owner: name(owner),
+                owner_id: owner_id.to_string(),
+                repo,
+                repo_id: repo_id.to_string(),
+                path: path.to_string(),
+                holder: name(holder),
+                expires_at,
+                renewable_until,
             }),
             DomainEvent::LockExpired {
                 owner,

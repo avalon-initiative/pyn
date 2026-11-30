@@ -45,6 +45,8 @@ impl FromStr for Visibility {
 
 pub const DEFAULT_LEASE_HOURS: u32 = 8;
 pub const MAX_LEASE_HOURS: u32 = 24 * 30;
+/// The largest `meta.max_lease_hours` a policy may set: a year.
+pub const MAX_HOLD_HOURS: u32 = 24 * 365;
 pub const DEFAULT_MAX_LOCKS_PER_USER: u32 = 5;
 pub const MAX_LOCKS_PER_USER_CEILING: u32 = 10_000;
 

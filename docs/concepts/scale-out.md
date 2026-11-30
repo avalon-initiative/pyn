@@ -8,7 +8,7 @@ page records the current state, as of 2026-10-30. To put a load balancer in fron
 
 | State | Where it lives | Why it is safe |
 | --- | --- | --- |
-| Locks and leases | `locks` table | Acquire is one atomic upsert; the per-user count is serialised by an advisory transaction lock; expired locks are filtered on read, so no sweeper exists. |
+| Locks and leases | `locks` table | Acquire is one atomic upsert; the per-user count is serialised by an advisory transaction lock; expired locks are filtered on read. Every copy runs the lease sweep: a lapsed lease is removed, and a lease near its end marked as warned, in the transaction that queues its `lock.expired` or `lock.expiring`, so each is raised by one copy only. |
 | Rate limits | `rate_limits` table | One atomic upsert per hit. |
 | Sessions and CSRF | `sessions` table | The CSRF token is stored in the session row. |
 | OpenID Connect flows | `oidc_flows` table | Single-use rows, so the callback may land on any copy. Discovery and key caches are per process and refetch on expiry. |

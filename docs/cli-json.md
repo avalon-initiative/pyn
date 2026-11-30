@@ -5,7 +5,7 @@ flag (`pyn locks --json`, `pyn --json locks`) and works against a pyn server; on
 server and repository selection are unchanged (`--server`, `--token`, `--repo`, `PYN_SERVER`, `PYN_TOKEN`, `PYN_REPO`, the
 workspace and user config), so an integration inherits the user's sign-in.
 
-Supported: `whoami`, `status`, `branch` (the list form), `log`, `locks` (and `--mine`, and `--watch`, which prints one document per line: see below), `lock`, `unlock` (and `--force`), `files`, `ls`, `summary`, `activity` and `admin access-session start|end|list`. Any other
+Supported: `whoami`, `status`, `branch` (the list form), `log`, `locks` (and `--mine`, and `--watch`, which prints one document per line: see below), `lock` (and `--renew`), `unlock` (and `--force`), `files`, `ls`, `summary`, `activity` and `admin access-session start|end|list`. Any other
 command with `--json` is a usage error (exit 129). `status --json` cannot be combined with `--short`, `--porcelain` or `-b`.
 
 ## Versioning
@@ -24,6 +24,7 @@ field here means what it means there. Shapes are provisional until the first rel
 | `locks` | `{"version", "locks": [Lock]}` |
 | `locks --mine` | `{"version", "locks": [MyLock]}` |
 | `lock <path>` | `{"version", "lock": Lock}` (one path: `lock` and `unlock` with several paths refuse `--json` with exit 129), plus the fields of [a copy edited on an older revision](#lock-on-a-copy-edited-on-an-older-revision) |
+| `lock --renew [<path>...]` | `{"version", "renewed": [Lock], "at_limit": [Lock]}` (`at_limit`: locks left as they were because they already end at the policy's [lease cap](concepts/pyn-toml.md#lease-cap); only when no path is named) |
 | `unlock <path>` | `{"version", "unlocked": path}` |
 | `unlock --force <path> --reason ...` | `{"version", "removed": Lock}` (the lock that was removed) |
 | `files` | `{"version", "files": [FileEntry]}` |
@@ -141,10 +142,11 @@ never an enclosing array:
  "holder": "alice", "expires_at": "2030-01-01T20:00:00Z", "actor": "alice", "reason": null}
 ```
 
-`type` is `lock.acquired`, `lock.released`, `lock.expired` or `lock.forced`, the event types of
+`type` is `lock.acquired`, `lock.released`, `lock.expiring`, `lock.expired` or `lock.forced`, the event types of
 [lock events](concepts/events.md#lock-events); a type a later version adds is skipped by this version. `expires_at` is when
-the lease ends (`lock.acquired`) or ended (`lock.expired`), and null otherwise. `actor` is who did it: the holder for
-`lock.acquired` and `lock.released`, the one who removed it for `lock.forced`, null for `lock.expired`. `reason` is `checkin`
+the lease ends (`lock.acquired`, and `lock.expiring`, the warning that it ends soon unless renewed) or ended (`lock.expired`),
+and null otherwise. `actor` is who did it: the holder for `lock.acquired` and `lock.released`, the one who removed it for
+`lock.forced`, null for `lock.expiring` and `lock.expired`. `reason` is `checkin`
 for a release by a check-in or push, the unlock reason for `lock.forced`, else null. Only changes after the watch started
 are printed.
 
@@ -156,7 +158,8 @@ with the error the other commands give, exit code included.
 
 A server that has no change stream (an older one) is polled instead, every `--interval` seconds (default 2). Polling
 compares successive lock lists, so its documents have `cursor` null and a `lock.released` cannot tell a release from a
-check-in or a forced unlock (`actor` and `reason` are null); a lock that disappears after its expiry is `lock.expired`.
+check-in or a forced unlock (`actor` and `reason` are null); a lock that disappears after its expiry is `lock.expired`, and
+there is no `lock.expiring`.
 A lock taken and released between two polls is never seen.
 
 The watch needs a pyn server (a git repository refuses it) and cannot combine with `--mine`. It ends when its output closes
