@@ -379,8 +379,12 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   `stale_base` and a hint to run `pyn pull`: the pull then stops on the exclusive conflict, and the person chooses a side
   and takes the lock to conclude it ([conflicts in a pull](commits.md#conflicts-in-a-pull)), so a newer revision is never
   overwritten unseen. A path that
-  exists only in a local commit (the server has no revision of it) is locked with no base, and `pyn status` shows the mode
-  the policy gives it, so a new path under an exclusive rule is `exclusive` and `pyn lock <path>` then `pyn push` works.
+  exists only in a local commit or is staged as new (the server has no revision of it) is locked with no base, and `pyn status`
+  shows the mode the policy at the local branch's tip gives it, so a new path under an exclusive rule is `exclusive` and
+  `pyn lock <path>` then `pyn push` works.
+- `pyn commit` refuses a staged `.pyn/pyn.toml` that is not valid TOML or has the wrong shape (a mode that is not `shared` or
+  `exclusive`, a glob that does not compile) and commits nothing; the server's fuller check (unknown keys, path forms,
+  an entry in both lists) still runs at push.
 
 Unchanged by the store: `pyn commit <path>... [--file ...] [--base ...]` and `pyn merge` still publish straight to the
 server, and the server stays the only authority over commits, locks and policy. When the server has a newer revision of a

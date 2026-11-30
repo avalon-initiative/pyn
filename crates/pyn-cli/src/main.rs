@@ -468,16 +468,18 @@ enum Locking {
     },
     /// Show the repository summary: counts, locks and recent activity.
     Summary,
-    /// Take the lock on an exclusive file.
+    /// Take the lock on exclusive files, each on its own: one refused does not stop the others.
     Lock {
-        path: String,
-        /// Revision your copy is at; by default the workspace's, or the server's head outside a workspace.
+        #[arg(required = true)]
+        paths: Vec<String>,
+        /// Revision your copy is at; by default the workspace's, or the server's head outside a workspace. One path only.
         #[arg(long, value_parser = revision_number)]
         base: Option<u64>,
     },
-    /// Give up your lock without committing; with --force, remove someone else's (needs force_unlock and a reason).
+    /// Give up your locks without committing; with --force, remove someone else's (needs force_unlock and a reason).
     Unlock {
-        path: String,
+        #[arg(required = true)]
+        paths: Vec<String>,
         /// Remove another user's lock instead of giving up your own.
         #[arg(long, requires = "reason")]
         force: bool,
@@ -1403,6 +1405,8 @@ fn parse_cli(args: Vec<std::ffi::OsString>) -> Result<Cli, clap::Error> {
     use clap::FromArgMatches;
     let matches = Cli::command().try_get_matches_from(args)?;
     let mut cli = Cli::from_arg_matches(&matches)?;
+    // A set but empty PYN_TOKEN means no token, so the saved sign-in applies.
+    cli.token = cli.token.filter(|t| !t.is_empty());
     if let Command::Branching(Branching::Merge(merge)) = &mut cli.command
         && let Some(("merge", sub)) = matches.subcommand()
     {
@@ -2538,8 +2542,12 @@ fn run(cli: Cli) -> Result<()> {
                 return Ok(());
             }
             println!(
-                "{} ({} branch), {} files ({} exclusive, {} shared)",
-                s.default_branch, s.branch_count, s.files, s.exclusive_files, s.shared_files
+                "{} ({}), {} ({} exclusive, {} shared)",
+                s.default_branch,
+                table::count(s.branch_count.into(), "branch", "branches"),
+                table::count(s.files, "file", "files"),
+                s.exclusive_files,
+                s.shared_files
             );
             if !s.locks.is_empty() {
                 println!();
@@ -2906,46 +2914,53 @@ fn run(cli: Cli) -> Result<()> {
                 usage_error("`pyn config` needs a subcommand (list, get, set, init) or a git flag")
             }
         },
-        Command::Locking(Locking::Lock { path, base }) => {
+        Command::Locking(Locking::Lock {
+            base: Some(_),
+            paths,
+        }) if paths.len() > 1 => usage_error("`pyn lock --base` takes one path"),
+        Command::Locking(Locking::Lock { paths, base }) => {
             let api = backend.pyn_server("lock")?;
-            let path = rp(&path)?;
-            let known = ws
-                .as_ref()
-                .and_then(|w| w.load_state().ok())
-                .and_then(|s| s.get(&path).map(|k| k.revision));
-            let (base, committed) = match (base, &ws) {
-                (Some(b), _) => (LockBase::at_revision(&backend, &path, Some(b))?, false),
-                (None, Some(_)) => local_base(&backend, ws.as_ref(), &path, known)?,
-                (None, None) => (server_head(&backend, &path)?, false),
-            };
-            let body = api::CheckoutRequest {
-                path: path.clone(),
-                base_commit: base.commit,
-                base_revision: base.revision,
-                branch: api.branch.clone(),
-            };
-            let l: api::Lock = api
-                .send(
-                    api.request(Method::POST, &api.repo_route("/checkout")?)
-                        .json(&body),
-                )
-                .map_err(|e| {
-                    if committed {
-                        stale_local_hint(e)
-                    } else {
-                        behind_hint(e, ws.is_some())
-                    }
-                })
-                .map_err(|e| held_by(api, &path, e))?
-                .json()?;
-            if let Some(w) = &ws {
-                sync::after_lock(w, &path)?;
-            }
-            if json_out::on() {
-                json_out::print_as("lock", &l);
-            } else {
-                println!("locked {} until {}", l.path, time::local(l.expires_at));
-            }
+            each_path(&paths, "locked", |path| {
+                let path = rp(path)?;
+                let known = ws
+                    .as_ref()
+                    .and_then(|w| w.load_state().ok())
+                    .and_then(|s| s.get(&path).map(|k| k.revision));
+                let (base, committed) = match (base, &ws) {
+                    (Some(b), _) => (LockBase::at_revision(&backend, &path, Some(b))?, false),
+                    (None, Some(_)) => local_base(&backend, ws.as_ref(), &path, known)?,
+                    (None, None) => (server_head(&backend, &path)?, false),
+                };
+                let body = api::CheckoutRequest {
+                    path: path.clone(),
+                    base_commit: base.commit,
+                    base_revision: base.revision,
+                    branch: api.branch.clone(),
+                };
+                let l: api::Lock = api
+                    .send(
+                        api.request(Method::POST, &api.repo_route("/checkout")?)
+                            .json(&body),
+                    )
+                    .map_err(|e| {
+                        if committed {
+                            stale_local_hint(e)
+                        } else {
+                            behind_hint(e, ws.is_some())
+                        }
+                    })
+                    .map_err(|e| held_by(api, &path, e))?
+                    .json()?;
+                if let Some(w) = &ws {
+                    sync::after_lock(w, &path)?;
+                }
+                if json_out::on() {
+                    json_out::print_as("lock", &l);
+                } else {
+                    println!("locked {} until {}", l.path, time::local(l.expires_at));
+                }
+                Ok(())
+            })?;
         }
         Command::Locking(Locking::Edit { paths }) => {
             let w = in_workspace("edit")?;
@@ -3414,46 +3429,54 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
         Command::Locking(Locking::Unlock {
-            path, force: false, ..
+            paths,
+            force: false,
+            ..
         }) => {
             let api = backend.pyn_server("unlock")?;
-            let path = rp(&path)?;
-            let body = api::ReleaseRequest { path: path.clone() };
-            api.send(
-                api.request(Method::POST, &api.repo_route("/release")?)
-                    .json(&body),
-            )?;
-            if let Some(w) = &ws {
-                sync::after_unlock(w, &path)?;
-            }
-            if json_out::on() {
-                json_out::print(serde_json::json!({ "unlocked": path }));
-            } else {
-                println!("unlocked {path}");
-            }
+            each_path(&paths, "unlocked", |path| {
+                let path = rp(path)?;
+                let body = api::ReleaseRequest { path: path.clone() };
+                api.send(
+                    api.request(Method::POST, &api.repo_route("/release")?)
+                        .json(&body),
+                )?;
+                if let Some(w) = &ws {
+                    sync::after_unlock(w, &path)?;
+                }
+                if json_out::on() {
+                    json_out::print(serde_json::json!({ "unlocked": path }));
+                } else {
+                    println!("unlocked {path}");
+                }
+                Ok(())
+            })?;
         }
         Command::Locking(Locking::Unlock {
-            path,
+            paths,
             reason: Some(reason),
             ..
         }) => {
             let api = backend.pyn_server("unlock")?;
-            let path = rp(&path)?;
-            let body = api::ForceUnlockRequest {
-                path: path.clone(),
-                reason,
-            };
-            let lock: api::Lock = api
-                .send(
-                    api.request(Method::POST, &api.repo_route("/force-unlock")?)
-                        .json(&body),
-                )?
-                .json()?;
-            if json_out::on() {
-                json_out::print(serde_json::json!({ "removed": lock }));
-            } else {
-                println!("removed {}'s lock on {path}", lock.owner);
-            }
+            each_path(&paths, "unlocked", |path| {
+                let path = rp(path)?;
+                let body = api::ForceUnlockRequest {
+                    path: path.clone(),
+                    reason: reason.clone(),
+                };
+                let lock: api::Lock = api
+                    .send(
+                        api.request(Method::POST, &api.repo_route("/force-unlock")?)
+                            .json(&body),
+                    )?
+                    .json()?;
+                if json_out::on() {
+                    json_out::print(serde_json::json!({ "removed": lock }));
+                } else {
+                    println!("removed {}'s lock on {path}", lock.owner);
+                }
+                Ok(())
+            })?;
         }
         Command::Locking(Locking::Unlock { .. }) => bail!("--force needs a --reason"),
         Command::History(History::Activity {
@@ -3563,6 +3586,27 @@ fn run(cli: Cli) -> Result<()> {
 }
 
 /// With `--json`, attaches the live lock on `path` to a `lock_held` refusal.
+/// Runs `act` on each path. One path fails as itself; with several, each refusal is reported and the rest still run.
+fn each_path(paths: &[String], done: &str, mut act: impl FnMut(&str) -> Result<()>) -> Result<()> {
+    if let [one] = paths {
+        return act(one);
+    }
+    if json_out::on() {
+        usage_error("--json takes one path at a time");
+    }
+    let mut failed = 0;
+    for path in paths {
+        if let Err(e) = act(path) {
+            failed += 1;
+            eprintln!("error: {path}: {}", sanitize::text(&fatal_message(&e)));
+        }
+    }
+    if failed > 0 {
+        bail!("{failed} of {} paths not {done}", paths.len());
+    }
+    Ok(())
+}
+
 fn held_by(api: &client::Api, path: &str, e: anyhow::Error) -> anyhow::Error {
     if !json_out::on()
         || e.downcast_ref::<client::ApiError>()
@@ -4166,7 +4210,10 @@ fn set_star(api: &Api, name: &str, on: bool) -> Result<()> {
         .send(api.request(method, &format!("/v1/repos/{owner}/{short}/star")))?
         .json()?;
     let verb = if on { "starred" } else { "unstarred" };
-    println!("{verb} {name} ({} stars)", state.count);
+    println!(
+        "{verb} {name} ({})",
+        table::count(state.count, "star", "stars")
+    );
     Ok(())
 }
 
@@ -4766,11 +4813,8 @@ fn team_command(api: &Api, cmd: TeamCommand) -> Result<()> {
                 None => api.repo_route("/teams")?,
             };
             let teams: Vec<api::RepoTeam> = api.send(api.get(&route))?.json()?;
-            let rows: Vec<Vec<String>> = teams
-                .into_iter()
-                .map(|t| vec![t.role, t.name, t.slug])
-                .collect();
-            table::show(&["ROLE", "NAME", "TEAM"], &rows, "no teams");
+            let rows: Vec<Vec<String>> = teams.into_iter().map(|t| vec![t.role, t.slug]).collect();
+            table::show(&["ROLE", "TEAM"], &rows, "no teams");
         }
     }
     Ok(())

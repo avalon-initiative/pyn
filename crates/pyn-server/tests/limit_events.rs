@@ -139,7 +139,7 @@ async fn repository_refusals_are_throttled_using_the_injected_clock() {
         assert_eq!(err.code(), "repo_limit_reached");
         assert_eq!(
             err.to_string(),
-            "repository limit reached: alice may own at most 1 repositories on this server"
+            "repository limit reached: alice may own at most 1 repository on this server"
         );
         assert_eq!(deliveries(&w, sub).await, expected);
     }

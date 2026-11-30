@@ -304,8 +304,12 @@ pub fn status(
         Some(store) => store.unpublished(&crate::branch::name(Some(ws)))?,
         None => Unpublished::default(),
     };
+    let adds = index
+        .entries
+        .iter()
+        .any(|(p, s)| !s.deleted && !state.contains_key(p));
     let policy = match LocalStore::open(ws) {
-        Some(store) if !unpublished.paths.is_empty() => {
+        Some(store) if adds || !unpublished.paths.is_empty() => {
             store.policy_at_tip(&crate::branch::name(Some(ws)))?
         }
         _ => None,
@@ -479,10 +483,13 @@ pub fn status(
         if notes.is_empty() && lock.is_none() && staged_entry.is_none() {
             continue;
         }
-        let local_mode = match (&policy, unpublished.paths.get(path)) {
-            (Some(p), Some(Change::Added | Change::Modified))
-                if entry.is_none_or(|e| e.revision.is_none()) =>
-            {
+        let local_only = stage == "added"
+            || matches!(
+                unpublished.paths.get(path),
+                Some(Change::Added | Change::Modified)
+            );
+        let local_mode = match &policy {
+            Some(p) if local_only && entry.is_none_or(|e| e.revision.is_none()) => {
                 Some(mode_name(p.mode_for(path)))
             }
             _ => None,
