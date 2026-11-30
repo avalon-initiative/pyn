@@ -390,6 +390,57 @@
       }
     },
     "/v1/admin/announcements": {
+      "get": {
+        "tags": [
+          "announcement_api"
+        ],
+        "operationId": "list_all_announcements",
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "description": "announcements older than this id",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size, default 20, max 100",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "every announcement, expired ones included and marked, newest first, each with an excerpt and no body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnouncementPage"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "server_admin_required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "admin_only"
+      },
       "post": {
         "tags": [
           "announcement_api"
@@ -407,7 +458,7 @@
         },
         "responses": {
           "201": {
-            "description": "published to every signed-in user",
+            "description": "published to every signed-in user until it expires",
             "content": {
               "application/json": {
                 "schema": {
@@ -417,7 +468,7 @@
             }
           },
           "400": {
-            "description": "invalid_request: a title that is blank, over 200 characters or holds control characters, or a link that is not an http or https address",
+            "description": "invalid_request: a title that is blank, over 200 characters or holds control characters, a body over 65536 bytes or with control characters, a link that is not an http or https address, or an expiry outside 1 to 8760 hours",
             "content": {
               "application/json": {
                 "schema": {
@@ -461,6 +512,77 @@
         "responses": {
           "204": {
             "description": "removed for everyone"
+          },
+          "403": {
+            "description": "server_admin_required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "announcement_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "admin_only"
+      },
+      "patch": {
+        "tags": [
+          "announcement_api"
+        ],
+        "operationId": "update_announcement",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the announcement's id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateAnnouncementRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "the announcement as edited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Announcement"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a field outside the bounds of create",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "403": {
             "description": "server_admin_required",
@@ -2821,11 +2943,54 @@
         ],
         "responses": {
           "200": {
-            "description": "the server's announcements, newest first",
+            "description": "the server's announcements that have not expired, newest first, each with an excerpt and no body",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AnnouncementPage"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "any_credential"
+      }
+    },
+    "/v1/announcements/{id}": {
+      "get": {
+        "tags": [
+          "announcement_api"
+        ],
+        "operationId": "get_announcement",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the announcement's id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the announcement with its whole body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Announcement"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "announcement_not_found: also for an expired one, except to a server administrator",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -3087,7 +3252,7 @@
             }
           },
           "401": {
-            "description": "unauthenticated; or, after a right password, second_factor_required (the account has a second factor and no code was sent) or second_factor_invalid",
+            "description": "unauthenticated; or, after a right password, second_factor_required (the account has a second factor and no code was sent; `methods` lists what it can pass the step with) or second_factor_invalid",
             "content": {
               "application/json": {
                 "schema": {
@@ -3253,7 +3418,7 @@
         ],
         "responses": {
           "200": {
-            "description": "events in the repositories where the caller holds a role or watches (not at `ignore`), that they may read and their credential covers, newest first; access changes only where they hold view_audit or manage_users",
+            "description": "events in the repositories where the caller holds a role or watches (not at `ignore`), that they may read and their credential covers, newest first; access changes only where they hold view_audit or manage_users; no actor in a public repository where the caller holds no role",
             "content": {
               "application/json": {
                 "schema": {
@@ -3939,16 +4104,44 @@
           "repo_api"
         ],
         "operationId": "my_locks",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "description": "return locks after this `owner/name/path`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size, default 50, max 200",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "live locks in repositories the caller can read (a scoped token: only its repositories), ordered by repository then path",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/MyLock"
-                  }
+                  "$ref": "#/components/schemas/MyLockPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a malformed `after`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -4482,6 +4675,66 @@
         "x-pyn-reach": "full_scope"
       }
     },
+    "/v1/me/preferences": {
+      "get": {
+        "tags": [
+          "self_service_api"
+        ],
+        "operationId": "get_preferences",
+        "responses": {
+          "200": {
+            "description": "the caller's preferences, defaults for those never set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Preferences"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "full_scope"
+      },
+      "patch": {
+        "tags": [
+          "self_service_api"
+        ],
+        "operationId": "update_preferences",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdatePreferencesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "the preferences as they now stand; absent fields kept",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Preferences"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "invalid_request: an unknown preference or value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "full_scope"
+      }
+    },
     "/v1/me/profile": {
       "put": {
         "tags": [
@@ -4930,16 +5183,44 @@
           "repo_api"
         ],
         "operationId": "list_watching",
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "description": "the previous page's `next_before`; omit for the first page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size, default 50, max 200",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "the repositories the caller watches (an ignored one included) that they can still read, most recently changed first; one they lost access to is left out until access returns",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/WatchedRepo"
-                  }
+                  "$ref": "#/components/schemas/WatchedRepoPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a malformed `before`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -7495,6 +7776,25 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "return repositories after this `owner/name`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size, default 50, max 200",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
@@ -7503,10 +7803,17 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/RepoInfo"
-                  }
+                  "$ref": "#/components/schemas/RepoPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a malformed `after`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -7550,7 +7857,7 @@
             }
           },
           "400": {
-            "description": "invalid_repo_name or invalid_request (a lease or lock limit out of range, a description or website that does not validate)",
+            "description": "invalid_repo_name or invalid_request (a lease or lock limit out of range, a description or link that does not validate)",
             "content": {
               "application/json": {
                 "schema": {
@@ -7731,7 +8038,7 @@
             }
           },
           "400": {
-            "description": "invalid_request, including a lock limit change while the policy file sets one and a description or website that does not validate",
+            "description": "invalid_request, including a lock limit change while the policy file sets one and a description or link that does not validate",
             "content": {
               "application/json": {
                 "schema": {
@@ -8154,6 +8461,25 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "return branches after this branch name",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size, default 50, max 200",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
@@ -8162,10 +8488,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/Branch"
-                  }
+                  "$ref": "#/components/schemas/BranchPage"
                 }
               }
             }
@@ -9615,6 +9938,25 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "return forks after this `owner/name`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size, default 50, max 200",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
@@ -9623,10 +9965,17 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/RepoInfo"
-                  }
+                  "$ref": "#/components/schemas/RepoPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a malformed `after`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -10474,7 +10823,7 @@
     "/v1/repos/{owner}/{name}/locks": {
       "get": {
         "tags": [],
-        "summary": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
+        "summary": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role. A caller\nwith no role sees only the locked paths.",
         "operationId": "list_locks",
         "parameters": [
           {
@@ -10494,17 +10843,53 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "filter",
+            "in": "query",
+            "description": "`mine`: only the caller's locks (none without a sign-in); `expiring`: only leases ending within the server's `lock.expiring` lead (30 minutes by default); every live lock if omitted",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "return locks after this path",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size, default 50, max 200",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
           "200": {
+            "description": "live locks ordered by path",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/Lock"
-                  }
+                  "$ref": "#/components/schemas/LockPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request for an unknown filter, or invalid_path for a malformed `after`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -10518,7 +10903,7 @@
         "tags": [
           "lock_stream_api"
         ],
-        "summary": "Lock changes of the repository after a cursor, oldest first. Waits up to `wait` seconds for one when there is none, or less when the server starts shutting down.",
+        "summary": "Lock changes of the repository after a cursor, oldest first. Waits up to `wait` seconds for one when there is none, or less when the server starts shutting down. A caller with no role sees no holder, actor or reason.",
         "operationId": "lock_events",
         "parameters": [
           {
@@ -15478,7 +15863,7 @@
             }
           },
           "401": {
-            "description": "unauthenticated; or, after a right password, second_factor_required (the account has a second factor and no code was sent) or second_factor_invalid",
+            "description": "unauthenticated; or, after a right password, second_factor_required (the account has a second factor and no code was sent; `methods` lists what it can pass the step with) or second_factor_invalid",
             "content": {
               "application/json": {
                 "schema": {
@@ -16121,6 +16506,25 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "the previous page's `next_before`; omit for the first page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size, default 50, max 200",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
@@ -16129,10 +16533,17 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/StarredRepo"
-                  }
+                  "$ref": "#/components/schemas/StarredRepoPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a malformed `before`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -16761,7 +17172,6 @@
         "required": [
           "id",
           "at",
-          "actor",
           "action"
         ],
         "properties": {
@@ -16770,7 +17180,11 @@
             "description": "checkout, release, checkin, restore or force_unlock."
           },
           "actor": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who acted. Member-only: absent, with `actor_current` and `actor_public`, for a caller with no role in a public\nrepository."
           },
           "actor_current": {
             "type": [
@@ -17121,15 +17535,26 @@
       },
       "Announcement": {
         "type": "object",
-        "description": "A short note a server administrator published to every signed-in user.",
+        "description": "A note a server administrator published to every signed-in user.",
         "required": [
           "id",
           "title",
+          "excerpt",
+          "body",
           "link",
           "created_by",
-          "created_at"
+          "created_at",
+          "expires_at",
+          "expired"
         ],
         "properties": {
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The whole Markdown body. Null in a list page (use `excerpt` and read the announcement by id) and when there is\nno body."
+          },
           "created_at": {
             "type": "string",
             "format": "date-time"
@@ -17137,6 +17562,25 @@
           "created_by": {
             "type": "string",
             "description": "The administrator who published it."
+          },
+          "excerpt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The start of the body as one line of plain text, at most 200 characters and an ellipsis, Markdown syntax as\nwritten; null when there is no body."
+          },
+          "expired": {
+            "type": "boolean",
+            "description": "Whether `expires_at` has passed by the server's clock; only an administrator sees an expired one."
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When it drops out of the list for everyone but administrators; null when it stays until deleted."
           },
           "id": {
             "type": "integer",
@@ -17506,6 +17950,29 @@
           }
         }
       },
+      "BranchPage": {
+        "type": "object",
+        "required": [
+          "branches",
+          "next_after"
+        ],
+        "properties": {
+          "branches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Branch"
+            },
+            "description": "The default branch first, then by name."
+          },
+          "next_after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `after` to fetch the next page; null on the last page."
+          }
+        }
+      },
       "CertificateSettings": {
         "type": "object",
         "description": "What the server's periodic TLS handshake against its own public address (`PYN_PUBLIC_URL`) saw.\nOnly public certificate facts and the configured host are reported.",
@@ -17814,6 +18281,14 @@
           }
         }
       },
+      "CommentOrder": {
+        "type": "string",
+        "description": "The order a pull request's conversation lists its comments in.",
+        "enum": [
+          "oldest_first",
+          "newest_first"
+        ]
+      },
       "CommentPullRequest": {
         "type": "object",
         "required": [
@@ -18020,6 +18495,22 @@
           "title"
         ],
         "properties": {
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Markdown, at most 65536 bytes without control characters other than newline and tab; blank or left out for\nnone."
+          },
+          "expires_in_hours": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Hours from now until it expires, 1 to 8760. Left out: 168 (7 days); `null`: it never expires.",
+            "minimum": 0
+          },
           "link": {
             "type": [
               "string",
@@ -18165,6 +18656,16 @@
             "description": "Defaults to 8.",
             "minimum": 0
           },
+          "links": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/RepoLink"
+            },
+            "description": "At most two named links; entries with a blank name and url are dropped."
+          },
           "max_locks_per_user": {
             "type": [
               "integer",
@@ -18223,13 +18724,6 @@
                 "type": "null"
               }
             ]
-          },
-          "website": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "An http or https link; blank means none."
           }
         }
       },
@@ -18957,6 +19451,16 @@
           "message": {
             "type": "string"
           },
+          "methods": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/SecondFactorMethod"
+            },
+            "description": "What the account can pass the second step with; present only with `second_factor_required`, which comes only\nafter a right password. Empty when none is usable here (a passkey-only account on a server without passkeys)."
+          },
           "pull_request": {
             "type": [
               "integer",
@@ -19584,26 +20088,32 @@
       },
       "Lock": {
         "type": "object",
+        "description": "A live lock. A caller with no role in a public repository sees only `path`: the holder and the times are member-only.",
         "required": [
-          "path",
-          "owner",
-          "acquired_at",
-          "expires_at"
+          "path"
         ],
         "properties": {
           "acquired_at": {
-            "type": "string",
-            "format": "date-time"
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Member-only."
           },
           "expires_at": {
-            "type": "string",
-            "format": "date-time"
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Member-only."
           },
           "identity": {
             "oneOf": [
               {
                 "$ref": "#/components/schemas/PublicIdentity",
-                "description": "The owner's public identity; absent when the account is gone or not active."
+                "description": "The owner's public identity; absent when the account is gone or not active. Member-only."
               },
               {
                 "type": "null"
@@ -19611,7 +20121,11 @@
             ]
           },
           "owner": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The holder. Member-only."
           },
           "path": {
             "type": "string"
@@ -19627,7 +20141,6 @@
           "repo",
           "repo_id",
           "path",
-          "holder",
           "expires_at"
         ],
         "properties": {
@@ -19643,7 +20156,11 @@
             "format": "date-time"
           },
           "holder": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Member-only in a repository's lock stream; always present in a webhook delivery."
           },
           "owner": {
             "type": "string"
@@ -19671,7 +20188,6 @@
           "repo",
           "repo_id",
           "path",
-          "holder",
           "expires_at"
         ],
         "properties": {
@@ -19681,8 +20197,11 @@
             "description": "When the lease ran out."
           },
           "holder": {
-            "type": "string",
-            "description": "Who held the lapsed lease."
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who held the lapsed lease. Member-only in a repository's lock stream; always present in a webhook delivery."
           },
           "owner": {
             "type": "string"
@@ -19757,8 +20276,6 @@
           "repo",
           "repo_id",
           "path",
-          "holder",
-          "actor",
           "reason"
         ],
         "properties": {
@@ -19770,11 +20287,17 @@
             "description": "The administrator who acted as `actor` in an access session; absent otherwise."
           },
           "actor": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "holder": {
-            "type": "string",
-            "description": "Whose lock was removed."
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Whose lock was removed. Member-only in a repository's lock stream, like `actor`; both are always present in a\nwebhook delivery."
           },
           "owner": {
             "type": "string"
@@ -19789,13 +20312,37 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "Null in a repository's lock stream for a caller with no role in the repository."
           },
           "repo": {
             "type": "string"
           },
           "repo_id": {
             "type": "string"
+          }
+        }
+      },
+      "LockPage": {
+        "type": "object",
+        "required": [
+          "locks",
+          "next_after"
+        ],
+        "properties": {
+          "locks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Lock"
+            },
+            "description": "Ordered by path."
+          },
+          "next_after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `after` to fetch the next page; null on the last page."
           }
         }
       },
@@ -19808,7 +20355,6 @@
           "repo",
           "repo_id",
           "path",
-          "holder",
           "reason"
         ],
         "properties": {
@@ -19820,7 +20366,11 @@
             "description": "The administrator who acted as `holder` in an access session; absent otherwise."
           },
           "holder": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Member-only in a repository's lock stream; always present in a webhook delivery."
           },
           "owner": {
             "type": "string"
@@ -20503,6 +21053,29 @@
           },
           "path": {
             "type": "string"
+          }
+        }
+      },
+      "MyLockPage": {
+        "type": "object",
+        "required": [
+          "locks",
+          "next_after"
+        ],
+        "properties": {
+          "locks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MyLock"
+            },
+            "description": "Ordered by repository (`owner/name`), then path."
+          },
+          "next_after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `after` to fetch the next page; null on the last page."
           }
         }
       },
@@ -21707,6 +22280,18 @@
           "initial"
         ]
       },
+      "Preferences": {
+        "type": "object",
+        "description": "The account's preferences, each at its default until the account sets it. Only the account's owner sees these.",
+        "required": [
+          "comment_order"
+        ],
+        "properties": {
+          "comment_order": {
+            "$ref": "#/components/schemas/CommentOrder"
+          }
+        }
+      },
       "Profile": {
         "type": "object",
         "description": "The optional, user-edited part of an account: what others see on its profile page.",
@@ -22789,7 +23374,6 @@
           "name",
           "kind",
           "action",
-          "actor",
           "detail"
         ],
         "properties": {
@@ -22805,8 +23389,11 @@
             "description": "The audit action, such as `checkin` or `branch_created`."
           },
           "actor": {
-            "type": "string",
-            "description": "The name the event was recorded with."
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name the event was recorded with. Member-only: absent, with `actor_current`, `actor_public` and\n`acting_admin`, in a public repository where the caller has no role (one they watch)."
           },
           "actor_current": {
             "type": [
@@ -23204,7 +23791,7 @@
           "owner",
           "name",
           "description",
-          "website",
+          "links",
           "topics",
           "icon_url",
           "languages",
@@ -23294,6 +23881,13 @@
             "format": "int32",
             "description": "How long a lock lasts before it expires unless renewed.",
             "minimum": 0
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RepoLink"
+            },
+            "description": "Named links for the About block, shown as `<name>: <url>`, in the owner's order; empty when none."
           },
           "max_lease_hours": {
             "type": [
@@ -23399,13 +23993,24 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "RepoLink": {
+        "type": "object",
+        "description": "A named link in a repository's About block.",
+        "required": [
+          "name",
+          "url"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "1 to 40 characters with no control characters, trimmed."
           },
-          "website": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "An http or https link for the About block; null when unset."
+          "url": {
+            "type": "string",
+            "description": "An http or https link of at most 200 bytes, without credentials."
           }
         }
       },
@@ -23540,7 +24145,7 @@
             "items": {
               "$ref": "#/components/schemas/Lock"
             },
-            "description": "Live locks with their holders, ordered by path."
+            "description": "Live locks ordered by path, with their holders for a member."
           },
           "ref": {
             "$ref": "#/components/schemas/ReadRef",
@@ -24129,6 +24734,15 @@
             "format": "int64"
           }
         }
+      },
+      "SecondFactorMethod": {
+        "type": "string",
+        "description": "A way to pass a password sign-in's second step.",
+        "enum": [
+          "totp",
+          "passkey",
+          "recovery"
+        ]
       },
       "ServerAccess": {
         "type": "object",
@@ -24890,6 +25504,29 @@
           }
         }
       },
+      "StarredRepoPage": {
+        "type": "object",
+        "required": [
+          "repos",
+          "next_before"
+        ],
+        "properties": {
+          "next_before": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `before` to fetch the next, older page; null on the last page."
+          },
+          "repos": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StarredRepo"
+            },
+            "description": "Newest star first."
+          }
+        }
+      },
       "StartAccessSessionRequest": {
         "type": "object",
         "description": "Starts an access session on the account named in the path.",
@@ -25565,6 +26202,42 @@
           "email_mismatch"
         ]
       },
+      "UpdateAnnouncementRequest": {
+        "type": "object",
+        "description": "Fields left out stay as they are.",
+        "properties": {
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Markdown as on create; `null` or blank removes it."
+          },
+          "expires_in_hours": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Hours from now until it expires, 1 to 8760, which extends or shortens it and revives an expired one; `null`\nremoves the expiry.",
+            "minimum": 0
+          },
+          "link": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An `http` or `https` address; `null` or blank removes it."
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Trimmed; 1 to 200 characters without control characters."
+          }
+        }
+      },
       "UpdateOrgProfileRequest": {
         "type": "object",
         "description": "The organization profile text; each field that is blank or left out is cleared.",
@@ -25590,6 +26263,23 @@
             "description": "http or https only, at most 200 characters, no user name or password."
           }
         }
+      },
+      "UpdatePreferencesRequest": {
+        "type": "object",
+        "description": "A partial change to the preferences: a field that is present replaces that preference, an absent one keeps it.\nUnknown fields and values are refused.",
+        "properties": {
+          "comment_order": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CommentOrder"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "UpdateProfileRequest": {
         "type": "object",
@@ -25688,6 +26378,16 @@
             "format": "int32",
             "minimum": 0
           },
+          "links": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/RepoLink"
+            },
+            "description": "Replaces every link, at most two; `[]` removes them all and entries with a blank name and url are dropped."
+          },
           "max_locks_per_user": {
             "type": [
               "integer",
@@ -25724,13 +26424,6 @@
                 "type": "null"
               }
             ]
-          },
-          "website": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "An http or https link; `null` or blank clears it."
           }
         }
       },
@@ -26042,6 +26735,29 @@
             "type": "string",
             "format": "date-time",
             "description": "When the level was last set."
+          }
+        }
+      },
+      "WatchedRepoPage": {
+        "type": "object",
+        "required": [
+          "repos",
+          "next_before"
+        ],
+        "properties": {
+          "next_before": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `before` to fetch the next, older page; null on the last page."
+          },
+          "repos": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WatchedRepo"
+            },
+            "description": "Most recently changed first."
           }
         }
       },

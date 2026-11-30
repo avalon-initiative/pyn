@@ -7,7 +7,7 @@ LOG_DIR := $(RUN_DIR)/logs
 PID_FILE := $(PID_DIR)/pyn.pid
 LOG_FILE := $(LOG_DIR)/pyn.log
 
-.PHONY: dev demo docs-check boundary-check oracle-text-check test-modules-check openapi help build run start stop restart status test test-live e2e docker-build docker-build-cli fmt fmt-check clippy lint check check-fast release release-skip-tests release-publish release-all release-test install-test release-smoke bench-transfer clean
+.PHONY: dev demo docs-check boundary-check oracle-text-check test-modules-check openapi cli-docs help build run start stop restart status test test-live e2e docker-build docker-build-cli fmt fmt-check clippy lint check check-fast release release-skip-tests release-publish release-all release-test install-test release-smoke bench-transfer clean
 
 help:
 	@echo "pyn — local dev commands"
@@ -27,11 +27,12 @@ help:
 	@echo "  make docker-build-cli  build the CLI image locally"
 	@echo "  make fmt           auto-format"
 	@echo "  make fmt-check     format check, no writes"
-	@echo "  make lint          clippy + docs link check + public-boundary and oracle-text checks"
+	@echo "  make lint          clippy + docs check + public-boundary and oracle-text checks"
 	@echo "  make boundary-check  fail on private references, secrets, or a git spawn in runtime source"
 	@echo "  make oracle-text-check  fail on tests that compare git's message text or branch on its version"
 	@echo "  make test-modules-check  fail on a tests/*.rs file its crate's one test binary (tests/it.rs) leaves out"
 	@echo "  make openapi       regenerate docs/generated/openapi.json"
+	@echo "  make cli-docs      regenerate the CLI reference in docs/cli/"
 	@echo "  make check-fast    fmt-check + lint + test: the quick local gate"
 	@echo "  make check         check-fast + the release and install script tests: the full gate CI and releases run"
 	@echo "  make release       run the checks, bump the version on a release branch and open the pull request"
@@ -113,7 +114,7 @@ clippy:
 	cargo clippy --workspace --all-targets -- -D warnings
 
 lint: clippy
-	python3 scripts/check_links.py
+	python3 scripts/check_docs.py
 	python3 scripts/check_public_boundary.py
 	python3 scripts/check_oracle_text.py
 	python3 scripts/test_check_oracle_text.py
@@ -139,7 +140,7 @@ demo:
 	scripts/demo.sh
 
 docs-check:
-	python3 scripts/check_links.py
+	python3 scripts/check_docs.py
 
 boundary-check:
 	python3 scripts/check_public_boundary.py
@@ -153,6 +154,9 @@ test-modules-check:
 
 openapi:
 	PYN_UPDATE_OPENAPI=1 cargo test -p pyn-server --test it -- openapi::
+
+cli-docs:
+	PYN_UPDATE_CLI_DOCS=1 cargo test -p pyn-cli --bin pyn -- cli_docs::
 
 check-fast: fmt-check lint test
 

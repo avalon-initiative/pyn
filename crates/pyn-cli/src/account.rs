@@ -1,4 +1,4 @@
-//! `pyn account`: your own email addresses, username and deletion.
+//! `pyn account`: your own email addresses, username, preferences and deletion.
 
 use anyhow::{Result, bail};
 use clap::Subcommand;
@@ -23,6 +23,12 @@ pub enum AccountCommand {
     /// Add, list and choose your email addresses.
     #[command(subcommand)]
     Email(EmailCommand),
+    /// Show your preferences, or change the ones given; they follow the account to every device.
+    Preferences {
+        /// The order of comments on a pull request.
+        #[arg(long, value_parser = ["oldest_first", "newest_first"])]
+        comment_order: Option<String>,
+    },
     /// Change your username. The old name becomes free for anyone to take.
     Rename {
         new_name: String,
@@ -55,6 +61,7 @@ pub fn run(api: &Api, command: AccountCommand) -> Result<()> {
         AccountCommand::Restore => restore(api),
         AccountCommand::Status => status(api),
         AccountCommand::Email(cmd) => email(api, cmd),
+        AccountCommand::Preferences { comment_order } => preferences(api, comment_order),
         AccountCommand::Rename {
             new_name,
             yes,
@@ -112,6 +119,26 @@ fn email(api: &Api, cmd: EmailCommand) -> Result<()> {
             println!("sent a new link to {address}");
         }
     }
+    Ok(())
+}
+
+fn preferences(api: &Api, comment_order: Option<String>) -> Result<()> {
+    let prefs: api::Preferences = match comment_order {
+        None => api.send(api.get("/v1/me/preferences"))?.json()?,
+        Some(order) => {
+            let body = api::UpdatePreferencesRequest {
+                comment_order: Some(serde_json::from_value(serde_json::Value::String(order))?),
+            };
+            api.send(api.request(Method::PATCH, "/v1/me/preferences").json(&body))?
+                .json()?
+        }
+    };
+    let comment_order = serde_json::to_value(prefs.comment_order)?;
+    let rows = vec![vec![
+        "comment_order".to_string(),
+        comment_order.as_str().unwrap_or_default().to_string(),
+    ]];
+    println!("{}", table::render(&["PREFERENCE", "VALUE"], &rows));
     Ok(())
 }
 

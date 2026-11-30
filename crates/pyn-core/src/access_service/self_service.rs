@@ -107,6 +107,30 @@ impl AccessService {
         self.commit_email(actor).await
     }
 
+    /// The caller's preferences, defaults for those never set.
+    pub async fn preferences(&self, actor: &Identity) -> Result<Preferences> {
+        actor.require_full_scope()?;
+        self.existing_account(&actor.user).await?;
+        self.store
+            .preferences(&actor.user)
+            .await?
+            .ok_or_else(|| PynError::UserNotFound(actor.user.to_string()))
+    }
+
+    /// Changes the preferences `update` names and keeps the rest.
+    pub async fn update_preferences(
+        &self,
+        actor: &Identity,
+        update: &PreferencesUpdate,
+    ) -> Result<Preferences> {
+        actor.require_full_scope()?;
+        self.existing_account(&actor.user).await?;
+        self.store
+            .update_preferences(&actor.user, update)
+            .await?
+            .ok_or_else(|| PynError::UserNotFound(actor.user.to_string()))
+    }
+
     /// The caller's own addresses, the primary first.
     pub async fn list_emails(&self, actor: &Identity) -> Result<Vec<AccountEmail>> {
         actor.require_full_scope()?;

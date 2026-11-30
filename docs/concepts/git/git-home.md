@@ -1,9 +1,15 @@
+---
+title: "On a git home"
+description: "How pyn behaves in a git repository: which home, moving between homes and the refused commands."
+audience: user
+---
+
 # On a git home
 
 Part of [Git compatibility](../git-compatibility.md). How pyn behaves in a git repository: which home, moving between homes, the command table and the refused commands.
 
 Decision #245: a repository has one home, a pyn server or git. In a git repository (a `.git` is found) pyn behaves as git,
-through its own implementation of git's object store, refs and index, with no git library or binary (decision #30). A
+through its own implementation of git's object store, refs and index, with no git library or binary. A
 `.pyn/pyn.toml` there is ignored: no path is exclusive, and the commands that need a pyn server refuse and name it. Going
 from a git home to a pyn server is one explicit step, `pyn convert --home pyn`: see [Moving to a pyn server](#moving-to-a-pyn-server). The other direction is [Leaving a pyn server](#leaving-a-pyn-server).
 
@@ -39,7 +45,7 @@ for a git home, and records `repo_tool = "git"` there. It is safe to run again.
 
 ## Leaving a pyn server
 
-`pyn convert --home git` (decision #574) turns a pyn server workspace into a git home and keeps the history. It lists what is lost
+`pyn convert --home git` turns a pyn server workspace into a git home and keeps the history. It lists what is lost
 and asks `Continue? [y/N]`; `-y` or `--yes` skips the question, and without a terminal and without `--yes` it fails (`128`).
 
 - **Kept:** every branch, and every commit with its author, committer, times, parents, message and signature, the trees and the
@@ -185,7 +191,7 @@ Two commands fail on a git home with exit `1`, as the other git-only commands do
 
 | Command | Why |
 | --- | --- |
-| `update` | Says it needs git transport (#255). |
+| `update` | Says it needs git transport. |
 | `get` | Per-path revisions, which git has no equivalent of; not scheduled. |
 
 `pyn convert` adopts the repository as a git home; moving it to a pyn server is `pyn convert --home pyn`, see [Moving to a pyn server](#moving-to-a-pyn-server).

@@ -835,6 +835,7 @@ pub async fn a_push_needs_the_checkin_permission(store: Store) {
         permissions: BTreeSet::from([Permission::Read]),
         email: None,
         acting_admin: None,
+        outsider: false,
     };
     let err = h
         .svc

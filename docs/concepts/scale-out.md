@@ -1,6 +1,12 @@
+---
+title: "Running several server copies"
+description: "What stays correct when several server copies share one database, and what does not yet."
+audience: operator
+---
+
 # Running several server copies
 
-Audit of in-process state, for a shared multi-tenant server (decision #140). The question for each item is
+Audit of in-process state, for a shared multi-tenant server. The question for each item is
 whether it stays correct when several server processes share one PostgreSQL database. Findings are tracked as issues; this
 page records the current state, as of 2026-10-30. To put a load balancer in front, see [load balancing](../load-balancing.md).
 
@@ -16,8 +22,8 @@ page records the current state, as of 2026-10-30. To put a load balancer in fron
 | Cleanup of expired sessions, flows, pending accounts | Lazy, inside requests | Idempotent deletes; no background task does this cleanup. With no traffic nothing is swept, which costs storage only. |
 | Organization deleting mark | Database | Atomic compare-and-set. |
 | Migrations | Startup | sqlx takes an advisory lock, so concurrent starts serialise. |
-| Repository policy cache | Per process | Revalidated against the head of `.pyn/pyn.toml` on each lookup (#181). |
-| Setup settings | Per process | Re-read from the database every minute (#182). |
+| Repository policy cache | Per process | Revalidated against the head of `.pyn/pyn.toml` on each lookup. |
+| Setup settings | Per process | Re-read from the database every minute. |
 | Lease and rate-limit clock | Database `now()` | With Postgres, expiry is judged by the database clock, so skewed copies agree; the in-memory stores use the process clock. Other expiries (sessions, invites, tokens) still use the process clock, so keep the copies in sync (NTP). |
 | Webhook delivery | `webhook_events` and `webhook_deliveries` tables | Events are queued in the transaction of the change. Each copy's delivery loop claims due rows with row locks and a two-minute lease, so no delivery is sent by two copies at once; a copy that dies mid-send loses its lease and another picks the row up. Due times, leases, retention and the throttle for `owner.limit_reached` use the database `now()`. A crash between a send and its recording can send twice, which is why receivers deduplicate on `Pyn-Delivery` ([events](events.md#receiving-events)). `PYN_WEBHOOK_WORKER=false` keeps a copy out of delivery (for example web-only copies); at least one copy must run it, or events queue and nothing is sent. The loop and its outbound-request cap (`PYN_WEBHOOKS_CONCURRENCY`) are per process, so total concurrency is the cap times the copies delivering. |
 | Account deletion task | `account_deletions`, `name_reservations` tables, disabled times on `users` | Every copy runs the hourly pass. It reads due schedules from the database and each purge is one transaction, so two copies purging the same account never both succeed: the second finds it gone and logs a refusal. The timers use the copy's clock, so keep clocks in sync ([deleting an account](access.md#deleting-an-account)). |

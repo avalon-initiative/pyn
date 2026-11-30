@@ -1,3 +1,9 @@
+---
+title: "Storage maintenance and packs"
+description: "gc, repack, prune and the other storage commands on a git home, and the pack library behind them."
+audience: user
+---
+
 # Storage maintenance and packs
 
 Part of [Git compatibility](../git-compatibility.md). `gc`, `repack`, `prune` and the other storage commands on a git home, and the pack library behind them.

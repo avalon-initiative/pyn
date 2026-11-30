@@ -672,7 +672,7 @@ pub async fn revoked_access_stops_notifications(
     svc.checkout(&path, &alice.user, None).await.unwrap();
 
     assert_eq!(w.repos.notifications(&bob, 0, 10).await.unwrap().len(), 1);
-    assert_eq!(w.repos.watched_by(&bob).await.unwrap().len(), 1);
+    assert_eq!(w.repos.watched_by(&bob, None, 50).await.unwrap().0.len(), 1);
     w.repos
         .update(
             &alice,
@@ -685,7 +685,14 @@ pub async fn revoked_access_stops_notifications(
         .await
         .unwrap();
     assert!(w.repos.notifications(&bob, 0, 10).await.unwrap().is_empty());
-    assert!(w.repos.watched_by(&bob).await.unwrap().is_empty());
+    assert!(
+        w.repos
+            .watched_by(&bob, None, 50)
+            .await
+            .unwrap()
+            .0
+            .is_empty()
+    );
     assert_eq!(
         access_store.watch_of(&record.id, &bob.user).await.unwrap(),
         Some(WatchLevel::All),

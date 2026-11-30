@@ -319,8 +319,8 @@ fn api_for(
 }
 
 fn server_branches(api: &Api) -> Result<Option<Vec<api::Branch>>> {
-    match api.send(api.get(&api.repo_route("/branches")?)) {
-        Ok(reply) => Ok(Some(reply.json()?)),
+    match api.list_branches() {
+        Ok(branches) => Ok(Some(branches)),
         Err(e)
             if e.downcast_ref::<ApiError>()
                 .is_some_and(|a| a.code == "repo_not_found") =>
@@ -710,7 +710,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             starter_policy: Some(false),
             starter_default: None,
             description: None,
-            website: None,
+            links: None,
             topics: None,
             allow_private_forks: None,
         };

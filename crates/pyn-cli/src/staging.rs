@@ -16,6 +16,7 @@ use crate::backend::Backend;
 use crate::git_home::GitCommitArgs;
 use crate::local_commit::{self, Made, Staged};
 use crate::local_store::LocalStore;
+use crate::lock_view::LockView;
 use crate::quiet::say;
 use crate::workspace::{Workspace, hash_of, set_read_only};
 use crate::{branch, localfile, sync};
@@ -319,12 +320,12 @@ pub(crate) fn require_locks(backend: &dyn Backend, paths: &[&String]) -> Result<
         .iter()
         .filter_map(|p| {
             let entry = files.get(*p)?;
-            let held = entry.lock.as_ref().is_some_and(|l| l.owner == me);
+            let held = entry.lock.as_ref().is_some_and(|l| l.held_by(&me));
             (entry.mode == api::Mode::Exclusive && !held).then(|| {
                 let by = entry
                     .lock
                     .as_ref()
-                    .map_or(String::new(), |l| format!(" (locked by {})", l.owner));
+                    .map_or(String::new(), |l| format!(" (locked by {})", l.holder()));
                 format!(
                     "{p} is exclusive and you do not hold its lock{by}; run `pyn lock {p}` first"
                 )

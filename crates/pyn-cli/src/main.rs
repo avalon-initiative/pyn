@@ -12,6 +12,8 @@ mod address;
 mod admin;
 mod backend;
 mod branch;
+#[cfg(test)]
+mod cli_docs;
 mod client;
 mod closed_pipe;
 mod commit_format;
@@ -45,6 +47,7 @@ mod local_sync;
 mod local_tags;
 mod local_view;
 mod localfile;
+mod lock_view;
 mod lock_watch;
 mod lockcheck;
 mod log_filter;
@@ -97,6 +100,7 @@ use pyn_server::PynServer;
 use transport::Method;
 use workspace::{Settings, Workspace, resolve};
 
+use crate::lock_view::LockView;
 use userconfig::DEFAULT_SERVER;
 
 /// pyn: version control that merges what can be merged and locks what shouldn't be.
@@ -115,7 +119,7 @@ struct Cli {
     /// The repository as owner/name; falls back to the workspace's setting, then your user setting.
     #[arg(long, env = "PYN_REPO", global = true)]
     repo: Option<String>,
-    /// Machine-readable output for whoami, status, branch, log, locks, lock, unlock, files, ls, summary, activity and admin access-session; see docs/cli-json.md.
+    /// Machine-readable output for whoami, version --check, status, branch, log, locks, lock, unlock, files, ls, summary, activity and admin access-session; see docs/cli-json.md.
     #[arg(long, global = true)]
     json: bool,
     #[command(subcommand)]
@@ -891,26 +895,30 @@ enum RepoCommand {
         /// One line describing the repository.
         #[arg(long)]
         description: Option<String>,
-        /// An http or https link shown with the description.
-        #[arg(long)]
-        website: Option<String>,
+        /// A named http or https link shown with the description, as `NAME=URL`; repeat for a second.
+        #[arg(long = "link", value_parser = parse_link)]
+        links: Vec<api::RepoLink>,
         /// A topic; repeat for more.
         #[arg(long = "topic")]
         topics: Vec<String>,
     },
-    /// Show a repository: its description, website, topics, languages, visibility, counts and your role.
+    /// Show a repository: its description, links, topics, languages, visibility, counts and your role.
     Show {
         /// `owner/name`.
         name: String,
     },
-    /// Change a repository's description, website or topics; an empty value clears it. Owner and admin only.
+    /// Change a repository's description, links or topics; an empty description clears it. Owner and admin only.
     Edit {
         /// `owner/name`.
         name: String,
         #[arg(long)]
         description: Option<String>,
+        /// Replace the links with these, as `NAME=URL`; repeat for a second.
+        #[arg(long = "link", value_parser = parse_link, conflicts_with = "no_links")]
+        links: Vec<api::RepoLink>,
+        /// Remove every link.
         #[arg(long)]
-        website: Option<String>,
+        no_links: bool,
         /// Replace the topics with these; repeat for more.
         #[arg(long = "topic", conflicts_with = "no_topics")]
         topics: Vec<String>,
@@ -2498,7 +2506,10 @@ fn run(cli: Cli) -> Result<()> {
         Command::Accounts(Accounts::Team(cmd)) => team_command(backend.pyn_server("team")?, cmd)?,
         Command::Locking(Locking::Locks { mine: true, .. }) => {
             let api = backend.pyn_server("locks")?;
-            let locks: Vec<api::MyLock> = api.send(api.get("/v1/me/locks"))?.json()?;
+            let locks =
+                api.all_pages(&api.get("/v1/me/locks"), "after", |p: api::MyLockPage| {
+                    (p.locks, p.next_after)
+                })?;
             if json_out::on() {
                 json_out::print_as("locks", &locks);
                 return Ok(());
@@ -2531,14 +2542,14 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Locking(Locking::Locks { mine: false, .. }) => {
             let api = backend.pyn_server("locks")?;
-            let locks: Vec<api::Lock> = api.send(api.get(&api.repo_route("/locks")?))?.json()?;
+            let locks = api.list_locks()?;
             if json_out::on() {
                 json_out::print_as("locks", &locks);
                 return Ok(());
             }
             let rows: Vec<Vec<String>> = locks
                 .into_iter()
-                .map(|l| vec![l.owner, time::local(l.expires_at), l.path])
+                .map(|l| vec![l.holder().to_string(), l.until(), l.path])
                 .collect();
             table::show(&["OWNER", "EXPIRES", "PATH"], &rows, "no locks");
         }
@@ -2566,7 +2577,7 @@ fn run(cli: Cli) -> Result<()> {
                 let rows: Vec<Vec<String>> = s
                     .locks
                     .iter()
-                    .map(|l| vec![l.owner.clone(), l.path.clone()])
+                    .map(|l| vec![l.holder().to_string(), l.path.clone()])
                     .collect();
                 println!("{}", table::render(&["LOCKED BY", "PATH"], &rows));
             }
@@ -2578,7 +2589,10 @@ fn run(cli: Cli) -> Result<()> {
                     .map(|a| {
                         vec![
                             time::local(a.at),
-                            commit_format::shown_name(&a.actor, a.actor_current.as_deref()),
+                            commit_format::shown_name(
+                                a.actor.as_deref().unwrap_or(lock_view::UNNAMED),
+                                a.actor_current.as_deref(),
+                            ),
                             a.action.clone(),
                             a.path.clone().unwrap_or_else(|| "-".into()),
                         ]
@@ -2913,7 +2927,7 @@ fn run(cli: Cli) -> Result<()> {
                 .collect();
             table::show(&["CHANGE", "PATH"], &rows, "no path changes mode");
             for lock in &found.released_locks {
-                println!("would release {}'s lock on {}", lock.owner, lock.path);
+                println!("would release {}'s lock on {}", lock.holder(), lock.path);
             }
             stranded::print(
                 "Shared versions on other branches that this change would strand:",
@@ -2946,13 +2960,13 @@ fn run(cli: Cli) -> Result<()> {
                 }));
             } else {
                 for l in &r.renewed {
-                    println!("renewed {} until {}", l.path, time::local(l.expires_at));
+                    println!("renewed {} until {}", l.path, l.until());
                 }
                 for l in &r.at_limit {
                     println!(
                         "not renewed {}: held as long as the policy allows, until {}; commit or unlock it",
                         l.path,
-                        time::local(l.expires_at)
+                        l.until()
                     );
                 }
                 if r.renewed.is_empty() && r.at_limit.is_empty() {
@@ -3630,7 +3644,7 @@ fn run(cli: Cli) -> Result<()> {
                 if json_out::on() {
                     json_out::print(serde_json::json!({ "removed": lock }));
                 } else {
-                    println!("removed {}'s lock on {path}", lock.owner);
+                    println!("removed {}'s lock on {path}", lock.holder());
                 }
                 Ok(())
             })?;
@@ -3771,11 +3785,8 @@ fn held_by(api: &client::Api, path: &str, e: anyhow::Error) -> anyhow::Error {
     {
         return e;
     }
-    let locks: Result<Vec<api::Lock>> = api
-        .repo_route("/locks")
-        .and_then(|r| api.send(api.get(&r)))
-        .and_then(|r| r.json());
-    match locks
+    match api
+        .list_locks()
         .ok()
         .and_then(|l| l.into_iter().find(|l| l.path == path))
     {
@@ -3818,7 +3829,7 @@ fn files_command(backend: &dyn Backend) -> Result<()> {
             vec![
                 sync::mode_name(f.mode).to_string(),
                 f.revision.map_or("-".to_string(), |r| format!("r{r}")),
-                f.lock.map_or("-".to_string(), |l| l.owner),
+                f.lock.map_or("-".to_string(), |l| l.holder().to_string()),
                 f.path,
             ]
         })
@@ -3851,7 +3862,9 @@ fn ls_command(backend: &dyn Backend, path: Option<&str>, at: Option<&str>) -> Re
             };
             vec![
                 format!("{:?}", e.mode).to_lowercase(),
-                e.lock.as_ref().map_or("-".to_string(), |l| l.owner.clone()),
+                e.lock
+                    .as_ref()
+                    .map_or("-".to_string(), |l| l.holder().to_string()),
                 format!("{}{slash}", e.name),
                 e.last_change.as_ref().map_or("-".to_string(), |r| {
                     format!(
@@ -4387,6 +4400,17 @@ fn language_line(languages: &[api::LanguageShare]) -> String {
         .join(", ")
 }
 
+/// `NAME=URL`, split at the first `=`; the server checks both parts.
+fn parse_link(raw: &str) -> Result<api::RepoLink, String> {
+    let (name, url) = raw
+        .split_once('=')
+        .ok_or_else(|| format!("expected NAME=URL, got {raw:?}"))?;
+    Ok(api::RepoLink {
+        name: name.to_string(),
+        url: url.to_string(),
+    })
+}
+
 fn show_repo(r: &api::RepoInfo) {
     let visibility = match r.visibility {
         api::Visibility::Public => "public",
@@ -4394,7 +4418,15 @@ fn show_repo(r: &api::RepoInfo) {
     };
     println!("repository   {}/{}", r.owner, r.name);
     println!("description  {}", r.description.as_deref().unwrap_or("-"));
-    println!("website      {}", r.website.as_deref().unwrap_or("-"));
+    match r.links.split_first() {
+        None => println!("links        -"),
+        Some((first, rest)) => {
+            println!("links        {}: {}", first.name, first.url);
+            for l in rest {
+                println!("             {}: {}", l.name, l.url);
+            }
+        }
+    }
     let topics = if r.topics.is_empty() {
         "-".to_string()
     } else {
@@ -4427,7 +4459,7 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
             no_policy,
             default,
             description,
-            website,
+            links,
             topics,
         } => {
             let file = match &policy {
@@ -4464,7 +4496,7 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
                     init_pyn::DefaultMode::Exclusive => api::Mode::Exclusive,
                 }),
                 description,
-                website,
+                links: (!links.is_empty()).then_some(links),
                 topics: (!topics.is_empty()).then_some(topics),
                 allow_private_forks: None,
             };
@@ -4494,25 +4526,27 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
         RepoCommand::Edit {
             name,
             description,
-            website,
+            links,
+            no_links,
             topics,
             no_topics,
             allow_private_forks,
         } => {
             let topics = (no_topics || !topics.is_empty()).then_some(topics);
+            let links = (no_links || !links.is_empty()).then_some(links);
             if description.is_none()
-                && website.is_none()
+                && links.is_none()
                 && topics.is_none()
                 && allow_private_forks.is_none()
             {
                 bail!(
-                    "nothing to change: give --description, --website, --topic, --no-topics or --allow-private-forks"
+                    "nothing to change: give --description, --link, --no-links, --topic, --no-topics or --allow-private-forks"
                 );
             }
             let (owner, short) = address::split_repo(&name)?;
             let body = api::UpdateRepoRequest {
                 description: description.map(Some),
-                website: website.map(Some),
+                links,
                 topics,
                 allow_private_forks,
                 ..Default::default()
@@ -4568,9 +4602,8 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
         }
         RepoCommand::Forks { name } => {
             let (owner, short) = address::split_repo(&name)?;
-            let forks: Vec<api::RepoInfo> = api
-                .send(api.get(&format!("/v1/repos/{owner}/{short}/forks")))?
-                .json()?;
+            let req = api.get(&format!("/v1/repos/{owner}/{short}/forks"));
+            let forks = api.all_pages(&req, "after", |p: api::RepoPage| (p.repos, p.next_after))?;
             let rows: Vec<Vec<String>> = forks
                 .into_iter()
                 .map(|r| {
@@ -4592,7 +4625,7 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
             if let Some(owner) = &owner {
                 req = req.query(&[("owner", owner)]);
             }
-            let repos: Vec<api::RepoInfo> = api.send(req)?.json()?;
+            let repos = api.all_pages(&req, "after", |p: api::RepoPage| (p.repos, p.next_after))?;
             let rows: Vec<Vec<String>> = repos
                 .into_iter()
                 .map(|r| {
@@ -4646,9 +4679,10 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
                 Some(user) => user,
                 None => api.send(api.get("/v1/me"))?.json::<api::Account>()?.user,
             };
-            let starred: Vec<api::StarredRepo> = api
-                .send(api.get(&format!("/v1/users/{user}/starred")))?
-                .json()?;
+            let req = api.get(&format!("/v1/users/{user}/starred"));
+            let starred = api.all_pages(&req, "before", |p: api::StarredRepoPage| {
+                (p.repos, p.next_before)
+            })?;
             let rows: Vec<Vec<String>> = starred
                 .into_iter()
                 .map(|s| {
@@ -5371,7 +5405,7 @@ fn server_head_revision(backend: &PynServer, path: &str) -> Result<Option<api::R
 /// Prints the granted lock once: before a prompt, or else after any line that brought the copy up to date.
 fn say_locked(l: &api::Lock, announced: &mut bool) {
     if !*announced && !json_out::on() {
-        println!("locked {} until {}", l.path, time::local(l.expires_at));
+        println!("locked {} until {}", l.path, l.until());
         *announced = true;
     }
 }

@@ -68,13 +68,15 @@ impl Profiles<'_> {
         })
     }
 
-    /// The repositories `user` starred that `viewer` may see, newest first, with when. A profile that hides its stars
-    /// from the viewer lists none, like an account with none.
+    /// One page of the repositories `user` starred that `viewer` may see, newest first, with when, after the `before`
+    /// cursor. A profile that hides its stars from the viewer lists none, like an account with none.
     pub async fn starred(
         &self,
         user: &str,
         viewer: Option<&Identity>,
-    ) -> Result<Vec<(RepoRecord, Option<Role>, DateTime<Utc>)>> {
+        before: Option<&str>,
+        limit: usize,
+    ) -> Result<crate::repositories::StarredPage> {
         let account = self.access.active_user(&UserId::new(user)).await?;
         let shown = is_owner(viewer, &account.user)
             || self
@@ -84,9 +86,11 @@ impl Profiles<'_> {
                 .visibility
                 .starred;
         if !shown {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         }
-        self.repos.starred_visible_to(&account.user, viewer).await
+        self.repos
+            .starred_visible_to(&account.user, viewer, before, limit)
+            .await
     }
 
     /// Stores the avatar bytes under their SHA-256 and makes them the actor's avatar. Replaced bytes stay in the

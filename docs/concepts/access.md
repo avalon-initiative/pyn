@@ -1,3 +1,9 @@
+---
+title: "Access: roles, permissions and tokens"
+description: "Roles, permissions, accounts, sign-in, sessions, two-factor authentication and access tokens."
+audience: user
+---
+
 # Access: roles, permissions and tokens
 
 Every request is checked against a permission. Health, the OpenAPI document and registration are open, and so is reading
@@ -107,7 +113,7 @@ default (`PYN_SESSION_DAYS`). Signing in needs no role anywhere: a new account w
 
 ## Deleting an account
 
-An account can be deleted three ways (decisions #975 and #976). All three end in one **purge**.
+An account can be deleted three ways. All three end in one **purge**.
 
 **Self-service.** `pyn account delete` (`POST /v1/account/deletion {password}`) asks for the password again, then disables the account
 and schedules its purge after a **recovery window** of 30 days (`PYN_ACCOUNT_DELETION_WINDOW_DAYS`); the answer carries `purge_at`. Every status answer (including `GET /v1/account/deletion` before anything is scheduled) carries `window_days`, the effective recovery window, so a regular user sees it without admin settings.
@@ -139,7 +145,7 @@ The same pass purges accounts whose recovery window ended, drops a schedule left
 settles name reservations. Automatic purges are audited under the actor `@account-deletion`.
 
 **What a purge does.** It removes the account's sessions, tokens, SSH keys, linked identities, invitations (those it created and those
-addressed to it), memberships, team seats and per-user creation rules, and releases its email address. The server refuses (`409`) while:
+addressed to it), memberships, team seats, per-user creation rules and [preferences](profiles.md#preferences), and releases its email address. The server refuses (`409`) while:
 
 - the account owns repositories, or is the only owner of an organization: `account_owns_resources`, the message lists them; transfer
   or delete each first (an organization with another owner does not block, the account just leaves it);
@@ -290,7 +296,7 @@ An account can add a second step to password sign-in; see [two-factor authentica
 
 ## Two-factor authentication
 
-An account can require a second factor at password sign-in (decision #1097). Today that is an authenticator app (a time-based
+An account can require a second factor at password sign-in. Today that is an authenticator app (a time-based
 one-time password, RFC 6238: SHA-1, six digits, 30 seconds), a [passkey or security key](#passkeys-and-security-keys) (WebAuthn),
 and single-use recovery codes. It is opt-in until a [server administrator or an organization owner requires it](#requiring-two-factor-authentication). Nothing here needs email or a paid service.
 
@@ -306,12 +312,16 @@ last one turns two-factor authentication off and drops the recovery codes.
 **Signing in.** `POST /v1/login` and `POST /v1/session` take an optional `code`: the app's six digits, or a recovery code
 (`xxxxx-xxxxx`, case and the dash do not matter). For an account with a factor, a right password without a code answers `401
 second_factor_required` (a wrong password still gets the one generic `401`, so this reveals nothing to someone without the
-password), and a wrong code `401 second_factor_invalid`. A client asks for the code and sends the request again. An app code
+password), and a wrong code `401 second_factor_invalid`. The `second_factor_required` body lists what the account can pass
+the step with in `methods`, and nothing else about it: `totp` with an authenticator app, `passkey` with a passkey while the
+server can run passkey ceremonies (the client then [signs in with the passkey](#passkeys-and-security-keys), which stands for
+both steps), and `recovery` while unused recovery codes remain. The list is empty when none of them is usable on this server.
+A client asks for the code, or offers the passkey, and sends the request again. An app code
 works once: the server remembers the latest time step it accepted and accepts one step of clock drift either way. Signing in
 with a recovery code is recorded in the server audit log. [External sign-in](external-sign-in.md) brings its own second
 factor and is not challenged, and neither are tokens or SSH keys: they are credentials for automation, except that a sign-in token (what `pyn login` makes) counts as a sign-in and is held to a [requirement](#requiring-two-factor-authentication) like a session.
 
-`pyn login` asks for the code after the password when the server answers `second_factor_required`, and asks again (up to three codes) after `second_factor_invalid`. The prompt takes one line from standard input, so a script that already pipes the password with `--password-stdin` sends the code as the next line; there is no code flag or environment variable, as a code would show in the process list, and unattended use should sign in with a token instead. A `429 too_many_attempts` is reported with its `Retry-After` wait. Passkeys are a browser ceremony and the CLI does not run one: an account whose only second factor is a passkey signs in on the CLI with a recovery code.
+`pyn login` asks for the code after the password when the server answers `second_factor_required` (an authenticator code, a recovery code or either, from `methods`), and asks again (up to three codes) after `second_factor_invalid`. The prompt takes one line from standard input, so a script that already pipes the password with `--password-stdin` sends the code as the next line; there is no code flag or environment variable, as a code would show in the process list, and unattended use should sign in with a token instead. A `429 too_many_attempts` is reported with its `Retry-After` wait. Passkeys are a browser ceremony and the CLI does not run one: an account whose only second factor is a passkey signs in on the CLI with a recovery code, and is told to sign in on the web once none is left.
 
 **Fresh check (sudo mode).** An account that has a factor must pass it again, recently, before a sensitive action:
 changing the password or the factors (adding, removing, new recovery codes), creating or revoking a token, adding or removing
@@ -399,7 +409,7 @@ that keep no counter (always zero, typical of synced passkeys) are accepted.
 two-factor authentication off and drops the recovery codes; an account under a requirement is then held to it again once its
 grace period is over. An account that has only passkeys passes the fresh check with a passkey (`verify`), with a recovery code,
 or by signing in with a passkey, which opens the window. Password sign-in with only a passkey as the second factor answers
-`second_factor_required` and accepts a recovery code; sign in with the passkey instead.
+`second_factor_required` with `methods` `["passkey", "recovery"]` and accepts a recovery code; sign in with the passkey instead.
 
 | Route | Notes |
 | --- | --- |
@@ -417,8 +427,7 @@ Registration, rename and removal are on the [enrolment routes](#requiring-two-fa
 
 ### Requiring two-factor authentication
 
-A server administrator can require a second factor of every account, and an organization owner of the organization's members
-(decision #1097). Both come with a **grace period** of 0 to 90 days (default 7).
+A server administrator can require a second factor of every account, and an organization owner of the organization's members. Both come with a **grace period** of 0 to 90 days (default 7).
 
 | Route | Notes |
 | --- | --- |
@@ -441,7 +450,7 @@ An administrator is held to a server-wide requirement like anyone, so enrol befo
 on the host remains the way back in.
 
 **Who is held to it.** Sessions and sign-in tokens (what `pyn login` makes), which are people signing in. Other tokens, SSH
-keys and service credentials are automation and are not challenged (decision #1097): they keep working after the deadline, and
+keys and service credentials are automation and are not challenged: they keep working after the deadline, and
 cannot be made or revoked by a blocked account because token creation is not an enrolment route.
 
 **Reset.** An administrator resets an account that lost its device and recovery codes. The reset removes the factors and
@@ -580,21 +589,32 @@ the server does not refuse other requests until then, so a client (the web app) 
 
 ## Instance announcements
 
-A server administrator publishes short announcements (planned maintenance, a new release, a welcome) that every signed-in
+A server administrator publishes announcements (planned maintenance, a new release, a welcome) that every signed-in
 user reads, for example in the web app's dashboard. They are server-wide and unrelated to an account's own
-[notices](#requiring-two-factor-authentication) (`/v1/me/notices`). An announcement has a title, an optional link and the
-time and administrator that published it; it cannot be edited, only removed and published again.
+[notices](#requiring-two-factor-authentication) (`/v1/me/notices`). An announcement has a title, an optional Markdown
+body long enough for a post, an optional link, an optional expiry and the time and administrator that published it.
+A list shows the title and an excerpt; the body is read on the announcement's own page, rendered like an issue or a
+README.
+
+An announcement expires 7 days after it is published unless the administrator sets another lifetime (1 hour to 365
+days, in hours) or none, in which case it stays until removed. An expired announcement drops out of the list and its
+own page at once for everyone but administrators: the server compares the expiry with its clock on every read, with no
+cleanup job. Administrators still see it, marked `expired`, and can remove it or extend it, which brings it back.
 
 | Route | Reach | Does |
 | --- | --- | --- |
-| `GET /v1/announcements?before=&limit=` | `any_credential` | `{announcements: [{id, title, link, created_by, created_at}], next_before}`, newest first (ids increase, so newest is highest). `limit` is 20 by default and at most 100; pass `next_before` as `before` for the next, older page; it is null on the last page |
-| `POST /v1/admin/announcements` | `admin_only` | `{title, link?}` gives `201` with the announcement. The title is trimmed, 1 to 200 characters, without control characters; the link is an `http` or `https` address of at most 200 bytes with no user name or password, and a blank one means none. `400 invalid_request` otherwise |
+| `GET /v1/announcements?before=&limit=` | `any_credential` | `{announcements: [{id, title, excerpt, body, link, created_by, created_at, expires_at, expired}], next_before}`, the ones that have not expired, newest first (ids increase, so newest is highest). In a list `body` is null and `excerpt` is the start of the body as one line of plain text, at most 200 characters and an ellipsis, Markdown syntax as written (null without a body). `limit` is 20 by default and at most 100; pass `next_before` as `before` for the next, older page; it is null on the last page |
+| `GET /v1/announcements/{id}` | `any_credential` | the announcement with its whole `body`. `404 announcement_not_found`, also for an expired one unless the caller is a server administrator |
+| `GET /v1/admin/announcements?before=&limit=` | `admin_only` | every announcement, expired ones included with `expired: true`, in the same page shape |
+| `POST /v1/admin/announcements` | `admin_only` | `{title, body?, link?, expires_in_hours?}` gives `201` with the announcement. The title is trimmed, 1 to 200 characters, without control characters; the body is trimmed Markdown of at most 65536 bytes without control characters other than newline and tab, and a blank one means none; the link is an `http` or `https` address of at most 200 bytes with no user name or password, and a blank one means none; `expires_in_hours` is 1 to 8760, 168 (7 days) when left out and no expiry when `null`. `400 invalid_request` otherwise |
+| `PATCH /v1/admin/announcements/{id}` | `admin_only` | `{title?, body?, link?, expires_in_hours?}` with the bounds of `POST`; a field left out stays. `null` or blank removes the body or link; `expires_in_hours` counts from now, which extends, shortens or revives the announcement, and `null` removes the expiry. `200` with the announcement; `404 announcement_not_found` |
 | `DELETE /v1/admin/announcements/{id}` | `admin_only` | `204`; it is gone for everyone. `404 announcement_not_found` |
 
-A service credential, a narrower token and an access session cannot publish or remove (`403 server_admin_required`, or the
-session's refusal). Publishing and removing are server-log entries `announcement_created` and `announcement_deleted`, with
-the id and title. The title is plain text: a client shows it as text, never as markup. Renaming the administrator's account
-renames `created_by`; deleting the account keeps its announcements.
+A service credential, a narrower token and an access session cannot publish, edit or remove (`403 server_admin_required`,
+or the session's refusal). Publishing, editing and removing are server-log entries `announcement_created`,
+`announcement_updated` and `announcement_deleted`, with the id and title. The title is plain text: a client shows it as
+text, never as markup, and the body goes through the same Markdown pipeline as issues and READMEs. Renaming the
+administrator's account renames `created_by`; deleting the account keeps its announcements.
 
 ## Protecting open registration
 
@@ -672,8 +692,8 @@ is off, or on but nothing is delivered (the `log` sender).
 | `POST /v1/admin/users/{user}/resend-confirmation` | an administrator resends the confirmation link to an account still waiting on its address: `202`. `409 email_already_confirmed` for an account past that step, `409 email_verification_off` on a server that does not verify addresses, `404 user_not_found`, `429 too_many_attempts` (the three-per-address-and-hour mail limit). Admin only; a `account_confirmation_resent` entry goes to the server log |
 | `POST /v1/admin/users` | `{username, password}`: [add an account](#server-invitations-and-adding-an-account) with a one-time password |
 | `GET`/`POST /v1/admin/invitations`, `DELETE /v1/admin/invitations/{id}` | [server invitations](#server-invitations-and-adding-an-account) |
-| `GET /v1/announcements`, `POST /v1/admin/announcements`, `DELETE /v1/admin/announcements/{id}` | [instance announcements](#instance-announcements): any signed-in user reads, administrators publish and remove |
-| `POST /v1/login`, `POST /v1/session` | `{username, password, code?}`; `403` `email_not_verified`, `approval_pending` or `account_disabled` after a right password; `401` `second_factor_required` or `second_factor_invalid` for an account with a [second factor](#two-factor-authentication); an account scheduled for deletion by its owner signs in, with a credential that reaches only the deletion routes |
+| `GET /v1/announcements`, `GET /v1/announcements/{id}`, `GET`/`POST /v1/admin/announcements`, `PATCH`/`DELETE /v1/admin/announcements/{id}` | [instance announcements](#instance-announcements): any signed-in user reads the ones that have not expired, administrators publish, edit and remove and see expired ones |
+| `POST /v1/login`, `POST /v1/session` | `{username, password, code?}`; `403` `email_not_verified`, `approval_pending` or `account_disabled` after a right password; `401` `second_factor_required` (with `methods`) or `second_factor_invalid` for an account with a [second factor](#two-factor-authentication); an account scheduled for deletion by its owner signs in, with a credential that reaches only the deletion routes |
 | `GET /v1/me/emails`, `POST /v1/me/emails {address}`, `POST /v1/me/emails/{address}/resend`, `PUT /v1/me/emails/{address}/primary`, `DELETE /v1/me/emails/{address}` | [your addresses](#your-email-addresses); `POST` gives `201` with the pending address |
 | `GET /v1/me/commit-email`, `PUT /v1/me/commit-email {keep_private, address?}` | `{keep_private, private_address, chosen?, address}`; see [your commit email](#your-commit-email) |
 | `PUT /v1/me/username` | `{username, password}` gives `200 {old_name, new_name, repositories}`; see [changing your username](#changing-your-username) |
@@ -691,8 +711,8 @@ is off, or on but nothing is delivered (the `log` sender).
 | `PUT /v1/admin/access` | `{access_mode}`: the [server access mode](#server-access-mode) now in force; administrators only, never a service credential |
 | `GET`/`PUT /v1/admin/two-factor`, `POST /v1/admin/users/{user}/two-factor/reset` | [requiring two-factor authentication](#requiring-two-factor-authentication) and an administrator's reset of an account's factors |
 | `DELETE /v1/admin/users/{user}/admin` | revokes the flag; the updated account. `409 last_server_admin` if no other active administrator would remain; revoking from a non-administrator changes nothing |
-| `GET /v1/admin/audit?before=&limit=` | `account_approved`, `account_disabled`, `account_enabled`, `account_deletion_scheduled`, `account_deletion_restored`, `account_deleted`, `admin_granted`, `admin_revoked`, `owner_limits_changed`, `owner_frozen`, `owner_unfrozen`, `server_setup_completed`, `server_access_mode_changed`, `external_account_created`, `external_identity_linked`, `external_identity_unlinked`, `account_added_by_admin`, `account_confirmation_resent`, `server_invitation_created`, `server_invitation_revoked`, `server_invitation_used`, `announcement_created`, `announcement_deleted` and the `webhook_*` [webhook](webhooks.md) events, same page shape as a repository's |
-| `GET /v1/admin/audit?before=&limit=` | `account_approved`, `account_disabled`, `account_enabled`, `account_renamed`, `email_added`, `email_verified`, `email_primary_changed`, `email_removed`, `commit_email_changed`, `two_factor_added`, `two_factor_removed`, `recovery_codes_regenerated`, `recovery_code_used`, `two_factor_reset`, `passkey_added`, `passkey_removed`, `passkey_clone_suspected`, `server_two_factor_requirement_changed`, `admin_granted`, `admin_revoked`, `owner_limits_changed`, `owner_frozen`, `owner_unfrozen`, `server_setup_completed`, `server_access_mode_changed`, `external_account_created`, `external_identity_linked`, `external_identity_unlinked`, `account_added_by_admin`, `account_confirmation_resent`, `server_invitation_created`, `server_invitation_revoked`, `server_invitation_used`, `announcement_created`, `announcement_deleted` and the `webhook_*` [webhook](webhooks.md) events, same page shape as a repository's |
+| `GET /v1/admin/audit?before=&limit=` | `account_approved`, `account_disabled`, `account_enabled`, `account_deletion_scheduled`, `account_deletion_restored`, `account_deleted`, `admin_granted`, `admin_revoked`, `owner_limits_changed`, `owner_frozen`, `owner_unfrozen`, `server_setup_completed`, `server_access_mode_changed`, `external_account_created`, `external_identity_linked`, `external_identity_unlinked`, `account_added_by_admin`, `account_confirmation_resent`, `server_invitation_created`, `server_invitation_revoked`, `server_invitation_used`, `announcement_created`, `announcement_updated`, `announcement_deleted` and the `webhook_*` [webhook](webhooks.md) events, same page shape as a repository's |
+| `GET /v1/admin/audit?before=&limit=` | `account_approved`, `account_disabled`, `account_enabled`, `account_renamed`, `email_added`, `email_verified`, `email_primary_changed`, `email_removed`, `commit_email_changed`, `two_factor_added`, `two_factor_removed`, `recovery_codes_regenerated`, `recovery_code_used`, `two_factor_reset`, `passkey_added`, `passkey_removed`, `passkey_clone_suspected`, `server_two_factor_requirement_changed`, `admin_granted`, `admin_revoked`, `owner_limits_changed`, `owner_frozen`, `owner_unfrozen`, `server_setup_completed`, `server_access_mode_changed`, `external_account_created`, `external_identity_linked`, `external_identity_unlinked`, `account_added_by_admin`, `account_confirmation_resent`, `server_invitation_created`, `server_invitation_revoked`, `server_invitation_used`, `announcement_created`, `announcement_updated`, `announcement_deleted` and the `webhook_*` [webhook](webhooks.md) events, same page shape as a repository's |
 
 On the command line (server administrators; each listing is an aligned table with the name last):
 
@@ -704,7 +724,7 @@ On the command line (server administrators; each listing is an aligned table wit
 | `pyn admin user approve <user>`, `disable <user> [--reason R]`, `enable <user>` | the account routes above |
 | `pyn admin user add <name> [--password-stdin]`, `pyn admin user resend-confirmation <user>` | [add an account](#server-invitations-and-adding-an-account) with a one-time password (asked twice, or one line on standard input), and resend a confirmation link |
 | `pyn admin invite create [--email E] [--days N] [--repo owner/name \| --org O] [--role R]`, `list`, `revoke <id>` | [server invitations](#server-invitations-and-adding-an-account); `create` prints the code alone on stdout and says on stderr that it is shown once; `list` columns `STATE EXPIRES BY EMAIL GRANT ID` |
-| `pyn admin announcement add <title> [--link URL]`, `list [--limit N]`, `remove <id>` | [instance announcements](#instance-announcements); `list` (any signed-in user may run it) columns `ID POSTED BY LINK TITLE`, newest first |
+| `pyn admin announcement add <title> [--link URL] [--body TEXT \| --body-file F] [--expires-in 12h\|3d \| --no-expiry]`, `update <id> [--title T] [--link URL] [--body TEXT \| --body-file F] [--expires-in 12h\|3d \| --no-expiry]`, `show <id>`, `list [--limit N] [--all]`, `remove <id>` | [instance announcements](#instance-announcements); `--body-file -` reads standard input, a blank `--link` or `--body` on `update` removes it, and `--expires-in` counts from now. `show` and `list` (any signed-in user may run them; `--all`, administrators only, adds expired ones) print the body and the columns `ID POSTED EXPIRES BY LINK TITLE`, newest first, `EXPIRES` being a time, `never` or `expired` |
 | `pyn admin grant <user>`, `pyn admin revoke <user>` | grant or revoke the administrator flag |
 | `pyn admin service-credential create <name> --scopes manage_accounts,manage_organizations,manage_limits,manage_webhooks,manage_freeze [--expires-at T] [--allow-from ADDR,CIDR] [--rate-limit N]` | prints the secret alone on stdout; it is shown once. The options are [hardening](#hardening-a-service-credential) |
 | `pyn admin service-credential list`, `revoke <name>` | columns `STATE CREATED LAST USED FROM BY SCOPES NAME`; `STATE` is `active`, `expired` or `revoked`, and revoked and expired ones are listed |
@@ -721,7 +741,7 @@ The admin routes answer `403 server_admin_required` to anyone else and `404 user
 
 ## Tokens
 
-Tokens are modelled on GitHub's fine-grained tokens (decisions #1092 and #1099). A token is built once, for one **resource
+Tokens are modelled on GitHub's fine-grained tokens. A token is built once, for one **resource
 owner**, one set of repositories and a list of per-resource permissions, and is never widened or edited afterwards; to use one
 on a new repository, make a new token. It is shown once when created; only a hash is stored.
 
@@ -887,7 +907,7 @@ narrower token gets `403 forbidden`; a service credential keeps its `manage_limi
 
 An administrator sometimes has to see what an account sees: a repository with an inappropriate name, tooling its owner keeps
 private. By default an administrator sees what any other viewer sees ([profiles](profiles.md)); an **access session** is
-the one way in, modelled on GitHub Enterprise Server's impersonation (decision #1024) and not covert: the account is told
+the one way in, modelled on GitHub Enterprise Server's impersonation and not covert: the account is told
 and every use is audited. It is a distinct credential kind (`pyna_<id>_<secret>`), never a standing grant.
 
 | | |
@@ -897,7 +917,7 @@ and every use is audited. It is a distinct credential kind (`pyna_<id>_<secret>`
 | Length | one hour, fixed at start. Using the session never extends it and nothing renews it: a further session is a new start with its own reason, and its own notification |
 | End | `POST /v1/admin/access-sessions/{id}/end` (`pyn admin access-session end <id>`): any server administrator may end any session, at once. A session that ran out stops working at `expires_at` without anyone acting |
 | List | `GET /v1/admin/access-sessions?user=&limit=` (`pyn admin access-session list`): newest first, each with the routes it called |
-| Who | the target must be an active user account (`404 user_not_found`, `403 account_inactive`), never the administrator's own (`400`). One administrator may act as another: the two are the actor and the target, and there is no separate approval step (decision #1024) |
+| Who | the target must be an active user account (`404 user_not_found`, `403 account_inactive`), never the administrator's own (`400`). One administrator may act as another: the two are the actor and the target, and there is no separate approval step |
 | Stops early | when the administrator is no longer an active administrator, or the account is no longer active (disabled, scheduled for deletion), the session is refused (`401` or `403`) while that holds, and works again if it is undone before the hour is over |
 
 ### What a session reaches
@@ -1131,7 +1151,7 @@ A read of a public repository skips the grant check: any caller, signed out or w
 | `audit:read` | the audit log |
 
 The listings under `members:write` and the usage breakdown are guarded at the write level because the core requires
-`manage_users` and `manage_roles` for them and no read-level grant adds those (decision #1117). Members read lists roles only,
+`manage_users` and `manage_roles` for them and no read-level grant adds those. Members read lists roles only,
 and administration read grants nothing yet. A token holding contents read also holds locks read, so a read-only token keeps
 listing locks; a token holding only locks read lists locks and reads no files, tree or history. Policy offers write only: the
 rules are `.pyn/pyn.toml`, read with `contents:read`.
@@ -1158,7 +1178,7 @@ creator's role alone, as before.
 | `account_ssh_keys:write` | `POST /v1/keys`, `DELETE /v1/keys/{id}` |
 
 The organization write routes used to accept a personal token for all repositories holding repository `administration` write
-(`namespace`). They now need an organization-owned token with the matching organization grant (decision #1120), so such
+(`namespace`). They now need an organization-owned token with the matching organization grant, so such
 a personal token gets `403 forbidden` on them. `GET /v1/orgs/{org}/profile`, `GET /v1/orgs/{org}/avatar` and `GET /v1/orgs/{org}` stay as
 they were (any credential, the public view; the caller's `role` only for a full-scope credential). `GET /v1/me/locks` stays
 `any_credential`: a repository token lists the locks in its repositories, and a token holding `account_locks` read lists the creator's
@@ -1201,7 +1221,7 @@ password is asked for twice, or read from standard input. `--registration` defau
 sign the administrator in: run `pyn login <username>` next. On a server that is already set up it stops before asking anything.
 
 `make dev` starts a server with a fixed demo `PYN_SETUP_TOKEN`, and the demo script completes setup with it before
-seeding; see the [README](../../README.md#run-it).
+seeding; see the [README](https://github.com/avalon-initiative/pyn/blob/main/README.md#run-it).
 
 `PYN_DEV_AUTH=true` is a test-only escape hatch: it lets any request name itself with an `X-Pyn-User` header and grants it
 every permission. Never set it on a server others can reach.

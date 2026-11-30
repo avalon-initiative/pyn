@@ -221,7 +221,9 @@ pub struct LockAcquiredData {
     pub repo: String,
     pub repo_id: String,
     pub path: String,
-    pub holder: String,
+    /// Member-only in a repository's lock stream; always present in a webhook delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder: Option<String>,
     pub expires_at: DateTime<Utc>,
     /// The administrator who acted as `holder` in an access session; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -236,7 +238,9 @@ pub struct LockReleasedData {
     pub repo: String,
     pub repo_id: String,
     pub path: String,
-    pub holder: String,
+    /// Member-only in a repository's lock stream; always present in a webhook delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder: Option<String>,
     /// `checkin` when a revision of the path consumed the lock; null for an explicit release.
     #[schema(required = true)]
     pub reason: Option<String>,
@@ -270,8 +274,9 @@ pub struct LockExpiredData {
     pub repo: String,
     pub repo_id: String,
     pub path: String,
-    /// Who held the lapsed lease.
-    pub holder: String,
+    /// Who held the lapsed lease. Member-only in a repository's lock stream; always present in a webhook delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder: Option<String>,
     /// When the lease ran out.
     pub expires_at: DateTime<Utc>,
 }
@@ -284,9 +289,13 @@ pub struct LockForcedData {
     pub repo: String,
     pub repo_id: String,
     pub path: String,
-    /// Whose lock was removed.
-    pub holder: String,
-    pub actor: String,
+    /// Whose lock was removed. Member-only in a repository's lock stream, like `actor`; both are always present in a
+    /// webhook delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
+    /// Null in a repository's lock stream for a caller with no role in the repository.
     #[schema(required = true)]
     pub reason: Option<String>,
     /// The administrator who acted as `actor` in an access session; absent otherwise.

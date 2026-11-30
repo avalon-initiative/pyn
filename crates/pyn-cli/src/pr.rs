@@ -8,6 +8,7 @@ use pyn_proto as api;
 
 use crate::backend::Backend;
 use crate::client::Api;
+use crate::lock_view::LockView;
 use crate::transport::Method;
 use crate::{table, time};
 
@@ -313,7 +314,7 @@ fn rule(
     Ok(())
 }
 
-fn text(body: Option<String>, file: Option<String>) -> Result<Option<String>> {
+pub(crate) fn text(body: Option<String>, file: Option<String>) -> Result<Option<String>> {
     match (body, file) {
         (Some(b), _) => Ok(Some(b)),
         (None, Some(f)) if f == "-" => {
@@ -381,7 +382,7 @@ fn may_merge_over_locks(me: Option<&api::Me>) -> bool {
 fn held_by_others<'a>(locks: &'a [api::Lock], me: Option<&api::Me>) -> Vec<&'a api::Lock> {
     locks
         .iter()
-        .filter(|l| me.is_none_or(|m| l.owner != m.user))
+        .filter(|l| me.is_none_or(|m| !l.held_by(&m.user)))
         .collect()
 }
 
@@ -412,7 +413,7 @@ fn lock_section<'a>(
 fn lock_table(locks: &[&api::Lock]) -> String {
     let rows: Vec<Vec<String>> = locks
         .iter()
-        .map(|l| vec![l.owner.clone(), time::local(l.expires_at), l.path.clone()])
+        .map(|l| vec![l.holder().to_string(), l.until(), l.path.clone()])
         .collect();
     table::render(&["HOLDER", "EXPIRES", "PATH"], &rows)
 }
@@ -901,10 +902,10 @@ mod tests {
     fn lock(owner: &str) -> api::Lock {
         api::Lock {
             path: "Content/m.umap".into(),
-            owner: owner.into(),
+            owner: Some(owner.into()),
             identity: None,
-            acquired_at: chrono::Utc::now(),
-            expires_at: chrono::Utc::now(),
+            acquired_at: Some(chrono::Utc::now()),
+            expires_at: Some(chrono::Utc::now()),
         }
     }
 
@@ -922,7 +923,7 @@ mod tests {
         let (header, rows) = lock_section(&theirs, Some(&me(&["read", "checkin"])));
         assert!(header.contains("blocks the merge"), "{header}");
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].owner, "bob");
+        assert_eq!(rows[0].owner.as_deref(), Some("bob"));
         let (header, _) = lock_section(&theirs, Some(&me(&["checkin", "force_unlock"])));
         assert!(header.contains("you may merge over them"), "{header}");
         let (header, _) = lock_section(&theirs, None);

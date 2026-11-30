@@ -27,8 +27,8 @@ use crate::{
 };
 use crate::{
     AuditAction, AuditQuery, AuditScope, AuditStore, ChangeEntry, FileMode, ManualClock,
-    MetadataStore, ObjectId, PynError, RepoId, RepoPath, RepoRecord, RepoService, RepoSettings,
-    RepoUpdate, RevisionId, Rules, ServiceConfig, UserId, Visibility,
+    MetadataStore, ObjectId, PynError, RepoId, RepoLink, RepoPath, RepoRecord, RepoService,
+    RepoSettings, RepoUpdate, RevisionId, Rules, ServiceConfig, UserId, Visibility,
 };
 
 pub type Store = Arc<dyn MetadataStore>;
@@ -116,6 +116,8 @@ mod object_store;
 pub use object_store::*;
 mod announcements;
 pub use announcements::*;
+mod paging;
+pub use paging::*;
 
 struct Harness {
     store: Store,
@@ -1779,20 +1781,28 @@ pub async fn a_repository_stores_its_lock_limit_and_can_clear_it(store: Store) {
 }
 
 pub async fn a_repository_stores_its_about_block_and_can_clear_it(store: Store) {
+    let docs = RepoLink {
+        name: "Docs".into(),
+        url: "https://example.com/docs".into(),
+    };
+    let site = RepoLink {
+        name: "Website".into(),
+        url: "https://example.com".into(),
+    };
     let mut record = repo_record("r1", "alice", "game");
     record.about.description = Some("A small game".into());
     record.about.topics = vec!["rust".into(), "game".into()];
     let created = store.create_repo(record).await.unwrap();
     let found = store.get_repo(&created.id).await.unwrap().unwrap();
     assert_eq!(found.about.description.as_deref(), Some("A small game"));
-    assert_eq!(found.about.website, None);
+    assert!(found.about.links.is_empty());
     assert_eq!(found.about.topics, ["rust", "game"], "kept in order");
 
     let set = store
         .update_repo(
             &created.id,
             RepoUpdate {
-                website: Some(Some("https://example.com".into())),
+                links: Some(vec![docs.clone(), site.clone()]),
                 topics: Some(Vec::new()),
                 ..Default::default()
             },
@@ -1804,7 +1814,11 @@ pub async fn a_repository_stores_its_about_block_and_can_clear_it(store: Store) 
         Some("A small game"),
         "other fields stay"
     );
-    assert_eq!(set.about.website.as_deref(), Some("https://example.com"));
+    assert_eq!(
+        set.about.links,
+        [docs.clone(), site.clone()],
+        "kept in order"
+    );
     assert!(set.about.topics.is_empty());
 
     let cleared = store
@@ -1819,14 +1833,22 @@ pub async fn a_repository_stores_its_about_block_and_can_clear_it(store: Store) 
         .await
         .unwrap();
     assert_eq!(cleared.about.description, None);
-    assert_eq!(
-        cleared.about.website.as_deref(),
-        Some("https://example.com")
-    );
+    assert_eq!(cleared.about.links, [docs, site]);
     assert_eq!(
         store.list_repos(None).await.unwrap()[0].about,
         cleared.about
     );
+    let unlinked = store
+        .update_repo(
+            &created.id,
+            RepoUpdate {
+                links: Some(Vec::new()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(unlinked.about.links.is_empty());
 }
 
 pub async fn a_repository_icon_is_stored_kept_by_other_edits_and_cleared(store: Store) {
@@ -2872,6 +2894,7 @@ fn restricted(name: &str, permissions: &[Permission]) -> Principal {
         permissions: permissions.iter().copied().collect(),
         email: None,
         acting_admin: None,
+        outsider: false,
     }
 }
 
@@ -3635,6 +3658,10 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; release_is_holder_only);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; checkin_of_unknown_content_is_refused);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; files_lists_heads_and_locks);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; branch_pages_put_the_default_first_and_follow_names_bytewise);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_empty_repository_pages_its_default_branch);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; lock_pages_follow_paths_bytewise_and_keep_only_what_the_view_asks_for);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; fork_pages_follow_owner_then_name_bytewise);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; tree_lists_a_directory_with_last_change_mode_and_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; tree_rejects_missing_directories_and_files);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; summary_counts_files_locks_and_file_activity);
@@ -6308,6 +6335,7 @@ pub async fn effective_roles_resolve_across_direct_team_and_owner_grants(store: 
         .into(),
         email: None,
         acting_admin: None,
+        outsider: false,
     };
     assert!(matches!(
         access
@@ -10173,6 +10201,7 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; added_addresses_are_unique_pending_until_verified_and_the_primary_must_be_verified);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; removing_an_address_promotes_a_verified_one_and_can_keep_the_last);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; the_commit_email_is_a_verified_address_of_the_account_or_private);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; preferences_default_merge_and_follow_a_rename);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_rename_moves_what_names_the_account_and_refuses_a_taken_name);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; name_spans_resolve_an_author_to_the_accounts_current_name);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; an_owner_freezes_with_a_reason_and_time_and_unfreezes);
@@ -10195,6 +10224,8 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; server_invitations_are_single_use_expire_and_can_be_revoked);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; announcements_list_newest_first_in_pages_and_are_deleted_once);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; an_announcement_follows_its_authors_rename);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; expired_announcements_drop_out_of_a_live_listing_only);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; an_announcement_edit_changes_only_the_fields_it_names);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_password_change_mark_is_set_cleared_and_defaults_off);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; ssh_keys_are_unique_across_accounts_and_can_be_found_and_deleted);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; sessions_are_found_deleted_and_swept_when_expired);

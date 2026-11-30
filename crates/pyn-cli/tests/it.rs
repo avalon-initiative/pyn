@@ -155,6 +155,7 @@ mod merge;
 mod migrate;
 mod offline_exclusive;
 mod orgs;
+mod outsider_clone;
 mod packed_transfer;
 mod policy_lint;
 mod profile;

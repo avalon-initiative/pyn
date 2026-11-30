@@ -1,4 +1,4 @@
-//! `pyn account`: email addresses and renames with the real `pyn` binary.
+//! `pyn account`: email addresses, preferences and renames with the real `pyn` binary.
 
 use crate::common;
 
@@ -142,4 +142,32 @@ fn a_rename_needs_the_right_password_and_a_free_name() {
     );
     assert!(String::from_utf8_lossy(&taken.stderr).contains("user_exists"));
     assert_eq!(env.ok(&home, "alice", &["whoami"]).trim(), "alice");
+}
+
+#[test]
+fn preferences_show_the_default_and_change_on_the_server() {
+    let env = start_with_accounts(&["alice", "bob"]);
+    let home = env.dir("home");
+    let shown = env.ok(&home, "alice", &["account", "preferences"]);
+    assert_eq!(
+        cell_rows(&shown),
+        [["PREFERENCE", "VALUE"], ["comment_order", "oldest_first"]]
+    );
+
+    let set = env.ok(
+        &home,
+        "alice",
+        &["account", "preferences", "--comment-order", "newest_first"],
+    );
+    assert_eq!(cell_rows(&set)[1], ["comment_order", "newest_first"]);
+    let shown = env.ok(&home, "alice", &["account", "preferences"]);
+    assert_eq!(cell_rows(&shown)[1], ["comment_order", "newest_first"]);
+    let other = env.ok(&home, "bob", &["account", "preferences"]);
+    assert_eq!(cell_rows(&other)[1], ["comment_order", "oldest_first"]);
+
+    env.fails(
+        &home,
+        "alice",
+        &["account", "preferences", "--comment-order", "sideways"],
+    );
 }

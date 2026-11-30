@@ -67,7 +67,11 @@ pub fn unwatch(api: &Api, name: &str) -> Result<()> {
 }
 
 pub fn watching(api: &Api) -> Result<()> {
-    let watched: Vec<api::WatchedRepo> = api.send(api.get("/v1/me/watching"))?.json()?;
+    let watched = api.all_pages(
+        &api.get("/v1/me/watching"),
+        "before",
+        |p: api::WatchedRepoPage| (p.repos, p.next_before),
+    )?;
     let rows: Vec<Vec<String>> = watched
         .into_iter()
         .map(|w| {

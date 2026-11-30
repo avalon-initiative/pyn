@@ -56,7 +56,7 @@ fn the_about_block_is_set_edited_and_shown() {
     };
     let shown = env.ok(&home, "alice", &["repo", "show", "alice/tools"]);
     assert_eq!(field(&shown, "description"), "Build tools");
-    assert_eq!(field(&shown, "website"), "-");
+    assert_eq!(field(&shown, "links"), "-");
 
     let edited = env.ok(
         &home,
@@ -65,14 +65,25 @@ fn the_about_block_is_set_edited_and_shown() {
             "repo",
             "edit",
             "alice/tools",
-            "--website",
-            "https://example.com",
+            "--link",
+            "Docs=https://example.com/docs?a=b",
+            "--link",
+            "Website=https://example.com",
             "--description",
             "",
         ],
     );
     assert_eq!(field(&edited, "description"), "-");
-    assert_eq!(field(&edited, "website"), "https://example.com");
+    assert_eq!(
+        field(&edited, "links"),
+        "Docs: https://example.com/docs?a=b"
+    );
+    assert!(
+        edited
+            .lines()
+            .any(|l| l.trim() == "Website: https://example.com"),
+        "{edited}"
+    );
     assert_eq!(field(&edited, "topics"), "-");
     assert_eq!(
         field(&edited, "languages"),
@@ -104,9 +115,27 @@ fn the_about_block_is_set_edited_and_shown() {
     let refused = env.fails(
         &home,
         "alice",
-        &["repo", "edit", "alice/tools", "--website", "nope"],
+        &["repo", "edit", "alice/tools", "--link", "Site=nope"],
     );
     assert!(refused.contains("invalid_request"), "{refused}");
+    let unparsed = env.fails(
+        &home,
+        "alice",
+        &[
+            "repo",
+            "edit",
+            "alice/tools",
+            "--link",
+            "https://example.com",
+        ],
+    );
+    assert!(unparsed.contains("NAME=URL"), "{unparsed}");
+    let unlinked = env.ok(
+        &home,
+        "alice",
+        &["repo", "edit", "alice/tools", "--no-links"],
+    );
+    assert_eq!(field(&unlinked, "links"), "-");
     let nothing = env.fails(&home, "alice", &["repo", "edit", "alice/tools"]);
     assert!(nothing.contains("nothing to change"), "{nothing}");
 }

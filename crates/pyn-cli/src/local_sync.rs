@@ -20,6 +20,7 @@ use crate::git_home::ServerPush;
 use crate::local_commit::signature;
 use crate::local_merge::{self, Control};
 use crate::local_store::{ALGORITHM, Files, LocalStore, Trees, build_trees, parse_id};
+use crate::lock_view::LockView;
 use crate::lockcheck::{Gap, Locks};
 use crate::snapshot::{self, short};
 use crate::staging::Index;
@@ -715,11 +716,11 @@ fn shared_paths(remote: &dyn Backend, commit: &ObjectId) -> Result<HashMap<Strin
 /// The paths the signed-in person holds a lock on.
 pub(crate) fn my_locks(remote: &dyn Backend) -> Result<HashSet<String>> {
     let api = remote.pyn_server("pull")?;
-    let locks: Vec<api::Lock> = api.send(api.get(&api.repo_route("/locks")?))?.json()?;
+    let locks = api.list_locks()?;
     let me = remote.whoami()?;
     Ok(locks
         .into_iter()
-        .filter(|l| l.owner == me)
+        .filter(|l| l.held_by(&me))
         .map(|l| l.path)
         .collect())
 }
@@ -1209,6 +1210,7 @@ fn push_branch(
                 code: "not_fast_forward".into(),
                 status: 409,
                 message: "the local branch does not build on the server's latest commit".into(),
+                methods: None,
             }
             .into(),
             branch,
@@ -1456,6 +1458,7 @@ mod tests {
             code: code.into(),
             status: 409,
             message: "Content/m.umap is locked".into(),
+            methods: None,
         }
         .into()
     }

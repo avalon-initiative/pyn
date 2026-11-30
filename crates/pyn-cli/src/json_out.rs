@@ -7,6 +7,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::client::ApiError;
+use crate::lock_view::LockView;
 
 /// Bumped only for a change that breaks an existing field.
 pub const VERSION: u32 = 1;
@@ -27,7 +28,7 @@ pub struct HeldBy(pub api::Lock);
 
 impl std::fmt::Display for HeldBy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "locked by {}", self.0.owner)
+        write!(f, "locked by {}", self.0.holder())
     }
 }
 

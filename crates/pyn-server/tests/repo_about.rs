@@ -156,24 +156,32 @@ async fn patch(app: &Router, who: &str, repo: &str, body: serde_json::Value) -> 
 }
 
 #[tokio::test]
-async fn a_description_and_website_are_set_at_creation_and_returned_everywhere() {
+async fn a_description_and_links_are_set_at_creation_and_returned_everywhere() {
     let app = server().await;
     let alice = token_for(&app, "alice").await;
-    let body = json!({"name": "game", "visibility": "public",
-        "description": "  A small game  ", "website": "https://example.com/game"});
+    let body = json!({"name": "game", "visibility": "public", "description": "  A small game  ",
+        "links": [{"name": " Site ", "url": "https://example.com/game"}, {"name": "", "url": " "}]});
     let r = call(&app, &alice, "POST", "/v1/repos", Some(body)).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text());
     let made: api::RepoInfo = r.json();
     assert_eq!(made.description.as_deref(), Some("A small game"));
-    assert_eq!(made.website.as_deref(), Some("https://example.com/game"));
+    let site = api::RepoLink {
+        name: "Site".into(),
+        url: "https://example.com/game".into(),
+    };
+    assert_eq!(
+        made.links,
+        std::slice::from_ref(&site),
+        "trimmed, the blank entry dropped"
+    );
 
     let anonymous = info(&app, "", "alice/game").await;
     assert_eq!(anonymous.description.as_deref(), Some("A small game"));
-    let listed: Vec<api::RepoInfo> = call(&app, &alice, "GET", "/v1/repos", None).await.json();
-    assert_eq!(
-        listed[0].website.as_deref(),
-        Some("https://example.com/game")
-    );
+    let listed = call(&app, &alice, "GET", "/v1/repos", None)
+        .await
+        .json::<api::RepoPage>()
+        .repos;
+    assert_eq!(listed[0].links, [site]);
     let explored: api::RepoPage = call(&app, "", "GET", "/v1/explore/repos", None)
         .await
         .json();
@@ -191,12 +199,13 @@ async fn a_description_and_website_are_set_at_creation_and_returned_everywhere()
     )
     .await;
     let bare: api::RepoInfo = r.json();
-    assert_eq!((bare.description, bare.website), (None, None));
+    assert_eq!(bare.description, None);
+    assert!(bare.links.is_empty());
     let raw: serde_json::Value = call(&app, &alice, "GET", "/v1/repos/alice/bare", None)
         .await
         .json();
     assert!(
-        raw["description"].is_null() && raw["website"].is_null(),
+        raw["description"].is_null() && raw["links"] == json!([]),
         "{raw}"
     );
 }
@@ -219,7 +228,8 @@ async fn the_owner_edits_and_clears_the_about_block_and_the_change_is_audited() 
         &app,
         &alice,
         "alice/game",
-        json!({"website": "https://example.com"}),
+        json!({"links": [{"name": "Docs", "url": "https://example.com/docs"},
+            {"name": "Website", "url": "https://example.com"}]}),
     )
     .await;
     let both: api::RepoInfo = r.json();
@@ -228,17 +238,27 @@ async fn the_owner_edits_and_clears_the_about_block_and_the_change_is_audited() 
         Some("Levels and art"),
         "a field left out stays"
     );
-    assert_eq!(both.website.as_deref(), Some("https://example.com"));
+    assert_eq!(
+        both.links
+            .iter()
+            .map(|l| (l.name.as_str(), l.url.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("Docs", "https://example.com/docs"),
+            ("Website", "https://example.com")
+        ]
+    );
 
     let r = patch(
         &app,
         &alice,
         "alice/game",
-        json!({"description": null, "website": " "}),
+        json!({"description": null, "links": []}),
     )
     .await;
     let cleared: api::RepoInfo = r.json();
-    assert_eq!((cleared.description, cleared.website), (None, None));
+    assert_eq!(cleared.description, None);
+    assert!(cleared.links.is_empty());
 
     let r = call(&app, &alice, "GET", "/v1/repos/alice/game/audit", None).await;
     let page: api::AuditPage = r.json();
@@ -249,7 +269,7 @@ async fn the_owner_edits_and_clears_the_about_block_and_the_change_is_audited() 
         .map(|e| e.detail.clone())
         .collect();
     assert!(
-        details[0].ends_with("changed description, website"),
+        details[0].ends_with("changed description, links"),
         "{details:?}"
     );
     assert!(
@@ -266,8 +286,14 @@ async fn an_invalid_about_block_is_refused_and_only_the_owner_may_change_it() {
     for body in [
         json!({"description": "two\nlines"}),
         json!({"description": "x".repeat(351)}),
-        json!({"website": "ftp://example.com"}),
-        json!({"website": "https://user:pw@example.com"}),
+        json!({"links": [{"name": "Site", "url": "ftp://example.com"}]}),
+        json!({"links": [{"name": "Site", "url": "https://user:pw@example.com"}]}),
+        json!({"links": [{"name": "Site", "url": format!("https://example.com/{}", "x".repeat(200))}]}),
+        json!({"links": [{"name": "x".repeat(41), "url": "https://example.com"}]}),
+        json!({"links": [{"name": "a\tb", "url": "https://example.com"}]}),
+        json!({"links": [{"name": " ", "url": "https://example.com"}]}),
+        json!({"links": [{"name": "A", "url": "https://a.example"},
+            {"name": "B", "url": "https://b.example"}, {"name": "C", "url": "https://c.example"}]}),
     ] {
         let r = patch(&app, &alice, "alice/game", body.clone()).await;
         assert_eq!(
@@ -281,7 +307,7 @@ async fn an_invalid_about_block_is_refused_and_only_the_owner_may_change_it() {
         &alice,
         "POST",
         "/v1/repos",
-        Some(json!({"name": "other", "website": "not a link"})),
+        Some(json!({"name": "other", "links": [{"name": "Site", "url": "not a link"}]})),
     )
     .await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text());
@@ -292,9 +318,16 @@ async fn an_invalid_about_block_is_refused_and_only_the_owner_may_change_it() {
         StatusCode::NOT_FOUND
     );
 
-    let r = patch(&app, &bob, "alice/game", json!({"description": "mine now"})).await;
-    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text());
-    assert_eq!(info(&app, &bob, "alice/game").await.description, None);
+    for body in [
+        json!({"description": "mine now"}),
+        json!({"links": [{"name": "Mine", "url": "https://example.com"}]}),
+    ] {
+        let r = patch(&app, &bob, "alice/game", body.clone()).await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{body}: {}", r.text());
+    }
+    let seen = info(&app, &bob, "alice/game").await;
+    assert_eq!(seen.description, None);
+    assert!(seen.links.is_empty());
 }
 
 async fn check_in(app: &Router, who: &str, repo: &str, path: &str, content: &[u8]) {
@@ -396,7 +429,10 @@ async fn languages_and_the_update_time_come_from_the_default_branch() {
     assert_eq!(shares, [("Rust", 26), ("TypeScript", 11)]);
     assert_eq!(got.language.as_deref(), Some("Rust"));
     assert!(got.updated_at.is_some());
-    let listed: Vec<api::RepoInfo> = call(&app, &alice, "GET", "/v1/repos", None).await.json();
+    let listed = call(&app, &alice, "GET", "/v1/repos", None)
+        .await
+        .json::<api::RepoPage>()
+        .repos;
     let game = listed.iter().find(|r| r.name == "game").unwrap();
     assert_eq!(game.languages, got.languages, "lists carry it too");
 }

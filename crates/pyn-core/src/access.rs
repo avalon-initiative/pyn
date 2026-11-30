@@ -293,6 +293,9 @@ pub struct Principal {
     pub email: Option<String>,
     /// The administrator acting as `user` in an access session; audit and webhook events name it beside `user`.
     pub acting_admin: Option<UserId>,
+    /// Holds no role here and reads only because the repository is public: responses leave out who holds a lock and
+    /// since when, and who did what.
+    pub outsider: bool,
 }
 
 impl Principal {
@@ -320,6 +323,7 @@ impl Principal {
             permissions: Permission::ALL.into(),
             email: None,
             acting_admin: None,
+            outsider: false,
         }
     }
 

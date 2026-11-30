@@ -1,8 +1,14 @@
+---
+title: "Git LFS"
+description: "Git LFS on a git home: pointers, the endpoint, locks and the pyn lfs commands."
+audience: user
+---
+
 # Git LFS
 
 Part of [Git compatibility](../git-compatibility.md). Git LFS on a git home: pointers, the endpoint, locks and the `pyn lfs` commands.
 
-`filter=lfs` is pyn's own implementation (decision #775): no `git-lfs` program and no LFS library is used, and
+`filter=lfs` is pyn's own implementation: no `git-lfs` program and no LFS library is used, and
 `filter.lfs.clean`, `smudge` and `process` are ignored whether or not they are configured (`filter.lfs.required` is honoured).
 `clean` turns work tree content into a pointer file and stores the content in `.git/lfs/objects/<aa>/<bb>/<oid>` (the
 common directory of a linked work tree; `<aa>` and `<bb>` are the first two pairs of the SHA-256 hex id), written through
@@ -143,7 +149,7 @@ Covered by `crates/pyn-gittransport/tests/lfs.rs` (the client against a local Ba
 downloads, uploads, tus uploads and their resume, credentials, and `git-lfs-authenticate` through a stand-in ssh client), `crates/pyn-cli/tests/git_lfs_tus.rs` (the client's tus upload against a pyn server, including one cut off midway), `crates/pyn-cli/tests/git_lfs_remote.rs` (smudge, push, settings, `.lfsconfig`), `crates/pyn-cli/tests/git_lfs_commands.rs` (the `pyn lfs` commands),
 `crates/pyn-cli/tests/git_lfs_client.rs` (the pointer bytes are also compared with `git lfs pointer` when `git-lfs` is installed
 and skipped otherwise) `crates/pyn-gittransport/tests/lfs_locks.rs` (the Locks client against a local Locks server), `crates/pyn-cli/tests/git_lfs_locks.rs`
-(`lockable`, `lock`, `unlock`, `locks`, the pre-push check; #786) and `crates/pyn-cli/tests/git_lfs.rs` (#311, #628, #785).
+(`lockable`, `lock`, `unlock`, `locks`, the pre-push check; #786) and `crates/pyn-cli/tests/git_lfs.rs`.
 
 Uploads use the `tus` transfer adapter when the server picks it from `transfers: ["tus", "basic"]`, and continue from the server's offset
 after an interruption; `lfs.tustransfers = false` offers `basic` only. A pyn server serves it (see [Git LFS API](../lfs.md#the-tus-transfer-adapter)).

@@ -1,3 +1,9 @@
+---
+title: "Git compatibility"
+description: "Where the pyn CLI follows git and where it deliberately differs, with exit codes and the pages per area."
+audience: user
+---
+
 # Git compatibility
 
 Decision #218: where pyn has an equivalent of a git command it uses git's name, flags, argument order and output shape,
@@ -23,14 +29,14 @@ Divergence rules:
    is an unknown command. The server's `checkin` permission, route and audit action keep their names (API contract).
 6. **pyn-owned commands are listed as pyn only** and are never given a git name: `lock`, `unlock`, `locks`, `policy`,
    `audit`, and the account, organization, team and server administration commands.
-7. **Commits are git commits** (decision #245): identified by their git commit id (SHA-256 on a pyn server), shown
+7. **Commits are git commits**: identified by their git commit id (SHA-256 on a pyn server), shown
    abbreviated, and named by hash, `HEAD`, `~N` and `^`. Git's wire protocol is spoken in process
-   (see [Transports and credentials](git/transports.md)), and there is no dependency on git (decision #30): git does not
+   (see [Transports and credentials](git/transports.md)), and there is no dependency on git: git does not
    need to be installed. `pyn convert` moves a repository between the two homes.
 8. **Listings are aligned tables** with the path or variable column last, not git's free-form blocks. This is a
    repository-wide difference: it keeps columns such as mode, lock and revision readable.
 
-9. **A repository has one home** (decision #245): a pyn server or git. In a git repository pyn behaves as git, through its own
+9. **A repository has one home**: a pyn server or git. In a git repository pyn behaves as git, through its own
    implementation, and commands that act on the repository and only a pyn server provides refuse and say so; see [On a git home](git/git-home.md).
 
 Exit codes follow git: `0` success, `128` for a failure (message prefixed `fatal: `), `129` for a usage error such as

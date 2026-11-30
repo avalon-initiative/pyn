@@ -1,3 +1,9 @@
+---
+title: "Cherry-pick, revert and rebase"
+description: "Commands that replay commits on a git home: cherry-pick, revert and rebase."
+audience: user
+---
+
 # Cherry-pick, revert and rebase
 
 Part of [Git compatibility](../git-compatibility.md). Commands that replay commits on a git home: `cherry-pick`, `revert` and `rebase`.
