@@ -71,6 +71,7 @@ mod server_tags;
 mod short_status;
 mod snapshot;
 mod staging;
+mod stale_edit;
 mod stranded;
 mod sync;
 mod table;
@@ -476,6 +477,12 @@ enum Locking {
         /// Revision your copy is at; by default the workspace's, or the server's head outside a workspace. One path only.
         #[arg(long, value_parser = revision_number, conflicts_with = "renew")]
         base: Option<u64>,
+        /// For a copy edited on an older revision: keep your changes as the next revision of the head.
+        #[arg(long, conflicts_with_all = ["base", "take_theirs", "renew"])]
+        keep_mine: bool,
+        /// For a copy edited on an older revision: take the head and set your copy aside as `<file>.mine`.
+        #[arg(long, conflicts_with_all = ["base", "renew"])]
+        take_theirs: bool,
         /// Extend the lease of locks you hold instead of taking one; takes no new slot.
         #[arg(long)]
         renew: bool,
@@ -2957,7 +2964,18 @@ fn run(cli: Cli) -> Result<()> {
             paths,
             ..
         }) if paths.len() > 1 => usage_error("`pyn lock --base` takes one path"),
-        Command::Locking(Locking::Lock { paths, base, .. }) => {
+        Command::Locking(Locking::Lock {
+            paths,
+            base,
+            keep_mine,
+            take_theirs,
+            ..
+        }) => {
+            let side = match (keep_mine, take_theirs) {
+                (true, _) => Some(stale_edit::Side::Mine),
+                (_, true) => Some(stale_edit::Side::Theirs),
+                _ => None,
+            };
             let api = backend.pyn_server("lock")?;
             each_path(&paths, "locked", |path| {
                 let path = rp(path)?;
@@ -2988,8 +3006,10 @@ fn run(cli: Cli) -> Result<()> {
                     Some(w) if !explicit && !committed => sync::unmodified(w, &path)?,
                     _ => false,
                 };
+                let edited =
+                    ws.is_some() && !explicit && !committed && known.is_some() && !unmodified;
                 let (taken, forwarded) = match take(base) {
-                    Err(e) if unmodified && is_stale_base(&e) => {
+                    Err(e) if (unmodified || edited) && is_stale_base(&e) => {
                         match server_head_revision(&backend, &path)?
                             .filter(|r| !r.deleted && Some(r.id) != known)
                         {
@@ -3009,27 +3029,85 @@ fn run(cli: Cli) -> Result<()> {
                     .map_err(|e| {
                         if committed {
                             stale_local_hint(e)
-                        } else if ws.is_some() && !explicit && known.is_some() {
+                        } else if edited {
                             changed_copy_hint(e)
                         } else {
                             behind_hint(e, ws.is_some())
                         }
                     })
                     .map_err(|e| held_by(api, &path, e))?;
-                if let Some(w) = &ws {
+                let mut extra = serde_json::json!({});
+                let mut said = Vec::new();
+                let mut announced = false;
+                if let (Some(w), Some(head)) = (&ws, &forwarded) {
                     sync::after_lock(w, &path)?;
-                    if let Some(head) = &forwarded {
+                    if unmodified {
                         sync::fast_forward(&backend, w, head, &l)?;
+                        if !json_out::on() {
+                            println!("updated {} to revision {}", head.path, head.id);
+                        }
+                    } else {
+                        let pending = stale_edit::Pending {
+                            base: known.unwrap_or_default(),
+                            head: head.id,
+                        };
+                        stale_edit::mark(w, &path, pending)?;
+                        let side = match side {
+                            None if interactive() && !json_out::on() => {
+                                say_locked(&l, &mut announced);
+                                stale_edit::ask(
+                                    &path,
+                                    pending,
+                                    &mut std::io::stdin().lock(),
+                                    &mut std::io::stdout(),
+                                )?
+                            }
+                            side => side,
+                        };
+                        extra = match side {
+                            None => {
+                                said.push(format!(
+                                    "{path} has your changes on revision {}, and the lock was taken at revision {}; \
+                                     commit and push refuse it until you keep one side: {}",
+                                    pending.base,
+                                    pending.head,
+                                    stale_edit::how_to_resolve(&path)
+                                ));
+                                serde_json::json!({ "needs_resolve": pending })
+                            }
+                            Some(stale_edit::Side::Mine) => {
+                                stale_edit::keep_mine(&backend, w, head)?;
+                                said.push(format!(
+                                    "kept your changes to {path} as an edit of revision {}; commit and push them as the next revision",
+                                    head.id
+                                ));
+                                serde_json::json!({ "kept": "mine" })
+                            }
+                            Some(stale_edit::Side::Theirs) => {
+                                let aside = stale_edit::take_theirs(&backend, w, head, &l)?;
+                                said.push(format!(
+                                    "updated {path} to revision {}; your changes are in {aside}",
+                                    head.id
+                                ));
+                                serde_json::json!({ "kept": "theirs", "set_aside": aside })
+                            }
+                        };
                     }
+                } else if let Some(w) = &ws {
+                    sync::after_lock(w, &path)?;
                 }
                 if json_out::on() {
-                    json_out::print_as("lock", &l);
-                } else {
-                    if let Some(head) = &forwarded {
-                        println!("updated {} to revision {}", head.path, head.id);
+                    let mut doc = serde_json::json!({ "lock": l });
+                    if let (Some(doc), serde_json::Value::Object(extra)) =
+                        (doc.as_object_mut(), extra)
+                    {
+                        doc.extend(extra);
                     }
-                    println!("locked {} until {}", l.path, time::local(l.expires_at));
+                    json_out::print(doc);
+                    return Ok(());
                 }
+                say_locked(&l, &mut announced);
+                said.iter().for_each(|line| println!("{line}"));
                 Ok(())
             })?;
         }
@@ -3138,10 +3216,11 @@ fn run(cli: Cli) -> Result<()> {
             };
             let message = message.join("\n\n");
             let known = w.load_state().unwrap_or_default();
+            let named = paths.iter().map(|p| rp(p)).collect::<Result<Vec<_>>>()?;
+            stale_edit::refuse_commit(w, named.iter().map(String::as_str))?;
             let mut entries = Vec::new();
             let mut hashes = Vec::new();
-            for p in &paths {
-                let path = rp(p)?;
+            for path in named {
                 let (file_mode, hash) = localfile::upload(&backend, &w.abs(&path))?;
                 entries.push(api::ChangesetEntry {
                     path: path.clone(),
@@ -3183,6 +3262,12 @@ fn run(cli: Cli) -> Result<()> {
                 (None, Some(w)) => w.abs(&path),
                 (None, None) => bail!("name the file to upload, or run this inside a workspace"),
             };
+            if let Some(w) = &ws
+                && !explicit_file
+                && base.is_none()
+            {
+                stale_edit::refuse_commit(w, [path.as_str()])?;
+            }
             let state = ws.as_ref().and_then(|w| w.load_state().ok());
             let known = state
                 .as_ref()
@@ -5282,6 +5367,14 @@ fn server_head_revision(backend: &PynServer, path: &str) -> Result<Option<api::R
         .and_then(|e| e.last_change))
 }
 
+/// Prints the granted lock once: before a prompt, or else after any line that brought the copy up to date.
+fn say_locked(l: &api::Lock, announced: &mut bool) {
+    if !*announced && !json_out::on() {
+        println!("locked {} until {}", l.path, time::local(l.expires_at));
+        *announced = true;
+    }
+}
+
 fn is_stale_base(err: &anyhow::Error) -> bool {
     err.downcast_ref::<client::ApiError>()
         .is_some_and(|a| a.code == "stale_base")
@@ -5328,16 +5421,13 @@ fn path_commit_hint(err: anyhow::Error, ws: Option<&Workspace>) -> anyhow::Error
     }
 }
 
-/// A stale lock on a tracked copy is left only for one changed on an older revision: an unchanged one is brought up to
-/// date instead.
+/// A stale lock on a changed copy is left only when the head could not be read or moved again in between.
 fn changed_copy_hint(err: anyhow::Error) -> anyhow::Error {
     let text = err.to_string();
     if !text.starts_with("stale_base") || text.ends_with("head is none") {
         return err;
     }
-    err.context(
-        "the server has a newer revision and your copy has changes on an older one; set them aside and run `pyn update` first",
-    )
+    err.context("the server has a newer revision; run `pyn lock` again to take the lock at it")
 }
 
 fn interactive() -> bool {

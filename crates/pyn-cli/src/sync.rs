@@ -295,6 +295,7 @@ pub fn status(
         .map(|e| (e.path.clone(), e))
         .collect();
     let state = ws.load_state()?;
+    let resolve = crate::stale_edit::pending(ws)?;
     let index = staging::Index::load(ws)?;
     let local: BTreeSet<String> = ws.scan()?.into_iter().collect();
     let unmerged = crate::merging::unmerged(ws)?;
@@ -329,7 +330,7 @@ pub fn status(
     let (mut staged, mut modified, mut behind, mut ahead, mut new, mut untracked) =
         (0, 0, 0, 0, 0, 0);
     let (mut mine, mut theirs) = (0, 0);
-    let (mut needs_lock, mut blocked) = (0, 0);
+    let (mut needs_lock, mut blocked, mut needs_resolve) = (0, 0, 0);
     let mut rows: Vec<Vec<String>> = Vec::new();
     let mut json_files: Vec<serde_json::Value> = Vec::new();
     for path in paths {
@@ -518,6 +519,14 @@ pub fn status(
                 }
             }
         }
+        if let Some(m) = resolve.get(path).filter(|_| changed) {
+            needs_resolve += 1;
+            notes.push(format!(
+                "needs resolve: edited on r{}, locked at r{}",
+                m.base, m.head
+            ));
+            states.push("needs_resolve");
+        }
         json_files.push(serde_json::json!({
             "path": path,
             "mode": mode,
@@ -572,6 +581,7 @@ pub fn status(
                 "unmerged": unmerged.len(), "new": new, "untracked": untracked,
                 "locked_by_you": mine, "locked_by_others": theirs,
                 "needs_lock": needs_lock, "blocked_by_lock": blocked,
+                "needs_resolve": needs_resolve,
             },
             "unpublished_commits": unpublished.ahead,
         }));
@@ -604,6 +614,12 @@ pub fn status(
         println!(
             "{} exclusive file(s) changed without your lock ({blocked} held by others); `pyn push` refuses them: take the lock with `pyn lock <path>`",
             needs_lock + blocked
+        );
+    }
+    if needs_resolve > 0 {
+        println!(
+            "{needs_resolve} exclusive file(s) edited on an older revision than your lock; commit and push refuse them until you keep one side: \
+             `pyn lock --keep-mine <path>` or `pyn lock --take-theirs <path>`"
         );
     }
     print_unpublished(&unpublished);
