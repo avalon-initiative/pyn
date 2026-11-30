@@ -91,7 +91,7 @@ fn haves_digest(haves: &[ObjectId]) -> String {
     hex.sort_unstable();
     hex.dedup();
     let digest = Sha256::digest(hex.join("\n"));
-    hex::encode(&digest[..8])
+    hex::encode(digest.iter().take(8).copied().collect::<Vec<u8>>())
 }
 
 fn bad_cursor() -> PynError {
@@ -151,12 +151,9 @@ impl RepoService {
             })?;
         let more = batch.len() > limit;
         batch.truncate(limit);
-        let page: Vec<ObjectId> = batch.iter().map(|c| c.id).collect();
-        let missing: HashMap<ObjectId, Commit> = batch.into_iter().map(|c| (c.id, c)).collect();
-
-        let mut commits = Vec::with_capacity(page.len());
-        for id in &page {
-            let commit = &missing[id];
+        let mut commits = Vec::with_capacity(batch.len());
+        for commit in &batch {
+            let id = &commit.id;
             commit.verify()?;
             let pointers = self.meta.commit_pointers(&self.repo, id).await?;
             pointers.iter().try_for_each(Revision::verify)?;
@@ -168,12 +165,12 @@ impl RepoService {
                 trees,
             });
         }
-        let next = match (more, page.last()) {
+        let next = match (more, batch.last()) {
             (true, Some(last)) => Some(
                 Cursor {
                     haves: digest,
                     refs: refs.clone(),
-                    last: Some(*last),
+                    last: Some(last.id),
                 }
                 .encode(),
             ),

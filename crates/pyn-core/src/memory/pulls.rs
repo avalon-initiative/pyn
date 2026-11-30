@@ -5,6 +5,7 @@ use crate::pull::{
     NewPull, PullEdit, PullEvent, PullEventKind, PullFilter, PullRequest, PullState, PullStore,
     PullTransition,
 };
+use crate::sync::Locked;
 
 #[derive(Default, Clone)]
 pub(super) struct PullData {
@@ -23,10 +24,12 @@ impl PullData {
     }
 
     fn comments(&self, number: u64) -> u32 {
-        self.events
+        let count = self
+            .events
             .iter()
             .filter(|e| e.number == number && e.kind == PullEventKind::Comment)
-            .count() as u32
+            .count();
+        crate::types::count_u32(count)
     }
 
     fn view(&self, p: &PullRequest) -> PullRequest {
@@ -87,7 +90,7 @@ fn matches(filter: &PullFilter, p: &PullRequest) -> bool {
 #[async_trait::async_trait]
 impl PullStore for MemoryMetadataStore {
     async fn create_pull(&self, repo: &RepoId, new: NewPull) -> Result<PullRequest> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let data = st.pulls.entry(repo.clone()).or_default();
         if let Some(n) = data.open_twin(&new.base, &new.head, 0) {
             return Err(PynError::PullRequestExists(n));
@@ -115,7 +118,7 @@ impl PullStore for MemoryMetadataStore {
     }
 
     async fn get_pull(&self, repo: &RepoId, number: u64) -> Result<Option<PullRequest>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st.pulls.get(repo).and_then(|d| {
             d.pulls
                 .iter()
@@ -131,7 +134,7 @@ impl PullStore for MemoryMetadataStore {
         before: Option<u64>,
         limit: usize,
     ) -> Result<Vec<PullRequest>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let Some(d) = st.pulls.get(repo) else {
             return Ok(Vec::new());
         };
@@ -145,7 +148,7 @@ impl PullStore for MemoryMetadataStore {
     }
 
     async fn count_pulls(&self, repo: &RepoId, filter: &PullFilter) -> Result<u64> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st.pulls.get(repo).map_or(0, |d| {
             d.pulls.iter().filter(|p| matches(filter, p)).count() as u64
         }))
@@ -158,7 +161,7 @@ impl PullStore for MemoryMetadataStore {
         edit: PullEdit,
         now: DateTime<Utc>,
     ) -> Result<PullRequest> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let data = st.pulls.entry(repo.clone()).or_default();
         let p = data.find(number)?;
         if p.state != PullState::Open {
@@ -189,7 +192,7 @@ impl PullStore for MemoryMetadataStore {
         actor: &UserId,
         now: DateTime<Utc>,
     ) -> Result<PullRequest> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let data = st.pulls.entry(repo.clone()).or_default();
         let (state, base, head) = {
             let p = data.find(number)?;
@@ -249,7 +252,7 @@ impl PullStore for MemoryMetadataStore {
         body: &str,
         now: DateTime<Utc>,
     ) -> Result<PullEvent> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let data = st.pulls.entry(repo.clone()).or_default();
         data.find(number)?.updated_at = now;
         Ok(data.push_event(
@@ -269,7 +272,7 @@ impl PullStore for MemoryMetadataStore {
         after: Option<u64>,
         limit: usize,
     ) -> Result<Vec<PullEvent>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let Some(d) = st.pulls.get(repo) else {
             return Ok(Vec::new());
         };
@@ -282,7 +285,7 @@ impl PullStore for MemoryMetadataStore {
     }
 
     async fn rename_pull_branch(&self, repo: &RepoId, from: &str, to: &str) -> Result<()> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         if let Some(d) = st.pulls.get_mut(repo) {
             for p in &mut d.pulls {
                 if p.base == from {

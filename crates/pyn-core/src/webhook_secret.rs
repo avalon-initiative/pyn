@@ -15,11 +15,8 @@ const KEY_BYTES: usize = 32;
 const NONCE_BYTES: usize = 12;
 const AAD: &[u8] = b"pyn-webhook-secret-v1";
 
-/// `bytes` must be `NONCE_BYTES` long.
-fn nonce_of(bytes: &[u8]) -> Nonce<U12> {
-    let mut nonce = Nonce::<U12>::default();
-    nonce.copy_from_slice(bytes);
-    nonce
+fn nonce_of(bytes: &[u8; NONCE_BYTES]) -> Nonce<U12> {
+    Nonce::<U12>::from(*bytes)
 }
 
 /// A fresh signing secret: `whsec_` and 64 hex characters (32 random bytes). The text is the HMAC key.
@@ -61,7 +58,7 @@ impl SecretKey {
         let digest = Sha256::digest(&bytes);
         Ok(Self {
             cipher,
-            key_id: hex::encode(&digest[..4]),
+            key_id: hex::encode(digest.iter().take(4).copied().collect::<Vec<u8>>()),
         })
     }
 
@@ -94,10 +91,12 @@ impl SecretKey {
     }
 
     pub(crate) fn open_bytes(&self, stored: &[u8], aad: &[u8]) -> Result<Vec<u8>> {
-        if stored.len() <= NONCE_BYTES {
+        let Some((nonce, ciphertext)) = stored
+            .split_first_chunk::<NONCE_BYTES>()
+            .filter(|(_, c)| !c.is_empty())
+        else {
             return Err(PynError::Storage("a stored secret is truncated".into()));
-        }
-        let (nonce, ciphertext) = stored.split_at(NONCE_BYTES);
+        };
         self.cipher
             .decrypt(
                 &nonce_of(nonce),
@@ -136,10 +135,13 @@ pub fn reveal_secret(key: Option<&SecretKey>, stored: &WebhookSecret) -> Result<
             "a webhook secret was encrypted under a different PYN_SECRET_KEY".into(),
         ));
     }
-    if stored.secret.len() <= NONCE_BYTES {
+    let Some((nonce, ciphertext)) = stored
+        .secret
+        .split_first_chunk::<NONCE_BYTES>()
+        .filter(|(_, c)| !c.is_empty())
+    else {
         return Err(PynError::Storage("a webhook secret is truncated".into()));
-    }
-    let (nonce, ciphertext) = stored.secret.split_at(NONCE_BYTES);
+    };
     key.cipher
         .decrypt(
             &nonce_of(nonce),

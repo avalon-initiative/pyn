@@ -68,6 +68,7 @@ use crate::repo::DEFAULT_MAX_LOCKS_PER_USER;
 use crate::rules::{MAX_POLICY_BYTES, Mode, POLICY_PATH, PathFilter, Rules, policy_too_large};
 use crate::store::MetadataStore;
 use crate::stranded::StrandedVersion;
+use crate::sync::{Locked, RwLocked};
 use crate::tag::{Tag, validate_tag_name};
 use crate::tree::{
     ACTIVITY_ACTIONS, EntryKind, HeadCounts, RepoSummary, TREE_MAX_PATHS, TreeEntry,
@@ -309,7 +310,10 @@ impl RepoService {
     pub fn with_initial_policy(mut self, rules: Rules) -> Self {
         let rules = Arc::new(rules);
         self.initial = rules.clone();
-        self.applied.get_mut().unwrap().rules = rules;
+        self.applied
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .rules = rules;
         self
     }
 
@@ -399,7 +403,7 @@ impl RepoService {
     }
 
     fn rules(&self) -> Arc<Rules> {
-        self.applied.read().unwrap().rules.clone()
+        self.applied.read_locked().rules.clone()
     }
 
     pub fn mode_for(&self, path: &RepoPath) -> Mode {
@@ -459,14 +463,14 @@ impl RepoService {
     }
 
     async fn rules_of(&self, rev: &Revision) -> Result<Arc<Rules>> {
-        if let Some(rules) = self.parsed.lock().unwrap().get(&rev.id) {
+        if let Some(rules) = self.parsed.locked().get(&rev.id) {
             return Ok(rules.clone());
         }
         let rules = match self.parse_policy(&rev.content).await {
             Ok(rules) => Arc::new(rules),
             Err(_) => self.fallback.clone(),
         };
-        self.parsed.lock().unwrap().insert(rev.id, rules.clone());
+        self.parsed.locked().insert(rev.id, rules.clone());
         Ok(rules)
     }
 
@@ -519,8 +523,7 @@ impl RepoService {
         if let Some(head) = self.meta.revision_at(&self.repo, &tip, &policy).await? {
             if self
                 .applied
-                .read()
-                .unwrap()
+                .read_locked()
                 .revision
                 .is_some_and(|r| r >= head.id)
             {
@@ -545,7 +548,7 @@ impl RepoService {
 
     /// Swaps in `rules` unless a newer policy revision is already applied; returns the rules replaced.
     fn apply(&self, revision: RevisionId, rules: Rules) -> Option<Arc<Rules>> {
-        let mut applied = self.applied.write().unwrap();
+        let mut applied = self.applied.write_locked();
         if applied.revision.is_some_and(|current| current >= revision) {
             return None;
         }
@@ -1033,8 +1036,11 @@ impl RepoService {
             let path = rev.path.to_string();
             let dir = match path.strip_suffix(".gitattributes") {
                 Some("") => "",
-                Some(d) if d.ends_with('/') => &d[..d.len() - 1],
-                _ => continue,
+                Some(d) => match d.strip_suffix('/') {
+                    Some(d) => d,
+                    None => continue,
+                },
+                None => continue,
             };
             let bytes = self
                 .objects
@@ -1785,7 +1791,7 @@ impl RepoService {
         let activity = check_events(&scope, self.audit.list(&scope, &query).await?)?;
         Ok(RepoSummary {
             default_branch: DEFAULT_BRANCH.to_string(),
-            branch_count: self.branches().await?.len() as u32,
+            branch_count: crate::types::count_u32(self.branches().await?.len()),
             files: counts.files,
             exclusive_files: counts.exclusive_files,
             shared_files: counts.files - counts.exclusive_files,
@@ -1802,7 +1808,7 @@ impl RepoService {
         let Some(head) = self.head_of(DEFAULT_BRANCH).await? else {
             return Ok(Arc::default());
         };
-        if let Some((at, shares)) = &*self.languages.lock().unwrap()
+        if let Some((at, shares)) = &*self.languages.locked()
             && *at == head
         {
             return Ok(shares.clone());
@@ -1828,7 +1834,7 @@ impl RepoService {
             Arc::new(crate::languages::breakdown(files.iter().map(|(p, c)| {
                 (p.as_str(), sizes.get(c).copied().unwrap_or_default())
             })));
-        *self.languages.lock().unwrap() = Some((head, shares.clone()));
+        *self.languages.locked() = Some((head, shares.clone()));
         Ok(shares)
     }
 
@@ -1836,8 +1842,8 @@ impl RepoService {
         if counts.exclusive_files == 0 || counts.files > SUMMARY_LIVE_MAX_FILES {
             return Ok(counts.exclusive_files);
         }
-        let policy = self.applied.read().unwrap().revision;
-        if let Some(c) = *self.live_exclusive.lock().unwrap()
+        let policy = self.applied.read_locked().revision;
+        if let Some(c) = *self.live_exclusive.locked()
             && c.head == *head
             && c.policy == policy
         {
@@ -1856,7 +1862,7 @@ impl RepoService {
                 .filter(|r| !r.deleted && self.mode_for(&r.path) == Mode::Exclusive)
                 .count() as u64;
         }
-        *self.live_exclusive.lock().unwrap() = Some(LiveCount {
+        *self.live_exclusive.locked() = Some(LiveCount {
             head: *head,
             policy,
             exclusive,
@@ -2107,10 +2113,12 @@ impl RepoService {
             .meta
             .history_page(&self.repo, path, Some(&tip), after, limit + 1)
             .await?;
-        let next = (revisions.len() > limit).then(|| {
-            revisions.truncate(limit);
-            revisions[limit - 1].id
-        });
+        let next = (revisions.len() > limit)
+            .then(|| {
+                revisions.truncate(limit);
+                revisions.last().map(|r| r.id)
+            })
+            .flatten();
         if let Some((id, kind)) = self.run_breaks(path, &revisions).await?.first() {
             return Err(PynError::HistoryCorrupt(format!(
                 "{path}@r{id}: {}",
@@ -2131,7 +2139,7 @@ impl RepoService {
         for (i, r) in run.iter().enumerate() {
             let pred = i
                 .checked_sub(1)
-                .map(|j| &run[j])
+                .and_then(|j| run.get(j))
                 .filter(|p| p.id.0 + 1 == r.id.0);
             let fetched;
             let pred = match pred {
@@ -2232,7 +2240,7 @@ impl RepoService {
         revisions.iter().try_for_each(Revision::verify)?;
         let next = if revisions.len() > limit {
             revisions.truncate(limit);
-            Some(HistoryCursor::of(&revisions[limit - 1]))
+            revisions.last().map(HistoryCursor::of)
         } else {
             scan.resume
         };
@@ -2588,10 +2596,12 @@ impl RepoService {
             c.verify()?;
             c.revisions.iter().try_for_each(Revision::verify)?;
         }
-        let next = (commits.len() > limit).then(|| {
-            commits.truncate(limit);
-            commits[limit - 1].id
-        });
+        let next = (commits.len() > limit)
+            .then(|| {
+                commits.truncate(limit);
+                commits.last().map(|c| c.id)
+            })
+            .flatten();
         Ok(CommitPage { commits, next })
     }
 
@@ -2644,10 +2654,12 @@ impl RepoService {
             c.verify()?;
             c.revisions.iter().try_for_each(Revision::verify)?;
         }
-        let next = (commits.len() > limit).then(|| {
-            commits.truncate(limit);
-            commits[limit - 1].id
-        });
+        let next = (commits.len() > limit)
+            .then(|| {
+                commits.truncate(limit);
+                commits.last().map(|c| c.id)
+            })
+            .flatten();
         Ok(CommitPage { commits, next })
     }
 

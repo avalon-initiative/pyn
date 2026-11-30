@@ -74,12 +74,14 @@ impl AccessService {
         let limit = limit.max(1);
         let mut found = self
             .store
-            .search_people(query.as_deref(), after, limit + 1)
+            .search_people(query.as_deref(), after, limit.saturating_add(1))
             .await?;
-        let next = (found.len() > limit).then(|| {
-            found.truncate(limit);
-            found[limit - 1].to_string()
-        });
+        let next = (found.len() > limit)
+            .then(|| {
+                found.truncate(limit);
+                found.last().map(|f| f.to_string())
+            })
+            .flatten();
         let mut out = Vec::with_capacity(found.len());
         for user in found {
             let profile = self.store.profile(&user).await?.public_view();

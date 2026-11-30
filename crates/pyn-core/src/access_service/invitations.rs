@@ -45,7 +45,7 @@ impl AccessService {
             role,
             invited_by: actor.user.clone(),
             created_at: now,
-            expires_at: now + self.config.org_invitation_ttl,
+            expires_at: clock::saturating_add(now, self.config.org_invitation_ttl),
         };
         match self.store.create_org_invitation(&invitation).await? {
             InvitationCreate::Created => {}

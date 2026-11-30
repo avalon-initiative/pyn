@@ -5,6 +5,7 @@ use chrono::{DateTime, Utc};
 
 use crate::access::AccountKind;
 use crate::repo::Visibility;
+use crate::sync::Locked;
 use crate::{AccountId, EventDraft, Limits, Lock, PynError, RepoId, RepoPath, Result, UserId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -261,14 +262,14 @@ impl MemoryLimitEvents {
     }
 
     pub fn recorded(&self) -> Vec<LimitReached> {
-        self.recorded.lock().unwrap().clone()
+        self.recorded.locked().clone()
     }
 }
 
 #[async_trait]
 impl LimitEvents for MemoryLimitEvents {
     async fn record(&self, event: LimitReached, _now: DateTime<Utc>) -> Result<()> {
-        self.recorded.lock().unwrap().push(event);
+        self.recorded.locked().push(event);
         Ok(())
     }
 

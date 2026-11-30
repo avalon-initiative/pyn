@@ -60,7 +60,9 @@ impl SourceRange {
         }
         let host = bits(ip) & mask(u32::from(width), prefix);
         let base = match ip {
-            IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::from(host as u32)),
+            IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::from(
+                u32::try_from(host).map_err(|_| invalid(text))?,
+            )),
             IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::from(host)),
         };
         Ok(Self { base, prefix })

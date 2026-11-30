@@ -13,6 +13,7 @@ use super::RepoService;
 use super::uploads::Rollback;
 use crate::error::{PynError, Result};
 use crate::object::{Keying, ObjectReader};
+use crate::sync::Locked;
 use crate::types::{LfsObject, UserId};
 
 /// A valid LFS oid: 64 lowercase hex digits.
@@ -58,7 +59,7 @@ impl AsyncRead for Verifying {
     ) -> Poll<std::io::Result<()>> {
         let before = buf.filled().len();
         std::task::ready!(self.inner.as_mut().poll_read(cx, buf))?;
-        let fresh = &buf.filled()[before..];
+        let fresh = buf.filled().get(before..).unwrap_or_default();
         if !fresh.is_empty() {
             self.read += fresh.len() as u64;
             if let Some(h) = self.hasher.as_mut() {
@@ -71,7 +72,7 @@ impl AsyncRead for Verifying {
         {
             let actual = hex::encode(h.finalize());
             if actual != self.oid {
-                *self.mismatch.lock().unwrap() = Some(actual);
+                *self.mismatch.locked() = Some(actual);
                 return Poll::Ready(Err(std::io::Error::other("content digest mismatch")));
             }
         }
@@ -160,7 +161,7 @@ impl RepoService {
         let stored = match stored {
             Ok(stored) => stored,
             Err(e) => {
-                let actual = mismatch.lock().unwrap().take();
+                let actual = mismatch.locked().take();
                 return Err(match actual {
                     Some(actual) => PynError::DigestMismatch {
                         expected: oid.to_string(),

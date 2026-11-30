@@ -46,6 +46,7 @@ use crate::repo_policy::{
 };
 use crate::rules::{Mode, PathFilter};
 use crate::store::{MetadataStore, UploadReservation};
+use crate::sync::Locked;
 use crate::tag::Tag;
 use crate::tree::HeadCounts;
 use crate::two_factor::{
@@ -179,7 +180,7 @@ impl State {
             return Err(PynError::StorageLimitReached {
                 owner: repo.to_string(),
                 limit: cap,
-                used: used - size,
+                used: used.saturating_sub(size),
             });
         }
         Ok(())
@@ -242,8 +243,9 @@ impl State {
         let contents = self
             .revisions
             .iter()
-            .filter(|((r, path), _)| r == repo && last.contains_key(path))
-            .flat_map(|((_, path), revs)| revs.iter().filter(|v| v.id <= last[path]))
+            .filter(|((r, _), _)| r == repo)
+            .filter_map(|((_, path), revs)| last.get(path).map(|&top| (top, revs)))
+            .flat_map(|(top, revs)| revs.iter().filter(move |v| v.id <= top))
             .map(|v| v.content)
             .collect();
         Ok(BranchPick {
@@ -303,7 +305,10 @@ impl State {
         items: &[ChangesetItem],
     ) -> Result<CommitDraft> {
         let changes = items.iter().map(|i| i.revision.tree_change()).collect();
-        let first = &items[0].revision;
+        let first = &items
+            .first()
+            .ok_or_else(|| PynError::InvalidRequest("empty changeset".into()))?
+            .revision;
         self.draft_with(
             repo,
             parent,
@@ -551,14 +556,20 @@ impl State {
         }
 
         let known = commits.iter().take_while(|c| c.known).count();
-        let start = match known {
-            0 => commits[0].record.parents.first().copied(),
-            n => Some(commits[n - 1].record.id),
+        let last_known = known
+            .checked_sub(1)
+            .and_then(|k| commits.get(k))
+            .map(|c| c.record.id);
+        let start = match last_known {
+            None => commits
+                .first()
+                .and_then(|c| c.record.parents.first().copied()),
+            known => known,
         };
         let mut pointers = start.map_or_else(BTreeMap::new, |p| self.pointers_at(repo, &p));
         let mut out = Vec::new();
-        if known > 0 {
-            self.set_head(repo, branch, commits[known - 1].record.id);
+        if let Some(id) = last_known {
+            self.set_head(repo, branch, id);
         }
         for (i, c) in commits.into_iter().enumerate().skip(known) {
             let items = c
@@ -718,6 +729,10 @@ impl MemoryMetadataStore {
 
     /// Rewrites a stored revision in place, the way an attacker with database access would.
     #[cfg(feature = "test-support")]
+    #[allow(
+        clippy::expect_used,
+        reason = "test support behind a feature, never in a runtime build"
+    )]
     pub fn tamper(
         &self,
         repo: &RepoId,
@@ -725,7 +740,7 @@ impl MemoryMetadataStore {
         id: RevisionId,
         f: impl FnOnce(&mut Revision),
     ) {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let rev = st
             .revisions
             .get_mut(&(repo.clone(), path.clone()))
@@ -736,10 +751,14 @@ impl MemoryMetadataStore {
 }
 
 #[cfg(feature = "test-support")]
+#[allow(
+    clippy::expect_used,
+    reason = "test support behind a feature, never in a runtime build"
+)]
 impl MemoryMetadataStore {
     /// Rewrites a stored commit record in place, the way an attacker with database access would.
     pub fn tamper_commit(&self, repo: &RepoId, id: &ObjectId, f: impl FnOnce(&mut Commit)) {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let commit = st
             .commits
             .get_mut(repo)
@@ -755,7 +774,7 @@ impl MemoryMetadataStore {
         id: &ObjectId,
         f: impl FnOnce(&mut Vec<(RepoPath, RevisionId)>),
     ) {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         f(st.pointers.entry((repo.clone(), *id)).or_default());
     }
 }
@@ -780,7 +799,7 @@ impl MetadataStore for MemoryMetadataStore {
         max_locks: u32,
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<Lock> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let key = (repo.clone(), path.clone());
         if !st.locks.get(&key).is_some_and(|l| live(l, now)) {
             let held = st
@@ -832,7 +851,7 @@ impl MetadataStore for MemoryMetadataStore {
         now: DateTime<Utc>,
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<()> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let key = (repo.clone(), path.clone());
         match st.locks.get(&key) {
             Some(l) if live(l, now) && &l.owner == owner => {
@@ -847,7 +866,7 @@ impl MetadataStore for MemoryMetadataStore {
     }
 
     async fn lapsed_locks(&self, now: DateTime<Utc>, limit: u32) -> Result<Vec<(RepoId, Lock)>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let mut out: Vec<(RepoId, Lock)> = st
             .locks
             .iter()
@@ -866,7 +885,7 @@ impl MetadataStore for MemoryMetadataStore {
         now: DateTime<Utc>,
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<Option<Lock>> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let key = (repo.clone(), path.clone());
         let Some(lapsed) = st.locks.get(&key).filter(|l| !live(l, now)) else {
             return Ok(None);
@@ -883,7 +902,7 @@ impl MetadataStore for MemoryMetadataStore {
         path: &RepoPath,
         now: DateTime<Utc>,
     ) -> Result<Option<Lock>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st
             .locks
             .get(&(repo.clone(), path.clone()))
@@ -898,7 +917,7 @@ impl MetadataStore for MemoryMetadataStore {
         now: DateTime<Utc>,
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<Option<Lock>> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let key = (repo.clone(), path.clone());
         if let Some(l) = st.locks.get(&key).filter(|l| live(l, now)) {
             if let Some(build) = events {
@@ -910,7 +929,7 @@ impl MetadataStore for MemoryMetadataStore {
     }
 
     async fn list_locks(&self, repo: &RepoId, now: DateTime<Utc>) -> Result<Vec<Lock>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let mut out: Vec<Lock> = st
             .locks
             .iter()
@@ -926,7 +945,7 @@ impl MetadataStore for MemoryMetadataStore {
         owner: &UserId,
         now: DateTime<Utc>,
     ) -> Result<Vec<(RepoId, Lock)>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let mut out: Vec<(RepoId, Lock)> = st
             .locks
             .iter()
@@ -938,7 +957,7 @@ impl MetadataStore for MemoryMetadataStore {
     }
 
     async fn head_revision(&self, repo: &RepoId, path: &RepoPath) -> Result<Option<Revision>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st
             .revisions
             .get(&(repo.clone(), path.clone()))
@@ -954,12 +973,11 @@ impl MetadataStore for MemoryMetadataStore {
         cap: Option<StorageCap>,
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<Vec<Revision>> {
-        if items.is_empty() {
+        let Some(author) = items.first().map(|i| &i.revision.author) else {
             return Ok(Vec::new());
-        }
-        let mut st = self.state.lock().unwrap();
+        };
+        let mut st = self.state.locked();
         let held = st.repo_locks(repo);
-        let author = &items[0].revision.author;
         st.ensure_default_branch(repo, author, now);
         let head = st.branch(repo, branch)?.head;
         let parent = head.and_then(|h| st.commit_record(repo, &h).cloned());
@@ -986,7 +1004,7 @@ impl MetadataStore for MemoryMetadataStore {
         if commits.is_empty() {
             return Ok(Vec::new());
         }
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let held = st.repo_locks(repo);
         let mut work = st.clone();
         let out = work.push(repo, branch, commits, pusher, now, cap.as_ref())?;
@@ -1005,7 +1023,7 @@ impl MetadataStore for MemoryMetadataStore {
         now: DateTime<Utc>,
         cap: Option<StorageCap>,
     ) -> Result<MergeWritten> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let head = st.branch(repo, branch)?.head;
         if head != Some(merge.expected_head) {
             return Err(PynError::MergeStale(branch.to_string()));
@@ -1065,7 +1083,7 @@ impl MetadataStore for MemoryMetadataStore {
         from: Option<&ObjectId>,
         to: &ObjectId,
     ) -> Result<()> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         if st.commit_record(repo, to).is_none() {
             return Err(PynError::CommitNotFound(to.to_string()));
         }
@@ -1088,7 +1106,7 @@ impl MetadataStore for MemoryMetadataStore {
         a: &ObjectId,
         b: &ObjectId,
     ) -> Result<Vec<ObjectId>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let from_b = st.ancestors(repo, b);
         let common: Vec<ObjectId> = st
             .ancestors(repo, a)
@@ -1114,14 +1132,14 @@ impl MetadataStore for MemoryMetadataStore {
     }
 
     async fn list_branches(&self, repo: &RepoId) -> Result<Vec<Branch>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let mut all = st.branches.get(repo).cloned().unwrap_or_default();
         all.sort_by(|a, b| b.default.cmp(&a.default).then_with(|| a.name.cmp(&b.name)));
         Ok(all)
     }
 
     async fn get_branch(&self, repo: &RepoId, name: &str) -> Result<Option<Branch>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st.branch(repo, name).ok().cloned())
     }
 
@@ -1133,7 +1151,7 @@ impl MetadataStore for MemoryMetadataStore {
         by: &UserId,
         now: DateTime<Utc>,
     ) -> Result<Branch> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         if st.commit_record(repo, at).is_none() {
             return Err(PynError::CommitNotFound(at.to_string()));
         }
@@ -1158,7 +1176,7 @@ impl MetadataStore for MemoryMetadataStore {
         name: &str,
         expected: Option<&ObjectId>,
     ) -> Result<()> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let current = st.branch(repo, name)?;
         if current.default {
             return Err(PynError::InvalidRequest(
@@ -1177,7 +1195,7 @@ impl MetadataStore for MemoryMetadataStore {
     }
 
     async fn rename_branch(&self, repo: &RepoId, from: &str, to: &str) -> Result<Branch> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         if st.branch(repo, from)?.default {
             return Err(PynError::InvalidRequest(
                 "the default branch cannot be renamed".into(),
@@ -1190,20 +1208,20 @@ impl MetadataStore for MemoryMetadataStore {
         let branch = all
             .iter_mut()
             .find(|b| b.name == from)
-            .expect("checked above");
+            .ok_or_else(|| PynError::BranchNotFound(from.to_string()))?;
         branch.name = to.to_string();
         Ok(branch.clone())
     }
 
     async fn list_tags(&self, repo: &RepoId) -> Result<Vec<Tag>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let mut all = st.tags.get(repo).cloned().unwrap_or_default();
         all.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(all)
     }
 
     async fn get_tag(&self, repo: &RepoId, name: &str) -> Result<Option<Tag>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st
             .tags
             .get(repo)
@@ -1220,7 +1238,7 @@ impl MetadataStore for MemoryMetadataStore {
         by: &UserId,
         now: DateTime<Utc>,
     ) -> Result<Tag> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         if st.commit_record(repo, at).is_none() {
             return Err(PynError::CommitNotFound(at.to_string()));
         }
@@ -1240,7 +1258,7 @@ impl MetadataStore for MemoryMetadataStore {
     }
 
     async fn delete_tag(&self, repo: &RepoId, name: &str) -> Result<()> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let all = st.tags.entry(repo.clone()).or_default();
         let before = all.len();
         all.retain(|t| t.name != name);
@@ -1251,12 +1269,12 @@ impl MetadataStore for MemoryMetadataStore {
     }
 
     async fn get_commit(&self, repo: &RepoId, id: &ObjectId) -> Result<Option<Commit>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st.full_commit(repo, id))
     }
 
     async fn commits_by_id(&self, repo: &RepoId, ids: &[ObjectId]) -> Result<Vec<Commit>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st
             .commits
             .get(repo)
@@ -1276,7 +1294,7 @@ impl MetadataStore for MemoryMetadataStore {
         prefix: &str,
         limit: usize,
     ) -> Result<Vec<ObjectId>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st
             .commits
             .get(repo)
@@ -1295,14 +1313,16 @@ impl MetadataStore for MemoryMetadataStore {
         before: Option<&ObjectId>,
         limit: usize,
     ) -> Result<Vec<Commit>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let all = st.commits.get(repo).map_or(&[][..], Vec::as_slice);
         let reachable = tip.map(|t| st.ancestors(repo, t));
         let end = match before {
             Some(b) => all.iter().position(|c| &c.id == b).unwrap_or(0),
             None => all.len(),
         };
-        Ok(all[..end]
+        Ok(all
+            .get(..end)
+            .unwrap_or_default()
             .iter()
             .rev()
             .filter(|c| reachable.as_ref().is_none_or(|r| r.contains(&c.id)))
@@ -1319,7 +1339,7 @@ impl MetadataStore for MemoryMetadataStore {
         filter: &CommitFilter,
         limit: usize,
     ) -> Result<Vec<Commit>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let all = st.commits.get(repo).map_or(&[][..], Vec::as_slice);
         let reachable = tip.map(|t| st.ancestors(repo, t));
         let excluded = filter.exclude.as_ref().map(|e| st.ancestors(repo, e));
@@ -1327,7 +1347,9 @@ impl MetadataStore for MemoryMetadataStore {
             Some(b) => all.iter().position(|c| &c.id == b).unwrap_or(0),
             None => all.len(),
         };
-        Ok(all[..end]
+        Ok(all
+            .get(..end)
+            .unwrap_or_default()
             .iter()
             .rev()
             .filter(|c| reachable.as_ref().is_none_or(|r| r.contains(&c.id)))
@@ -1348,7 +1370,7 @@ impl MetadataStore for MemoryMetadataStore {
         limit: usize,
         max_examined: usize,
     ) -> Result<Vec<Commit>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let all = st.commits.get(repo).map_or(&[][..], Vec::as_slice);
         let index: HashMap<ObjectId, usize> =
             all.iter().enumerate().map(|(i, c)| (c.id, i)).collect();
@@ -1373,7 +1395,9 @@ impl MetadataStore for MemoryMetadataStore {
                         "the request would examine more than {max_examined} commits"
                     )));
                 }
-                stack.extend(all[at].parents.iter().filter_map(|p| index.get(p).copied()));
+                if let Some(c) = all.get(at) {
+                    stack.extend(c.parents.iter().filter_map(|p| index.get(p).copied()));
+                }
             }
             Ok(seen)
         };
@@ -1384,7 +1408,7 @@ impl MetadataStore for MemoryMetadataStore {
         Ok(out
             .into_iter()
             .take(limit)
-            .map(|i| all[i].clone())
+            .filter_map(|i| all.get(i).cloned())
             .collect())
     }
 
@@ -1394,7 +1418,7 @@ impl MetadataStore for MemoryMetadataStore {
         ancestor: &ObjectId,
         descendant: &ObjectId,
     ) -> Result<bool> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st.ancestors(repo, descendant).contains(ancestor))
     }
 
@@ -1404,13 +1428,13 @@ impl MetadataStore for MemoryMetadataStore {
         commit: &ObjectId,
         path: &RepoPath,
     ) -> Result<Option<Revision>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let at = st.pointers_at(repo, commit);
         Ok(at.get(path).and_then(|id| st.revision(repo, path, *id)))
     }
 
     async fn commit_pointers(&self, repo: &RepoId, commit: &ObjectId) -> Result<Vec<Revision>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let mut out: Vec<Revision> = st
             .pointers
             .get(&(repo.clone(), *commit))
@@ -1427,7 +1451,7 @@ impl MetadataStore for MemoryMetadataStore {
         repo: &RepoId,
         contents: &[ObjectId],
     ) -> Result<HashMap<ObjectId, u64>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(contents
             .iter()
             .filter_map(|c| st.sizes.get(&(repo.clone(), *c)).map(|n| (*c, *n)))
@@ -1435,7 +1459,7 @@ impl MetadataStore for MemoryMetadataStore {
     }
 
     async fn has_content(&self, repo: &RepoId, content: &ObjectId) -> Result<bool> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st
             .revisions
             .iter()
@@ -1450,7 +1474,7 @@ impl MetadataStore for MemoryMetadataStore {
         cap: u64,
         reservation: UploadReservation,
     ) -> Result<()> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         st.record(repo, id, size, cap)?;
         // One budget count per byte: the hold leaves the reservation set in the same lock hold
         // that lands the bytes in `unreferenced`; a failed record keeps the hold releasable.
@@ -1464,7 +1488,7 @@ impl MetadataStore for MemoryMetadataStore {
         object: &LfsObject,
         cap: Option<StorageCap>,
     ) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let key = (repo.clone(), object.oid.clone());
         if st.lfs.contains_key(&key) {
             return Ok(false);
@@ -1496,21 +1520,21 @@ impl MetadataStore for MemoryMetadataStore {
     }
 
     async fn lfs_object(&self, repo: &RepoId, oid: &str) -> Result<Option<LfsObject>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st.lfs.get(&(repo.clone(), oid.to_string())).cloned())
     }
 
     async fn lfs_bytes(&self, repo: &RepoId) -> Result<u64> {
-        Ok(self.state.lock().unwrap().lfs_in(repo))
+        Ok(self.state.locked().lfs_in(repo))
     }
 
     async fn tus_session(&self, repo: &RepoId, oid: &str) -> Result<Option<TusSession>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st.tus.get(&(repo.clone(), oid.to_string())).cloned())
     }
 
     async fn tus_open(&self, session: &TusSession, max_open: usize) -> Result<TusSession> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let key = (session.repo.clone(), session.oid.clone());
         if let Some(have) = st.tus.get(&key) {
             return Ok(have.clone());
@@ -1533,7 +1557,7 @@ impl MetadataStore for MemoryMetadataStore {
         now: DateTime<Utc>,
         busy_until: DateTime<Utc>,
     ) -> Result<TusClaim> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let Some(s) = st.tus.get_mut(&(repo.clone(), oid.to_string())) else {
             return Ok(TusClaim::Missing);
         };
@@ -1543,11 +1567,11 @@ impl MetadataStore for MemoryMetadataStore {
         if s.busy_until.is_some_and(|b| b > now) {
             return Ok(TusClaim::Busy);
         }
-        let (offset, len) = (range.start, range.end - range.start);
+        let (offset, len) = (range.start, range.end.saturating_sub(range.start));
         if offset != s.offset {
             return Ok(TusClaim::Offset { expected: s.offset });
         }
-        if len > s.size - s.offset {
+        if len > s.size.saturating_sub(s.offset) {
             return Ok(TusClaim::TooLong);
         }
         s.busy_until = Some(busy_until);
@@ -1563,7 +1587,7 @@ impl MetadataStore for MemoryMetadataStore {
         created: &[ObjectId],
         expires: DateTime<Utc>,
     ) -> Result<Option<TusSession>> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let key = (repo.clone(), oid.to_string());
         let Some(s) = st.tus.get_mut(&key) else {
             return Ok(None);
@@ -1591,7 +1615,7 @@ impl MetadataStore for MemoryMetadataStore {
         owner: &UserId,
         now: DateTime<Utc>,
     ) -> Result<TusCancel> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let key = (repo.clone(), oid.to_string());
         match st.tus.get(&key) {
             Some(s) if &s.owner == owner && s.busy_until.is_some_and(|b| b > now) => {
@@ -1606,7 +1630,7 @@ impl MetadataStore for MemoryMetadataStore {
     }
 
     async fn tus_take_expired(&self, now: DateTime<Utc>) -> Result<Vec<TusSession>> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let keys: Vec<_> = st
             .tus
             .iter()
@@ -1617,7 +1641,7 @@ impl MetadataStore for MemoryMetadataStore {
     }
 
     async fn tus_held_bytes(&self, repo: &RepoId) -> Result<u64> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st
             .tus
             .values()
@@ -1627,7 +1651,7 @@ impl MetadataStore for MemoryMetadataStore {
     }
 
     async fn tus_held_bytes_by_owner(&self, owner: &UserId) -> Result<u64> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st
             .tus
             .values()
@@ -1637,7 +1661,7 @@ impl MetadataStore for MemoryMetadataStore {
     }
 
     async fn object_is_recorded(&self, id: &ObjectId) -> Result<bool> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st.uploads.keys().any(|(_, o)| o == id) || st.lfs.values().any(|o| &o.object == id))
     }
 
@@ -1649,7 +1673,7 @@ impl MetadataStore for MemoryMetadataStore {
         chunks: &[ObjectId],
         cap: u64,
     ) -> Result<()> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         if let Some(c) = chunks.iter().find(|c| !st.knows(repo, c)) {
             return Err(PynError::ObjectMissing(c.to_string()));
         }
@@ -1674,7 +1698,7 @@ impl MetadataStore for MemoryMetadataStore {
         now: DateTime<Utc>,
         ttl_secs: i64,
     ) -> Result<UploadReservation> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         st.reservations.retain(|_, (_, _, until)| *until > now);
         let held: u64 = st
             .reservations
@@ -1692,22 +1716,19 @@ impl MetadataStore for MemoryMetadataStore {
         }
         st.next_reservation += 1;
         let id = st.next_reservation;
-        let until = now + Duration::seconds(ttl_secs);
+        let ttl = Duration::try_seconds(ttl_secs).unwrap_or(Duration::MAX);
+        let until = crate::clock::saturating_add(now, ttl);
         st.reservations.insert(id, (repo.clone(), bytes, until));
         Ok(UploadReservation(id))
     }
 
     async fn release_upload(&self, _repo: &RepoId, reservation: UploadReservation) -> Result<()> {
-        self.state
-            .lock()
-            .unwrap()
-            .reservations
-            .remove(&reservation.0);
+        self.state.locked().reservations.remove(&reservation.0);
         Ok(())
     }
 
     async fn unknown_objects(&self, repo: &RepoId, ids: &[ObjectId]) -> Result<Vec<ObjectId>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(ids
             .iter()
             .filter(|id| !st.knows(repo, id))
@@ -1716,16 +1737,16 @@ impl MetadataStore for MemoryMetadataStore {
     }
 
     async fn unreferenced_bytes(&self, repo: &RepoId) -> Result<u64> {
-        Ok(self.state.lock().unwrap().unreferenced(repo))
+        Ok(self.state.locked().unreferenced(repo))
     }
 
     async fn get_tree(&self, repo: &RepoId, id: &ObjectId) -> Result<Option<Vec<u8>>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st.trees.get(&(repo.clone(), *id)).cloned())
     }
 
     async fn snapshot(&self, repo: &RepoId, commit: &ObjectId) -> Result<Vec<Revision>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st
             .pointers_at(repo, commit)
             .into_iter()
@@ -1742,7 +1763,7 @@ impl MetadataStore for MemoryMetadataStore {
         after: Option<&RepoPath>,
         limit: usize,
     ) -> Result<Vec<Revision>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st
             .pointers_at(repo, commit)
             .into_iter()
@@ -1762,13 +1783,13 @@ impl MetadataStore for MemoryMetadataStore {
         path: &RepoPath,
         id: RevisionId,
     ) -> Result<Option<Revision>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let revs = st.revisions.get(&(repo.clone(), path.clone()));
         Ok(revs.and_then(|v| v.iter().find(|r| r.id == id).cloned()))
     }
 
     async fn head_counts(&self, repo: &RepoId, commit: &ObjectId) -> Result<HeadCounts> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         if st.commit_record(repo, commit).is_none() {
             return Err(PynError::CommitNotFound(commit.to_hex()));
         }
@@ -1801,7 +1822,7 @@ impl MetadataStore for MemoryMetadataStore {
         after: Option<&RepoPath>,
         limit: usize,
     ) -> Result<Vec<Revision>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let mut heads: Vec<Revision> = st
             .revisions
             .iter()
@@ -1819,7 +1840,7 @@ impl MetadataStore for MemoryMetadataStore {
         path: &RepoPath,
         within: Option<&ObjectId>,
     ) -> Result<Vec<Revision>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let reachable = within.map(|t| st.ancestors(repo, t));
         Ok(st
             .revisions
@@ -1839,7 +1860,7 @@ impl MetadataStore for MemoryMetadataStore {
         after: Option<RevisionId>,
         limit: usize,
     ) -> Result<Vec<Revision>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let reachable = within.map(|t| st.ancestors(repo, t));
         Ok(st
             .revisions
@@ -1864,7 +1885,7 @@ impl MetadataStore for MemoryMetadataStore {
     ) -> Result<HistoryScan> {
         let budget = budget.max(1);
         let filter = by.path.as_ref();
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let reachable = within.map(|t| st.ancestors(repo, t));
         let mut revs: Vec<&Revision> = st
             .revisions
@@ -1886,7 +1907,10 @@ impl MetadataStore for MemoryMetadataStore {
             if i == budget {
                 return Ok(HistoryScan {
                     revisions,
-                    resume: Some(HistoryCursor::of(revs[i - 1])),
+                    resume: i
+                        .checked_sub(1)
+                        .and_then(|p| revs.get(p))
+                        .map(|r| HistoryCursor::of(r)),
                 });
             }
             if filter.is_none_or(|f| f.is_match(&r.path)) {
@@ -1907,7 +1931,7 @@ impl MetadataStore for MemoryMetadataStore {
         repo: &RepoId,
         within: Option<&ObjectId>,
     ) -> Result<Vec<String>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let reachable = within.map(|t| st.ancestors(repo, t));
         let authors: std::collections::BTreeSet<&str> = st
             .revisions
@@ -1926,7 +1950,7 @@ impl MetadataStore for MemoryMetadataStore {
         max_repos: Option<u64>,
         events: &[EventDraft],
     ) -> Result<RepoRecord> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         if st
             .repos
             .values()
@@ -1957,7 +1981,7 @@ impl MetadataStore for MemoryMetadataStore {
         limits: ForkLimits,
         events: &[EventDraft],
     ) -> Result<RepoRecord> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let source = fork
             .fork_of
             .clone()
@@ -1988,7 +2012,11 @@ impl MetadataStore for MemoryMetadataStore {
                 .count() as u64
                 >= limit
         {
-            let what = st.repos[&source].address();
+            let what = st
+                .repos
+                .get(&source)
+                .ok_or_else(|| PynError::RepoNotFound(source.to_string()))?
+                .address();
             return Err(PynError::ForkLimitReached { what, limit });
         }
         if let Some(limit) = limits.per_owner
@@ -2108,7 +2136,7 @@ impl MetadataStore for MemoryMetadataStore {
     }
 
     async fn fork_contents(&self, repo: &RepoId, head: &ObjectId) -> Result<Vec<(ObjectId, u64)>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let pick = st.branch_pick(repo, Some(head))?;
         Ok(pick
             .contents
@@ -2118,7 +2146,7 @@ impl MetadataStore for MemoryMetadataStore {
     }
 
     async fn list_forks(&self, source: &RepoId) -> Result<Vec<RepoRecord>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let mut forks: Vec<_> = st
             .repos
             .values()
@@ -2130,7 +2158,7 @@ impl MetadataStore for MemoryMetadataStore {
     }
 
     async fn count_forks(&self, source: &RepoId) -> Result<u64> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st
             .repos
             .values()
@@ -2139,7 +2167,7 @@ impl MetadataStore for MemoryMetadataStore {
     }
 
     async fn find_repo(&self, owner: &UserId, name: &str) -> Result<Option<RepoRecord>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st
             .repos
             .values()
@@ -2148,11 +2176,11 @@ impl MetadataStore for MemoryMetadataStore {
     }
 
     async fn get_repo(&self, id: &RepoId) -> Result<Option<RepoRecord>> {
-        Ok(self.state.lock().unwrap().repos.get(id).cloned())
+        Ok(self.state.locked().repos.get(id).cloned())
     }
 
     async fn find_repo_redirect(&self, owner: &UserId, name: &str) -> Result<Option<RepoRecord>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st
             .redirects
             .get(&(owner.clone(), name.to_lowercase()))
@@ -2166,7 +2194,7 @@ impl MetadataStore for MemoryMetadataStore {
         new: &UserId,
         _now: DateTime<Utc>,
     ) -> Result<Vec<RepoRecord>> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let mut moved = Vec::new();
         for repo in st.repos.values_mut().filter(|r| &r.owner == old) {
             repo.owner = new.clone();
@@ -2189,7 +2217,7 @@ impl MetadataStore for MemoryMetadataStore {
     }
 
     async fn list_repos(&self, owner: Option<&UserId>) -> Result<Vec<RepoRecord>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let mut out: Vec<_> = st
             .repos
             .values()
@@ -2205,7 +2233,7 @@ impl MetadataStore for MemoryMetadataStore {
         after: Option<(&UserId, &str)>,
         limit: usize,
     ) -> Result<Vec<RepoRecord>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let mut out: Vec<_> = st
             .repos
             .values()
@@ -2226,7 +2254,7 @@ impl MetadataStore for MemoryMetadataStore {
         update: RepoUpdate,
         events: &[EventDraft],
     ) -> Result<RepoRecord> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let mut repo = st
             .repos
             .get(id)
@@ -2273,7 +2301,7 @@ impl MetadataStore for MemoryMetadataStore {
     }
 
     async fn delete_repo_with_events(&self, id: &RepoId, events: &[EventDraft]) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         if !st.repos.contains_key(id) {
             return Ok(false);
         }
@@ -2301,7 +2329,7 @@ impl MetadataStore for MemoryMetadataStore {
     }
 
     async fn owner_usage(&self, owner: &UserId) -> Result<Usage> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(Usage {
             repositories: st.repos.values().filter(|r| &r.owner == owner).count() as u64,
             members: None,
@@ -2312,7 +2340,7 @@ impl MetadataStore for MemoryMetadataStore {
 
     async fn author_appears(&self, author: &UserId) -> Result<bool> {
         let wanted = author.as_str().to_lowercase();
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st
             .revisions
             .values()
@@ -2321,7 +2349,7 @@ impl MetadataStore for MemoryMetadataStore {
     }
 
     async fn repo_breakdown(&self, repo: &RepoId) -> Result<RepoBreakdown> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let mut folders: HashMap<String, (HashMap<ObjectId, u64>, u64)> = HashMap::new();
         let mut paths = Vec::new();
         for (_, revs) in st.revisions.iter().filter(|((r, _), _)| r == repo) {
@@ -2356,7 +2384,7 @@ impl MetadataStore for MemoryMetadataStore {
     }
 
     async fn repo_usage(&self, repo: &RepoId) -> Result<RepoUsage> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let in_repo = || st.revisions.iter().filter(|((r, _), _)| r == repo);
         Ok(RepoUsage {
             stored_bytes: st
@@ -2405,7 +2433,7 @@ impl ObjectStore for MemoryObjectStore {
         let mut hasher = KeyHasher::new(keying);
         hasher.update(&bytes)?;
         let id = hasher.finish()?;
-        let fresh = self.objects.lock().unwrap().insert(id, bytes).is_none();
+        let fresh = self.objects.locked().insert(id, bytes).is_none();
         Ok(crate::Stored {
             id,
             created: if fresh { vec![id] } else { Vec::new() },
@@ -2417,12 +2445,17 @@ impl ObjectStore for MemoryObjectStore {
         hash: &ObjectId,
         range: Option<std::ops::Range<u64>>,
     ) -> Result<Option<ObjectRead>> {
-        let Some(bytes) = self.objects.lock().unwrap().get(hash).cloned() else {
+        let Some(bytes) = self.objects.locked().get(hash).cloned() else {
             return Ok(None);
         };
         let total = bytes.len() as u64;
         let range = crate::object::clamp_range(range, total);
-        let part = bytes[range.start as usize..range.end as usize].to_vec();
+        let part = usize::try_from(range.start)
+            .ok()
+            .zip(usize::try_from(range.end).ok())
+            .and_then(|(start, end)| bytes.get(start..end))
+            .ok_or_else(|| PynError::Storage(format!("range {range:?} outside object {hash}")))?
+            .to_vec();
         Ok(Some(ObjectRead {
             reader: Box::pin(std::io::Cursor::new(part)),
             total,
@@ -2431,41 +2464,35 @@ impl ObjectStore for MemoryObjectStore {
     }
 
     async fn delete(&self, hash: &ObjectId) -> Result<bool> {
-        let blob = self.objects.lock().unwrap().remove(hash).is_some();
-        let manifest = self.manifests.lock().unwrap().remove(hash).is_some();
+        let blob = self.objects.locked().remove(hash).is_some();
+        let manifest = self.manifests.locked().remove(hash).is_some();
         Ok(blob || manifest)
     }
 
     async fn put_manifest(&self, key: &ObjectId, bytes: Vec<u8>) -> Result<()> {
-        self.manifests.lock().unwrap().insert(*key, bytes);
+        self.manifests.locked().insert(*key, bytes);
         Ok(())
     }
 
     async fn get_manifest(&self, key: &ObjectId) -> Result<Option<Vec<u8>>> {
-        Ok(self.manifests.lock().unwrap().get(key).cloned())
+        Ok(self.manifests.locked().get(key).cloned())
     }
 
     async fn list_keys(&self, after: Option<&str>, limit: usize) -> Result<crate::KeyPage> {
         let key = |kind| move |id: &ObjectId| crate::StoredKey { id: *id, kind };
-        let mut keys: Vec<_> = (self.objects.lock().unwrap().keys())
+        let mut keys: Vec<_> = (self.objects.locked().keys())
             .map(key(crate::StoredKind::Object))
             .collect();
-        keys.extend((self.manifests.lock().unwrap().keys()).map(key(crate::StoredKind::Manifest)));
+        keys.extend((self.manifests.locked().keys()).map(key(crate::StoredKind::Manifest)));
         Ok(crate::page_of_keys(keys, after, limit))
     }
 
     async fn exists(&self, hash: &ObjectId) -> Result<bool> {
-        Ok(self.objects.lock().unwrap().contains_key(hash)
-            || self.manifests.lock().unwrap().contains_key(hash))
+        Ok(self.objects.locked().contains_key(hash) || self.manifests.locked().contains_key(hash))
     }
 
     async fn size(&self, hash: &ObjectId) -> Result<Option<u64>> {
-        Ok(self
-            .objects
-            .lock()
-            .unwrap()
-            .get(hash)
-            .map(|b| b.len() as u64))
+        Ok(self.objects.locked().get(hash).map(|b| b.len() as u64))
     }
 }
 
@@ -2520,8 +2547,7 @@ impl AccessState {
     }
 }
 
-fn plain_account(user: &UserId, now: DateTime<Utc>) -> AccountRecord {
-    let id = AccountId::generate(AccountKind::User).expect("system randomness");
+fn plain_account(id: AccountId, user: &UserId, now: DateTime<Utc>) -> AccountRecord {
     AccountRecord {
         id,
         user: user.clone(),
@@ -2567,24 +2593,24 @@ impl AccessStore for MemoryAccessStore {
         level: WatchLevel,
         now: DateTime<Utc>,
     ) -> Result<()> {
-        self.watches.lock().unwrap().set(repo, user, level, now);
+        self.watches.locked().set(repo, user, level, now);
         Ok(())
     }
 
     async fn clear_watch(&self, repo: &RepoId, user: &UserId) -> Result<bool> {
-        Ok(self.watches.lock().unwrap().clear(repo, user))
+        Ok(self.watches.locked().clear(repo, user))
     }
 
     async fn watch_of(&self, repo: &RepoId, user: &UserId) -> Result<Option<WatchLevel>> {
-        Ok(self.watches.lock().unwrap().level(repo, user))
+        Ok(self.watches.locked().level(repo, user))
     }
 
     async fn watcher_count(&self, repo: &RepoId) -> Result<u64> {
-        Ok(self.watches.lock().unwrap().count(repo))
+        Ok(self.watches.locked().count(repo))
     }
 
     async fn watches_of(&self, user: &UserId) -> Result<Vec<(RepoId, WatchLevel, DateTime<Utc>)>> {
-        Ok(self.watches.lock().unwrap().of(user))
+        Ok(self.watches.locked().of(user))
     }
 
     async fn notifications_of(
@@ -2593,25 +2619,21 @@ impl AccessStore for MemoryAccessStore {
         after: i64,
         limit: u32,
     ) -> Result<Vec<Notification>> {
-        Ok(self
-            .watches
-            .lock()
-            .unwrap()
-            .notifications(user, after, limit))
+        Ok(self.watches.locked().notifications(user, after, limit))
     }
 
     async fn ensure_user(&self, user: &UserId, now: DateTime<Utc>) -> Result<()> {
-        self.state
-            .lock()
-            .unwrap()
-            .accounts
-            .entry(user.clone())
-            .or_insert_with(|| plain_account(user, now));
+        let mut st = self.state.locked();
+        if !st.accounts.contains_key(user) {
+            let id = AccountId::generate(AccountKind::User)?;
+            st.accounts
+                .insert(user.clone(), plain_account(id, user, now));
+        }
         Ok(())
     }
 
     async fn profile(&self, user: &UserId) -> Result<Profile> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st.profiles.get(user).cloned().unwrap_or_default())
     }
 
@@ -2622,7 +2644,7 @@ impl AccessStore for MemoryAccessStore {
         visibility: Option<&ProfileVisibility>,
         _now: DateTime<Utc>,
     ) -> Result<()> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         if !st.accounts.contains_key(user) {
             return Err(PynError::UserNotFound(user.to_string()));
         }
@@ -2640,13 +2662,13 @@ impl AccessStore for MemoryAccessStore {
         avatar: Option<&Avatar>,
         _now: DateTime<Utc>,
     ) -> Result<()> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         st.profiles.entry(user.clone()).or_default().avatar = avatar.cloned();
         Ok(())
     }
 
     async fn org_profile(&self, org: &UserId) -> Result<OrgProfile> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st.org_profiles.get(org).cloned().unwrap_or_default())
     }
 
@@ -2654,7 +2676,7 @@ impl AccessStore for MemoryAccessStore {
         &self,
         owners: &[UserId],
     ) -> Result<Vec<Option<(AccountRecord, OwnerProfile)>>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(owners
             .iter()
             .map(|o| {
@@ -2678,7 +2700,7 @@ impl AccessStore for MemoryAccessStore {
         fields: &OrgProfileFields,
         _now: DateTime<Utc>,
     ) -> Result<()> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let profile = st.org_profiles.entry(org.clone()).or_default();
         profile.description = fields.description.clone();
         profile.display_name = fields.display_name.clone();
@@ -2692,7 +2714,7 @@ impl AccessStore for MemoryAccessStore {
         avatar: Option<&Avatar>,
         _now: DateTime<Utc>,
     ) -> Result<()> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         st.org_profiles.entry(org.clone()).or_default().avatar = avatar.cloned();
         Ok(())
     }
@@ -2703,7 +2725,7 @@ impl AccessStore for MemoryAccessStore {
         after: Option<&UserId>,
         limit: usize,
     ) -> Result<Vec<UserId>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let matches = |a: &AccountRecord| {
             let Some(q) = query else { return true };
             let shown = st
@@ -2728,8 +2750,7 @@ impl AccessStore for MemoryAccessStore {
 
     async fn set_role(&self, repo: &RepoId, user: &UserId, role: Role) -> Result<()> {
         self.state
-            .lock()
-            .unwrap()
+            .locked()
             .roles
             .insert((repo.clone(), user.clone()), role);
         Ok(())
@@ -2738,15 +2759,14 @@ impl AccessStore for MemoryAccessStore {
     async fn role_of(&self, repo: &RepoId, user: &UserId) -> Result<Option<Role>> {
         Ok(self
             .state
-            .lock()
-            .unwrap()
+            .locked()
             .roles
             .get(&(repo.clone(), user.clone()))
             .copied())
     }
 
     async fn members(&self, repo: &RepoId) -> Result<Vec<(UserId, Role)>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let mut out: Vec<_> = st
             .roles
             .iter()
@@ -2758,7 +2778,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn repos_of(&self, user: &UserId) -> Result<Vec<RepoId>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let mut out: Vec<_> = st
             .roles
             .keys()
@@ -2770,27 +2790,27 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn add_star(&self, repo: &RepoId, user: &UserId, now: DateTime<Utc>) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         Ok(st.stars.insert((repo.clone(), user.clone()), now).is_none())
     }
 
     async fn remove_star(&self, repo: &RepoId, user: &UserId) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         Ok(st.stars.remove(&(repo.clone(), user.clone())).is_some())
     }
 
     async fn has_star(&self, repo: &RepoId, user: &UserId) -> Result<bool> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st.stars.contains_key(&(repo.clone(), user.clone())))
     }
 
     async fn star_count(&self, repo: &RepoId) -> Result<u64> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st.stars.keys().filter(|(r, _)| r == repo).count() as u64)
     }
 
     async fn stars_of(&self, user: &UserId) -> Result<Vec<(RepoId, DateTime<Utc>)>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let mut out: Vec<_> = st
             .stars
             .iter()
@@ -2802,8 +2822,8 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn delete_repo_access(&self, repo: &RepoId) -> Result<()> {
-        self.watches.lock().unwrap().drop_repo(repo);
-        let mut st = self.state.lock().unwrap();
+        self.watches.locked().drop_repo(repo);
+        let mut st = self.state.locked();
         st.stars.retain(|(r, _), _| r != repo);
         st.roles.retain(|(r, _), _| r != repo);
         st.team_roles.retain(|(r, _, _), _| r != repo);
@@ -2814,7 +2834,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn role_definitions(&self, repo: &RepoId) -> Result<RoleDefinitions> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st
             .definitions
             .get(repo)
@@ -2828,7 +2848,7 @@ impl AccessStore for MemoryAccessStore {
         role: Role,
         permissions: BTreeSet<Permission>,
     ) -> Result<()> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         st.definitions
             .entry(repo.clone())
             .or_insert_with(RoleDefinitions::defaults)
@@ -2843,21 +2863,18 @@ impl AccessStore for MemoryAccessStore {
         now: DateTime<Utc>,
         events: &[EventDraft],
     ) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         if st.accounts.contains_key(user) {
             return Ok(false);
         }
         self.outbox.queue(events)?;
-        let record = AccountRecord {
-            id: id.clone(),
-            ..plain_account(user, now)
-        };
+        let record = plain_account(id.clone(), user, now);
         st.accounts.insert(user.clone(), record);
         Ok(true)
     }
 
     async fn user_exists(&self, user: &UserId) -> Result<bool> {
-        Ok(self.state.lock().unwrap().accounts.contains_key(user))
+        Ok(self.state.locked().accounts.contains_key(user))
     }
 
     async fn create_org_with_events(
@@ -2868,18 +2885,22 @@ impl AccessStore for MemoryAccessStore {
         now: DateTime<Utc>,
         events: &[EventDraft],
     ) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         if st.accounts.contains_key(org) {
             return Ok(false);
         }
+        let owner_id = match st.accounts.contains_key(owner) {
+            true => None,
+            false => Some(AccountId::generate(AccountKind::User)?),
+        };
         self.outbox.queue(events)?;
-        st.accounts
-            .entry(owner.clone())
-            .or_insert_with(|| plain_account(owner, now));
+        if let Some(owner_id) = owner_id {
+            st.accounts
+                .insert(owner.clone(), plain_account(owner_id, owner, now));
+        }
         let record = AccountRecord {
-            id: id.clone(),
             kind: AccountKind::Org,
-            ..plain_account(org, now)
+            ..plain_account(id.clone(), org, now)
         };
         st.accounts.insert(org.clone(), record);
         st.org_roles
@@ -2888,12 +2909,12 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn org_role(&self, org: &UserId, user: &UserId) -> Result<Option<OrgRole>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st.org_roles.get(&(org.clone(), user.clone())).copied())
     }
 
     async fn orgs_of(&self, user: &UserId) -> Result<Vec<(UserId, OrgRole)>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let mut out: Vec<_> = st
             .org_roles
             .iter()
@@ -2905,7 +2926,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn delete_org_with_events(&self, org: &UserId, events: &[EventDraft]) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         if st
             .accounts
             .get(org)
@@ -2936,7 +2957,7 @@ impl AccessStore for MemoryAccessStore {
         now: DateTime<Utc>,
         stale_before: DateTime<Utc>,
     ) -> Result<OrgDeleteMark> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let Some(account) = st
             .accounts
             .get_mut(org)
@@ -2952,7 +2973,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn clear_org_deleting(&self, org: &UserId) -> Result<()> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         if let Some(account) = st.accounts.get_mut(org) {
             account.deleting_since = None;
         }
@@ -2965,7 +2986,7 @@ impl AccessStore for MemoryAccessStore {
         after: Option<&UserId>,
         limit: usize,
     ) -> Result<Vec<(AccountRecord, u64)>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st
             .accounts
             .values()
@@ -2981,7 +3002,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn org_members(&self, org: &UserId) -> Result<Vec<(UserId, OrgRole)>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let mut out: Vec<_> = st
             .org_roles
             .iter()
@@ -2999,7 +3020,7 @@ impl AccessStore for MemoryAccessStore {
         role: OrgRole,
         max_members: Option<u64>,
     ) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let key = (org.clone(), user.clone());
         if st.org_roles.contains_key(&key) {
             return Ok(false);
@@ -3017,7 +3038,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn create_org_invitation(&self, invitation: &OrgInvitation) -> Result<InvitationCreate> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let key = (invitation.org.clone(), invitation.user.clone());
         if st.org_roles.contains_key(&key) {
             return Ok(InvitationCreate::AlreadyMember);
@@ -3030,7 +3051,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn org_invitations(&self, org: &UserId) -> Result<Vec<OrgInvitation>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st
             .org_invitations
             .values()
@@ -3040,7 +3061,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn org_invitations_for(&self, user: &UserId) -> Result<Vec<OrgInvitation>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let mut out: Vec<_> = st
             .org_invitations
             .values()
@@ -3056,7 +3077,7 @@ impl AccessStore for MemoryAccessStore {
         org: &UserId,
         user: &UserId,
     ) -> Result<Option<OrgInvitation>> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         Ok(st.org_invitations.remove(&(org.clone(), user.clone())))
     }
 
@@ -3066,7 +3087,7 @@ impl AccessStore for MemoryAccessStore {
         user: Option<&UserId>,
         now: DateTime<Utc>,
     ) -> Result<Vec<OrgInvitation>> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let keys: Vec<_> = st
             .org_invitations
             .iter()
@@ -3090,7 +3111,7 @@ impl AccessStore for MemoryAccessStore {
         now: DateTime<Utc>,
         max_members: Option<u64>,
     ) -> Result<InvitationAccept> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let key = (org.clone(), user.clone());
         let Some(invitation) = st.org_invitations.get(&key).cloned() else {
             return Ok(InvitationAccept::Missing);
@@ -3113,12 +3134,12 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn owner_limits(&self, owner: &UserId) -> Result<Limits> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st.limits.get(owner).copied().unwrap_or_default())
     }
 
     async fn update_owner_limits(&self, owner: &UserId, change: LimitsChange) -> Result<Limits> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let updated = change.apply(st.limits.get(owner).copied().unwrap_or_default());
         st.limits.insert(owner.clone(), updated);
         Ok(updated)
@@ -3130,7 +3151,7 @@ impl AccessStore for MemoryAccessStore {
         change: LimitsChange,
         event: LimitsEvent<'_>,
     ) -> Result<Limits> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let updated = change.apply(st.limits.get(owner).copied().unwrap_or_default());
         self.outbox.queue(&[event(&updated)?])?;
         st.limits.insert(owner.clone(), updated);
@@ -3138,7 +3159,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn list_owner_limits(&self) -> Result<Vec<(UserId, Limits)>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st
             .limits
             .iter()
@@ -3153,7 +3174,7 @@ impl AccessStore for MemoryAccessStore {
         user: &UserId,
         role: OrgRole,
     ) -> Result<OrgMemberChange> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let key = (org.clone(), user.clone());
         let Some(&old) = st.org_roles.get(&key) else {
             return Ok(OrgMemberChange::NotMember);
@@ -3171,7 +3192,7 @@ impl AccessStore for MemoryAccessStore {
         user: &UserId,
         repos: &[RepoId],
     ) -> Result<OrgMemberChange> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let key = (org.clone(), user.clone());
         let Some(&old) = st.org_roles.get(&key) else {
             return Ok(OrgMemberChange::NotMember);
@@ -3190,7 +3211,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn create_team(&self, team: TeamRecord) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let key = (team.org.clone(), team.slug.clone());
         if st.teams.contains_key(&key) {
             return Ok(false);
@@ -3200,12 +3221,12 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn team(&self, org: &UserId, slug: &str) -> Result<Option<TeamRecord>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st.teams.get(&(org.clone(), slug.to_string())).cloned())
     }
 
     async fn teams(&self, org: &UserId) -> Result<Vec<TeamRecord>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st
             .teams
             .values()
@@ -3215,7 +3236,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn update_team(&self, team: &TeamRecord) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         match st.teams.get_mut(&(team.org.clone(), team.slug.clone())) {
             Some(existing) => {
                 existing.name = team.name.clone();
@@ -3227,7 +3248,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn delete_team(&self, org: &UserId, slug: &str) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         if st.teams.remove(&(org.clone(), slug.to_string())).is_none() {
             return Ok(false);
         }
@@ -3240,7 +3261,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn team_members(&self, org: &UserId, slug: &str) -> Result<Vec<UserId>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st
             .team_members
             .iter()
@@ -3250,7 +3271,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn add_team_member(&self, org: &UserId, slug: &str, user: &UserId) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         if !st.teams.contains_key(&(org.clone(), slug.to_string()))
             || !st.org_roles.contains_key(&(org.clone(), user.clone()))
         {
@@ -3264,14 +3285,14 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn remove_team_member(&self, org: &UserId, slug: &str, user: &UserId) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         Ok(st
             .team_members
             .remove(&(org.clone(), slug.to_string(), user.clone())))
     }
 
     async fn teams_of(&self, org: &UserId, user: &UserId) -> Result<Vec<String>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st
             .team_members
             .iter()
@@ -3287,7 +3308,7 @@ impl AccessStore for MemoryAccessStore {
         slug: &str,
         role: Role,
     ) -> Result<Option<Role>> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         if !st.teams.contains_key(&(org.clone(), slug.to_string())) {
             return Err(PynError::Storage(format!("no team {slug} in {org}")));
         }
@@ -3302,14 +3323,14 @@ impl AccessStore for MemoryAccessStore {
         org: &UserId,
         slug: &str,
     ) -> Result<Option<Role>> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         Ok(st
             .team_roles
             .remove(&(repo.clone(), org.clone(), slug.to_string())))
     }
 
     async fn team_grants(&self, repo: &RepoId) -> Result<Vec<(String, Role)>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let mut out: Vec<_> = st
             .team_roles
             .iter()
@@ -3321,7 +3342,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn team_repos(&self, org: &UserId, slug: &str) -> Result<Vec<(RepoId, Role)>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st
             .team_roles
             .iter()
@@ -3331,7 +3352,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn team_role_of(&self, repo: &RepoId, user: &UserId) -> Result<Option<Role>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st
             .team_roles
             .iter()
@@ -3346,7 +3367,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn team_repos_of(&self, user: &UserId) -> Result<Vec<RepoId>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let mut out: Vec<_> = st
             .team_roles
             .keys()
@@ -3362,7 +3383,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn base_role(&self, repo: &RepoId) -> Result<Option<Role>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st.base_roles.get(repo).map(|(_, role)| *role))
     }
 
@@ -3372,7 +3393,7 @@ impl AccessStore for MemoryAccessStore {
         org: &UserId,
         role: Option<Role>,
     ) -> Result<Option<Role>> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let old = match role {
             Some(role) => st.base_roles.insert(repo.clone(), (org.clone(), role)),
             None => st.base_roles.remove(repo),
@@ -3381,7 +3402,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn org_base_roles(&self, org: &UserId) -> Result<Vec<(RepoId, Role)>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st
             .base_roles
             .iter()
@@ -3391,12 +3412,12 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn org_settings(&self, org: &UserId) -> Result<OrgSettings> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st.org_settings.get(org).copied().unwrap_or_default())
     }
 
     async fn set_org_settings(&self, org: &UserId, settings: OrgSettings) -> Result<OrgSettings> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         Ok(st
             .org_settings
             .insert(org.clone(), settings)
@@ -3404,7 +3425,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn repo_policy(&self, org: &UserId) -> Result<RepoPolicy> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let mut rules: Vec<_> = st
             .creation_rules
             .iter()
@@ -3431,7 +3452,7 @@ impl AccessStore for MemoryAccessStore {
         org: &UserId,
         base: MemberCreation,
     ) -> Result<MemberCreation> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         Ok(st
             .member_creation
             .insert(org.clone(), base)
@@ -3439,7 +3460,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn set_creation_rule(&self, org: &UserId, rule: &CreationRule) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let present = match &rule.subject {
             CreationSubject::Team(slug) => st.teams.contains_key(&(org.clone(), slug.clone())),
             CreationSubject::User(user) => st.org_roles.contains_key(&(org.clone(), user.clone())),
@@ -3458,7 +3479,7 @@ impl AccessStore for MemoryAccessStore {
         subject: &CreationSubject,
         effect: CreationEffect,
     ) -> Result<Option<CreationScope>> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         Ok(st
             .creation_rules
             .remove(&(org.clone(), subject.clone(), effect)))
@@ -3469,32 +3490,31 @@ impl AccessStore for MemoryAccessStore {
         new: NewAccount,
         events: &[EventDraft],
     ) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         if st.accounts.contains_key(&new.user) {
             return Ok(false);
         }
         self.outbox.queue(events)?;
         st.passwords.insert(new.user.clone(), new.password_hash);
         let account = AccountRecord {
-            id: new.id,
             email: new.email,
             signup: new.signup,
-            ..plain_account(&new.user, new.created_at)
+            ..plain_account(new.id, &new.user, new.created_at)
         };
         st.accounts.insert(new.user, account);
         Ok(true)
     }
 
     async fn account(&self, user: &UserId) -> Result<Option<AccountRecord>> {
-        Ok(self.state.lock().unwrap().accounts.get(user).cloned())
+        Ok(self.state.locked().accounts.get(user).cloned())
     }
 
     async fn verified_email_owner(&self, email: &str) -> Result<Option<UserId>> {
-        Ok(self.state.lock().unwrap().verified_address_owner(email))
+        Ok(self.state.locked().verified_address_owner(email))
     }
 
     async fn pending_by_email(&self, email: &str) -> Result<Vec<AccountRecord>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st
             .accounts
             .values()
@@ -3506,7 +3526,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn account_emails(&self, user: &UserId) -> Result<Vec<AccountEmail>> {
-        Ok(self.state.lock().unwrap().emails_of(user))
+        Ok(self.state.locked().emails_of(user))
     }
 
     async fn add_email(
@@ -3515,7 +3535,7 @@ impl AccessStore for MemoryAccessStore {
         address: &str,
         now: DateTime<Utc>,
     ) -> Result<EmailAdd> {
-        Ok(self.state.lock().unwrap().add_email(user, address, now))
+        Ok(self.state.locked().add_email(user, address, now))
     }
 
     async fn confirm_added_email(
@@ -3524,15 +3544,11 @@ impl AccessStore for MemoryAccessStore {
         address: &str,
         now: DateTime<Utc>,
     ) -> Result<bool> {
-        Ok(self
-            .state
-            .lock()
-            .unwrap()
-            .confirm_added_email(user, address, now))
+        Ok(self.state.locked().confirm_added_email(user, address, now))
     }
 
     async fn set_primary_email(&self, user: &UserId, address: &str) -> Result<PrimaryChange> {
-        Ok(self.state.lock().unwrap().set_primary_email(user, address))
+        Ok(self.state.locked().set_primary_email(user, address))
     }
 
     async fn remove_email(
@@ -3543,43 +3559,31 @@ impl AccessStore for MemoryAccessStore {
     ) -> Result<EmailRemove> {
         Ok(self
             .state
-            .lock()
-            .unwrap()
+            .locked()
             .remove_email(user, address, keep_verified))
     }
 
     async fn factors_of(&self, user: &UserId) -> Result<Vec<FactorRecord>> {
-        Ok(self.state.lock().unwrap().two_factor.factors_of(user))
+        Ok(self.state.locked().two_factor.factors_of(user))
     }
 
     async fn create_factor(&self, factor: FactorRecord) -> Result<()> {
-        self.state.lock().unwrap().two_factor.create_factor(factor);
+        self.state.locked().two_factor.create_factor(factor);
         Ok(())
     }
 
     async fn confirm_factor(&self, user: &UserId, id: &str, now: DateTime<Utc>) -> Result<bool> {
-        Ok(self
-            .state
-            .lock()
-            .unwrap()
-            .two_factor
-            .confirm_factor(user, id, now))
+        Ok(self.state.locked().two_factor.confirm_factor(user, id, now))
     }
 
     async fn remove_factor(&self, user: &UserId, id: &str) -> Result<FactorRemoval> {
-        Ok(self
-            .state
-            .lock()
-            .unwrap()
-            .two_factor
-            .remove_factor(user, id))
+        Ok(self.state.locked().two_factor.remove_factor(user, id))
     }
 
     async fn accept_factor_step(&self, user: &UserId, id: &str, step: i64) -> Result<bool> {
         Ok(self
             .state
-            .lock()
-            .unwrap()
+            .locked()
             .two_factor
             .accept_factor_step(user, id, step))
     }
@@ -3591,8 +3595,7 @@ impl AccessStore for MemoryAccessStore {
         _now: DateTime<Utc>,
     ) -> Result<()> {
         self.state
-            .lock()
-            .unwrap()
+            .locked()
             .two_factor
             .replace_recovery_codes(user, hashes);
         Ok(())
@@ -3606,19 +3609,13 @@ impl AccessStore for MemoryAccessStore {
     ) -> Result<bool> {
         Ok(self
             .state
-            .lock()
-            .unwrap()
+            .locked()
             .two_factor
             .use_recovery_code(user, hash, now))
     }
 
     async fn unused_recovery_codes(&self, user: &UserId) -> Result<usize> {
-        Ok(self
-            .state
-            .lock()
-            .unwrap()
-            .two_factor
-            .unused_recovery_codes(user))
+        Ok(self.state.locked().two_factor.unused_recovery_codes(user))
     }
 
     async fn count_factor_attempt(
@@ -3626,16 +3623,11 @@ impl AccessStore for MemoryAccessStore {
         user: &UserId,
         now: DateTime<Utc>,
     ) -> Result<std::result::Result<(), DateTime<Utc>>> {
-        Ok(self
-            .state
-            .lock()
-            .unwrap()
-            .two_factor
-            .count_attempt(user, now))
+        Ok(self.state.locked().two_factor.count_attempt(user, now))
     }
 
     async fn clear_factor_attempts(&self, user: &UserId) -> Result<()> {
-        self.state.lock().unwrap().two_factor.clear_attempts(user);
+        self.state.locked().two_factor.clear_attempts(user);
         Ok(())
     }
 
@@ -3647,60 +3639,42 @@ impl AccessStore for MemoryAccessStore {
         now: DateTime<Utc>,
     ) -> Result<()> {
         self.state
-            .lock()
-            .unwrap()
+            .locked()
             .two_factor
             .mark_fresh(credential, user, until, now);
         Ok(())
     }
 
     async fn fresh_until(&self, credential: &str) -> Result<Option<DateTime<Utc>>> {
-        Ok(self
-            .state
-            .lock()
-            .unwrap()
-            .two_factor
-            .fresh_until(credential))
+        Ok(self.state.locked().two_factor.fresh_until(credential))
     }
 
     async fn passkeys_of(&self, user: &UserId) -> Result<Vec<PasskeyRecord>> {
-        Ok(self.state.lock().unwrap().two_factor.passkeys_of(user))
+        Ok(self.state.locked().two_factor.passkeys_of(user))
     }
 
     async fn passkey_by_credential(&self, credential_id: &[u8]) -> Result<Option<PasskeyRecord>> {
         Ok(self
             .state
-            .lock()
-            .unwrap()
+            .locked()
             .two_factor
             .passkey_by_credential(credential_id))
     }
 
     async fn create_passkey(&self, passkey: PasskeyRecord) -> Result<bool> {
-        Ok(self
-            .state
-            .lock()
-            .unwrap()
-            .two_factor
-            .create_passkey(passkey))
+        Ok(self.state.locked().two_factor.create_passkey(passkey))
     }
 
     async fn rename_passkey(&self, user: &UserId, id: &str, name: &str) -> Result<bool> {
         Ok(self
             .state
-            .lock()
-            .unwrap()
+            .locked()
             .two_factor
             .rename_passkey(user, id, name))
     }
 
     async fn remove_passkey(&self, user: &UserId, id: &str) -> Result<FactorRemoval> {
-        Ok(self
-            .state
-            .lock()
-            .unwrap()
-            .two_factor
-            .remove_passkey(user, id))
+        Ok(self.state.locked().two_factor.remove_passkey(user, id))
     }
 
     async fn record_passkey_use(
@@ -3712,7 +3686,7 @@ impl AccessStore for MemoryAccessStore {
         backup_state: bool,
         now: DateTime<Utc>,
     ) -> Result<bool> {
-        Ok(self.state.lock().unwrap().two_factor.record_passkey_use(
+        Ok(self.state.locked().two_factor.record_passkey_use(
             user,
             id,
             previous,
@@ -3723,11 +3697,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn put_challenge(&self, challenge: ChallengeRecord, now: DateTime<Utc>) -> Result<()> {
-        self.state
-            .lock()
-            .unwrap()
-            .two_factor
-            .put_challenge(challenge, now);
+        self.state.locked().two_factor.put_challenge(challenge, now);
         Ok(())
     }
 
@@ -3736,23 +3706,18 @@ impl AccessStore for MemoryAccessStore {
         id: &str,
         now: DateTime<Utc>,
     ) -> Result<Option<ChallengeRecord>> {
-        Ok(self
-            .state
-            .lock()
-            .unwrap()
-            .two_factor
-            .take_challenge(id, now))
+        Ok(self.state.locked().two_factor.take_challenge(id, now))
     }
 
     async fn clear_two_factor(&self, user: &UserId) -> Result<usize> {
-        Ok(self.state.lock().unwrap().two_factor.forget(user))
+        Ok(self.state.locked().two_factor.forget(user))
     }
 
     async fn reseal_factor_seeds(
         &self,
         reseal: &(dyn for<'a> Fn(&'a FactorRecord) -> Result<NewSecret> + Send + Sync),
     ) -> Result<u64> {
-        self.state.lock().unwrap().two_factor.reseal(reseal)
+        self.state.locked().two_factor.reseal(reseal)
     }
 
     async fn rename_account(
@@ -3762,10 +3727,10 @@ impl AccessStore for MemoryAccessStore {
         at: DateTime<Utc>,
         events: &[EventDraft],
     ) -> Result<RenameOutcome> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let outcome = st.rename_account(user, new, at);
         if matches!(outcome, RenameOutcome::Renamed { .. }) {
-            self.watches.lock().unwrap().rename_user(user, new);
+            self.watches.locked().rename_user(user, new);
             self.outbox.queue(events)?;
         }
         Ok(outcome)
@@ -3775,7 +3740,7 @@ impl AccessStore for MemoryAccessStore {
         &self,
         authors: &[(UserId, DateTime<Utc>)],
     ) -> Result<Vec<Option<UserId>>> {
-        Ok(self.state.lock().unwrap().current_names(authors))
+        Ok(self.state.locked().current_names(authors))
     }
 
     async fn complete_verification_with_events(
@@ -3785,7 +3750,7 @@ impl AccessStore for MemoryAccessStore {
         now: DateTime<Utc>,
         events: &[EventDraft],
     ) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let Some(email) = st.accounts.get(user).and_then(|a| a.email.clone()) else {
             return Ok(false);
         };
@@ -3795,8 +3760,10 @@ impl AccessStore for MemoryAccessStore {
         {
             return Ok(false);
         }
+        let Some(account) = st.accounts.get_mut(user) else {
+            return Ok(false);
+        };
         self.outbox.queue(events)?;
-        let account = st.accounts.get_mut(user).expect("checked above");
         account.email_verified_at = Some(now);
         account.signup = signup;
         Ok(true)
@@ -3808,7 +3775,7 @@ impl AccessStore for MemoryAccessStore {
         signup: SignupStage,
         events: &[EventDraft],
     ) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let Some(account) = st.accounts.get_mut(user) else {
             return Ok(false);
         };
@@ -3823,7 +3790,7 @@ impl AccessStore for MemoryAccessStore {
         disabled: Option<(DateTime<Utc>, Option<String>)>,
         events: &[EventDraft],
     ) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let Some(account) = st.accounts.get_mut(user) else {
             return Ok(false);
         };
@@ -3841,7 +3808,7 @@ impl AccessStore for MemoryAccessStore {
         frozen: Option<(DateTime<Utc>, String)>,
         events: &[EventDraft],
     ) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let Some(account) = st.accounts.get_mut(owner) else {
             return Ok(false);
         };
@@ -3860,7 +3827,7 @@ impl AccessStore for MemoryAccessStore {
         reason: Option<String>,
         events: &[EventDraft],
     ) -> Result<AccountDisable> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let Some(target) = st.accounts.get(user) else {
             return Ok(AccountDisable::NoAccount);
         };
@@ -3875,21 +3842,23 @@ impl AccessStore for MemoryAccessStore {
                 return Ok(AccountDisable::LastAdmin);
             }
         }
+        let Some(account) = st.accounts.get_mut(user) else {
+            return Ok(AccountDisable::NoAccount);
+        };
         self.outbox.queue(events)?;
-        let account = st.accounts.get_mut(user).unwrap();
         (account.disabled_at, account.disabled_reason) = (Some(at), reason);
         Ok(AccountDisable::Disabled)
     }
 
     async fn set_admin(&self, user: &UserId, admin: bool) -> Result<()> {
-        if let Some(account) = self.state.lock().unwrap().accounts.get_mut(user) {
+        if let Some(account) = self.state.locked().accounts.get_mut(user) {
             account.is_admin = admin;
         }
         Ok(())
     }
 
     async fn active_admin_count(&self) -> Result<u64> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st
             .accounts
             .values()
@@ -3898,7 +3867,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn revoke_admin(&self, user: &UserId) -> Result<AdminRevoke> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         if !st.accounts.get(user).is_some_and(|a| a.is_admin) {
             return Ok(AdminRevoke::NotAdmin);
         }
@@ -3908,7 +3877,10 @@ impl AccessStore for MemoryAccessStore {
         if !others {
             return Ok(AdminRevoke::LastAdmin);
         }
-        st.accounts.get_mut(user).unwrap().is_admin = false;
+        let Some(account) = st.accounts.get_mut(user) else {
+            return Ok(AdminRevoke::NotAdmin);
+        };
+        account.is_admin = false;
         Ok(AdminRevoke::Revoked)
     }
 
@@ -3917,7 +3889,7 @@ impl AccessStore for MemoryAccessStore {
         status: Option<AccountStatus>,
         limit: usize,
     ) -> Result<Vec<AccountRecord>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let mut out: Vec<_> = st
             .accounts
             .values()
@@ -3939,7 +3911,7 @@ impl AccessStore for MemoryAccessStore {
         now: DateTime<Utc>,
         created_before: DateTime<Utc>,
     ) -> Result<()> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         st.verifications.retain(|_, v| v.expires_at > now);
         let live: BTreeSet<UserId> = st.verifications.values().map(|v| v.user.clone()).collect();
         st.accounts.retain(|u, a| {
@@ -3958,7 +3930,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn put_verification(&self, record: VerificationRecord) -> Result<()> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         st.verifications
             .retain(|_, v| v.user != record.user || v.email != record.email);
         st.verifications.insert(record.token_hash.clone(), record);
@@ -3966,22 +3938,17 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn take_verification(&self, token_hash: &str) -> Result<Option<VerificationRecord>> {
-        Ok(self.state.lock().unwrap().verifications.remove(token_hash))
+        Ok(self.state.locked().verifications.remove(token_hash))
     }
 
     async fn delete_sessions_of(&self, user: &UserId) -> Result<()> {
-        self.state
-            .lock()
-            .unwrap()
-            .sessions
-            .retain(|_, s| &s.user != user);
+        self.state.locked().sessions.retain(|_, s| &s.user != user);
         Ok(())
     }
 
     async fn delete_other_sessions(&self, user: &UserId, keep_id_hash: &str) -> Result<()> {
         self.state
-            .lock()
-            .unwrap()
+            .locked()
             .sessions
             .retain(|id, s| &s.user != user || id == keep_id_hash);
         Ok(())
@@ -3992,7 +3959,7 @@ impl AccessStore for MemoryAccessStore {
         new: NewExternalAccount,
         events: &[EventDraft],
     ) -> Result<ExternalCreate> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         if st.accounts.contains_key(&new.user) {
             return Ok(ExternalCreate::NameTaken);
         }
@@ -4014,10 +3981,9 @@ impl AccessStore for MemoryAccessStore {
         self.outbox.queue(events)?;
         let verified_at = new.email.is_some().then_some(new.identity.created_at);
         let account = AccountRecord {
-            id: new.id,
             email: new.email,
             email_verified_at: verified_at,
-            ..plain_account(&new.user, new.identity.created_at)
+            ..plain_account(new.id, &new.user, new.identity.created_at)
         };
         st.accounts.insert(new.user, account);
         st.identities.push(new.identity);
@@ -4029,7 +3995,7 @@ impl AccessStore for MemoryAccessStore {
         issuer: &str,
         subject: &str,
     ) -> Result<Option<ExternalIdentity>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st
             .identities
             .iter()
@@ -4038,7 +4004,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn link_external_identity(&self, identity: ExternalIdentity) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         if st
             .identities
             .iter()
@@ -4051,7 +4017,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn list_external_identities(&self, user: &UserId) -> Result<Vec<ExternalIdentity>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let mut out: Vec<_> = st
             .identities
             .iter()
@@ -4063,7 +4029,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn unlink_external_identity(&self, user: &UserId, id: &str) -> Result<IdentityUnlink> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let Some(pos) = st
             .identities
             .iter()
@@ -4085,7 +4051,7 @@ impl AccessStore for MemoryAccessStore {
         email: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<()> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         if let Some(identity) = st.identities.iter_mut().find(|i| i.id == id) {
             identity.last_sign_in_at = Some(now);
             if let Some(email) = email {
@@ -4097,28 +4063,26 @@ impl AccessStore for MemoryAccessStore {
 
     async fn put_oidc_flow(&self, flow: OidcFlow) -> Result<()> {
         self.state
-            .lock()
-            .unwrap()
+            .locked()
             .oidc_flows
             .insert(flow.state_hash.clone(), flow);
         Ok(())
     }
 
     async fn take_oidc_flow(&self, state_hash: &str) -> Result<Option<OidcFlow>> {
-        Ok(self.state.lock().unwrap().oidc_flows.remove(state_hash))
+        Ok(self.state.locked().oidc_flows.remove(state_hash))
     }
 
     async fn delete_expired_oidc_flows(&self, now: DateTime<Utc>) -> Result<()> {
         self.state
-            .lock()
-            .unwrap()
+            .locked()
             .oidc_flows
             .retain(|_, f| f.expires_at > now);
         Ok(())
     }
 
     async fn account_deletion(&self, user: &UserId) -> Result<Option<AccountDeletion>> {
-        Ok(self.state.lock().unwrap().deletions.get(user).cloned())
+        Ok(self.state.locked().deletions.get(user).cloned())
     }
 
     async fn schedule_account_deletion_with_events(
@@ -4127,7 +4091,7 @@ impl AccessStore for MemoryAccessStore {
         disable: bool,
         events: &[EventDraft],
     ) -> Result<DeletionSchedule> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let Some(target) = st.accounts.get(&deletion.user) else {
             return Ok(DeletionSchedule::NoAccount);
         };
@@ -4142,9 +4106,11 @@ impl AccessStore for MemoryAccessStore {
                 return Ok(DeletionSchedule::LastAdmin);
             }
         }
+        let Some(account) = st.accounts.get_mut(&deletion.user) else {
+            return Ok(DeletionSchedule::NoAccount);
+        };
         self.outbox.queue(events)?;
         if disable {
-            let account = st.accounts.get_mut(&deletion.user).unwrap();
             account.disabled_at = Some(deletion.scheduled_at);
             account.disabled_reason = Some("account deletion requested".into());
         }
@@ -4157,19 +4123,21 @@ impl AccessStore for MemoryAccessStore {
         user: &UserId,
         events: &[EventDraft],
     ) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
-        if !st.deletions.contains_key(user) || !st.accounts.contains_key(user) {
+        let mut st = self.state.locked();
+        if !st.deletions.contains_key(user) {
             return Ok(false);
         }
+        let Some(account) = st.accounts.get_mut(user) else {
+            return Ok(false);
+        };
         self.outbox.queue(events)?;
-        st.deletions.remove(user);
-        let account = st.accounts.get_mut(user).unwrap();
         (account.disabled_at, account.disabled_reason) = (None, None);
+        st.deletions.remove(user);
         Ok(true)
     }
 
     async fn clear_account_deletion(&self, user: &UserId) -> Result<bool> {
-        Ok(self.state.lock().unwrap().deletions.remove(user).is_some())
+        Ok(self.state.locked().deletions.remove(user).is_some())
     }
 
     async fn deletions_due(
@@ -4177,7 +4145,7 @@ impl AccessStore for MemoryAccessStore {
         now: DateTime<Utc>,
         limit: usize,
     ) -> Result<Vec<AccountDeletion>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let mut due: Vec<_> = st
             .deletions
             .values()
@@ -4198,7 +4166,7 @@ impl AccessStore for MemoryAccessStore {
         cutoff: DateTime<Utc>,
         limit: usize,
     ) -> Result<Vec<AccountRecord>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let mut out: Vec<_> = st
             .accounts
             .values()
@@ -4222,7 +4190,7 @@ impl AccessStore for MemoryAccessStore {
         reserved_until: DateTime<Utc>,
         events: &[EventDraft],
     ) -> Result<AccountPurge> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let Some(account) = st
             .accounts
             .get(user)
@@ -4234,8 +4202,10 @@ impl AccessStore for MemoryAccessStore {
             return Ok(AccountPurge::NotDisabled);
         }
         self.outbox.queue(events)?;
-        self.watches.lock().unwrap().drop_user(user);
-        let record = st.accounts.remove(user).expect("checked above");
+        self.watches.locked().drop_user(user);
+        let Some(record) = st.accounts.remove(user) else {
+            return Ok(AccountPurge::NoAccount);
+        };
         st.passwords.remove(user);
         st.password_change.remove(user);
         st.verifications.retain(|_, v| &v.user != user);
@@ -4269,7 +4239,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn name_reservation(&self, name: &str) -> Result<Option<NameReservation>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st.name_reservations.get(&name.to_lowercase()).cloned())
     }
 
@@ -4278,7 +4248,7 @@ impl AccessStore for MemoryAccessStore {
         now: DateTime<Utc>,
         limit: usize,
     ) -> Result<Vec<NameReservation>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let mut out: Vec<_> = st
             .name_reservations
             .values()
@@ -4291,7 +4261,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn make_name_reservation_permanent(&self, name: &str) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         match st.name_reservations.get_mut(&name.to_lowercase()) {
             Some(r) => {
                 r.until = None;
@@ -4302,12 +4272,12 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn release_name_reservation(&self, name: &str) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         Ok(st.name_reservations.remove(&name.to_lowercase()).is_some())
     }
 
     async fn server_settings(&self) -> Result<Option<ServerSettings>> {
-        Ok(self.state.lock().unwrap().settings.clone())
+        Ok(self.state.locked().settings.clone())
     }
 
     async fn complete_setup_with_events(
@@ -4316,7 +4286,7 @@ impl AccessStore for MemoryAccessStore {
         settings: ServerSettings,
         events: &[EventDraft],
     ) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         if st.settings.is_some() {
             return Ok(false);
         }
@@ -4326,11 +4296,10 @@ impl AccessStore for MemoryAccessStore {
         self.outbox.queue(events)?;
         st.passwords.insert(admin.user.clone(), admin.password_hash);
         let account = AccountRecord {
-            id: admin.id,
             email: admin.email,
             signup: admin.signup,
             is_admin: true,
-            ..plain_account(&admin.user, admin.created_at)
+            ..plain_account(admin.id, &admin.user, admin.created_at)
         };
         st.accounts.insert(admin.user, account);
         st.settings = Some(settings);
@@ -4338,12 +4307,12 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn set_access_mode(&self, mode: AccessMode) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         Ok(st.settings.as_mut().map(|s| s.access_mode = mode).is_some())
     }
 
     async fn set_server_two_factor(&self, policy: Option<TwoFactorPolicy>) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         Ok(st
             .settings
             .as_mut()
@@ -4352,7 +4321,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn org_two_factor(&self, org: &UserId) -> Result<Option<TwoFactorPolicy>> {
-        Ok(self.state.lock().unwrap().two_factor.org_policy(org))
+        Ok(self.state.locked().two_factor.org_policy(org))
     }
 
     async fn set_org_two_factor(
@@ -4360,12 +4329,12 @@ impl AccessStore for MemoryAccessStore {
         org: &UserId,
         policy: Option<TwoFactorPolicy>,
     ) -> Result<Option<TwoFactorPolicy>> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         Ok(st.two_factor.set_org_policy(org, policy))
     }
 
     async fn member_two_factor(&self, user: &UserId) -> Result<Vec<(UserId, TwoFactorPolicy)>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let mut out: Vec<_> = st
             .org_roles
             .keys()
@@ -4377,51 +4346,44 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn add_notice(&self, notice: NoticeRecord) -> Result<()> {
-        self.state.lock().unwrap().two_factor.add_notice(notice);
+        self.state.locked().two_factor.add_notice(notice);
         Ok(())
     }
 
     async fn notices_of(&self, user: &UserId) -> Result<Vec<NoticeRecord>> {
-        Ok(self.state.lock().unwrap().two_factor.notices_of(user))
+        Ok(self.state.locked().two_factor.notices_of(user))
     }
 
     async fn dismiss_notice(&self, user: &UserId, id: &str) -> Result<bool> {
-        Ok(self
-            .state
-            .lock()
-            .unwrap()
-            .two_factor
-            .dismiss_notice(user, id))
+        Ok(self.state.locked().two_factor.dismiss_notice(user, id))
     }
 
     async fn set_password_hash(&self, user: &UserId, hash: &str) -> Result<()> {
         self.state
-            .lock()
-            .unwrap()
+            .locked()
             .passwords
             .insert(user.clone(), hash.to_string());
         Ok(())
     }
 
     async fn password_hash(&self, user: &UserId) -> Result<Option<String>> {
-        Ok(self.state.lock().unwrap().passwords.get(user).cloned())
+        Ok(self.state.locked().passwords.get(user).cloned())
     }
 
     async fn create_invite(&self, invite: InviteRecord) -> Result<()> {
         self.state
-            .lock()
-            .unwrap()
+            .locked()
             .invites
             .insert(invite.id.clone(), invite);
         Ok(())
     }
 
     async fn get_invite(&self, id: &InviteId) -> Result<Option<InviteRecord>> {
-        Ok(self.state.lock().unwrap().invites.get(id).cloned())
+        Ok(self.state.locked().invites.get(id).cloned())
     }
 
     async fn list_invites(&self, repo: &RepoId) -> Result<Vec<InviteRecord>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let mut out: Vec<_> = st
             .invites
             .values()
@@ -4437,7 +4399,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn revoke_invite(&self, id: &InviteId, now: DateTime<Utc>) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let Some(invite) = st.invites.get_mut(id) else {
             return Ok(false);
         };
@@ -4446,7 +4408,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn use_invite(&self, id: &InviteId, user: &UserId, now: DateTime<Utc>) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let Some(invite) = st.invites.get_mut(id) else {
             return Ok(false);
         };
@@ -4460,25 +4422,18 @@ impl AccessStore for MemoryAccessStore {
 
     async fn create_server_invitation(&self, invitation: ServerInvitation) -> Result<()> {
         self.state
-            .lock()
-            .unwrap()
+            .locked()
             .server_invitations
             .insert(invitation.id.clone(), invitation);
         Ok(())
     }
 
     async fn get_server_invitation(&self, id: &InviteId) -> Result<Option<ServerInvitation>> {
-        Ok(self
-            .state
-            .lock()
-            .unwrap()
-            .server_invitations
-            .get(id)
-            .cloned())
+        Ok(self.state.locked().server_invitations.get(id).cloned())
     }
 
     async fn list_server_invitations(&self) -> Result<Vec<ServerInvitation>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let mut out: Vec<_> = st.server_invitations.values().cloned().collect();
         out.sort_by(|a, b| {
             b.created_at
@@ -4489,7 +4444,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn revoke_server_invitation(&self, id: &InviteId, now: DateTime<Utc>) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let Some(invitation) = st.server_invitations.get_mut(id) else {
             return Ok(false);
         };
@@ -4503,7 +4458,7 @@ impl AccessStore for MemoryAccessStore {
         user: &UserId,
         now: DateTime<Utc>,
     ) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let Some(invitation) = st.server_invitations.get_mut(id) else {
             return Ok(false);
         };
@@ -4519,7 +4474,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn create_announcement(&self, new: NewAnnouncement) -> Result<Announcement> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         st.last_announcement += 1;
         let announcement = Announcement {
             id: st.last_announcement,
@@ -4538,7 +4493,7 @@ impl AccessStore for MemoryAccessStore {
         before: Option<i64>,
         limit: usize,
     ) -> Result<Vec<Announcement>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st
             .announcements
             .range(..before.unwrap_or(i64::MAX))
@@ -4549,11 +4504,11 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn delete_announcement(&self, id: i64) -> Result<Option<Announcement>> {
-        Ok(self.state.lock().unwrap().announcements.remove(&id))
+        Ok(self.state.locked().announcements.remove(&id))
     }
 
     async fn set_password_change_required(&self, user: &UserId, required: bool) -> Result<()> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         if required {
             st.password_change.insert(user.clone());
         } else {
@@ -4563,11 +4518,11 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn password_change_required(&self, user: &UserId) -> Result<bool> {
-        Ok(self.state.lock().unwrap().password_change.contains(user))
+        Ok(self.state.locked().password_change.contains(user))
     }
 
     async fn add_ssh_key(&self, key: SshKeyRecord) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         if st.ssh_keys.iter().any(|k| k.fingerprint == key.fingerprint) {
             return Ok(false);
         }
@@ -4577,38 +4532,30 @@ impl AccessStore for MemoryAccessStore {
 
     async fn create_session(&self, session: SessionRecord) -> Result<()> {
         self.state
-            .lock()
-            .unwrap()
+            .locked()
             .sessions
             .insert(session.id_hash.clone(), session);
         Ok(())
     }
 
     async fn get_session(&self, id_hash: &str) -> Result<Option<SessionRecord>> {
-        Ok(self.state.lock().unwrap().sessions.get(id_hash).cloned())
+        Ok(self.state.locked().sessions.get(id_hash).cloned())
     }
 
     async fn delete_session(&self, id_hash: &str) -> Result<bool> {
-        Ok(self
-            .state
-            .lock()
-            .unwrap()
-            .sessions
-            .remove(id_hash)
-            .is_some())
+        Ok(self.state.locked().sessions.remove(id_hash).is_some())
     }
 
     async fn delete_expired_sessions(&self, now: DateTime<Utc>) -> Result<()> {
         self.state
-            .lock()
-            .unwrap()
+            .locked()
             .sessions
             .retain(|_, s| s.expires_at > now);
         Ok(())
     }
 
     async fn list_ssh_keys(&self, user: &UserId) -> Result<Vec<SshKeyRecord>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let mut out: Vec<_> = st
             .ssh_keys
             .iter()
@@ -4624,7 +4571,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn delete_ssh_key(&self, user: &UserId, id: &str) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let before = st.ssh_keys.len();
         st.ssh_keys.retain(|k| !(&k.user == user && k.id == id));
         Ok(st.ssh_keys.len() < before)
@@ -4633,8 +4580,7 @@ impl AccessStore for MemoryAccessStore {
     async fn find_ssh_key(&self, fingerprint: &str) -> Result<Option<SshKeyRecord>> {
         Ok(self
             .state
-            .lock()
-            .unwrap()
+            .locked()
             .ssh_keys
             .iter()
             .find(|k| k.fingerprint == fingerprint)
@@ -4644,8 +4590,7 @@ impl AccessStore for MemoryAccessStore {
     async fn touch_ssh_key(&self, fingerprint: &str, now: DateTime<Utc>) -> Result<()> {
         if let Some(k) = self
             .state
-            .lock()
-            .unwrap()
+            .locked()
             .ssh_keys
             .iter_mut()
             .find(|k| k.fingerprint == fingerprint)
@@ -4656,20 +4601,16 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn create_token(&self, token: TokenRecord) -> Result<()> {
-        self.state
-            .lock()
-            .unwrap()
-            .tokens
-            .insert(token.id.clone(), token);
+        self.state.locked().tokens.insert(token.id.clone(), token);
         Ok(())
     }
 
     async fn get_token(&self, id: &TokenId) -> Result<Option<TokenRecord>> {
-        Ok(self.state.lock().unwrap().tokens.get(id).cloned())
+        Ok(self.state.locked().tokens.get(id).cloned())
     }
 
     async fn list_tokens(&self, user: &UserId) -> Result<Vec<TokenRecord>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let mut out: Vec<_> = st
             .tokens
             .values()
@@ -4685,7 +4626,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn revoke_token(&self, id: &TokenId, now: DateTime<Utc>) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let Some(token) = st.tokens.get_mut(id) else {
             return Ok(false);
         };
@@ -4694,7 +4635,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn revoke_sign_in_tokens(&self, user: &UserId, now: DateTime<Utc>) -> Result<()> {
-        for token in self.state.lock().unwrap().tokens.values_mut() {
+        for token in self.state.locked().tokens.values_mut() {
             if token.sign_in && &token.user == user {
                 token.revoked_at.get_or_insert(now);
             }
@@ -4703,14 +4644,14 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn touch_token(&self, id: &TokenId, now: DateTime<Utc>) -> Result<()> {
-        if let Some(token) = self.state.lock().unwrap().tokens.get_mut(id) {
+        if let Some(token) = self.state.locked().tokens.get_mut(id) {
             token.last_used_at = Some(now);
         }
         Ok(())
     }
 
     async fn create_service_credential(&self, record: ServiceCredentialRecord) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         if st
             .service_credentials
             .values()
@@ -4726,20 +4667,13 @@ impl AccessStore for MemoryAccessStore {
         &self,
         id: &TokenId,
     ) -> Result<Option<ServiceCredentialRecord>> {
-        Ok(self
-            .state
-            .lock()
-            .unwrap()
-            .service_credentials
-            .get(id)
-            .cloned())
+        Ok(self.state.locked().service_credentials.get(id).cloned())
     }
 
     async fn list_service_credentials(&self) -> Result<Vec<ServiceCredentialRecord>> {
         let mut out: Vec<_> = self
             .state
-            .lock()
-            .unwrap()
+            .locked()
             .service_credentials
             .values()
             .cloned()
@@ -4753,7 +4687,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn revoke_service_credential(&self, name: &str, now: DateTime<Utc>) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let Some(c) = st.service_credentials.values_mut().find(|c| c.name == name) else {
             return Ok(false);
         };
@@ -4767,7 +4701,7 @@ impl AccessStore for MemoryAccessStore {
         now: DateTime<Utc>,
         from: Option<&str>,
     ) -> Result<()> {
-        if let Some(c) = self.state.lock().unwrap().service_credentials.get_mut(id) {
+        if let Some(c) = self.state.locked().service_credentials.get_mut(id) {
             c.last_used_at = Some(now);
             c.last_used_from = from.map(str::to_string);
         }
@@ -4777,8 +4711,7 @@ impl AccessStore for MemoryAccessStore {
     async fn account_by_id(&self, id: &AccountId) -> Result<Option<AccountRecord>> {
         Ok(self
             .state
-            .lock()
-            .unwrap()
+            .locked()
             .accounts
             .values()
             .find(|a| &a.id == id)
@@ -4786,15 +4719,14 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn create_access_session(&self, record: AccessSessionRecord) -> Result<()> {
-        self.state.lock().unwrap().access_sessions.push(record);
+        self.state.locked().access_sessions.push(record);
         Ok(())
     }
 
     async fn get_access_session(&self, id: &TokenId) -> Result<Option<AccessSessionRecord>> {
         Ok(self
             .state
-            .lock()
-            .unwrap()
+            .locked()
             .access_sessions
             .iter()
             .find(|s| &s.id == id)
@@ -4806,7 +4738,7 @@ impl AccessStore for MemoryAccessStore {
         account: Option<&AccountId>,
         limit: usize,
     ) -> Result<Vec<AccessSessionRecord>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         let mut out: Vec<_> = st
             .access_sessions
             .iter()
@@ -4828,7 +4760,7 @@ impl AccessStore for MemoryAccessStore {
         now: DateTime<Utc>,
         end: AccessSessionEnd,
     ) -> Result<bool> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         match st
             .access_sessions
             .iter_mut()
@@ -4844,7 +4776,7 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn expire_access_sessions(&self, now: DateTime<Utc>) -> Result<Vec<AccessSessionRecord>> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let mut expired = Vec::new();
         for s in st
             .access_sessions
@@ -4869,7 +4801,7 @@ impl AccessStore for MemoryAccessStore {
         reach: AccessSessionReach,
         max_routes: usize,
     ) -> Result<ReachNote> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let same = |r: &AccessSessionReach, k: &AccessSessionReach| {
             (&r.method, &r.route, &r.target, r.refused)
                 == (&k.method, &k.route, &k.target, k.refused)
@@ -4917,8 +4849,7 @@ impl AccessStore for MemoryAccessStore {
     async fn access_session_reach(&self, id: &TokenId) -> Result<Vec<AccessSessionReach>> {
         Ok(self
             .state
-            .lock()
-            .unwrap()
+            .locked()
             .access_reach
             .iter()
             .filter(|(i, _)| i == id)
@@ -4939,8 +4870,12 @@ impl MemoryAuditStore {
 
     /// Rewrites a stored event in place, the way an attacker with database access would.
     #[cfg(feature = "test-support")]
+    #[allow(
+        clippy::expect_used,
+        reason = "test support behind a feature, never in a runtime build"
+    )]
     pub fn tamper(&self, id: i64, f: impl FnOnce(&mut AuditEvent)) {
-        let mut events = self.events.lock().unwrap();
+        let mut events = self.events.locked();
         let (_, e) = events
             .iter_mut()
             .find(|(_, e)| e.id == id)
@@ -4951,15 +4886,17 @@ impl MemoryAuditStore {
     /// Drops an event, as if deleted from the table.
     #[cfg(feature = "test-support")]
     pub fn remove(&self, id: i64) {
-        self.events.lock().unwrap().retain(|(_, e)| e.id != id);
+        self.events.locked().retain(|(_, e)| e.id != id);
     }
 }
 
 #[async_trait]
 impl AuditStore for MemoryAuditStore {
     async fn record(&self, scope: &AuditScope, event: NewAuditEvent) -> Result<()> {
-        let mut events = self.events.lock().unwrap();
-        let id = events.len() as i64 + 1;
+        let mut events = self.events.locked();
+        let id = i64::try_from(events.len())
+            .map_err(|_| PynError::Storage("audit log full".into()))?
+            + 1;
         let key = scope.key();
         let previous = events
             .iter()
@@ -4987,7 +4924,7 @@ impl AuditStore for MemoryAuditStore {
 
     async fn actor_appears(&self, actor: &UserId) -> Result<bool> {
         let wanted = actor.as_str().to_lowercase();
-        let events = self.events.lock().unwrap();
+        let events = self.events.locked();
         Ok(events
             .iter()
             .any(|(_, e)| e.actor.as_str().to_lowercase() == wanted))
@@ -5008,7 +4945,7 @@ impl AuditStore for MemoryAuditStore {
         query: &AuditQuery,
     ) -> Result<Vec<(AuditScope, AuditEvent)>> {
         let keys: HashSet<String> = scopes.iter().map(AuditScope::key).collect();
-        let events = self.events.lock().unwrap();
+        let events = self.events.locked();
         Ok(events
             .iter()
             .rev()
@@ -5043,7 +4980,7 @@ impl MemoryRateLimitStore {
 #[async_trait]
 impl RateLimitStore for MemoryRateLimitStore {
     async fn hit(&self, key: &str, window: Duration, now: DateTime<Utc>) -> Result<RateState> {
-        let mut windows = self.windows.lock().unwrap();
+        let mut windows = self.windows.locked();
         let live = windows.get(key).filter(|s| s.resets_at > now);
         let state = RateState {
             count: live.map_or(0, |s| s.count) + 1,
@@ -5054,12 +4991,12 @@ impl RateLimitStore for MemoryRateLimitStore {
     }
 
     async fn state(&self, key: &str, now: DateTime<Utc>) -> Result<Option<RateState>> {
-        let windows = self.windows.lock().unwrap();
+        let windows = self.windows.locked();
         Ok(windows.get(key).filter(|s| s.resets_at > now).copied())
     }
 
     async fn refund(&self, key: &str, now: DateTime<Utc>) -> Result<()> {
-        let mut windows = self.windows.lock().unwrap();
+        let mut windows = self.windows.locked();
         match windows.get_mut(key) {
             Some(s) if s.resets_at > now && s.count > 1 => s.count -= 1,
             Some(s) if s.resets_at > now => {
@@ -5071,15 +5008,12 @@ impl RateLimitStore for MemoryRateLimitStore {
     }
 
     async fn reset(&self, key: &str) -> Result<()> {
-        self.windows.lock().unwrap().remove(key);
+        self.windows.locked().remove(key);
         Ok(())
     }
 
     async fn sweep(&self, now: DateTime<Utc>) -> Result<()> {
-        self.windows
-            .lock()
-            .unwrap()
-            .retain(|_, s| s.resets_at > now);
+        self.windows.locked().retain(|_, s| s.resets_at > now);
         Ok(())
     }
 }
@@ -5159,15 +5093,14 @@ impl MemoryWebhookStore {
     }
 
     fn queue(&self, events: &[EventDraft]) -> Result<()> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         for e in events {
             let event = st.append_event(&e.event_type, &e.payload, e.at)?;
             if let Some(repo) = &e.repo_id {
                 st.event_repos.insert(event.id, repo.clone());
                 if let Some(watches) = &self.watches {
                     watches
-                        .lock()
-                        .unwrap()
+                        .locked()
                         .fan_out(&RepoId::new(repo.as_str()), &event);
                 }
             }
@@ -5183,7 +5116,7 @@ impl WebhookStore for MemoryWebhookStore {
         new: NewSubscription,
         now: DateTime<Utc>,
     ) -> Result<Subscription> {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.locked();
         s.next_subscription += 1;
         let sub = Subscription {
             id: s.next_subscription,
@@ -5200,14 +5133,13 @@ impl WebhookStore for MemoryWebhookStore {
     }
 
     async fn get_subscription(&self, id: i64) -> Result<Option<Subscription>> {
-        Ok(self.state.lock().unwrap().subscriptions.get(&id).cloned())
+        Ok(self.state.locked().subscriptions.get(&id).cloned())
     }
 
     async fn list_subscriptions(&self) -> Result<Vec<Subscription>> {
         Ok(self
             .state
-            .lock()
-            .unwrap()
+            .locked()
             .subscriptions
             .values()
             .cloned()
@@ -5220,7 +5152,7 @@ impl WebhookStore for MemoryWebhookStore {
         update: SubscriptionUpdate,
         now: DateTime<Utc>,
     ) -> Result<Option<Subscription>> {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.locked();
         let Some(sub) = s.subscriptions.get_mut(&id) else {
             return Ok(None);
         };
@@ -5241,7 +5173,7 @@ impl WebhookStore for MemoryWebhookStore {
     }
 
     async fn delete_subscription(&self, id: i64) -> Result<bool> {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.locked();
         s.secrets.retain(|x| x.subscription_id != id);
         s.deliveries.retain(|d| d.subscription_id != id);
         Ok(s.subscriptions.remove(&id).is_some())
@@ -5253,7 +5185,7 @@ impl WebhookStore for MemoryWebhookStore {
         secret: NewSecret,
         now: DateTime<Utc>,
     ) -> Result<Option<WebhookSecret>> {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.locked();
         if !s.subscriptions.contains_key(&subscription_id) {
             return Ok(None);
         }
@@ -5287,7 +5219,7 @@ impl WebhookStore for MemoryWebhookStore {
         secret_id: i64,
         now: DateTime<Utc>,
     ) -> Result<bool> {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.locked();
         let found = s.secrets.iter_mut().find(|x| {
             x.id == secret_id && x.subscription_id == subscription_id && x.retired_at.is_none()
         });
@@ -5301,7 +5233,7 @@ impl WebhookStore for MemoryWebhookStore {
     }
 
     async fn list_active_secrets(&self, subscription_id: i64) -> Result<Vec<WebhookSecret>> {
-        let s = self.state.lock().unwrap();
+        let s = self.state.locked();
         Ok(s.secrets
             .iter()
             .filter(|x| x.subscription_id == subscription_id && x.retired_at.is_none())
@@ -5313,7 +5245,7 @@ impl WebhookStore for MemoryWebhookStore {
         &self,
         reseal: &(dyn for<'a> Fn(&'a WebhookSecret) -> Result<NewSecret> + Send + Sync),
     ) -> Result<u64> {
-        let mut guard = self.state.lock().unwrap();
+        let mut guard = self.state.locked();
         let s = &mut *guard;
         let sealed = s
             .secrets
@@ -5333,7 +5265,7 @@ impl WebhookStore for MemoryWebhookStore {
         payload: &str,
         now: DateTime<Utc>,
     ) -> Result<OutboxEvent> {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.locked();
         s.append_event(event_type, payload, now)
     }
 
@@ -5343,7 +5275,7 @@ impl WebhookStore for MemoryWebhookStore {
         after: i64,
         limit: u32,
     ) -> Result<Vec<OutboxEvent>> {
-        let s = self.state.lock().unwrap();
+        let s = self.state.locked();
         Ok(s.events
             .range(after + 1..)
             .map(|(_, e)| e)
@@ -5357,7 +5289,7 @@ impl WebhookStore for MemoryWebhookStore {
     }
 
     async fn lock_events_head(&self) -> Result<i64> {
-        let s = self.state.lock().unwrap();
+        let s = self.state.locked();
         Ok(s.events
             .values()
             .rev()
@@ -5372,7 +5304,7 @@ impl WebhookStore for MemoryWebhookStore {
         payload: &str,
         now: DateTime<Utc>,
     ) -> Result<Option<OutboxEvent>> {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.locked();
         let key = (owner.clone(), limit.to_string());
         if s.limit_events
             .get(&key)
@@ -5391,29 +5323,31 @@ impl WebhookStore for MemoryWebhookStore {
         lease: Duration,
         now: DateTime<Utc>,
     ) -> Result<Vec<DueDelivery>> {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.locked();
         let s = &mut *s;
-        let mut due: Vec<usize> = (0..s.deliveries.len())
-            .filter(|&i| {
-                let d = &s.deliveries[i];
+        let mut due: Vec<(&mut Delivery, &OutboxEvent, &Subscription)> = s
+            .deliveries
+            .iter_mut()
+            .filter(|d| {
                 d.status == DeliveryStatus::Pending
                     && d.next_attempt_at <= now
                     && d.claimed_until.is_none_or(|c| c <= now)
-                    && s.subscriptions
-                        .get(&d.subscription_id)
-                        .is_some_and(|sub| sub.enabled)
+            })
+            .filter_map(|d| {
+                let event = s.events.get(&d.event_id)?;
+                let sub = s.subscriptions.get(&d.subscription_id)?;
+                sub.enabled.then_some((d, event, sub))
             })
             .collect();
-        due.sort_by_key(|&i| (s.deliveries[i].next_attempt_at, s.deliveries[i].event_id));
-        due.truncate(limit as usize);
+        due.sort_by_key(|(d, _, _)| (d.next_attempt_at, d.event_id));
+        due.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         let mut out = Vec::new();
-        for i in due {
-            let d = &mut s.deliveries[i];
+        for (d, event, subscription) in due {
             d.claimed_until = Some(now + lease);
             out.push(DueDelivery {
                 delivery: d.clone(),
-                event: s.events[&d.event_id].clone(),
-                subscription: s.subscriptions[&d.subscription_id].clone(),
+                event: event.clone(),
+                subscription: subscription.clone(),
             });
         }
         Ok(out)
@@ -5425,7 +5359,7 @@ impl WebhookStore for MemoryWebhookStore {
         status_code: Option<i32>,
         now: DateTime<Utc>,
     ) -> Result<Option<Delivery>> {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.locked();
         let Some(d) = s.deliveries.iter_mut().find(|d| d.id == delivery_id) else {
             return Ok(None);
         };
@@ -5448,7 +5382,7 @@ impl WebhookStore for MemoryWebhookStore {
         now: DateTime<Utc>,
         jitter: &dyn Jitter,
     ) -> Result<Option<Delivery>> {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.locked();
         let Some(d) = s.deliveries.iter_mut().find(|d| d.id == delivery_id) else {
             return Ok(None);
         };
@@ -5473,7 +5407,7 @@ impl WebhookStore for MemoryWebhookStore {
         subscription_id: i64,
         query: &DeliveryQuery,
     ) -> Result<Vec<Delivery>> {
-        let s = self.state.lock().unwrap();
+        let s = self.state.locked();
         let mut rows: Vec<Delivery> = s
             .deliveries
             .iter()
@@ -5490,12 +5424,12 @@ impl WebhookStore for MemoryWebhookStore {
     }
 
     async fn get_delivery(&self, delivery_id: &str) -> Result<Option<Delivery>> {
-        let s = self.state.lock().unwrap();
+        let s = self.state.locked();
         Ok(s.deliveries.iter().find(|d| d.id == delivery_id).cloned())
     }
 
     async fn redeliver(&self, delivery_id: &str, now: DateTime<Utc>) -> Result<Option<Delivery>> {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.locked();
         let Some(d) = s.deliveries.iter_mut().find(|d| d.id == delivery_id) else {
             return Ok(None);
         };
@@ -5511,7 +5445,7 @@ impl WebhookStore for MemoryWebhookStore {
     }
 
     async fn purge(&self, retention: Duration, now: DateTime<Utc>) -> Result<u64> {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.locked();
         let cutoff = now - retention;
         let old: Vec<i64> = s
             .events
@@ -5520,7 +5454,7 @@ impl WebhookStore for MemoryWebhookStore {
             .map(|e| e.id)
             .collect();
         if let Some(watches) = &self.watches {
-            watches.lock().unwrap().purge_before(cutoff);
+            watches.locked().purge_before(cutoff);
         }
         for id in &old {
             s.events.remove(id);

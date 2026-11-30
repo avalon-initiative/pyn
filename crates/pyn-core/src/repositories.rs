@@ -21,6 +21,7 @@ use crate::repo::{
 use crate::rules::{Mode, POLICY_PATH, Rules, starter_policy};
 use crate::service::{DEFAULT_UNREFERENCED_UPLOAD_BYTES, LockLimit, RepoService, ServiceConfig};
 use crate::store::MetadataStore;
+use crate::sync::Locked;
 use crate::types::{Lock, RepoPath, UserId};
 use crate::webhook::OutboxEvent;
 
@@ -277,7 +278,7 @@ impl Repositories {
     }
 
     fn cached(&self, record: &RepoRecord) -> Option<Arc<RepoService>> {
-        let services = self.services.lock().unwrap();
+        let services = self.services.locked();
         let (key, svc) = services.get(&record.id)?;
         (*key == service_key(record)).then(|| svc.clone())
     }
@@ -318,7 +319,7 @@ impl Repositories {
                 .with_merge_slots(self.merge_slots.clone()),
         );
         svc.load_policy().await?;
-        let mut services = self.services.lock().unwrap();
+        let mut services = self.services.locked();
         if let Some((key, existing)) = services.get(&record.id)
             && *key == service_key(record)
         {
@@ -813,13 +814,15 @@ impl Repositories {
             .list_repos_page(
                 query.as_deref(),
                 after.as_ref().map(|(o, n)| (o, *n)),
-                limit + 1,
+                limit.saturating_add(1),
             )
             .await?;
-        let next = (found.len() > limit).then(|| {
-            found.truncate(limit);
-            found[limit - 1].address()
-        });
+        let next = (found.len() > limit)
+            .then(|| {
+                found.truncate(limit);
+                found.last().map(RepoRecord::address)
+            })
+            .flatten();
         Ok((found, next))
     }
 
@@ -841,12 +844,17 @@ impl Repositories {
             .transpose()?;
         let mut found = self
             .meta
-            .list_public_repos(after.as_ref().map(|(o, n)| (o, *n)), limit + 1)
+            .list_public_repos(
+                after.as_ref().map(|(o, n)| (o, *n)),
+                limit.saturating_add(1),
+            )
             .await?;
-        let next = (found.len() > limit).then(|| {
-            found.truncate(limit);
-            found[limit - 1].address()
-        });
+        let next = (found.len() > limit)
+            .then(|| {
+                found.truncate(limit);
+                found.last().map(RepoRecord::address)
+            })
+            .flatten();
         let mut out = Vec::with_capacity(found.len());
         for record in found {
             let role = self.access.role_for(&record.id, who).await?;
@@ -1004,7 +1012,7 @@ impl Repositories {
         self.meta
             .delete_repo_with_events(&record.id, &[deleted])
             .await?;
-        self.services.lock().unwrap().remove(&record.id);
+        self.services.locked().remove(&record.id);
         self.access.forget_repo(&record.id).await
     }
 }

@@ -228,7 +228,7 @@ impl RepoService {
                     &self.repo,
                     path,
                     None,
-                    Some(RevisionId(from.0 - 1)),
+                    Some(RevisionId(from.0.saturating_sub(1))),
                     want + 1,
                 )
                 .await?;

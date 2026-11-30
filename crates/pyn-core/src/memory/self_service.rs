@@ -101,14 +101,15 @@ impl AccessState {
         if elsewhere {
             return false;
         }
-        let no_primary = self.accounts.get(user).is_some_and(|a| a.email.is_none());
-        if no_primary {
-            self.emails.remove(at);
-            let account = self.accounts.get_mut(user).expect("checked above");
-            account.email = Some(address.to_string());
-            account.email_verified_at = Some(now);
-        } else {
-            self.emails[at].verified_at = Some(now);
+        let account = self.accounts.get_mut(user).filter(|a| a.email.is_none());
+        match (account, self.emails.get_mut(at)) {
+            (Some(account), _) => {
+                self.emails.remove(at);
+                account.email = Some(address.to_string());
+                account.email_verified_at = Some(now);
+            }
+            (None, Some(row)) => row.verified_at = Some(now),
+            (None, None) => return false,
         }
         true
     }
@@ -130,11 +131,13 @@ impl AccessState {
         else {
             return PrimaryChange::NotFound;
         };
-        let Some(verified) = self.emails[at].verified_at else {
+        let Some(verified) = self.emails.get(at).and_then(|r| r.verified_at) else {
             return PrimaryChange::Unverified;
         };
+        let Some(account) = self.accounts.get_mut(user) else {
+            return PrimaryChange::NotFound;
+        };
         let row = self.emails.remove(at);
-        let account = self.accounts.get_mut(user).expect("checked above");
         if let Some(old) = account.email.take() {
             self.emails.push(EmailRow {
                 user: user.clone(),
@@ -173,17 +176,21 @@ impl AccessState {
         let removing_verified = if primary {
             account.email_verified_at.is_some()
         } else {
-            self.emails[row.expect("checked above")]
-                .verified_at
-                .is_some()
+            row.and_then(|r| self.emails.get(r))
+                .is_some_and(|e| e.verified_at.is_some())
         };
         if keep_verified && removing_verified && verified_now == 1 {
             return EmailRemove::LastVerified;
         }
         if !primary {
-            self.emails.remove(row.expect("checked above"));
+            if let Some(r) = row {
+                self.emails.remove(r);
+            }
             return EmailRemove::Removed;
         }
+        let Some(account) = self.accounts.get_mut(user) else {
+            return EmailRemove::NotFound;
+        };
         let next = self
             .emails
             .iter()
@@ -192,7 +199,6 @@ impl AccessState {
             .min_by_key(|(_, r)| r.added_at)
             .map(|(i, _)| i);
         let promoted = next.map(|i| self.emails.remove(i));
-        let account = self.accounts.get_mut(user).expect("checked above");
         match promoted {
             Some(row) => {
                 account.email = Some(row.address);
@@ -221,6 +227,9 @@ impl AccessState {
         if self.accounts.contains_key(new) {
             return RenameOutcome::NameTaken;
         }
+        let Some(mut account) = self.accounts.remove(user) else {
+            return RenameOutcome::NoAccount;
+        };
         let id = account.id.clone();
         let held_from = self
             .spans
@@ -243,7 +252,6 @@ impl AccessState {
                 *u = new.clone();
             }
         };
-        let mut account = self.accounts.remove(user).expect("checked above");
         account.user = new.clone();
         self.accounts.insert(new.clone(), account);
         if let Some(p) = self.passwords.remove(user) {

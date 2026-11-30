@@ -43,7 +43,7 @@ pub struct TreeEdit {
 }
 
 fn parent_dirs(path: &str) -> impl Iterator<Item = &str> {
-    path.match_indices('/').map(|(i, _)| &path[..i])
+    path.match_indices('/').filter_map(|(i, _)| path.get(..i))
 }
 
 fn join(dir: &str, name: &str) -> String {

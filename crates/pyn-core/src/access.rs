@@ -138,7 +138,8 @@ impl RoleDefinitions {
     }
 
     pub fn get(&self, role: Role) -> &BTreeSet<Permission> {
-        &self.0[&role]
+        static NONE: BTreeSet<Permission> = BTreeSet::new();
+        self.0.get(&role).unwrap_or(&NONE)
     }
 
     pub fn set(&mut self, role: Role, permissions: BTreeSet<Permission>) {

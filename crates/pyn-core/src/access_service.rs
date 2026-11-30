@@ -25,7 +25,7 @@ use crate::announcement::{Announcement, NewAnnouncement};
 use crate::audit::{
     Actor, AuditAction, AuditDetail, AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent,
 };
-use crate::clock::Clock;
+use crate::clock::{self, Clock};
 use crate::deletion::{
     AccountDeletion, AccountPurge, DeletionSchedule, DeletionSweep, NAME_RESERVATION_DAYS,
     NameReservation, PurgeBlockers,
@@ -49,6 +49,7 @@ use crate::repo_policy::{
 };
 use crate::source_range;
 use crate::store::MetadataStore;
+use crate::sync::Locked;
 use crate::two_factor::{
     ChallengeRecord, FactorRecord, FactorRemoval, NoticeRecord, PasskeyRecord, TwoFactorPolicy,
 };
@@ -2581,7 +2582,8 @@ impl AccessService {
     }
 
     async fn issue_sign_in_token(&self, user: &UserId) -> Result<(TokenRecord, String)> {
-        let expires = self.clock.now() + Duration::days(self.config.session_days);
+        let expires =
+            clock::saturating_add(self.clock.now(), clock::days(self.config.session_days));
         self.issue_token(
             user,
             IssuedToken {
@@ -2618,7 +2620,7 @@ impl AccessService {
             user,
             csrf_token,
             created_at: now,
-            expires_at: now + self.session_lifetime(remember),
+            expires_at: clock::saturating_add(now, self.session_lifetime(remember)),
         };
         self.store.create_session(record.clone()).await?;
         Ok((record, cookie))
@@ -2681,7 +2683,7 @@ impl AccessService {
         } else {
             self.config.session_days
         };
-        Duration::days(days)
+        clock::days(days)
     }
 
     /// Creates an account on the server's terms: open (after any verification and approval), with an invitation
@@ -2713,10 +2715,13 @@ impl AccessService {
         };
         let email = request.email.map(account::normalize_email).transpose()?;
         let verify = open && self.config.require_email_verification;
-        if verify && email.is_none() {
-            return Err(PynError::InvalidRequest(
+        let email_required = || {
+            PynError::InvalidRequest(
                 "an email address is required to sign up on this server".into(),
-            ));
+            )
+        };
+        if verify && email.is_none() {
+            return Err(email_required());
         }
         let now = self.clock.now();
         self.store
@@ -2729,10 +2734,13 @@ impl AccessService {
         self.ensure_name_free(&user).await?;
         let password_hash = self.passwords.hash(request.password).await?;
 
-        if verify {
-            let email = email.expect("checked above");
-            return self.register_unverified(user, email, password_hash).await;
-        }
+        let email = match (verify, email) {
+            (true, Some(email)) => {
+                return self.register_unverified(user, email, password_hash).await;
+            }
+            (true, None) => return Err(email_required()),
+            (false, email) => email,
+        };
         let used = match &invite {
             Some(Invitation::Repo(r)) => Some(self.store.use_invite(&r.id, &user, now).await?),
             Some(Invitation::Server(r)) => {
@@ -2891,7 +2899,7 @@ impl AccessService {
             .map_or("unknown", |(_, d)| d)
             .to_string();
         let result = self.email.send(message).await;
-        let mut health = self.mail_health.lock().unwrap();
+        let mut health = self.mail_health.locked();
         match result {
             Ok(()) => {
                 health.last_sent_at = Some(self.clock.now());
@@ -2940,7 +2948,7 @@ impl AccessService {
     }
 
     pub fn email_status(&self) -> EmailStatus {
-        let health = self.mail_health.lock().unwrap();
+        let health = self.mail_health.locked();
         EmailStatus {
             mailer: self.email.kind(),
             verification: self.config.require_email_verification,
@@ -2953,7 +2961,7 @@ impl AccessService {
     /// Tries the mailer's connection and sign-in, keeps the outcome for the status and returns the error, if any.
     pub async fn check_mailer(&self) -> std::result::Result<(), String> {
         let result = self.email.check().await;
-        self.mail_health.lock().unwrap().last_check = Some(MailCheck {
+        self.mail_health.locked().last_check = Some(MailCheck {
             at: self.clock.now(),
             error: result.clone().err(),
         });
@@ -2993,8 +3001,7 @@ impl AccessService {
             None
         } else {
             self.mail_health
-                .lock()
-                .unwrap()
+                .locked()
                 .last_failure
                 .as_ref()
                 .map(|f| f.error.clone())

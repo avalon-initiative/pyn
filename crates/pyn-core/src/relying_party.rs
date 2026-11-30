@@ -20,12 +20,12 @@ fn split(url: &str) -> Option<(String, String)> {
         _ => return None,
     };
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = rest[..end].to_ascii_lowercase();
+    let authority = rest.get(..end)?.to_ascii_lowercase();
     if authority.is_empty() || authority.contains(['@', ' ']) {
         return None;
     }
-    let (host, port) = match authority.rfind(':') {
-        Some(i) if !authority[i..].contains(']') => (&authority[..i], &authority[i + 1..]),
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) if !port.contains(']') => (host, port),
         _ => (authority.as_str(), ""),
     };
     if host.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {

@@ -166,7 +166,7 @@ impl AccessService {
             by_owner: true,
             reason: None,
             scheduled_at: now,
-            purge_at: now + Duration::days(self.config.deletion_window_days),
+            purge_at: clock::saturating_add(now, clock::days(self.config.deletion_window_days)),
         };
         let event = self.draft(DomainEvent::AccountDeletionScheduled {
             user: user.clone(),
@@ -265,7 +265,7 @@ impl AccessService {
             by_owner: false,
             reason: Some(reason.clone()),
             scheduled_at: now,
-            purge_at: now + Duration::days(self.config.deletion_window_days),
+            purge_at: clock::saturating_add(now, clock::days(self.config.deletion_window_days)),
         };
         let event = self.draft(DomainEvent::AccountDeletionScheduled {
             user: user.clone(),
@@ -357,7 +357,7 @@ impl AccessService {
 
         let days = self.config.disabled_retention_days;
         if days > 0 {
-            let cutoff = now - Duration::days(days);
+            let cutoff = clock::saturating_add(now, -clock::days(days));
             for account in self
                 .store
                 .disabled_accounts_before(cutoff, SWEEP_BATCH)

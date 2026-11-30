@@ -184,13 +184,13 @@ impl RepoService {
         let diff = self.pull_diff(number, 0).await.ok();
         let (changed_files, additions, deletions) = diff.as_ref().map_or((0, 0, 0), |d| {
             (
-                d.files.len() as u32,
+                crate::types::count_u32(d.files.len()),
                 d.files.iter().map(|f| f.additions).sum(),
                 d.files.iter().map(|f| f.deletions).sum(),
             )
         });
         let commits = match self.pull_commits(number).await {
-            Ok(c) => c.len() as u32,
+            Ok(c) => crate::types::count_u32(c.len()),
             Err(_) => 0,
         };
         let open = pull.state == PullState::Open;

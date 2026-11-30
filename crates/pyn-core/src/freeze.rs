@@ -5,6 +5,7 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 
+use crate::sync::Locked;
 use crate::{PynError, Result, UserId};
 
 /// The longest reason a freeze records, in bytes.
@@ -30,20 +31,19 @@ impl MemoryOwnerWrites {
 
     pub fn freeze(&self, owner: &UserId, reason: &str) {
         self.frozen
-            .lock()
-            .unwrap()
+            .locked()
             .insert(owner.clone(), reason.to_string());
     }
 
     pub fn unfreeze(&self, owner: &UserId) {
-        self.frozen.lock().unwrap().remove(owner);
+        self.frozen.locked().remove(owner);
     }
 }
 
 #[async_trait]
 impl OwnerWrites for MemoryOwnerWrites {
     async fn ensure_writable(&self, owner: &UserId) -> Result<()> {
-        match self.frozen.lock().unwrap().get(owner) {
+        match self.frozen.locked().get(owner) {
             Some(reason) => Err(PynError::OwnerFrozen {
                 owner: owner.to_string(),
                 reason: Some(reason.clone()),

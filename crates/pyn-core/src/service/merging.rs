@@ -217,7 +217,8 @@ impl RepoService {
             ),
             None => {
                 let id = self.resolve_commit(spec).await?;
-                (id, format!("commit {}", &id.to_hex()[..10]))
+                let hex = id.to_hex();
+                (id, format!("commit {}", hex.get(..10).unwrap_or(&hex)))
             }
         })
     }
@@ -620,12 +621,12 @@ impl RepoService {
             .meta
             .history(&self.repo, &p.path, Some(&other_head))
             .await?;
-        let Some(conv) = line
-            .windows(2)
-            .rev()
-            .find(|w| w[0].mode == Some(Mode::Shared) && w[1].mode == Some(Mode::Exclusive))
-            .map(|w| w[1].clone())
-        else {
+        let Some(conv) = line.windows(2).rev().find_map(|w| match w {
+            [a, b] if a.mode == Some(Mode::Shared) && b.mode == Some(Mode::Exclusive) => {
+                Some(b.clone())
+            }
+            _ => None,
+        }) else {
             return Ok(None);
         };
         let policy = RepoPath::new(POLICY_PATH)?;

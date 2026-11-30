@@ -4,6 +4,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::*;
+use crate::sync::Locked;
 
 const SETTINGS_TTL: Duration = Duration::seconds(60);
 const SETUP_WINDOW: Duration = Duration::minutes(15);
@@ -29,17 +30,17 @@ pub(super) struct SetupState {
 
 impl SetupState {
     pub(super) fn settings(&self) -> Option<ServerSettings> {
-        self.settings.lock().unwrap().clone()
+        self.settings.locked().clone()
     }
 
     fn set_access(&self, mode: AccessMode) {
-        if let Some(settings) = self.settings.lock().unwrap().as_mut() {
+        if let Some(settings) = self.settings.locked().as_mut() {
             settings.access_mode = mode;
         }
     }
 
     fn set_two_factor(&self, policy: Option<TwoFactorPolicy>) -> bool {
-        match self.settings.lock().unwrap().as_mut() {
+        match self.settings.locked().as_mut() {
             Some(settings) => {
                 settings.two_factor = policy;
                 true
@@ -49,9 +50,9 @@ impl SetupState {
     }
 
     fn finish(&self, settings: ServerSettings, now: DateTime<Utc>) {
-        *self.settings.lock().unwrap() = Some(settings);
-        *self.read_at.lock().unwrap() = Some(now);
-        *self.token_hash.lock().unwrap() = None;
+        *self.settings.locked() = Some(settings);
+        *self.read_at.locked() = Some(now);
+        *self.token_hash.locked() = None;
         self.initialised.store(true, Ordering::Release);
     }
 }
@@ -130,7 +131,7 @@ impl AccessService {
             )));
         }
         self.setup.enabled = true;
-        *self.setup.token_hash.lock().unwrap() = Some(token::hash_secret(token));
+        *self.setup.token_hash.locked() = Some(token::hash_secret(token));
         Ok(self)
     }
 
@@ -144,8 +145,7 @@ impl AccessService {
         let fresh = self
             .setup
             .read_at
-            .lock()
-            .unwrap()
+            .locked()
             .is_some_and(|at| now - at < SETTINGS_TTL);
         if self.setup.initialised.load(Ordering::Acquire) && fresh {
             return Ok(true);
@@ -165,7 +165,7 @@ impl AccessService {
 
     /// Whether a setup token is still waiting to be used in this process.
     pub fn setup_token_pending(&self) -> bool {
-        self.setup.token_hash.lock().unwrap().is_some()
+        self.setup.token_hash.locked().is_some()
     }
 
     pub async fn setup_status(&self) -> Result<SetupStatus> {
@@ -196,7 +196,7 @@ impl AccessService {
         }
         self.count_limited(SERVER_KEY, FAILURES_PER_SERVER, SETUP_WINDOW)
             .await?;
-        let expected = self.setup.token_hash.lock().unwrap().clone();
+        let expected = self.setup.token_hash.locked().clone();
         let presented = token::hash_secret(request.token);
         if !expected.is_some_and(|hash| token::hashes_match(&hash, &presented)) {
             return Err(PynError::InvalidSetupToken);
@@ -284,7 +284,7 @@ impl AccessService {
         if let Some(settings) = self.setup.settings() {
             return settings.access_mode;
         }
-        (*self.setup.unstored_access.lock().unwrap()).unwrap_or(self.config.access_mode)
+        (*self.setup.unstored_access.locked()).unwrap_or(self.config.access_mode)
     }
 
     /// Changes the access mode, recording it in the server audit and log. Server administrators only; setting
@@ -298,7 +298,7 @@ impl AccessService {
         if self.store.set_access_mode(mode).await? {
             self.setup.set_access(mode);
         } else {
-            *self.setup.unstored_access.lock().unwrap() = Some(mode);
+            *self.setup.unstored_access.locked() = Some(mode);
         }
         tracing::info!(
             actor = %actor.user,
@@ -325,7 +325,7 @@ impl AccessService {
     pub fn server_two_factor(&self) -> Option<TwoFactorPolicy> {
         match self.setup.settings() {
             Some(settings) => settings.two_factor,
-            None => *self.setup.unstored_two_factor.lock().unwrap(),
+            None => *self.setup.unstored_two_factor.locked(),
         }
     }
 
@@ -350,7 +350,7 @@ impl AccessService {
         if self.store.set_server_two_factor(policy).await? {
             self.setup.set_two_factor(policy);
         } else {
-            *self.setup.unstored_two_factor.lock().unwrap() = policy;
+            *self.setup.unstored_two_factor.locked() = policy;
         }
         let detail = match policy {
             Some(p) => format!(

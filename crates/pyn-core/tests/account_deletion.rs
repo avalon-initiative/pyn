@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use chrono::{Duration, TimeZone, Utc};
+use chrono::{DateTime, Duration, TimeZone, Utc};
 use pyn_core::memory::{
     MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore, MemoryObjectStore,
 };
@@ -199,6 +199,30 @@ async fn the_window_length_is_a_setting() {
         .unwrap();
     assert_eq!(d.purge_at - d.scheduled_at, Duration::days(7));
     assert_eq!(w.access.deletion_window_days(), 7);
+}
+
+#[tokio::test]
+async fn day_settings_past_the_calendar_saturate_instead_of_panicking() {
+    let w = world_with(|c| {
+        c.deletion_window_days = i64::MAX;
+        c.disabled_retention_days = i64::MAX;
+        c.session_days = i64::MAX;
+        c.session_remember_days = i64::MAX;
+    });
+    sign_up(&w, "alice").await;
+    let (opened, _) = w
+        .access
+        .start_session("alice", PASSWORD, None)
+        .await
+        .unwrap();
+    assert_eq!(opened.expires_at, DateTime::<Utc>::MAX_UTC);
+    let d = w
+        .access
+        .schedule_own_deletion(&session("alice"), PASSWORD)
+        .await
+        .unwrap();
+    assert_eq!(d.purge_at, DateTime::<Utc>::MAX_UTC);
+    assert!(w.access.run_deletion_sweep().await.unwrap().is_empty());
 }
 
 #[tokio::test]

@@ -1,5 +1,16 @@
 //! Domain model and policy. No database, HTTP or filesystem dependency; infrastructure sits behind traits.
 
+#![warn(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap
+)]
+
 pub mod access;
 pub mod access_service;
 pub mod access_session;
@@ -13,6 +24,17 @@ pub mod chunking;
 pub mod clock;
 pub mod commit_record;
 #[cfg(feature = "contract")]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    reason = "test support behind a feature, never in a runtime build"
+)]
 pub mod contract;
 pub mod deletion;
 pub mod email;
@@ -46,6 +68,7 @@ pub mod signing;
 pub mod source_range;
 pub mod store;
 pub mod stranded;
+pub mod sync;
 pub mod tag;
 pub mod totp;
 pub mod tree;

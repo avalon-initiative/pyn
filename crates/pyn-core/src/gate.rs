@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use crate::error::{PynError, Result};
+use crate::sync::Locked;
 use crate::types::UserId;
 
 pub const DEFAULT_UPLOADS_PER_USER: u32 = 8;
@@ -38,7 +39,7 @@ impl UploadGate {
 
     /// `UploadsBusy` when `user` or the process is at its limit.
     pub fn admit(&self, user: &UserId) -> Result<UploadPermit> {
-        let mut counts = self.counts.lock().unwrap();
+        let mut counts = self.counts.locked();
         if counts.total >= self.per_server {
             return Err(PynError::UploadsBusy {
                 scope: "the server",
@@ -65,7 +66,7 @@ impl Default for UploadGate {
 
 impl Drop for UploadPermit {
     fn drop(&mut self) {
-        let mut counts = self.counts.lock().unwrap();
+        let mut counts = self.counts.locked();
         counts.total = counts.total.saturating_sub(1);
         if let Some(n) = counts.users.get_mut(&self.user) {
             *n = n.saturating_sub(1);
