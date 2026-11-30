@@ -46,6 +46,22 @@ stdout text outside the shared comparator, branches on git's version, or rewrite
 still do are listed in `scripts/oracle_text_allowlist.txt`; the list only shrinks, so a listed file that is clean must be removed. A
 single justified line carries `// oracle-text: allowed <reason>`.
 
+## Panic lints
+
+Runtime code does not panic on bad input or a bad state. The workspace `Cargo.toml` denies `unwrap_used`, `expect_used`,
+`panic`, `unreachable`, `indexing_slicing` and the truncating or sign-changing casts (`cast_possible_truncation`,
+`cast_sign_loss`, `cast_possible_wrap`) for every crate (`lints.workspace = true`), so clippy's `-D warnings` fails on a
+new one. Return an error, handle the `None`, use `get()` or `strip_prefix`, and convert with `try_from`, `cast_signed` or
+`cast_unsigned`. Where a panic really cannot happen (a just-checked invariant), keep it under the narrowest
+`#[allow(clippy::<lint>, reason = "...")]` that says why. Clippy does not see `&str` range slicing or overflow, so slice
+text with `get` or `split_at_checked` and use checked or saturating arithmetic on numbers from a server, a file or an
+argument.
+
+`clippy.toml` lets unwrap, expect, panic and indexing through in unit tests (`#[cfg(test)]`), but not the cast lints; a
+crate with its own `clippy.toml` must repeat those keys, since it replaces the workspace one. Test support behind a
+feature (`testing`, `fake` modules) carries one module-level allow with a reason. Integration tests (`tests/*.rs`) and
+`pyn-testkit` are outside these lints: each test crate root has a crate-level allow.
+
 ## Test binaries and the two gates
 
 Each crate with integration tests builds them as one binary, `it`: `Cargo.toml` sets `autotests = false` and a single
