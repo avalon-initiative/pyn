@@ -31,6 +31,7 @@ for (`audience`), and `_nav.yml` orders the pages for the documentation site.
 - [Tamper-evident history: the frozen hash encoding, chained audit log, `pyn verify`](concepts/integrity.md)
 - [Git compatibility: where the CLI follows git and where it deliberately differs](concepts/git-compatibility.md)
 - [Git LFS API: locks and large files against a pyn server](concepts/lfs.md)
+- [CLI commands: every `pyn` command with its options and the exit codes](cli/README.md)
 - [CLI JSON output: the versioned `--json` shapes for integrations](cli-json.md)
 
 ## Running a server

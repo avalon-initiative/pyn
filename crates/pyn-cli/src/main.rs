@@ -12,6 +12,8 @@ mod address;
 mod admin;
 mod backend;
 mod branch;
+#[cfg(test)]
+mod cli_docs;
 mod client;
 mod closed_pipe;
 mod commit_format;
@@ -117,7 +119,7 @@ struct Cli {
     /// The repository as owner/name; falls back to the workspace's setting, then your user setting.
     #[arg(long, env = "PYN_REPO", global = true)]
     repo: Option<String>,
-    /// Machine-readable output for whoami, status, branch, log, locks, lock, unlock, files, ls, summary, activity and admin access-session; see docs/cli-json.md.
+    /// Machine-readable output for whoami, version --check, status, branch, log, locks, lock, unlock, files, ls, summary, activity and admin access-session; see docs/cli-json.md.
     #[arg(long, global = true)]
     json: bool,
     #[command(subcommand)]
