@@ -183,6 +183,7 @@ mod two_copies;
 mod two_factor;
 mod unsafe_paths;
 mod update_check;
+mod upload_parts;
 mod userconfig;
 mod verify;
 mod watching;

@@ -2194,6 +2194,15 @@ fn run(cli: Cli) -> Result<()> {
         repo,
         branch: branch::api_branch(ws.as_ref()),
         on_git,
+        part_size: resolve(
+            None,
+            mine.upload_part_size.as_ref(),
+            yours.upload_part_size.as_ref(),
+            None,
+        )
+        .map_or(Ok(transfer::DEFAULT_PART_SIZE), |v| {
+            transfer::parse_part_size(&v)
+        })?,
     })
     .with_store(store);
     let rp = |p: &str| -> Result<String> {

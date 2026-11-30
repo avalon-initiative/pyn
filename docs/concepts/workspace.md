@@ -270,8 +270,8 @@ absolute, or climbs above the workspace root, is refused. In a git repository li
 
 ## Settings
 
-`pyn config get|set|list` reads and writes settings (`pyn config init` runs the first-run prompt). For now there are six: `server`, `user` (the development
-identity), `repo` (`owner/name`, set by `pyn clone`), `local_store` (`true` or `false`, see [the local store](#the-local-store)), `editor` (see [the editor](#the-editor)) and `email` (the author email of [local commits](#local-commits), like git's `user.email`; an address, without a name or `<>`). `--repo` or `PYN_REPO` beats the workspace's `repo`, so one
+`pyn config get|set|list` reads and writes settings (`pyn config init` runs the first-run prompt). For now there are seven: `server`, `user` (the development
+identity), `repo` (`owner/name`, set by `pyn clone`), `local_store` (`true` or `false`, see [the local store](#the-local-store)), `editor` (see [the editor](#the-editor)), `email` (the author email of [local commits](#local-commits), like git's `user.email`; an address, without a name or `<>`) and `upload_part_size` (the most a [packed push](commits.md#packed-transfer) sends in one request: a size such as `32MiB`, the default, `16M` or a byte count, at least `4MiB`, the largest chunk; set it below the request body limit of a proxy or tunnel in front of the server, see [request body limits](../deployment.md#request-body-limits)). `--repo` or `PYN_REPO` beats the workspace's `repo`, so one
 workspace can still reach another repository for a single command. Outside a workspace, repository commands need one of them. `set` writes the workspace's file by default and your user file with `--global`; `get` shows the effective value,
 or one layer with `--local` or `--global`. In a git repository the workspace layer is that repository's `.pyn/local_only/config.toml`. A `PYN_SERVER` or `--server` always wins, and `PYN_DIR` points at a `.pyn`
 folder kept somewhere else.
@@ -484,7 +484,7 @@ nesting deeper than 1024 folders is refused.
 The user file is `~/.config/pyn/config.toml` (`$XDG_CONFIG_HOME/pyn/config.toml`, or `$PYN_CONFIG_DIR/config.toml`) and
 is read on every run. `PYN_CLI_CONFIG=/path/to/file.toml` makes the CLI read and write that TOML file instead; it is
 separate from the server's `PYN_CONFIG`, which names a policy file. The keys are the settings above (`server`, `user`,
-`repo`, `local_store`, `editor`, `email`). Sign-in tokens never go in it: `pyn login` keeps them in `credentials.toml`, and no prompt asks for a password
+`repo`, `local_store`, `editor`, `email`, `upload_part_size`). Sign-in tokens never go in it: `pyn login` keeps them in `credentials.toml`, and no prompt asks for a password
 or token.
 
 The first time a command needs the server and none is set by a flag, `PYN_SERVER`, the workspace or a user file, and

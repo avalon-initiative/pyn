@@ -211,7 +211,7 @@ In this order of preference:
    ```
 
    Traefik sets the forwarded headers itself; point a router with a TLS certificate at the service `http://web:8080`.
-6. **A Cloudflare tunnel**, only for people who cannot open ports, never a default and never required. `cloudflared` forwards to `http://web:8080`. The limits are real: Cloudflare caps request bodies (100 MB on the lower plans), so large pushes and uploads fail, and it carries HTTP only, so the planned SSH transport ([#68](https://github.com/avalon-initiative/pyn/issues/68)) does not pass through it without extra client software on every machine. It is not for production traffic.
+6. **A Cloudflare tunnel**, only for people who cannot open ports, never a default and never required. `cloudflared` forwards to `http://web:8080`. The limits are real: Cloudflare caps request bodies (100 MB on the lower plans; the CLI stays under it, see [request body limits](#request-body-limits)), and it carries HTTP only, so the planned SSH transport ([#68](https://github.com/avalon-initiative/pyn/issues/68)) does not pass through it without extra client software on every machine. It is not for production traffic.
 7. **Advanced: a DNS challenge**, for a name on a private network in a zone you control (nothing exposed to the internet, public certificates, nothing to install on devices). The official image has no DNS provider modules, so use a Caddy build that has the one you need through `PYN_CADDY_IMAGE`, and edit the Caddyfile by hand. Provisional: the recipe below is not tested in this repository.
 
    ```dockerfile
@@ -385,6 +385,28 @@ When it is `expiring` or `unreachable`, follow the renewal checklist above: `doc
 An install whose `.env` has no `COMPOSE_PROFILES=caddy` is unchanged: the web container stays plain HTTP on 8080, the Compose file starts no `caddy` service and publishes nothing on 80 or 443, and `PYN_PUBLIC_URL` and the 8080 mapping are used as before. To turn https on with the Caddy option,
 refresh the Compose file (it adds the `caddy` service and its volumes) and re-run the installer with `--caddy --site NAME` (it writes the Caddyfile, moves `PYN_PUBLIC_URL` and sets the proxy count, and keeps the rest); by hand, write the Caddyfile, add `COMPOSE_PROFILES=caddy`,
 `PYN_SITE` and `PYN_TRUSTED_PROXIES=2` to `.env` (delete any old `PYN_PUBLIC_URL` line, or set it to `https://<name>`; `PYN_TRUST_FORWARDED_FOR` is on by default), run `scripts/check-env.sh`, then `docker compose up -d`. If your own proxy already serves the name, change nothing but `PYN_TRUSTED_PROXIES` ([layouts](#public-address-and-client-addresses-per-layout)). Both the server and the web app address people use change when you move to https: update the CLI's saved address (`pyn config set --global server https://<name>`) and any web app that lists this one in `PYN_ALLOWED_ORIGINS`.
+
+### Request body limits
+
+A proxy or tunnel in front of the server often caps the size of one request body and answers a larger one with `413
+Payload Too Large` before the server sees it. Common limits:
+
+| Front | Default limit | Setting |
+| --- | --- | --- |
+| Cloudflare proxy and tunnel | 100 MB (Free and Pro), 200 MB (Business), 500 MB (Enterprise) | the plan |
+| nginx | 1 MiB | `client_max_body_size` (`0` lifts it, as in the [recipe above](#choosing-a-recipe)) |
+| Caddy | none | `request_body { max_size }` |
+| Traefik | none | the `buffering` middleware's `maxRequestBodyBytes` |
+
+The CLI keeps every request under such a limit: a file over 1 MiB goes up as chunks of at most 4 MiB each
+([chunked transfer](concepts/storage.md#chunked-transfer)), and a [packed push](concepts/commits.md#packed-transfer) holds at
+most `upload_part_size` (32 MiB by default) and sends the small files that do not fit with separate requests. So a front
+must allow at least 4 MiB per request, and with a limit under 32 MiB set the CLI's `upload_part_size` below it, for example
+`pyn config set --global upload_part_size 16MiB`. Git LFS clients send each object in one request, so an LFS push through a
+front needs a limit above the largest LFS file.
+
+When a front refuses an upload, the CLI names the file and its size and says that the refusal came from in front of the
+server (a `413` without the server's error body). A refusal by the server itself carries its `object_too_large` code.
 
 ### Health and monitoring
 

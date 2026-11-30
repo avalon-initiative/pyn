@@ -315,6 +315,7 @@ fn api_for(
         repo: Some(repo.to_string()),
         branch,
         on_git: false,
+        part_size: crate::transfer::DEFAULT_PART_SIZE,
     })
 }
 
@@ -865,6 +866,7 @@ fn finish(
             local_store: None,
             editor: None,
             email: None,
+            upload_part_size: None,
         }
         .save(&ws.config_path())?;
         if workspace_branch != branch::DEFAULT_BRANCH {
@@ -938,6 +940,7 @@ fn api_for_branch(backend: &PynServer, branch: &str) -> Result<Api> {
         repo: api.repo.clone(),
         branch: (branch != branch::DEFAULT_BRANCH).then(|| branch.to_string()),
         on_git: false,
+        part_size: api.part_size,
     })
 }
 
