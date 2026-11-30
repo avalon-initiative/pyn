@@ -459,7 +459,7 @@ name a later commit to rewrite only the newest ones. Published history is never 
   `-x`/`--exec`, which adds the line after every commit) runs `<cmd>` with `sh -c` in the workspace root, and a command that fails,
   or leaves uncommitted changes, stops the rebase. At such a stop the working tree holds the files of the commit reached and the
   branch points at it, so `pyn status` says `You are rebasing (stopped at edit)`, and `pyn add` and `pyn commit` add commits to
-  the branch as usual (there is no `--amend`). `pyn rebase --continue` replays what is left after the commits made since; it
+  the branch as usual (`--amend` is refused until the rebase is concluded). `pyn rebase --continue` replays what is left after the commits made since; it
   refuses staged or uncommitted changes. `--skip` puts uncommitted changes back and goes on, `--abort` returns the branch and
   the files to where they were before the rebase, and `--quit` forgets the rebase and leaves the branch where the replay had
   got it. `--edit-todo` opens the editor on the commands still to do, at any stop, and applies the same checks as the first
@@ -504,7 +504,8 @@ The CLI follows git where it has an equivalent; the differences are listed below
   taken on a local-store commit of staged changes: the client builds the commit, so they set the author and the author date,
   while the committer stays the signed-in account and the audit actor is the pusher. They survive `pyn push` and show in
   `pyn log --commits`, `log --format=%an` and `show`. A workspace without the local store, a path commit and a merge
-  conclusion refuse them. The rest of git's flags (`-s`, `--amend`, `--allow-empty`,
+  conclusion refuse them. `--amend` (with `-m`, `-F` or `--no-edit`) replaces an unpublished local tip ([local
+  commits](workspace.md#local-commits)). The rest of git's flags (`-s`, `--allow-empty`,
   `--allow-empty-message`, `--cleanup`, `--reset-author`, `--trailer`, `-C`, ...) are a usage error (`129`) naming the flag;
   [the full list](git-compatibility.md#commit-flags-on-a-git-home) says which a git repository takes.
 - `pyn show [<commit>]` prints `commit <full hash>`, `Author: <name> <<email>>`, `Date:` and the message, then what the commit changed against its parent (the newest if none is named).

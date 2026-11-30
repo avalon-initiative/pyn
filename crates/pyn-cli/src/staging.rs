@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend::Backend;
 use crate::git_home::GitCommitArgs;
-use crate::local_commit::{self, Staged};
+use crate::local_commit::{self, Made, Staged};
 use crate::local_store::LocalStore;
 use crate::quiet::say;
 use crate::workspace::{Workspace, hash_of, set_read_only};
@@ -504,6 +504,42 @@ pub fn commit(
     (all, untracked): (bool, bool),
     flags: &GitCommitArgs,
 ) -> Result<()> {
+    stage_for_commit(backend, ws, (all, untracked))?;
+    let index = Index::load(ws)?;
+    if index.entries.is_empty() {
+        eprintln!("nothing to commit; stage changes with `pyn add`, or use `pyn commit -a`");
+        std::process::exit(1);
+    }
+    let edited;
+    let message = match message {
+        Some(m) => m,
+        None => {
+            let known = ws.load_state()?;
+            let Some(text) = crate::local_rebase::edit_commit_message(
+                ws,
+                "",
+                &staged_comment(&branch::name(Some(ws)), &index, &known),
+            )?
+            else {
+                eprintln!("Aborting commit due to empty commit message.");
+                std::process::exit(1);
+            };
+            edited = text;
+            &edited
+        }
+    };
+    if let Some(store) = LocalStore::open(ws) {
+        return commit_local(backend, ws, &store, &index, message, flags);
+    }
+    commit_to_server(backend, ws, &index, message, flags)
+}
+
+/// Stages the changed tracked files (`all`) and the untracked ones before a commit.
+fn stage_for_commit(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    (all, untracked): (bool, bool),
+) -> Result<()> {
     if all || untracked {
         let args = AddArgs {
             paths: if untracked {
@@ -529,31 +565,17 @@ pub fn commit(
             },
         )?;
     }
-    let index = Index::load(ws)?;
-    if index.entries.is_empty() {
-        eprintln!("nothing to commit; stage changes with `pyn add`, or use `pyn commit -a`");
-        std::process::exit(1);
-    }
-    let edited;
-    let message = match message {
-        Some(m) => m,
-        None => {
-            let known = ws.load_state()?;
-            let Some(text) = crate::local_rebase::edit_commit_message(
-                ws,
-                &staged_comment(&branch::name(Some(ws)), &index, &known),
-            )?
-            else {
-                eprintln!("Aborting commit due to empty commit message.");
-                std::process::exit(1);
-            };
-            edited = text;
-            &edited
-        }
-    };
-    if let Some(store) = LocalStore::open(ws) {
-        return commit_local(backend, ws, &store, &index, message, flags);
-    }
+    Ok(())
+}
+
+/// A commit of the staged changes straight to the server, for a workspace without the local store.
+fn commit_to_server(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    index: &Index,
+    message: &str,
+    flags: &GitCommitArgs,
+) -> Result<()> {
     if let Some(flag) = flags.author_flag() {
         bail!(
             "`pyn commit {flag}` needs the local store: without it the server records the commit and \
@@ -618,6 +640,70 @@ pub fn commit(
     Index::default().save(ws)
 }
 
+/// `pyn commit --amend` with `local_store` on: replaces the unpublished tip with a commit of its changes and the staged
+/// ones, keeping its parents and author; the message is the one given, the tip's (`--no-edit`) or the edited tip's.
+pub fn amend(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    message: Option<&str>,
+    (all, untracked): (bool, bool),
+    flags: &GitCommitArgs,
+) -> Result<()> {
+    let Some(store) = LocalStore::open(ws) else {
+        bail!(
+            "`pyn commit --amend` needs the local store: without it every commit is published at once, and \
+             published commits are immutable"
+        );
+    };
+    let branch = branch::name(Some(ws));
+    let Some(tip) = store.tip(&branch)? else {
+        bail!("there is no commit to amend on branch '{branch}'");
+    };
+    if store.unpublished(&branch)?.ahead == 0 {
+        bail!(
+            "the tip of '{branch}' ({}) is published, and published commits are immutable; make a new commit instead",
+            crate::snapshot::short(&tip.to_hex())
+        );
+    }
+    stage_for_commit(backend, ws, (all, untracked))?;
+    let index = Index::load(ws)?;
+    let old = store.repo().commit(&tip)?;
+    let old_message = String::from_utf8_lossy(&old.message)
+        .trim_end_matches('\n')
+        .to_string();
+    let edited;
+    let message = match message {
+        Some(m) => m,
+        None if flags.no_edit() => &old_message,
+        None => {
+            let known = ws.load_state()?;
+            let Some(text) = crate::local_rebase::edit_commit_message(
+                ws,
+                &format!("{old_message}\n"),
+                &staged_comment(&branch, &index, &known),
+            )?
+            else {
+                eprintln!("Aborting commit due to empty commit message.");
+                std::process::exit(1);
+            };
+            edited = text;
+            &edited
+        }
+    };
+    let paths: Vec<&String> = index.entries.keys().collect();
+    crate::lockcheck::note_offline(backend, &paths);
+    let changes = staged_changes(ws, &index)?;
+    let who = local_commit::signature(&backend.whoami()?);
+    let author = flags.server_author(&old.author)?;
+    let Some(made) = store.amend_tip(&branch, tip, &changes, message, &author, &who)? else {
+        eprintln!(
+            "the amended commit would change no file; drop it with `pyn reset --soft HEAD~1` instead"
+        );
+        std::process::exit(1);
+    };
+    after_local_commit(backend, ws, &index, &branch, message, &made)
+}
+
 /// `pyn commit` with `local_store` on: records the staged changes in the local store and publishes nothing.
 fn commit_local(
     backend: &dyn Backend,
@@ -629,7 +715,24 @@ fn commit_local(
 ) -> Result<()> {
     let paths: Vec<&String> = index.entries.keys().collect();
     crate::lockcheck::note_offline(backend, &paths);
-    let state = ws.load_state()?;
+    let changes = staged_changes(ws, index)?;
+    let branch = branch::name(Some(ws));
+    if store.tip(&branch)?.is_none() && backend.head_commit()?.is_some() {
+        bail!(
+            "the local store has no history of branch '{branch}' yet; run `pyn update` to bring it up to date"
+        );
+    }
+    let who = local_commit::signature(&backend.whoami()?);
+    let author = flags.server_author(&who)?;
+    let Some(made) = store.commit_staged(&branch, &changes, message, &author, &who)? else {
+        eprintln!("nothing to commit; the staged changes match the local branch");
+        std::process::exit(1);
+    };
+    after_local_commit(backend, ws, index, &branch, message, &made)
+}
+
+/// The content of each staged change, as the local store takes it.
+fn staged_changes(ws: &Workspace, index: &Index) -> Result<Vec<Staged>> {
     let mut changes = Vec::new();
     for (path, staged) in &index.entries {
         let content = if staged.deleted {
@@ -644,19 +747,19 @@ fn commit_local(
             content,
         });
     }
-    let branch = branch::name(Some(ws));
-    if store.tip(&branch)?.is_none() && backend.head_commit()?.is_some() {
-        bail!(
-            "the local store has no history of branch '{branch}' yet; run `pyn update` to bring it up to date"
-        );
-    }
-    let who = local_commit::signature(&backend.whoami()?);
-    let author = flags.server_author(&who)?;
-    let Some(made) = store.commit_staged(&branch, &changes, message, &author, &who)? else {
-        eprintln!("nothing to commit; the staged changes match the local branch");
-        std::process::exit(1);
-    };
-    let mut state = state;
+    Ok(changes)
+}
+
+/// Records the committed files in the workspace state, clears the staged changes and prints the summary.
+fn after_local_commit(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    index: &Index,
+    branch: &str,
+    message: &str,
+    made: &Made,
+) -> Result<()> {
+    let mut state = ws.load_state()?;
     for (path, staged) in &index.entries {
         if staged.deleted {
             state.remove(path.as_str());
