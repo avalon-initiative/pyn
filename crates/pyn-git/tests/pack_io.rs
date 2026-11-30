@@ -239,7 +239,7 @@ fn written_packs_are_valid() {
             idx.to_str().unwrap(),
             pack.to_str().unwrap(),
         ]);
-        assert_eq!(fs::read(&idx).unwrap(), summary.index());
+        assert_eq!(fs::read(&idx).unwrap(), summary.index().unwrap());
 
         let target = dst.objects_dir().join("pack");
         fs::create_dir_all(&target).unwrap();
@@ -258,7 +258,10 @@ fn written_packs_are_valid() {
         // Written packs ingest back to the same index.
         let again = Git::init(&tmp.path().join("again"), alg, true);
         let got = index_pack(&again.db(), &bytes[..], &IngestLimits::default()).unwrap();
-        assert_eq!(fs::read(got.pack.idx_path()).unwrap(), summary.index());
+        assert_eq!(
+            fs::read(got.pack.idx_path()).unwrap(),
+            summary.index().unwrap()
+        );
     }
 }
 

@@ -64,10 +64,15 @@ impl<'a> LocalHaves<'a> {
 
 impl HaveSource for LocalHaves<'_> {
     fn next_batch(&mut self, max: usize) -> Vec<ObjectId> {
-        self.fill(self.given + max);
-        let end = (self.given + max).min(self.ordered.len());
-        let batch = self.ordered[self.given..end].to_vec();
-        self.given = end;
+        self.fill(self.given.saturating_add(max));
+        let batch: Vec<ObjectId> = self
+            .ordered
+            .iter()
+            .skip(self.given)
+            .take(max)
+            .copied()
+            .collect();
+        self.given += batch.len();
         batch
     }
 }

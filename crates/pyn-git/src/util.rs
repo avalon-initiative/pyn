@@ -37,3 +37,14 @@ impl Checksummer {
         }
     }
 }
+
+/// The low byte of `v`.
+pub(crate) fn low_byte(v: u64) -> u8 {
+    let [b, ..] = v.to_le_bytes();
+    b
+}
+
+/// The big-endian word at the start of `b`, if it holds one.
+pub(crate) fn be32(b: &[u8]) -> Option<u32> {
+    b.first_chunk::<4>().map(|w| u32::from_be_bytes(*w))
+}

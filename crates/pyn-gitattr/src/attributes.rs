@@ -67,7 +67,7 @@ fn is_space(b: u8) -> bool {
 /// Whether `name` is a legal attribute name.
 pub fn valid_attribute_name(name: &[u8]) -> bool {
     !name.is_empty()
-        && name[0] != b'-'
+        && name.first() != Some(&b'-')
         && name
             .iter()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
@@ -77,9 +77,9 @@ pub fn valid_attribute_name(name: &[u8]) -> bool {
 pub fn unquote(text: &[u8]) -> Option<(Vec<u8>, &[u8])> {
     let mut out = Vec::new();
     let mut i = 1;
-    while i < text.len() {
-        match text[i] {
-            b'"' => return Some((out, &text[i + 1..])),
+    while let Some(&c) = text.get(i) {
+        match c {
+            b'"' => return Some((out, text.get(i + 1..)?)),
             b'\\' => {
                 i += 1;
                 match *text.get(i)? {
@@ -104,13 +104,19 @@ pub fn unquote(text: &[u8]) -> Option<(Vec<u8>, &[u8])> {
                 }
                 i += 1;
             }
-            c => {
+            _ => {
                 out.push(c);
                 i += 1;
             }
         }
     }
     None
+}
+
+/// `text` split around its first `sep`, which neither half keeps.
+fn split_at_byte(text: &[u8], sep: u8) -> Option<(&[u8], &[u8])> {
+    let (head, tail) = text.split_at_checked(text.iter().position(|b| *b == sep)?)?;
+    Some((head, tail.get(1..)?))
 }
 
 fn parse_assignments(rest: &[u8]) -> Option<Assignments> {
@@ -120,8 +126,8 @@ fn parse_assignments(rest: &[u8]) -> Option<Assignments> {
             (n, AttrValue::Unset)
         } else if let Some(n) = token.strip_prefix(b"!") {
             (n, AttrValue::Unspecified)
-        } else if let Some(eq) = token.iter().position(|b| *b == b'=') {
-            (&token[..eq], AttrValue::Value(token[eq + 1..].to_vec()))
+        } else if let Some((n, v)) = split_at_byte(token, b'=') {
+            (n, AttrValue::Value(v.to_vec()))
         } else {
             (token, AttrValue::Set)
         };
@@ -140,9 +146,11 @@ fn parse(text: &[u8], macros_allowed: bool) -> File {
         if raw.len() >= MAX_LINE {
             continue;
         }
-        let start = raw.iter().position(|b| !is_space(*b)).unwrap_or(raw.len());
-        let line = &raw[start..];
-        if line.is_empty() || line[0] == b'#' {
+        let line = match raw.iter().position(|b| !is_space(*b)) {
+            Some(start) => raw.split_at_checked(start).map_or(&b""[..], |(_, l)| l),
+            None => continue,
+        };
+        if line.is_empty() || line.first() == Some(&b'#') {
             continue;
         }
         if let Some(rest) = line.strip_prefix(b"[attr]") {
@@ -160,14 +168,15 @@ fn parse(text: &[u8], macros_allowed: bool) -> File {
             }
             continue;
         }
-        let (pattern, rest) = if line[0] == b'"' {
+        let (pattern, rest) = if line.first() == Some(&b'"') {
             match unquote(line) {
                 Some(p) => p,
                 None => continue,
             }
         } else {
             let end = line.iter().position(|b| is_space(*b)).unwrap_or(line.len());
-            (line[..end].to_vec(), &line[end..])
+            let (pattern, rest) = line.split_at_checked(end).unwrap_or((line, b""));
+            (pattern.to_vec(), rest)
         };
         if pattern.first() == Some(&b'!') || pattern.last() == Some(&b'/') {
             continue;
@@ -267,23 +276,18 @@ impl Attributes {
     /// The attributes of `path` (from the root, no trailing slash): the global file, then `.gitattributes` from the
     /// root down to the path's folder, then `.git/info/attributes`; later lines and deeper folders win.
     pub fn for_path(&self, path: &[u8]) -> PathAttributes {
-        let mut folders: Vec<(Vec<u8>, Arc<File>)> = Vec::new();
-        let mut dir: &[u8] = b"";
-        let mut end = 0;
-        loop {
-            folders.push((dir.to_vec(), self.folder(dir)));
-            let Some(slash) = path[end..].iter().position(|b| *b == b'/') else {
-                break;
-            };
-            end += slash;
-            dir = &path[..end];
-            end += 1;
+        // Each folder's file with the path relative to that folder.
+        let mut folders: Vec<(&[u8], Arc<File>)> = vec![(path, self.folder(b""))];
+        for (i, _) in path.iter().enumerate().filter(|(_, b)| **b == b'/') {
+            if let (Some(dir), Some(rel)) = (path.get(..i), path.get(i + 1..)) {
+                folders.push((rel, self.folder(dir)));
+            }
         }
         let mut macros: HashMap<&str, &Assignments> = HashMap::new();
         macros.insert("binary", &BINARY);
-        let sources = std::iter::once((&b""[..], &self.global))
-            .chain(folders.iter().map(|(d, f)| (d.as_slice(), &**f)))
-            .chain(std::iter::once((&b""[..], &self.info)));
+        let sources = std::iter::once((path, &self.global))
+            .chain(folders.iter().map(|(rel, f)| (*rel, &**f)))
+            .chain(std::iter::once((path, &self.info)));
         let sources: Vec<(&[u8], &File)> = sources.collect();
         for (_, file) in &sources {
             for (name, attrs) in &file.macros {
@@ -291,12 +295,7 @@ impl Attributes {
             }
         }
         let mut out = PathAttributes::default();
-        for (base, file) in sources {
-            let rel = if base.is_empty() {
-                path
-            } else {
-                &path[base.len() + 1..]
-            };
+        for (rel, file) in sources {
             for line in &file.lines {
                 if line.pattern.matches(rel, self.fold) {
                     for (name, value) in &line.attrs {
@@ -446,5 +445,21 @@ mod tests {
         let a = engine("*.b diff\n*.b binary\n*.b text\n", &[], "");
         assert!(get(&a, "f.b", "diff").is_unset());
         assert!(get(&a, "f.b", "text").is_set());
+    }
+
+    #[test]
+    fn every_prefix_of_a_file_parses_without_panicking() {
+        let text = "[attr]bin -diff -text\n\"q\\303\\251 x\" text eol=crlf\n*.png bin\n/dir/** -merge\n\
+                    !neg x\n[a-z]*.c foo=bar\n";
+        for n in 0..=text.len() {
+            let attrs = Attributes::new(&text.as_bytes()[..n], b"", Box::new(|_| None), false);
+            let _ = attrs.for_path("dir/q\u{e9} x".as_bytes());
+            let _ = attrs.for_path(b"a/b.c");
+        }
+        let attrs = Attributes::new(text.as_bytes(), b"", Box::new(|_| None), false);
+        assert_eq!(
+            attrs.for_path(b"x/b.c").get("foo"),
+            AttrValue::Value(b"bar".to_vec())
+        );
     }
 }

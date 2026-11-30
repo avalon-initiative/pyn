@@ -68,7 +68,7 @@ fn mtime_of(meta: &fs::Metadata) -> i64 {
     meta.modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs() as i64)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 #[cfg(unix)]
@@ -257,8 +257,15 @@ impl ObjectDb {
         let pack = dir.join(format!("pack-{name}.pack"));
         let idx = dir.join(format!("pack-{name}.idx"));
         let tmp_idx = tmp.with_extension("idx");
+        let index = match summary.index() {
+            Ok(index) => index,
+            Err(e) => {
+                let _ = fs::remove_file(&tmp);
+                return Err(e);
+            }
+        };
         let finish = (|| -> std::io::Result<()> {
-            fs::write(&tmp_idx, summary.index())?;
+            fs::write(&tmp_idx, index)?;
             make_readonly(&tmp)?;
             make_readonly(&tmp_idx)?;
             fs::rename(&tmp, &pack)?;
@@ -304,36 +311,35 @@ impl ObjectDb {
                 continue;
             }
             let o = self.read(&id)?;
-            let mut best: Option<(usize, Vec<u8>)> = None;
+            let mut best: Option<(u64, usize, Vec<u8>)> = None;
             let try_delta = options.deltas
                 && options.window > 0
                 && matches!(o.kind, Kind::Tree | Kind::Blob)
                 && o.data.len() >= 64;
             if try_delta {
-                for (n, c) in window.iter().enumerate() {
+                for c in &window {
                     if c.kind != o.kind || c.depth >= options.depth {
                         continue;
                     }
                     let limit = best
                         .as_ref()
-                        .map_or(o.data.len() / 2, |(_, d)| d.len())
+                        .map_or(o.data.len() / 2, |(_, _, d)| d.len())
                         .saturating_sub(1);
                     if let Some(d) = delta::create(&c.data, &o.data, limit) {
-                        best = Some((n, d));
+                        best = Some((c.offset, c.depth, d));
                     }
                 }
             }
             let (offset, depth) = match &best {
-                Some((n, d)) => {
-                    let base = &window[*n];
+                Some((base_offset, base_depth, d)) => {
                     let at = w.add(
                         id,
                         PackEntry::OfsDelta {
-                            base_offset: base.offset,
+                            base_offset: *base_offset,
                             delta: d,
                         },
                     )?;
-                    (at, base.depth + 1)
+                    (at, base_depth + 1)
                 }
                 None => (
                     w.add(

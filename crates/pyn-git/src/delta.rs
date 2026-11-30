@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use crate::error::{Error, Result, corrupt};
+use crate::util::low_byte;
 
 fn varint(data: &[u8], pos: &mut usize) -> Result<u64> {
     let mut value = 0u64;
@@ -47,9 +48,8 @@ pub(crate) fn apply_capped(base: &[u8], delta: &[u8], max_out: u64) -> Result<Ve
     if src != base.len() as u64 {
         return Err(corrupt("delta", "base size does not match"));
     }
-    let mut out = Vec::with_capacity(dst.min(64 << 20) as usize);
-    while pos < delta.len() {
-        let op = delta[pos];
+    let mut out = Vec::with_capacity(usize::try_from(dst.min(64 << 20)).unwrap_or(0));
+    while let Some(&op) = delta.get(pos) {
         pos += 1;
         if op & 0x80 != 0 {
             let mut offset = 0u64;
@@ -75,11 +75,12 @@ pub(crate) fn apply_capped(base: &[u8], delta: &[u8], max_out: u64) -> Result<Ve
             if size == 0 {
                 size = 0x10000;
             }
-            let end = offset
-                .checked_add(size)
-                .filter(|e| *e <= base.len() as u64)
+            let copy = usize::try_from(offset)
+                .ok()
+                .zip(usize::try_from(size).ok())
+                .and_then(|(offset, size)| base.get(offset..offset.checked_add(size)?))
                 .ok_or_else(|| corrupt("delta", "copy outside the base"))?;
-            out.extend_from_slice(&base[offset as usize..end as usize]);
+            out.extend_from_slice(copy);
         } else if op != 0 {
             let n = usize::from(op);
             let chunk = delta
@@ -107,10 +108,10 @@ const RADIX: u32 = 0x0100_0193;
 
 fn put_varint(out: &mut Vec<u8>, mut v: u64) {
     while v >= 0x80 {
-        out.push((v & 0x7f) as u8 | 0x80);
+        out.push(low_byte(v & 0x7f) | 0x80);
         v >>= 7;
     }
-    out.push(v as u8);
+    out.push(low_byte(v));
 }
 
 fn block_hash(block: &[u8]) -> u32 {
@@ -121,7 +122,7 @@ fn block_hash(block: &[u8]) -> u32 {
 
 fn put_insert(out: &mut Vec<u8>, data: &[u8]) {
     for chunk in data.chunks(127) {
-        out.push(chunk.len() as u8);
+        out.push(low_byte(chunk.len() as u64));
         out.extend_from_slice(chunk);
     }
 }
@@ -129,24 +130,25 @@ fn put_insert(out: &mut Vec<u8>, data: &[u8]) {
 fn put_copy(out: &mut Vec<u8>, mut offset: usize, mut len: usize) {
     while len > 0 {
         let n = len.min(MAX_COPY);
-        let at = out.len();
-        out.push(0x80);
+        let (mut op, mut args) = (0x80u8, Vec::with_capacity(7));
         for i in 0..4 {
-            let b = (offset >> (8 * i)) as u8;
+            let b = low_byte((offset >> (8 * i)) as u64);
             if b != 0 {
-                out[at] |= 1 << i;
-                out.push(b);
+                op |= 1 << i;
+                args.push(b);
             }
         }
         if n != MAX_COPY {
             for i in 0..3 {
-                let b = (n >> (8 * i)) as u8;
+                let b = low_byte((n >> (8 * i)) as u64);
                 if b != 0 {
-                    out[at] |= 0x10 << i;
-                    out.push(b);
+                    op |= 0x10 << i;
+                    args.push(b);
                 }
             }
         }
+        out.push(op);
+        out.extend_from_slice(&args);
         offset += n;
         len -= n;
     }
@@ -158,12 +160,10 @@ pub fn create(base: &[u8], target: &[u8], max: usize) -> Option<Vec<u8>> {
         return None;
     }
     let mut index: HashMap<u32, Vec<u32>> = HashMap::new();
-    for off in (0..=base.len() - BLOCK).step_by(BLOCK) {
-        let bucket = index
-            .entry(block_hash(&base[off..off + BLOCK]))
-            .or_default();
+    for (off, block) in base.as_chunks::<BLOCK>().0.iter().enumerate() {
+        let bucket = index.entry(block_hash(block)).or_default();
         if bucket.len() < BUCKET {
-            bucket.push(off as u32);
+            bucket.push(u32::try_from(off * BLOCK).ok()?);
         }
     }
     let mut out = Vec::new();
@@ -172,14 +172,15 @@ pub fn create(base: &[u8], target: &[u8], max: usize) -> Option<Vec<u8>> {
     let top = (0..BLOCK - 1).fold(1u32, |p, _| p.wrapping_mul(RADIX));
     let mut i = 0;
     let mut pending = 0;
-    let mut hash = block_hash(&target[..BLOCK]);
+    let mut hash = block_hash(target.get(..BLOCK)?);
     while i + BLOCK <= target.len() {
         let mut best = (0, 0);
         for &off in index.get(&hash).into_iter().flatten() {
             let off = off as usize;
-            let len = base[off..]
+            let len = base
+                .get(off..)?
                 .iter()
-                .zip(&target[i..])
+                .zip(target.get(i..)?)
                 .take_while(|(a, b)| a == b)
                 .count();
             if len >= BLOCK && len > best.1 {
@@ -188,24 +189,29 @@ pub fn create(base: &[u8], target: &[u8], max: usize) -> Option<Vec<u8>> {
         }
         if best.1 >= BLOCK {
             let (mut off, mut len) = best;
-            while i > pending && off > 0 && base[off - 1] == target[i - 1] {
+            while i > pending
+                && off > 0
+                && base
+                    .get(off - 1)
+                    .is_some_and(|b| target.get(i - 1) == Some(b))
+            {
                 i -= 1;
                 off -= 1;
                 len += 1;
             }
-            put_insert(&mut out, &target[pending..i]);
+            put_insert(&mut out, target.get(pending..i)?);
             put_copy(&mut out, off, len);
             i += len;
             pending = i;
-            if i + BLOCK <= target.len() {
-                hash = block_hash(&target[i..i + BLOCK]);
+            if let Some(block) = target.get(i..i + BLOCK) {
+                hash = block_hash(block);
             }
         } else {
-            if i + BLOCK < target.len() {
+            if let (Some(&out_byte), Some(&in_byte)) = (target.get(i), target.get(i + BLOCK)) {
                 hash = hash
-                    .wrapping_sub(u32::from(target[i]).wrapping_mul(top))
+                    .wrapping_sub(u32::from(out_byte).wrapping_mul(top))
                     .wrapping_mul(RADIX)
-                    .wrapping_add(u32::from(target[i + BLOCK]));
+                    .wrapping_add(u32::from(in_byte));
             }
             i += 1;
         }
@@ -213,7 +219,7 @@ pub fn create(base: &[u8], target: &[u8], max: usize) -> Option<Vec<u8>> {
             return None;
         }
     }
-    put_insert(&mut out, &target[pending..]);
+    put_insert(&mut out, target.get(pending..)?);
     (out.len() < max).then_some(out)
 }
 
@@ -266,5 +272,24 @@ mod tests {
         let long: Vec<u8> = vec![5; 300_000];
         let d = create(&long, &long, long.len()).unwrap();
         assert_eq!(apply(&long, &d).unwrap(), long);
+    }
+
+    #[test]
+    fn every_truncated_delta_fails_cleanly() {
+        let base: Vec<u8> = (0..2000u32).flat_map(|n| n.to_le_bytes()).collect();
+        let mut target = base.clone();
+        target.splice(100..100, *b"new bytes");
+        let d = create(&base, &target, target.len()).unwrap();
+        for n in 0..d.len() {
+            assert!(apply(&base, &d[..n]).is_err(), "cut at {n}");
+        }
+        assert_eq!(apply(&base, &d).unwrap(), target);
+    }
+
+    #[test]
+    fn a_copy_past_the_base_is_an_error() {
+        // src 3, dst 4: copy offset 2 size 2 runs one byte past "abc"
+        assert!(apply(b"abc", &[3, 4, 0x91, 2, 2]).is_err());
+        assert!(apply(b"abc", &[3, 1, 0x91, 0xff, 1]).is_err());
     }
 }

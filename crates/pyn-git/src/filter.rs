@@ -19,13 +19,16 @@ impl ObjectFilter {
     pub fn parse(spec: &str) -> Result<Self> {
         let bad = || invalid("filter-spec", spec);
         if let Some(rest) = spec.strip_prefix("combine:") {
-            let parts = rest
+            let mut parts = rest
                 .split('+')
                 .map(|p| Self::parse(&decode(p).ok_or_else(bad)?))
                 .collect::<Result<Vec<_>>>()?;
-            return Ok(match parts.len() {
-                1 => parts.into_iter().next().expect("one part"),
-                _ => Self::Combine(parts, spec.to_owned()),
+            return Ok(match (parts.pop(), parts.is_empty()) {
+                (Some(only), true) => only,
+                (last, _) => {
+                    parts.extend(last);
+                    Self::Combine(parts, spec.to_owned())
+                }
             });
         }
         if spec == "blob:none" {
@@ -119,13 +122,13 @@ fn decode(part: &str) -> Option<String> {
     let bytes = part.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
+    while let Some(&b) = bytes.get(i) {
+        if b == b'%' {
             let hex = part.get(i + 1..i + 3)?;
             out.push(u8::from_str_radix(hex, 16).ok()?);
             i += 3;
         } else {
-            out.push(bytes[i]);
+            out.push(b);
             i += 1;
         }
     }

@@ -17,7 +17,7 @@ use crate::error::{Error, Result, corrupt, invalid, io_at};
 use crate::odb::ObjectDb;
 use crate::pack::{Pack, PosReader, Raw, read_entry_header};
 use crate::pack_write::{PackIndexEntry, build_idx};
-use crate::util::Checksummer;
+use crate::util::{Checksummer, low_byte};
 
 /// Deepest delta chain accepted when ingesting and when reading a stored pack.
 pub const MAX_DELTA_DEPTH: usize = 4096;
@@ -186,7 +186,9 @@ impl<R: Read> Read for Tee<R> {
         let n = {
             let avail = self.fill_buf()?;
             let n = avail.len().min(out.len());
-            out[..n].copy_from_slice(&avail[..n]);
+            for (o, b) in out.iter_mut().zip(avail) {
+                *o = *b;
+            }
             n
         };
         self.consume(n);
@@ -203,7 +205,7 @@ impl<R: Read> BufRead for Tee<R> {
             loop {
                 match self.inner.read(&mut self.buf) {
                     Ok(n) => {
-                        self.cap = n;
+                        self.cap = n.min(self.buf.len());
                         self.pos = 0;
                         break;
                     }
@@ -212,12 +214,14 @@ impl<R: Read> BufRead for Tee<R> {
                 }
             }
         }
-        Ok(&self.buf[self.pos..self.cap])
+        Ok(self.buf.get(self.pos..self.cap).unwrap_or_default())
     }
 
     fn consume(&mut self, n: usize) {
-        let bytes = &self.buf[self.pos..self.pos + n];
-        self.pos += n;
+        let end = self.pos.saturating_add(n).min(self.cap);
+        let bytes = self.buf.get(self.pos..end).unwrap_or_default();
+        let n = bytes.len();
+        self.pos = end;
         self.consumed += n as u64;
         if self.consumed > self.max {
             self.failure = Some(Error::Limit {
@@ -263,7 +267,9 @@ fn inflate<R: BufRead>(src: R, size: u64, mut f: impl FnMut(&[u8]) -> Result<()>
                 "inflated size differs from the entry header",
             ));
         }
-        f(&buf[..n])?;
+        f(buf
+            .get(..n)
+            .ok_or_else(|| corrupt("pack", "a read overran its buffer"))?)?;
     }
     if total != size {
         return Err(corrupt(
@@ -286,6 +292,10 @@ struct Work {
     parent: Rc<Vec<u8>>,
     kind: Kind,
     depth: usize,
+}
+
+fn no_entry() -> Error {
+    corrupt("pack", "a delta names no entry of the pack")
 }
 
 fn charge(spent: &mut u64, n: u64, limits: &IngestLimits) -> Result<()> {
@@ -317,7 +327,7 @@ impl Resolver<'_> {
     }
 
     fn load(&self, idx: usize) -> Result<Vec<u8>> {
-        let offset = self.entries[idx].offset;
+        let offset = self.entries.get(idx).ok_or_else(no_entry)?.offset;
         let mut r = BufReader::with_capacity(
             16 * 1024,
             PosReader {
@@ -326,7 +336,7 @@ impl Resolver<'_> {
             },
         );
         let (_, size) = read_entry_header(&mut r, offset, self.algorithm())?;
-        let mut data = Vec::with_capacity(size.min(64 << 20) as usize);
+        let mut data = Vec::with_capacity(usize::try_from(size.min(64 << 20)).unwrap_or(0));
         inflate(&mut r, size, |c| {
             data.extend_from_slice(c);
             Ok(())
@@ -338,8 +348,9 @@ impl Resolver<'_> {
         if self.ids.insert(id, idx).is_some() {
             return Err(corrupt("pack", format!("object {id} appears twice")));
         }
-        self.entries[idx].id = Some(id);
-        self.entries[idx].kind = Some(kind);
+        let entry = self.entries.get_mut(idx).ok_or_else(no_entry)?;
+        entry.id = Some(id);
+        entry.kind = Some(kind);
         Ok(())
     }
 
@@ -408,11 +419,11 @@ fn write_entry(file: &mut File, kind: Kind, data: &[u8]) -> Result<(u64, u32)> {
     };
     let mut bytes = Vec::new();
     let mut size = data.len() as u64;
-    let mut byte = (type_bits << 4) | (size & 0x0f) as u8;
+    let mut byte = (type_bits << 4) | low_byte(size & 0x0f);
     size >>= 4;
     while size != 0 {
         bytes.push(byte | 0x80);
-        byte = (size & 0x7f) as u8;
+        byte = low_byte(size & 0x7f);
         size >>= 7;
     }
     bytes.push(byte);
@@ -494,8 +505,8 @@ fn ingest<R: Read>(
         count,
         trailer,
     } = parsed;
-    debug_assert_eq!(entries.len() as u32, count);
-    let body_end = tee.consumed - hl as u64;
+    debug_assert_eq!(entries.len(), count as usize);
+    let body_end = tee.consumed.saturating_sub(hl as u64);
 
     let mut r = Resolver {
         db,
@@ -509,11 +520,13 @@ fn ingest<R: Read>(
         stack: Vec::new(),
     };
     std::mem::swap(&mut r.entries, &mut entries);
-    let roots: Vec<usize> = (0..r.entries.len())
-        .filter(|i| r.entries[*i].id.is_some())
+    let roots: Vec<(usize, ObjectId, Kind)> = r
+        .entries
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| Some((i, e.id?, e.kind?)))
         .collect();
-    for i in roots {
-        let (id, kind) = (r.entries[i].id.unwrap(), r.entries[i].kind.unwrap());
+    for (i, id, kind) in roots {
         r.expand(i, id, kind, None, 1)?;
         r.drain()?;
     }
@@ -563,6 +576,17 @@ fn ingest<R: Read>(
         return Err(Error::ObjectNotFound(*missing));
     }
     let unresolved = r.entries.iter().filter(|e| e.id.is_none()).count();
+    let index: Vec<PackIndexEntry> = r
+        .entries
+        .iter()
+        .filter_map(|e| {
+            Some(PackIndexEntry {
+                id: e.id?,
+                crc32: e.crc,
+                offset: e.offset,
+            })
+        })
+        .collect();
     if unresolved > 0 {
         return Err(corrupt(
             "pack",
@@ -590,16 +614,7 @@ fn ingest<R: Read>(
     perms.set_readonly(true);
     r.file.set_permissions(perms).map_err(io_at(tmp))?;
 
-    let index: Vec<PackIndexEntry> = r
-        .entries
-        .iter()
-        .map(|e| PackIndexEntry {
-            id: e.id.expect("every entry resolved"),
-            crc32: e.crc,
-            offset: e.offset,
-        })
-        .collect();
-    let idx_bytes = build_idx(algorithm, &index, &checksum);
+    let idx_bytes = build_idx(algorithm, &index, &checksum)?;
     let stem = format!("pack-{}", hex_of(&checksum));
     let pack_path = pack_dir.join(format!("{stem}.pack"));
     let idx_path = pack_dir.join(format!("{stem}.idx"));
@@ -643,9 +658,10 @@ fn rehash(file: &mut File, end: u64, algorithm: Algorithm, tmp: &Path) -> Result
     let mut left = end;
     let mut buf = vec![0u8; 64 * 1024];
     while left > 0 {
-        let n = (left as usize).min(buf.len());
-        file.read_exact(&mut buf[..n]).map_err(io_at(tmp))?;
-        h.update(&buf[..n]);
+        let n = usize::try_from(left).map_or(buf.len(), |l| l.min(buf.len()));
+        let chunk = buf.get_mut(..n).unwrap_or_default();
+        file.read_exact(chunk).map_err(io_at(tmp))?;
+        h.update(chunk);
         left -= n as u64;
     }
     Ok(h.finish())
@@ -676,14 +692,15 @@ fn stream<R: Read>(
     };
     let mut header = [0u8; 12];
     tee.read_exact(&mut header).map_err(io)?;
-    if &header[..4] != b"PACK" {
+    let [p, a, c, k, v0, v1, v2, v3, n0, n1, n2, n3] = header;
+    if [p, a, c, k] != *b"PACK" {
         return Err(corrupt("pack", "bad signature"));
     }
-    let version = u32::from_be_bytes(header[4..8].try_into().unwrap());
+    let version = u32::from_be_bytes([v0, v1, v2, v3]);
     if version != 2 && version != 3 {
         return Err(Error::Unsupported(format!("pack version {version}")));
     }
-    let count = u32::from_be_bytes(header[8..12].try_into().unwrap());
+    let count = u32::from_be_bytes([n0, n1, n2, n3]);
     if count > limits.max_objects {
         return Err(Error::Limit {
             what: "pack object count",
@@ -743,7 +760,11 @@ fn stream<R: Read>(
             kind,
         });
     }
-    let expected = tee.hash.take().expect("hashing until the trailer").finish();
+    let expected = tee
+        .hash
+        .take()
+        .ok_or_else(|| corrupt("pack", "checksum already taken"))?
+        .finish();
     let mut trailer = vec![0u8; algorithm.digest_len()];
     tee.read_exact(&mut trailer).map_err(|e| {
         if e.kind() == std::io::ErrorKind::UnexpectedEof {

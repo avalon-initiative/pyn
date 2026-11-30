@@ -247,9 +247,9 @@ impl Pathspec {
         self.items.len()
     }
 
-    /// The `n`th pathspec as given on the command line.
+    /// The `n`th pathspec as given on the command line (empty past the last).
     pub fn original(&self, n: usize) -> &[u8] {
-        &self.items[n].original
+        self.items.get(n).map_or(&[], |i| i.original.as_slice())
     }
 
     /// Picks from `paths`, in order, the ones this selects; see [`Tracker`] for how that differs from `matches`.
@@ -278,57 +278,69 @@ impl Pathspec {
     /// select something is not reported.
     pub fn unmatched<'a>(&self, paths: impl IntoIterator<Item = &'a [u8]>) -> Vec<usize> {
         let seen = self.seen(paths);
-        (0..self.items.len())
-            .filter(|n| seen[*n].is_none() && !self.items[*n].magic.exclude)
-            .filter(|n| {
-                !(0..self.items.len())
-                    .any(|m| seen[m].is_some() && self.items[m].original == self.items[*n].original)
-            })
+        let selected = |original: &[u8]| {
+            self.items
+                .iter()
+                .zip(&seen)
+                .any(|(i, s)| s.is_some() && i.original == original)
+        };
+        self.items
+            .iter()
+            .zip(&seen)
+            .enumerate()
+            .filter(|(_, (i, s))| s.is_none() && !i.magic.exclude && !selected(&i.original))
+            .map(|(n, _)| n)
             .collect()
     }
 
     /// The first of [`Self::unmatched`], as given.
     pub fn first_unmatched<'a>(&self, paths: impl IntoIterator<Item = &'a [u8]>) -> Option<&[u8]> {
         let n = *self.unmatched(paths).first()?;
-        Some(&self.items[n].original)
+        self.items.get(n).map(|i| i.original.as_slice())
     }
 
     /// How the `n`th pathspec selects `path`, if it does (never for an exclude).
     pub fn item_match(&self, n: usize, path: &[u8]) -> Option<Match> {
-        let item = &self.items[n];
+        let item = self.items.get(n)?;
         item.how(path, Mode::default())
             .filter(|_| !item.magic.exclude)
     }
 
-    /// The `n`th pathspec's path from the root, a trailing slash kept.
+    /// The `n`th pathspec's path from the root, a trailing slash kept (empty past the last).
     pub fn item_path(&self, n: usize) -> &[u8] {
-        &self.items[n].text
+        self.items.get(n).map_or(&[], |i| i.text.as_slice())
     }
 
     /// Whether the `n`th pathspec asks for attributes.
     pub fn item_has_attr(&self, n: usize) -> bool {
-        self.items[n].attr.is_some()
+        self.items.get(n).is_some_and(|i| i.attr.is_some())
     }
 
     /// Whether the `n`th pathspec is an exclude.
     pub fn item_is_exclude(&self, n: usize) -> bool {
-        self.items[n].magic.exclude
+        self.items.get(n).is_some_and(|i| i.magic.exclude)
     }
 
     /// Whether the `n`th pathspec is read as a glob or ignoring case, so naming a file does not make it match.
     pub fn item_is_pattern(&self, n: usize) -> bool {
-        self.items[n].magic.glob || self.items[n].magic.icase
+        self.items
+            .get(n)
+            .is_some_and(|i| i.magic.glob || i.magic.icase)
     }
 
     /// Whether the `n`th pathspec is a `:(glob)` pattern ending in a slash, which names folders by pattern.
     pub fn item_is_glob_folder(&self, n: usize) -> bool {
-        let i = &self.items[n];
-        i.magic.glob && i.nowild < i.text.len() && i.text.ends_with(b"/")
+        self.items
+            .get(n)
+            .is_some_and(|i| i.magic.glob && i.nowild < i.text.len() && i.text.ends_with(b"/"))
     }
 
-    /// The `n`th pathspec as git words it in `stash` messages: its magic, its working-folder length and its path.
+    /// The `n`th pathspec as git words it in `stash` messages: its magic, its working-folder length and its path
+    /// (empty past the last).
     pub fn item_form(&self, n: usize) -> String {
-        let i = &self.items[n];
+        let Some(i) = self.items.get(n) else {
+            return String::new();
+        };
         let mut parts: Vec<String> = [
             (i.magic.top, "top"),
             (i.magic.literal, "literal"),
@@ -346,10 +358,11 @@ impl Pathspec {
         format!(":({}){}", parts.join(","), lossy(&i.text))
     }
 
-    /// The `n`th pathspec's text up to its first wildcard.
+    /// The `n`th pathspec's text up to its first wildcard (empty past the last).
     pub fn item_literal(&self, n: usize) -> &[u8] {
-        let i = &self.items[n];
-        &i.text[..i.nowild]
+        self.items
+            .get(n)
+            .map_or(&[], |i| i.text.get(..i.nowild).unwrap_or(&i.text))
     }
 
     pub fn matches(&self, path: &[u8]) -> bool {
@@ -408,10 +421,11 @@ impl Pathspec {
         };
         self.items.iter().any(|i| {
             !i.magic.exclude
-                && ((i.nowild < i.text.len() && {
-                    let literal = &i.text[..i.nowild];
-                    dir.starts_with(literal) || is_under(literal, dir)
-                }) || (i.attr.is_some() && i.how(&slashed, blind).is_some()))
+                && ((i.nowild < i.text.len()
+                    && i.text
+                        .get(..i.nowild)
+                        .is_some_and(|literal| dir.starts_with(literal) || is_under(literal, dir)))
+                    || (i.attr.is_some() && i.how(&slashed, blind).is_some()))
         })
     }
 
@@ -457,12 +471,15 @@ impl Tracker<'_> {
             .rev()
             .filter(|(_, i)| !i.magic.exclude)
         {
-            if self.seen[n] == Some(Match::Exact) && item.nowild == item.text.len() {
+            let Some(seen) = self.seen.get_mut(n) else {
+                continue;
+            };
+            if *seen == Some(Match::Exact) && item.nowild == item.text.len() {
                 continue;
             }
             if let Some(how) = item.how(path, Mode::default()) {
                 best = best.max(Some(how));
-                self.seen[n] = self.seen[n].max(Some(how));
+                *seen = (*seen).max(Some(how));
             }
         }
         best.is_some()
@@ -493,17 +510,20 @@ impl Item {
         if m.is_empty() {
             return Some(Match::Recursive);
         }
-        if m.len() <= name.len() && self.same(m, &name[..m.len()]) {
-            if m.len() == name.len() {
-                return Some(Match::Exact);
-            }
-            if m[m.len() - 1] == b'/' || name[m.len()] == b'/' {
-                return Some(Match::Recursive);
+        if let Some((head, tail)) = name.split_at_checked(m.len())
+            && self.same(m, head)
+        {
+            match tail.first() {
+                None => return Some(Match::Exact),
+                Some(next) if m.last() == Some(&b'/') || *next == b'/' => {
+                    return Some(Match::Recursive);
+                }
+                Some(_) => {}
             }
         } else if mode.directory
-            && m[m.len() - 1] == b'/'
+            && m.last() == Some(&b'/')
             && name.len() + 1 == m.len()
-            && self.same(&m[..name.len()], name)
+            && m.get(..name.len()).is_some_and(|h| self.same(h, name))
         {
             return Some(Match::Exact);
         }
@@ -516,13 +536,17 @@ impl Item {
         let offset = usize::from(name.last() == Some(&b'/'));
         if name.len() < m.len()
             && !name.is_empty()
-            && m[name.len() - offset] == b'/'
-            && self.same(&m[..name.len()], name)
+            && m.get(name.len() - offset) == Some(&b'/')
+            && m.get(..name.len()).is_some_and(|h| self.same(h, name))
         {
             return Some(Match::Leading);
         }
         let n = self.nowild;
-        if n < m.len() && !(name.len() >= n && self.same(&m[..n], &name[..n])) {
+        let literal_matches = m
+            .get(..n)
+            .zip(name.get(..n))
+            .is_some_and(|(a, b)| self.same(a, b));
+        if n < m.len() && !literal_matches {
             return None;
         }
         (n < m.len()).then_some(Match::Leading)
@@ -531,23 +555,25 @@ impl Item {
     /// Under `:(icase)` the working folder part of the name must match exactly (a folder may be named without its slash).
     fn in_prefix(&self, name: &[u8], mode: Mode) -> bool {
         let (m, prefix) = (&self.text[..], self.prefix);
-        if name.len() >= prefix {
-            name[..prefix] == m[..prefix]
-        } else {
-            mode.directory && m[..name.len()] == *name && m[name.len()] == b'/'
+        match name.get(..prefix) {
+            Some(head) => m.get(..prefix) == Some(head),
+            None => {
+                mode.directory
+                    && m.get(..name.len()) == Some(name)
+                    && m.get(name.len()) == Some(&b'/')
+            }
         }
     }
 
     fn fnmatch(&self, name: &[u8]) -> bool {
         let n = self.nowild;
-        name.len() >= n
-            && self.same(&self.text[..n], &name[..n])
-            && matches_fold(
-                &self.text[n..],
-                &name[n..],
-                self.magic.glob,
-                self.magic.icase,
-            )
+        match (self.text.split_at_checked(n), name.split_at_checked(n)) {
+            (Some((literal, pattern)), Some((head, rest))) => {
+                self.same(literal, head)
+                    && matches_fold(pattern, rest, self.magic.glob, self.magic.icase)
+            }
+            _ => false,
+        }
     }
 }
 
@@ -559,7 +585,7 @@ fn parse_item(arg: &[u8], cx: &PathspecContext<'_>) -> Result<Item, PathspecErro
                 .into(),
         ));
     }
-    let (mut magic, wants, rest) = if arg[0] == b':' && !cx.options.literal {
+    let (mut magic, wants, rest) = if arg.first() == Some(&b':') && !cx.options.literal {
         parse_magic(arg)?
     } else {
         (MagicSet::default(), None, arg)
@@ -640,11 +666,11 @@ fn parse_magic(arg: &[u8]) -> Result<(MagicSet, Option<Wants>, &[u8]), PathspecE
     let mut magic = MagicSet::default();
     if arg.get(1) != Some(&b'(') {
         let mut at = 1;
-        while at < arg.len() && arg[at] != b':' {
-            match arg[at] {
+        while let Some(&c) = arg.get(at).filter(|c| **c != b':') {
+            match c {
                 b'/' => magic.top = true,
                 b'!' | b'^' => magic.exclude = true,
-                c if b"\"#%&',-;<=>@_`~".contains(&c) => {
+                _ if b"\"#%&',-;<=>@_`~".contains(&c) => {
                     return Err(fatal(format!(
                         "Unimplemented pathspec magic '{}' in '{}'",
                         c as char,
@@ -655,22 +681,26 @@ fn parse_magic(arg: &[u8]) -> Result<(MagicSet, Option<Wants>, &[u8]), PathspecE
             }
             at += 1;
         }
-        let rest = &arg[at + usize::from(arg.get(at) == Some(&b':'))..];
+        let rest = arg
+            .get(at + usize::from(arg.get(at) == Some(&b':'))..)
+            .unwrap_or_default();
         return Ok((magic, None, rest));
     }
     let mut at = 2;
     let mut wants = None;
-    while at < arg.len() && arg[at] != b')' {
-        let len = if arg[at..].starts_with(b"attr:") {
-            attr_body_len(&arg[at..])?
+    while let Some(tail) = arg
+        .get(at..)
+        .filter(|t| t.first().is_some_and(|b| *b != b')'))
+    {
+        let len = if tail.starts_with(b"attr:") {
+            attr_body_len(tail)?
         } else {
-            arg[at..]
-                .iter()
+            tail.iter()
                 .position(|b| *b == b',' || *b == b')')
-                .unwrap_or(arg.len() - at)
+                .unwrap_or(tail.len())
         };
-        let name = &arg[at..at + len];
-        at += len + usize::from(arg.get(at + len) == Some(&b','));
+        let (name, after) = tail.split_at_checked(len).unwrap_or((tail, b""));
+        at += len + usize::from(after.first() == Some(&b','));
         match name {
             b"" => {}
             b"top" => magic.top = true,
@@ -684,7 +714,9 @@ fn parse_magic(arg: &[u8]) -> Result<(MagicSet, Option<Wants>, &[u8]), PathspecE
                     return Err(fatal("Only one 'attr:' specification is allowed.".into()));
                 }
                 magic.attr = true;
-                wants = Some(parse_attr_body(&n[5..])?);
+                wants = Some(parse_attr_body(
+                    n.strip_prefix(b"attr:").unwrap_or_default(),
+                )?);
             }
             n if n.starts_with(b"prefix:") => {
                 return Err(PathspecError::Unsupported(
@@ -706,14 +738,14 @@ fn parse_magic(arg: &[u8]) -> Result<(MagicSet, Option<Wants>, &[u8]), PathspecE
             lossy(arg)
         )));
     }
-    Ok((magic, wants, &arg[at + 1..]))
+    Ok((magic, wants, arg.get(at + 1..).unwrap_or_default()))
 }
 
 /// The length of an `attr:` entry, which runs to the next `,` or `)` that is not backslash-escaped.
 fn attr_body_len(from: &[u8]) -> Result<usize, PathspecError> {
     let mut i = 0;
-    while i < from.len() && from[i] != b',' && from[i] != b')' {
-        if from[i] == b'\\' {
+    while let Some(&c) = from.get(i).filter(|c| **c != b',' && **c != b')') {
+        if c == b'\\' {
             if i + 1 == from.len() {
                 return Err(escape_last());
             }
@@ -730,7 +762,7 @@ fn escape_last() -> PathspecError {
 
 fn attr_name_valid(name: &[u8]) -> bool {
     !name.is_empty()
-        && name[0] != b'-'
+        && name.first() != Some(&b'-')
         && name
             .iter()
             .all(|b| b.is_ascii_alphanumeric() || b"-._".contains(b))
@@ -747,13 +779,19 @@ fn parse_attr_body(body: &[u8]) -> Result<Wants, PathspecError> {
     }
     let mut wants = Vec::new();
     for word in words {
-        let (name, want) = match word[0] {
-            b'!' => (&word[1..], AttrWant::Unspecified),
-            b'-' => (&word[1..], AttrWant::Unset),
-            _ => match word.iter().position(|b| *b == b'=') {
-                Some(eq) => (&word[..eq], AttrWant::Value(attr_value(&word[eq + 1..])?)),
-                None => (word, AttrWant::Set),
-            },
+        let eq = word
+            .iter()
+            .position(|b| *b == b'=')
+            .and_then(|eq| word.split_at_checked(eq));
+        let (name, want) = if let Some(name) = word.strip_prefix(b"!") {
+            (name, AttrWant::Unspecified)
+        } else if let Some(name) = word.strip_prefix(b"-") {
+            (name, AttrWant::Unset)
+        } else if let Some((name, value)) = eq {
+            let value = value.get(1..).unwrap_or_default();
+            (name, AttrWant::Value(attr_value(value)?))
+        } else {
+            (word, AttrWant::Set)
         };
         if !attr_name_valid(name) {
             return Err(fatal(format!("invalid attribute name {}", lossy(name))));
@@ -1148,5 +1186,33 @@ mod tests {
         assert!(s.may_contain(b"anywhere"), "`**` leads everywhere");
         let t = spec(&["src/deep/mod.rs", "lib/*.c"]);
         assert!(!t.may_contain(b"docs") && !t.may_contain(b"src/other"));
+    }
+
+    #[test]
+    fn every_prefix_of_magic_parses_without_panicking() {
+        for arg in [
+            ":(top,icase,attr:a=b\\,c !d -e)dir/*.c",
+            ":/!x",
+            ":(glob,icase)**/y",
+            "../a/[b",
+        ] {
+            for n in 0..=arg.len() {
+                if let Ok(s) = parse_in(&[&arg[..n]], "sub/") {
+                    let _ = s.matches(b"sub/dir/x.c");
+                    let _ = s.may_contain(b"sub");
+                    let _ = s.glob_leads_into(b"sub/dir");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn item_queries_past_the_last_pathspec_are_empty() {
+        let s = spec(&["a"]);
+        assert!(
+            s.original(5).is_empty() && s.item_path(5).is_empty() && s.item_literal(5).is_empty()
+        );
+        assert!(s.item_form(5).is_empty() && !s.item_has_attr(5) && !s.item_is_pattern(5));
+        assert_eq!(s.item_match(5, b"a"), None);
     }
 }

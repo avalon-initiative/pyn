@@ -95,6 +95,14 @@ impl ObjectId {
         }
     }
 
+    /// The all-zero id git uses for "no object" in ref updates and reflogs.
+    pub fn zero(algorithm: Algorithm) -> Self {
+        Self {
+            algorithm,
+            bytes: [0; 32],
+        }
+    }
+
     pub fn from_hex(algorithm: Algorithm, hex: &str) -> Result<Self, Error> {
         let raw = hex::decode(hex).map_err(|e| Error::InvalidId(e.to_string()))?;
         Self::from_bytes(algorithm, &raw)

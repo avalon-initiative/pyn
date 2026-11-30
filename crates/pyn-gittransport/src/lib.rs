@@ -2,6 +2,17 @@
 //! git's credential flow, and the glue that moves objects between a repository and a remote.
 //! Only `ssh` and the credential helpers a user's own configuration names are ever run.
 
+#![warn(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap
+)]
+
 mod connect;
 pub mod credential;
 mod env;

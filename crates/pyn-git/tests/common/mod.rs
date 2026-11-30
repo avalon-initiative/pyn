@@ -99,6 +99,6 @@ pub fn write_boundary_pack(objects: &Path, algorithm: Algorithm) -> Vec<ObjectId
     fs::create_dir_all(&dir).unwrap();
     let name = format!("pack-{}", summary.checksum.to_hex());
     fs::write(dir.join(format!("{name}.pack")), bytes).unwrap();
-    fs::write(dir.join(format!("{name}.idx")), summary.index()).unwrap();
+    fs::write(dir.join(format!("{name}.idx")), summary.index().unwrap()).unwrap();
     ids
 }

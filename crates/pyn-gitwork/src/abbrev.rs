@@ -14,20 +14,22 @@ impl Abbreviations {
     /// The shortest unique prefix at least as long as the selected minimum.
     pub fn short(&self, id: &ObjectId) -> String {
         let hex = id.to_hex();
-        hex[..self.objects.abbreviation_len(id, self.len)].to_string()
+        let len = self.objects.abbreviation_len(id, self.len);
+        hex.get(..len).unwrap_or(&hex).to_string()
     }
 
     /// The null sentinel is abbreviated against the same object ids as real objects.
     pub fn short_null(&self) -> String {
-        let algorithm = self.objects.algorithm();
-        let id = ObjectId::from_bytes(algorithm, &[0; 32][..algorithm.digest_len()])
-            .expect("the repository's digest width");
-        self.short(&id)
+        self.short(&ObjectId::zero(self.objects.algorithm()))
     }
 
-    /// Abbreviates a normalized lowercase ASCII hex id at the repository's full hash width (40 or 64 digits).
+    /// Abbreviates a normalized lowercase ASCII hex id at the repository's full hash width (40 or 64 digits);
+    /// anything else comes back unchanged.
     pub fn short_hex(&self, hex: &str) -> String {
-        self.short(&ObjectId::from_hex(self.objects.algorithm(), hex).expect("a full object id"))
+        match ObjectId::from_hex(self.objects.algorithm(), hex) {
+            Ok(id) => self.short(&id),
+            Err(_) => hex.to_owned(),
+        }
     }
 }
 
@@ -53,7 +55,7 @@ fn configured_length(value: &str, hex: usize) -> Result<usize> {
         .and_then(|n| n.checked_mul(multiplier))
         .filter(|n| (4..=i32::MAX as u64).contains(n))
         .ok_or_else(|| Error::Invalid(format!("invalid core.abbrev: {value}")))?;
-    Ok(len.min(hex as u64) as usize)
+    Ok(usize::try_from(len).map_or(hex, |len| len.min(hex)))
 }
 
 impl Repo {

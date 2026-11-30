@@ -352,11 +352,13 @@ impl Conversion {
             return data;
         }
         let mut out = Vec::with_capacity(data.len() + stats.lonelf);
-        for (i, b) in data.iter().enumerate() {
-            if *b == b'\n' && (i == 0 || data[i - 1] != b'\r') {
+        let mut prev = None;
+        for &b in data.iter() {
+            if b == b'\n' && prev != Some(b'\r') {
                 out.push(b'\r');
             }
-            out.push(*b);
+            out.push(b);
+            prev = Some(b);
         }
         Cow::Owned(out)
     }
@@ -413,8 +415,7 @@ impl Stats {
     fn gather(data: &[u8]) -> Self {
         let mut s = Self::default();
         let mut i = 0;
-        while i < data.len() {
-            let c = data[i];
+        while let Some(&c) = data.get(i) {
             i += 1;
             match c {
                 b'\r' => {
@@ -437,7 +438,7 @@ impl Stats {
             }
         }
         if data.last() == Some(&0x1a) {
-            s.nonprintable -= 1;
+            s.nonprintable = s.nonprintable.saturating_sub(1);
         }
         s
     }
@@ -447,56 +448,56 @@ impl Stats {
     }
 }
 
-fn find(data: &[u8], from: usize, byte: u8) -> Option<usize> {
-    data[from..]
-        .iter()
-        .position(|b| *b == byte)
-        .map(|p| p + from)
+/// `data` split just after its first `byte`.
+fn split_after(data: &[u8], byte: u8) -> Option<(&[u8], &[u8])> {
+    data.split_at_checked(data.iter().position(|b| *b == byte)? + 1)
+}
+
+/// The body of a `Id:...$` keyword at the start of `data` (no newline in it) and the rest from its closing `$`.
+fn expanded_id(data: &[u8]) -> Option<(&[u8], &[u8])> {
+    let body = data.strip_prefix(b"Id:")?;
+    let (inner, rest) = body.split_at_checked(body.iter().position(|b| *b == b'$')?)?;
+    (!inner.contains(&b'\n')).then_some((inner, rest))
 }
 
 fn ident_to_git(data: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(data.len());
-    let mut at = 0;
+    let mut rest = data;
     let mut changed = false;
-    while let Some(d) = find(data, at, b'$') {
-        out.extend_from_slice(&data[at..=d]);
-        at = d + 1;
-        if data[at..].starts_with(b"Id:")
-            && let Some(end) = find(data, at + 3, b'$')
-            && !data[at + 3..end].contains(&b'\n')
-        {
+    while let Some((head, tail)) = split_after(rest, b'$') {
+        out.extend_from_slice(head);
+        rest = tail;
+        if let Some((_, from_dollar)) = expanded_id(rest) {
             out.extend_from_slice(b"Id");
-            at = end;
+            rest = from_dollar;
             changed = true;
         }
     }
-    out.extend_from_slice(&data[at..]);
+    out.extend_from_slice(rest);
     changed.then_some(out)
 }
 
 fn ident_to_worktree(algorithm: Algorithm, data: &[u8]) -> Option<Vec<u8>> {
     let id = hash_object(algorithm, Kind::Blob, data).ok()?.to_hex();
     let mut out = Vec::with_capacity(data.len() + 48);
-    let mut at = 0;
+    let mut rest = data;
     let mut changed = false;
-    while let Some(d) = find(data, at, b'$') {
-        out.extend_from_slice(&data[at..=d]);
-        at = d + 1;
-        let rest = &data[at..];
-        if rest.starts_with(b"Id$") {
-            at += 3;
-        } else if rest.starts_with(b"Id:")
-            && let Some(end) = find(data, at + 3, b'$')
-            && !data[at + 3..end].contains(&b'\n')
+    while let Some((head, tail)) = split_after(rest, b'$') {
+        out.extend_from_slice(head);
+        rest = tail;
+        if let Some(after) = rest.strip_prefix(b"Id$") {
+            rest = after;
+        } else if let Some((_, from_dollar)) = expanded_id(rest)
+            && let Some(after) = from_dollar.get(1..)
         {
-            at = end + 1;
+            rest = after;
         } else {
             continue;
         }
         out.extend_from_slice(format!("Id: {id} $").as_bytes());
         changed = true;
     }
-    out.extend_from_slice(&data[at..]);
+    out.extend_from_slice(rest);
     changed.then_some(out)
 }
 
@@ -611,5 +612,15 @@ mod tests {
         let err = c.to_git(b"f", b"a\n", &opts).err().unwrap();
         assert!(err.to_string().starts_with("LF would be replaced by CRLF"));
         assert!(c.to_git(b"f", b"a\r\n", &opts).is_ok());
+    }
+
+    #[test]
+    fn every_prefix_of_ident_keywords_converts_without_panicking() {
+        let text = b"a $Id: 1234 $ b $Id$ c $Id:\n$ $";
+        for n in 0..=text.len() {
+            let _ = ident_to_git(&text[..n]);
+            let _ = ident_to_worktree(Algorithm::Sha1, &text[..n]);
+        }
+        assert_eq!(ident_to_git(text).unwrap(), b"a $Id$ b $Id$ c $Id:\n$ $");
     }
 }

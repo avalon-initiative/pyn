@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use pyn_object::{Algorithm, ObjectId, Signature};
 
-use crate::error::{Result, corrupt, io_at};
+use crate::error::{Result, corrupt, invalid, io_at};
 use crate::refs::{RefStore, check_name};
 
 /// One line of a reflog: a ref moving from `old` to `new`, who did it and why.
@@ -44,23 +44,34 @@ impl ReflogEntry {
     fn parse(algorithm: Algorithm, line: &[u8]) -> Result<Self> {
         let bad = || corrupt("reflog", "malformed line");
         let hex_len = algorithm.digest_len() * 2;
-        let (head, message) = match line.iter().position(|b| *b == b'\t') {
-            Some(i) => (&line[..i], &line[i + 1..]),
-            None => (line, &line[line.len()..]),
+        let (head, message) = match line
+            .iter()
+            .position(|b| *b == b'\t')
+            .and_then(|i| line.split_at_checked(i))
+        {
+            Some((head, tab)) => (head, tab.get(1..).unwrap_or_default()),
+            None => (line, &b""[..]),
         };
         fn text(b: &[u8]) -> Result<&str> {
             std::str::from_utf8(b).map_err(|_| corrupt("reflog", "malformed line"))
         }
-        if head.len() < 2 * hex_len + 2 {
-            return Err(bad());
-        }
-        let old = ObjectId::from_hex(algorithm, text(&head[..hex_len])?).map_err(|_| bad())?;
-        let new = ObjectId::from_hex(algorithm, text(&head[hex_len + 1..2 * hex_len + 1])?)
+        let field = |range: std::ops::Range<usize>| head.get(range).ok_or_else(bad);
+        let old = ObjectId::from_hex(algorithm, text(field(0..hex_len)?)?).map_err(|_| bad())?;
+        let new = ObjectId::from_hex(algorithm, text(field(hex_len + 1..2 * hex_len + 1)?)?)
             .map_err(|_| bad())?;
-        let who = &head[2 * hex_len + 2..];
-        let gt = who.iter().rposition(|b| *b == b'>').ok_or_else(bad)?;
-        let lt = who[..gt].iter().position(|b| *b == b'<').ok_or_else(bad)?;
-        let tail = text(&who[gt + 1..])?.trim();
+        let who = head.get(2 * hex_len + 2..).ok_or_else(bad)?;
+        let (ident, tail) = who
+            .iter()
+            .rposition(|b| *b == b'>')
+            .and_then(|gt| who.split_at_checked(gt))
+            .ok_or_else(bad)?;
+        let (name, email) = ident
+            .iter()
+            .position(|b| *b == b'<')
+            .and_then(|lt| ident.split_at_checked(lt))
+            .ok_or_else(bad)?;
+        let email = email.get(1..).unwrap_or_default();
+        let tail = text(tail.get(1..).unwrap_or_default())?.trim();
         let (time, zone) = tail.split_once(' ').ok_or_else(bad)?;
         let sign = match zone.as_bytes().first() {
             Some(b'+') => 1,
@@ -70,14 +81,16 @@ impl ReflogEntry {
         if zone.len() != 5 {
             return Err(bad());
         }
-        let hours: i32 = zone[1..3].parse().map_err(|_| bad())?;
-        let minutes: i32 = zone[3..5].parse().map_err(|_| bad())?;
+        let digits = |r: std::ops::Range<usize>| -> Result<i32> {
+            zone.get(r).and_then(|d| d.parse().ok()).ok_or_else(bad)
+        };
+        let (hours, minutes) = (digits(1..3)?, digits(3..5)?);
         Ok(Self {
             old,
             new,
             who: Signature {
-                name: who[..lt].strip_suffix(b" ").unwrap_or(&who[..lt]).to_vec(),
-                email: who[lt + 1..gt].to_vec(),
+                name: name.strip_suffix(b" ").unwrap_or(name).to_vec(),
+                email: email.to_vec(),
                 time: time.parse().map_err(|_| bad())?,
                 offset_minutes: sign * (hours * 60 + minutes),
             },
@@ -103,7 +116,7 @@ impl RefStore {
         if !path.is_file() && !create {
             return Ok(false);
         }
-        let parent = path.parent().expect("reflog path has a parent");
+        let parent = path.parent().ok_or_else(|| invalid("reflog", name))?;
         fs::create_dir_all(parent).map_err(io_at(parent))?;
         let mut file = OpenOptions::new()
             .create(true)
@@ -188,6 +201,38 @@ impl RefStore {
     fn prune_log_dirs(&self, name: &str) {
         if let Some(parent) = self.reflog_path(name).parent() {
             self.prune_empty_dirs(&self.dir_for(name).join("logs/refs"), parent);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LINE: &str = "1111111111111111111111111111111111111111 2222222222222222222222222222222222222222 \
+                        A U Thor <a@example.com> 1700000000 +0130\tcommit: \u{e9}t\u{e9}";
+
+    #[test]
+    fn parses_a_line() {
+        let e = ReflogEntry::parse(Algorithm::Sha1, LINE.as_bytes()).unwrap();
+        assert_eq!(
+            (e.who.name.as_slice(), e.who.email.as_slice()),
+            (&b"A U Thor"[..], &b"a@example.com"[..])
+        );
+        assert_eq!((e.who.time, e.who.offset_minutes), (1_700_000_000, 90));
+        assert_eq!(e.message, "commit: \u{e9}t\u{e9}");
+    }
+
+    #[test]
+    fn a_zone_with_a_multibyte_character_is_an_error() {
+        let line = LINE.replace("+0130", "+1\u{e9}2");
+        assert!(ReflogEntry::parse(Algorithm::Sha1, line.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn every_prefix_parses_or_fails_without_panicking() {
+        for n in 0..LINE.len() {
+            let _ = ReflogEntry::parse(Algorithm::Sha1, &LINE.as_bytes()[..n]);
         }
     }
 }

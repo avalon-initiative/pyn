@@ -149,11 +149,12 @@ impl Bundle {
             if n == 0 {
                 break;
             }
-            tail.extend_from_slice(&buf[..n]);
-            if tail.len() > digest {
-                let keep = tail.len() - digest;
-                sum.update(&tail[..keep]);
-                tail.drain(..keep);
+            tail.extend_from_slice(
+                buf.get(..n)
+                    .ok_or_else(|| invalid("bundle", "a read overran its buffer"))?,
+            );
+            if let Some(keep) = tail.len().checked_sub(digest).filter(|k| *k > 0) {
+                sum.update(tail.drain(..keep).as_slice());
             }
         }
         if tail.len() != digest {

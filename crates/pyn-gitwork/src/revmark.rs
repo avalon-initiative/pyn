@@ -116,11 +116,14 @@ impl Repo {
         if log.is_empty() {
             return Err(Error::Revision(format!("log for '{shown}' is empty")));
         }
-        if n < log.len() {
-            return Ok(log[log.len() - 1 - n].new);
+        if let Some(line) = log.iter().rev().nth(n) {
+            return Ok(line.new);
         }
-        if n == log.len() && !is_zero(&log[0].old) {
-            return Ok(log[0].old);
+        if n == log.len()
+            && let Some(first) = log.first()
+            && !is_zero(&first.old)
+        {
+            return Ok(first.old);
         }
         Err(Error::Revision(format!(
             "log for '{shown}' only has {} entries",

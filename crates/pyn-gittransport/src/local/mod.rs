@@ -124,7 +124,7 @@ pub(crate) fn parse_id(algorithm: Algorithm, hex: &str) -> crate::Result<ObjectI
 }
 
 pub(crate) fn zero_id(algorithm: Algorithm) -> ObjectId {
-    ObjectId::from_bytes(algorithm, &vec![0; algorithm.digest_len()]).expect("digest length")
+    ObjectId::zero(algorithm)
 }
 
 /// Config that hides refs from a client, which these exchanges do not honour.
@@ -174,9 +174,9 @@ impl<W: Write> BandWriter<W> {
 
 impl<W: Write> Write for BandWriter<W> {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        let room = BAND_DATA - self.buf.len();
+        let room = BAND_DATA.saturating_sub(self.buf.len());
         let take = room.min(data.len());
-        self.buf.extend_from_slice(&data[..take]);
+        self.buf.extend(data.iter().take(take));
         if self.buf.len() == BAND_DATA {
             self.emit()?;
         }

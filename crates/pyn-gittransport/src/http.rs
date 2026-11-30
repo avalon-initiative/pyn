@@ -2,7 +2,7 @@
 
 use std::io::{self, Cursor, Read};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use pyn_git::Config;
@@ -216,7 +216,10 @@ impl Shared {
     /// The next credential to try after a 401 from `url`, rejecting the one that just failed.
     fn after_401(&self, resp: &Response, base: &Url, failed: Option<Auth>) -> Result<Auth> {
         if let Some(a) = &failed {
-            self.flow.lock().expect("flow").reject(&a.offer, base);
+            self.flow
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .reject(&a.offer, base);
         }
         let challenge = resp
             .headers()
@@ -235,7 +238,11 @@ impl Shared {
                 redact_text(&challenge.join(", "))
             )));
         }
-        let next = self.flow.lock().expect("flow").next(base)?;
+        let next = self
+            .flow
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .next(base)?;
         match next {
             Some(offer) => Ok(Auth {
                 offer,
@@ -246,9 +253,12 @@ impl Shared {
     }
 
     fn approve(&self, auth: &Option<Auth>, url: &Url) {
-        *self.accepted.lock().expect("accepted") = auth.clone();
+        *self.accepted.lock().unwrap_or_else(PoisonError::into_inner) = auth.clone();
         if let Some(a) = auth {
-            self.flow.lock().expect("flow").approve(&a.offer, url);
+            self.flow
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .approve(&a.offer, url);
         }
     }
 }
@@ -260,7 +270,7 @@ impl Transport for HttpTransport {
         let mut auth: Option<Auth> = sh
             .accepted
             .lock()
-            .expect("accepted")
+            .unwrap_or_else(PoisonError::into_inner)
             .clone()
             .filter(|a| a.origin == origin(&base));
         let mut redirects = 0;
@@ -498,7 +508,7 @@ impl HttpSession {
                 self.shared
                     .flow
                     .lock()
-                    .expect("flow")
+                    .unwrap_or_else(PoisonError::into_inner)
                     .reject(&a.offer, &url);
             }
             return Err(WireError::Auth(format!(

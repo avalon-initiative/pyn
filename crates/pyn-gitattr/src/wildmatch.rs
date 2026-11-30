@@ -43,48 +43,42 @@ impl<'a> Matcher<'a> {
 
     fn walk(&mut self, mut pi: usize, mut t: &[u8]) -> Outcome {
         let p = self.p;
-        while pi < p.len() {
+        while let Some(&pc) = p.get(pi) {
             self.steps += 1;
-            if t.is_empty() && p[pi] != b'*' {
-                return Outcome::AbortAll;
+            if pc == b'*' {
+                return self.star(pi, t);
             }
-            match p[pi] {
-                b'*' => return self.star(pi, t),
+            let Some((&tc, rest)) = t.split_first() else {
+                return Outcome::AbortAll;
+            };
+            match pc {
                 b'?' => {
-                    if self.pathname && t[0] == b'/' {
+                    if self.pathname && tc == b'/' {
                         return Outcome::NoMatch;
                     }
-                    t = &t[1..];
                     pi += 1;
                 }
                 b'[' => {
                     let Some((end, class)) = parse_class(p, pi) else {
                         return Outcome::AbortAll;
                     };
-                    if (self.pathname && t[0] == b'/') || !class.matches(t[0], self.fold) {
+                    if (self.pathname && tc == b'/') || !class.matches(tc, self.fold) {
                         return Outcome::NoMatch;
                     }
-                    t = &t[1..];
                     pi = end;
                 }
-                b'\\' => {
-                    pi += 1;
-                    match p.get(pi) {
-                        Some(a) if *a == self.case(t[0]) => {
-                            pi += 1;
-                            t = &t[1..];
-                        }
-                        _ => return Outcome::NoMatch,
-                    }
-                }
+                b'\\' => match p.get(pi + 1) {
+                    Some(a) if *a == self.case(tc) => pi += 2,
+                    _ => return Outcome::NoMatch,
+                },
                 c => {
-                    if self.case(c) != self.case(t[0]) {
+                    if self.case(c) != self.case(tc) {
                         return Outcome::NoMatch;
                     }
                     pi += 1;
-                    t = &t[1..];
                 }
             }
+            t = rest;
         }
         if t.is_empty() {
             Outcome::Match
@@ -104,9 +98,12 @@ impl<'a> Matcher<'a> {
             end += 1;
         }
         let double = end - at >= 2;
-        let after_slash = at == 0 || p[at - 1] == b'/';
+        let after_slash = at
+            .checked_sub(1)
+            .and_then(|i| p.get(i))
+            .is_none_or(|c| *c == b'/');
         let mut match_slash = !self.pathname;
-        if double && self.pathname && after_slash && (end == p.len() || p[end] == b'/') {
+        if double && self.pathname && after_slash && matches!(p.get(end), None | Some(b'/')) {
             if end == p.len() {
                 return Outcome::Match;
             }
@@ -123,22 +120,22 @@ impl<'a> Matcher<'a> {
             };
         }
         let mut t = t;
-        if !match_slash && p[end] == b'/' {
-            match t.iter().position(|c| *c == b'/') {
-                Some(i) => t = &t[i..],
+        if !match_slash && p.get(end) == Some(&b'/') {
+            match t.iter().position(|c| *c == b'/').and_then(|i| t.get(i..)) {
+                Some(rest) => t = rest,
                 None => return Outcome::NoMatch,
             }
         }
-        while !t.is_empty() {
+        while let Some((&c, rest)) = t.split_first() {
             let r = self.nested(end, t);
             if r != Outcome::NoMatch {
                 if !match_slash || r != Outcome::AbortToStarStar {
                     return r;
                 }
-            } else if !match_slash && t[0] == b'/' {
+            } else if !match_slash && c == b'/' {
                 return Outcome::AbortToStarStar;
             }
-            t = &t[1..];
+            t = rest;
         }
         Outcome::AbortAll
     }
@@ -223,9 +220,10 @@ fn parse_class(p: &[u8], at: usize) -> Option<(usize, Class)> {
         }
         first = false;
         if c == b'[' && p.get(i + 1) == Some(&b':') {
-            let close = p[i + 2..].windows(2).position(|w| w == b":]");
+            let inner = p.get(i + 2..).unwrap_or_default();
+            let close = inner.windows(2).position(|w| w == b":]");
             if let Some(len) = close {
-                let name = std::str::from_utf8(&p[i + 2..i + 2 + len]).unwrap_or("");
+                let name = std::str::from_utf8(inner.get(..len).unwrap_or_default()).unwrap_or("");
                 if let Some(n) = NAMES.iter().find(|n| **n == name) {
                     items.push(Item::Named(n));
                     i += len + 4;
@@ -242,7 +240,7 @@ fn parse_class(p: &[u8], at: usize) -> Option<(usize, Class)> {
         i += 1;
         if p.get(i) == Some(&b'-') && p.get(i + 1).is_some_and(|n| *n != b']') {
             i += 1;
-            let mut hi = p[i];
+            let mut hi = *p.get(i)?;
             if hi == b'\\' {
                 i += 1;
                 hi = *p.get(i)?;
@@ -332,5 +330,22 @@ mod tests {
         assert!(path(r"\*.txt", "*.txt") && !path(r"\*.txt", "a.txt"));
         assert!(path(r"\#file", "#file") && path(r"a\ b", "a b"));
         assert!(!path(r"a\", "a"));
+    }
+
+    #[test]
+    fn every_prefix_of_a_pattern_matches_without_panicking() {
+        for p in [
+            "a/**/b*[!x-z]?\\",
+            "[[:alpha:]-]*/[\\]]x",
+            "**/*.[ch]",
+            "[[:",
+        ] {
+            for n in 0..=p.len() {
+                for t in ["a/b/bcq", "", "x/y]x", "dir/f.c", "["] {
+                    let _ = matches(&p.as_bytes()[..n], t.as_bytes(), true);
+                    let _ = matches_fold(&p.as_bytes()[..n], t.as_bytes(), false, true);
+                }
+            }
+        }
     }
 }

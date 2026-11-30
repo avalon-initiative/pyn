@@ -3,7 +3,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
@@ -135,7 +135,7 @@ impl ObjectDb {
             return Ok(());
         };
         let missing: Vec<ObjectId> = {
-            let failed = p.failed.lock().expect("failed lock");
+            let failed = p.failed.lock().unwrap_or_else(PoisonError::into_inner);
             let mut seen = HashSet::new();
             ids.iter()
                 .filter(|i| seen.insert(**i) && !failed.contains(i))
@@ -152,7 +152,7 @@ impl ObjectDb {
         };
         FETCHING.with(|f| f.set(false));
         self.rescan_packs()?;
-        let mut failed = p.failed.lock().expect("failed lock");
+        let mut failed = p.failed.lock().unwrap_or_else(PoisonError::into_inner);
         for id in &missing {
             if !self.has_local(id) {
                 failed.insert(*id);
@@ -167,11 +167,14 @@ impl ObjectDb {
 
     /// Commits whose parents are treated as absent (a shallow repository's boundary).
     pub fn set_shallow(&self, ids: HashSet<ObjectId>) {
-        *self.shallow.write().expect("shallow lock") = Arc::new(ids);
+        *self.shallow.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(ids);
     }
 
     pub fn is_shallow(&self, id: &ObjectId) -> bool {
-        self.shallow.read().expect("shallow lock").contains(id)
+        self.shallow
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(id)
     }
 
     pub(crate) fn alternates_list(&self) -> &[ObjectDb] {
@@ -183,7 +186,10 @@ impl ObjectDb {
     }
 
     pub fn packs(&self) -> Vec<Arc<Pack>> {
-        self.packs.read().expect("pack list lock").clone()
+        self.packs
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Object ids in this store and its recursive alternates, without duplicates.
@@ -202,10 +208,10 @@ impl ObjectDb {
     fn collect_ids(&self, prefix: &str, found: &mut Vec<ObjectId>) -> Result<()> {
         self.rescan_packs()?;
         for pack in self.packs() {
-            found.extend(pack.ids_with_prefix(prefix));
+            found.extend(pack.ids_with_prefix(prefix)?);
         }
-        let dirs: Vec<String> = if prefix.len() >= 2 {
-            vec![prefix[..2].to_string()]
+        let dirs: Vec<String> = if let Some(fanout) = prefix.get(..2) {
+            vec![fanout.to_string()]
         } else {
             (0..256).map(|n| format!("{n:02x}")).collect()
         };
@@ -303,7 +309,7 @@ impl ObjectDb {
             }
         }
         found.sort();
-        let mut packs = self.packs.write().expect("pack list lock");
+        let mut packs = self.packs.write().unwrap_or_else(PoisonError::into_inner);
         let known: HashSet<_> = packs.iter().map(|p| p.idx_path().to_path_buf()).collect();
         let mut added = false;
         for idx in found {
@@ -397,9 +403,13 @@ impl ObjectDb {
             }
         }
         let bad = || corrupt("loose object", format!("{id}: bad header"));
-        let sp = header.iter().position(|b| *b == b' ').ok_or_else(bad)?;
-        let kind = Kind::from_name(&header[..sp]).ok_or_else(bad)?;
-        let len: u64 = std::str::from_utf8(&header[sp + 1..])
+        let (name, size) = header
+            .iter()
+            .position(|b| *b == b' ')
+            .and_then(|sp| header.split_at_checked(sp))
+            .ok_or_else(bad)?;
+        let kind = Kind::from_name(name).ok_or_else(bad)?;
+        let len: u64 = std::str::from_utf8(size.get(1..).unwrap_or_default())
             .ok()
             .filter(|s| !s.starts_with('0') || *s == "0")
             .and_then(|s| s.parse().ok())
@@ -456,7 +466,9 @@ impl ObjectDb {
         mtime: Option<std::time::SystemTime>,
     ) -> Result<()> {
         let path = self.loose_path(id);
-        let parent = path.parent().expect("loose path has a parent");
+        let parent = path
+            .parent()
+            .ok_or_else(|| corrupt("loose object", format!("{id}: no folder")))?;
         fs::create_dir_all(parent).map_err(io_at(parent))?;
 
         static COUNTER: AtomicU64 = AtomicU64::new(0);

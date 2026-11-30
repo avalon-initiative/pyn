@@ -24,14 +24,22 @@ pub(crate) fn build_idx(
     algorithm: Algorithm,
     entries: &[PackIndexEntry],
     pack_checksum: &[u8],
-) -> Vec<u8> {
+) -> Result<Vec<u8>> {
     let mut sorted: Vec<&PackIndexEntry> = entries.iter().collect();
     sorted.sort_unstable_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
     let mut out = Vec::with_capacity(8 + 1024 + sorted.len() * (algorithm.digest_len() + 12));
     out.extend_from_slice(&IDX_MAGIC);
     let mut fanout = [0u32; 256];
     for e in &sorted {
-        fanout[usize::from(e.id.as_bytes()[0])] += 1;
+        if let Some(slot) =
+            e.id.as_bytes()
+                .first()
+                .and_then(|b| fanout.get_mut(usize::from(*b)))
+        {
+            *slot = slot
+                .checked_add(1)
+                .ok_or_else(|| invalid("pack index", "too many objects"))?;
+        }
     }
     let mut total = 0;
     for n in fanout {
@@ -46,11 +54,16 @@ pub(crate) fn build_idx(
     }
     let mut large = Vec::new();
     for e in &sorted {
-        if e.offset < 0x8000_0000 {
-            out.extend_from_slice(&(e.offset as u32).to_be_bytes());
-        } else {
-            out.extend_from_slice(&(0x8000_0000 | large.len() as u32).to_be_bytes());
-            large.push(e.offset);
+        match u32::try_from(e.offset).ok().filter(|o| *o < 0x8000_0000) {
+            Some(small) => out.extend_from_slice(&small.to_be_bytes()),
+            None => {
+                let slot = u32::try_from(large.len())
+                    .ok()
+                    .filter(|n| *n < 0x8000_0000)
+                    .ok_or_else(|| invalid("pack index", "too many large offsets"))?;
+                out.extend_from_slice(&(0x8000_0000 | slot).to_be_bytes());
+                large.push(e.offset);
+            }
         }
     }
     for o in large {
@@ -59,7 +72,7 @@ pub(crate) fn build_idx(
     out.extend_from_slice(pack_checksum);
     let sum = checksum(algorithm, &out);
     out.extend_from_slice(&sum);
-    out
+    Ok(out)
 }
 
 /// The encoded form of one pack entry; new storage forms (deltas) are new variants.
@@ -137,7 +150,7 @@ pub struct PackSummary {
 
 impl PackSummary {
     /// The version 2 `.idx` that matches the pack.
-    pub fn index(&self) -> Vec<u8> {
+    pub fn index(&self) -> Result<Vec<u8>> {
         build_idx(self.algorithm, &self.entries, self.checksum.as_bytes())
     }
 }
@@ -162,7 +175,7 @@ impl<W: Write> PackWriter<W> {
 
     /// Appends `entry` as object `id` and returns its offset in the pack. `id` is not re-hashed.
     pub fn add(&mut self, id: ObjectId, entry: PackEntry<'_>) -> Result<u64> {
-        if self.entries.len() as u32 >= self.expected {
+        if self.entries.len() >= self.expected as usize {
             return Err(invalid("pack", "more objects than the header declares"));
         }
         if id.algorithm() != self.algorithm {
@@ -204,7 +217,7 @@ impl<W: Write> PackWriter<W> {
     }
 
     pub fn finish(mut self) -> Result<PackSummary> {
-        if self.entries.len() as u32 != self.expected {
+        if self.entries.len() != self.expected as usize {
             return Err(invalid("pack", "fewer objects than the header declares"));
         }
         let sum = self.out.hasher.finish();
@@ -272,7 +285,7 @@ mod tests {
                 offset: 5 << 30,
             },
         ];
-        let idx = build_idx(Algorithm::Sha1, &entries, &[7; 20]);
+        let idx = build_idx(Algorithm::Sha1, &entries, &[7; 20]).unwrap();
         let fan = 8 + 256 * 4;
         assert_eq!(&idx[..8], &IDX_MAGIC);
         assert_eq!(&idx[8 + 255 * 4..fan], &2u32.to_be_bytes());

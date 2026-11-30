@@ -46,7 +46,7 @@ fn pack_and_database_prefixes_match_a_hex_filter() {
             let ids: Vec<_> = pack.ids().collect();
             for prefix in prefixes(&ids) {
                 assert_eq!(
-                    pack.ids_with_prefix(&prefix),
+                    pack.ids_with_prefix(&prefix).unwrap(),
                     expected(&ids, &prefix),
                     "{prefix}"
                 );
@@ -57,7 +57,7 @@ fn pack_and_database_prefixes_match_a_hex_filter() {
                 );
             }
             let too_long = format!("{}0", ids[0].to_hex());
-            assert!(pack.ids_with_prefix(&too_long).is_empty());
+            assert!(pack.ids_with_prefix(&too_long).unwrap().is_empty());
         }
     }
 }

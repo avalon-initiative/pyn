@@ -288,7 +288,15 @@ struct Out<'a>(&'a mut SshSession);
 impl Read for Out<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let s = &mut *self.0;
-        let n = s.stdout.as_mut().expect("open").read(buf)?;
+        let n = match s.stdout.as_mut() {
+            Some(out) => out.read(buf)?,
+            None => {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "the ssh connection closed",
+                ));
+            }
+        };
         if n == 0 && !buf.is_empty() {
             let status = s.child.wait()?;
             if !status.success() {
@@ -306,7 +314,9 @@ impl Session for SshSession {
 
     fn send(&mut self, body: &mut dyn Read) -> Result<()> {
         self.sent = true;
-        let stdin = self.stdin.as_mut().expect("open");
+        let Some(stdin) = self.stdin.as_mut() else {
+            return Err(self.closed().into());
+        };
         match io::copy(body, stdin).and_then(|_| stdin.flush()) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Err(self.closed().into()),

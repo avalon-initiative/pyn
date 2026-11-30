@@ -245,7 +245,7 @@ impl RefStore {
 
     fn write_ref(&self, name: &str, expect: Expect, content: String) -> Result<()> {
         let path = self.dir_for(name).join(name);
-        let parent = path.parent().expect("ref path has a parent");
+        let parent = path.parent().ok_or_else(|| invalid("ref name", name))?;
         fs::create_dir_all(parent).map_err(io_at(parent))?;
         let lock = lock_path(&path);
         let mut file = OpenOptions::new()
@@ -296,7 +296,7 @@ impl RefStore {
     pub fn delete(&self, name: &str, expect: Expect) -> Result<()> {
         check_name(name)?;
         let path = self.dir_for(name).join(name);
-        let parent = path.parent().expect("ref path has a parent");
+        let parent = path.parent().ok_or_else(|| invalid("ref name", name))?;
         fs::create_dir_all(parent).map_err(io_at(parent))?;
         let lock = lock_path(&path);
         OpenOptions::new()

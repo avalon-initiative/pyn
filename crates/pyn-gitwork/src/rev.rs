@@ -139,9 +139,9 @@ impl Repo {
                 Err(e) => return Some(Err(e.into())),
             }
         }
-        match commits.len() {
-            0 => None,
-            1 => Some(Ok(commits[0])),
+        match commits.as_slice() {
+            [] => None,
+            [one] => Some(Ok(*one)),
             _ => Some(Err(Error::Revision(format!(
                 "short object ID {prefix} is ambiguous"
             )))),

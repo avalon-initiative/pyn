@@ -2,6 +2,17 @@
 //! status. Apart from the filter drivers (which run the user's own commands) and the local LFS object store
 //! written by `filter=lfs`, nothing here writes to the repository or the work tree, and git is never invoked.
 
+#![warn(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap
+)]
+
 mod abbrev;
 mod convert;
 mod error;
