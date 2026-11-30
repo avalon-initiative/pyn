@@ -131,12 +131,16 @@ struct Entry {
     route: MethodRouter<AppState, Infallible>,
 }
 
-fn on<H, T>(method: Method, path: &'static str, reach: Reach, handler: H) -> Entry
+fn on<H, T>(
+    (method, filter): (Method, MethodFilter),
+    path: &'static str,
+    reach: Reach,
+    handler: H,
+) -> Entry
 where
     H: Handler<T, AppState>,
     T: 'static,
 {
-    let filter = MethodFilter::try_from(method.clone()).expect("a routable method");
     Entry {
         declaration: Declaration {
             method,
@@ -156,7 +160,7 @@ macro_rules! verbs {
             H: Handler<T, AppState>,
             T: 'static,
         {
-            on(Method::$method, path, reach, handler)
+            on((Method::$method, MethodFilter::$method), path, reach, handler)
         }
     )*};
 }
@@ -1419,8 +1423,8 @@ async fn enforce_access_mode(
 }
 
 pub(crate) fn routes(state: &AppState) -> Router<AppState> {
-    let mut paths: Vec<&'static str> = Vec::new();
-    let mut merged: HashMap<&'static str, MethodRouter<AppState, Infallible>> = HashMap::new();
+    let mut merged: Vec<(&'static str, MethodRouter<AppState, Infallible>)> = Vec::new();
+    let mut at: HashMap<&'static str, usize> = HashMap::new();
     for entry in table() {
         let path = entry.declaration.path;
         let reach = entry.declaration.reach;
@@ -1432,17 +1436,22 @@ pub(crate) fn routes(state: &AppState) -> Router<AppState> {
         } else {
             entry.route
         };
-        match merged.remove(path) {
-            Some(existing) => merged.insert(path, existing.merge(route)),
-            None => {
-                paths.push(path);
-                merged.insert(path, route)
+        match at.get(path).and_then(|&i| merged.get_mut(i)) {
+            Some((_, existing)) => {
+                let earlier = std::mem::take(existing);
+                *existing = earlier.merge(route);
             }
-        };
+            None => {
+                at.insert(path, merged.len());
+                merged.push((path, route));
+            }
+        }
     }
-    paths.into_iter().fold(Router::new(), |router, path| {
-        router.route(path, merged.remove(path).expect("merged above"))
-    })
+    merged
+        .into_iter()
+        .fold(Router::new(), |router, (path, route)| {
+            router.route(path, route)
+        })
 }
 
 /// The OpenAPI document with each operation's reach as `x-pyn-reach`.

@@ -154,7 +154,9 @@ fn s3_settings(
         if retries > u64::from(MAX_RETRIES) {
             return Err(format!("PYN_S3_MAX_RETRIES must be at most {MAX_RETRIES}"));
         }
-        settings.max_attempts = retries as u32 + 1;
+        settings.max_attempts = u32::try_from(retries)
+            .map_err(|_| format!("PYN_S3_MAX_RETRIES must be at most {MAX_RETRIES}"))?
+            .saturating_add(1);
     }
     Ok(settings)
 }

@@ -371,6 +371,17 @@ async fn a_wrong_offset_or_a_malformed_request_is_refused_and_changes_nothing() 
 }
 
 #[tokio::test]
+async fn an_offset_whose_end_overflows_is_refused_and_changes_nothing() {
+    let w = world().await;
+    let bytes = content(10);
+    let url = tus_url(&bytes);
+    create(&w, &w.bob, &bytes).await;
+    let r = patch(&w, &w.bob, &url, u64::MAX, &bytes).await;
+    assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(tus(&w, "HEAD", &url, &w.bob, &[]).await.offset(), 0);
+}
+
+#[tokio::test]
 async fn protocol_preconditions_are_enforced() {
     let w = world().await;
     let bytes = content(500);

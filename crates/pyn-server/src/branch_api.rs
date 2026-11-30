@@ -223,7 +223,7 @@ pub(crate) async fn compare(
         status,
         ahead: c.ahead,
         behind: c.behind,
-        max_commits: COMPARE_MAX_COMMITS as u32,
+        max_commits: u32::try_from(COMPARE_MAX_COMMITS).unwrap_or(u32::MAX),
         counts_capped: c.counts_capped,
         changes: c
             .changes
@@ -237,7 +237,7 @@ pub(crate) async fn compare(
                 },
             })
             .collect(),
-        max_changes: COMPARE_MAX_PATHS as u32,
+        max_changes: u32::try_from(COMPARE_MAX_PATHS).unwrap_or(u32::MAX),
         truncated: c.changes_truncated,
     }))
 }

@@ -196,9 +196,10 @@ impl RepoService {
     ) -> std::result::Result<TusAppended, TusError> {
         let now = self.clock.now();
         let lease = (now + Duration::minutes(TUS_APPEND_LEASE_MINUTES)).trunc_subsecs(6);
+        let end = offset.checked_add(len).ok_or(TusError::TooLong)?;
         match self
             .meta
-            .tus_claim(&self.repo, oid, by, offset..offset + len, now, lease)
+            .tus_claim(&self.repo, oid, by, offset..end, now, lease)
             .await?
         {
             TusClaim::Claimed(_) => {}

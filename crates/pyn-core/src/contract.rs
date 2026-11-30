@@ -6628,6 +6628,59 @@ pub async fn sessions_are_found_deleted_and_swept_when_expired(store: Access) {
     assert!(!store.delete_session("two").await.unwrap());
 }
 
+/// Day settings past the calendar saturate expiries at `DateTime::MAX_UTC`; a store keeps that value
+/// (to the microsecond, as Postgres does).
+pub async fn expiries_saturated_at_the_calendar_end_are_stored_and_still_live(store: Access) {
+    let end = chrono::DateTime::<Utc>::MAX_UTC;
+    let kept = |t: chrono::DateTime<Utc>| end - t < Duration::microseconds(1);
+    let acme = user("acme");
+    for name in ["alice", "bob"] {
+        store.create_user(&user(name), at(0)).await.unwrap();
+    }
+    store
+        .create_org(&acme, &user("alice"), at(1))
+        .await
+        .unwrap();
+    let session = SessionRecord {
+        id_hash: "forever".into(),
+        user: user("alice"),
+        csrf_token: "csrf".into(),
+        created_at: at(0),
+        expires_at: end,
+    };
+    store.create_session(session.clone()).await.unwrap();
+    store.delete_expired_sessions(at(10)).await.unwrap();
+    let got = store.get_session("forever").await.unwrap().unwrap();
+    assert!(kept(got.expires_at));
+    assert_eq!(got.user, session.user);
+
+    let invitation = OrgInvitation {
+        org: acme.clone(),
+        user: user("bob"),
+        role: OrgRole::Member,
+        invited_by: user("alice"),
+        created_at: at(2),
+        expires_at: end,
+    };
+    assert_eq!(
+        store.create_org_invitation(&invitation).await.unwrap(),
+        InvitationCreate::Created
+    );
+    assert!(
+        store
+            .take_expired_org_invitations(Some(&acme), None, at(30))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let got = store.org_invitations(&acme).await.unwrap();
+    assert_eq!(got.len(), 1);
+    assert!(
+        got.iter()
+            .all(|i| i.user == invitation.user && kept(i.expires_at))
+    );
+}
+
 pub async fn ssh_keys_are_unique_across_accounts_and_can_be_found_and_deleted(store: Access) {
     for u in ["alice", "bob"] {
         store.ensure_user(&user(u), at(0)).await.unwrap();
@@ -10099,6 +10152,7 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_password_change_mark_is_set_cleared_and_defaults_off);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; ssh_keys_are_unique_across_accounts_and_can_be_found_and_deleted);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; sessions_are_found_deleted_and_swept_when_expired);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; expiries_saturated_at_the_calendar_end_are_stored_and_still_live);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; repos_of_lists_a_users_roles_and_forgetting_a_repo_clears_its_access);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; self_registered_accounts_start_pending_and_keep_their_password);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; setup_runs_once_and_creates_the_administrator_with_its_settings);

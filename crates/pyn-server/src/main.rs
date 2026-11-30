@@ -1,3 +1,14 @@
+#![warn(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap
+)]
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -183,8 +194,10 @@ async fn healthcheck(addr: &str) -> anyhow::Result<()> {
 
 /// The first problem as the start-up failure, with a pointer when there are more.
 fn first_problem(problems: Vec<Problem>) -> anyhow::Error {
-    let more = problems.len() - 1;
-    let first = &problems[0].message;
+    let Some((first, rest)) = problems.split_first() else {
+        return anyhow::anyhow!("the settings are invalid");
+    };
+    let (first, more) = (&first.message, rest.len());
     if more == 0 {
         anyhow::anyhow!("{first}")
     } else {
@@ -296,7 +309,7 @@ async fn main() -> anyhow::Result<()> {
         return pyn_server::host_admin::run(command).await;
     }
     let Some(settings) = settings else {
-        unreachable!("a server start always has settings");
+        anyhow::bail!("a server start needs its settings");
     };
     for line in unknown_in_environment() {
         tracing::warn!("{line}");

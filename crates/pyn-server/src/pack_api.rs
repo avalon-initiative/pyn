@@ -301,7 +301,8 @@ pub(crate) async fn fetch_packed(
                 if found.total > pyn_chunk::SMALL_OBJECT as u64 {
                     continue;
                 }
-                let mut bytes = Vec::with_capacity(found.total as usize);
+                let mut bytes =
+                    Vec::with_capacity(usize::try_from(found.total).unwrap_or_default());
                 found
                     .reader
                     .read_to_end(&mut bytes)

@@ -202,7 +202,7 @@ pub(crate) async fn get_object(
     crate::content_type::harden(h);
     h.insert(
         axum::http::HeaderName::from_static(api::CONTENT_HASH_HEADER),
-        HeaderValue::from_str(&id.to_hex()).expect("hex is ASCII"),
+        crate::content_type::ascii_header(&id.to_hex()),
     );
     h.insert(
         axum::http::header::ACCEPT_RANGES,
@@ -210,7 +210,7 @@ pub(crate) async fn get_object(
     );
     h.insert(
         axum::http::header::CONTENT_LENGTH,
-        HeaderValue::from(found.range.end - found.range.start),
+        HeaderValue::from(found.range.end.saturating_sub(found.range.start)),
     );
     if range.is_some() {
         let content_range = format!(
@@ -221,7 +221,7 @@ pub(crate) async fn get_object(
         );
         h.insert(
             axum::http::header::CONTENT_RANGE,
-            HeaderValue::from_str(&content_range).expect("ASCII"),
+            crate::content_type::ascii_header(&content_range),
         );
     }
     Ok(res)

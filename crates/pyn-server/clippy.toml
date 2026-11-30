@@ -1,3 +1,8 @@
 disallowed-types = [
     { path = "axum::Json", reason = "use crate::json::Json, whose rejections carry the error body" },
 ]
+# This file replaces the workspace clippy.toml for the crate, so it repeats its test exemptions.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true

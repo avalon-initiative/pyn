@@ -166,7 +166,7 @@ pub(crate) async fn request_log(
         .scope(slot.clone(), next.run(request))
         .instrument(span.clone())
         .await;
-    let latency_ms = started.elapsed().as_millis() as u64;
+    let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     if config.access && !probe {
         let route = response.extensions_mut().remove::<RouteInfo>();
         let bytes = response.body().size_hint().exact();

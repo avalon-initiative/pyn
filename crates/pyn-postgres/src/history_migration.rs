@@ -7,6 +7,7 @@ use pyn_core::commit_record::{TreeChange, TreeEdit, commit_time, draft_commit};
 use pyn_core::{FileMode, ObjectId, Person, PynError, RepoPath, Result, UserId};
 use sqlx::Row;
 
+use crate::num::stored;
 use crate::{PgMetadataStore, db, insert_commit, object_id};
 
 // Arbitrary constant: concurrent starts take turns instead of migrating the same rows twice.
@@ -93,7 +94,13 @@ impl PgMetadataStore {
                     .map_err(db)?;
                     trees.insert(id, body);
                 }
-                insert_commit(&mut tx, &repo_id, g.seq as u64, &draft.record).await?;
+                insert_commit(
+                    &mut tx,
+                    &repo_id,
+                    stored(g.seq, "commit_no")?,
+                    &draft.record,
+                )
+                .await?;
                 for (path, id) in &g.rows {
                     sqlx::query(
                         "UPDATE revisions SET commit_id = $4 WHERE repo = $1 AND path = $2 AND id = $3",
@@ -155,7 +162,9 @@ async fn groups_of(
                 rows: Vec::new(),
             });
         }
-        let g = groups.last_mut().expect("just pushed");
+        let Some(g) = groups.last_mut() else {
+            continue;
+        };
         g.changes.push((path.clone(), r.get("content")));
         g.rows.push((path, r.get("id")));
     }

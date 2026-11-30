@@ -123,10 +123,12 @@ pub(crate) async fn org_audit(
         ..Default::default()
     };
     let mut events = s.access.org_audit(&who, &UserId::new(name), &query).await?;
-    let next_before = (events.len() > limit).then(|| {
+    let next_before = if events.len() > limit {
         events.truncate(limit);
-        events[limit - 1].id
-    });
+        events.last().map(|e| e.id)
+    } else {
+        None
+    };
     let mut entries: Vec<_> = events
         .into_iter()
         .map(|e| crate::audit_entry_dto(e, false))

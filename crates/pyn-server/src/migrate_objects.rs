@@ -195,8 +195,9 @@ async fn keying_of(
         if n == 0 {
             break;
         }
-        blob.update(&buf[..n]).map_err(|e| e.to_string())?;
-        raw.update(&buf[..n]).map_err(|e| e.to_string())?;
+        let chunk = buf.get(..n).ok_or("a read past its buffer")?;
+        blob.update(chunk).map_err(|e| e.to_string())?;
+        raw.update(chunk).map_err(|e| e.to_string())?;
     }
     if blob.finish().is_ok_and(|h| h == *id) {
         return Ok(Some((Keying::Blob { len: total }, total)));
@@ -224,7 +225,8 @@ async fn holds_intact(
         if n == 0 {
             break;
         }
-        if hasher.update(&buf[..n]).is_err() {
+        let chunk = buf.get(..n).ok_or("a read past its buffer")?;
+        if hasher.update(chunk).is_err() {
             return Ok(false);
         }
     }

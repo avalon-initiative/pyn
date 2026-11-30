@@ -101,7 +101,10 @@ async fn owner_identities(
             (owner, identity)
         })
         .collect();
-    Ok(owners.iter().map(|o| known[o].clone()).collect())
+    Ok(owners
+        .iter()
+        .map(|o| known.get(o).cloned().flatten())
+        .collect())
 }
 
 async fn info_with_owner(
@@ -178,7 +181,7 @@ fn icon_url(r: &RepoRecord) -> Option<String> {
         "/v1/repos/{}/{}/icon?v={}",
         r.owner,
         r.name,
-        &icon.content.to_hex()[..16]
+        crate::content_type::short_hex(&icon.content)
     ))
 }
 

@@ -448,19 +448,16 @@ impl<'a> Der<'a> {
             (usize::from(first), rest)
         } else {
             let n = usize::from(first & 0x7f);
-            if n == 0 || n > 4 || rest.len() < n {
+            if n == 0 || n > 4 {
                 return Err(Malformed);
             }
-            let len = rest[..n]
-                .iter()
-                .fold(0usize, |a, b| (a << 8) | usize::from(*b));
-            (len, &rest[n..])
+            let (bytes, rest) = rest.split_at_checked(n).ok_or(Malformed)?;
+            let len = bytes.iter().fold(0usize, |a, b| (a << 8) | usize::from(*b));
+            (len, rest)
         };
-        if rest.len() < len {
-            return Err(Malformed);
-        }
-        self.0 = &rest[len..];
-        Ok((tag, &rest[..len]))
+        let (content, rest) = rest.split_at_checked(len).ok_or(Malformed)?;
+        self.0 = rest;
+        Ok((tag, content))
     }
 
     fn expect(&mut self, tag: u8) -> Result<&'a [u8], Malformed> {
@@ -532,7 +529,10 @@ fn alt_names(value: &[u8]) -> Result<Vec<String>, Malformed> {
         match list.next()? {
             (0x82, dns) => names.push(text(dns)),
             (0x87, ip) => match ip.len() {
-                4 => names.push(Ipv4Addr::new(ip[0], ip[1], ip[2], ip[3]).to_string()),
+                4 => {
+                    let octets: [u8; 4] = ip.try_into().map_err(|_| Malformed)?;
+                    names.push(Ipv4Addr::from(octets).to_string());
+                }
                 16 => {
                     let octets: [u8; 16] = ip.try_into().map_err(|_| Malformed)?;
                     names.push(Ipv6Addr::from(octets).to_string());
@@ -580,18 +580,23 @@ fn time((tag, value): (u8, &[u8])) -> Result<DateTime<Utc>, Malformed> {
     };
     let (year, rest) = match (tag, value) {
         (0x17, v) if v.len() == 13 => {
-            let yy = digits(&v[..2])?;
-            (if yy >= 50 { 1900 + yy } else { 2000 + yy }, &v[2..])
+            let (yy, rest) = v.split_at_checked(2).ok_or(Malformed)?;
+            let yy = digits(yy)?;
+            (if yy >= 50 { 1900 + yy } else { 2000 + yy }, rest)
         }
-        (0x18, v) if v.len() == 15 => (digits(&v[..4])?, &v[4..]),
+        (0x18, v) if v.len() == 15 => {
+            let (yyyy, rest) = v.split_at_checked(4).ok_or(Malformed)?;
+            (digits(yyyy)?, rest)
+        }
         _ => return Err(Malformed),
     };
     if rest.last() != Some(&b'Z') {
         return Err(Malformed);
     }
-    let field = |i: usize| digits(&rest[i * 2..i * 2 + 2]);
+    let field = |i: usize| digits(rest.get(i * 2..i * 2 + 2).ok_or(Malformed)?);
     let (h, mi, sec) = (field(2)?, field(3)?, field(4)?);
-    NaiveDate::from_ymd_opt(year as i32, field(0)?, field(1)?)
+    let year = i32::try_from(year).map_err(|_| Malformed)?;
+    NaiveDate::from_ymd_opt(year, field(0)?, field(1)?)
         .and_then(|d| d.and_hms_opt(h, mi, sec))
         .map(|d| d.and_utc())
         .ok_or(Malformed)

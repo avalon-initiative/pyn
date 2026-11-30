@@ -239,6 +239,21 @@ pub(crate) fn harden(h: &mut HeaderMap) {
     );
 }
 
+/// A header value from text the server formats (hex ids, byte ranges, cookies it issued). Anything but visible
+/// ASCII and spaces is dropped first, so building it cannot fail.
+pub(crate) fn ascii_header(text: &str) -> HeaderValue {
+    let clean: String = text
+        .chars()
+        .filter(|c| *c == ' ' || c.is_ascii_graphic())
+        .collect();
+    HeaderValue::from_str(&clean).unwrap_or_else(|_| HeaderValue::from_static(""))
+}
+
+/// The first 16 hex digits of an id, as a cache-busting version in a URL.
+pub(crate) fn short_hex(id: &pyn_core::ObjectId) -> String {
+    id.to_hex().chars().take(16).collect()
+}
+
 /// `attachment` with the file's name, plain where it is safe ASCII and RFC 5987 encoded for the rest.
 pub(crate) fn attachment(path: &str) -> HeaderValue {
     let name = path.rsplit('/').next().unwrap_or(path);
@@ -252,15 +267,14 @@ pub(crate) fn attachment(path: &str) -> HeaderValue {
     let mut encoded = String::new();
     for b in name.bytes() {
         if b.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&b) {
-            encoded.push(b as char);
+            encoded.push(char::from(b));
         } else {
             encoded.push_str(&format!("%{b:02X}"));
         }
     }
-    HeaderValue::from_str(&format!(
+    ascii_header(&format!(
         "attachment; filename=\"{plain}\"; filename*=UTF-8''{encoded}"
     ))
-    .expect("only visible ASCII")
 }
 
 #[cfg(test)]

@@ -11,6 +11,7 @@ use pyn_core::{
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
+use crate::num::{column_i32, stored};
 use crate::{PgMetadataStore, db};
 
 const SUBSCRIPTION: &str =
@@ -48,7 +49,7 @@ fn delivery_from(row: &PgRow) -> Result<Delivery> {
         id: row.get("id"),
         subscription_id: row.get("subscription_id"),
         event_id: row.get("event_id"),
-        attempt_count: row.get::<i32, _>("attempt_count") as u32,
+        attempt_count: stored(row.get::<i32, _>("attempt_count"), "attempt_count")?,
         next_attempt_at: row.get("next_attempt_at"),
         claimed_until: row.get("claimed_until"),
         status: DeliveryStatus::from_str(row.get("status"))?,
@@ -277,7 +278,7 @@ impl WebhookStore for PgMetadataStore {
         .fetch_one(&mut *tx)
         .await
         .map_err(db)?;
-        if active as usize >= MAX_ACTIVE_SECRETS {
+        if stored::<_, usize>(active, "active secrets")? >= MAX_ACTIVE_SECRETS {
             return Err(PynError::InvalidRequest(format!(
                 "a webhook has at most {MAX_ACTIVE_SECRETS} active secrets; retire one first"
             )));
@@ -569,7 +570,7 @@ impl WebhookStore for PgMetadataStore {
             tx.rollback().await.map_err(db)?;
             return self.delivery_by_id(delivery_id).await;
         }
-        let attempt = attempts as u32 + 1;
+        let attempt = stored::<_, u32>(attempts, "attempt_count")?.saturating_add(1);
         let wait = retry_delay(attempt, jitter.unit());
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE webhook_deliveries SET attempt_count = $2, last_status_code = $3, last_error = $4,
@@ -581,7 +582,7 @@ impl WebhookStore for PgMetadataStore {
              WHERE id = $1::uuid RETURNING {DELIVERY}"
         )))
         .bind(delivery_id)
-        .bind(attempt as i32)
+        .bind(column_i32(attempt, "attempt")?)
         .bind(status_code)
         .bind(brief(error))
         .bind(wait.map(|w| w.num_milliseconds() as f64 / 1000.0))

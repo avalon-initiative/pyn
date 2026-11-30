@@ -1,5 +1,16 @@
 //! HTTP API over `pyn_core::RepoService`. Handlers translate; they hold no policy.
 
+#![warn(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap
+)]
+
 use std::sync::Arc;
 
 use axum::Router;
@@ -1491,7 +1502,8 @@ async fn assemble_object(
     RepoCaller { repo: open, .. }: RepoCaller,
     Json(req): Json<api::AssembleObjectRequest>,
 ) -> ApiResult<Json<api::PutObjectResponse>> {
-    if req.chunks.len() > (MAX_OBJECT_BYTES / pyn_chunk::MIN_CHUNK as u64) as usize + 1 {
+    let most = MAX_OBJECT_BYTES / u64::try_from(pyn_chunk::MIN_CHUNK).unwrap_or(1) + 1;
+    if u64::try_from(req.chunks.len()).unwrap_or(u64::MAX) > most {
         return Err(PynError::InvalidRequest("too many chunks".into()).into());
     }
     let chunks = req
@@ -1909,10 +1921,12 @@ async fn snapshot(
             file_mode: file_mode_dto(e.revision.file_mode),
         })
         .collect();
-    let next_after = (entries.len() > limit).then(|| {
+    let next_after = if entries.len() > limit {
         entries.truncate(limit);
-        entries[limit - 1].path.clone()
-    });
+        entries.last().map(|e| e.path.clone())
+    } else {
+        None
+    };
     Ok(Json(api::SnapshotPage {
         commit: snap.commit.map(|c| c.to_hex()),
         entries,
@@ -1960,10 +1974,12 @@ async fn list_files(
         .service
         .files_at(&at, after.as_ref(), limit + 1)
         .await?;
-    let next_after = (files.len() > limit).then(|| {
+    let next_after = if files.len() > limit {
         files.truncate(limit);
-        files[limit - 1].path.to_string()
-    });
+        files.last().map(|e| e.path.to_string())
+    } else {
+        None
+    };
     let mut entries: Vec<_> = files
         .into_iter()
         .map(|f| api::FileEntry {
@@ -2195,7 +2211,7 @@ async fn get_content(
     );
     h.insert(
         axum::http::HeaderName::from_static(api::CONTENT_HASH_HEADER),
-        HeaderValue::from_str(&rev.content.to_hex()).expect("hex is ASCII"),
+        content_type::ascii_header(&rev.content.to_hex()),
     );
     h.insert(
         axum::http::HeaderName::from_static(api::REF_KIND_HEADER),
@@ -2204,7 +2220,7 @@ async fn get_content(
     if let Some(commit) = at.commit {
         h.insert(
             axum::http::HeaderName::from_static(api::REF_COMMIT_HEADER),
-            HeaderValue::from_str(&commit.to_hex()).expect("hex is ASCII"),
+            content_type::ascii_header(&commit.to_hex()),
         );
     }
     h.insert(
@@ -2213,7 +2229,7 @@ async fn get_content(
     );
     h.insert(
         axum::http::header::CONTENT_LENGTH,
-        HeaderValue::from(found.range.end - found.range.start),
+        HeaderValue::from(found.range.end.saturating_sub(found.range.start)),
     );
     if range.is_some() {
         let content_range = format!(
@@ -2224,7 +2240,7 @@ async fn get_content(
         );
         h.insert(
             axum::http::header::CONTENT_RANGE,
-            HeaderValue::from_str(&content_range).expect("ASCII"),
+            content_type::ascii_header(&content_range),
         );
     }
     Ok(res)
@@ -2235,7 +2251,7 @@ pub(crate) fn range_not_satisfiable(total: u64) -> Response {
     *res.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
     res.headers_mut().insert(
         axum::http::header::CONTENT_RANGE,
-        HeaderValue::from_str(&format!("bytes */{total}")).expect("ASCII"),
+        content_type::ascii_header(&format!("bytes */{total}")),
     );
     res
 }
@@ -2400,9 +2416,11 @@ async fn get_policy(
                 api::PolicyPath {
                     path: path.to_string(),
                     mode: policy_mode(found.mode),
-                    rule: found.rule.map(|i| api::PolicyPathRule {
-                        index: i as u32,
-                        pattern: entries[i].pattern.clone(),
+                    rule: found.rule.and_then(|i| {
+                        Some(api::PolicyPathRule {
+                            index: u32::try_from(i).ok()?,
+                            pattern: entries.get(i)?.pattern.clone(),
+                        })
                     }),
                 }
             })
@@ -2441,10 +2459,12 @@ async fn audit(
         ..AuditQuery::default()
     };
     let mut events = repo.service.audit(&query).await?;
-    let next_before = (events.len() > limit).then(|| {
+    let next_before = if events.len() > limit {
         events.truncate(limit);
-        events[limit - 1].id
-    });
+        events.last().map(|e| e.id)
+    } else {
+        None
+    };
     let mut entries: Vec<_> = events
         .into_iter()
         .map(|e| audit_entry_dto(e, true))

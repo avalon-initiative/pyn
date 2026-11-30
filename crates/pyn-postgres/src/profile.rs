@@ -9,6 +9,7 @@ use sqlx::Row;
 use sqlx::postgres::{PgConnection, PgRow};
 
 use crate::access::account_from;
+use crate::num::column;
 use crate::{PgMetadataStore, db};
 
 impl PgMetadataStore {
@@ -155,7 +156,7 @@ impl PgMetadataStore {
         .bind(user.as_str())
         .bind(avatar.map(|a| a.content.to_hex()))
         .bind(avatar.map(|a| a.kind.media_type()))
-        .bind(avatar.map(|a| a.size as i64))
+        .bind(avatar.map(|a| column(a.size, "avatar size")).transpose()?)
         .bind(now)
         .execute(&self.pool)
         .await
@@ -272,7 +273,7 @@ impl PgMetadataStore {
         .bind(org.as_str())
         .bind(avatar.map(|a| a.content.to_hex()))
         .bind(avatar.map(|a| a.kind.media_type()))
-        .bind(avatar.map(|a| a.size as i64))
+        .bind(avatar.map(|a| column(a.size, "avatar size")).transpose()?)
         .bind(now)
         .execute(&self.pool)
         .await

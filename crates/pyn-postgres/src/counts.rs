@@ -3,6 +3,7 @@
 use pyn_core::{HeadCounts, ObjectId, PynError, RepoId, Result};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
+use crate::num::stored;
 use crate::{CHAIN, db};
 
 /// A commit's counts from its first parent's and the pointers it wrote; NULL when the parent is not counted.
@@ -92,8 +93,11 @@ pub(crate) async fn head_counts(
     .ok_or_else(|| PynError::CommitNotFound(commit.to_hex()))?;
     if let Some(files) = row.get::<Option<i64>, _>("file_count") {
         return Ok(HeadCounts {
-            files: files as u64,
-            exclusive_files: row.get::<Option<i64>, _>("exclusive_count").unwrap_or(0) as u64,
+            files: stored(files, "file_count")?,
+            exclusive_files: stored(
+                row.get::<Option<i64>, _>("exclusive_count").unwrap_or(0),
+                "exclusive_count",
+            )?,
             updated_at: row.get("newest_at"),
         });
     }
@@ -117,8 +121,8 @@ pub(crate) async fn head_counts(
     .await
     .map_err(db)?;
     Ok(HeadCounts {
-        files: row.get::<i64, _>("files") as u64,
-        exclusive_files: row.get::<i64, _>("exclusive") as u64,
+        files: stored(row.get::<i64, _>("files"), "files")?,
+        exclusive_files: stored(row.get::<i64, _>("exclusive"), "exclusive")?,
         updated_at: row.get("newest"),
     })
 }

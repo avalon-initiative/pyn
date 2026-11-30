@@ -12,6 +12,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, Postgres, Row, Transaction};
 
 use super::{PgMetadataStore, db, object_id};
+use crate::num::{column, column_i32, key, stored};
 
 const REVIEW_COLUMNS: &str = "id, number, reviewer, state, body, commit_id, submitted_at, dismissed_by, dismissed_at, dismissed_message";
 const THREAD_COLUMNS: &str = "id, number, path, side, line, commit_id, content, author, created_at, resolved_by, resolved_at";
@@ -32,8 +33,8 @@ fn review_from(row: &PgRow) -> Result<Review> {
         _ => None,
     };
     Ok(Review {
-        id: row.get::<i64, _>("id") as u64,
-        number: row.get::<i64, _>("number") as u64,
+        id: stored(row.get::<i64, _>("id"), "id")?,
+        number: stored(row.get::<i64, _>("number"), "number")?,
         reviewer: UserId::new(row.get::<String, _>("reviewer")),
         state: ReviewState::parse(&row.get::<String, _>("state"))?,
         body: row.get("body"),
@@ -52,11 +53,11 @@ fn thread_from(row: &PgRow) -> Result<ReviewThread> {
         _ => None,
     };
     Ok(ReviewThread {
-        id: row.get::<i64, _>("id") as u64,
-        number: row.get::<i64, _>("number") as u64,
+        id: stored(row.get::<i64, _>("id"), "id")?,
+        number: stored(row.get::<i64, _>("number"), "number")?,
         path: RepoPath::from_stored(row.get::<String, _>("path"))?,
         side: Side::parse(&row.get::<String, _>("side"))?,
-        line: row.get::<i32, _>("line") as u32,
+        line: stored(row.get::<i32, _>("line"), "line")?,
         commit: object_id(&row.get::<String, _>("commit_id"), "commit_id")?,
         content: object_id(&row.get::<String, _>("content"), "content")?,
         author: UserId::new(row.get::<String, _>("author")),
@@ -66,15 +67,18 @@ fn thread_from(row: &PgRow) -> Result<ReviewThread> {
     })
 }
 
-fn comment_from(row: &PgRow) -> ThreadComment {
-    ThreadComment {
-        id: row.get::<i64, _>("id") as u64,
-        thread: row.get::<i64, _>("thread") as u64,
+fn comment_from(row: &PgRow) -> Result<ThreadComment> {
+    Ok(ThreadComment {
+        id: stored(row.get::<i64, _>("id"), "id")?,
+        thread: stored(row.get::<i64, _>("thread"), "thread")?,
         author: UserId::new(row.get::<String, _>("author")),
         body: row.get("body"),
         created_at: row.get("created_at"),
-        review: row.get::<Option<i64>, _>("review").map(|r| r as u64),
-    }
+        review: row
+            .get::<Option<i64>, _>("review")
+            .map(|r| stored(r, "review"))
+            .transpose()?,
+    })
 }
 
 fn request_from(row: &PgRow) -> ReviewRequest {
@@ -109,13 +113,13 @@ async fn insert_event(
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
     )
     .bind(repo.as_str())
-    .bind(number as i64)
+    .bind(column(number, "pull number")?)
     .bind(kind.as_str())
     .bind(actor.as_str())
     .bind(at)
     .bind(parts.body)
     .bind(parts.commit)
-    .bind(parts.review.map(|r| r as i64))
+    .bind(parts.review.map(|r| column(r, "review id")).transpose()?)
     .bind(parts.review_state.map(ReviewState::as_str))
     .bind(parts.subject.map(UserId::as_str))
     .execute(&mut **tx)
@@ -132,7 +136,7 @@ async fn touch(
 ) -> Result<()> {
     sqlx::query("UPDATE pull_requests SET updated_at = $3 WHERE repo = $1 AND number = $2")
         .bind(repo.as_str())
-        .bind(number as i64)
+        .bind(key(number))
         .bind(now)
         .execute(&mut **tx)
         .await
@@ -165,10 +169,10 @@ async fn insert_thread(
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING {THREAD_COLUMNS}"
     )))
     .bind(repo.as_str())
-    .bind(number as i64)
+    .bind(column(number, "pull number")?)
     .bind(t.path.as_str())
     .bind(t.side.as_str())
-    .bind(t.line as i32)
+    .bind(column_i32(t.line, "line")?)
     .bind(t.commit.to_hex())
     .bind(t.content.to_hex())
     .bind(author.as_str())
@@ -182,15 +186,15 @@ async fn insert_thread(
          VALUES ($1, $2, $3, $4, $5, $6) RETURNING {COMMENT_COLUMNS}"
     )))
     .bind(repo.as_str())
-    .bind(thread.id as i64)
+    .bind(column(thread.id, "thread id")?)
     .bind(author.as_str())
     .bind(&t.body)
     .bind(now)
-    .bind(review.map(|r| r as i64))
+    .bind(review.map(|r| column(r, "review id")).transpose()?)
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
-    thread.comments.push(comment_from(&row));
+    thread.comments.push(comment_from(&row)?);
     Ok(thread)
 }
 
@@ -206,8 +210,8 @@ impl PgMetadataStore {
              WHERE repo = $1 AND number = $2 AND ($3::bigint IS NULL OR id = $3) ORDER BY id"
         )))
         .bind(repo.as_str())
-        .bind(number as i64)
-        .bind(only.map(|t| t as i64))
+        .bind(key(number))
+        .bind(only.map(key))
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
@@ -215,7 +219,7 @@ impl PgMetadataStore {
         if threads.is_empty() {
             return Ok(threads);
         }
-        let ids: Vec<i64> = threads.iter().map(|t| t.id as i64).collect();
+        let ids: Vec<i64> = threads.iter().map(|t| key(t.id)).collect();
         let rows = sqlx::query(AssertSqlSafe(format!(
             "SELECT {COMMENT_COLUMNS} FROM pull_thread_comments WHERE thread = ANY($1) ORDER BY id"
         )))
@@ -223,7 +227,8 @@ impl PgMetadataStore {
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
-        for c in rows.iter().map(comment_from) {
+        for row in &rows {
+            let c = comment_from(row)?;
             if let Some(t) = threads.iter_mut().find(|t| t.id == c.thread) {
                 t.comments.push(c);
             }
@@ -237,7 +242,7 @@ impl PgMetadataStore {
              WHERE repo = $1 AND number = $2 ORDER BY seq",
         )
         .bind(repo.as_str())
-        .bind(number as i64)
+        .bind(key(number))
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
@@ -260,7 +265,7 @@ impl ReviewStore for PgMetadataStore {
              VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING {REVIEW_COLUMNS}"
         )))
         .bind(repo.as_str())
-        .bind(number as i64)
+        .bind(column(number, "pull number")?)
         .bind(new.reviewer.as_str())
         .bind(new.state.as_str())
         .bind(&new.body)
@@ -289,7 +294,7 @@ impl ReviewStore for PgMetadataStore {
             "DELETE FROM pull_review_requests WHERE repo = $1 AND number = $2 AND reviewer = $3",
         )
         .bind(repo.as_str())
-        .bind(number as i64)
+        .bind(key(number))
         .bind(new.reviewer.as_str())
         .execute(&mut *tx)
         .await
@@ -320,7 +325,7 @@ impl ReviewStore for PgMetadataStore {
             "SELECT {REVIEW_COLUMNS} FROM pull_reviews WHERE repo = $1 AND number = $2 ORDER BY id"
         )))
         .bind(repo.as_str())
-        .bind(number as i64)
+        .bind(key(number))
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
@@ -340,8 +345,8 @@ impl ReviewStore for PgMetadataStore {
             "SELECT {REVIEW_COLUMNS} FROM pull_reviews WHERE repo = $1 AND number = $2 AND id = $3 FOR UPDATE"
         )))
         .bind(repo.as_str())
-        .bind(number as i64)
-        .bind(id as i64)
+        .bind(key(number))
+        .bind(key(id))
         .fetch_optional(&mut *tx)
         .await
         .map_err(db)?
@@ -356,7 +361,7 @@ impl ReviewStore for PgMetadataStore {
             "UPDATE pull_reviews SET dismissed_by = $2, dismissed_at = $3, dismissed_message = $4
              WHERE id = $1 RETURNING {REVIEW_COLUMNS}"
         )))
-        .bind(id as i64)
+        .bind(key(id))
         .bind(dismissal.by.as_str())
         .bind(dismissal.at)
         .bind(&dismissal.message)
@@ -415,8 +420,8 @@ impl ReviewStore for PgMetadataStore {
             "SELECT id FROM pull_threads WHERE repo = $1 AND number = $2 AND id = $3",
         )
         .bind(repo.as_str())
-        .bind(number as i64)
-        .bind(thread as i64)
+        .bind(key(number))
+        .bind(key(thread))
         .fetch_optional(&mut *tx)
         .await
         .map_err(db)?;
@@ -428,7 +433,7 @@ impl ReviewStore for PgMetadataStore {
              VALUES ($1, $2, $3, $4, $5) RETURNING {COMMENT_COLUMNS}"
         )))
         .bind(repo.as_str())
-        .bind(thread as i64)
+        .bind(column(thread, "thread id")?)
         .bind(author.as_str())
         .bind(body)
         .bind(now)
@@ -437,7 +442,7 @@ impl ReviewStore for PgMetadataStore {
         .map_err(db)?;
         touch(&mut tx, repo, number, now).await?;
         tx.commit().await.map_err(db)?;
-        Ok(comment_from(&row))
+        comment_from(&row)
     }
 
     async fn resolve_thread(
@@ -453,8 +458,8 @@ impl ReviewStore for PgMetadataStore {
              WHERE repo = $1 AND number = $2 AND id = $3",
         )
         .bind(repo.as_str())
-        .bind(number as i64)
-        .bind(thread as i64)
+        .bind(key(number))
+        .bind(key(thread))
         .bind(by.map(UserId::as_str))
         .bind(by.map(|_| now))
         .execute(&self.pool)
@@ -489,7 +494,7 @@ impl ReviewStore for PgMetadataStore {
                  VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
             )
             .bind(repo.as_str())
-            .bind(number as i64)
+            .bind(column(number, "pull number")?)
             .bind(reviewer.as_str())
             .bind(actor.as_str())
             .bind(now)
@@ -530,7 +535,7 @@ impl ReviewStore for PgMetadataStore {
             "DELETE FROM pull_review_requests WHERE repo = $1 AND number = $2 AND reviewer = $3",
         )
         .bind(repo.as_str())
-        .bind(number as i64)
+        .bind(key(number))
         .bind(reviewer.as_str())
         .execute(&mut *tx)
         .await
@@ -567,11 +572,17 @@ impl ReviewStore for PgMetadataStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(db)?;
-        Ok(row.map_or_else(ReviewRule::default, |r| ReviewRule {
-            required_approvals: r.get::<i32, _>("required_approvals") as u32,
+        let Some(r) = row else {
+            return Ok(ReviewRule::default());
+        };
+        Ok(ReviewRule {
+            required_approvals: stored(
+                r.get::<i32, _>("required_approvals"),
+                "required_approvals",
+            )?,
             dismiss_stale_approvals: r.get("dismiss_stale_approvals"),
             block_on_requested_changes: r.get("block_on_requested_changes"),
-        }))
+        })
     }
 
     async fn set_review_rule(&self, repo: &RepoId, rule: ReviewRule) -> Result<()> {
@@ -582,7 +593,7 @@ impl ReviewStore for PgMetadataStore {
                  block_on_requested_changes = $4",
         )
         .bind(repo.as_str())
-        .bind(rule.required_approvals as i32)
+        .bind(column_i32(rule.required_approvals, "required approvals")?)
         .bind(rule.dismiss_stale_approvals)
         .bind(rule.block_on_requested_changes)
         .execute(&self.pool)
