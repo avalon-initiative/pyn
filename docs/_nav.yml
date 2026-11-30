@@ -28,6 +28,13 @@
     - coming-from.md
     - engines.md
     - troubleshooting.md
+    - guides/make-a-folder-exclusive.md
+    - guides/locks.md
+    - guides/resolve-a-merge-conflict.md
+    - guides/review-and-merge-a-pull-request.md
+    - guides/token-for-ci.md
+    - guides/add-a-webhook.md
+    - guides/back-up-and-restore.md
 - section: Self-hosting
   collapsed: true
   pages:
