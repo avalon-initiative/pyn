@@ -45,7 +45,13 @@ revision of the path in between, such as a pushed merge that takes the other sid
 lock refused with `stale_base` instead of granted on a stale base. For a local commit the CLI names the newest server commit the
 local work has taken in, so a local version of an older revision is refused. A workspace copy that is only behind (unchanged
 since its revision) is not refused: the CLI takes the lock on the head revision and then brings the copy up to date
-([workspace](workspace.md)). In a pushed merge, an exclusive path both sides
+([workspace](workspace.md)). A copy with changes on an older revision is not refused either: editing an exclusive file
+without the lock is allowed, and the lock is what keeps others from publishing while the person catches up. The CLI takes
+the lock on the head revision and keeps the changes, and refuses to commit or push the file until the person keeps one
+side, theirs (the head, with the changes set aside as `<file>.mine`) or mine (the changes as the next revision after
+the head) ([a copy edited on an older revision](workspace.md#working-in-a-workspace)). The server does not track that
+state: the base the CLI sends is its statement of what the published change will build on, and publishing still needs
+the lock and a base equal to the head. In a pushed merge, an exclusive path both sides
 changed is accepted only under the pusher's lock, as the person's resolution
 ([merges pushed from a local store](merging.md#merges-pushed-from-a-local-store)); pushed merges are not checked again. The
 read-only bit on disk is a convenience that stops an editor saving the file in the first place; deleting it does not skip the

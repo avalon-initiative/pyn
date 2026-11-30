@@ -170,6 +170,7 @@ mod server_remote;
 mod server_tags;
 mod snapshots;
 mod staging;
+mod stale_edit_lock;
 mod starter_policy;
 mod status;
 mod status_short;
