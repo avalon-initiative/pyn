@@ -1,0 +1,200 @@
+# On a git home
+
+Part of [Git compatibility](../git-compatibility.md). How pyn behaves in a git repository: which home, moving between homes, the command table and the refused commands.
+
+Decision #245: a repository has one home, a pyn server or git. In a git repository (a `.git` is found) pyn behaves as git,
+through its own implementation of git's object store, refs and index, with no git library or binary (decision #30). A
+`.pyn/pyn.toml` there is ignored: no path is exclusive, and the commands that need a pyn server refuse and name it. Going
+from a git home to a pyn server is one explicit step, `pyn convert --home pyn`: see [Moving to a pyn server](#moving-to-a-pyn-server). The other direction is [Leaving a pyn server](#leaving-a-pyn-server).
+
+**Nothing git sees changes except what you asked for.** Hooks, notes, configuration and line endings are never touched, and
+the work tree changes only where a command you ran says it does (`switch`, `checkout`, `restore`, `merge`, `stash`), never
+over local changes you have not saved unless you forced it. Reading commands change nothing in `.git/`. `pyn convert` writes
+`info/exclude` once. Each writing command writes what git writes for the same command (objects, refs, reflog lines, the index,
+`ORIG_HEAD` and the `MERGE_*` files), and the sections below list exactly what. A test asserts that the `.git` directory and
+the work tree are byte-identical before and after every reading command and after every refusal, and the writing commands
+are compared with what git left on disk for the same commands.
+
+## Which home
+
+pyn looks upward from the working directory, folder by folder, and the first (nearest) folder that makes a claim decides:
+
+1. a `repo_tool` marker in `.pyn/local_only/repo.toml` ([the marker](../workspace.md#the-repotool-marker)) wins over everything
+   else in its folder: `pyn` makes it a pyn home even when a `.git` is there, and `git` makes it a git home even when it also
+   looks like a pyn server workspace. A `git` marker needs a `.git` in the same folder; without one it decides nothing and the
+   search goes on;
+2. without a marker, a `.git` (a folder, or a `gitdir:` file as in a linked worktree or a submodule) makes it a git home, and
+   a pyn server workspace (a `.pyn` folder that `pyn clone` filled in, holding `local_only/state/files.toml`) makes it a pyn
+   home. Where both sit in one folder, the pyn server workspace wins.
+
+So a clone made inside a git repository is a pyn workspace, and a git repository inside a pyn workspace is a git home. A nearer
+`.git` beats a marker in a parent folder, and a nearer marker beats a `.git` above it. Any other `.pyn` folder, such as one
+a pre-marker `pyn init` created or a committed `.pyn/pyn.toml`, leaves the home git. A marker that is not `git`
+or `pyn` is an error naming the file.
+`GIT_DIR` and `GIT_WORK_TREE` are not read.
+
+`pyn convert` in a git repository adds `.pyn/` to `.git/info/exclude` (the shared one, found through the `.git` file in a
+worktree or submodule) unless a line there already hides it, creates `.pyn/local_only/`, where pyn keeps its own state
+for a git home, and records `repo_tool = "git"` there. It is safe to run again.
+
+## Leaving a pyn server
+
+`pyn convert --home git` (decision #574) turns a pyn server workspace into a git home and keeps the history. It lists what is lost
+and asks `Continue? [y/N]`; `-y` or `--yes` skips the question, and without a terminal and without `--yes` it fails (`128`).
+
+- **Kept:** every branch, and every commit with its author, committer, times, parents, message and signature, the trees and the
+  content of every file. The server's SHA-256 ids are kept, so the result is a SHA-256 repository (`extensions.objectformat`) and
+  signatures stay valid; a SHA-1 git home is rehashed on the way to a server, see [Moving to a pyn server](#moving-to-a-pyn-server). Local commits the server lacks, and the local tags,
+  come along from the local store; a branch that has diverged from the server's is refused (`pull` or `rebase` first).
+- **Lost:** locks (a lock held on the server stays there and no longer applies), revision numbers, the shared and exclusive
+  modes (`.pyn/pyn.toml` stays as local state that a git home ignores), changes staged with `pyn add`, and the record of which
+  revision each file is at. Files that were read-only because of the exclusive mode become writable.
+- **How:** the commits and trees come through the fetch route (all branches), each file by its id, verified by hash. The new
+  `.git` is built in `.git.pyn-convert` and renamed into place only when complete, so an error leaves the workspace as it was.
+  The index is written from `HEAD`, so unmodified files are clean and edited ones show as modified. The command then records
+  `repo_tool = "git"`, hides `.pyn/` in `.git/info/exclude`, and removes `.pyn/local_only/state/` and `store/` (the marker alone
+  decides the home; the settings in `config.toml` stay). It refuses when a `.git` exists or a merge is in progress.
+
+## Moving to a pyn server
+
+`pyn convert --home pyn --server <url> --repo <owner/name>` (decision #562, issue #572) moves a git home repository to a
+repository on a pyn server and keeps the history. It shows what it will do and asks `Continue? [y/N]`; `-y` or `--yes` skips
+the question, and without a terminal and without `--yes` it fails (`128`) with nothing changed. `--server` can come from
+`PYN_SERVER` or the user config; `--repo` is required (`129` without it).
+
+- **The repository on the server:** created first (with the server's default settings and no policy) when it does not exist and
+  the server lets the caller create it; an existing repository must be empty, and one with history is refused, because the
+  command never merges histories.
+- **Kept:** every local branch with its commits (author, committer, times, parents, message), trees and file contents, and the
+  files on disk as they are. A SHA-256 git repository keeps every id. The server stores SHA-256, so a SHA-1 repository is
+  rehashed: every commit, tree and file gets a new id, the parent links and trees follow, and all other bytes of a commit are
+  kept, but a signature on a commit no longer verifies (it signed the old bytes). Commit ids therefore change for SHA-1 sources
+  and the confirmation says so. The server records only messages that end with a newline, so a message without one (every
+  GitHub squash or web merge) gets a final newline appended, which changes that commit's id even in a SHA-256 repository; an
+  empty message is refused.
+- **Branch names:** the server's default branch is `main`. The git branch called `main` becomes it; a repository with no
+  `main` has its checked-out branch pushed as `main` (the message says so), and the other branches keep their names. A
+  detached `HEAD` is refused.
+- **Policy:** after the history, the starter policy `.pyn/pyn.toml` (`default = "shared"`, plus the `--exclusive <glob>`
+  paths) is committed to `main` and written into the folder, which makes the matching existing files exclusive and read-only
+  until locked. A repository whose history already tracks `.pyn/pyn.toml` keeps it, and `--exclusive` is then a usage error. An
+  untracked `.pyn/pyn.toml` in the folder is sent instead of the starter policy. The history is sent before the policy, so
+  nothing in it needs a lock; a new repository starts under the server's initial policy (shared unless the operator's `PYN_CONFIG` says otherwise), so on a default server nothing in the history needs a lock; a server whose `PYN_CONFIG` makes a path of the history exclusive refuses the move for that reason.
+- **How:** everything the server would refuse is checked first, and a refusal lists the commits and changes nothing, on the server
+  or in the folder: a submodule entry, a merge of more than two parents, an empty commit, a commit that changes more than
+  10000 files, a tree over 100000 entries, a commit the server cannot store byte-for-byte (not in git's canonical form, or not
+  UTF-8, or empty), more than one root commit, a shallow clone, and an operation in progress (merge, rebase, cherry-pick, revert, bisect).
+  Then every file is uploaded, and each branch is pushed in batches inside the push limits. A commit merged into a branch whose
+  branch is gone is pushed through a temporary branch, deleted at the end.
+- **The folder:** only after every branch is on the server does the command write `.pyn/local_only/config.toml` (server and
+  repository), the revision each file is at, the branch the workspace is on, and `repo_tool = "pyn"`, last, which is what turns
+  the folder into a pyn home. If the folder cannot be set up it stays a git home. If the server refuses midway, the repository
+  stays on the server partly filled; delete it or convert into another name. If nothing reached a repository this run created
+  (a refusal while uploading or pushing the first branch), it is deleted again.
+- **`.git` is kept**, untouched, and ignored by pyn (a line in `.pyn/local_only/ignore`). Remove or move it when it is no longer
+  needed; `pyn convert --home git` refuses while one exists.
+- **Not carried over:** tags (the server has none; they stay in `.git`), stashes, the index (staged changes), hooks, remotes and
+  other git configuration. Files tracked through Git LFS arrive as their pointer files, with a warning. Files whose content on disk
+  differs from the committed content (line-ending or filter conversions) show as modified in `pyn status`.
+
+## Commands
+
+| Command | On a git home |
+| --- | --- |
+| `status` | Also `-s`, `--porcelain` and `-b` in git's short format, and pathspecs (see [the short format](log-and-status.md#the-short-status-format)). Header (`On branch main`, or `HEAD detached at <id>`), a `STAGED`, `UNSTAGED`, `PATH` table, and a count line; `nothing to commit, working tree clean` when clean. States are `added`, `modified`, `deleted`, `typechange`, `untracked` and `unmerged`. Staged is `HEAD` against the index, unstaged is the index against the work tree, so a path can be in both. A folder with nothing tracked in it is listed once, as `dir/`. Paths are from the repository root. Mode changes count as modified; symlinks are compared by their target. |
+| `diff` | Index against the work tree; one commit against the work tree (the paths in the commit or the index); two commits, or `a..b`. A name that is both a revision and a file needs `--`. Shows `old mode` and `new mode`, symlinks and binary files as git does. `--cached` and `--staged` compare the index with `HEAD` (or with one named commit). |
+| `show [<rev>]` | Commit header and message, then the diff against the first parent; a merge commit prints git's dense combined diff (see [Merge commits in `show` and `log`](log-and-status.md#merge-commits-in-show-and-log)). |
+| `log [<options>] [<rev>...] [--] [<path>...]` | Git's output: commit blocks, newest first across all parents, with git's history simplification for a path; revision ranges, formats, filters and diff output are in [Log on a git home](log-and-status.md#log-on-a-git-home). `--commits` is the pyn table. `--filter` fails. |
+| `grep [<options>] [-e] <pattern> [<rev>...] [[--] <path>...]` | git's output over the work tree, the index (`--cached`) or revisions; see [Grep](inspection.md#grep). |
+| `bisect <subcommand>` | git's binary search, output and state; see [Bisect](inspection.md#bisect). |
+| `blame`, `annotate` | git's output for the line history of a file, following renames and merges; see [Blame](inspection.md#blame). |
+| `files`, `ls` | `files` lists the index and `ls` lists `HEAD`'s tree. Every entry is `shared`, with no revision, lock or last change. |
+| `add`, `restore --staged`, `commit` | See [staging](commits-and-branches.md#staging-and-committing). |
+| `rm`, `mv` | See [Removing and moving](commits-and-branches.md#removing-and-moving). |
+| `branch`, `switch`, `checkout`, `restore` | See [Branches, switching and the work tree](commits-and-branches.md#branches-switching-and-the-work-tree). |
+| `reset` | See [Reset](commits-and-branches.md#reset). |
+| `merge` | See [Merging](merge.md#merging). |
+| `rebase` | See [Rebase](rebase.md#rebase). |
+| `tag` | See [Tags](tags-and-signing.md#tags). |
+| `stash` | See [Stashing](stash-and-hunks.md#stashing). |
+| `clean` | See [Clean](work-trees.md#clean). |
+| `submodule` | See [Submodules](work-trees.md#submodules). |
+| `reflog` | See [Reflogs](inspection.md#reflogs). |
+| `lfs` | See [Git LFS commands](lfs.md#git-lfs-commands). |
+| `rev-parse`, `ls-files`, `ls-tree`, `cat-file`, `show-ref`, `shortlog`, `describe`, `name-rev` | See [Inspection commands](inspection.md#inspection-commands). |
+| `verify-commit`, `verify-tag` | See [Signing](tags-and-signing.md#signing). |
+| `sparse-checkout` | See [Sparse checkout](work-trees.md#sparse-checkout). |
+| `format-patch`, `apply`, `am` | See [Patches](patches-and-hooks.md#patches). |
+| `init` | See above. `pyn init` starts a pyn repository; `pyn init-git` starts a git one. |
+| `login`, `logout`, `register`, `password`, `key`, `token`, `user`, `org`, `team`, `repo`, `usage`, `setup`, `admin`, `whoami`, `member`, `role`, `invite` | Run as anywhere else; see [Refused commands](#refused-commands). |
+| `lock`, `unlock`, `locks` | The Git LFS Locks API client, see [Git LFS](lfs.md). |
+| `policy`, `audit`, `verify`, `summary` | Refuse; see [Refused commands](#refused-commands). |
+| `config`, `clone` | Unchanged: they do not depend on the repository's home. A clone from a pyn server made inside a git repository is its own pyn workspace; a clone from a git URL is its own git repository. |
+
+Revisions are `HEAD`, `@`, a branch, a tag (annotated tags are followed to their commit), a full or abbreviated id of 4 or
+more digits, and any of `~N`, `^` and `^N` after one. Reflog forms (`HEAD@{2}`, `@{-1}`, `@{upstream}`, `@{push}`) are
+described in [Reflogs](inspection.md#reflogs). SHA-1 and SHA-256 repositories are both read. Dates print in the
+offset recorded in the commit, as git does.
+
+On a git home, recorded submodules are inspected read-only for `status` and `diff`: a different submodule `HEAD`,
+tracked edits (including staged edits), and untracked content are distinguished. Short status uses `M`, `m` and `?`
+respectively; porcelain and the default table report these as modified. Dirt in recorded nested submodules keeps
+its tracked or untracked category at the enclosing submodule. An uninitialized directory is clean;
+a missing checkout is deleted. An initialized checkout with an unborn `HEAD` is inspected for staged and untracked
+content; its diff uses the recorded gitlink ID. A submodule's files are not listed as superproject files.
+
+On a git home, gitlink diffs use full-hex `Subproject commit <id>` lines, with `-dirty` for visible worktree dirt.
+`--cached` compares recorded commits only. `submodule.<name>.ignore` in git config overrides the setting in the
+worktree's `.gitmodules` (falling back to the index, then `HEAD`, when that file is absent), then
+`diff.ignoreSubmodules`, then the command default (status includes untracked
+content; diff ignores untracked-only content, including in nested submodules). `none`, `untracked`, `dirty` and `all`
+select what is ignored; staged gitlinks remain visible in status even under `all`. `status` and `diff` take `--ignore-submodules[=<when>]` (a bare flag is `all`), which beats every configured setting and, under `all`, also hides staged gitlinks, as in git; a bad value is `fatal: bad --ignore-submodules argument: <value>` (`128`). Creating and updating submodules is `pyn submodule`, see [Submodules](work-trees.md#submodules). `diff --submodule` is not built.
+With no worktree `.gitmodules`, an unmerged index entry for that file disables the recorded configuration fallback.
+
+Differences from git, all deliberate or not yet done:
+
+- Line endings and `ident` are converted as git does (see [Attributes and line endings](files.md#attributes-and-line-endings));
+  `working-tree-encoding` is not applied.
+- `log` and `show` print no color on a terminal.
+- A nested repository that the index does not track is one untracked `dir/`.
+- Conflicts are not refined beyond the lines both sides share at their edges (git also splits a conflict where the two sides agree in the middle), and `stash apply` merges only when
+  there is one merge base; `stash apply` does not write `AUTO_MERGE`; `switch` and `checkout` print their own wording where git's differs (`Fast-forward` without a diffstat, the status
+  after `stash pop` in pyn's table).
+
+## Refused commands
+
+Only the commands that act on the repository in the working directory refuse, with exit `128` and this message, naming the
+home that has them:
+
+```text
+fatal: `pyn policy` needs a pyn server, and this repository is a git repository; `pyn convert --home pyn` will move it to one
+```
+
+These are `policy` (except `policy lint`, which runs on a git home), `audit`, `verify` and `summary`. `lock`, `unlock` and `locks` run on a git home against the LFS server's Locks API, see [Git LFS](lfs.md).
+
+The account and server-level commands run from anywhere, including inside a git repository, because they address a server
+through the global config (`--server`, `PYN_SERVER`, the user config file) and not the repository in the working directory:
+`login`, `logout`, `register`, `password`, `key`, `token`, `user`, `org`, `team`, `repo`, `usage`, `setup`, `admin` and
+`whoami`. So are `member`, `role` and `invite`, which address one repository on a server: a git home has no workspace to name
+it, so the repository comes from `--repo owner/name`, `PYN_REPO` or the user config, and without one they fail with
+`no repository: this is a git repository, so pass --repo owner/name (or set PYN_REPO)` instead of the refusal above. The same
+holds for `user add`, `whoami` (it prints the account when no repository is given) and `token create` without `--repos`. A
+`.pyn` folder in a git repository is never read for these commands.
+
+Two commands fail on a git home with exit `1`, as the other git-only commands do:
+
+| Command | Why |
+| --- | --- |
+| `update` | Says it needs git transport (#255). |
+| `get` | Per-path revisions, which git has no equivalent of; not scheduled. |
+
+`pyn convert` adopts the repository as a git home; moving it to a pyn server is `pyn convert --home pyn`, see [Moving to a pyn server](#moving-to-a-pyn-server).
+
+## What pyn will not write
+
+Any command that would write a work tree file with `working-tree-encoding` (other than UTF-8) stops first and changes
+nothing (exit `128`, naming the path), because pyn does not apply it. Line endings, `ident` and filters are applied by every
+writer, including `apply` and the patch modes of `checkout` and `restore`, which read the work tree file in repository form,
+patch it and write it back converted. Filters run as described in [Filter drivers](files.md#filter-drivers).
+The hooks pyn does not run yet (see [Client hooks](patches-and-hooks.md#client-hooks)) draw one warning naming the ones that exist
+for the command. The split index, a sparse index and `GIT_DIR` are not supported, and the commands that talk to a remote are `ls-remote`, `fetch`, `pull`, `push`, `clone`, `remote show`, `update` and `prune`, and the submodule commands that clone or fetch (see [Transports and credentials](transports.md)).
