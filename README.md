@@ -137,4 +137,4 @@ Licensed under Apache-2.0.
 
 ## Support the project
 
-<a href="https://www.buymeacoffee.com/lunarvagabond" target="_blank"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-blue.png" alt="Buy Me a Coffee" style="height: 60px !important;width: 217px !important;" ></a>
+<a href="https://ko-fi.com/pynlab" target="_blank"><img src="https://storage.ko-fi.com/cdn/kofi2.png?v=3" alt="Support pyn on Ko-fi" height="36"></a>
