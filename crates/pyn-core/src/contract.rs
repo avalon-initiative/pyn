@@ -3620,6 +3620,8 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_from_another_branchs_commit_compares_its_revision);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deleted_or_not_yet_added_path_is_a_base_like_any_other);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_base_commit_is_checked_after_the_path_branch_and_repository);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_merge_between_the_base_check_and_the_grant_refuses_the_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_grant_compares_its_base_with_the_branch_in_the_same_step);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; shared_paths_cannot_be_checked_out_and_reject_stale_checkins);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; release_is_holder_only);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; checkin_of_unknown_content_is_refused);
@@ -4532,22 +4534,33 @@ pub async fn organizations_are_listed_by_name_with_member_counts_and_a_filter(st
 
 type Hook = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
 
-/// A registry that runs a one-shot hook just before it inserts a repository, to place another call in that gap.
+/// A store that runs a one-shot hook just before it inserts a repository or grants a lock, to place another call in
+/// that gap.
 struct HookedMeta {
-    inner: MemoryMetadataStore,
+    inner: Store,
     before_create: Mutex<Option<Hook>>,
+    before_acquire: Mutex<Option<Hook>>,
 }
 
 impl HookedMeta {
     fn new() -> Arc<Self> {
+        Self::over(Arc::new(MemoryMetadataStore::new()))
+    }
+
+    fn over(inner: Store) -> Arc<Self> {
         Arc::new(Self {
-            inner: MemoryMetadataStore::new(),
+            inner,
             before_create: Mutex::new(None),
+            before_acquire: Mutex::new(None),
         })
     }
 
     fn on_create(&self, hook: Hook) {
         *self.before_create.lock().unwrap() = Some(hook);
+    }
+
+    fn on_acquire(&self, hook: Hook) {
+        *self.before_acquire.lock().unwrap() = Some(hook);
     }
 }
 
@@ -4565,10 +4578,15 @@ impl MetadataStore for HookedMeta {
         now: chrono::DateTime<Utc>,
         expires_at: chrono::DateTime<Utc>,
         max_locks: u32,
+        base: Option<crate::LockBase<'_>>,
         events: Option<crate::LockEventBuilder<'_>>,
     ) -> crate::Result<crate::Lock> {
+        let hook = self.before_acquire.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook().await;
+        }
         self.inner
-            .acquire_lock_with_events(repo, path, owner, now, expires_at, max_locks, events)
+            .acquire_lock_with_events(repo, path, owner, now, expires_at, max_locks, base, events)
             .await
     }
 

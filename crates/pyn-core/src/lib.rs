@@ -181,7 +181,7 @@ pub use service::{
     TusError, TusStatus, VERIFY_BUDGET, is_lfs_oid, sweep_tus_sessions,
 };
 pub use signing::{SignatureCheck, UnverifiedReason, Verification};
-pub use store::{MetadataStore, UploadReservation};
+pub use store::{LockBase, MetadataStore, UploadReservation};
 pub use stranded::{ConversionNote, StrandedVersion};
 pub use tag::{Tag, validate_tag_name};
 pub use tree::{EntryKind, EntryMode, HeadCounts, RepoSummary, TREE_MAX_PATHS, TreeEntry};

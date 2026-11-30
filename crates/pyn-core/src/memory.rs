@@ -45,7 +45,7 @@ use crate::repo_policy::{
     CreationEffect, CreationRule, CreationScope, CreationSubject, MemberCreation, RepoPolicy,
 };
 use crate::rules::{Mode, PathFilter};
-use crate::store::{MetadataStore, UploadReservation};
+use crate::store::{LockBase, MetadataStore, UploadReservation};
 use crate::sync::Locked;
 use crate::tag::Tag;
 use crate::tree::HeadCounts;
@@ -269,6 +269,21 @@ impl State {
                 .and_then(|c| c.parents.first().copied());
         }
         out
+    }
+
+    /// The path's pointer at the head of `branch`; a default branch nothing has written yet has none.
+    fn pointer_on(
+        &self,
+        repo: &RepoId,
+        branch: &str,
+        path: &RepoPath,
+    ) -> Result<Option<RevisionId>> {
+        let head = match self.branch(repo, branch) {
+            Ok(b) => b.head,
+            Err(_) if branch == DEFAULT_BRANCH => None,
+            Err(e) => return Err(e),
+        };
+        Ok(head.and_then(|h| self.pointers_at(repo, &h).get(path).copied()))
     }
 
     fn revision(&self, repo: &RepoId, path: &RepoPath, id: RevisionId) -> Option<Revision> {
@@ -797,9 +812,20 @@ impl MetadataStore for MemoryMetadataStore {
         now: DateTime<Utc>,
         expires_at: DateTime<Utc>,
         max_locks: u32,
+        base: Option<LockBase<'_>>,
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<Lock> {
         let mut st = self.state.locked();
+        if let Some(base) = base {
+            let actual = st.pointer_on(repo, base.branch, path)?;
+            if actual != base.head {
+                return Err(PynError::StaleBase {
+                    path: path.clone(),
+                    expected: base.head,
+                    actual,
+                });
+            }
+        }
         let key = (repo.clone(), path.clone());
         if !st.locks.get(&key).is_some_and(|l| live(l, now)) {
             let held = st
