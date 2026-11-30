@@ -1,4 +1,5 @@
 # Sidebar for the documentation site: sections in order, each page a path under docs/ (or path + title).
+# A page entry may also be a nested section ({section, pages}); sections are collapsible, `collapsed` sets the default.
 # Every page whose audience is not maintainer must be listed (make docs-check).
 - section: Get started
   pages:
@@ -28,6 +29,7 @@
     - engines.md
     - troubleshooting.md
 - section: Self-hosting
+  collapsed: true
   pages:
     - deployment.md
     - configuration.md
@@ -36,27 +38,6 @@
     - concepts/external-sign-in.md
     - concepts/limits.md
     - concepts/storage.md
-- section: Git compatibility
-  pages:
-    - path: concepts/git-compatibility.md
-      title: Overview
-    - concepts/git/commands.md
-    - concepts/git/git-home.md
-    - concepts/git/remotes.md
-    - concepts/git/pull-clone-push.md
-    - concepts/git/transports.md
-    - concepts/git/commits-and-branches.md
-    - concepts/git/merge.md
-    - concepts/git/rebase.md
-    - concepts/git/stash-and-hunks.md
-    - concepts/git/tags-and-signing.md
-    - concepts/git/log-and-status.md
-    - concepts/git/inspection.md
-    - concepts/git/files.md
-    - concepts/git/work-trees.md
-    - concepts/git/patches-and-hooks.md
-    - concepts/git/storage.md
-    - concepts/git/lfs.md
 - section: Reference
   pages:
     - concepts/pyn-toml.md
@@ -64,3 +45,25 @@
     - concepts/lfs.md
     - concepts/events.md
     - concepts/webhooks.md
+    - section: Git compatibility
+      collapsed: true
+      pages:
+        - path: concepts/git-compatibility.md
+          title: Overview
+        - concepts/git/commands.md
+        - concepts/git/git-home.md
+        - concepts/git/remotes.md
+        - concepts/git/pull-clone-push.md
+        - concepts/git/transports.md
+        - concepts/git/commits-and-branches.md
+        - concepts/git/merge.md
+        - concepts/git/rebase.md
+        - concepts/git/stash-and-hunks.md
+        - concepts/git/tags-and-signing.md
+        - concepts/git/log-and-status.md
+        - concepts/git/inspection.md
+        - concepts/git/files.md
+        - concepts/git/work-trees.md
+        - concepts/git/patches-and-hooks.md
+        - concepts/git/storage.md
+        - concepts/git/lfs.md
