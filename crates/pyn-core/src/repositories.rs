@@ -980,8 +980,8 @@ impl Repositories {
         if let Some(description) = update.description.take() {
             update.description = Some(repo::validate_description(description)?);
         }
-        if let Some(website) = update.website.take() {
-            update.website = Some(repo::validate_website(website)?);
+        if let Some(links) = update.links.take() {
+            update.links = Some(repo::validate_links(links)?);
         }
         if let Some(topics) = update.topics.take() {
             update.topics = Some(crate::languages::validate_topics(topics)?);
@@ -1019,7 +1019,7 @@ impl Repositories {
                 "description",
                 record.about.description != updated.about.description,
             ),
-            ("website", record.about.website != updated.about.website),
+            ("links", record.about.links != updated.about.links),
             ("topics", record.about.topics != updated.about.topics),
             ("icon", record.about.icon != updated.about.icon),
         ];

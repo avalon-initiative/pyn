@@ -1433,10 +1433,10 @@ pub struct RepoInfo {
     #[serde(default)]
     #[schema(required = true)]
     pub description: Option<String>,
-    /// An http or https link for the About block; null when unset.
+    /// Named links for the About block, shown as `<name>: <url>`, in the owner's order; empty when none.
     #[serde(default)]
     #[schema(required = true)]
-    pub website: Option<String>,
+    pub links: Vec<RepoLink>,
     /// Lowercase labels set by the owner, in their order; empty when none.
     #[serde(default)]
     #[schema(required = true)]
@@ -1663,15 +1663,24 @@ pub struct CreateRepoRequest {
     /// One line, at most 350 characters; blank means none.
     #[serde(default)]
     pub description: Option<String>,
-    /// An http or https link; blank means none.
+    /// At most two named links; entries with a blank name and url are dropped.
     #[serde(default)]
-    pub website: Option<String>,
+    pub links: Option<Vec<RepoLink>>,
     /// At most 20 topics of 1 to 50 lowercase letters, digits or `-`; uppercase is lowered and repeats dropped.
     #[serde(default)]
     pub topics: Option<Vec<String>>,
     /// Whether people who can read the repository may fork it while it is private. Defaults to `false`.
     #[serde(default)]
     pub allow_private_forks: Option<bool>,
+}
+
+/// A named link in a repository's About block.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RepoLink {
+    /// 1 to 40 characters with no control characters, trimmed.
+    pub name: String,
+    /// An http or https link of at most 200 bytes, without credentials.
+    pub url: String,
 }
 
 /// Fields left out stay as they are.
@@ -1698,14 +1707,9 @@ pub struct UpdateRepoRequest {
     )]
     #[schema(value_type = Option<String>)]
     pub description: Option<Option<String>>,
-    /// An http or https link; `null` or blank clears it.
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schema(value_type = Option<String>)]
-    pub website: Option<Option<String>>,
+    /// Replaces every link, at most two; `[]` removes them all and entries with a blank name and url are dropped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub links: Option<Vec<RepoLink>>,
     /// Replaces every topic; `[]` removes them all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topics: Option<Vec<String>>,
