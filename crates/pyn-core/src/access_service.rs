@@ -1,3 +1,4 @@
+use crate::sync::Locked;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -2891,7 +2892,7 @@ impl AccessService {
             .map_or("unknown", |(_, d)| d)
             .to_string();
         let result = self.email.send(message).await;
-        let mut health = self.mail_health.lock().unwrap();
+        let mut health = self.mail_health.locked();
         match result {
             Ok(()) => {
                 health.last_sent_at = Some(self.clock.now());
@@ -2940,7 +2941,7 @@ impl AccessService {
     }
 
     pub fn email_status(&self) -> EmailStatus {
-        let health = self.mail_health.lock().unwrap();
+        let health = self.mail_health.locked();
         EmailStatus {
             mailer: self.email.kind(),
             verification: self.config.require_email_verification,
@@ -2953,7 +2954,7 @@ impl AccessService {
     /// Tries the mailer's connection and sign-in, keeps the outcome for the status and returns the error, if any.
     pub async fn check_mailer(&self) -> std::result::Result<(), String> {
         let result = self.email.check().await;
-        self.mail_health.lock().unwrap().last_check = Some(MailCheck {
+        self.mail_health.locked().last_check = Some(MailCheck {
             at: self.clock.now(),
             error: result.clone().err(),
         });
@@ -2993,8 +2994,7 @@ impl AccessService {
             None
         } else {
             self.mail_health
-                .lock()
-                .unwrap()
+                .locked()
                 .last_failure
                 .as_ref()
                 .map(|f| f.error.clone())

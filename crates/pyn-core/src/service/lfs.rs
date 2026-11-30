@@ -1,6 +1,7 @@
 //! Objects served through the Git LFS API: uploaded with a declared sha256 oid, recorded per repository, kept in the
 //! object store under their blob id.
 
+use crate::sync::Locked;
 use std::ops::Range;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -71,7 +72,7 @@ impl AsyncRead for Verifying {
         {
             let actual = hex::encode(h.finalize());
             if actual != self.oid {
-                *self.mismatch.lock().unwrap() = Some(actual);
+                *self.mismatch.locked() = Some(actual);
                 return Poll::Ready(Err(std::io::Error::other("content digest mismatch")));
             }
         }
@@ -160,7 +161,7 @@ impl RepoService {
         let stored = match stored {
             Ok(stored) => stored,
             Err(e) => {
-                let actual = mismatch.lock().unwrap().take();
+                let actual = mismatch.locked().take();
                 return Err(match actual {
                     Some(actual) => PynError::DigestMismatch {
                         expected: oid.to_string(),

@@ -1,6 +1,7 @@
 //! The repository registry as a service: who may create, change and delete repositories, and a `RepoService`
 //! built on demand for each.
 
+use crate::sync::Locked;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
@@ -277,7 +278,7 @@ impl Repositories {
     }
 
     fn cached(&self, record: &RepoRecord) -> Option<Arc<RepoService>> {
-        let services = self.services.lock().unwrap();
+        let services = self.services.locked();
         let (key, svc) = services.get(&record.id)?;
         (*key == service_key(record)).then(|| svc.clone())
     }
@@ -318,7 +319,7 @@ impl Repositories {
                 .with_merge_slots(self.merge_slots.clone()),
         );
         svc.load_policy().await?;
-        let mut services = self.services.lock().unwrap();
+        let mut services = self.services.locked();
         if let Some((key, existing)) = services.get(&record.id)
             && *key == service_key(record)
         {
@@ -1004,7 +1005,7 @@ impl Repositories {
         self.meta
             .delete_repo_with_events(&record.id, &[deleted])
             .await?;
-        self.services.lock().unwrap().remove(&record.id);
+        self.services.locked().remove(&record.id);
         self.access.forget_repo(&record.id).await
     }
 }

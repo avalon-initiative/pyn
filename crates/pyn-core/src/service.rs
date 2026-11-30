@@ -40,6 +40,7 @@ pub use push::{PushObjects, Pushed};
 pub use reviews::{LineComment, ReviewBlock, ReviewStatus, SubmitReview, ThreadView, Verdict};
 pub use verify::VERIFY_BUDGET;
 
+use crate::sync::{Locked, RwLocked};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -399,7 +400,7 @@ impl RepoService {
     }
 
     fn rules(&self) -> Arc<Rules> {
-        self.applied.read().unwrap().rules.clone()
+        self.applied.read_locked().rules.clone()
     }
 
     pub fn mode_for(&self, path: &RepoPath) -> Mode {
@@ -459,14 +460,14 @@ impl RepoService {
     }
 
     async fn rules_of(&self, rev: &Revision) -> Result<Arc<Rules>> {
-        if let Some(rules) = self.parsed.lock().unwrap().get(&rev.id) {
+        if let Some(rules) = self.parsed.locked().get(&rev.id) {
             return Ok(rules.clone());
         }
         let rules = match self.parse_policy(&rev.content).await {
             Ok(rules) => Arc::new(rules),
             Err(_) => self.fallback.clone(),
         };
-        self.parsed.lock().unwrap().insert(rev.id, rules.clone());
+        self.parsed.locked().insert(rev.id, rules.clone());
         Ok(rules)
     }
 
@@ -519,8 +520,7 @@ impl RepoService {
         if let Some(head) = self.meta.revision_at(&self.repo, &tip, &policy).await? {
             if self
                 .applied
-                .read()
-                .unwrap()
+                .read_locked()
                 .revision
                 .is_some_and(|r| r >= head.id)
             {
@@ -545,7 +545,7 @@ impl RepoService {
 
     /// Swaps in `rules` unless a newer policy revision is already applied; returns the rules replaced.
     fn apply(&self, revision: RevisionId, rules: Rules) -> Option<Arc<Rules>> {
-        let mut applied = self.applied.write().unwrap();
+        let mut applied = self.applied.write_locked();
         if applied.revision.is_some_and(|current| current >= revision) {
             return None;
         }
@@ -1802,7 +1802,7 @@ impl RepoService {
         let Some(head) = self.head_of(DEFAULT_BRANCH).await? else {
             return Ok(Arc::default());
         };
-        if let Some((at, shares)) = &*self.languages.lock().unwrap()
+        if let Some((at, shares)) = &*self.languages.locked()
             && *at == head
         {
             return Ok(shares.clone());
@@ -1828,7 +1828,7 @@ impl RepoService {
             Arc::new(crate::languages::breakdown(files.iter().map(|(p, c)| {
                 (p.as_str(), sizes.get(c).copied().unwrap_or_default())
             })));
-        *self.languages.lock().unwrap() = Some((head, shares.clone()));
+        *self.languages.locked() = Some((head, shares.clone()));
         Ok(shares)
     }
 
@@ -1836,8 +1836,8 @@ impl RepoService {
         if counts.exclusive_files == 0 || counts.files > SUMMARY_LIVE_MAX_FILES {
             return Ok(counts.exclusive_files);
         }
-        let policy = self.applied.read().unwrap().revision;
-        if let Some(c) = *self.live_exclusive.lock().unwrap()
+        let policy = self.applied.read_locked().revision;
+        if let Some(c) = *self.live_exclusive.locked()
             && c.head == *head
             && c.policy == policy
         {
@@ -1856,7 +1856,7 @@ impl RepoService {
                 .filter(|r| !r.deleted && self.mode_for(&r.path) == Mode::Exclusive)
                 .count() as u64;
         }
-        *self.live_exclusive.lock().unwrap() = Some(LiveCount {
+        *self.live_exclusive.locked() = Some(LiveCount {
             head: *head,
             policy,
             exclusive,

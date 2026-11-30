@@ -7,6 +7,7 @@ use crate::review::{
     Dismissal, NewReview, NewThread, Review, ReviewRequest, ReviewRule, ReviewState, ReviewStore,
     ReviewThread, ThreadComment,
 };
+use crate::sync::Locked;
 
 #[derive(Default, Clone)]
 pub(super) struct ReviewData {
@@ -107,7 +108,7 @@ impl ReviewStore for MemoryMetadataStore {
         number: u64,
         new: NewReview,
     ) -> Result<(Review, Vec<ReviewThread>)> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let data = st.pulls.entry(repo.clone()).or_default();
         open_pull(data, number)?;
         data.find(number)?.updated_at = new.now;
@@ -145,7 +146,7 @@ impl ReviewStore for MemoryMetadataStore {
     }
 
     async fn reviews(&self, repo: &RepoId, number: u64) -> Result<Vec<Review>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st.pulls.get(repo).map_or_else(Vec::new, |d| {
             d.reviews
                 .reviews
@@ -163,7 +164,7 @@ impl ReviewStore for MemoryMetadataStore {
         id: u64,
         dismissal: Dismissal,
     ) -> Result<Review> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let data = st.pulls.entry(repo.clone()).or_default();
         data.find(number)?;
         let review = data
@@ -202,7 +203,7 @@ impl ReviewStore for MemoryMetadataStore {
         thread: NewThread,
         now: DateTime<Utc>,
     ) -> Result<ReviewThread> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let data = st.pulls.entry(repo.clone()).or_default();
         open_pull(data, number)?;
         data.find(number)?.updated_at = now;
@@ -218,7 +219,7 @@ impl ReviewStore for MemoryMetadataStore {
         body: &str,
         now: DateTime<Utc>,
     ) -> Result<ThreadComment> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let data = st.pulls.entry(repo.clone()).or_default();
         data.find(number)?;
         data.reviews.thread(number, thread)?;
@@ -246,7 +247,7 @@ impl ReviewStore for MemoryMetadataStore {
         by: Option<&UserId>,
         now: DateTime<Utc>,
     ) -> Result<ReviewThread> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let data = st.pulls.entry(repo.clone()).or_default();
         data.find(number)?;
         let t = data.reviews.thread(number, thread)?;
@@ -255,7 +256,7 @@ impl ReviewStore for MemoryMetadataStore {
     }
 
     async fn threads(&self, repo: &RepoId, number: u64) -> Result<Vec<ReviewThread>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st.pulls.get(repo).map_or_else(Vec::new, |d| {
             d.reviews
                 .threads
@@ -274,7 +275,7 @@ impl ReviewStore for MemoryMetadataStore {
         actor: &UserId,
         now: DateTime<Utc>,
     ) -> Result<Vec<ReviewRequest>> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let data = st.pulls.entry(repo.clone()).or_default();
         open_pull(data, number)?;
         for reviewer in reviewers {
@@ -310,7 +311,7 @@ impl ReviewStore for MemoryMetadataStore {
         actor: &UserId,
         now: DateTime<Utc>,
     ) -> Result<Vec<ReviewRequest>> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         let data = st.pulls.entry(repo.clone()).or_default();
         data.find(number)?;
         let before = data.reviews.requests.len();
@@ -327,7 +328,7 @@ impl ReviewStore for MemoryMetadataStore {
     }
 
     async fn review_requests(&self, repo: &RepoId, number: u64) -> Result<Vec<ReviewRequest>> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st
             .pulls
             .get(repo)
@@ -335,7 +336,7 @@ impl ReviewStore for MemoryMetadataStore {
     }
 
     async fn review_rule(&self, repo: &RepoId) -> Result<ReviewRule> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.locked();
         Ok(st
             .pulls
             .get(repo)
@@ -344,7 +345,7 @@ impl ReviewStore for MemoryMetadataStore {
     }
 
     async fn set_review_rule(&self, repo: &RepoId, rule: ReviewRule) -> Result<()> {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.locked();
         st.pulls.entry(repo.clone()).or_default().reviews.rule = rule;
         Ok(())
     }

@@ -1,3 +1,4 @@
+use crate::sync::Locked;
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -51,14 +52,14 @@ impl ManualClock {
         Self(Mutex::new(start))
     }
     pub fn advance(&self, by: Duration) {
-        let mut t = self.0.lock().unwrap();
+        let mut t = self.0.locked();
         *t += by;
     }
 }
 
 impl Clock for ManualClock {
     fn now(&self) -> DateTime<Utc> {
-        *self.0.lock().unwrap()
+        *self.0.locked()
     }
 }
 

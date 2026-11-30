@@ -1,3 +1,4 @@
+use crate::sync::Locked;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
@@ -261,14 +262,14 @@ impl MemoryLimitEvents {
     }
 
     pub fn recorded(&self) -> Vec<LimitReached> {
-        self.recorded.lock().unwrap().clone()
+        self.recorded.locked().clone()
     }
 }
 
 #[async_trait]
 impl LimitEvents for MemoryLimitEvents {
     async fn record(&self, event: LimitReached, _now: DateTime<Utc>) -> Result<()> {
-        self.recorded.lock().unwrap().push(event);
+        self.recorded.locked().push(event);
         Ok(())
     }
 

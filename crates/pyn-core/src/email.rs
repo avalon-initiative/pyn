@@ -1,3 +1,4 @@
+use crate::sync::Locked;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
@@ -70,14 +71,14 @@ impl MemoryEmailSender {
     }
 
     pub fn sent(&self) -> Vec<EmailMessage> {
-        self.sent.lock().unwrap().clone()
+        self.sent.locked().clone()
     }
 }
 
 #[async_trait]
 impl EmailSender for MemoryEmailSender {
     async fn send(&self, message: EmailMessage) -> Result<()> {
-        self.sent.lock().unwrap().push(message);
+        self.sent.locked().push(message);
         Ok(())
     }
 
