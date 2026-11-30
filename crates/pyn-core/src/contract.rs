@@ -10217,6 +10217,8 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; server_invitations_are_single_use_expire_and_can_be_revoked);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; announcements_list_newest_first_in_pages_and_are_deleted_once);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; an_announcement_follows_its_authors_rename);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; expired_announcements_drop_out_of_a_live_listing_only);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; an_announcement_edit_changes_only_the_fields_it_names);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_password_change_mark_is_set_cleared_and_defaults_off);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; ssh_keys_are_unique_across_accounts_and_can_be_found_and_deleted);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; sessions_are_found_deleted_and_swept_when_expired);
