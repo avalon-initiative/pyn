@@ -370,8 +370,10 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   exists only in a local commit (the server has no revision of it) is locked with no base, and `pyn status` shows the mode
   the policy gives it, so a new path under an exclusive rule is `exclusive` and `pyn lock <path>` then `pyn push` works.
 
-Unchanged by the store: `pyn commit <path> --file ... [--base ...]` and `pyn merge` still publish straight to the
-server, and the server stays the only authority over commits, locks and policy.
+Unchanged by the store: `pyn commit <path>... [--file ...] [--base ...]` and `pyn merge` still publish straight to the
+server, and the server stays the only authority over commits, locks and policy. When the server has a newer revision of a
+named path, `pyn commit <path>` is refused with `stale_base` and a hint to commit the change (`pyn add`, `pyn commit`) and
+run `pyn pull`, since a pull merges only committed work; without the store the hint is `pyn update`.
 
 ### Local branches
 
