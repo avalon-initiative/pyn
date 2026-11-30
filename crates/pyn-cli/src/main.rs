@@ -558,6 +558,9 @@ enum Editing {
         path: String,
         #[arg(long, value_parser = revision_number)]
         rev: Option<u64>,
+        /// Read the file at a commit, branch or tag instead (`HEAD`, `HEAD~N`, a hash, also of an unpublished commit).
+        #[arg(long, conflicts_with = "rev")]
+        commit: Option<String>,
         /// Write to this file instead of stdout.
         #[arg(short, long)]
         output: Option<std::path::PathBuf>,
@@ -2841,7 +2844,7 @@ fn run(cli: Cli) -> Result<()> {
             }
             let commit = args.first();
             if let Some((rev, file)) = commit.and_then(|c| c.split_once(':')) {
-                return show_file(&backend, rev, file);
+                return show_file(&backend, ws.as_ref(), rev, file);
             }
             let shown = ShowOpts {
                 diff: format.format(),
@@ -3114,7 +3117,39 @@ fn run(cli: Cli) -> Result<()> {
                 &r.stranded,
             );
         }
-        Command::Editing(Editing::Get { path, rev, output }) => {
+        Command::Editing(Editing::Get {
+            path,
+            commit: Some(commit),
+            output,
+            ..
+        }) => {
+            let path = rp(&path)?;
+            let feature = "get --commit";
+            match output {
+                Some(file) => {
+                    let mut bytes = Vec::new();
+                    read_at_commit(&backend, ws.as_ref(), &commit, &path, feature, &mut bytes)?;
+                    std::fs::write(&file, &bytes)
+                        .with_context(|| format!("writing {}", file.display()))?;
+                    println!(
+                        "wrote {path} at {commit} ({} bytes) to {}",
+                        bytes.len(),
+                        file.display()
+                    );
+                }
+                None => read_at_commit(
+                    &backend,
+                    ws.as_ref(),
+                    &commit,
+                    &path,
+                    feature,
+                    &mut closed_pipe::stdout(),
+                )?,
+            }
+        }
+        Command::Editing(Editing::Get {
+            path, rev, output, ..
+        }) => {
             let path = rp(&path)?;
             match output {
                 Some(file) => {
@@ -3907,15 +3942,49 @@ fn named_commit(backend: &dyn Backend, name: &str) -> Result<String> {
 }
 
 /// `pyn show <rev>:<path>`: a file's bytes at a commit, branch or tag; `HEAD` is the workspace's branch.
-fn show_file(backend: &dyn Backend, rev: &str, path: &str) -> Result<()> {
-    let api = backend.pyn_server("show <rev>:<path>")?;
+fn show_file(backend: &dyn Backend, ws: Option<&Workspace>, rev: &str, path: &str) -> Result<()> {
+    if rev.is_empty() {
+        usage_error("`pyn show :<path>` needs a revision before the colon on a pyn server");
+    }
+    read_at_commit(
+        backend,
+        ws,
+        rev,
+        path,
+        "show <rev>:<path>",
+        &mut closed_pipe::stdout(),
+    )
+}
+
+/// Writes a file's bytes at a commit, branch or tag: an unpublished commit (and `HEAD` over local commits) from the
+/// local store, anything else from the server.
+fn read_at_commit(
+    backend: &dyn Backend,
+    ws: Option<&Workspace>,
+    rev: &str,
+    path: &str,
+    feature: &str,
+    out: &mut dyn std::io::Write,
+) -> Result<()> {
+    let store = ws.and_then(local_store::LocalStore::open);
+    let tagged = match &store {
+        Some(store) => local_tags::expand(store, rev)?,
+        None => None,
+    };
+    let rev = tagged.as_ref().map_or(rev, |t| t.rev.as_str());
+    if let Some(store) = &store
+        && let Some(id) = local_view::resolve(store, &branch::name(ws), rev)?
+    {
+        out.write_all(&local_view::read_file(backend, store, &id, path)?)?;
+        return Ok(out.flush()?);
+    }
+    let api = backend.pyn_server(feature)?;
     let at = match rev {
-        "" => usage_error("`pyn show :<path>` needs a revision before the colon on a pyn server"),
         "HEAD" => None,
         r if snapshot::parse_commit(r).is_some() => Some(snapshot::resolve(backend, r)?),
         r => Some(r.to_string()),
     };
-    pyn_server::read_at(api, path, at.as_deref(), &mut closed_pipe::stdout())
+    pyn_server::read_at(api, path, at.as_deref(), out)
 }
 
 /// A pyn server remote has no options yet: anything but the bare command is a usage error.

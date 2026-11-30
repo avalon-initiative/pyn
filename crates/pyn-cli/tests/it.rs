@@ -140,6 +140,7 @@ mod local_branches;
 mod local_commit;
 mod local_log;
 mod local_pick;
+mod local_read;
 mod local_rebase;
 mod local_revert;
 mod local_store;
