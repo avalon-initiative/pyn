@@ -45,7 +45,7 @@ An interrupted download or upload resumes: run the same command again.
 | `403 origin_not_allowed` at web sign-in | The server does not know the web app's address. Set `PYN_ALLOWED_ORIGINS` ([getting started](getting-started.md#other-shapes)). |
 | Warning about `http://` | Passwords and tokens travel in clear text. Put TLS in front of the server ([HTTPS](deployment.md#https)). |
 | A git-only command prints that pyn does not support it yet | See the *planned* rows of [git compatibility](concepts/git-compatibility.md). |
-| A command says it needs a pyn server | You are in a git home; see [which home](concepts/git-compatibility.md#which-home). |
+| A command says it needs a pyn server | You are in a git home; see [which home](concepts/git/git-home.md#which-home). |
 
 ## Servers
 

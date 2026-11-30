@@ -3,7 +3,7 @@
 A pyn server speaks the Git LFS Locks API and the Batch API with the `basic` and `tus` transfer adapters (decision #775). Stock
 `git lfs lock`, `unlock` and `locks` work against it, and the locks taken that way are the same locks the pyn CLI and web app
 see. Stock `git lfs push` and `fetch` store and retrieve large files through it, and so does the pyn CLI's own client on a git
-home (see [Git LFS](git-compatibility.md#git-lfs), whose `pyn lfs status` lists staged and unstaged pointers). The client transfers up to `lfs.concurrenttransfers` objects at once (default 8, #919).
+home (see [Git LFS](git/lfs.md), whose `pyn lfs status` lists staged and unstaged pointers). The client transfers up to `lfs.concurrenttransfers` objects at once (default 8, #919).
 
 The routes are not in the generated OpenAPI document: LFS clients send and expect `application/vnd.git-lfs+json`, which the
 generated client contract does not model. This page is their contract.
@@ -26,7 +26,7 @@ git config lfs.url https://pyn.example/v1/repos/acme/game/info/lfs
 
 pyn does not serve ssh, so an `ssh` remote pointing at a pyn repository has no `git-lfs-authenticate` to ask: set `lfs.url` as
 above. For an ssh remote on a third-party git host, the pyn CLI derives the endpoint the way git-lfs does, see
-[the endpoint](git-compatibility.md#git-lfs).
+[the endpoint](git/lfs.md).
 
 ## Authentication
 
@@ -57,7 +57,7 @@ credential that is sent must be valid, and a private repository the caller has n
 - Leases are a pyn extension that LFS clients do not see. An LFS lock carries the repository's lease (8 hours by default) and
   lapses with it; `pyn lock --renew` renews it ([leases and renewal](README.md#leases-and-renewal)).
 - The lock `id` is a stable opaque string derived from the path: the same path always has the same id.
-- The pyn CLI on a git repository is a client of these routes: `pyn lock`, `unlock` and `locks`, `lockable` files and the pre-push check are described under [Git LFS in git compatibility](git-compatibility.md#git-lfs).
+- The pyn CLI on a git repository is a client of these routes: `pyn lock`, `unlock` and `locks`, `lockable` files and the pre-push check are described under [Git LFS in git compatibility](git/lfs.md).
 - `ref` in requests is accepted and ignored (pyn has a single locking line per repository).
 - Every create and unlock is audited and queues the lock events exactly as `pyn lock` and `pyn unlock` do. A force unlock needs
   the `force_unlock` permission, as a pyn force unlock does, and its audit entry reads "forced through the LFS API".
