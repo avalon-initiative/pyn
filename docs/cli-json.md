@@ -5,7 +5,7 @@ flag (`pyn locks --json`, `pyn --json locks`) and works against a pyn server; on
 server and repository selection are unchanged (`--server`, `--token`, `--repo`, `PYN_SERVER`, `PYN_TOKEN`, `PYN_REPO`, the
 workspace and user config), so an integration inherits the user's sign-in.
 
-Supported: `whoami`, `status`, `locks` (and `--mine`, and `--watch`, which prints one document per line: see below), `lock`, `unlock` (and `--force`), `files`, `ls`, `summary` and `admin access-session start|end|list`. Any other
+Supported: `whoami`, `status`, `branch` (the list form), `log`, `locks` (and `--mine`, and `--watch`, which prints one document per line: see below), `lock`, `unlock` (and `--force`), `files`, `ls`, `summary`, `activity` and `admin access-session start|end|list`. Any other
 command with `--json` is a usage error (exit 129). `status --json` cannot be combined with `--short`, `--porcelain` or `-b`.
 
 ## Versioning
@@ -29,6 +29,8 @@ field here means what it means there. Shapes are provisional until the first rel
 | `files` | `{"version", "files": [FileEntry]}` |
 | `ls [path] [--ref <ref>]` | `{"version", "path", "entries": [TreeEntry], "ref": ReadRef}` |
 | `summary` | `{"version", "summary": RepoSummary}` |
+| `branch` | `{"version", "current": string or null, "branches": [{name, head, ahead?}]}` (see [below](#branch)) |
+| `log [path]` | `{"version", "entries": [LogEntry]}` (see [below](#log)) |
 | `admin access-session start <user> --reason ...` | `{"version", "session": AccessSessionInfo, "secret": string}` (the secret is shown once) |
 | `admin access-session end <id>` | `{"version", "session": AccessSessionInfo}` |
 | `admin access-session list` | `{"version", "sessions": [AccessSessionInfo]}` |
@@ -46,6 +48,7 @@ and `lock` null when unlocked. `TreeEntry` is `{name, path, kind, mode, last_cha
 ```json
 {
   "version": 1,
+  "branch": "main",
   "files": [
     {
       "path": "Content/m.umap",
@@ -62,13 +65,54 @@ and `lock` null when unlocked. `TreeEntry` is `{name, path, kind, mode, last_cha
 }
 ```
 
-Like the table, `files` lists only paths that differ, are staged or are locked. `revision` is null for a file the
+`branch` is the workspace's current branch, null when its HEAD is detached. Like the table, `files` lists only paths that differ, are staged or are locked. `revision` is null for a file the
 workspace has not synced. `staged` is `-`, `added`, `modified` or `deleted`. `states` holds stable tokens: `modified`,
 `behind`, `ahead`, `deleted_locally`, `untracked`, `new`, `locked_unpublished`, `local_commit`, `unmerged`, `merged`,
 `needs_lock` and `blocked_by_lock`. The last two are for an exclusive file that is modified, deleted, staged or in a local
 commit while the signed-in user holds no lock on it: `needs_lock` when nobody holds it, `blocked_by_lock` when someone else
 does (`lock.owner` names them). `pyn push` refuses both; `counts.needs_lock` and `counts.blocked_by_lock` total them.
 `lock.mine` is true when the signed-in user holds it. `pyn edit` has no `--json` document.
+
+### `branch`
+
+```json
+{"version": 1, "current": "main", "branches": [{"name": "main", "head": "3f9c...", "ahead": 1}, {"name": "topic", "head": "3f9c..."}]}
+```
+
+`branches` lists the workspace's branches by name: the local store's branches in a workspace with a
+[local store](concepts/workspace.md#the-local-store), else the server's. `head` is the full id of the commit the branch
+points at (null for the default branch of a repository with no commits). `ahead` counts the local commits the server does
+not have yet; it is there only for a local-store branch that follows a server branch, and absent otherwise. No `behind` is
+given. `current` is the workspace's branch, null when its HEAD is detached or outside a workspace. Only the list form takes
+`--json` (plain or `--list`); any other flag or a branch name with `--json` is a usage error (exit 129).
+
+### `log`
+
+`pyn log --json [<path>] [-n <n>] [--ref <ref>]`, newest first in both forms. `-n` (also `--max-count`, `--limit`)
+defaults to 50 without a path and to all revisions with one. `--ref` reads the history a branch, tag or commit contains
+and then lists no unpublished commits. Any other option with `--json` (`--filter`, formats, diff output, revisions,
+`--author` and the other commit filters) is a usage error (exit 129).
+
+Without a path the entries are the branch's commits, not the per-path revisions of the table (like `log --commits`):
+
+```json
+{"version": 1, "entries": [{"commit": "9a1e...", "author": "alice", "at": "2030-01-01T12:00:00Z", "summary": "Fix the door", "published": false}]}
+```
+
+With a path they are its revisions, newest first like the table:
+
+```json
+{"version": 1, "entries": [{"revision": 2, "commit": "3f9c...", "author": "alice", "at": "2030-01-01T12:00:00Z",
+ "summary": "Fix the door", "published": true, "deleted": false, "restored_from": null}]}
+```
+
+`commit` is the full commit id. `published` is false for an unpublished local commit (a workspace with a local store),
+which comes first; such a path entry has `revision` null, as its revision number is given on push. `author` is the
+author's account name now (after a rename, not the name as written). `at` is the commit's time. `summary` is the
+message's subject, its first paragraph on one line. `deleted` marks a revision that removes the path, and
+`restored_from` the revision a restore brought back, else null.
+
+Like the other documents, `branch --json` and `log --json` need a pyn server: a git repository refuses them (exit 129).
 
 ## `locks --watch`
 

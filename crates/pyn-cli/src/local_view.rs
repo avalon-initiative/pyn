@@ -121,18 +121,20 @@ pub enum LogScope<'a> {
     Repo(Option<&'a str>),
 }
 
-/// The rows of the revisions view for the unpublished commits, one per changed path, newest first.
-/// Each row carries the message body. The `REV` column says `local`; the repository view adds the path last.
-pub fn revision_rows(
-    store: &LocalStore,
-    branch: &str,
-    scope: &LogScope,
-) -> Result<Vec<(Vec<String>, String)>> {
+/// One changed path of an unpublished commit, for the revisions view.
+pub struct LocalRevision {
+    pub commit: api::Commit,
+    pub path: String,
+    pub deleted: bool,
+}
+
+/// The changed paths of the unpublished commits that `scope` selects, newest commit first.
+pub fn revisions(store: &LocalStore, branch: &str, scope: &LogScope) -> Result<Vec<LocalRevision>> {
     let matcher = match scope {
         LogScope::Repo(Some(f)) => Some(filter_matcher(f)?),
         _ => None,
     };
-    let mut rows = Vec::new();
+    let mut out = Vec::new();
     for id in unpublished_chain(store, branch)? {
         let c = api_commit(store, &id)?;
         let parent = match c.parents.first() {
@@ -150,24 +152,42 @@ pub fn revision_rows(
                 LogScope::Path(p) => path == *p,
                 LogScope::Repo(_) => matcher.as_ref().is_none_or(|m| m.is_match(&path)),
             };
-            if !wanted {
-                continue;
+            if wanted {
+                out.push(LocalRevision {
+                    commit: c.clone(),
+                    path,
+                    deleted: d.new.is_none(),
+                });
             }
-            let (first, body) = subject_and_body(&c.message);
-            let deleted = if d.new.is_none() { " (deleted)" } else { "" };
+        }
+    }
+    Ok(out)
+}
+
+/// The rows of the revisions view for the unpublished commits, one per changed path, newest first.
+/// Each row carries the message body. The `REV` column says `local`; the repository view adds the path last.
+pub fn revision_rows(
+    store: &LocalStore,
+    branch: &str,
+    scope: &LogScope,
+) -> Result<Vec<(Vec<String>, String)>> {
+    Ok(revisions(store, branch, scope)?
+        .into_iter()
+        .map(|r| {
+            let (first, body) = subject_and_body(&r.commit.message);
+            let deleted = if r.deleted { " (deleted)" } else { "" };
             let mut row = vec![
                 "local".to_string(),
-                c.author.name.clone(),
-                time::local(c.created_at),
+                r.commit.author.name.clone(),
+                time::local(r.commit.created_at),
                 format!("{first}{deleted}"),
             ];
             if matches!(scope, LogScope::Repo(_)) {
-                row.push(path);
+                row.push(r.path);
             }
-            rows.push((row, body.to_string()));
-        }
-    }
-    Ok(rows)
+            (row, body.to_string())
+        })
+        .collect())
 }
 
 fn tree_of(store: &LocalStore, tree: Option<ObjectId>) -> Result<Tree> {

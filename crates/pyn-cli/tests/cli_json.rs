@@ -95,6 +95,7 @@ fn status_lists_changed_files_with_state_tokens_and_counts() {
     assert_eq!(m["lock"]["mine"], true);
     assert_eq!(doc["counts"]["modified"], 1);
     assert_eq!(doc["counts"]["locked_by_you"], 1);
+    assert_eq!(doc["branch"], "main");
 }
 
 #[test]
@@ -106,6 +107,136 @@ fn other_failures_and_unsupported_commands() {
     let doc = json(&String::from_utf8_lossy(&out.stdout));
     assert!(doc["error"]["code"].is_string());
 
-    let out = env.run(&home, "alice", &["log", "--json"]);
+    let out = env.run(&home, "alice", &["verify", "--json"]);
     assert_eq!(out.status.code(), Some(129));
+}
+
+fn clone(env: &common::Env, name: &str, extra: &[&str]) -> std::path::PathBuf {
+    let ws = env.dir(name);
+    let source = env.source(REPO);
+    let mut args = vec!["clone"];
+    args.extend(extra);
+    args.extend([source.as_str(), ws.to_str().unwrap()]);
+    env.ok(&env.dir("home"), "alice", &args);
+    ws.canonicalize().unwrap()
+}
+
+fn commit_local(env: &common::Env, ws: &std::path::Path, path: &str, text: &str, message: &str) {
+    std::fs::write(ws.join(path), text).unwrap();
+    env.ok(ws, "alice", &["add", path]);
+    env.ok(ws, "alice", &["commit", "-m", message]);
+}
+
+fn ids(doc: &Value, key: &str) -> Vec<Value> {
+    doc["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e[key].clone())
+        .collect()
+}
+
+#[test]
+fn branch_lists_heads_and_the_current_branch() {
+    let env = start();
+    env.seed("alice", "Source/a.cpp", "a", None);
+    let ws = clone(&env, "ws", &["--local-store"]);
+    let server_head =
+        json(&env.ok(&ws, "alice", &["log", "--json", "-n", "1"]))["entries"][0]["commit"].clone();
+
+    let doc = json(&env.ok(&ws, "alice", &["branch", "--json"]));
+    assert_eq!(doc["version"], 1);
+    assert_eq!(doc["current"], "main");
+    assert_eq!(doc["branches"][0]["name"], "main");
+    assert_eq!(doc["branches"][0]["head"], server_head);
+    assert_eq!(doc["branches"][0]["ahead"], 0);
+
+    commit_local(&env, &ws, "Source/a.cpp", "b", "local edit");
+    env.ok(&ws, "alice", &["branch", "topic"]);
+    let doc = json(&env.ok(&ws, "alice", &["branch", "--list", "--json"]));
+    let main = &doc["branches"][0];
+    assert_eq!((&main["name"], &main["ahead"]), (&"main".into(), &1.into()));
+    assert_ne!(main["head"], server_head);
+    let topic = &doc["branches"][1];
+    assert_eq!(topic["name"], "topic");
+    assert!(topic.get("ahead").is_none());
+
+    let plain = clone(&env, "plain", &["--no-local-store"]);
+    let doc = json(&env.ok(&plain, "alice", &["branch", "--json"]));
+    assert_eq!(doc["current"], "main");
+    assert_eq!(doc["branches"][0]["head"], server_head);
+
+    for args in [
+        &["branch", "-d", "topic", "--json"][..],
+        &["branch", "-a", "--json"],
+    ] {
+        assert_eq!(
+            env.run(&ws, "alice", args).status.code(),
+            Some(129),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn log_lists_commits_and_path_revisions_newest_first() {
+    let env = start();
+    env.seed("alice", "Source/a.cpp", "one", None);
+    env.seed("alice", "Source/a.cpp", "two", Some(1));
+    env.seed("alice", "Source/b.cpp", "bee", None);
+    let ws = clone(&env, "ws", &["--local-store"]);
+    commit_local(&env, &ws, "Source/a.cpp", "three", "local edit\n\nbody");
+
+    let doc = json(&env.ok(&ws, "alice", &["log", "--json"]));
+    assert_eq!(doc["version"], 1);
+    assert_eq!(ids(&doc, "published"), [false, true, true, true]);
+    let first = &doc["entries"][0];
+    assert_eq!(first["summary"], "local edit");
+    assert_eq!(first["author"], "alice");
+    assert!(first["at"].as_str().unwrap().ends_with('Z'));
+    assert_eq!(
+        json(&env.ok(&ws, "alice", &["log", "--json", "-n", "2"]))["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    let doc = json(&env.ok(&ws, "alice", &["log", "--json", "Source/a.cpp"]));
+    assert_eq!(ids(&doc, "revision"), [Value::Null, 2.into(), 1.into()]);
+    assert_eq!(ids(&doc, "published"), [false, true, true]);
+    assert_eq!(doc["entries"][0]["commit"], first["commit"]);
+    assert_eq!(doc["entries"][1]["deleted"], false);
+    let doc = json(&env.ok(
+        &ws,
+        "alice",
+        &["log", "--json", "--limit", "2", "--", "Source/a.cpp"],
+    ));
+    assert_eq!(ids(&doc, "revision"), [Value::Null, 2.into()]);
+
+    for args in [
+        &["log", "--json", "--filter", "*.cpp"][..],
+        &["log", "--json", "--oneline"],
+        &["log", "--json", "--author", "alice"],
+    ] {
+        assert_eq!(
+            env.run(&ws, "alice", args).status.code(),
+            Some(129),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn a_git_repository_refuses_branch_and_log_json() {
+    let env = start();
+    let repo = env.dir("git");
+    env.ok(&repo, "alice", &["init-git"]);
+    for args in [&["log", "--json"][..], &["branch", "--json"]] {
+        assert_eq!(
+            env.run(&repo, "alice", args).status.code(),
+            Some(129),
+            "{args:?}"
+        );
+    }
 }
