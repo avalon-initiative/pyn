@@ -80,6 +80,7 @@ mod passkeys;
 mod profile;
 mod recovery;
 mod repo_policy;
+mod repo_restriction;
 mod requirements;
 mod self_service;
 mod server_invitations;

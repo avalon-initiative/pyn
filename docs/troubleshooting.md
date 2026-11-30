@@ -38,6 +38,7 @@ commit is refused with `lock_required`; lock again and commit before doing anyth
 | `storage_limit_reached`, `repo_storage_limit_reached` | The owner's or repository's storage cap is reached. | An administrator raises the cap or content is removed ([limits](concepts/limits.md)). |
 | `uploads_busy` | Too many uploads are in progress for the scope. | Retry shortly. |
 | `owner_frozen` | An administrator froze the owner: reads work, writes are refused. | Contact the administrator. |
+| `repo_read_only`, `repo_disabled` | An administrator made the repository read-only (reads work) or disabled it (nothing works); the body's `reason` says why. | Contact the administrator ([restricting a repository](concepts/access.md#restricting-a-repository)). |
 | `too_many_attempts` | Rate limit on sign-in or a similar action. | Wait the stated seconds. |
 
 An interrupted download or upload resumes: run the same command again.

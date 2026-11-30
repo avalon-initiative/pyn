@@ -147,6 +147,7 @@ fn build_full(
                 created_at: chrono::Utc::now(),
                 about: Default::default(),
                 fork_of: None,
+                restriction: None,
             }))
             .unwrap();
     }

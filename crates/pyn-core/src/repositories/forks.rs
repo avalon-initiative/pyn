@@ -51,6 +51,7 @@ impl Repositories {
                 ..RepoAbout::default()
             },
             fork_of: Some(source.id.clone()),
+            restriction: None,
         };
         let limits = self.access.effective_limits(owner).await?;
         let (per_repository, per_owner) = self.fork_caps;

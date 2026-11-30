@@ -171,6 +171,7 @@ async fn info_with_owner(
         updated_at: code.updated_at,
         fork_of,
         fork_count,
+        restriction: r.restriction.map(crate::freeze_api::restriction_dto),
         allow_private_forks: r.settings.allow_private_forks,
         visibility: visibility_dto(r.visibility),
         lease_hours: r.settings.lease_hours,

@@ -110,6 +110,80 @@ pub struct RepoRecord {
     pub about: RepoAbout,
     /// The repository this one was forked from; `None` for an original, or once the source is deleted.
     pub fork_of: Option<RepoId>,
+    /// An administrator's restriction; `None` for a repository that works normally.
+    pub restriction: Option<RepoRestriction>,
+}
+
+impl RepoRecord {
+    /// `RepoDisabled` while an administrator disables the repository.
+    pub fn ensure_readable(&self) -> Result<()> {
+        match &self.restriction {
+            Some(r) if r.mode == RestrictionMode::Disabled => Err(r.error(self)),
+            _ => Ok(()),
+        }
+    }
+
+    /// `RepoDisabled` or `RepoReadOnly` while an administrator restricts the repository.
+    pub fn ensure_writable(&self) -> Result<()> {
+        match &self.restriction {
+            Some(r) => Err(r.error(self)),
+            None => Ok(()),
+        }
+    }
+}
+
+/// What an administrator's restriction leaves open: nothing, or reads only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RestrictionMode {
+    Disabled,
+    ReadOnly,
+}
+
+impl RestrictionMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::ReadOnly => "read_only",
+        }
+    }
+}
+
+impl fmt::Display for RestrictionMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for RestrictionMode {
+    type Err = PynError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s {
+            "disabled" => Ok(Self::Disabled),
+            "read_only" => Ok(Self::ReadOnly),
+            other => Err(PynError::InvalidRequest(format!(
+                "unknown restriction {other:?}: use disabled or read_only"
+            ))),
+        }
+    }
+}
+
+/// An administrator's restriction on one repository, with the reason its readers are shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoRestriction {
+    pub mode: RestrictionMode,
+    pub reason: String,
+    pub at: DateTime<Utc>,
+}
+
+impl RepoRestriction {
+    fn error(&self, record: &RepoRecord) -> PynError {
+        let (repository, reason) = (record.address(), self.reason.clone());
+        match self.mode {
+            RestrictionMode::Disabled => PynError::RepoDisabled { repository, reason },
+            RestrictionMode::ReadOnly => PynError::RepoReadOnly { repository, reason },
+        }
+    }
 }
 
 /// What a fork is checked against, in the same step that creates it; `None` is no limit.
@@ -199,6 +273,8 @@ pub struct RepoUpdate {
     pub topics: Option<Vec<String>>,
     /// `Some(None)` removes the icon.
     pub icon: Option<Option<crate::profile::Avatar>>,
+    /// `Some(None)` lifts an administrator's restriction.
+    pub restriction: Option<Option<RepoRestriction>>,
 }
 
 pub const MAX_DESCRIPTION_CHARS: usize = 350;

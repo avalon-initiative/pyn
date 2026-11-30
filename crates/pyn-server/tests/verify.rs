@@ -38,6 +38,7 @@ async fn world() -> World {
         created_at: chrono::Utc::now(),
         about: Default::default(),
         fork_of: None,
+        restriction: None,
     })
     .await
     .unwrap();

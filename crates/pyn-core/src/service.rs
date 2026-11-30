@@ -339,7 +339,7 @@ impl RepoService {
         self
     }
 
-    /// Refuses every write once `writes` reports the repository's owner frozen.
+    /// Refuses every write once `writes` reports the repository's owner frozen or the repository restricted.
     pub fn with_owner_writes(mut self, writes: Arc<dyn OwnerWrites>) -> Self {
         self.writes = Some(writes);
         self
@@ -347,7 +347,10 @@ impl RepoService {
 
     pub async fn ensure_writable(&self) -> Result<()> {
         match &self.writes {
-            Some(writes) => writes.ensure_writable(&self.limit_events.0).await,
+            Some(writes) => {
+                writes.ensure_writable(&self.limit_events.0).await?;
+                writes.ensure_repo_unrestricted(&self.repo).await
+            }
             None => Ok(()),
         }
     }

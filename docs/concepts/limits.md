@@ -258,7 +258,8 @@ streaming when the freeze landed is refused and its bytes are removed.
 
 Freezing and unfreezing are recorded as `owner_frozen` and `owner_unfrozen` in the server audit log (and in the
 organization's log for an organization) and raise the [`owner.frozen` and `owner.unfrozen`](events.md#ownerfrozen)
-events, which carry the owner's stable id.
+events, which carry the owner's stable id. To restrict one repository instead of everything an owner has, see
+[restricting a repository](access.md#restricting-a-repository).
 
 ```bash
 pyn admin freeze acme --reason "plan lapsed"

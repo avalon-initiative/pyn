@@ -244,6 +244,9 @@ struct RepoAddress {
         freeze_api::owner_freeze,
         freeze_api::freeze_owner,
         freeze_api::unfreeze_owner,
+        freeze_api::repo_restriction,
+        freeze_api::restrict_repo,
+        freeze_api::lift_repo_restriction,
         webhook_api::list_webhook_event_types,
         webhook_api::create_webhook,
         webhook_api::list_webhooks,
@@ -648,6 +651,10 @@ struct RepoAddress {
         api::OwnerLimitsEntry,
         api::OwnerFreeze,
         api::FreezeRequest,
+        api::RepoRestriction,
+        api::RepoRestrictionMode,
+        api::RepoRestrictionState,
+        api::RestrictRepoRequest,
         api::LimitsListing,
         api::SetLimitsRequest,
         api::Usage,
@@ -852,6 +859,8 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::ConfirmationRequired { .. } => StatusCode::CONFLICT,
         PynError::NotLockHolder(_)
         | PynError::OwnerFrozen { .. }
+        | PynError::RepoDisabled { .. }
+        | PynError::RepoReadOnly { .. }
         | PynError::Forbidden(_)
         | PynError::GrantRequired(_)
         | PynError::RegistrationClosed
@@ -978,6 +987,12 @@ impl IntoResponse for ApiError {
             },
             pull_request: match self.0 {
                 PynError::PullRequestExists(n) => Some(n),
+                _ => None,
+            },
+            reason: match &self.0 {
+                PynError::RepoDisabled { reason, .. } | PynError::RepoReadOnly { reason, .. } => {
+                    Some(reason.clone())
+                }
                 _ => None,
             },
         };

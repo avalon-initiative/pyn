@@ -1,12 +1,13 @@
-//! Owner freeze: every write under a frozen user or organization is refused, reads continue.
+//! Owner freeze: every write under a frozen user or organization is refused, reads continue. Repository restriction:
+//! one repository disabled, or read-only.
 
 use crate::json::Json;
 use axum::extract::{Path, State};
-use pyn_core::{AccountKind, UserId};
+use pyn_core::{AccountKind, RepoRecord, RepoRestriction, RestrictionMode, UserId};
 use pyn_proto as api;
 
 use crate::caller::ServiceCaller;
-use crate::{ApiResult, AppState};
+use crate::{ApiResult, AppState, RepoAddress};
 
 fn freeze_dto(owner: String, state: pyn_core::OwnerFreezeState) -> api::OwnerFreeze {
     api::OwnerFreeze {
@@ -71,4 +72,82 @@ pub(crate) async fn unfreeze_owner(
 ) -> ApiResult<Json<api::OwnerFreeze>> {
     let state = s.access.unfreeze_owner(&who, &UserId::new(&owner)).await?;
     Ok(Json(freeze_dto(owner, state)))
+}
+
+pub(crate) fn restriction_dto(r: RepoRestriction) -> api::RepoRestriction {
+    api::RepoRestriction {
+        mode: match r.mode {
+            RestrictionMode::Disabled => api::RepoRestrictionMode::Disabled,
+            RestrictionMode::ReadOnly => api::RepoRestrictionMode::ReadOnly,
+        },
+        reason: r.reason,
+        restricted_at: r.at,
+    }
+}
+
+fn restriction_state(record: RepoRecord) -> api::RepoRestrictionState {
+    api::RepoRestrictionState {
+        repository: record.address(),
+        repo_id: record.id.to_string(),
+        restriction: record.restriction.map(restriction_dto),
+    }
+}
+
+#[utoipa::path(get, path = "/v1/admin/repos/{owner}/{name}/restriction", operation_id = "repo_restriction",
+    params(RepoAddress),
+    responses((status = 200, body = api::RepoRestrictionState, description = "restriction is null while the repository is not restricted"),
+              (status = 403, body = api::ErrorBody, description = "server_admin_required, or service_scope_required for a service credential without manage_freeze"),
+              (status = 404, body = api::ErrorBody, description = "repo_not_found")))]
+pub(crate) async fn repo_restriction(
+    State(s): State<AppState>,
+    ServiceCaller(who): ServiceCaller,
+    Path((owner, name)): Path<(String, String)>,
+) -> ApiResult<Json<api::RepoRestrictionState>> {
+    let record = s
+        .access
+        .repo_restriction(&who, &UserId::new(&owner), &name)
+        .await?;
+    Ok(Json(restriction_state(record)))
+}
+
+#[utoipa::path(put, path = "/v1/admin/repos/{owner}/{name}/restriction", operation_id = "restrict_repo",
+    params(RepoAddress), request_body = api::RestrictRepoRequest, responses(
+    (status = 200, body = api::RepoRestrictionState, description = "disabled: every read and write of the repository is refused with repo_disabled; read_only: every write with repo_read_only. Restricting a restricted repository replaces the mode, reason and time"),
+    (status = 400, body = api::ErrorBody, description = "invalid_request: the reason is empty or over 512 bytes"),
+    (status = 403, body = api::ErrorBody, description = "server_admin_required, or service_scope_required for a service credential without manage_freeze"),
+    (status = 404, body = api::ErrorBody, description = "repo_not_found"),
+))]
+pub(crate) async fn restrict_repo(
+    State(s): State<AppState>,
+    ServiceCaller(who): ServiceCaller,
+    Path((owner, name)): Path<(String, String)>,
+    Json(req): Json<api::RestrictRepoRequest>,
+) -> ApiResult<Json<api::RepoRestrictionState>> {
+    let mode = match req.mode {
+        api::RepoRestrictionMode::Disabled => RestrictionMode::Disabled,
+        api::RepoRestrictionMode::ReadOnly => RestrictionMode::ReadOnly,
+    };
+    let record = s
+        .access
+        .restrict_repo(&who, &UserId::new(&owner), &name, mode, &req.reason)
+        .await?;
+    Ok(Json(restriction_state(record)))
+}
+
+#[utoipa::path(delete, path = "/v1/admin/repos/{owner}/{name}/restriction", operation_id = "lift_repo_restriction",
+    params(RepoAddress), responses(
+    (status = 200, body = api::RepoRestrictionState, description = "the repository works again; lifting from a repository that is not restricted changes nothing"),
+    (status = 403, body = api::ErrorBody, description = "server_admin_required, or service_scope_required for a service credential without manage_freeze"),
+    (status = 404, body = api::ErrorBody, description = "repo_not_found"),
+))]
+pub(crate) async fn lift_repo_restriction(
+    State(s): State<AppState>,
+    ServiceCaller(who): ServiceCaller,
+    Path((owner, name)): Path<(String, String)>,
+) -> ApiResult<Json<api::RepoRestrictionState>> {
+    let record = s
+        .access
+        .lift_repo_restriction(&who, &UserId::new(&owner), &name)
+        .await?;
+    Ok(Json(restriction_state(record)))
 }

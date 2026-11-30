@@ -696,8 +696,8 @@ is off, or on but nothing is delivered (the `log` sender).
 | `PUT /v1/admin/access` | `{access_mode}`: the [server access mode](#server-access-mode) now in force; administrators only, never a service credential |
 | `GET`/`PUT /v1/admin/two-factor`, `POST /v1/admin/users/{user}/two-factor/reset` | [requiring two-factor authentication](#requiring-two-factor-authentication) and an administrator's reset of an account's factors |
 | `DELETE /v1/admin/users/{user}/admin` | revokes the flag; the updated account. `409 last_server_admin` if no other active administrator would remain; revoking from a non-administrator changes nothing |
-| `GET /v1/admin/audit?before=&limit=` | `account_approved`, `account_disabled`, `account_enabled`, `account_deletion_scheduled`, `account_deletion_restored`, `account_deleted`, `admin_granted`, `admin_revoked`, `owner_limits_changed`, `owner_frozen`, `owner_unfrozen`, `server_setup_completed`, `server_access_mode_changed`, `external_account_created`, `external_identity_linked`, `external_identity_unlinked`, `account_added_by_admin`, `account_confirmation_resent`, `server_invitation_created`, `server_invitation_revoked`, `server_invitation_used`, `announcement_created`, `announcement_deleted` and the `webhook_*` [webhook](webhooks.md) events, same page shape as a repository's |
-| `GET /v1/admin/audit?before=&limit=` | `account_approved`, `account_disabled`, `account_enabled`, `account_renamed`, `email_added`, `email_verified`, `email_primary_changed`, `email_removed`, `commit_email_changed`, `two_factor_added`, `two_factor_removed`, `recovery_codes_regenerated`, `recovery_code_used`, `two_factor_reset`, `passkey_added`, `passkey_removed`, `passkey_clone_suspected`, `server_two_factor_requirement_changed`, `admin_granted`, `admin_revoked`, `owner_limits_changed`, `owner_frozen`, `owner_unfrozen`, `server_setup_completed`, `server_access_mode_changed`, `external_account_created`, `external_identity_linked`, `external_identity_unlinked`, `account_added_by_admin`, `account_confirmation_resent`, `server_invitation_created`, `server_invitation_revoked`, `server_invitation_used`, `announcement_created`, `announcement_deleted` and the `webhook_*` [webhook](webhooks.md) events, same page shape as a repository's |
+| `GET /v1/admin/audit?before=&limit=` | `account_approved`, `account_disabled`, `account_enabled`, `account_deletion_scheduled`, `account_deletion_restored`, `account_deleted`, `admin_granted`, `admin_revoked`, `owner_limits_changed`, `owner_frozen`, `owner_unfrozen`, `repo_disabled`, `repo_made_read_only`, `repo_restriction_lifted`, `server_setup_completed`, `server_access_mode_changed`, `external_account_created`, `external_identity_linked`, `external_identity_unlinked`, `account_added_by_admin`, `account_confirmation_resent`, `server_invitation_created`, `server_invitation_revoked`, `server_invitation_used`, `announcement_created`, `announcement_deleted` and the `webhook_*` [webhook](webhooks.md) events, same page shape as a repository's |
+| `GET /v1/admin/audit?before=&limit=` | `account_approved`, `account_disabled`, `account_enabled`, `account_renamed`, `email_added`, `email_verified`, `email_primary_changed`, `email_removed`, `commit_email_changed`, `two_factor_added`, `two_factor_removed`, `recovery_codes_regenerated`, `recovery_code_used`, `two_factor_reset`, `passkey_added`, `passkey_removed`, `passkey_clone_suspected`, `server_two_factor_requirement_changed`, `admin_granted`, `admin_revoked`, `owner_limits_changed`, `owner_frozen`, `owner_unfrozen`, `repo_disabled`, `repo_made_read_only`, `repo_restriction_lifted`, `server_setup_completed`, `server_access_mode_changed`, `external_account_created`, `external_identity_linked`, `external_identity_unlinked`, `account_added_by_admin`, `account_confirmation_resent`, `server_invitation_created`, `server_invitation_revoked`, `server_invitation_used`, `announcement_created`, `announcement_deleted` and the `webhook_*` [webhook](webhooks.md) events, same page shape as a repository's |
 
 On the command line (server administrators; each listing is an aligned table with the name last):
 
@@ -715,6 +715,7 @@ On the command line (server administrators; each listing is an aligned table wit
 | `pyn admin service-credential list`, `revoke <name>` | columns `STATE CREATED LAST USED FROM BY SCOPES NAME`; `STATE` is `active`, `expired` or `revoked`, and revoked and expired ones are listed |
 | `pyn admin limits list`, `show <owner>`, `set <owner> [--repos N] [--members N] [--storage SIZE]` | optional [limits](limits.md); `default` drops an owner's own value |
 | `pyn admin freeze <owner> --reason R`, `unfreeze <owner>`, `frozen <owner>` | [freeze](limits.md#freezing-an-owner) a user or organization read-only, lift it, or show it |
+| `pyn admin repo disable <owner/name> --reason R`, `read-only <owner/name> --reason R`, `enable <owner/name>`, `restriction <owner/name>` | [restrict one repository](#restricting-a-repository), lift it, or show it |
 | `pyn admin webhook create`, `list`, `show`, `update`, `delete`, `rotate`, `retire` | [webhook subscriptions](webhooks.md) and their secrets |
 | `pyn admin org create <name> --owner <user>`, `pyn admin org delete <name> [--yes]` | on behalf of an owner; delete asks to type the name |
 
@@ -855,6 +856,47 @@ POST /v1/tokens
 
 `GET /v1/tokens` returns the same fields plus `user` (the creator) and `sign_in`.
 
+## Restricting a repository
+
+A server administrator, or a service credential with the `manage_freeze` scope, can restrict one repository without
+deleting anything and without touching the rest of its owner (an [owner freeze](limits.md#freezing-an-owner) covers
+everything an owner has). It is meant for a copyright notice or a policy report about a single repository. A restriction
+has a mode, a reason and a time:
+
+- **`read_only`**: every write to the repository is refused with `403 repo_read_only`, whoever asks and by whatever route,
+  exactly the writes an owner freeze refuses for that repository: check-in, changesets, restore, push, merge, branches and
+  tags, pull requests and reviews, uploads (objects, chunks, LFS and tus), taking or renewing a lock (also through the LFS
+  locks API), renaming, settings, visibility, the icon and deleting it, and its members, roles, invitations, team access and
+  base role. Reading, cloning, fetching, archives, the lock stream, forking it (a fork is a new repository) and
+  **releasing or force-unlocking a lock** continue, and a lease still lapses on its own.
+- **`disabled`**: every route of the repository, reads included, is refused with `403 repo_disabled`: browsing, history,
+  archives, fetch, the lock stream, the LFS routes, locks and every write above. Its locks, history and members are kept
+  as they are. Listings (`GET /v1/repos`) still show it, so its members find the reason.
+
+The check runs after the visibility check, so a private repository stays `404` to everyone who cannot see it. Both errors
+carry the administrator's `reason` in the error body beside `code` and `message`; `RepoInfo.restriction` is
+`{mode, reason, restricted_at}` (null when unrestricted) for everyone who can see the repository, and `pyn repo show`
+prints it. As with a freeze, the write check runs in the core service right before each write, so a restriction applies to
+requests in flight at their next write, and a refused write leaves nothing behind. Writes in the owner's other
+repositories are unaffected. Taking content out of a single path while keeping the repository open is not part of this
+(provisional): restrict the repository, and the owner removes the content.
+
+| Route | Notes |
+| --- | --- |
+| `PUT /v1/admin/repos/{owner}/{name}/restriction` | `{mode: disabled \| read_only, reason}` (1 to 512 bytes); restricts, or replaces the mode, reason and time of a restriction in force. `400 invalid_request`, `404 repo_not_found`, `403 server_admin_required` or `service_scope_required` |
+| `DELETE /v1/admin/repos/{owner}/{name}/restriction` | lifts it; a repository that is not restricted is left as it is, with no audit entry |
+| `GET /v1/admin/repos/{owner}/{name}/restriction` | `{repository, repo_id, restriction}`; administrators and `manage_freeze` credentials |
+
+A renamed repository is also found at an old address its rename left. Each change is recorded as `repo_disabled`,
+`repo_made_read_only` or `repo_restriction_lifted` in the repository's audit log and in the server audit log.
+
+```bash
+pyn admin repo read-only alice/game --reason "copyright notice"
+pyn admin repo disable alice/game --reason "policy report"
+pyn admin repo restriction alice/game
+pyn admin repo enable alice/game
+```
+
 ## Error responses
 
 `storage` and `history_corrupt` errors answer `500` with a generic message and their stable `code`; the detail is written to
@@ -981,7 +1023,7 @@ stays listed and its name is never reused.
 | `manage_accounts` | list, approve, disable and enable accounts (`/v1/admin/users*`) |
 | `manage_organizations` | create an organization for an existing user and delete an empty one (`/v1/admin/orgs*`) |
 | `manage_limits` | set per-owner [limits](limits.md) and read any owner's limits and usage (`/v1/admin/limits`, `/v1/admin/owners/{owner}/limits`, `/v1/owners/{owner}/limits`, `/v1/owners/{owner}/usage`) |
-| `manage_freeze` | [freeze](limits.md#freezing-an-owner) and unfreeze an owner, and read any owner's frozen state (`/v1/admin/owners/{owner}/freeze`, `/v1/owners/{owner}/freeze`) |
+| `manage_freeze` | [freeze](limits.md#freezing-an-owner) and unfreeze an owner, and read any owner's frozen state (`/v1/admin/owners/{owner}/freeze`, `/v1/owners/{owner}/freeze`); [restrict a repository](#restricting-a-repository) and lift it (`/v1/admin/repos/{owner}/{name}/restriction`) |
 | `manage_webhooks` | create, change and delete [webhook subscriptions](webhooks.md) and rotate their secrets (`/v1/admin/webhooks*`) |
 
 Scopes are only ever added, and a credential holds exactly the scopes it was given. Server administrators pass every
@@ -1012,7 +1054,7 @@ the fewest scopes a service needs, and use one credential per service so a leak 
 | `manage_accounts` | list every account with its email and status, approve pending accounts, and disable any account, locking its owner out until it is enabled again, or enable one. It cannot set a password, sign in as anyone, or grant the administrator flag |
 | `manage_organizations` | create an organization owned by any existing active user, which is how a squatted name or a surprise owner appears, and delete an organization that owns no repositories. It cannot touch an organization's content or members |
 | `manage_limits` | read every owner's limits and usage (the usage report names every repository and its size) and lift or lower any owner's limits, which removes a quota meant to bound storage and cost, or starves an owner |
-| `manage_freeze` | freeze any owner read-only (a denial of service against that owner's writes) or lift a freeze the operator set, and read any owner's frozen state |
+| `manage_freeze` | freeze any owner read-only (a denial of service against that owner's writes) or lift a freeze the operator set, and read any owner's frozen state; disable any repository or make it read-only, or lift such a restriction |
 | `manage_webhooks` | create subscriptions that send events to a host the attacker picks (limited by `PYN_WEBHOOKS_ALLOWED_HOSTS` when set, and never to private addresses), read what they carry, rotate or delete subscriptions and so cut a legitimate integration off |
 
 None of the scopes reads file content, or reads or writes the server audit log and the credential list. Every use is
