@@ -2004,6 +2004,17 @@ fn run(cli: Cli) -> Result<()> {
             git: opts, paths, ..
         }) = &cli.command
         && !paths.is_empty()
+        && opts.amend()
+    {
+        usage_error(
+            "`pyn commit --amend` replaces the unpublished local tip with what is staged; it takes no paths",
+        );
+    }
+    if git.is_none()
+        && let Command::Editing(Editing::Commit {
+            git: opts, paths, ..
+        }) = &cli.command
+        && !paths.is_empty()
         && let Some(flag) = opts.author_flag()
     {
         usage_error(&format!(
@@ -2998,7 +3009,16 @@ fn run(cli: Cli) -> Result<()> {
                 bail!("--file and --base need a path");
             }
             let w = in_workspace("commit")?;
-            if merging::in_progress(w) && !merging::is_paused(w) {
+            if flags.amend() {
+                if merging::in_progress(w) {
+                    bail!(
+                        "you are in the middle of a merge or rebase, so the tip cannot be amended; conclude it \
+                         with `pyn commit` (or `pyn rebase --continue`), or give it up with `--abort`"
+                    );
+                }
+                let message = (!message.is_empty()).then(|| message.join("\n\n"));
+                staging::amend(&backend, w, message.as_deref(), (all, untracked), &flags)?;
+            } else if merging::in_progress(w) && !merging::is_paused(w) {
                 if let Some(flag) = flags.author_flag() {
                     bail!("`pyn commit {flag}` does not apply while finishing a merge");
                 }

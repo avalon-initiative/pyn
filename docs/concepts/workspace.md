@@ -346,6 +346,14 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   does not have, or a folder, fails. `pyn log` and
   `pyn log <path>` list the unpublished commits first, newest first, one row per changed path with `local` as the `REV`
   and `(deleted)` after the message when the commit removes the path; `--filter` and `-n`/`--limit` apply to them too.
+- `pyn commit --amend` replaces the tip of the branch while it is an unpublished local commit, as `git commit --amend` does: the
+  new commit has the tip's parents and author (name, email and date; `--author` and `--date` change them), its tree is the
+  tip's with the staged changes (`-a` and `-u` stage first, and nothing staged is fine), and the committer is you, now. The
+  message is the one `-m` or `-F` gives, the tip's with `--no-edit`, or otherwise the tip's opened in [the editor](#the-editor).
+  The replaced commit stays in the store unreferenced. It is refused with exit `128`, changing nothing, when the tip is
+  published (published commits are immutable: make a new commit, or `pyn revert`), when the branch has no commit, while a
+  merge or rebase is in progress, and in a workspace without the local store; with paths it is a usage error (`129`). An amend
+  that would leave the commit changing nothing exits `1` (`pyn reset --soft HEAD~1` drops the commit instead).
 - `pyn commit <path>` on a file that has not changed since its last revision says `nothing to commit` (exit `1`).
 - `pyn status` shows `local` as the revision of a file only a local commit has added.
 - A file stays writable after a local commit while you still hold its lock; it goes read-only when you unlock or when the
