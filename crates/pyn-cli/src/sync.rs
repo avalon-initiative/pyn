@@ -784,6 +784,41 @@ fn local_changes(known: &FileState, path: &Path) -> Result<bool> {
     Ok(known.changed(file_mode, &bytes))
 }
 
+/// Whether the tracked copy of `path` is on disk, not staged and unchanged since its recorded revision.
+pub fn unmodified(ws: &Workspace, path: &str) -> Result<bool> {
+    let Some(known) = ws.load_state()?.remove(path) else {
+        return Ok(false);
+    };
+    let target = ws.dest(path)?;
+    if !localfile::exists(&target) || staging::Index::load(ws)?.entries.contains_key(path) {
+        return Ok(false);
+    }
+    Ok(!local_changes(&known, &target)?)
+}
+
+/// Writes `head` over an unmodified copy once `lock` on it is granted against that revision.
+pub fn fast_forward(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    head: &api::Revision,
+    lock: &api::Lock,
+) -> Result<()> {
+    let entry = api::FileEntry {
+        path: head.path.clone(),
+        mode: api::Mode::Exclusive,
+        revision: Some(head.id),
+        file_mode: head.file_mode,
+        lock: Some(lock.clone()),
+    };
+    let mut state = ws.load_state()?;
+    state.insert(
+        head.path.clone(),
+        fetch(backend, ws, &entry, head.id, &lock.owner)?,
+    );
+    ws.save_state(&state)?;
+    crate::local_store::refresh(backend, ws)
+}
+
 pub fn after_lock(ws: &Workspace, path: &str) -> Result<()> {
     set_read_only(&ws.dest(path)?, false)
 }
