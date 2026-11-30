@@ -645,6 +645,50 @@ fn repo_create_takes_a_lock_limit_that_lock_enforces() {
 }
 
 #[test]
+fn lock_renew_extends_held_locks_without_taking_a_slot() {
+    let env = start_empty();
+    let home = env.dir("home");
+    env.ok(
+        &home,
+        "alice",
+        &["repo", "create", "game", "--max-locks", "1", "--no-policy"],
+    );
+    let run = |tail: &[&'static str]| -> Vec<&'static str> {
+        ["--repo", "alice/game"]
+            .into_iter()
+            .chain(tail.iter().copied())
+            .collect()
+    };
+    env.ok(&home, "alice", &run(&["lock", "Content/a.umap"]));
+    let all = env.ok(&home, "alice", &run(&["lock", "--renew"]));
+    assert!(all.contains("renewed Content/a.umap until"), "{all}");
+    let doc = env.ok(
+        &home,
+        "alice",
+        &run(&["--json", "lock", "--renew", "Content/a.umap"]),
+    );
+    let doc: serde_json::Value = serde_json::from_str(doc.trim()).unwrap();
+    assert_eq!(doc["version"], 1);
+    assert_eq!(doc["renewed"][0]["path"], "Content/a.umap");
+    assert_eq!(doc["at_limit"], serde_json::json!([]));
+
+    let err = env.fails(&home, "alice", &run(&["lock", "--renew", "Content/b.umap"]));
+    assert!(err.contains("not_lock_holder"), "{err}");
+    let two = env.fails(
+        &home,
+        "alice",
+        &run(&["lock", "Content/a.umap", "Content/b.umap"]),
+    );
+    assert!(
+        two.contains("lock_limit_reached") && two.contains("1 of 2 paths not locked"),
+        "{two}"
+    );
+    env.ok(&home, "alice", &run(&["unlock", "Content/a.umap"]));
+    let none = env.ok(&home, "alice", &run(&["lock", "--renew"]));
+    assert!(none.contains("no locks to renew"), "{none}");
+}
+
+#[test]
 fn the_owner_changes_a_repositorys_visibility() {
     let env = start_empty();
     let home = env.dir("home");

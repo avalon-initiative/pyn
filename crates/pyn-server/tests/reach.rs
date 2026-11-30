@@ -559,6 +559,7 @@ fn repo_need(reach: Reach) -> Option<GrantNeed> {
 fn valid_body(path: &str) -> Option<&'static str> {
     Some(match path.rsplit('/').next()? {
         "checkout" | "release" => r#"{"path":"Content/x.bin"}"#,
+        "renew" => r#"{"paths":["Content/x.bin"]}"#,
         "checkin" => r#"{"path":"Content/x.bin","content":"","message":"m"}"#,
         "changesets" => r#"{"entries":[],"deletions":[],"message":"m"}"#,
         "restore" => r#"{"path":"Content/x.bin","revision":1,"base_revision":1,"confirm":"x"}"#,
@@ -1071,6 +1072,7 @@ const REPOSITORY_ROUTES: &[(&str, &str, &str)] = &[
     ("GET", "/content", "public_repo_read:contents:read"),
     ("POST", "/checkout", "repo_scoped:locks:write"),
     ("POST", "/release", "repo_scoped:locks:write"),
+    ("POST", "/renew", "repo_scoped:locks:write"),
     ("POST", "/checkin", "repo_scoped:contents:write"),
     ("POST", "/changesets", "repo_scoped:contents:write"),
     ("POST", "/restore", "repo_scoped:contents:write"),

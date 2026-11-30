@@ -55,7 +55,7 @@ credential that is sent must be valid, and a private repository the caller has n
   (`disagreements`) for the proposed policy, evaluated against the `.gitattributes` files at the default branch tip, so it also
   works for repositories that are not git homes. Both use one implementation (`pyn-gitattr`).
 - Leases are a pyn extension that LFS clients do not see. An LFS lock carries the repository's lease (8 hours by default) and
-  lapses with it; `pyn lock` renews it.
+  lapses with it; `pyn lock --renew` renews it ([leases and renewal](README.md#leases-and-renewal)).
 - The lock `id` is a stable opaque string derived from the path: the same path always has the same id.
 - The pyn CLI on a git repository is a client of these routes: `pyn lock`, `unlock` and `locks`, `lockable` files and the pre-push check are described under [Git LFS in git compatibility](git-compatibility.md#git-lfs).
 - `ref` in requests is accepted and ignored (pyn has a single locking line per repository).

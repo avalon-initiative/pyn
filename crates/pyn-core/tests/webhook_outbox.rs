@@ -49,3 +49,10 @@ async fn revoked_access_stops_notifications() {
     let (meta, access, hooks) = memory();
     pyn_core::contract::revoked_access_stops_notifications(meta, access, hooks).await;
 }
+
+#[tokio::test]
+async fn an_expiring_lease_raises_one_event_across_servers() {
+    let (meta, access, hooks) = memory();
+    pyn_core::contract::an_expiring_lease_raises_one_event_across_servers(meta, access, hooks)
+        .await;
+}

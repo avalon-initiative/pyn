@@ -361,3 +361,95 @@ async fn reading_the_stream_needs_what_reading_the_lock_list_needs() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(String::from_utf8_lossy(&body).contains("invalid_request"));
 }
+
+impl World {
+    async fn renew(&self, user: &str, paths: &[&str]) -> (StatusCode, serde_json::Value) {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/v1/repos/alice/game/renew")
+            .header("content-type", "application/json")
+            .cred(&Cred::dev(user))
+            .body(Body::from(
+                serde_json::json!({ "paths": paths }).to_string(),
+            ))
+            .unwrap();
+        let r = self.app.clone().oneshot(req).await.unwrap();
+        let status = r.status();
+        let body = r.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+}
+
+#[tokio::test]
+async fn renewal_over_the_api_and_the_expiring_warning_reach_the_stream() {
+    let w = world().await;
+    let head = w.page("game", "").await.cursor;
+    let alice = who("alice");
+    let svc = w.service("game").await;
+    let a = path("Content/a.umap");
+    let first = svc.checkout(&a, &alice.user, None).await.unwrap();
+
+    let (status, body) = w.renew("bob", &["Content/a.umap"]).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "not_lock_holder");
+
+    w.clock.advance(Duration::hours(2));
+    let (status, body) = w.renew("alice", &[]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let renewed: api::RenewResponse = serde_json::from_value(body).unwrap();
+    assert_eq!(renewed.renewed.len(), 1);
+    assert_eq!(renewed.renewed[0].acquired_at, first.acquired_at);
+    assert_eq!(
+        renewed.renewed[0].expires_at,
+        first.expires_at + Duration::hours(2)
+    );
+    assert!(renewed.at_limit.is_empty());
+
+    w.clock.advance(Duration::minutes(7 * 60 + 45));
+    assert_eq!(w.repos.warn_expiring_locks().await.unwrap(), 1);
+    assert_eq!(w.repos.warn_expiring_locks().await.unwrap(), 0);
+    let page = w.page("game", &format!("?after={head}")).await;
+    assert_eq!(kinds(&page), ["lock.acquired", "lock.expiring"]);
+    assert!(
+        matches!(&page.events[1].event.data, api::EventData::LockExpiring(d)
+        if d.holder == "alice" && d.path == "Content/a.umap"
+            && d.expires_at == renewed.renewed[0].expires_at && d.renewable_until.is_none())
+    );
+}
+
+#[tokio::test]
+async fn a_renewal_past_the_policy_cap_is_refused_with_its_own_code() {
+    let w = world().await;
+    let alice = who("alice");
+    let svc = w.service("game").await;
+    let policy = path(".pyn/pyn.toml");
+    let record = w.repos.open("alice", "game").await.unwrap().record;
+    let principal = w.access.principal(&record.id, &alice.user).await.unwrap();
+    svc.checkout(&policy, &alice.user, None).await.unwrap();
+    let text = svc
+        .upload_blob(b"[meta]\nmax_lease_hours = 9\n".to_vec())
+        .await
+        .unwrap();
+    svc.checkin(&principal, &policy, text, None, "cap".into())
+        .await
+        .unwrap();
+    let a = path("Content/a.umap");
+    let lock = svc.checkout(&a, &alice.user, None).await.unwrap();
+
+    w.clock.advance(Duration::hours(4));
+    let (status, body) = w.renew("alice", &["Content/a.umap"]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = w.renew("alice", &["Content/a.umap"]).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "lease_limit_reached");
+    let (status, body) = w.renew("alice", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    let all: api::RenewResponse = serde_json::from_value(body).unwrap();
+    assert!(all.renewed.iter().all(|l| l.path != "Content/a.umap"));
+    assert_eq!(all.at_limit.len(), 1);
+    assert_eq!(all.at_limit[0].path, "Content/a.umap");
+    assert_eq!(
+        all.at_limit[0].expires_at,
+        lock.acquired_at + Duration::hours(9)
+    );
+}
