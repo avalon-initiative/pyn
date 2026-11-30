@@ -96,7 +96,8 @@ not).
 
 Anyone who can read may comment, on a pull request in any state. Each comment, and each state change, is an **event** in one
 ordered timeline: `comment` (with the `body`), `merged` (with the `commit`), `closed` and `reopened`, each with the actor and
-time. Events are never edited or removed. A pull request counts its comments.
+time. Events are never edited or removed. A pull request counts its comments. The routes list the timeline oldest first; a
+client shows it newest first when the reader's [`comment_order` preference](profiles.md#preferences) says so.
 
 ## Reviews
 

@@ -7,8 +7,8 @@ use crate::access::{
 };
 use crate::repo_policy::{CreationEffect, CreationRule, CreationScope, CreationSubject};
 use crate::{
-    AccountDeletion, AccountPurge, AuditAction, AuditScope, DeletionSchedule, Limits, LimitsChange,
-    RepoId, RepoPath,
+    AccountDeletion, AccountPurge, AuditAction, AuditScope, CommentOrder, DeletionSchedule, Limits,
+    LimitsChange, Preferences, PreferencesUpdate, RepoId, RepoPath,
 };
 
 fn deletion(name: &str, by_owner: bool, scheduled: i64, purge: i64) -> AccountDeletion {
@@ -279,6 +279,15 @@ pub async fn purging_an_account_removes_its_access_and_reserves_its_name(store: 
         )
         .await
         .unwrap();
+    store
+        .update_preferences(
+            &alice,
+            &PreferencesUpdate {
+                comment_order: Some(CommentOrder::NewestFirst),
+            },
+        )
+        .await
+        .unwrap();
 
     assert!(store.create_org(&acme, &bob, at(2)).await.unwrap());
     assert!(
@@ -431,6 +440,14 @@ pub async fn purging_an_account_removes_its_access_and_reserves_its_name(store: 
     assert_eq!(reservation.name, "alice");
     assert_eq!(reservation.reserved_at, at(10));
     assert_eq!(reservation.until, Some(at(10_000)));
+
+    assert_eq!(store.preferences(&alice).await.unwrap(), None);
+    store.create_user(&alice, at(20)).await.unwrap();
+    assert_eq!(
+        store.preferences(&alice).await.unwrap(),
+        Some(Preferences::default()),
+        "a new account under the name starts from the defaults"
+    );
 }
 
 pub async fn name_reservations_expire_become_permanent_and_release_ignoring_case(store: Access) {
