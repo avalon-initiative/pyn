@@ -17,6 +17,9 @@ for (`audience`), and `_nav.yml` orders the pages for the documentation site.
 - [Coming from git, Perforce or Unity Version Control](coming-from.md)
 - [Using pyn for a game project: policy starters for Godot, Unity and Unreal](engines.md)
 - [Troubleshooting: errors and what to do](troubleshooting.md)
+- How-to guides: [make a folder exclusive](guides/make-a-folder-exclusive.md), [take, renew and release a lock](guides/locks.md),
+  [resolve a merge conflict](guides/resolve-a-merge-conflict.md), [review and merge a pull request](guides/review-and-merge-a-pull-request.md),
+  [create a token for CI](guides/token-for-ci.md)
 - [pyn.toml specification](concepts/pyn-toml.md)
 - [Repositories: owners, names, visibility and the API shape](concepts/repositories.md)
 - [Browsing a repository: folder listing and summary](concepts/browsing.md)
@@ -46,6 +49,7 @@ for (`audience`), and `_nav.yml` orders the pages for the documentation site.
 - [Content storage: streaming, ranges and the chunked format](concepts/storage.md)
 - [Events: the lifecycle event schema](concepts/events.md)
 - [Webhooks: subscriptions, secrets and rotation](concepts/webhooks.md)
+- How-to guides: [add a webhook](guides/add-a-webhook.md), [back up and restore a server](guides/back-up-and-restore.md)
 
 ## Working on pyn
 
