@@ -1,16 +1,5 @@
 //! Content-addressed `ObjectStore` on the local filesystem. Compressible objects are stored zstd-compressed.
 
-#![warn(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::indexing_slicing,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_possible_wrap
-)]
-
 mod zstd_blob;
 
 use std::ops::Range;

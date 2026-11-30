@@ -36,8 +36,8 @@ pub(crate) fn resolve_target(
     spec: &str,
 ) -> Result<pyn_object::ObjectId> {
     let split = spec.find(['~', '^']).unwrap_or(spec.len());
-    let spec = match &spec[..split] {
-        "HEAD" | "@" => format!("refs/heads/{branch}{}", &spec[split..]),
+    let spec = match spec.split_at_checked(split) {
+        Some(("HEAD" | "@", steps)) => format!("refs/heads/{branch}{steps}"),
         _ => spec.to_string(),
     };
     Ok(store.repo().resolve(&spec)?)
@@ -181,7 +181,7 @@ pub fn names(cwd: &std::path::Path) -> Vec<String> {
     listed
         .into_iter()
         .flatten()
-        .map(|(full, _)| full[TAGS.len()..].to_string())
+        .filter_map(|(full, _)| Some(full.strip_prefix(TAGS)?.to_string()))
         .collect()
 }
 

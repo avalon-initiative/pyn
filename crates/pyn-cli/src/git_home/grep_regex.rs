@@ -125,7 +125,9 @@ impl Parser {
                 }
                 return Err("Unmatched ( or \\(".into());
             }
-            let c = self.chars[self.at];
+            let Some(c) = self.peek(0) else {
+                break;
+            };
             self.at += 1;
             let (item, kind) = match c {
                 '\\' => self.escape(&mut items, &mut prev, depth)?,
@@ -251,9 +253,14 @@ impl Parser {
         let close: &[char] = if self.ere { &['}'] } else { &['\\', '}'] };
         let start = self.at;
         let end = (start..self.chars.len())
-            .find(|&i| self.chars[i..].starts_with(close))
+            .find(|&i| self.chars.get(i..).is_some_and(|c| c.starts_with(close)))
             .ok_or("Unmatched \\{")?;
-        let body: String = self.chars[start..end].iter().collect();
+        let body: String = self
+            .chars
+            .get(start..end)
+            .unwrap_or_default()
+            .iter()
+            .collect();
         self.at = end + close.len();
         let bad = || "Invalid content of \\{\\}".to_string();
         let number = |s: &str| -> Result<Option<u32>, String> {
@@ -351,27 +358,31 @@ impl Parser {
         let c = self.peek(0).ok_or(EBRACK)?;
         self.at += 1;
         if c == '[' && matches!(self.peek(0), Some('.' | '=')) {
-            let kind = self.chars[self.at];
+            let kind = self.peek(0).ok_or(EBRACK)?;
             let body_start = self.at + 1;
-            let end = (body_start..self.chars.len().saturating_sub(1))
-                .find(|&i| self.chars[i] == kind && self.chars[i + 1] == ']')
+            let end = (body_start..self.chars.len())
+                .find(|&i| self.chars.get(i..i + 2) == Some(&[kind, ']']))
                 .ok_or(EBRACK)?;
-            if end - body_start != 1 {
+            let [single] = self.chars.get(body_start..end).unwrap_or_default() else {
                 return Err("Invalid collation character".into());
-            }
-            let single = self.chars[body_start];
+            };
             self.at = end + 2;
-            return Ok(single);
+            return Ok(*single);
         }
         Ok(c)
     }
 
     fn class(&mut self) -> Result<String, String> {
         let start = self.at + 2;
-        let end = (start..self.chars.len().saturating_sub(1))
-            .find(|&i| self.chars[i] == ':' && self.chars[i + 1] == ']')
+        let end = (start..self.chars.len())
+            .find(|&i| self.chars.get(i..i + 2) == Some(&[':', ']']))
             .ok_or(EBRACK)?;
-        let name: String = self.chars[start..end].iter().collect();
+        let name: String = self
+            .chars
+            .get(start..end)
+            .unwrap_or_default()
+            .iter()
+            .collect();
         const NAMES: [&str; 12] = [
             "alpha", "digit", "alnum", "upper", "lower", "space", "blank", "punct", "print",
             "graph", "cntrl", "xdigit",

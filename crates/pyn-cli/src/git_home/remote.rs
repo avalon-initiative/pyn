@@ -171,7 +171,7 @@ fn list(git: &GitHome, verbose: bool) {
             println!("{name}");
             continue;
         }
-        let remote = Remote::read(config, &name).expect("a listed remote exists");
+        let remote = Remote::read(config, &name).unwrap_or_default();
         let Some(first) = remote.urls.first() else {
             println!("{name}\t");
             continue;
@@ -307,7 +307,7 @@ fn move_refs(git: &GitHome, old: &str, new: &str) -> Result<()> {
         found.push((refs.read(&name)?, refs.resolve(&name)?, name));
     }
     for (current, resolved, name) in found {
-        let target = format!("{to}{}", &name[from.len()..]);
+        let target = format!("{to}{}", name.strip_prefix(&from).unwrap_or(&name));
         match current {
             Some(Ref::Symbolic(t)) => {
                 let t = t

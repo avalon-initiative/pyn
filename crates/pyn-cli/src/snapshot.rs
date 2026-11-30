@@ -9,7 +9,7 @@ pub const ABBREV: usize = 10;
 
 /// The first `ABBREV` digits of a commit id.
 pub fn short(id: &str) -> &str {
-    &id[..ABBREV.min(id.len())]
+    id.get(..ABBREV).unwrap_or(id)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,7 +53,7 @@ impl CommitRef {
             }
             for _ in 0..times {
                 let all = parents(&at)?;
-                let Some(next) = all.get(n as usize - 1) else {
+                let Some(next) = usize::try_from(n - 1).ok().and_then(|i| all.get(i)) else {
                     if n == 1 {
                         bail!("{text} is before the first commit");
                     }
@@ -73,20 +73,22 @@ fn is_hash(s: &str) -> bool {
 /// `HEAD` or a hash, then any of `~N`, `~`, `^` and `^N`.
 pub fn parse_commit(s: &str) -> Option<CommitRef> {
     let end = s.find(['~', '^']).unwrap_or(s.len());
-    let base = match &s[..end] {
+    let (base, mut rest) = s.split_at_checked(end)?;
+    let base = match base {
         "HEAD" => Base::Head,
         hash if is_hash(hash) => Base::Hash(hash.to_string()),
         _ => return None,
     };
-    let mut rest = &s[end..];
     let mut steps = Vec::new();
-    while let Some(c) = rest.chars().next() {
-        rest = &rest[1..];
+    let mut chars = rest.chars();
+    while let Some(c) = chars.next() {
+        rest = chars.as_str();
         let digits = rest
             .find(|d: char| !d.is_ascii_digit())
             .unwrap_or(rest.len());
-        let n: Option<u64> = rest[..digits].parse().ok();
-        rest = &rest[digits..];
+        let (number, after) = rest.split_at_checked(digits)?;
+        let n: Option<u64> = number.parse().ok();
+        chars = after.chars();
         match (c, n) {
             ('~', n) => steps.push(Step::Back(n.unwrap_or(1))),
             ('^', n) => steps.push(Step::Parent(n.unwrap_or(1))),
@@ -134,6 +136,8 @@ mod tests {
         assert_eq!(parse_commit("HEAD^0"), head(&[Parent(0)]));
         assert_eq!(parse_commit("HEAD~2^2"), head(&[Back(2), Parent(2)]));
         assert_eq!(parse_commit("HEAD~x"), None);
+        assert_eq!(parse_commit("HEAD~é"), None, "a multibyte step character");
+        assert_eq!(parse_commit("HEAD^2é~"), None);
         assert_eq!(
             parse_commit("1a2b3c4d~2"),
             Some(CommitRef {
@@ -181,5 +185,6 @@ mod tests {
     fn short_ids_keep_ten_digits() {
         assert_eq!(short("0123456789abcdef"), "0123456789");
         assert_eq!(short("abc"), "abc");
+        assert_eq!(short("aéééééé"), "aéééééé", "a server id that is not ASCII");
     }
 }

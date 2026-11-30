@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use chrono::{DateTime, Utc};
 use pyn_proto as api;
 use serde_json::{Value, json};
@@ -153,7 +153,7 @@ fn fetch(api: &Api, after: Option<&str>) -> Result<Fetched> {
         headers,
         Box::new(std::io::Cursor::new(body)),
     ))?;
-    unreachable!("a non-success status is an error")
+    bail!("the server answered {status}")
 }
 
 /// Follows the stream from `after` (now when none), handing each change to `emit` until it returns false.

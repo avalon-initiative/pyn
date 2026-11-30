@@ -284,7 +284,7 @@ fn start(git: &GitHome, verb: Verb, args: &PickArgs) -> Result<()> {
             ]));
         }
     }
-    let single = args.commits.len() == 1 && !args.commits[0].contains("..");
+    let single = matches!(args.commits.as_slice(), [one] if !one.contains(".."));
     if !single && in_progress(git) {
         return Err(fail(&[
             "error: a cherry-pick or revert is already in progress",
@@ -314,18 +314,27 @@ pub(super) fn parent_of(
     id: &ObjectId,
     mainline: Option<u32>,
 ) -> Result<Option<ObjectId>> {
-    let parents = git.repo.commit(id)?.parents;
-    match (parents.len(), mainline) {
-        (0, None) => Ok(None),
-        (1, None) => Ok(Some(parents[0])),
-        (0 | 1, Some(1)) => Ok(parents.first().copied()),
+    choose_parent(id, &git.repo.commit(id)?.parents, mainline)
+}
+
+fn choose_parent(
+    id: &ObjectId,
+    parents: &[ObjectId],
+    mainline: Option<u32>,
+) -> Result<Option<ObjectId>> {
+    match (parents, mainline) {
+        ([], None) => Ok(None),
+        ([only], None) => Ok(Some(*only)),
+        ([] | [_], Some(1)) => Ok(parents.first().copied()),
         (_, None) => Err(fail(&[&format!(
             "error: commit {id} is a merge but no -m option was given."
         )])),
-        (n, Some(m)) if m as usize > n => Err(fail(&[&format!(
-            "error: commit {id} does not have parent {m}"
-        )])),
-        (_, Some(m)) => Ok(Some(parents[m as usize - 1])),
+        (_, Some(m)) => usize::try_from(m)
+            .ok()
+            .and_then(|m| m.checked_sub(1))
+            .and_then(|i| parents.get(i))
+            .map(|p| Some(*p))
+            .ok_or_else(|| fail(&[&format!("error: commit {id} does not have parent {m}")])),
     }
 }
 
@@ -345,7 +354,7 @@ fn write_todo(git: &GitHome, picks: &[(Verb, ObjectId)]) -> Result<()> {
 fn run(git: &GitHome, opts: &Opts, picks: &[(Verb, ObjectId)], sequenced: bool) -> Result<()> {
     for (i, (verb, id)) in picks.iter().enumerate() {
         if sequenced {
-            write_todo(git, &picks[i..])?;
+            write_todo(git, picks.get(i..).unwrap_or_default())?;
         }
         let outcome = match apply(git, opts, *verb, id) {
             Ok(outcome) => outcome,
@@ -849,4 +858,19 @@ fn quit(git: &GitHome) -> Result<()> {
     }
     clear_merge_state(git);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pyn_object::Algorithm;
+
+    #[test]
+    fn mainline_zero_names_no_parent() {
+        let id = ObjectId::zero(Algorithm::Sha1);
+        let parents = [id, id];
+        assert!(choose_parent(&id, &parents, Some(0)).is_err());
+        assert!(choose_parent(&id, &parents, Some(3)).is_err());
+        assert_eq!(choose_parent(&id, &parents, Some(2)).unwrap(), Some(id));
+    }
 }

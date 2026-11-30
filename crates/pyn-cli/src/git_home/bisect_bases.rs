@@ -73,12 +73,14 @@ impl Painter<'_> {
             let Some((_, Reverse(at))) = queue.heap.pop() else {
                 break;
             };
-            let id = queue.ids[at];
+            let Some(&id) = queue.ids.get(at) else {
+                break;
+            };
             *flags.entry(id).or_default() &= !ENQUEUED;
             if queue.max_nonstale.is_some_and(|(m, _)| m == id) {
                 queue.max_nonstale = None;
             }
-            let mut f = flags[&id] & (PARENT1 | PARENT2 | STALE);
+            let mut f = flags.get(&id).copied().unwrap_or_default() & (PARENT1 | PARENT2 | STALE);
             if f == PARENT1 | PARENT2 {
                 let own = flags.entry(id).or_default();
                 if *own & RESULT == 0 {
@@ -111,25 +113,30 @@ impl Painter<'_> {
     /// `remove_redundant`: the commits that are not an ancestor of another one, in their order.
     fn independent(&mut self, all: &[ObjectId]) -> Result<Vec<ObjectId>> {
         let mut redundant = vec![false; all.len()];
-        for i in 0..all.len() {
-            if redundant[i] {
+        for (i, one) in all.iter().enumerate() {
+            if redundant.get(i).copied().unwrap_or(true) {
                 continue;
             }
-            let others: Vec<usize> = (0..all.len())
-                .filter(|j| *j != i && !redundant[*j])
+            let others: Vec<(usize, ObjectId)> = all
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|(j, _)| *j != i && redundant.get(*j) == Some(&false))
                 .collect();
-            let work: Vec<ObjectId> = others.iter().map(|j| all[*j]).collect();
-            let painted = self.paint(&all[i], &work)?;
-            if painted.flags.get(&all[i]).is_some_and(|f| f & PARENT2 != 0) {
-                redundant[i] = true;
+            let work: Vec<ObjectId> = others.iter().map(|(_, id)| *id).collect();
+            let painted = self.paint(one, &work)?;
+            let reached =
+                |id: &ObjectId, side: u8| painted.flags.get(id).is_some_and(|f| f & side != 0);
+            if reached(one, PARENT2)
+                && let Some(r) = redundant.get_mut(i)
+            {
+                *r = true;
             }
-            for (k, j) in others.iter().enumerate() {
-                if painted
-                    .flags
-                    .get(&work[k])
-                    .is_some_and(|f| f & PARENT1 != 0)
+            for (j, id) in &others {
+                if reached(id, PARENT1)
+                    && let Some(r) = redundant.get_mut(*j)
                 {
-                    redundant[*j] = true;
+                    *r = true;
                 }
             }
         }
@@ -159,7 +166,7 @@ pub(super) fn merge_bases_many(
     let found: Vec<ObjectId> = painted
         .found
         .into_iter()
-        .filter(|id| painted.flags[id] & STALE == 0)
+        .filter(|id| painted.flags.get(id).is_some_and(|f| f & STALE == 0))
         .collect();
     let found = p.sorted(found)?;
     if found.len() < 2 {

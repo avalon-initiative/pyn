@@ -56,12 +56,13 @@ fn cut_off(text: &str) -> Option<u64> {
     if whole.is_empty() || !whole.bytes().all(|c| c.is_ascii_digit()) {
         return None;
     }
-    let mut permille = whole.parse::<u64>().ok()? * 10;
+    let mut permille = whole.parse::<u64>().ok()?.checked_mul(10)?;
     if let Some(f) = frac {
         if f.is_empty() || !f.bytes().all(|c| c.is_ascii_digit()) {
             return None;
         }
-        permille += u64::from(f.as_bytes()[0] - b'0');
+        let tenth = f.bytes().next().map_or(0, |d| d - b'0');
+        permille = permille.checked_add(u64::from(tenth))?;
     }
     Some(permille)
 }
@@ -101,7 +102,7 @@ impl Walk<'_> {
             };
             let changes = match rest.find('/') {
                 Some(slash) => {
-                    let next = format!("{base}{}", &rest[..=slash]);
+                    let next = format!("{base}{}", rest.get(..=slash).unwrap_or(rest));
                     sources += 1;
                     self.gather(&next)
                 }
@@ -164,6 +165,14 @@ mod tests {
         assert!(Spec::default().with_params("files,noncumulative").is_ok());
         assert!(Spec::default().with_params("loud").is_err());
         assert!(Spec::default().with_params("1.").is_err());
+    }
+
+    #[test]
+    fn a_cut_off_too_large_for_tenths_is_refused() {
+        assert_eq!(cut_off("1844674407370955162"), None);
+        assert!(Spec::default().with_params("1844674407370955162").is_err());
+        assert_eq!(cut_off("1844674407370955161.6"), None);
+        assert_eq!(cut_off("1844674407370955161.5"), Some(u64::MAX));
     }
 
     #[test]

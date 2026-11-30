@@ -4,17 +4,6 @@
 //! Packs are read, ingested (`index_pack`, thin packs included) and written, and `reachable_objects` walks what a fetch needs, `bundle` reads and writes git bundle headers, and the `shallow` file marks commits whose parents are absent.
 //! No git library or binary is involved. Depends only on `pyn-object` for ids and object encodings.
 
-#![warn(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::indexing_slicing,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_possible_wrap
-)]
-
 mod bundle;
 mod config;
 mod config_file;

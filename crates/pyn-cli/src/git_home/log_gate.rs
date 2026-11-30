@@ -40,7 +40,10 @@ fn count(hay: &[u8], needle: &[u8], fold: bool) -> usize {
         (hay.to_vec(), needle.to_vec())
     };
     let (mut at, mut n) = (0, 0);
-    while let Some(i) = hay[at..].windows(needle.len()).position(|w| w == needle) {
+    while let Some(i) = hay
+        .get(at..)
+        .and_then(|rest| rest.windows(needle.len()).position(|w| w == needle))
+    {
         n += 1;
         at += i + needle.len();
     }
@@ -58,8 +61,8 @@ impl Pickaxe {
                 let hunks = pyn_diff::unified_hunks(old, new, 0, false).unwrap_or_default();
                 hunks
                     .lines()
-                    .filter(|l| l.starts_with(['+', '-']))
-                    .any(|l| re.is_match(&l[1..]))
+                    .filter_map(|l| l.strip_prefix(['+', '-']))
+                    .any(|l| re.is_match(l))
             }
         }
     }
@@ -104,7 +107,7 @@ impl Gate {
         if changes.is_empty() {
             return Ok(false);
         }
-        if has_parent && changes.len() == 1 && changes[0].old.is_none() {
+        if has_parent && matches!(changes.as_slice(), [only] if only.old.is_none()) {
             let all = self
                 .changes(git, id, &Pathspec::default())?
                 .map(|(all, _)| all)

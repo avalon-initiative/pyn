@@ -116,6 +116,6 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(err.to_string(), "two failed");
-        in_parallel::<u8>(&[], |_| unreachable!()).unwrap();
+        in_parallel::<u8>(&[], |_| bail!("no items")).unwrap();
     }
 }

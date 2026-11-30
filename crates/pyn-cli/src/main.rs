@@ -1368,8 +1368,8 @@ fn fatal_message(error: &anyhow::Error) -> String {
 fn with_merge_options(mut args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
     const ENDS: [&str; 3] = ["--abort", "--continue", "--quit"];
     let mut i = 1;
-    while i < args.len() {
-        match args[i].to_str() {
+    while let Some(arg) = args.get(i) {
+        match arg.to_str() {
             Some("--server" | "--token" | "--user" | "--repo") => i += 1,
             Some(a) if a.starts_with('-') => {}
             _ => break,
@@ -1507,7 +1507,10 @@ fn main() {
         std::process::exit(128);
     }
     if let Command::External(args) = &cli.command {
-        let name = args[0].to_string_lossy();
+        let name = args
+            .first()
+            .map(|a| a.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let message = if in_git_home() {
             unsupported::message_on_git(&name)
         } else {
@@ -1707,8 +1710,11 @@ fn attached_pull_rebase(args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString
     let Some(at) = args.iter().skip(1).position(|a| a == "pull").map(|i| i + 1) else {
         return args;
     };
-    let mut out = args[..=at].to_vec();
-    let mut rest = args[at + 1..].iter();
+    let Some((head, tail)) = args.split_at_checked(at + 1) else {
+        return args;
+    };
+    let mut out = head.to_vec();
+    let mut rest = tail.iter();
     while let Some(arg) = rest.next() {
         let text = arg.to_string_lossy();
         match text.as_ref() {
@@ -1720,8 +1726,8 @@ fn attached_pull_rebase(args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString
                 out.push(arg.clone());
                 out.extend(rest.next().cloned());
             }
-            t if t.len() > 2 && t.starts_with("-r") => {
-                out.push(format!("--rebase={}", &t[2..]).into());
+            t if let Some(mode) = t.strip_prefix("-r").filter(|m| !m.is_empty()) => {
+                out.push(format!("--rebase={mode}").into());
             }
             _ => out.push(arg.clone()),
         }
@@ -1778,8 +1784,11 @@ fn attached_gpg_keys(args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
     }) else {
         return args;
     };
-    let mut out = args[..=at].to_vec();
-    let mut rest = args[at + 1..].iter();
+    let Some((head, tail)) = args.split_at_checked(at + 1) else {
+        return args;
+    };
+    let mut out = head.to_vec();
+    let mut rest = tail.iter();
     while let Some(arg) = rest.next() {
         let text = arg.to_string_lossy();
         match text.as_ref() {
@@ -1791,8 +1800,8 @@ fn attached_gpg_keys(args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
                 out.push(arg.clone());
                 out.extend(rest.next().cloned());
             }
-            t if t.len() > 2 && t.starts_with("-S") => {
-                out.push(format!("--gpg-sign={}", &t[2..]).into());
+            t if let Some(key) = t.strip_prefix("-S").filter(|k| !k.is_empty()) => {
+                out.push(format!("--gpg-sign={key}").into());
             }
             _ => out.push(arg.clone()),
         }
@@ -1872,7 +1881,10 @@ fn clone_from_git(cli: &Cli, cwd: &std::path::Path) -> Result<Option<()>> {
         address::Kind::Git => None,
         address::Kind::Pyn(_) => return Ok(None),
         address::Kind::Http(src) => {
-            let server = src.server.as_deref().expect("an http source has a server");
+            let server = src
+                .server
+                .as_deref()
+                .context("an http address names a server")?;
             match probe::decide(probe::run(server)) {
                 probe::Host::Pyn => return Ok(None),
                 probe::Host::Git { inconclusive } => inconclusive.map(|why| {
@@ -2111,7 +2123,7 @@ fn run(cli: Cli) -> Result<()> {
                 Some(DEFAULT_SERVER),
             )
         })
-        .expect("there is a default");
+        .unwrap_or_else(|| DEFAULT_SERVER.to_string());
     let repo = match &source {
         Some(s) => Some(s.repo.clone()),
         None => resolve(cli.repo, mine.repo.as_ref(), yours.repo.as_ref(), None),
@@ -2134,7 +2146,7 @@ fn run(cli: Cli) -> Result<()> {
     let server_url = base.clone();
     let store = ws.as_ref().and_then(local_store::LocalStore::open);
     let backend = PynServer::new(Api {
-        transport: Box::new(http_transport::HttpTransport::new(base.clone())),
+        transport: Box::new(http_transport::HttpTransport::new(base.clone())?),
         base,
         token,
         user: resolve(cli.user, mine.user.as_ref(), yours.user.as_ref(), None),
@@ -2178,21 +2190,15 @@ fn run(cli: Cli) -> Result<()> {
     }
 
     match cli.command {
-        Command::External(_) => unreachable!("handled before run"),
-        Command::Workspaces(Workspaces::Init(_)) => {
-            unreachable!("handled before the server is consulted")
-        }
-        Command::Workspaces(Workspaces::InitGit(_)) => {
-            unreachable!("handled before the server is consulted")
-        }
+        Command::External(_)
+        | Command::Workspaces(
+            Workspaces::Init(_)
+            | Workspaces::InitGit(_)
+            | Workspaces::LsRemote(_)
+            | Workspaces::Bundle(_),
+        ) => bail!("this command runs before a server is consulted"),
         Command::Workspaces(Workspaces::Convert(args)) => {
             git_home::to_git(&backend, in_workspace("convert")?, &args)?
-        }
-        Command::Workspaces(Workspaces::LsRemote(_)) => {
-            unreachable!("handled before the server is consulted")
-        }
-        Command::Workspaces(Workspaces::Bundle(_)) => {
-            unreachable!("handled before the server is consulted")
         }
         Command::Accounts(Accounts::Login {
             username,
@@ -2554,7 +2560,7 @@ fn run(cli: Cli) -> Result<()> {
             no_local_store,
             ..
         }) => {
-            let repo = repo_name.expect("clone names a repository");
+            let repo = repo_name.context("clone needs a repository")?;
             let dir = dir.unwrap_or_else(|| {
                 address::split_repo(&repo)
                     .map(|(_, n)| n.into())
@@ -3058,7 +3064,7 @@ fn run(cli: Cli) -> Result<()> {
             ..
         }) => {
             let message = message.join("\n\n");
-            let path = rp(&paths[0])?;
+            let path = rp(paths.first().context("commit needs a path")?)?;
             let explicit_file = file.is_some();
             let file = match (file, &ws) {
                 (Some(file), _) => file,
@@ -3371,9 +3377,7 @@ fn run(cli: Cli) -> Result<()> {
                 println!("removed {}'s lock on {path}", lock.owner);
             }
         }
-        Command::Locking(Locking::Unlock { .. }) => {
-            unreachable!("clap requires a reason with --force")
-        }
+        Command::Locking(Locking::Unlock { .. }) => bail!("--force needs a --reason"),
         Command::History(History::Activity {
             owner,
             repo,
@@ -3684,7 +3688,7 @@ fn diff_command(
             (old, diff::tree_of_disk(ws, tracked.iter())?)
         }
         [a, b] => (snapshot_tree(a)?, snapshot_tree(b)?),
-        _ => unreachable!("at most two commits are taken"),
+        _ => bail!("pyn diff takes at most two commits"),
     };
     let (mut old, mut new) = (old, new);
     old.retain(|p, _| spec.matches(p.as_bytes()));
@@ -3970,7 +3974,7 @@ fn restore(
         head.id,
         commit_format::shown_name(&head.author, head.author_current.as_deref()),
         commit_format::subject_and_body(&head.message).0,
-        head.id + 1
+        head.id.saturating_add(1)
     );
     if !yes {
         eprint!("Type the path to confirm: ");

@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::rc::Rc;
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use pyn_gitwork::{Entry, Pathspec};
 use pyn_object::{Commit, FileMode, ObjectId};
 
@@ -126,10 +126,21 @@ fn merge_by_source(a: Vec<(usize, usize)>, b: Vec<(usize, usize)>) -> Vec<(usize
     let mut out = Vec::with_capacity(a.len() + b.len());
     let (mut a, mut b) = (a.into_iter().peekable(), b.into_iter().peekable());
     while let (Some(x), Some(y)) = (a.peek(), b.peek()) {
-        out.push(if x.0 <= y.0 { a.next() } else { b.next() }.unwrap());
+        let take_a = x.0 <= y.0;
+        out.extend(if take_a { a.next() } else { b.next() });
     }
     out.extend(a.chain(b));
     out
+}
+
+fn item<T>(v: &[T], i: usize) -> Result<&T> {
+    v.get(i)
+        .ok_or_else(|| anyhow!("blame index {i} out of range"))
+}
+
+fn item_mut<T>(v: &mut [T], i: usize) -> Result<&mut T> {
+    v.get_mut(i)
+        .ok_or_else(|| anyhow!("blame index {i} out of range"))
 }
 
 fn is_link(mode: FileMode) -> bool {
@@ -273,9 +284,10 @@ impl<'a> Board<'a> {
         lines: impl Iterator<Item = usize>,
     ) -> Result<usize> {
         let o = self.origin(commit, path, blob, mode);
-        self.origins[o].suspects = lines.map(|l| (l, l)).collect();
+        let origin = item_mut(&mut self.origins, o)?;
+        origin.suspects = lines.map(|l| (l, l)).collect();
+        origin.loaded = self.fake.is_some();
         self.stats.reads += 1;
-        self.origins[o].loaded = self.fake.is_some();
         let time = self.time_of(&commit)?;
         self.push(commit, time);
         Ok(o)
@@ -291,23 +303,19 @@ impl<'a> Board<'a> {
     }
 
     fn data(&mut self, o: usize) -> Result<Rc<Vec<u8>>> {
-        let (commit, blob) = (self.origins[o].commit, self.origins[o].blob);
+        let origin = item(&self.origins, o)?;
+        let (commit, blob, mode) = (origin.commit, origin.blob, origin.mode);
         if let Some((f, fake)) = &self.fake
             && *f == commit
         {
             return Ok(fake.content.clone());
         }
-        let key = (blob, self.origins[o].path.clone());
+        let key = (blob, origin.path.clone());
         if let Some(d) = self.blobs.get(&key) {
             return Ok(d.clone());
         }
         let mut data = self.git.repo.blob(&blob)?;
-        if self.textconv
-            && matches!(
-                self.origins[o].mode,
-                FileMode::Regular | FileMode::Executable
-            )
-        {
+        if self.textconv && matches!(mode, FileMode::Regular | FileMode::Executable) {
             data = self.git.converted(&key.1, data)?;
         }
         let d = Rc::new(data);
@@ -317,8 +325,9 @@ impl<'a> Board<'a> {
 
     /// The origin's file, counted as a read the first time git would load it.
     pub(super) fn fill(&mut self, o: usize) -> Result<Rc<Vec<u8>>> {
-        if !self.origins[o].loaded {
-            self.origins[o].loaded = true;
+        let origin = item_mut(&mut self.origins, o)?;
+        if !origin.loaded {
+            origin.loaded = true;
             self.stats.reads += 1;
         }
         self.data(o)
@@ -330,17 +339,18 @@ impl<'a> Board<'a> {
                 v.iter()
                     .rev()
                     .copied()
-                    .find(|i| !self.origins[*i].suspects.is_empty())
+                    .find(|i| self.origins.get(*i).is_some_and(|x| !x.suspects.is_empty()))
             }) {
                 if self.settings.reverse || !self.hidden.contains(&q.commit) {
                     self.pass_blame(o)?;
-                    self.origins[o].loaded = false;
+                    item_mut(&mut self.origins, o)?.loaded = false;
                 }
-                let rest = std::mem::take(&mut self.origins[o].suspects);
+                let origin = item_mut(&mut self.origins, o)?;
+                let rest = std::mem::take(&mut origin.suspects);
                 if !rest.is_empty() {
-                    self.origins[o].guilty = true;
+                    origin.guilty = true;
                     for &(s, l) in &rest {
-                        self.lines[l] = Some((o, s));
+                        *item_mut(&mut self.lines, l)? = Some((o, s));
                     }
                     self.settled.push((o, rest));
                 }
@@ -350,17 +360,19 @@ impl<'a> Board<'a> {
     }
 
     fn queue_blames(&mut self, po: usize, mut add: Vec<(usize, usize)>) -> Result<()> {
-        let commit = self.origins[po].commit;
-        let was_empty = self.origins[po].suspects.is_empty();
-        let sibling_busy = self.by_commit[&commit]
-            .iter()
-            .any(|i| !self.origins[*i].suspects.is_empty());
+        let commit = item(&self.origins, po)?.commit;
+        let sibling_busy = self.by_commit.get(&commit).is_some_and(|v| {
+            v.iter()
+                .any(|i| self.origins.get(*i).is_some_and(|x| !x.suspects.is_empty()))
+        });
         add.sort_by_key(|(s, _)| *s);
+        let origin = item_mut(&mut self.origins, po)?;
+        let was_empty = origin.suspects.is_empty();
         if was_empty {
-            self.origins[po].suspects = add;
+            origin.suspects = add;
         } else {
-            let have = std::mem::take(&mut self.origins[po].suspects);
-            self.origins[po].suspects = merge_by_source(have, add);
+            let have = std::mem::take(&mut origin.suspects);
+            origin.suspects = merge_by_source(have, add);
         }
         if was_empty && !sibling_busy {
             let time = self.time_of(&commit)?;
@@ -371,7 +383,8 @@ impl<'a> Board<'a> {
 
     /// The parent's origin of the same path, if the parent has it as a file of the same kind.
     fn find_origin(&mut self, parent: &ObjectId, o: usize) -> Result<Option<usize>> {
-        let (path, mode) = (self.origins[o].path.clone(), self.origins[o].mode);
+        let origin = item(&self.origins, o)?;
+        let (path, mode) = (origin.path.clone(), origin.mode);
         if let Some(i) = self.index.get(&(*parent, path.clone())) {
             return Ok(Some(*i));
         }
@@ -388,7 +401,7 @@ impl<'a> Board<'a> {
     /// The parent's origin of the file `o`'s path was renamed from.
     fn find_rename(&mut self, parent: &ObjectId, o: usize) -> Result<Option<usize>> {
         let (path, commit, blob, mode) = {
-            let x = &self.origins[o];
+            let x = item(&self.origins, o)?;
             (x.path.clone(), x.commit, x.blob, x.mode)
         };
         let ptree = self.commit(parent)?.tree;
@@ -424,15 +437,17 @@ impl<'a> Board<'a> {
         let Some(at) = find_source(self.git, &sources, &path, dst, &data)? else {
             return Ok(None);
         };
-        let (src_path, src) = &sources[at];
+        let Some((src_path, src)) = sources.get(at) else {
+            return Ok(None);
+        };
         Ok(Some(self.origin(*parent, src_path, src.id, src.mode)))
     }
 
     fn pass_whole(&mut self, o: usize, po: usize) -> Result<()> {
-        let suspects = std::mem::take(&mut self.origins[o].suspects);
-        if self.origins[o].loaded && !self.origins[po].loaded {
-            self.origins[o].loaded = false;
-            self.origins[po].loaded = true;
+        let suspects = std::mem::take(&mut item_mut(&mut self.origins, o)?.suspects);
+        if item(&self.origins, o)?.loaded && !item(&self.origins, po)?.loaded {
+            item_mut(&mut self.origins, o)?.loaded = false;
+            item_mut(&mut self.origins, po)?.loaded = true;
         }
         self.queue_blames(po, suspects)
     }
@@ -442,20 +457,22 @@ impl<'a> Board<'a> {
         let mut parents = Vec::new();
         let done = self.pass_blame_to(o, &mut parents);
         for po in parents {
-            if self.origins[po].suspects.is_empty() {
-                self.origins[po].loaded = false;
+            if let Some(x) = self.origins.get_mut(po)
+                && x.suspects.is_empty()
+            {
+                x.loaded = false;
             }
         }
         done
     }
 
     fn pass_blame_to(&mut self, o: usize, taken: &mut Vec<usize>) -> Result<()> {
-        let commit = self.origins[o].commit;
+        let commit = item(&self.origins, o)?.commit;
         let parents = self.parents_of(&commit)?;
         let mut found: Vec<Option<usize>> = vec![None; parents.len()];
         for pass in 0..2 {
             for (i, p) in parents.iter().enumerate() {
-                if found[i].is_some() {
+                if found.get(i).is_some_and(Option::is_some) {
                     continue;
                 }
                 let po = if pass == 0 {
@@ -464,15 +481,17 @@ impl<'a> Board<'a> {
                     self.find_rename(p, o)?
                 };
                 let Some(po) = po else { continue };
-                if self.origins[po].blob == self.origins[o].blob {
+                let blob = item(&self.origins, po)?.blob;
+                if blob == item(&self.origins, o)?.blob {
                     return self.pass_whole(o, po);
                 }
-                let same = found[..i]
+                let same = found
                     .iter()
+                    .take(i)
                     .flatten()
-                    .any(|j| self.origins[*j].blob == self.origins[po].blob);
-                if !same {
-                    found[i] = Some(po);
+                    .any(|j| self.origins.get(*j).is_some_and(|x| x.blob == blob));
+                if !same && let Some(slot) = found.get_mut(i) {
+                    *slot = Some(po);
                 }
             }
         }
@@ -481,20 +500,21 @@ impl<'a> Board<'a> {
             self.stats.commits += 1;
         }
         for po in found.iter().flatten().copied() {
-            if self.origins[o].previous.is_none() {
-                self.origins[o].previous = Some(po);
+            let origin = item_mut(&mut self.origins, o)?;
+            if origin.previous.is_none() {
+                origin.previous = Some(po);
             }
             self.pass_to_parent(o, po, false)?;
-            if self.origins[o].suspects.is_empty() {
+            if item(&self.origins, o)?.suspects.is_empty() {
                 return Ok(());
             }
         }
         if self.ignore.contains(&commit) {
             for po in found.iter().flatten().copied() {
                 self.pass_to_parent(o, po, true)?;
-                self.origins[po].loaded = false;
+                item_mut(&mut self.origins, po)?.loaded = false;
                 self.prints.remove(&po);
-                if self.origins[o].suspects.is_empty() {
+                if item(&self.origins, o)?.suspects.is_empty() {
                     break;
                 }
             }
@@ -503,14 +523,15 @@ impl<'a> Board<'a> {
         if self.settings.moves && !parents.is_empty() {
             self.find_moves_copies(o, &parents, &found)?;
         } else {
-            self.origins[o].suspects = self.in_entry_order(&self.origins[o].suspects);
+            let suspects = std::mem::take(&mut item_mut(&mut self.origins, o)?.suspects);
+            item_mut(&mut self.origins, o)?.suspects = self.in_entry_order(&suspects);
         }
         Ok(())
     }
 
     /// With `ignore`, the lines of a changed hunk go to the parent line they most resemble, else stay as unblamable.
     fn pass_to_parent(&mut self, o: usize, po: usize, ignore: bool) -> Result<()> {
-        if self.origins[o].suspects.is_empty() {
+        if item(&self.origins, o)?.suspects.is_empty() {
             return Ok(());
         }
         let (a, b) = (self.fill(po)?, self.fill(o)?);
@@ -549,26 +570,30 @@ impl<'a> Board<'a> {
             self.prints.insert(po, parent);
             self.prints.insert(o, target);
         }
-        let suspects = std::mem::take(&mut self.origins[o].suspects);
+        let suspects = std::mem::take(&mut item_mut(&mut self.origins, o)?.suspects);
         let (mut keep, mut moved) = (Vec::new(), Vec::new());
         let mut after_hunks: HashMap<usize, usize> = HashMap::new();
         let (mut next, mut offset) = (0, 0i64);
         for (s, l) in suspects {
-            while next < diff.len() && s >= diff[next].b_start + diff[next].b_count {
-                let h = &diff[next];
-                offset = (h.a_start + h.a_count) as i64 - (h.b_start + h.b_count) as i64;
+            while let Some(h) = diff.get(next)
+                && s >= h.b_start + h.b_count
+            {
+                offset =
+                    i64::try_from(h.a_start + h.a_count)? - i64::try_from(h.b_start + h.b_count)?;
                 next += 1;
             }
-            if next < diff.len() && s >= diff[next].b_start {
+            if let Some(h) = diff.get(next)
+                && s >= h.b_start
+            {
                 match guesses.get(next).filter(|_| ignore) {
-                    Some(g) => match g[s - diff[next].b_start] {
+                    Some(g) => match g.get(s - h.b_start).copied().flatten() {
                         Some(ps) => {
-                            self.ignored[l] = true;
+                            *item_mut(&mut self.ignored, l)? = true;
                             after_hunks.insert(l, next);
                             moved.push((ps, l));
                         }
                         None => {
-                            self.unblamable[l] = true;
+                            *item_mut(&mut self.unblamable, l)? = true;
                             keep.push((s, l));
                         }
                     },
@@ -576,7 +601,11 @@ impl<'a> Board<'a> {
                 }
             } else {
                 after_hunks.insert(l, next);
-                moved.push(((s as i64 + offset) as usize, l));
+                let to = i64::try_from(s)?
+                    .checked_add(offset)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or_else(|| anyhow!("blame line {s} has no line in the parent"))?;
+                moved.push((to, l));
             }
         }
         if ignore {
@@ -587,11 +616,13 @@ impl<'a> Board<'a> {
         let top = self.piece.iter().copied().max().unwrap_or(0);
         for &(_, l) in &moved {
             let next = top + 1 + renamed.len() as u64;
-            self.piece[l] = *renamed
-                .entry((self.piece[l], after_hunks[&l]))
-                .or_insert(next);
+            let hunk = *after_hunks
+                .get(&l)
+                .ok_or_else(|| anyhow!("blame line {l} has no hunk"))?;
+            let piece = item_mut(&mut self.piece, l)?;
+            *piece = *renamed.entry((*piece, hunk)).or_insert(next);
         }
-        self.origins[o].suspects = keep;
+        item_mut(&mut self.origins, o)?.suspects = keep;
         self.queue_blames(po, moved)
     }
 }

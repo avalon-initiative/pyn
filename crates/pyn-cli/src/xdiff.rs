@@ -126,24 +126,33 @@ fn hunks_trimmed(
 /// Drops identical trailing 1 KiB blocks, as `xdi_diff` does, keeping whole lines.
 fn trim_common_tail<'a>(a: &'a [u8], b: &'a [u8]) -> (&'a [u8], &'a [u8]) {
     const BLK: usize = 1024;
-    let smaller = a.len().min(b.len());
+    let block = |s: &'a [u8], trimmed: usize| {
+        let lo = s.len().checked_sub(trimmed + BLK)?;
+        s.get(lo..lo + BLK)
+    };
     let mut trimmed = 0;
-    while BLK + trimmed <= smaller
-        && a[a.len() - trimmed - BLK..a.len() - trimmed]
-            == b[b.len() - trimmed - BLK..b.len() - trimmed]
-    {
-        trimmed += BLK;
-    }
-    let tail = &a[a.len() - trimmed..];
-    let mut recovered = 0;
-    while recovered < trimmed {
-        recovered += 1;
-        if tail[recovered - 1] == b'\n' {
+    while let (Some(x), Some(y)) = (block(a, trimmed), block(b, trimmed)) {
+        if x != y {
             break;
         }
+        trimmed += BLK;
     }
+    let (_, tail) = a.split_at(a.len() - trimmed);
+    let recovered = tail
+        .iter()
+        .position(|&c| c == b'\n')
+        .map_or(trimmed, |p| p + 1);
     let cut = trimmed - recovered;
-    (&a[..a.len() - cut], &b[..b.len() - cut])
+    (a.split_at(a.len() - cut).0, b.split_at(b.len() - cut).0)
+}
+
+/// Lines are `i64` as in xdiff; a negative one indexes nothing.
+fn ix(i: i64) -> Option<usize> {
+    usize::try_from(i).ok()
+}
+
+fn len_i64(n: usize) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
 }
 
 struct Side<'a> {
@@ -158,24 +167,44 @@ struct Side<'a> {
 
 impl Side<'_> {
     fn n(&self) -> i64 {
-        self.recs.len() as i64
+        len_i64(self.recs.len())
     }
 
     fn ch(&self, i: i64) -> bool {
-        usize::try_from(i + 1)
-            .ok()
+        ix(i + 1)
             .and_then(|k| self.changed.get(k))
             .copied()
             .unwrap_or(false)
     }
 
     fn set(&mut self, i: i64, v: bool) {
-        self.changed[(i + 1) as usize] = v;
+        if let Some(c) = ix(i + 1).and_then(|k| self.changed.get_mut(k)) {
+            *c = v;
+        }
     }
 
-    fn hash(&self, i: i64) -> usize {
-        self.class[self.index[i as usize]]
+    fn hash(&self, i: i64) -> Option<usize> {
+        let at = *self.index.get(ix(i)?)?;
+        self.class.get(at).copied()
     }
+
+    fn class_at(&self, i: i64) -> Option<usize> {
+        self.class.get(ix(i)?).copied()
+    }
+
+    /// The class of 1-based `line`.
+    fn line_class(&self, line: usize) -> Option<usize> {
+        self.class.get(line.checked_sub(1)?).copied()
+    }
+
+    fn rec(&self, i: i64) -> Option<&[u8]> {
+        self.recs.get(ix(i)?).copied()
+    }
+}
+
+/// Records `i` of `x` and `j` of `y` are known and equal.
+fn same_hash(x: &Side, i: i64, y: &Side, j: i64) -> bool {
+    x.hash(i).is_some_and(|h| y.hash(j) == Some(h))
 }
 
 fn records(data: &[u8]) -> Vec<&[u8]> {
@@ -204,10 +233,12 @@ fn prepare_records<'a>(
                 if id == lens.len() {
                     lens.push((0, 0));
                 }
-                if pass == 1 {
-                    lens[id].0 += 1;
-                } else {
-                    lens[id].1 += 1;
+                if let Some(l) = lens.get_mut(id) {
+                    if pass == 1 {
+                        l.0 += 1;
+                    } else {
+                        l.1 += 1;
+                    }
                 }
                 id
             })
@@ -239,32 +270,60 @@ fn fall_back<'a>(
     (line1, count1): (usize, usize),
     (line2, count2): (usize, usize),
 ) {
-    let sub = |s: &Side<'a>, line: usize, count: usize| s.recs[line - 1..line - 1 + count].to_vec();
-    let (mut sx, mut sy) = prepare_records(sub(x, line1, count1), sub(y, line2, count2), ws, true);
+    let sub = |s: &Side<'a>, line: usize, count: usize| {
+        let lo = line.checked_sub(1)?;
+        s.recs.get(lo..lo + count).map(<[_]>::to_vec)
+    };
+    let (Some(ra), Some(rb)) = (sub(x, line1, count1), sub(y, line2, count2)) else {
+        mark_changed(x, line1, count1);
+        mark_changed(y, line2, count2);
+        return;
+    };
+    let (mut sx, mut sy) = prepare_records(ra, rb, ws, true);
     recs_cmp_all(&mut sx, &mut sy, ws.minimal);
-    x.changed[line1..line1 + count1].copy_from_slice(&sx.changed[1..=count1]);
-    y.changed[line2..line2 + count2].copy_from_slice(&sy.changed[1..=count2]);
+    copy_changed(x, line1, &sx.changed, count1);
+    copy_changed(y, line2, &sy.changed, count2);
+}
+
+fn copy_changed(side: &mut Side, line: usize, from: &[bool], count: usize) {
+    if let (Some(to), Some(from)) = (
+        side.changed.get_mut(line..line + count),
+        from.get(1..=count),
+    ) {
+        to.copy_from_slice(from);
+    }
 }
 
 fn mark_changed(side: &mut Side, line: usize, count: usize) {
-    side.changed[line..line + count].fill(true);
+    if let Some(range) = side.changed.get_mut(line..line + count) {
+        range.fill(true);
+    }
 }
 
 fn trim_ends(x: &mut Side, y: &mut Side) {
-    let lim = x.recs.len().min(y.recs.len());
-    let mut i = 0;
-    while i < lim && x.class[i] == y.class[i] {
-        i += 1;
-    }
-    x.dstart = i as i64;
-    y.dstart = i as i64;
-    let rest = lim - i;
-    let mut j = 0;
-    while j < rest && x.class[x.recs.len() - 1 - j] == y.class[y.recs.len() - 1 - j] {
-        j += 1;
-    }
-    x.dend = x.n() - j as i64 - 1;
-    y.dend = y.n() - j as i64 - 1;
+    let lim = x.class.len().min(y.class.len());
+    let i = x
+        .class
+        .iter()
+        .zip(&y.class)
+        .take_while(|(a, b)| a == b)
+        .count();
+    x.dstart = len_i64(i);
+    y.dstart = len_i64(i);
+    let j = x
+        .class
+        .iter()
+        .rev()
+        .zip(y.class.iter().rev())
+        .take(lim - i)
+        .take_while(|(a, b)| a == b)
+        .count();
+    x.dend = x.n() - len_i64(j) - 1;
+    y.dend = y.n() - len_i64(j) - 1;
+}
+
+fn action_at(action: &[u8], i: i64) -> Option<u8> {
+    action.get(ix(i)?).copied()
 }
 
 fn bogosqrt(mut n: u64) -> i64 {
@@ -288,9 +347,9 @@ fn clean_mmatch(action: &[u8], i: i64, len: i64) -> bool {
     let (mut rdis0, mut rpdis0) = (0, 1);
     let mut r = 1;
     while i - r >= s {
-        match action[(i - r) as usize] {
-            DISCARD => rdis0 += 1,
-            INVESTIGATE => rpdis0 += 1,
+        match action_at(action, i - r) {
+            Some(DISCARD) => rdis0 += 1,
+            Some(INVESTIGATE) => rpdis0 += 1,
             _ => break,
         }
         r += 1;
@@ -301,9 +360,9 @@ fn clean_mmatch(action: &[u8], i: i64, len: i64) -> bool {
     let (mut rdis1, mut rpdis1) = (0, 1);
     let mut r = 1;
     while i + r <= e {
-        match action[(i + r) as usize] {
-            DISCARD => rdis1 += 1,
-            INVESTIGATE => rpdis1 += 1,
+        match action_at(action, i + r) {
+            Some(DISCARD) => rdis1 += 1,
+            Some(INVESTIGATE) => rpdis1 += 1,
             _ => break,
         }
         r += 1;
@@ -320,19 +379,19 @@ fn cleanup(lens: &[(i64, i64)], x: &mut Side, y: &mut Side) {
     let off = x.dstart;
     let len1 = x.dend - off + 1;
     let len2 = y.dend - off + 1;
-    let limit = |n: i64| bogosqrt(n as u64).min(MAX_EQLIMIT);
+    let limit = |n: i64| bogosqrt(n.unsigned_abs()).min(MAX_EQLIMIT);
     let (mlim1, mlim2) = (limit(x.n()), limit(y.n()));
     let actions = |side: &Side, len: i64, mlim: i64, other_len: bool| -> Vec<u8> {
         (0..len)
             .map(|i| {
-                let c = side.class[(i + off) as usize];
-                let nm = if other_len { lens[c].1 } else { lens[c].0 };
-                if nm == 0 {
-                    DISCARD
-                } else if nm < mlim {
-                    KEEP
-                } else {
-                    INVESTIGATE
+                let nm = side
+                    .class_at(i + off)
+                    .and_then(|c| lens.get(c))
+                    .map(|l| if other_len { l.1 } else { l.0 });
+                match nm {
+                    Some(0) => DISCARD,
+                    Some(nm) if nm >= mlim => INVESTIGATE,
+                    _ => KEEP,
                 }
             })
             .collect()
@@ -345,8 +404,8 @@ fn cleanup(lens: &[(i64, i64)], x: &mut Side, y: &mut Side) {
 
 fn apply(side: &mut Side, actions: &[u8], len: i64, off: i64) {
     side.index.clear();
-    for i in 0..len {
-        let mut action = actions[i as usize];
+    for (i, &action) in (0..len).zip(actions) {
+        let mut action = action;
         if action == INVESTIGATE {
             action = if clean_mmatch(actions, i, len) {
                 DISCARD
@@ -354,13 +413,13 @@ fn apply(side: &mut Side, actions: &[u8], len: i64, off: i64) {
                 KEEP
             };
         }
-        if action == KEEP {
-            side.index.push((i + off) as usize);
+        if let (KEEP, Some(at)) = (action, ix(i + off)) {
+            side.index.push(at);
         } else {
             side.set(i + off, true);
         }
     }
-    side.nreff = side.index.len() as i64;
+    side.nreff = len_i64(side.index.len());
 }
 
 struct Split {
@@ -378,22 +437,33 @@ struct Env {
 }
 
 impl Env {
+    fn get(&self, at: i64, missing: i64) -> i64 {
+        ix(at)
+            .and_then(|k| self.kv.get(k))
+            .copied()
+            .unwrap_or(missing)
+    }
+
+    fn put(&mut self, at: i64, v: i64) {
+        if let Some(slot) = ix(at).and_then(|k| self.kv.get_mut(k)) {
+            *slot = v;
+        }
+    }
+
     fn f(&self, d: i64) -> i64 {
-        self.kv[(self.fo + d) as usize]
+        self.get(self.fo + d, -1)
     }
 
     fn setf(&mut self, d: i64, v: i64) {
-        let at = (self.fo + d) as usize;
-        self.kv[at] = v;
+        self.put(self.fo + d, v);
     }
 
     fn b(&self, d: i64) -> i64 {
-        self.kv[(self.bo + d) as usize]
+        self.get(self.bo + d, LINE_MAX)
     }
 
     fn setb(&mut self, d: i64, v: i64) {
-        let at = (self.bo + d) as usize;
-        self.kv[at] = v;
+        self.put(self.bo + d, v);
     }
 }
 
@@ -441,7 +511,7 @@ fn split(
             };
             let prev1 = i1;
             let mut i2 = i1 - d;
-            while i1 < lim1 && i2 < lim2 && x.hash(i1) == y.hash(i2) {
+            while i1 < lim1 && i2 < lim2 && same_hash(x, i1, y, i2) {
                 i1 += 1;
                 i2 += 1;
             }
@@ -480,7 +550,7 @@ fn split(
             };
             let prev1 = i1;
             let mut i2 = i1 - d;
-            while i1 > off1 && i2 > off2 && x.hash(i1 - 1) == y.hash(i2 - 1) {
+            while i1 > off1 && i2 > off2 && same_hash(x, i1 - 1, y, i2 - 1) {
                 i1 -= 1;
                 i2 -= 1;
             }
@@ -519,7 +589,7 @@ fn split(
                     && i2 < lim2
                 {
                     let mut k = 1;
-                    while x.hash(i1 - k) == y.hash(i2 - k) {
+                    while same_hash(x, i1 - k, y, i2 - k) {
                         if k == SNAKE_CNT {
                             best = v;
                             found = (i1, i2);
@@ -553,7 +623,7 @@ fn split(
                     && i2 <= lim2 - SNAKE_CNT
                 {
                     let mut k = 0;
-                    while x.hash(i1 + k) == y.hash(i2 + k) {
+                    while same_hash(x, i1 + k, y, i2 + k) {
                         if k == SNAKE_CNT - 1 {
                             best = v;
                             found = (i1, i2);
@@ -635,24 +705,26 @@ fn recs_cmp(
     need_min: bool,
     env: &mut Env,
 ) {
-    while off1 < lim1 && off2 < lim2 && x.hash(off1) == y.hash(off2) {
+    while off1 < lim1 && off2 < lim2 && same_hash(x, off1, y, off2) {
         off1 += 1;
         off2 += 1;
     }
-    while off1 < lim1 && off2 < lim2 && x.hash(lim1 - 1) == y.hash(lim2 - 1) {
+    while off1 < lim1 && off2 < lim2 && same_hash(x, lim1 - 1, y, lim2 - 1) {
         lim1 -= 1;
         lim2 -= 1;
     }
     if off1 == lim1 {
         while off2 < lim2 {
-            let at = y.index[off2 as usize] as i64;
-            y.set(at, true);
+            if let Some(&at) = ix(off2).and_then(|k| y.index.get(k)) {
+                y.set(len_i64(at), true);
+            }
             off2 += 1;
         }
     } else if off2 == lim2 {
         while off1 < lim1 {
-            let at = x.index[off1 as usize] as i64;
-            x.set(at, true);
+            if let Some(&at) = ix(off1).and_then(|k| x.index.get(k)) {
+                x.set(len_i64(at), true);
+            }
             off1 += 1;
         }
     } else {
@@ -665,10 +737,10 @@ fn recs_cmp(
 fn recs_cmp_all(x: &mut Side, y: &mut Side, minimal: bool) {
     let ndiags = x.nreff + y.nreff + 3;
     let mut env = Env {
-        kv: vec![0; (2 * ndiags + 2) as usize],
+        kv: vec![0; ix(2 * ndiags + 2).unwrap_or(0)],
         fo: y.nreff + 1,
         bo: ndiags + y.nreff + 1,
-        mxcost: bogosqrt(ndiags as u64).max(MAX_COST_MIN),
+        mxcost: bogosqrt(ndiags.unsigned_abs()).max(MAX_COST_MIN),
     };
     let (n1, n2) = (x.nreff, y.nreff);
     recs_cmp(x, 0, n1, y, 0, n2, minimal, &mut env);
@@ -705,12 +777,12 @@ fn measure_split(side: &Side, at: i64) -> Measure {
     let (end_of_file, indent) = if at >= n {
         (true, -1)
     } else {
-        (false, get_indent(side.recs[at as usize]))
+        (false, side.rec(at).map_or(-1, get_indent))
     };
     let (mut pre_blank, mut pre_indent) = (0, -1);
     let mut i = at - 1;
     while i >= 0 {
-        pre_indent = get_indent(side.recs[i as usize]);
+        pre_indent = side.rec(i).map_or(-1, get_indent);
         if pre_indent != -1 {
             break;
         }
@@ -724,7 +796,7 @@ fn measure_split(side: &Side, at: i64) -> Measure {
     let (mut post_blank, mut post_indent) = (0, -1);
     let mut i = at + 1;
     while i < n {
-        post_indent = get_indent(side.recs[i as usize]);
+        post_indent = side.rec(i).map_or(-1, get_indent);
         if post_indent != -1 {
             break;
         }
@@ -825,7 +897,11 @@ fn group_previous(side: &Side, g: &mut Group) -> bool {
 }
 
 fn slide_down(side: &mut Side, g: &mut Group) -> bool {
-    if g.end < side.n() && side.class[g.start as usize] == side.class[g.end as usize] {
+    if g.end < side.n()
+        && side
+            .class_at(g.start)
+            .is_some_and(|c| side.class_at(g.end) == Some(c))
+    {
         side.set(g.start, false);
         g.start += 1;
         side.set(g.end, true);
@@ -840,7 +916,11 @@ fn slide_down(side: &mut Side, g: &mut Group) -> bool {
 }
 
 fn slide_up(side: &mut Side, g: &mut Group) -> bool {
-    if g.start > 0 && side.class[(g.start - 1) as usize] == side.class[(g.end - 1) as usize] {
+    if g.start > 0
+        && side
+            .class_at(g.start - 1)
+            .is_some_and(|c| side.class_at(g.end - 1) == Some(c))
+    {
         g.start -= 1;
         side.set(g.start, true);
         g.end -= 1;
@@ -937,11 +1017,12 @@ fn script(x: &Side, y: &Side) -> Vec<Hunk> {
             while y.ch(i2 - 1) {
                 i2 -= 1;
             }
+            let at = |v: i64| ix(v).unwrap_or(0);
             out.push(Hunk {
-                a_start: i1 as usize,
-                a_count: (l1 - i1) as usize,
-                b_start: i2 as usize,
-                b_count: (l2 - i2) as usize,
+                a_start: at(i1),
+                a_count: at(l1 - i1),
+                b_start: at(i2),
+                b_count: at(l2 - i2),
             });
         }
         i1 -= 1;

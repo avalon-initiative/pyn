@@ -49,7 +49,7 @@ const TASKS: [&str; 6] = [
     "incremental-repack",
     "pack-refs",
 ];
-const DEFAULT_LOOSE_AUTO: usize = 100;
+const DEFAULT_LOOSE_AUTO: i64 = 100;
 const DEFAULT_BATCH: usize = 50_000;
 
 fn repo_path(git: &GitHome) -> Result<String> {
@@ -91,7 +91,7 @@ fn loose_needed(git: &GitHome) -> Result<bool> {
         .config()
         .get("maintenance.loose-objects.auto")
         .and_then(|v| v.parse::<i64>().ok())
-        .unwrap_or(DEFAULT_LOOSE_AUTO as i64);
+        .unwrap_or(DEFAULT_LOOSE_AUTO);
     if limit == 0 {
         return Ok(false);
     }
@@ -101,7 +101,7 @@ fn loose_needed(git: &GitHome) -> Result<bool> {
     let in_seventeen = fs::read_dir(db.dir().join("17"))
         .map(|rd| rd.flatten().count())
         .unwrap_or(0);
-    Ok(in_seventeen * 256 > limit as usize)
+    Ok(in_seventeen.saturating_mul(256) > usize::try_from(limit).unwrap_or(usize::MAX))
 }
 
 fn pack_loose(git: &GitHome) -> Result<()> {

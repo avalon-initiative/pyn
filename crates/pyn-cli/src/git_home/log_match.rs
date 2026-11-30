@@ -42,8 +42,7 @@ fn bre_to_regex(pattern: &str) -> Result<String> {
     let mut out = String::new();
     let mut at_start = true;
     let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
+    while let Some(&c) = chars.get(i) {
         let was_start = std::mem::replace(&mut at_start, false);
         match c {
             '\\' => {
@@ -80,7 +79,8 @@ fn bre_to_regex(pattern: &str) -> Result<String> {
                 at_start = true;
             }
             '$' if i + 1 == chars.len()
-                || (chars[i + 1] == '\\' && matches!(chars.get(i + 2), Some(')' | '|'))) =>
+                || (chars.get(i + 1) == Some(&'\\')
+                    && matches!(chars.get(i + 2), Some(')' | '|'))) =>
             {
                 out.push('$');
             }
@@ -96,8 +96,7 @@ fn ere_to_regex(pattern: &str) -> Result<String> {
     let chars: Vec<char> = pattern.chars().collect();
     let mut out = String::new();
     let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
+    while let Some(&c) = chars.get(i) {
         match c {
             '\\' => {
                 i += 1;
@@ -123,7 +122,7 @@ fn ere_to_regex(pattern: &str) -> Result<String> {
             }
             '{' => match interval_end(&chars, i) {
                 Some(end) => {
-                    out.extend(&chars[i..=end]);
+                    out.extend(chars.get(i..=end).unwrap_or_default());
                     i = end;
                 }
                 None => bail!("command line, '{pattern}': Invalid preceding regular expression"),
@@ -138,8 +137,10 @@ fn ere_to_regex(pattern: &str) -> Result<String> {
 
 /// The index of the `}` closing an interval (`{2}`, `{2,}`, `{2,5}`) that starts at `chars[start]`.
 fn interval_end(chars: &[char], start: usize) -> Option<usize> {
-    let close = (start + 1..chars.len()).find(|&j| chars[j] == '}')?;
-    let body: String = chars[start + 1..close].iter().collect();
+    let body = chars.get(start + 1..)?;
+    let len = body.iter().position(|c| *c == '}')?;
+    let close = start + 1 + len;
+    let body: String = body.get(..len)?.iter().collect();
     let (lo, hi) = body.split_once(',').unwrap_or((&body, &body));
     let digits = |t: &str| t.bytes().all(|b| b.is_ascii_digit());
     (!lo.is_empty() && digits(lo) && digits(hi)).then_some(close)
@@ -165,11 +166,11 @@ fn bracket(chars: &[char], start: usize, out: &mut String, pattern: &str) -> Res
             }
             '[' if chars.get(i + 1) == Some(&':') => {
                 let Some(end) = (i + 2..chars.len().saturating_sub(1))
-                    .find(|&j| chars[j] == ':' && chars[j + 1] == ']')
+                    .find(|&j| chars.get(j..j + 2) == Some(&[':', ']'][..]))
                 else {
                     break;
                 };
-                out.extend(&chars[i..end + 2]);
+                out.extend(chars.get(i..end + 2).unwrap_or_default());
                 i = end + 1;
             }
             '[' | '\\' | '&' | '~' | '|' => {

@@ -1,5 +1,6 @@
 //! The rename `git blame` follows into a parent: git's exact, basename and inexact matching for one added path.
 
+use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use anyhow::Result;
@@ -79,23 +80,19 @@ fn estimate(src: &[u8], dst: &[u8], minimum: u64) -> u64 {
 #[derive(Clone, Copy)]
 struct Slot {
     src: usize,
-    score: i64,
-    name_score: i64,
+    score: u64,
+    name_score: bool,
     used: bool,
 }
 
-/// `score_compare` for one destination: positive when `a` ranks after `b`.
-fn compare(a: &Slot, b: &Slot) -> i64 {
-    if !a.used {
-        return i64::from(b.used);
+/// `score_compare` for one destination: `Greater` when `a` ranks after `b`.
+fn compare(a: &Slot, b: &Slot) -> Ordering {
+    match (a.used, b.used) {
+        (false, used) => used.cmp(&false),
+        (true, false) => Ordering::Less,
+        _ if a.score == b.score => b.name_score.cmp(&a.name_score),
+        _ => b.score.cmp(&a.score),
     }
-    if !b.used {
-        return -1;
-    }
-    if a.score == b.score {
-        return b.name_score - a.name_score;
-    }
-    b.score - a.score
 }
 
 /// The index in `sources` (deleted files, in path order) that `dst` was renamed from, as `diffcore_rename` decides.
@@ -131,13 +128,16 @@ pub(super) fn find_source(
         return Ok(None);
     }
     let base = basename(dst_path);
-    let same: Vec<usize> = (0..sources.len())
-        .filter(|i| basename(&sources[*i].0) == base)
+    let same: Vec<(usize, &Entry)> = sources
+        .iter()
+        .enumerate()
+        .filter(|(_, (path, _))| basename(path) == base)
+        .map(|(i, (_, e))| (i, e))
         .collect();
-    if let [only] = same[..]
-        && is_regular(sources[only].1.mode)
+    if let [(only, e)] = same[..]
+        && is_regular(e.mode)
     {
-        let data = git.repo.blob(&sources[only].1.id)?;
+        let data = git.repo.blob(&e.id)?;
         if estimate(&data, dst_data, MIN_BASENAME_SCORE) >= MIN_BASENAME_SCORE {
             return Ok(Some(only));
         }
@@ -145,7 +145,7 @@ pub(super) fn find_source(
     let mut slots = [Slot {
         src: 0,
         score: 0,
-        name_score: 0,
+        name_score: false,
         used: false,
     }; 4];
     for (j, (path, e)) in sources.iter().enumerate() {
@@ -156,25 +156,30 @@ pub(super) fn find_source(
         };
         let this = Slot {
             src: j,
-            score: score as i64,
-            name_score: i64::from(basename_same(path, dst_path)),
+            score,
+            name_score: basename_same(path, dst_path),
             used: true,
         };
         let mut worst = 0;
-        for k in 1..slots.len() {
-            if compare(&slots[k], &slots[worst]) > 0 {
+        for (k, slot) in slots.iter().enumerate().skip(1) {
+            if slots
+                .get(worst)
+                .is_some_and(|w| compare(slot, w) == Ordering::Greater)
+            {
                 worst = k;
             }
         }
-        if compare(&slots[worst], &this) > 0 {
-            slots[worst] = this;
+        if let Some(w) = slots.get_mut(worst)
+            && compare(w, &this) == Ordering::Greater
+        {
+            *w = this;
         }
     }
     let mut sorted = slots.to_vec();
-    sorted.sort_by(|a, b| compare(a, b).cmp(&0));
+    sorted.sort_by(compare);
     Ok(sorted
         .first()
-        .filter(|s| s.used && s.score >= MIN_SCORE as i64)
+        .filter(|s| s.used && s.score >= MIN_SCORE)
         .map(|s| s.src))
 }
 

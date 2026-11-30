@@ -854,10 +854,9 @@ impl Printer<'_> {
             .filter(|p| self.members.contains(*p))
             .copied()
             .collect();
-        self.graph
-            .as_mut()
-            .expect("graph mode has a graph")
-            .update(entry.id, shown);
+        if let Some(graph) = self.graph.as_mut() {
+            graph.update(entry.id, shown);
+        }
         let Some(only) = self.keeps(entry)? else {
             return Ok(());
         };
@@ -867,7 +866,9 @@ impl Printer<'_> {
             .next()
             .map(|s| s.tail)
             .unwrap_or_default();
-        let graph = self.graph.as_mut().expect("graph mode has a graph");
+        let Some(graph) = self.graph.as_mut() else {
+            return Ok(());
+        };
         let out = &mut self.out;
         if self.shown > 0 && !self.pretty.terminated() {
             if !self.missing_newline {

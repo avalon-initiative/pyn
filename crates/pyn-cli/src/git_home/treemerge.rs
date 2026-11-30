@@ -236,7 +236,9 @@ fn merged_attributes(git: &GitHome, [b, o, t]: [&Leaves; 3]) -> Result<MergedAtt
             },
         };
         let Some(bytes) = bytes else { continue };
-        let dir = path[..path.len() - b".gitattributes".len()].strip_suffix(b"/");
+        let dir = path
+            .strip_suffix(b".gitattributes")
+            .and_then(|d| d.strip_suffix(b"/"));
         files.insert(dir.unwrap_or_default().to_vec(), bytes);
     }
     Ok(MergedAttrs(std::sync::Arc::new(
@@ -404,7 +406,7 @@ fn merge_core(
                     moved_from: None,
                     notes: Vec::new(),
                 }),
-                (None, None) => unreachable!("equal sides were taken above"),
+                (None, None) => Resolved::Take(None),
             }
         };
         out.paths.insert(path.clone(), resolved);
@@ -460,7 +462,7 @@ fn refuse_file_folder_clashes(merge: &Merge) -> Result<()> {
             .iter()
             .enumerate()
             .filter(|(_, c)| **c == b'/')
-            .map(|(i, _)| &path[..i]);
+            .filter_map(|(i, _)| path.get(..i));
         for folder in folders {
             if live.contains(folder) {
                 bail!(
@@ -476,7 +478,8 @@ fn refuse_file_folder_clashes(merge: &Merge) -> Result<()> {
 pub(super) type Leaves = BTreeMap<Vec<u8>, Entry>;
 
 fn below(path: &[u8], folder: &[u8]) -> bool {
-    path.len() > folder.len() && path.starts_with(folder) && path[folder.len()] == b'/'
+    path.strip_prefix(folder)
+        .is_some_and(|rest| rest.first() == Some(&b'/'))
 }
 
 /// A file that one side added where the other added a folder: the file stays, the folder's paths are left unmerged
@@ -541,7 +544,7 @@ fn move_files_aside(
         .iter()
         .flat_map(|p| {
             let folders = p.iter().enumerate().filter(|(_, c)| **c == b'/');
-            folders.map(|(i, _)| &p[..i]).collect::<Vec<_>>()
+            folders.filter_map(|(i, _)| p.get(..i)).collect::<Vec<_>>()
         })
         .filter(|f| live.contains(*f))
         .collect();
@@ -593,9 +596,11 @@ fn unique_name(path: &[u8], label: &str, taken: &BTreeSet<Vec<u8>>) -> Vec<u8> {
     base.push(b'~');
     base.extend(label.bytes().map(|c| if c == b'/' { b'_' } else { c }));
     let used = |name: &[u8]| {
-        taken
-            .iter()
-            .any(|k| k == name || (k.starts_with(name) && k[name.len()] == b'/'))
+        taken.iter().any(|k| {
+            k == name
+                || k.strip_prefix(name)
+                    .is_some_and(|r| r.first() == Some(&b'/'))
+        })
     };
     let mut name = base.clone();
     let mut n = 0;

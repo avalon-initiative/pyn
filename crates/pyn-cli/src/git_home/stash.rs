@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 use pyn_git::{Expect, Index, IndexEntry, ReflogEntry};
 use pyn_gitwork::{Entry, Head, Kind, Pathspec, fs_path};
@@ -207,6 +207,15 @@ pub(super) fn locate(git: &GitHome, name: Option<&str>) -> Result<Located> {
             all.len()
         ),
     }
+}
+
+/// A stash commit's parent: 0 is the base, 1 the saved index.
+pub(super) fn stash_parent(stash: &Commit, n: usize) -> Result<ObjectId> {
+    stash
+        .parents
+        .get(n)
+        .copied()
+        .context("the stash entry is not a stash-like commit")
 }
 
 fn stash_like(git: &GitHome, spec: &str) -> Result<Located> {
@@ -517,11 +526,11 @@ fn save_in(
     if scope.limited() && args.include_untracked {
         // git's clean step complains only once the stash is saved, and before changing anything
         let missing = scope.unknown(&opened.index, &made.every_untracked);
-        if !missing.is_empty() {
+        if let Some(first) = missing.first() {
             if !quiet {
                 println!("Saved working directory and index state {}", made.message);
             }
-            eprintln!("fatal: pathspec '{}' did not match any files", missing[0]);
+            eprintln!("fatal: pathspec '{first}' did not match any files");
             std::process::exit(1);
         }
     }
@@ -583,7 +592,7 @@ fn reset_all(git: &GitHome, opened: &OpenIndex, made: &Created, keep_index: bool
     let head = git
         .repo
         .head_commit()?
-        .expect("a stash needs an initial commit");
+        .context("a stash needs an initial commit")?;
     let tree = Some(&made.head_tree);
     if let Err(blocked) = move_tree(git, opened, tree, tree, Mode::Force)? {
         blocked.report("stash", "stash", 1);
@@ -703,7 +712,7 @@ fn apply_and_report(git: &GitHome, id: &ObjectId, index: bool, pop: bool) -> Res
 
 fn branch(git: &GitHome, name: &str, stash: Option<&str>) -> Result<()> {
     let found = locate(git, stash)?;
-    let base = git.repo.commit(&found.id)?.parents[0];
+    let base = stash_parent(&git.repo.commit(&found.id)?, 0)?;
     if let Err(e) = switch_to_new(git, name, &base) {
         match e.downcast_ref::<Refused>() {
             Some(r) => eprintln!("error: {r}"),
@@ -797,7 +806,7 @@ fn apply_stash(git: &GitHome, id: &ObjectId, index: bool) -> Result<Applying> {
         return Ok(Applying::Conflicted);
     }
     let version = opened.index.version;
-    let base_tree = commit_tree(git, &stash.parents[0])?;
+    let base_tree = commit_tree(git, &stash_parent(&stash, 0)?)?;
     let current_tree = tree_of_entries(git, entries_of(&opened.index), version)?;
     let staged = if index {
         staged_state(git, &stash, &base_tree, &current_tree)?
@@ -890,11 +899,10 @@ fn apply_stash(git: &GitHome, id: &ObjectId, index: bool) -> Result<Applying> {
     if !blocked.local.is_empty() || !blocked.untracked.is_empty() {
         return Ok(Applying::Blocked(blocked));
     }
+    let root = git.repo.root()?;
     let in_the_way: Vec<&Vec<u8>> = restore_untracked
         .keys()
-        .filter(|p| {
-            std::fs::symlink_metadata(fs_path(git.repo.root().expect("a work tree"), p)).is_ok()
-        })
+        .filter(|p| std::fs::symlink_metadata(fs_path(root, p)).is_ok())
         .collect();
 
     let mut entries = entries_of(&opened.index);
@@ -968,8 +976,9 @@ fn apply_stash(git: &GitHome, id: &ObjectId, index: bool) -> Result<Applying> {
         index_of(version, keep)
     };
     git.save_index(&opened, &index)?;
-    if staged.is_some() {
-        let head = git.repo.head_commit()?.expect("checked above");
+    if staged.is_some()
+        && let Some(head) = git.repo.head_commit()?
+    {
         super::merge::write_orig_head_as(git, &head, Some("reset"))?;
         git.log_ref("HEAD", Some(&head), &head, "reset: moving to HEAD", false)?;
     }
@@ -993,7 +1002,7 @@ fn staged_state(
     base: &ObjectId,
     current: &ObjectId,
 ) -> Result<Option<Merge>> {
-    let saved = commit_tree(git, &stash.parents[1])?;
+    let saved = commit_tree(git, &stash_parent(stash, 1)?)?;
     if saved == *base || saved == *current {
         return Ok(None);
     }
@@ -1067,7 +1076,10 @@ fn drop_at(git: &GitHome, n: usize, label: &str) -> Result<()> {
 
 fn drop_entry(git: &GitHome, name: Option<&str>) -> Result<()> {
     let found = find(git, name)?;
-    drop_at(git, found.n.expect("a listed stash"), &found.name)
+    let n = found
+        .n
+        .with_context(|| format!("'{}' is not a stash reference", found.name))?;
+    drop_at(git, n, &found.name)
 }
 
 fn clear(git: &GitHome) -> Result<()> {
@@ -1076,4 +1088,33 @@ fn clear(git: &GitHome) -> Result<()> {
     }
     git.repo.refs().write_reflog(STASH, &[])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pyn_object::{Algorithm, Signature};
+
+    #[test]
+    fn a_stash_ref_on_a_root_commit_is_refused() {
+        let id = ObjectId::zero(Algorithm::Sha1);
+        let who = Signature {
+            name: Vec::new(),
+            email: Vec::new(),
+            time: 0,
+            offset_minutes: 0,
+        };
+        let mut stash = Commit {
+            tree: id,
+            parents: Vec::new(),
+            author: who.clone(),
+            committer: who,
+            extra_headers: Vec::new(),
+            message: Vec::new(),
+        };
+        assert!(stash_parent(&stash, 0).is_err());
+        stash.parents.push(id);
+        assert_eq!(stash_parent(&stash, 0).unwrap(), id);
+        assert!(stash_parent(&stash, 1).is_err());
+    }
 }

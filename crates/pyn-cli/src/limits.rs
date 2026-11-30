@@ -44,7 +44,7 @@ impl FromStr for LimitValue {
             return Ok(Self(None));
         }
         let digits = s.trim_end_matches(|c: char| c.is_ascii_alphabetic());
-        let suffix = &s[digits.len()..];
+        let suffix = s.strip_prefix(digits).unwrap_or_default();
         let unit: u64 = match suffix {
             "" | "b" => 1,
             "k" | "kb" | "kib" => 1 << 10,
@@ -77,7 +77,7 @@ pub fn bytes(n: u64) -> String {
     if unit == 0 {
         format!("{n} B")
     } else {
-        format!("{value:.1} {}", UNITS[unit])
+        format!("{value:.1} {}", UNITS.get(unit).unwrap_or(&"TiB"))
     }
 }
 
@@ -214,7 +214,7 @@ pub fn usage(api: &Api, owner: Option<String>) -> Result<()> {
         rows.push(vec![members.to_string(), cell(l.members), "members".into()]);
     }
     rows.push(vec![
-        bytes(u.stored_bytes + u.lfs_bytes),
+        bytes(u.stored_bytes.saturating_add(u.lfs_bytes)),
         size_cell(l.storage_bytes),
         "storage".into(),
     ]);

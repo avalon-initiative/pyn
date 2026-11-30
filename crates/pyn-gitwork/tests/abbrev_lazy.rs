@@ -1,5 +1,17 @@
 //! The real abbreviation policy and object database, with the database's own operation counters.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    reason = "integration tests are outside the runtime panic lints (docs/ci.md)"
+)]
+
 use std::path::{Path, PathBuf};
 
 use pyn_git::counters;

@@ -221,7 +221,9 @@ fn head_of(refs: &[RemoteRef], prefer: &str) -> RemoteHead {
     };
     let short = |name: &str| name.strip_prefix("refs/heads/").map(str::to_owned);
     match (head.id, head.symref_target.as_deref().and_then(short)) {
-        (Some(_), Some(b)) if branches().any(|r| r.id.is_some() && r.name[11..] == b) => {
+        (Some(_), Some(b))
+            if branches().any(|r| r.id.is_some() && short(&r.name).as_ref() == Some(&b)) =>
+        {
             RemoteHead::Branch(b)
         }
         (None, Some(b)) => RemoteHead::Unborn(b),
@@ -232,7 +234,7 @@ fn head_of(refs: &[RemoteRef], prefer: &str) -> RemoteHead {
                 .find(|r| r.name == wanted)
                 .or_else(|| same().min_by(|a, b| a.name.cmp(&b.name)))
             {
-                Some(r) => RemoteHead::Branch(r.name[11..].to_owned()),
+                Some(r) => RemoteHead::Branch(short(&r.name).unwrap_or_default()),
                 None => RemoteHead::Detached(id),
             }
         }
@@ -270,15 +272,15 @@ pub fn default_dir(source: &str, bare: bool) -> Option<String> {
 
 /// Splits `section.sub.key` as git does: the section is up to the first dot, the key after the last.
 fn split_key(name: &str) -> Result<(String, Option<String>, String)> {
-    let (Some(first), Some(last)) = (name.find('.'), name.rfind('.')) else {
+    let (Some((section, rest)), Some((_, key))) = (name.split_once('.'), name.rsplit_once('.'))
+    else {
         bail!("key does not contain a section: {name}");
     };
-    let key = &name[last + 1..];
-    if first == 0 || key.is_empty() {
+    if section.is_empty() || key.is_empty() {
         bail!("invalid key: {name}");
     }
-    let sub = (first != last).then(|| name[first + 1..last].to_owned());
-    Ok((name[..first].to_ascii_lowercase(), sub, key.to_owned()))
+    let sub = rest.rsplit_once('.').map(|(sub, _)| sub.to_owned());
+    Ok((section.to_ascii_lowercase(), sub, key.to_owned()))
 }
 
 fn apply_settings(file: &mut ConfigFile, settings: &[String]) -> Result<()> {
@@ -509,7 +511,8 @@ fn finish(
     let mut commit = None;
     match &landing {
         Landing::Branch(b) => {
-            let id = remote_id(b).expect("a landing branch exists on the remote");
+            let id = remote_id(b)
+                .ok_or_else(|| anyhow!("remote branch {b} not found in upstream {origin}"))?;
             let name = GitHome::branch_ref(b);
             if opts.is_bare() {
                 git.repo.refs().set_symbolic("HEAD", &name)?;
@@ -595,7 +598,7 @@ pub(super) fn clone_nested(n: &Nested) -> Result<()> {
     if let Some(d) = n.depth {
         argv.extend(["--depth".into(), d.to_string()]);
     }
-    let opts: CloneOptions = super::submodule::parsed(&argv);
+    let opts: CloneOptions = super::submodule::try_parsed(&argv)?;
     let deepen = opts.shallow.request()?;
     let user = user_config(&Env::process())?;
     let prefer = default_branch(&user);

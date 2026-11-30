@@ -5,17 +5,6 @@
 //! (v0/v1 `receive-pack`). Connections come from a [`Transport`]; the SSH and HTTP ones live in `pyn-gittransport`.
 //! Push options, `wait-for-done` and v0 multi-round negotiation are not built.
 
-#![warn(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::indexing_slicing,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_possible_wrap
-)]
-
 pub mod caps;
 mod error;
 pub mod pkt;

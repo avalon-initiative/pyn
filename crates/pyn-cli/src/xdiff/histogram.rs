@@ -90,8 +90,9 @@ fn find_lcs(
 ) -> Found {
     let end1 = line1 + count1 - 1;
     let end2 = line2 + count2 - 1;
-    let class1 = |l: usize| x.class[l - 1];
-    let class2 = |l: usize| y.class[l - 1];
+    let class1 = |l: usize| x.line_class(l);
+    let class2 = |l: usize| y.line_class(l);
+    let same = |a: usize, b: usize| class1(a).is_some_and(|c| class2(b) == Some(c));
     let mut ix = Index {
         first: HashMap::new(),
         count: HashMap::new(),
@@ -101,9 +102,11 @@ fn find_lcs(
         has_common: false,
     };
     for ptr in (line1..=end1).rev() {
-        let c = class1(ptr);
-        if let Some(first) = ix.first.get(&c).copied() {
-            ix.next[ptr - ix.shift] = first;
+        let Some(c) = class1(ptr) else { continue };
+        if let Some(first) = ix.first.get(&c).copied()
+            && let Some(slot) = ix.next.get_mut(ptr - ix.shift)
+        {
+            *slot = first;
         }
         ix.first.insert(c, ptr);
         *ix.count.entry(c).or_insert(0) += 1;
@@ -111,29 +114,33 @@ fn find_lcs(
     let mut b_ptr = line2;
     while b_ptr <= end2 {
         let mut b_next = b_ptr + 1;
-        if let Some(&first) = ix.first.get(&class2(b_ptr)) {
-            let rec_cnt = ix.count[&class2(b_ptr)];
+        let class = class2(b_ptr);
+        if let Some(&first) = class.and_then(|c| ix.first.get(&c)) {
+            let rec_cnt = class
+                .and_then(|c| ix.count.get(&c))
+                .copied()
+                .unwrap_or(usize::MAX);
             ix.has_common = true;
             if rec_cnt <= ix.cnt {
                 let mut as_ = first;
                 loop {
-                    let mut np = ix.next[as_ - ix.shift];
+                    let mut np = next(&ix, as_);
                     let mut bs = b_ptr;
                     let mut ae = as_;
                     let mut be = bs;
                     let mut rc = rec_cnt;
-                    while line1 < as_ && line2 < bs && class1(as_ - 1) == class2(bs - 1) {
+                    while line1 < as_ && line2 < bs && same(as_ - 1, bs - 1) {
                         as_ -= 1;
                         bs -= 1;
                         if rc > 1 {
-                            rc = rc.min(ix.count[&class1(as_)]);
+                            rc = rc.min(count(&ix, class1(as_)));
                         }
                     }
-                    while ae < end1 && be < end2 && class1(ae + 1) == class2(be + 1) {
+                    while ae < end1 && be < end2 && same(ae + 1, be + 1) {
                         ae += 1;
                         be += 1;
                         if rc > 1 {
-                            rc = rc.min(ix.count[&class1(ae)]);
+                            rc = rc.min(count(&ix, class1(ae)));
                         }
                     }
                     if b_next <= be {
@@ -153,7 +160,7 @@ fn find_lcs(
                     }
                     let mut done = false;
                     while np <= ae {
-                        np = ix.next[np - ix.shift];
+                        np = next(&ix, np);
                         if np == 0 {
                             done = true;
                             break;
@@ -173,4 +180,19 @@ fn find_lcs(
     } else {
         Found::Run
     }
+}
+
+/// The next line of the same class after `line`, 0 at the end of the chain.
+fn next(ix: &Index, line: usize) -> usize {
+    line.checked_sub(ix.shift)
+        .and_then(|k| ix.next.get(k))
+        .copied()
+        .unwrap_or(0)
+}
+
+fn count(ix: &Index, class: Option<usize>) -> usize {
+    class
+        .and_then(|c| ix.count.get(&c))
+        .copied()
+        .unwrap_or(usize::MAX)
 }

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use pyn_gitwork::Pathspec;
 use pyn_object::ObjectId;
 use pyn_proto as api;
@@ -564,7 +564,9 @@ pub(crate) fn create_and_go(
         store.set_upstream(new, Some(&up))?;
         eprintln!("branch '{new}' set up to track 'origin/{up}'.");
     }
-    let tip = store.tip(new)?.expect("the branch was just created");
+    let tip = store
+        .tip(new)?
+        .with_context(|| format!("branch '{new}' has no commit"))?;
     go(
         backend,
         ws,

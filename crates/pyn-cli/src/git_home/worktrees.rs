@@ -266,7 +266,7 @@ fn stale(dir: &Path, expire: i64) -> Option<&'static str> {
         .and_then(|m| m.modified())
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs() as i64);
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
     (modified <= expire).then_some(GITDIR_MISSING)
 }
 
@@ -582,7 +582,7 @@ fn add(git: &GitHome, cwd: &Path, args: AddArgs) -> Result<()> {
         let head = match (&branch, &commit) {
             (Some(b), _) => format!("ref: {BRANCHES}{b}\n"),
             (None, Some(id)) => format!("{id}\n"),
-            (None, None) => unreachable!("a detached work tree has a commit"),
+            (None, None) => bail!("a detached work tree needs a commit"),
         };
         std::fs::write(admin.join("HEAD"), head)?;
         if !args.no_checkout

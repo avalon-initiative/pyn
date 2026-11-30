@@ -353,10 +353,10 @@ impl Shape<'_> {
             let (mut old, mut new) = (diff::Tree::new(), diff::Tree::new());
             let changes = git
                 .repo
-                .diff_trees(Some(&trees[0]), Some(&c.tree), self.spec)?;
+                .diff_trees(trees.first(), Some(&c.tree), self.spec)?;
             super::commands::add_changes(git, &mut old, &mut new, &changes)?;
             if want.renames.is_harder(git.rename_settings("diff")) {
-                let both = (Some(&trees[0]), Some(&c.tree));
+                let both = (trees.first(), Some(&c.tree));
                 super::commands::add_unchanged(git, (&mut old, &mut new), both, self.spec)?;
             }
             let format = Format {
@@ -430,8 +430,7 @@ pub(super) fn with_from(
         0
     };
     let skip = skip + colour;
-    let end = text[skip..]
-        .find([' ', '\n', '\x1b'])
+    let end = (text.get(skip..).and_then(|t| t.find([' ', '\n', '\x1b'])))
         .map_or(text.len(), |i| i + skip);
     let name = if short_id {
         crate::commit_format::short(abbreviations, p)

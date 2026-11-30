@@ -10,11 +10,12 @@ pub fn render(header: &[&str], rows: &[Vec<String>]) -> String {
     }
     let line = |cells: &mut dyn Iterator<Item = &str>| {
         let mut out = String::new();
-        let last = widths.len() - 1;
+        let last = widths.len().saturating_sub(1);
         for (i, cell) in cells.enumerate() {
             out.push_str(cell);
             if i < last {
-                let pad = widths[i] - cell.chars().count() + 2;
+                let width = widths.get(i).copied().unwrap_or_default();
+                let pad = width.saturating_sub(cell.chars().count()) + 2;
                 out.extend(std::iter::repeat_n(' ', pad));
             }
         }

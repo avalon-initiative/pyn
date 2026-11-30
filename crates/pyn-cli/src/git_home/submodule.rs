@@ -189,13 +189,11 @@ struct SyncArgs {
     paths: Vec<String>,
 }
 
-/// Parses a fixed argument list into an options struct, for commands that are run on a submodule's behalf.
-pub(super) fn parsed<T: Args + FromArgMatches>(argv: &[String]) -> T {
+/// Parses an argument list into an options struct, for commands that are run on a submodule's behalf.
+pub(super) fn try_parsed<T: Args + FromArgMatches>(argv: &[String]) -> Result<T> {
     let command = T::augment_args(clap::Command::new("pyn"));
-    let matches = command
-        .try_get_matches_from(argv)
-        .expect("a fixed argument list parses");
-    T::from_arg_matches(&matches).expect("a fixed argument list parses")
+    let matches = command.try_get_matches_from(argv)?;
+    Ok(T::from_arg_matches(&matches)?)
 }
 
 /// `to` written relative to the folder `from`; both are absolute and share their root.
@@ -208,7 +206,7 @@ pub(super) fn relative(from: &Path, to: &Path) -> PathBuf {
     for _ in common..a.len() {
         out.push("..");
     }
-    for c in &b[common..] {
+    for c in b.iter().skip(common) {
         out.push(c);
     }
     out
@@ -793,7 +791,7 @@ fn update_one(scope: &Scope, m: &Module, l: &Link, opts: &Update) -> Result<()> 
             }
         }
         "merge" => {
-            let args = parsed(&["merge".into(), hex.clone()]);
+            let args = try_parsed(&["merge".into(), hex.clone()])?;
             inside(&child, || super::merge::merge(&child, args)).map_err(|e| {
                 fatal(format!(
                     "{e:#}\nfatal: Unable to merge '{hex}' in submodule path '{shown}'"
@@ -804,7 +802,7 @@ fn update_one(scope: &Scope, m: &Module, l: &Link, opts: &Update) -> Result<()> 
             }
         }
         "rebase" => {
-            let args = parsed(&["rebase".into(), hex.clone()]);
+            let args = try_parsed(&["rebase".into(), hex.clone()])?;
             inside(&child, || super::rebase::rebase(&child, &args)).map_err(|e| {
                 fatal(format!(
                     "{e:#}\nfatal: Unable to rebase '{hex}' in submodule path '{shown}'"
@@ -837,7 +835,9 @@ fn has(git: &GitHome, id: &ObjectId) -> Result<bool> {
 fn fetch_quietly(child: &GitHome, extra: &[String]) -> Result<()> {
     let mut argv = vec!["fetch".to_owned(), "--quiet".to_owned()];
     argv.extend_from_slice(extra);
-    inside(child, || fetch::fetch(child, parsed::<FetchArgs>(&argv)))
+    inside(child, || {
+        fetch::fetch(child, try_parsed::<FetchArgs>(&argv)?)
+    })
 }
 
 /// The tip of the branch `update --remote` follows on the submodule's `origin`.
@@ -1225,7 +1225,9 @@ fn fetch_in(scope: &Scope, mode: Fetching) -> Result<()> {
         } else {
             vec!["fetch".into()]
         };
-        inside(&child, || fetch::fetch(&child, parsed::<FetchArgs>(&argv)))?;
+        inside(&child, || {
+            fetch::fetch(&child, try_parsed::<FetchArgs>(&argv)?)
+        })?;
         fetch_in(&scope.child(&child, &l.path), mode)?;
     }
     Ok(())

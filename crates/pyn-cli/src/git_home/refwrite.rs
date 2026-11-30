@@ -19,9 +19,7 @@ enum LogPolicy {
 
 impl GitHome {
     pub(super) fn zero_id(&self) -> ObjectId {
-        let alg = self.repo.algorithm();
-        ObjectId::from_bytes(alg, &vec![0; alg.digest_len()])
-            .expect("a zero id has the digest length")
+        ObjectId::zero(self.repo.algorithm())
     }
 
     /// Who a reflog line names: the committer identity, or the login name when git has none.

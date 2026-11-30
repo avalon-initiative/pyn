@@ -132,28 +132,23 @@ fn mtime(path: &Path) -> i64 {
         .and_then(|m| m.modified())
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs() as i64)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 /// Per-object times from a cruft pack's `.mtimes`, in index order.
 fn cruft_times(pack: &Path, count: usize) -> Option<Vec<i64>> {
     let bytes = fs::read(pack.with_extension("mtimes")).ok()?;
-    if bytes.len() < 12 + 4 * count || &bytes[..4] != b"MTME" {
-        return None;
-    }
-    Some(
-        (0..count)
-            .map(|i| {
-                let at = 12 + 4 * i;
-                i64::from(u32::from_be_bytes([
-                    bytes[at],
-                    bytes[at + 1],
-                    bytes[at + 2],
-                    bytes[at + 3],
-                ]))
-            })
-            .collect(),
-    )
+    times_of(&bytes, count)
+}
+
+fn times_of(bytes: &[u8], count: usize) -> Option<Vec<i64>> {
+    let words = bytes.strip_prefix(b"MTME")?.get(8..)?.as_chunks::<4>().0;
+    let times: Vec<i64> = words
+        .iter()
+        .take(count)
+        .map(|w| i64::from(u32::from_be_bytes(*w)))
+        .collect();
+    (times.len() == count).then_some(times)
 }
 
 /// Unreachable objects of this store (loose, and in the packs that are not kept) with their last-modified time.
@@ -186,7 +181,13 @@ fn unreachable_objects(
             if plan.local && !db.is_local(&id) {
                 continue;
             }
-            note(id, times.as_ref().map_or(stamp, |t| t[n]));
+            note(
+                id,
+                times
+                    .as_ref()
+                    .and_then(|t| t.get(n).copied())
+                    .unwrap_or(stamp),
+            );
         }
     }
     let mut out: Vec<_> = newest.into_iter().collect();
@@ -282,7 +283,10 @@ pub(super) fn run(git: &GitHome, plan: &Repack) -> Result<bool> {
             .map(|id| PackItem { id: *id, hint: 0 })
             .collect();
         if let Some(name) = db.write_packfile(&items, &plan.pack)? {
-            db.write_mtimes(&name, |id| stamps[id].clamp(0, i64::from(u32::MAX)) as u32)?;
+            db.write_mtimes(&name, |id| {
+                let stamp = stamps.get(id).copied().unwrap_or(0).max(0);
+                u32::try_from(stamp).unwrap_or(u32::MAX)
+            })?;
             cruft_name = Some(name);
         }
     }
@@ -315,13 +319,17 @@ pub(super) fn run(git: &GitHome, plan: &Repack) -> Result<bool> {
             let pack_stamp = mtime(p.pack_path());
             let times = cruft_times(p.pack_path(), p.len());
             for (n, id) in p.ids().enumerate() {
-                let stamp = times.as_ref().map_or(pack_stamp, |t| t[n]);
+                let stamp = times
+                    .as_ref()
+                    .and_then(|t| t.get(n).copied())
+                    .unwrap_or(pack_stamp);
                 if stamp <= threshold || reach.seen.contains(&id) || in_kept(&id) {
                     continue;
                 }
                 if let Some(o) = p.read(&id)? {
-                    let at = UNIX_EPOCH + Duration::from_secs(stamp.max(0) as u64);
-                    fresh.write_loose(o.kind, &o.data, Some(at))?;
+                    let at =
+                        UNIX_EPOCH.checked_add(Duration::from_secs(stamp.max(0).cast_unsigned()));
+                    fresh.write_loose(o.kind, &o.data, at)?;
                 }
             }
         }
@@ -346,4 +354,19 @@ pub(super) fn run(git: &GitHome, plan: &Repack) -> Result<bool> {
         }
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_short_or_foreign_mtimes_file_gives_no_times() {
+        let mut bytes = b"MTME\0\0\0\x01\0\0\0\x01".to_vec();
+        bytes.extend_from_slice(&[0, 0, 1, 0]);
+        assert_eq!(times_of(&bytes, 1), Some(vec![256]));
+        assert_eq!(times_of(&bytes, 2), None);
+        assert_eq!(times_of(b"MTME", 0), None);
+        assert_eq!(times_of(b"XXXX\0\0\0\0\0\0\0\0", 0), None);
+    }
 }

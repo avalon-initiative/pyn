@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use pyn_git::Refspec;
 use pyn_gitwork::{
     Change, Conflict, Entry, Head, Kind, Pathspec, StatusEntry, SubmoduleIgnore, Submodules,
@@ -37,7 +37,7 @@ pub fn run(command: Command, git: &GitHome, cwd: &Path) -> Result<()> {
     }
     let server_only = |feature: &str| -> Result<()> {
         match git.pyn_server(feature) {
-            Ok(_) => unreachable!("a git home has no pyn server"),
+            Ok(_) => bail!("a git home has no pyn server"),
             Err(e) => Err(e),
         }
     };
@@ -121,14 +121,14 @@ pub fn run(command: Command, git: &GitHome, cwd: &Path) -> Result<()> {
             super::log::log(git, cwd, path, limit, *args)
         }
         Command::Workspaces(Workspaces::Bundle(_)) => {
-            unreachable!("handled before a repository is detected")
+            bail!("handled before a repository is detected")
         }
         Command::Workspaces(Workspaces::Convert(_)) => init(git),
         Command::Workspaces(Workspaces::Init(_)) => {
-            unreachable!("handled before a repository is detected")
+            bail!("handled before a repository is detected")
         }
         Command::Workspaces(Workspaces::InitGit(_)) => {
-            unreachable!("handled before a repository is detected")
+            bail!("handled before a repository is detected")
         }
         Command::Locking(Locking::Files) => crate::files_command(git),
         Command::Locking(Locking::Ls { path, at }) => {
@@ -418,12 +418,12 @@ pub fn run(command: Command, git: &GitHome, cwd: &Path) -> Result<()> {
         | Command::Administration(Administration::Member(_))
         | Command::Administration(Administration::Role(_))
         | Command::Workspaces(Workspaces::LsRemote(_)) => {
-            unreachable!("run from anywhere, not through a git home")
+            bail!("run from anywhere, not through a git home")
         }
         Command::Accounts(Accounts::Clone { .. })
         | Command::Identity(Identity::Config(_))
         | Command::External(_) => {
-            unreachable!("handled before a git home is consulted")
+            bail!("handled before a git home is consulted")
         }
     }
 }
@@ -1086,7 +1086,7 @@ fn diff(
                     let first = at(1)
                         .or(at(2))
                         .or(at(3))
-                        .expect("an unmerged path has a stage");
+                        .ok_or_else(|| anyhow!("{path}: no conflict stage"))?;
                     let zeros = "0".repeat(first.id.to_hex().len());
                     let shown = Blob {
                         hash: zeros,
@@ -1222,7 +1222,7 @@ fn diff(
                 add_unchanged(git, (&mut old, &mut new), (Some(&ta), Some(&tb)), &spec)?;
             }
         }
-        _ => unreachable!("at most two revisions are taken"),
+        _ => bail!("at most two revisions are taken"),
     }
     filter_gitlinks(&modules, &mut old, &mut new)?;
     let mut out = String::new();
@@ -1251,7 +1251,9 @@ pub(super) fn message_lines(message: &[u8]) -> Vec<String> {
         lines.pop();
     }
     let skip = lines.iter().take_while(|l| l.trim().is_empty()).count();
-    lines[skip..]
+    lines
+        .get(skip..)
+        .unwrap_or_default()
         .iter()
         .map(|l| format!("    {}", l.trim_end()))
         .collect()
@@ -1262,9 +1264,9 @@ pub(super) fn head_or_refuse(git: &GitHome) -> Result<ObjectId> {
         Head::Branch { name, id: None } => {
             bail!("your current branch '{name}' does not have any commits yet")
         }
-        head => Ok(head
+        head => head
             .id()
-            .expect("a head with no commit is the unborn branch")),
+            .ok_or_else(|| anyhow!("the current branch does not have any commits yet")),
     }
 }
 
@@ -1318,7 +1320,7 @@ fn show(
                     let entries = super::show_object::tree_entries(git, id)?;
                     emit(&format!("tree {name}\n\n{entries}"));
                 }
-                Item::Tag(_) | Item::Commit(_) => unreachable!("filtered above"),
+                Item::Tag(_) | Item::Commit(_) => {}
             }
         }
         return Ok(());

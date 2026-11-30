@@ -33,6 +33,18 @@ fn refuse<T>(what: &str) -> Result<T> {
     bail!("{what}; pyn cannot merge that yet, and nothing was changed")
 }
 
+/// Side `i` of a pair: 0 is ours, anything else theirs.
+fn pick<T: Copy>([ours, theirs]: [T; 2], i: usize) -> T {
+    if i == 0 { ours } else { theirs }
+}
+
+fn entry(leaves: &Leaves, path: &[u8]) -> Result<Entry> {
+    match leaves.get(path) {
+        Some(e) => Ok(*e),
+        None => bail!("'{}' is missing from one side of the merge", text(path)),
+    }
+}
+
 fn blob(e: &Entry) -> Blob {
     Blob {
         hash: e.id.to_string(),
@@ -48,9 +60,9 @@ fn blob(e: &Entry) -> Blob {
 fn detect(git: &GitHome, [base, side, other]: [&Leaves; 3], cfg: &Renames) -> Result<Pairs> {
     let mut live: BTreeSet<&[u8]> = BTreeSet::new();
     for path in side.keys() {
-        let mut dir = &path[..];
+        let mut dir = path.as_slice();
         while let Some(at) = dir.iter().rposition(|c| *c == b'/') {
-            dir = &dir[..at];
+            dir = dir.get(..at).unwrap_or_default();
             if !live.insert(dir) {
                 break;
             }
@@ -62,7 +74,7 @@ fn detect(git: &GitHome, [base, side, other]: [&Leaves; 3], cfg: &Renames) -> Re
                 && path
                     .iter()
                     .enumerate()
-                    .any(|(i, c)| *c == b'/' && !live.contains(&path[..i])))
+                    .any(|(i, c)| *c == b'/' && path.get(..i).is_some_and(|d| !live.contains(d))))
     };
     let mut gone: Vec<(&Vec<u8>, &Entry, bool)> = base
         .iter()
@@ -199,13 +211,14 @@ impl Cx<'_> {
     }
 
     fn renamed_both(&mut self, src: &[u8], (d1, d2): (&[u8], &[u8])) -> Result<()> {
-        let base = self.b[src];
+        let base = entry(self.b, src)?;
         let [o, t] = self.sides;
         if d1 == d2 {
-            if o[d1] == t[d1] {
+            let (ours, theirs) = (entry(o, d1)?, entry(t, d1)?);
+            if ours == theirs {
                 return Ok(());
             }
-            let r = self.merge((&base, &o[d1], &t[d1]), d1, [src, d1, d1])?;
+            let r = self.merge((&base, &ours, &theirs), d1, [src, d1, d1])?;
             return self.settled(src, d1, r);
         }
         if o.contains_key(d2) || t.contains_key(d1) {
@@ -214,7 +227,8 @@ impl Cx<'_> {
                 text(src)
             ));
         }
-        let (merged, line) = self.merge((&base, &o[d1], &t[d2]), src, [src, d1, d2])?;
+        let in_ours = entry(o, d1)?;
+        let (merged, line) = self.merge((&base, &in_ours, &entry(t, d2)?), src, [src, d1, d2])?;
         let Resolved::Take(Some(entry)) = merged else {
             return refuse(&format!(
                 "'{}' is renamed to two places and its edits conflict",
@@ -259,7 +273,7 @@ impl Cx<'_> {
                 notes: Vec::new(),
             }))
         };
-        let held = o[d1] == entry;
+        let held = in_ours == entry;
         let (first, second) = (place(0, entry, held)?, place(1, entry, false)?);
         self.claim(src, Resolved::Conflict(gone))?;
         self.claim(d1, first)?;
@@ -269,20 +283,20 @@ impl Cx<'_> {
     /// `side` renamed `src` to `dst`; the other side left it, edited it or deleted it.
     fn renamed_one(&mut self, side: usize, src: &[u8], dst: &[u8]) -> Result<()> {
         let (x, y) = (side, 1 - side);
-        let base = self.b[src];
-        let Some(theirs_here) = self.sides[y].get(src).copied() else {
+        let base = entry(self.b, src)?;
+        let Some(theirs_here) = pick(self.sides, y).get(src).copied() else {
             return self.rename_delete(side, src, dst);
         };
         if theirs_here == base {
             return Ok(());
         }
-        if self.sides[y].contains_key(dst) {
+        if pick(self.sides, y).contains_key(dst) {
             return refuse(&format!(
                 "'{}' is added on one side and renamed to on the other",
                 text(dst)
             ));
         }
-        let moved = self.sides[x][dst];
+        let moved = entry(pick(self.sides, x), dst)?;
         let (versions, paths) = if x == 0 {
             ((&base, &moved, &theirs_here), [src, dst, src])
         } else {
@@ -294,20 +308,20 @@ impl Cx<'_> {
 
     fn rename_delete(&mut self, side: usize, src: &[u8], dst: &[u8]) -> Result<()> {
         let (x, y) = (side, 1 - side);
-        if self.sides[y].contains_key(dst) {
+        if pick(self.sides, y).contains_key(dst) {
             return refuse(&format!(
                 "'{}' is added on one side and renamed to on the other",
                 text(dst)
             ));
         }
-        let base = self.b[src];
-        let moved = self.sides[x][dst];
+        let base = entry(self.b, src)?;
+        let moved = entry(pick(self.sides, x), dst)?;
         let note = format!(
             "CONFLICT (rename/delete): {} renamed to {} in {}, but deleted in {}.",
             text(src),
             text(dst),
-            self.names[x],
-            self.names[y]
+            pick(self.names, x),
+            pick(self.names, y)
         );
         let edited = moved.id != base.id;
         if !edited && moved.mode != base.mode {
@@ -368,8 +382,10 @@ fn moved_folders(side: &Leaves, pairs: &Pairs) -> (Pairs, BTreeSet<Vec<u8>>) {
         }
         let (old, new) = (old.join(&b'/'), new.join(&b'/'));
         let kept = |dir: &[u8]| {
-            side.keys()
-                .any(|k| k.starts_with(dir) && k[dir.len()] == b'/')
+            side.keys().any(|k| {
+                k.strip_prefix(dir)
+                    .is_some_and(|r| r.first() == Some(&b'/'))
+            })
         };
         if old.is_empty() || old == new || kept(&old) {
             continue;
@@ -407,20 +423,21 @@ impl Cx<'_> {
         mode: DirectoryRenames,
     ) -> Result<()> {
         let adder = 1 - mover;
-        let (moved, tied) = moved_folders(self.sides[mover], &pairs[mover]);
+        let [ours, theirs] = pairs;
+        let (moved, tied) = moved_folders(pick(self.sides, mover), pick([ours, theirs], mover));
         if moved.is_empty() && tied.is_empty() {
             return Ok(());
         }
         let inside = |path: &[u8], dir: &Vec<u8>| {
             path.starts_with(dir) && path.get(dir.len()) == Some(&b'/')
         };
-        if pairs[adder]
+        if pick([ours, theirs], adder)
             .values()
             .any(|d| moved.keys().chain(&tied).any(|k| inside(d, k)))
         {
             return refuse("a rename lands in a folder the other side renamed");
         }
-        let (b, side) = (self.b, self.sides[adder]);
+        let (b, side) = (self.b, pick(self.sides, adder));
         let added: Vec<(&Vec<u8>, &Entry)> = side
             .iter()
             .filter(|(p, _)| !b.contains_key(*p) && !self.plan.paths.contains_key(*p))
@@ -441,8 +458,11 @@ impl Cx<'_> {
             if tie.is_some_and(|t| t.len() >= old.len()) {
                 return refuse("a folder was split across several places by renames");
             }
-            let mut target = moved[&old].clone();
-            target.extend_from_slice(&path[old.len()..]);
+            let (Some(to), Some(rest)) = (moved.get(&old), path.get(old.len()..)) else {
+                continue;
+            };
+            let mut target = to.clone();
+            target.extend_from_slice(rest);
             let taken = |p: &[u8]| {
                 [self.b, self.sides[0], self.sides[1]]
                     .iter()
@@ -455,7 +475,7 @@ impl Cx<'_> {
                     text(&target)
                 ));
             }
-            let (added_in, renamed_in) = (self.names[adder], self.names[mover]);
+            let (added_in, renamed_in) = (pick(self.names, adder), pick(self.names, mover));
             self.claim(path, Resolved::Take(None))?;
             let from = text(path);
             if mode == DirectoryRenames::On {

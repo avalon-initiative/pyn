@@ -202,12 +202,14 @@ fn leaving_detached(git: &GitHome, old: &ObjectId) -> Result<()> {
         eprintln!(" ... and {} more.", n - ORPHAN_LISTED);
     }
     eprintln!();
-    if advice_on(git, "advice.detachedhead") {
+    if let Some(first) = lost.first()
+        && advice_on(git, "advice.detachedhead")
+    {
         eprintln!(
             "If you want to keep {} by creating a new branch, this may be a good time\n\
              to do so with:\n\n git branch <new-branch-name> {}\n",
             if n == 1 { "it" } else { "them" },
-            git.repo.abbreviate(&lost[0])?
+            git.repo.abbreviate(first)?
         );
     }
     Ok(())
@@ -380,7 +382,7 @@ fn go_quietly(git: &GitHome, go: Go, via: Via) -> Result<()> {
         (Some(r), None) => git.repo.refs().set_symbolic("HEAD", r)?,
         (None, Some(id)) if was_detached && old_commit == Some(*id) => {}
         (None, Some(id)) => git.set_head(None, id, &message)?,
-        (None, None) => unreachable!("a detach has a commit"),
+        (None, None) => bail!("a detached HEAD needs a commit"),
     }
     if !go.force && !quiet {
         for (letter, path) in local_changes(git)? {
@@ -421,12 +423,14 @@ fn go_quietly(git: &GitHome, go: Go, via: Via) -> Result<()> {
         Landing::Branch(name) if same_branch => eprintln!("Already on '{name}'"),
         Landing::Branch(name) => eprintln!("Switched to branch '{name}'"),
         Landing::Detach { spec, explicit } => {
-            let id = target.expect("a detach has a commit");
+            let Some(id) = target else {
+                bail!("a detached HEAD needs a commit");
+            };
             if !explicit && !was_detached {
                 detach_note(git, spec);
             }
-            if was_detached && old_commit != Some(id) {
-                leaving_detached(git, &old_commit.expect("a detached head has a commit"))?;
+            if let Some(old) = old_commit.filter(|old| was_detached && *old != id) {
+                leaving_detached(git, &old)?;
             }
             eprintln!(
                 "HEAD is now at {} {}",
@@ -513,7 +517,7 @@ fn switch_to(git: &GitHome, mut args: SwitchArgs) -> Result<()> {
     } else {
         match (args.create, args.start, args.detach) {
             (Some(name), start, false) => Landing::NewBranch { name, start },
-            (Some(_), _, true) => unreachable!("refused above"),
+            (Some(_), _, true) => bail!("'--detach' cannot be used with '-b/-B/--orphan'"),
             (None, Some(spec), true) => Landing::Detach {
                 spec,
                 explicit: true,
@@ -963,7 +967,7 @@ fn patch_target(
                  'pyn <command> [<revision>...] -- [<file>...]'"
             );
         }
-        return Ok((Some(first.clone()), names[1..].to_vec()));
+        return Ok((Some(first.clone()), names.iter().skip(1).cloned().collect()));
     }
     Ok((None, names.to_vec()))
 }
@@ -1151,13 +1155,11 @@ fn checkout_to(git: &GitHome, cwd: &Path, args: CheckoutArgs) -> Result<()> {
     let Some(first) = names.first() else {
         bail!("no branch or commit given; name one, or use `pyn status` to see where you are");
     };
-    if names.len() > 1 {
-        let (tree_ish, rest) = (first.clone(), &names[1..]);
-        let source = Source::Tree(commit_of(git, &tree_ish)?);
-        let label = match &source {
-            Source::Tree(c) => git.repo.abbreviate(c)?,
-            Source::Index => unreachable!("a commit was named"),
-        };
+    let rest = names.get(1..).unwrap_or_default();
+    if !rest.is_empty() {
+        let commit = commit_of(git, first)?;
+        let label = git.repo.abbreviate(&commit)?;
+        let source = Source::Tree(commit);
         let n = restore_paths(
             git,
             cwd,

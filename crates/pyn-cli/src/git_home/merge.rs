@@ -122,9 +122,9 @@ fn describe(git: &GitHome, spec: &str) -> String {
 
 /// `side` of `side^^` or `side~3`.
 fn early_part(spec: &str) -> Option<&str> {
-    let carets = spec.len() - spec.trim_end_matches('^').len();
-    if carets > 0 {
-        return Some(&spec[..spec.len() - carets]);
+    let head = spec.trim_end_matches('^');
+    if head.len() < spec.len() {
+        return Some(head);
     }
     let (head, n) = spec.rsplit_once('~')?;
     n.bytes().all(|b| b.is_ascii_digit()).then_some(head)
@@ -265,10 +265,13 @@ fn start(git: &GitHome, mut args: MergeArgs) -> Result<()> {
         if args.squash {
             bail!("Squash commit into empty head not supported yet");
         }
-        return fast_forward(git, &opened, None, &given[0].1, &specs[0], &args);
+        let (Some((_, id)), Some(spec)) = (given.first(), specs.first()) else {
+            bail!("nothing to merge");
+        };
+        return fast_forward(git, &opened, None, id, spec, &args);
     };
     let kept = octopus::reduce(git, &ours, &given)?;
-    if kept.is_empty() {
+    let Some((first_spec, first_id)) = kept.first().cloned() else {
         write_orig_head(git, &ours)?;
         say(if args.squash {
             "Already up to date. (nothing to squash)"
@@ -276,7 +279,7 @@ fn start(git: &GitHome, mut args: MergeArgs) -> Result<()> {
             "Already up to date."
         });
         return Ok(());
-    }
+    };
     let joined = kept
         .iter()
         .map(|(s, _)| s.as_str())
@@ -288,7 +291,7 @@ fn start(git: &GitHome, mut args: MergeArgs) -> Result<()> {
             &kept.iter().map(|(s, _)| s.clone()).collect::<Vec<_>>(),
         )
     } else {
-        describe(git, &kept[0].0)
+        describe(git, &first_spec)
     };
     if !named {
         let names = strategy_names(git, &args, kept.len() > 1);
@@ -297,7 +300,7 @@ fn start(git: &GitHome, mut args: MergeArgs) -> Result<()> {
     if strategies.iter().any(|s| s.kind.no_fast_forward()) {
         (args.no_ff, args.ff_only) = (true, false);
     }
-    let can_ff = kept.len() == 1 && git.is_ancestor(&ours, &kept[0].1)?;
+    let can_ff = kept.len() == 1 && git.is_ancestor(&ours, &first_id)?;
     let opened = if options::wants_autostash(git, &args) {
         let made = options::create_autostash(git)?;
         if let Ok(mut held) = AUTOSTASH.lock() {
@@ -308,7 +311,7 @@ fn start(git: &GitHome, mut args: MergeArgs) -> Result<()> {
         opened
     };
     if can_ff && !args.no_ff {
-        return fast_forward(git, &opened, Some(ours), &kept[0].1, &joined, &args);
+        return fast_forward(git, &opened, Some(ours), &first_id, &joined, &args);
     }
     if args.ff_only {
         write_orig_head(git, &ours)?;
@@ -504,7 +507,9 @@ fn fast_forward(
         write_orig_head(git, ours)?;
     }
     if args.squash {
-        let ours = ours.expect("a squash needs a commit to merge into");
+        let Some(ours) = ours else {
+            bail!("a squash needs a commit to merge into");
+        };
         say("Fast-forward");
         write_state(git, "SQUASH_MSG", &squash_message(git, &ours, &[*theirs])?)?;
         say("Squash commit -- not updating HEAD");
@@ -627,7 +632,9 @@ fn true_merge(
     (spec, what): (&str, &str),
     strategies: &[Strategy],
 ) -> Result<()> {
-    let theirs = kept[0].1;
+    let (Some(&(_, theirs)), Some((label, _))) = (kept.first(), kept.last()) else {
+        bail!("nothing to merge");
+    };
     let bases = if kept.len() > 1 {
         Vec::new()
     } else {
@@ -649,7 +656,7 @@ fn true_merge(
         spec,
         what,
         ours_tree,
-        label: &kept[kept.len() - 1].0,
+        label,
         kept,
         given,
         drop_ours: octopus::drops_head(git, args, &ours, kept)?,
@@ -685,19 +692,19 @@ fn true_merge(
             best = Some((i, count));
         }
     }
-    let Some((i, _)) = best else {
+    let Some((i, strategy)) = best.and_then(|(i, _)| Some((i, strategies.get(i)?))) else {
         eprintln!("No merge strategy handled the merge.");
         leave(git, 2);
     };
     if i + 1 == strategies.len() {
-        return merging.land(&strategies[i], Run::Silent)?.conclude(&finish);
+        return merging.land(strategy, Run::Silent)?.conclude(&finish);
     }
     println!("Rewinding the tree to pristine...");
     println!(
         "Using the {} strategy to prepare resolving by hand.",
-        strategies[i].kind.name()
+        strategy.kind.name()
     );
-    merging.land(&strategies[i], Run::Apply)?.conclude(&finish)
+    merging.land(strategy, Run::Apply)?.conclude(&finish)
 }
 
 impl Merging<'_> {

@@ -6,6 +6,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::convert::Infallible;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 
@@ -951,14 +952,10 @@ fn begin(git: &GitHome, plan: &Plan) -> Result<()> {
         bad_sheet = edit_sheet(git, &mut state, &range)?;
     }
     warn_unrun_hooks(git, &state.todo);
-    let skipped = if plan.no_ff {
-        0
+    let (skipped, start) = if plan.no_ff {
+        (0, state.onto)
     } else {
         unchanged_leading(git, &state)?
-    };
-    let start = match skipped {
-        0 => state.onto,
-        n => state.todo[n - 1].id.expect("a skipped pick has a commit"),
     };
     detach_at_onto(git, &state, plan, &start)?;
     write_orig_head_as(git, &state.orig_head, Some("rebase"))?;
@@ -1020,7 +1017,7 @@ fn warn_unrun_hooks(git: &GitHome, todo: &[Item]) {
 }
 
 /// How many commands at the start are picks whose commits already sit on the base in order; git does not run them.
-fn unchanged_leading(git: &GitHome, state: &State) -> Result<usize> {
+fn unchanged_leading(git: &GitHome, state: &State) -> Result<(usize, ObjectId)> {
     let mut at = state.onto;
     let mut count = 0;
     for item in &state.todo {
@@ -1033,7 +1030,7 @@ fn unchanged_leading(git: &GitHome, state: &State) -> Result<usize> {
         at = id;
         count += 1;
     }
-    Ok(count)
+    Ok((count, at))
 }
 
 /// Lets the user edit the sheet before anything is checked out. A sheet that cannot be read comes back with git's
@@ -1341,7 +1338,7 @@ fn picks(
     let mut kept = Vec::new();
     for id in &range.order {
         let applied = range.same_patch.contains(id) && !todo::Commits::is_empty(git, id)?;
-        if range.commits[id].parents.len() <= 1 && !applied {
+        if range.commits.get(id).is_some_and(|c| c.parents.len() <= 1) && !applied {
             kept.push(*id);
         }
     }
@@ -1422,20 +1419,22 @@ fn patch_id(git: &GitHome, c: &Commit) -> Result<u64> {
             continue;
         }
         let (a, b) = (pyn_diff::split_lines(&old), pyn_diff::split_lines(&new));
-        let (mut i, mut j) = (0, 0);
+        let (mut old_lines, mut new_lines) = (a.iter(), b.iter());
         for op in pyn_diff::diff(&a, &b) {
             match op {
                 pyn_diff::Op::Equal => {
-                    i += 1;
-                    j += 1;
+                    old_lines.next();
+                    new_lines.next();
                 }
                 pyn_diff::Op::Delete => {
-                    (b'-', squeeze(a[i])).hash(&mut h);
-                    i += 1;
+                    if let Some(line) = old_lines.next() {
+                        (b'-', squeeze(line)).hash(&mut h);
+                    }
                 }
                 pyn_diff::Op::Insert => {
-                    (b'+', squeeze(b[j])).hash(&mut h);
-                    j += 1;
+                    if let Some(line) = new_lines.next() {
+                        (b'+', squeeze(line)).hash(&mut h);
+                    }
                 }
             }
         }
@@ -1658,8 +1657,7 @@ fn replay(git: &GitHome, state: &State, item: &Item) -> Result<()> {
                     },
                     None,
                 )?;
-                stop_with(git, state, id, &picked, &[], &subject, None, Why::Message)?;
-                unreachable!("stop exits")
+                match stop_with(git, state, id, &picked, &[], &subject, None, Why::Message)? {}
             }
         }
     } else {
@@ -1743,24 +1741,22 @@ fn fast_forward(git: &GitHome, to: &ObjectId) -> Result<()> {
 fn split_merge_arg(arg: &str) -> (Vec<&str>, &str, Option<&str>) {
     let mut labels = Vec::new();
     let mut end = 0;
-    let mut at = 0;
+    let mut rest = arg;
     let mut oneline = None;
-    while at < arg.len() {
-        at += arg[at..].len() - arg[at..].trim_start().len();
-        let rest = &arg[at..];
-        if rest.is_empty() {
+    loop {
+        rest = rest.trim_start();
+        let Some(word) = rest.split_whitespace().next() else {
             break;
-        }
-        let word = rest.split_whitespace().next().unwrap_or(rest);
+        };
         if word == "#" {
-            oneline = Some(rest[1..].trim_start());
+            oneline = rest.strip_prefix('#').map(str::trim_start);
             break;
         }
         labels.push(word);
-        at += word.len();
-        end = at;
+        rest = rest.strip_prefix(word).unwrap_or_default();
+        end = arg.len() - rest.len();
     }
-    (labels, &arg[..end], oneline)
+    (labels, arg.get(..end).unwrap_or(arg), oneline)
 }
 
 /// `merge [-C|-c <commit>] <label>... [# <oneline>]`: recreates the merge on `HEAD`, or fast-forwards to the original
@@ -1797,21 +1793,23 @@ fn do_merge(git: &GitHome, state: &State, item: &Item) -> Result<()> {
         Ok(())
     };
     if state.squash_onto.get() == Some(head_id) {
-        if heads.len() > 1 {
+        let [(only, _)] = heads.as_slice() else {
             return Err(fail(
                 "octopus merge cannot be executed on top of a [new root]".into(),
             ));
-        }
-        fast_forward(git, &heads[0].0)?;
+        };
+        fast_forward(git, only)?;
         return record(git);
     }
-    let can_ff = !state.no_ff
-        && original.as_ref().is_some_and(|(_, c)| {
-            c.parents.first() == Some(&head_id)
-                && heads.iter().zip(&c.parents[1..]).all(|(h, p)| h.0 == *p)
-        });
-    if can_ff {
-        let (id, commit) = original.as_ref().expect("a fast-forward has an original");
+    let fast_forward_to = original.as_ref().filter(|(_, c)| {
+        !state.no_ff
+            && c.parents.first() == Some(&head_id)
+            && heads
+                .iter()
+                .zip(c.parents.iter().skip(1))
+                .all(|(h, p)| h.0 == *p)
+    });
+    if let Some((id, commit)) = fast_forward_to {
         fast_forward(git, id)?;
         if item.flag == Flag::Edit {
             amend_merge(git, state, item, commit)?;
@@ -1826,9 +1824,9 @@ fn do_merge(git: &GitHome, state: &State, item: &Item) -> Result<()> {
     } else {
         heads
     };
-    if heads.is_empty() {
+    let Some((theirs, theirs_name)) = heads.first() else {
         return record(git);
-    }
+    };
     let author = match &original {
         Some((_, c)) => c.author.clone(),
         None => super::stage::identity(git, "author")?,
@@ -1840,7 +1838,6 @@ fn do_merge(git: &GitHome, state: &State, item: &Item) -> Result<()> {
         (None, None) => format!("Merge branch '{merge_arg}'").into_bytes(),
     };
     write_state(git, "MERGE_MSG", &String::from_utf8_lossy(&message))?;
-    let (theirs, theirs_name) = &heads[0];
     let tree_of = |c: &ObjectId| -> Result<ObjectId> { Ok(git.repo.commit(c)?.tree) };
     let settings = state.replay.settings(git);
     if heads.len() == 1 {
@@ -1905,7 +1902,7 @@ fn do_merge(git: &GitHome, state: &State, item: &Item) -> Result<()> {
         write_state(git, "MERGE_MODE", "no-ff")?;
         merged
     };
-    let theirs_name = &heads[heads.len() - 1].1;
+    let theirs_name = heads.last().map_or(theirs_name, |h| &h.1);
     let landing = Landing {
         theirs: theirs_name,
         orig_head: None,
@@ -2077,7 +2074,7 @@ fn rebase_comment(git: &GitHome, state: &State) -> Result<String> {
         "# Last command{} done ({done} command{} done):\n{}",
         plural(done),
         plural(done),
-        list(&state.done[from..])
+        list(state.done.get(from..).unwrap_or_default())
     ));
     let rest = state.todo.len();
     if rest == 0 {
@@ -2087,7 +2084,7 @@ fn rebase_comment(git: &GitHome, state: &State) -> Result<String> {
             "# Next command{} to do ({rest} remaining command{}):\n{}",
             plural(rest),
             plural(rest),
-            list(&state.todo[..rest.min(2)])
+            list(state.todo.get(..rest.min(2)).unwrap_or_default())
         ));
     }
     let branch = state
@@ -2139,8 +2136,7 @@ fn meld_in(
         Ok(m) => m,
         Err(e) => {
             eprintln!("error: {e}");
-            stop(git, state, id, picked, &[], &subject, Some((text, head_id)))?;
-            unreachable!("stop exits")
+            match stop(git, state, id, picked, &[], &subject, Some((text, head_id)))? {}
         }
     };
     let hooks = if edited {
@@ -2272,7 +2268,7 @@ fn stop(
     conflicted: &[Vec<u8>],
     subject: &str,
     meld: Option<(String, ObjectId)>,
-) -> Result<()> {
+) -> Result<Infallible> {
     stop_with(
         git,
         state,
@@ -2302,7 +2298,7 @@ fn stop_with(
     subject: &str,
     meld: Option<(String, ObjectId)>,
     why: Why,
-) -> Result<()> {
+) -> Result<Infallible> {
     state.put(git, "stopped-sha", &format!("{id}\n"))?;
     let message = match &meld {
         Some((text, _)) => text.clone().into_bytes(),

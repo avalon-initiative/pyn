@@ -44,7 +44,7 @@ fn matches(
         pre.len()
     } else if fixing.fix
         && fixing.rule.bits & BLANK_AT_EOF != 0
-        && pre[avail..].iter().all(|l| blank(l))
+        && pre.get(avail..).is_some_and(|p| p.iter().all(|l| blank(l)))
     {
         avail
     } else {
@@ -53,7 +53,7 @@ fn matches(
     if end && at + limit != img.len() {
         return None;
     }
-    let window = img[at..at + limit].iter().zip(pre);
+    let window = img.get(at..at + limit)?.iter().zip(pre);
     if limit == pre.len() && window.clone().all(|(have, want)| have.as_slice() == *want) {
         return Some((limit, false));
     }
@@ -139,7 +139,7 @@ pub(super) fn apply_hunks(base: &[u8], patch: &FilePatch, fixing: &Fixing) -> Re
             match marker {
                 b'+' if blank_line => {
                     if blanks == 0 {
-                        first_blank = hunk.numbers[k];
+                        first_blank = hunk.numbers.get(k).copied().unwrap_or_default();
                     }
                     blanks += 1;
                 }

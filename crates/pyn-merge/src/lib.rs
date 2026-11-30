@@ -3,17 +3,6 @@
 //! Changes from the two sides whose base ranges overlap or touch are merged only when they are
 //! identical; otherwise they form a conflict, as in git.
 
-#![warn(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::indexing_slicing,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_possible_wrap
-)]
-
 use pyn_diff::{Op, diff, is_binary, split_lines};
 
 /// A run of the merged sequence.

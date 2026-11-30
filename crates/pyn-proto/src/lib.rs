@@ -1,16 +1,5 @@
 //! Wire types for the HTTP API, independent of `pyn-core`. The OpenAPI document is generated from them.
 
-#![warn(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::indexing_slicing,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_possible_wrap
-)]
-
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};

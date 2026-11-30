@@ -256,7 +256,8 @@ fn describe_one(
         bail!("no tag exactly matches '{hex}'");
     }
     let (mut cands, unannotated) = walk(git, args, names, commit, max)?;
-    if cands.is_empty() {
+    cands.sort_by_key(|c| (c.depth, c.order));
+    let Some(best) = cands.first() else {
         if args.always {
             return Ok(fallback());
         }
@@ -267,9 +268,7 @@ fn describe_one(
             );
         }
         bail!("No tags can describe '{hex}'.\nTry --always, or create some tags.");
-    }
-    cands.sort_by_key(|c| (c.depth, c.order));
-    let best = &cands[0];
+    };
     if digits == 0 {
         return Ok(best.name.clone());
     }
@@ -291,7 +290,8 @@ impl Queue<'_> {
     }
 
     fn get(&mut self) -> Option<ObjectId> {
-        self.heap.pop().map(|(_, Reverse(at))| self.ids[at])
+        let (_, Reverse(at)) = self.heap.pop()?;
+        self.ids.get(at).copied()
     }
 }
 
@@ -355,20 +355,23 @@ fn walk(
             }
         }
     }
-    if cands.is_empty() {
-        return Ok((cands, unannotated));
-    }
     cands.sort_by_key(|c| (c.depth, c.order));
+    let Some(flag) = cands.first().map(|c| c.flag) else {
+        return Ok((cands, unannotated));
+    };
     if let Some(g) = gave_up_on {
         queue.put(g)?;
     }
-    let flag = cands[0].flag;
     let mut extra = 0;
     while let Some(c) = queue.get() {
         let mine = flags.get(&c).copied().unwrap_or(0);
         if mine & flag != 0 {
             let all_within = queue.heap.iter().all(|(_, Reverse(at))| {
-                flags.get(&queue.ids[*at]).copied().unwrap_or(0) & flag != 0
+                queue
+                    .ids
+                    .get(*at)
+                    .and_then(|id| flags.get(id))
+                    .is_some_and(|f| f & flag != 0)
             });
             if all_within {
                 break;
@@ -385,6 +388,8 @@ fn walk(
             }
         }
     }
-    cands[0].depth += extra;
+    if let Some(best) = cands.first_mut() {
+        best.depth += extra;
+    }
     Ok((cands, unannotated))
 }

@@ -69,10 +69,11 @@ fn display(
 pub fn tidy_url(url: &str) -> String {
     let (scheme, rest) = url.split_once("://").map_or(("", url), |(s, r)| (s, r));
     let authority = rest.find('/').unwrap_or(rest.len());
-    let anon = match rest[..authority].rfind('@') {
-        Some(at) => &rest[at + 1..],
-        None => rest,
-    };
+    let anon = rest
+        .get(..authority)
+        .and_then(|host| host.rfind('@'))
+        .and_then(|at| rest.get(at + 1..))
+        .unwrap_or(rest);
     let url = if scheme.is_empty() {
         anon.to_owned()
     } else {
@@ -222,14 +223,10 @@ struct Verdict {
 fn verdict(
     git: &GitHome,
     s: &Settings,
-    e: &Entry,
+    (e, local): (&Entry, &str),
     old: Option<ObjectId>,
     abbreviations: &pyn_gitwork::Abbreviations,
 ) -> Verdict {
-    let local = e
-        .local
-        .as_deref()
-        .expect("a tracking entry has a local ref");
     let say = |code, summary: &str, error| {
         Some(Say {
             code,
@@ -306,7 +303,7 @@ pub fn store(git: &GitHome, s: &Settings, entries: &[Entry]) -> Result<bool> {
         };
         let refs = git.repo.refs();
         let old = refs.resolve(local).ok().flatten();
-        let mut v = verdict(git, s, e, old, &abbreviations);
+        let mut v = verdict(git, s, (e, local), old, &abbreviations);
         if let (Some(change), false) = (&v.change, s.dry_run) {
             let expect = old.map_or(Expect::Absent, Expect::Id);
             let message = format!("{}: {}", s.action, change.message());

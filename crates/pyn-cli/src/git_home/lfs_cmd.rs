@@ -259,7 +259,11 @@ fn ls_files(git: &GitHome, args: &LsFilesArgs) -> Result<()> {
             println!("{shown}");
             continue;
         }
-        let oid = if args.long { &p.oid } else { &p.oid[..10] };
+        let oid = if args.long {
+            &p.oid
+        } else {
+            p.oid.get(..10).unwrap_or(&p.oid)
+        };
         let state = if store.has(&p) { '*' } else { '-' };
         println!("{oid} {state} {shown}");
     }
@@ -268,7 +272,7 @@ fn ls_files(git: &GitHome, args: &LsFilesArgs) -> Result<()> {
 
 /// `LFS` for a pointer, `Git` for plain content at a path `filter=lfs` applies to.
 fn describe(blob: &[u8]) -> String {
-    let short = |s: &str| s[..7.min(s.len())].to_owned();
+    let short = |s: &str| s.get(..7).unwrap_or(s).to_owned();
     match Pointer::parse(blob) {
         Some(p) => format!("LFS: {}", short(&p.oid)),
         None => format!("Git: {}", short(&pyn_gitwork::lfs::sha256_hex(blob))),
@@ -307,7 +311,8 @@ fn status(git: &GitHome) -> Result<()> {
         };
         if !unchanged {
             let now = Pointer::parse(&file).unwrap_or_else(|| Pointer::of(&file));
-            unstaged.push(format!("{shown} (LFS: {})", &now.oid[..7]));
+            let oid = now.oid.get(..7).unwrap_or(&now.oid);
+            unstaged.push(format!("{shown} (LFS: {oid})"));
         }
     }
     if let Head::Branch { name, .. } = git.repo.head()? {

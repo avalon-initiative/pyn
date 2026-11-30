@@ -208,7 +208,7 @@ pub(crate) fn walk(
                 continue;
             }
             stack.push((id, true));
-            for p in parents[&id].iter().rev() {
+            for p in parents.get(&id).into_iter().flatten().rev() {
                 if parents.contains_key(p) && !done.contains(p) {
                     stack.push((*p, false));
                 }

@@ -4,17 +4,6 @@
 //! `u32` length and the body. A zero kind byte ends the pack. Every frame's id is checked against its body while it is
 //! read, so a reader never hands out an object that does not hash to its id.
 
-#![warn(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::indexing_slicing,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_possible_wrap
-)]
-
 use std::io::{self, BufReader, Read, Write};
 
 use pyn_object::{Kind, ObjectId, hash_object_sha256};

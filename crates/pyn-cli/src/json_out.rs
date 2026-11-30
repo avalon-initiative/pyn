@@ -56,8 +56,8 @@ pub fn error_doc(e: &anyhow::Error, message: &str) -> Value {
         Some(a) => json!({ "code": a.code, "status": a.status, "message": a.message }),
         None => json!({ "code": "error", "message": message }),
     };
-    if let Some(held) = e.downcast_ref::<HeldBy>() {
-        err["lock"] = json!(held.0);
+    if let (Some(held), Some(fields)) = (e.downcast_ref::<HeldBy>(), err.as_object_mut()) {
+        fields.insert("lock".into(), json!(held.0));
     }
     json!({ "version": VERSION, "error": err })
 }

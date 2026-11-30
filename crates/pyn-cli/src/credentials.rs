@@ -47,7 +47,8 @@ fn read_in(dir: &Path) -> Result<File> {
     };
     toml::from_str(&text).map_err(|e| {
         let line = e.span().map_or(String::new(), |s| {
-            format!(" near line {}", text[..s.start].matches('\n').count() + 1)
+            let before = text.get(..s.start).unwrap_or_default();
+            format!(" near line {}", before.matches('\n').count() + 1)
         });
         anyhow!(
             "{} is not a valid credentials file{line}; fix or remove it (nothing was changed)",

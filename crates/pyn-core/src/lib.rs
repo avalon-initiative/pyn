@@ -1,16 +1,5 @@
 //! Domain model and policy. No database, HTTP or filesystem dependency; infrastructure sits behind traits.
 
-#![warn(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::indexing_slicing,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_possible_wrap
-)]
-
 pub mod access;
 pub mod access_service;
 pub mod access_session;

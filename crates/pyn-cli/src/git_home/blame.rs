@@ -6,7 +6,7 @@ use std::io::IsTerminal;
 use std::path::Path;
 use std::rc::Rc;
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use clap::Args;
 use pyn_gitwork::Entry as TreeEntry;
 use pyn_object::{FileMode, Kind, ObjectId, Signature};
@@ -198,10 +198,11 @@ fn parse_args(args: Vec<OsString>, annotate: bool) -> Parsed {
                 _ => fail(annotate, &format!("unknown option `{arg}'")),
             }
         } else if arg.len() > 1 && arg.starts_with('-') {
-            let cluster: Vec<char> = arg[1..].chars().collect();
+            let cluster: Vec<char> = arg.chars().skip(1).collect();
             let mut i = 0;
-            while i < cluster.len() {
-                match cluster[i] {
+            while let Some(&switch) = cluster.get(i) {
+                let rest: String = cluster.iter().skip(i + 1).collect();
+                match switch {
                     'b' => p.flags.blank_boundary = true,
                     'f' => p.flags.show_name = true,
                     'n' => p.flags.show_number = true,
@@ -213,7 +214,6 @@ fn parse_args(args: Vec<OsString>, annotate: bool) -> Parsed {
                     'e' => p.flags.show_email = true,
                     'w' => p.ignore_whitespace = true,
                     'L' => {
-                        let rest: String = cluster[i + 1..].iter().collect();
                         let value = if rest.is_empty() {
                             match it.next() {
                                 Some(v) => v,
@@ -226,7 +226,6 @@ fn parse_args(args: Vec<OsString>, annotate: bool) -> Parsed {
                         break;
                     }
                     'S' => {
-                        let rest: String = cluster[i + 1..].iter().collect();
                         let value = if rest.is_empty() {
                             match it.next() {
                                 Some(v) => v,
@@ -239,7 +238,6 @@ fn parse_args(args: Vec<OsString>, annotate: bool) -> Parsed {
                         break;
                     }
                     c @ ('M' | 'C') => {
-                        let rest: String = cluster[i + 1..].iter().collect();
                         let score = (!rest.is_empty()).then(|| parse_score(&rest));
                         p.moves = true;
                         if c == 'M' {
@@ -266,7 +264,7 @@ fn raw_args(annotate: bool, parsed: Vec<OsString>) -> Vec<OsString> {
     let name = if annotate { "annotate" } else { "blame" };
     let all: Vec<OsString> = std::env::args_os().collect();
     match all.iter().position(|a| a == name) {
-        Some(at) => all[at + 1..].to_vec(),
+        Some(at) => all.iter().skip(at + 1).cloned().collect(),
         None => parsed,
     }
 }
@@ -305,20 +303,23 @@ pub(super) fn blame(git: &GitHome, cwd: &Path, args: BlameArgs, annotate: bool) 
             .is_some_and(|id| super::plumbing::kind_of(git, &id).ok().flatten().is_some())
     };
     let (path_arg, rev_args) = match p.after_dashdash.take() {
-        Some(tail) => match tail.len() {
-            1 => (tail[0].clone(), std::mem::take(&mut p.positional)),
-            2 if p.positional.is_empty() => (tail[0].clone(), vec![tail[1].clone()]),
+        Some(tail) => match tail.as_slice() {
+            [path] => (path.clone(), std::mem::take(&mut p.positional)),
+            [path, rev] if p.positional.is_empty() => (path.clone(), vec![rev.clone()]),
             _ => usage_exit(usage_line),
         },
         None => {
-            let n = p.positional.len();
-            if n == 0 {
+            if p.positional.is_empty() {
                 usage_exit(usage_line);
             }
-            if n == 2 && is_rev(&p.positional[1]) {
-                (p.positional[0].clone(), vec![p.positional[1].clone()])
+            if let [path, rev] = p.positional.as_slice()
+                && is_rev(rev)
+            {
+                (path.clone(), vec![rev.clone()])
             } else {
-                if n == 1 && is_rev(&p.positional[0]) {
+                if let [only] = p.positional.as_slice()
+                    && is_rev(only)
+                {
                     bail!("missing <path> to blame");
                 }
                 let mut revs = std::mem::take(&mut p.positional);
@@ -376,11 +377,11 @@ pub(super) fn blame(git: &GitHome, cwd: &Path, args: BlameArgs, annotate: bool) 
         if p.contents.is_some() {
             bail!("--contents and --reverse do not blend well.");
         }
-        if negatives.len() > 1 {
+        if let [first, second, ..] = negatives.as_slice() {
             bail!(
                 "More than one commit to dig up from, {} and {}?",
-                negatives[1].0,
-                negatives[0].0
+                second.0,
+                first.0
             );
         }
         if negatives.is_empty() {
@@ -395,20 +396,23 @@ pub(super) fn blame(git: &GitHome, cwd: &Path, args: BlameArgs, annotate: bool) 
                 _ => bail!("No commit to dig up from?"),
             }
         }
-        if p.first_parent && positives.len() > 1 {
+        if p.first_parent
+            && let [first, second, ..] = positives.as_slice()
+        {
             bail!(
                 "More than one commit to dig from {} and {}?",
-                positives[1].0,
-                positives[0].0
+                second.0,
+                first.0
             );
         }
+        let Some(initial) = negatives.first().cloned() else {
+            bail!("No commit to dig up from?");
+        };
         tips = positives.iter().map(|(_, id)| *id).collect();
         if p.first_parent {
-            if tips.first() == Some(&negatives[0].1) {
-                bail!("--reverse and --first-parent together require specified latest commit");
-            }
+            let tip = first_parent_tip(&tips, &initial.1)?;
             first_parent_children = Some(
-                first_parent_chain(git, &grafts, tips[0], negatives[0].1)?.ok_or_else(|| {
+                first_parent_chain(git, &grafts, tip, initial.1)?.ok_or_else(|| {
                     die(
                         "--reverse --first-parent together require range along first-parent chain"
                             .to_string(),
@@ -416,12 +420,12 @@ pub(super) fn blame(git: &GitHome, cwd: &Path, args: BlameArgs, annotate: bool) 
                 })?,
             );
         }
-        positives = vec![negatives[0].clone()];
-    } else if positives.len() > 1 {
+        positives = vec![initial];
+    } else if let [first, second, ..] = positives.as_slice() {
         bail!(
             "More than one commit to dig from {} and {}?",
-            positives[1].0,
-            positives[0].0
+            second.0,
+            first.0
         );
     }
 
@@ -463,7 +467,7 @@ pub(super) fn blame(git: &GitHome, cwd: &Path, args: BlameArgs, annotate: bool) 
     if !lines.is_empty() && ranges.is_empty() {
         ranges.push("1".to_string());
     }
-    let count = lines.len() as i64;
+    let count = i64::try_from(lines.len())?;
     let mut selected = vec![false; lines.len()];
     let mut anchor = 1;
     let funcs = func_lines(git, &path)?;
@@ -485,9 +489,11 @@ pub(super) fn blame(git: &GitHome, cwd: &Path, args: BlameArgs, annotate: bool) 
         if top < 1 || count < top {
             top = count;
         }
-        for flag in &mut selected[(bottom - 1) as usize..top as usize] {
-            *flag = true;
-        }
+        let range = usize::try_from(bottom - 1)?..usize::try_from(top)?;
+        let flags = selected
+            .get_mut(range)
+            .ok_or_else(|| anyhow!("-L {spec}: no such lines"))?;
+        flags.fill(true);
         anchor = top + 1;
     }
 
@@ -507,7 +513,11 @@ pub(super) fn blame(git: &GitHome, cwd: &Path, args: BlameArgs, annotate: bool) 
         copy_score: if p.copy_score == 0 { 40 } else { p.copy_score },
     };
     let ignore = ignore_list(git, cwd, &p, &resolver)?;
-    let selected_lines: Vec<usize> = (0..lines.len()).filter(|l| selected[*l]).collect();
+    let selected_lines: Vec<usize> = selected
+        .iter()
+        .enumerate()
+        .filter_map(|(l, on)| on.then_some(l))
+        .collect();
     let mut board = Board::new(git, &hidden, settings, fake.map(|f| (zero, f)), lines.len());
     board.with_textconv(!p.no_textconv);
     board.ignoring(ignore);
@@ -530,10 +540,11 @@ pub(super) fn blame(git: &GitHome, cwd: &Path, args: BlameArgs, annotate: bool) 
 
     let mut entries: Vec<Entry> = Vec::new();
     for &l in &selected_lines {
-        let Some((origin, s)) = board.lines[l] else {
+        let Some((origin, s)) = board.lines.get(l).copied().flatten() else {
             continue;
         };
-        let (ignored, unblamable) = (board.ignored[l], board.unblamable[l]);
+        let ignored = board.ignored.get(l).copied().unwrap_or(false);
+        let unblamable = board.unblamable.get(l).copied().unwrap_or(false);
         match entries.last_mut() {
             Some(e)
                 if e.origin == origin
@@ -562,7 +573,11 @@ pub(super) fn blame(git: &GitHome, cwd: &Path, args: BlameArgs, annotate: bool) 
     };
     let mut infos: HashMap<ObjectId, Info> = HashMap::new();
     for e in &entries {
-        let commit = board.origins[e.origin].commit;
+        let commit = board
+            .origins
+            .get(e.origin)
+            .ok_or_else(|| anyhow!("blame origin {} out of range", e.origin))?
+            .commit;
         if infos.contains_key(&commit) {
             continue;
         }
@@ -598,13 +613,13 @@ pub(super) fn blame(git: &GitHome, cwd: &Path, args: BlameArgs, annotate: bool) 
     if p.progress == Some(true) && (flags.porcelain || p.incremental) {
         bail!("--progress can't be used with --incremental or porcelain formats");
     }
-    let hex_len = (algorithm.digest_len() * 2) as i64;
+    let hex_len = algorithm.digest_len() * 2;
     let abbrev = match p.abbrev {
         Some(n) if n > 0 => {
-            let n = n.clamp(4, hex_len);
-            Some(if n < hex_len { n + 1 } else { n } as usize)
+            let n = usize::try_from(n).unwrap_or(hex_len).clamp(4, hex_len);
+            Some(if n < hex_len { n + 1 } else { n })
         }
-        Some(0) => Some(hex_len as usize),
+        Some(0) => Some(hex_len),
         _ => None,
     };
     let layout = Layout {
@@ -628,7 +643,8 @@ pub(super) fn blame(git: &GitHome, cwd: &Path, args: BlameArgs, annotate: bool) 
                     Some(e)
                         if e.s_lno + e.count == s
                             && e.lno + e.count == l
-                            && board.piece[l] == board.piece[l - 1] =>
+                            && l.checked_sub(1).and_then(|k| board.piece.get(k))
+                                == board.piece.get(l) =>
                     {
                         e.count += 1
                     }
@@ -644,7 +660,7 @@ pub(super) fn blame(git: &GitHome, cwd: &Path, args: BlameArgs, annotate: bool) 
             }
             runs
         });
-        emit_bytes(&layout.incremental(&settled.collect::<Vec<_>>()));
+        emit_bytes(&layout.incremental(&settled.collect::<Vec<_>>())?);
         return Ok(());
     }
     emit_bytes(&layout.render(&entries)?);
@@ -663,7 +679,9 @@ pub(super) fn blame(git: &GitHome, cwd: &Path, args: BlameArgs, annotate: bool) 
 fn reference_counts(board: &Board, entries: &[Entry]) -> Vec<usize> {
     let mut refs = vec![0; board.origins.len()];
     for e in entries {
-        refs[e.origin] += 1;
+        if let Some(n) = refs.get_mut(e.origin) {
+            *n += 1;
+        }
     }
     let mut live: Vec<bool> = refs.iter().map(|n| *n > 0).collect();
     let mut changed = true;
@@ -671,17 +689,21 @@ fn reference_counts(board: &Board, entries: &[Entry]) -> Vec<usize> {
         changed = false;
         for (q, o) in board.origins.iter().enumerate() {
             if let Some(prev) = o.previous
-                && live[q]
-                && !live[prev]
+                && live.get(q) == Some(&true)
+                && let Some(slot) = live.get_mut(prev)
+                && !*slot
             {
-                live[prev] = true;
+                *slot = true;
                 changed = true;
             }
         }
     }
     for (q, o) in board.origins.iter().enumerate() {
-        if let Some(prev) = o.previous.filter(|_| live[q]) {
-            refs[prev] += 1;
+        if let Some(prev) = o.previous
+            && live.get(q) == Some(&true)
+            && let Some(n) = refs.get_mut(prev)
+        {
+            *n += 1;
         }
     }
     refs
@@ -787,7 +809,9 @@ fn children(
         }
     }
     while let Some((_, std::cmp::Reverse(at))) = queue.pop() {
-        let commit = by_seq[at];
+        let Some(&commit) = by_seq.get(at) else {
+            continue;
+        };
         for parent in parents_grafted(git, grafts, &commit)? {
             map.entry(parent).or_default().insert(0, commit);
             if !hidden.contains(&parent) && seen.insert(parent) {
@@ -840,8 +864,8 @@ fn read_grafts(git: &GitHome, cwd: &Path, file: &str) -> Result<HashMap<ObjectId
                 line.as_bytes()
                     .chunks(hex + 1)
                     .map(|c| {
-                        let sep_ok = c.len() == hex || c[hex].is_ascii_whitespace();
-                        let id = std::str::from_utf8(&c[..hex.min(c.len())]).ok()?;
+                        let sep_ok = c.get(hex).is_none_or(u8::is_ascii_whitespace);
+                        let id = std::str::from_utf8(c.get(..hex)?).ok()?;
                         sep_ok.then(|| ObjectId::from_hex(git.algorithm(), id).ok())?
                     })
                     .collect()
@@ -922,6 +946,14 @@ fn merge_bases_grafted(
     }
     best.sort_by_key(ObjectId::to_hex);
     Ok(best)
+}
+
+/// With `--reverse --first-parent`: the latest commit, which must be given and differ from `initial`.
+fn first_parent_tip(tips: &[ObjectId], initial: &ObjectId) -> Result<ObjectId> {
+    match tips.first() {
+        Some(tip) if tip != initial => Ok(*tip),
+        _ => bail!("--reverse and --first-parent together require specified latest commit"),
+    }
 }
 
 /// With `--reverse --first-parent`, each commit on the first-parent chain from `tip` down to `initial`, as the child of its parent.
@@ -1075,4 +1107,18 @@ fn work_tree_commit(
         tree,
     };
     Ok((content, mode, fake))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pyn_object::Algorithm;
+
+    #[test]
+    fn reverse_first_parent_without_a_latest_commit_is_an_error() {
+        let id = |c: char| ObjectId::from_hex(Algorithm::Sha1, &c.to_string().repeat(40)).unwrap();
+        assert!(first_parent_tip(&[], &id('a')).is_err());
+        assert!(first_parent_tip(&[id('a')], &id('a')).is_err());
+        assert_eq!(first_parent_tip(&[id('b')], &id('a')).unwrap(), id('b'));
+    }
 }

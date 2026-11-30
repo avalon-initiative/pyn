@@ -2,17 +2,6 @@
 //! `Commit::parse` and `Tag::parse` accept only canonical objects; `parse_lenient` reads what git tolerates and keeps the
 //! original bytes (`Raw`), so an object read from a git repository keeps its id. No I/O; git is never invoked. SHA-1 uses collision detection, as git does.
 
-#![warn(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::indexing_slicing,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_possible_wrap
-)]
-
 mod commit;
 mod hasher;
 mod id;

@@ -617,8 +617,9 @@ fn tangled(files: &Files) -> Vec<String> {
     let mut out = Vec::new();
     for name in files.keys() {
         for (at, byte) in name.iter().enumerate() {
-            if *byte == b'/' && files.contains_key(&name[..at]) {
-                out.push(String::from_utf8_lossy(&name[..at]).into_owned());
+            let Some(dir) = name.get(..at) else { break };
+            if *byte == b'/' && files.contains_key(dir) {
+                out.push(String::from_utf8_lossy(dir).into_owned());
             }
         }
     }
@@ -1199,7 +1200,7 @@ fn push_branch(
         .commits
         .last()
         .copied()
-        .expect("outgoing has commits");
+        .context("no outgoing commit to push")?;
     if let Some(p) = published
         && !store.ancestors(Some(tip))?.contains(&p)
     {

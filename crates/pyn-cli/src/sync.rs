@@ -648,7 +648,9 @@ pub fn update(
                 continue;
             }
             let target = ws.dest(&path)?;
-            let known = &state[&path];
+            let Some(known) = state.get(&path) else {
+                continue;
+            };
             if localfile::exists(&target) && local_changes(known, &target)? {
                 skipped.push(format!(
                     "{path}: local changes; it was deleted on the server"
@@ -709,8 +711,9 @@ pub fn update(
         match state.get(&entry.path) {
             Some(k) if k.revision == head => {
                 set_read_only(&target, wants_read_only(ws, &entry, &me))?;
-                state.get_mut(&entry.path).expect("just read").mode =
-                    mode_name(entry.mode).to_string();
+                if let Some(k) = state.get_mut(&entry.path) {
+                    k.mode = mode_name(entry.mode).to_string();
+                }
                 continue;
             }
             Some(k) if on_disk && local_changes(k, &target)? => {
@@ -789,7 +792,7 @@ pub fn edit(ws: &Workspace, paths: &[String]) -> Result<()> {
         }
         for hit in hits {
             let target = ws.dest(hit)?;
-            if state[hit].mode != "exclusive" {
+            if state.get(hit).is_none_or(|k| k.mode != "exclusive") {
                 println!("{hit} is shared and already writable");
             } else if !localfile::exists(&target) {
                 bail!("{hit} is not in the work tree; run `pyn update` first");

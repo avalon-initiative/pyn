@@ -81,12 +81,12 @@ fn served_report(api: &Api, path: Option<&str>) -> Result<api::VerifyReport> {
             req = req.query(&[("cursor", c)]);
         }
         let step: api::VerifyReport = api.send(req)?.json()?;
-        total.paths += step.paths;
-        total.revisions += step.revisions;
-        total.commits += step.commits;
+        total.paths = total.paths.saturating_add(step.paths);
+        total.revisions = total.revisions.saturating_add(step.revisions);
+        total.commits = total.commits.saturating_add(step.commits);
         total.audit_events = match (total.audit_events, step.audit_events) {
             (None, None) => None,
-            (a, b) => Some(a.unwrap_or(0) + b.unwrap_or(0)),
+            (a, b) => Some(a.unwrap_or(0).saturating_add(b.unwrap_or(0))),
         };
         total.problems.extend(step.problems);
         match step.next_cursor {
@@ -284,7 +284,10 @@ fn check_chains(revs: &[api::Revision]) -> Vec<Finding> {
             }
             let linked = match prior {
                 None => r.previous.is_none() && r.id == 1,
-                Some(p) => r.previous.as_deref() == Some(p.hash.as_str()) && r.id == p.id + 1,
+                Some(p) => {
+                    r.previous.as_deref() == Some(p.hash.as_str())
+                        && p.id.checked_add(1) == Some(r.id)
+                }
             };
             if !linked {
                 out.push(at("broken_link"));
@@ -356,5 +359,33 @@ mod tests {
         ]);
         let err = served_report(&api, None).unwrap_err().to_string();
         assert!(err.contains("without progress"), "{err}");
+    }
+
+    #[test]
+    fn server_totals_near_the_limit_saturate() {
+        let (api, _) = api_with(vec![
+            step(u64::MAX, Some(u64::MAX), false, Some("c:")),
+            step(1, Some(1), false, None),
+        ]);
+        let report = served_report(&api, None).unwrap();
+        assert_eq!(
+            (report.revisions, report.audit_events),
+            (u64::MAX, Some(u64::MAX))
+        );
+    }
+
+    #[test]
+    fn a_revision_id_at_the_limit_is_a_broken_link() {
+        let rev = |id: u64, previous: Option<&str>| -> api::Revision {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "path": "a", "content": "c", "author": "x", "hash_version": 1,
+                "message": "m", "created_at": "2026-01-01T00:00:00Z", "restored_from": null,
+                "mode": null, "changeset": null, "file_mode": "100644", "commit": "k",
+                "hash": "h", "previous": previous,
+            }))
+            .unwrap()
+        };
+        let found = check_chains(&[rev(u64::MAX, None), rev(u64::MAX, Some("h"))]);
+        assert!(found.iter().any(|(kind, _, _)| kind == "broken_link"));
     }
 }

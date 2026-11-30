@@ -203,7 +203,7 @@ fn above_cut_line(text: &[u8]) -> &[u8] {
     let mut start = 0;
     for line in text.split_inclusive(|b| *b == b'\n') {
         if line.strip_suffix(b"\n").unwrap_or(line) == CUT_LINE.as_bytes() {
-            return &text[..start];
+            return text.get(..start).unwrap_or(text);
         }
         start += line.len();
     }
@@ -239,7 +239,7 @@ pub(super) fn log_limit(git: &GitHome, args: &MergeArgs) -> usize {
             return DEFAULT_LOG;
         }
         match value.parse::<i64>() {
-            Ok(n) if n >= 0 => return n as usize,
+            Ok(n) if n >= 0 => return usize::try_from(n).unwrap_or(usize::MAX),
             Ok(_) => {}
             Err(_) => crate::usage_error("option `log' expects a numerical value"),
         }
@@ -249,7 +249,7 @@ pub(super) fn log_limit(git: &GitHome, args: &MergeArgs) -> usize {
         return 0;
     };
     match text.parse::<i64>() {
-        Ok(n) if n >= 0 => return n as usize,
+        Ok(n) if n >= 0 => return usize::try_from(n).unwrap_or(usize::MAX),
         Ok(_) => fatal(&format!("error: merge.log: negative length {text}")),
         Err(_) => {}
     }

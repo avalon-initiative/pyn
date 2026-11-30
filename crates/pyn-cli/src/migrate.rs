@@ -30,11 +30,10 @@ fn blockers(backend: &dyn Backend, ws: &Workspace) -> Result<Vec<String>> {
         })
         .map(|(path, _)| path)
         .collect();
-    if !changed.is_empty() {
+    if let Some(first) = changed.first() {
         found.push(format!(
-            "{} file(s) changed in the working tree (first: {}); commit them or restore them",
+            "{} file(s) changed in the working tree (first: {first}); commit them or restore them",
             changed.len(),
-            changed[0]
         ));
     }
     let server: BTreeMap<String, u64> = sync::entries_at(backend, None)?

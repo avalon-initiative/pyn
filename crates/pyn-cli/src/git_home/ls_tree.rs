@@ -126,7 +126,7 @@ impl Walk<'_> {
     fn ancestor(&self, path: &[u8]) -> bool {
         self.patterns
             .iter()
-            .any(|p| p.len() > path.len() && p.starts_with(path) && p[path.len()] == b'/')
+            .any(|p| p.strip_prefix(path).is_some_and(|r| r.starts_with(b"/")))
     }
 
     fn tree(&mut self, id: &ObjectId, base: &mut Vec<u8>) -> Result<()> {

@@ -222,7 +222,7 @@ impl LocalOp {
         match self.op {
             Op::Merge => "  (use \"pyn pull --abort\" to abort the merge)\n".into(),
             Op::Rebase => {
-                let at = self.total - self.todo.len();
+                let at = self.total.saturating_sub(self.todo.len());
                 format!(
                     "You are rebasing your local commits (commit {at} of {}, {} left).\n  \
                      (use \"pyn pull --skip\" to drop this commit, \"pyn pull --abort\" to give up the rebase)\n",
@@ -231,7 +231,7 @@ impl LocalOp {
                 )
             }
             Op::Pick | Op::Revert | Op::Rewrite => {
-                let at = self.total - self.todo.len();
+                let at = self.total.saturating_sub(self.todo.len());
                 let cmd = self.op.command();
                 let doing = match self.op {
                     Op::Pick => "cherry-picking",
@@ -882,7 +882,9 @@ pub fn begin_rebase(
             .into());
         }
     }
-    let orig = *outgoing.commits.last().expect("outgoing has commits");
+    let Some(&orig) = outgoing.commits.last() else {
+        bail!("there are no local commits to rebase");
+    };
     let run = Run::new(
         Op::Rebase,
         orig,
@@ -1029,7 +1031,7 @@ fn proceed(
                 }
                 println!(
                     "Rebased {} local commit(s) onto {}{}",
-                    done.total - done.dropped,
+                    done.total.saturating_sub(done.dropped),
                     short(&done.onto.to_hex()),
                     if done.dropped > 0 {
                         format!(" ({} became empty and was dropped)", done.dropped)
@@ -1061,7 +1063,7 @@ fn proceed(
                     ))
                     .into_owned(),
                 };
-                let at_n = stopped.total - stopped.todo.len();
+                let at_n = stopped.total.saturating_sub(stopped.todo.len());
                 let (mut text, exclusive) = conflict_lines(&conflicts, &kept);
                 text.push_str(&format!(
                     "error: could not apply {} ({}), commit {at_n} of {}\n{RESOLVE} (or `{cmd} --continue`).\n{SIDES}\n",
@@ -1534,7 +1536,7 @@ pub fn edit_todo(
         .map(|t| parse_move(t))
         .collect::<Result<_>>()?;
     let edited = edit(&state.branch, &todo)?;
-    op.total = op.total - op.todo.len() + edited.len();
+    op.total = op.total.saturating_sub(op.todo.len()) + edited.len();
     op.todo = edited.iter().map(move_line).collect();
     state.local = Some(op);
     merging::save(ws, &state)
@@ -1564,7 +1566,9 @@ pub fn stash_dirty(
                 id,
             },
         );
-        let base = side(Some(base))?.expect("a base entry gives a side");
+        let Some(base) = side(Some(base))? else {
+            continue;
+        };
         let stash_side = Side {
             id: id.to_hex(),
             mode,
@@ -1789,5 +1793,31 @@ mod tests {
             autostash: BTreeMap::new(),
         };
         assert!(op.header().contains("commit 2 of 3, 1 left"));
+    }
+
+    #[test]
+    fn a_state_file_with_more_steps_left_than_in_total_still_has_a_header() {
+        let op = LocalOp {
+            op: Op::Pick,
+            orig: String::new(),
+            theirs: String::new(),
+            result_tree: String::new(),
+            sides: BTreeMap::new(),
+            tip: None,
+            current: None,
+            todo: vec!["a".into(), "b".into()],
+            total: 1,
+            dropped: 0,
+            origin: false,
+            paused: false,
+            no_ff: false,
+            autostash: BTreeMap::new(),
+        };
+        assert!(op.header().contains("commit 0 of 1, 2 left"));
+        let rebase = LocalOp {
+            op: Op::Rebase,
+            ..op
+        };
+        assert!(rebase.header().contains("commit 0 of 1, 2 left"));
     }
 }

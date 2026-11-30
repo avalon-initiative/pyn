@@ -246,11 +246,8 @@ fn untracked(
     let mut dirs: BTreeSet<Vec<u8>> = BTreeSet::new();
     for e in &index.entries {
         files.insert(&e.path);
-        let mut end = 0;
-        while let Some(i) = e.path[end..].iter().position(|b| *b == b'/') {
-            end += i;
-            dirs.insert(e.path[..end].to_vec());
-            end += 1;
+        for (end, _) in e.path.iter().enumerate().filter(|(_, b)| **b == b'/') {
+            dirs.extend(e.path.get(..end).map(<[u8]>::to_vec));
         }
     }
     let mut found = Vec::new();

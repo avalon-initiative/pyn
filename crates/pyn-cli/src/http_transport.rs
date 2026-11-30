@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use pyn_proto as api;
 use reqwest::Url;
 use reqwest::blocking::Client;
@@ -44,14 +44,14 @@ fn redirects() -> Policy {
 }
 
 impl HttpTransport {
-    pub fn new(base: String) -> Self {
+    pub fn new(base: String) -> Result<Self> {
         let http = Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(STALL_TIMEOUT)
             .redirect(redirects())
             .build()
-            .expect("the HTTP client builds with its default TLS settings");
-        Self { http, base }
+            .context("setting up the HTTP client")?;
+        Ok(Self { http, base })
     }
 }
 
@@ -156,7 +156,7 @@ mod tests {
             first_hits.clone(),
             Arc::new(std::sync::Mutex::new(String::new())),
         );
-        let http = HttpTransport::new(format!("http://127.0.0.1:{first}"));
+        let http = HttpTransport::new(format!("http://127.0.0.1:{first}")).unwrap();
         let call = Call::new(reqwest::Method::GET, "/v1/me").bearer_auth("secret-token");
         let reply = http.send(call).unwrap();
         assert_eq!(reply.status, 302);

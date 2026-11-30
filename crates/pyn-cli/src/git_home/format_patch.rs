@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use clap::Args;
 use pyn_gitwork::{Change, Pathspec};
 use pyn_object::{Kind, ObjectId, Signature};
@@ -373,7 +373,10 @@ impl Context<'_> {
     }
 
     fn cover_letter(&self, picked: &Selected) -> Result<Vec<u8>> {
-        let (head_id, head) = picked.commits.last().expect("a non-empty selection");
+        let (head_id, head) = picked
+            .commits
+            .last()
+            .ok_or_else(|| anyhow!("no commits to describe in a cover letter"))?;
         let base_tree = match &picked.origin {
             Some(o) => Some(self.git.repo.commit(o)?.tree),
             None => None,
@@ -459,8 +462,10 @@ fn first_line(message: &[u8]) -> String {
 }
 
 fn rfc2822(time: i64, offset_minutes: i32) -> String {
-    let offset = chrono::FixedOffset::east_opt(offset_minutes * 60)
-        .unwrap_or_else(|| chrono::FixedOffset::east_opt(0).expect("zero is a valid offset"));
+    let offset = offset_minutes
+        .checked_mul(60)
+        .and_then(chrono::FixedOffset::east_opt)
+        .unwrap_or_else(|| chrono::Offset::fix(&chrono::Utc));
     chrono::DateTime::from_timestamp(time, 0)
         .unwrap_or_default()
         .with_timezone(&offset)
@@ -510,7 +515,7 @@ fn encode_words(text: &str, start_col: usize, address: bool) -> Vec<u8> {
     for c in text.chars() {
         let mut buf = [0u8; 4];
         let bytes = c.encode_utf8(&mut buf).as_bytes();
-        let is_special = special(bytes[0], address);
+        let is_special = special(bytes.first().copied().unwrap_or_default(), address);
         let width = if is_special {
             3 * bytes.len()
         } else {
@@ -539,7 +544,8 @@ fn header_subject(tag: &str, subject: &str) -> Vec<u8> {
     if needs_encoding(subject) {
         out.extend(encode_words(subject, lead.len(), false));
     } else {
-        out.extend(wrap(subject, -(lead.chars().count() as isize), 1, SUBJECT_WIDTH).into_bytes());
+        let used = isize::try_from(lead.chars().count()).unwrap_or(isize::MAX);
+        out.extend(wrap(subject, -used, 1, SUBJECT_WIDTH).into_bytes());
     }
     out.push(b'\n');
     out
@@ -568,7 +574,7 @@ fn wrap(text: &str, indent1: isize, indent2: usize, width: usize) -> String {
                         bol
                     }
                 };
-                out.extend(&chars[start..i]);
+                out.extend(chars.get(start..i).unwrap_or_default());
                 let Some(c) = c else {
                     return out;
                 };

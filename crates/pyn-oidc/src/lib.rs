@@ -1,17 +1,6 @@
 //! An OpenID Connect client for `pyn_core::OidcProvider`: discovery, the authorization-code flow with PKCE, and
 //! ID-token validation against the provider's published keys.
 
-#![warn(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::indexing_slicing,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_possible_wrap
-)]
-
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;

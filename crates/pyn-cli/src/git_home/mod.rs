@@ -494,25 +494,26 @@ impl GitHome {
                     .then_some(Mode::Renames)
             })
         };
-        let limit_of = |key: String| -> Option<i64> {
-            let v = cfg.get(&key)?.trim().to_ascii_lowercase();
-            let (digits, scale) = match v.chars().last()? {
-                'k' => (&v[..v.len() - 1], 1 << 10),
-                'm' => (&v[..v.len() - 1], 1 << 20),
-                'g' => (&v[..v.len() - 1], 1 << 30),
-                _ => (v.as_str(), 1),
-            };
-            digits.parse::<i64>().ok().map(|n| n * scale)
-        };
+        let limit_of = |key: String| cfg.get(&key).and_then(scaled_int);
         Defaults {
             mode: mode_of(format!("{scope}.renames"))
                 .or_else(|| mode_of("diff.renames".into()))
                 .unwrap_or(Some(Mode::Renames)),
             limit: limit_of(format!("{scope}.renameLimit"))
                 .or_else(|| limit_of("diff.renameLimit".into()))
-                .unwrap_or(crate::rename::DEFAULT_LIMIT as i64),
+                .unwrap_or(crate::rename::DEFAULT_LIMIT),
         }
     }
+}
+
+/// An integer setting with an optional `k`, `m` or `g` unit, saturating.
+pub(super) fn scaled_int(v: &str) -> Option<i64> {
+    let v = v.trim().to_ascii_lowercase();
+    let (digits, scale) = [('k', 1 << 10), ('m', 1 << 20), ('g', 1 << 30)]
+        .into_iter()
+        .find_map(|(unit, scale)| v.strip_suffix(unit).map(|d| (d, scale)))
+        .unwrap_or((v.as_str(), 1));
+    digits.parse::<i64>().ok().map(|n| n.saturating_mul(scale))
 }
 
 impl Backend for GitHome {
@@ -752,6 +753,15 @@ impl Backend for GitHome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scaled_setting_saturates_instead_of_overflowing() {
+        assert_eq!(scaled_int(" 2K"), Some(2048));
+        assert_eq!(scaled_int("9223372036854775807k"), Some(i64::MAX));
+        assert_eq!(scaled_int("-9223372036854775807g"), Some(i64::MIN));
+        assert_eq!(scaled_int("k"), None);
+        assert_eq!(scaled_int("é"), None);
+    }
 
     fn git_dir(at: &Path) {
         let git = at.join(".git");

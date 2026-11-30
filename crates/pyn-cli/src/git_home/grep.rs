@@ -187,17 +187,20 @@ fn short_option(c: char, opts: &mut Options) {
 fn parse_options(args: &[OsString], opts: &mut Options, tokens: &mut Vec<Token>) -> usize {
     let mut i = 0;
     while i < args.len() {
-        let Some(arg) = args[i].to_str() else { break };
+        let Some(arg) = args.get(i).and_then(|a| a.to_str()) else {
+            break;
+        };
         match arg {
             "--" => break,
             "(" => tokens.push(Token::Open),
             ")" => tokens.push(Token::Close),
             _ if arg.starts_with("--") => {
-                let name = arg[2..].split_once('=').map_or(&arg[2..], |(n, _)| n);
+                let long = arg.strip_prefix("--").unwrap_or_default();
+                let name = long.split_once('=').map_or(long, |(n, _)| n);
                 long_option(name, opts, tokens);
             }
             _ if arg.starts_with('-') && arg.len() > 1 => {
-                let mut cluster = arg[1..].chars();
+                let mut cluster = arg.strip_prefix('-').unwrap_or_default().chars();
                 while let Some(c) = cluster.next() {
                     if c != 'e' {
                         short_option(c, opts);
@@ -329,8 +332,9 @@ impl Matcher {
         let mut from = 0;
         while let Some(m) = self.re.find_at(line, from) {
             let (start, end) = (m.start(), m.end());
-            let bounded = (start == 0 || !word_byte(line[start - 1]))
-                && (end == line.len() || !word_byte(line[end]));
+            let before = start.checked_sub(1).and_then(|i| line.get(i));
+            let bounded = !before.is_some_and(|b| word_byte(*b))
+                && !line.get(end).is_some_and(|b| word_byte(*b));
             if bounded && start != end {
                 return true;
             }
@@ -338,7 +342,7 @@ impl Matcher {
                 return false;
             }
             from = start + 1;
-            while from < line.len() && word_byte(line[from - 1]) {
+            while from < line.len() && line.get(from - 1).is_some_and(|b| word_byte(*b)) {
                 from += 1;
             }
             if from >= line.len() {
@@ -361,7 +365,7 @@ struct Query {
 impl Query {
     fn eval(&self, e: &Expr, line: &[u8]) -> bool {
         match e {
-            Expr::Atom(i) => self.matchers[*i].matches(line),
+            Expr::Atom(i) => self.matchers.get(*i).is_some_and(|m| m.matches(line)),
             Expr::Not(x) => !self.eval(x, line),
             Expr::And(a, b) => self.eval(a, line) && self.eval(b, line),
             Expr::Or(a, b) => self.eval(a, line) || self.eval(b, line),
@@ -454,7 +458,7 @@ fn targets(git: &GitHome, cwd: &Path, rest: &[OsString]) -> Result<Targets> {
     };
     let exists = |name: &str| git.cwd_has(cwd, name);
     if let Some(dashes) = rest.iter().position(|a| a == "--") {
-        for arg in &rest[..dashes] {
+        for arg in rest.get(..dashes).unwrap_or_default() {
             let text = utf8(arg)?;
             let id = git
                 .repo
@@ -462,14 +466,14 @@ fn targets(git: &GitHome, cwd: &Path, rest: &[OsString]) -> Result<Targets> {
                 .map_err(|_| anyhow!("unable to resolve revision: {text}"))?;
             found.revs.push((text.to_string(), id));
         }
-        for arg in &rest[dashes + 1..] {
+        for arg in rest.get(dashes + 1..).unwrap_or_default() {
             found.paths.push(utf8(arg)?.to_string());
         }
         return Ok(found);
     }
     let mut i = 0;
-    while i < rest.len() {
-        let text = utf8(&rest[i])?;
+    while let Some(arg) = rest.get(i) {
+        let text = utf8(arg)?;
         let Ok(id) = git.repo.resolve(text) else {
             break;
         };
@@ -483,7 +487,7 @@ fn targets(git: &GitHome, cwd: &Path, rest: &[OsString]) -> Result<Targets> {
         found.revs.push((text.to_string(), id));
         i += 1;
     }
-    for (n, arg) in rest[i..].iter().enumerate() {
+    for (n, arg) in rest.get(i..).unwrap_or_default().iter().enumerate() {
         let text = utf8(arg)?;
         if text.starts_with('-') {
             bail!("option '{text}' must come before non-option arguments");
@@ -535,7 +539,7 @@ impl Searcher<'_> {
         !text
             && driver
                 .binary
-                .unwrap_or_else(|| data[..data.len().min(BINARY_SCAN)].contains(&0))
+                .unwrap_or_else(|| data.iter().take(BINARY_SCAN).any(|b| *b == 0))
     }
 
     fn file(&mut self, path: &[u8], name: &[u8], data: &[u8]) -> Result<()> {
@@ -566,15 +570,16 @@ impl Searcher<'_> {
         let mut trailing = false;
         loop {
             let line = if !rest.is_empty() {
-                let (line, tail) = match rest.iter().position(|b| *b == b'\n') {
-                    Some(i) => (&rest[..i], &rest[i + 1..]),
-                    None => (rest, &rest[rest.len()..]),
-                };
+                let mut parts = rest.splitn(2, |b| *b == b'\n');
+                let (line, tail) = (
+                    parts.next().unwrap_or_default(),
+                    parts.next().unwrap_or_default(),
+                );
                 rest = tail;
                 line
             } else if trailing {
                 trailing = false;
-                &rest[..0]
+                <&[u8]>::default()
             } else {
                 break;
             };
@@ -638,10 +643,12 @@ pub fn grep(git: &GitHome, cwd: &Path) -> Result<bool> {
     let mut opts = Options::default();
     let mut tokens = Vec::new();
     let used = parse_options(&args, &mut opts, &mut tokens);
-    let mut rest = &args[used..];
+    let mut rest = args.get(used..).unwrap_or_default();
     if tokens.is_empty() {
-        if rest.first().is_some_and(|a| a == "--") {
-            rest = &rest[1..];
+        if let Some((first, tail)) = rest.split_first()
+            && first == "--"
+        {
+            rest = tail;
         }
         let Some((pattern, tail)) = rest.split_first() else {
             bail!("no pattern given");

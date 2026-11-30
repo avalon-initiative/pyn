@@ -79,7 +79,7 @@ fn parse_hue(word: &str) -> Option<Option<String>> {
         && hex.len() == 6
         && hex.chars().all(|c| c.is_ascii_hexdigit())
     {
-        let n = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+        let n = |i: usize| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok();
         return Some(Some(format!("rgb;{};{};{}", n(0)?, n(2)?, n(4)?)));
     }
     let n: i64 = lower.parse().ok()?;
@@ -305,7 +305,7 @@ impl Style {
         let (range, rest) = line.split_at(at);
         let mut out = format!("{}{}{}", p.frag, range, RESET);
         let body = rest.trim_start_matches(|c: char| c.is_ascii_whitespace());
-        let gap = &rest[..rest.len() - body.len()];
+        let gap = rest.strip_suffix(body).unwrap_or_default();
         if !gap.is_empty() {
             out.push_str(&format!("{}{}{}", p.context, gap, RESET));
         }

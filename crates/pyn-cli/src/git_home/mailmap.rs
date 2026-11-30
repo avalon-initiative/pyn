@@ -68,9 +68,9 @@ impl GitHome {
 
 /// Splits `Name <user@host>` into the name and the email, as git's identity parser does.
 fn split_contact(contact: &str) -> Option<(&str, &str)> {
-    let left = contact.find('<')?;
-    let right = left + contact[left..].find('>')?;
-    Some((contact[..left].trim_end(), &contact[left + 1..right]))
+    let (name, rest) = contact.split_once('<')?;
+    let (email, _) = rest.split_once('>')?;
+    Some((name.trim_end(), email))
 }
 
 pub(super) fn check_mailmap(git: &GitHome, args: CheckMailmapArgs) -> Result<()> {

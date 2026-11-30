@@ -25,23 +25,18 @@ fn is_from_line(line: &[u8]) -> bool {
     let Some(colon) = text.rfind(':') else {
         return false;
     };
-    let b = text.as_bytes();
-    colon >= 2
-        && colon + 2 < b.len()
-        && b[colon - 2].is_ascii_digit()
-        && b[colon - 1].is_ascii_digit()
-        && b[colon + 1].is_ascii_digit()
-        && b[colon + 2].is_ascii_digit()
+    let digits = |at: Option<usize>| {
+        at.and_then(|a| text.as_bytes().get(a..a + 2))
+            .is_some_and(|d| d.iter().all(u8::is_ascii_digit))
+    };
+    digits(colon.checked_sub(2)) && digits(Some(colon + 1))
 }
 
 /// The messages of an mbox; input that does not begin with a `From ` line is one message. A file that does not
 /// look like mail is refused (`detect`); standard input is taken as it comes.
 pub(super) fn split_mbox(input: &[u8], detect: bool) -> Result<Vec<Vec<u8>>> {
-    let mut start = 0;
-    while input[start..].starts_with(b"\n") {
-        start += 1;
-    }
-    let input = &input[start..];
+    let start = input.iter().take_while(|b| **b == b'\n').count();
+    let input = input.get(start..).unwrap_or_default();
     if detect
         && !input.starts_with(b"From ")
         && !input.starts_with(b"From: ")
@@ -68,28 +63,28 @@ fn looks_like_mail(input: &[u8]) -> bool {
     input.split(|b| *b == b'\n').next().is_some_and(|l| {
         l.iter()
             .position(|b| *b == b':')
-            .is_some_and(|i| i > 0 && !l[..i].contains(&b' '))
+            .is_some_and(|i| i > 0 && l.get(..i).is_some_and(|k| !k.contains(&b' ')))
     })
 }
 
 fn q_decode(text: &str) -> Vec<u8> {
-    let b = text.as_bytes();
+    let mut b = text.as_bytes();
     let mut out = Vec::new();
-    let mut i = 0;
-    while i < b.len() {
-        let hex = (b[i] == b'=' && i + 2 < b.len())
-            .then(|| std::str::from_utf8(&b[i + 1..i + 3]).ok())
+    while let Some((&c, rest)) = b.split_first() {
+        let hex = (c == b'=')
+            .then(|| rest.get(..2))
             .flatten()
+            .and_then(|h| std::str::from_utf8(h).ok())
             .and_then(|h| u8::from_str_radix(h, 16).ok());
-        match (b[i], hex) {
+        b = rest;
+        match (c, hex) {
             (_, Some(v)) => {
                 out.push(v);
-                i += 2;
+                b = rest.get(2..).unwrap_or_default();
             }
             (b'_', None) => out.push(b' '),
             (c, None) => out.push(c),
         }
-        i += 1;
     }
     out
 }
@@ -99,14 +94,14 @@ fn b_decode(text: &str) -> Vec<u8> {
     let mut out = Vec::new();
     let (mut acc, mut bits) = (0u32, 0);
     for c in text.bytes().filter(|c| *c != b'=') {
-        let Some(v) = ALPHABET.iter().position(|a| *a == c) else {
+        let Some((_, v)) = ALPHABET.iter().zip(0u32..).find(|(a, _)| **a == c) else {
             continue;
         };
-        acc = (acc << 6) | v as u32;
+        acc = ((acc << 6) | v) & 0xffff;
         bits += 6;
         if bits >= 8 {
             bits -= 8;
-            out.push(((acc >> bits) & 0xff) as u8);
+            out.extend(u8::try_from((acc >> bits) & 0xff).ok());
         }
     }
     out
@@ -117,18 +112,18 @@ fn decode_words(value: &str) -> Result<String> {
     let mut out = Vec::new();
     let mut rest = value;
     let mut after_word = false;
-    while let Some(start) = rest.find("=?") {
-        let plain = &rest[..start];
-        let mut parts = rest[start + 2..].splitn(3, '?');
+    while let Some((plain, marked)) = rest.split_once("=?") {
+        let mut parts = marked.splitn(3, '?');
         let word = match (parts.next(), parts.next(), parts.next()) {
             (Some(cs), Some(enc), Some(tail)) => tail
-                .find("?=")
-                .map(|end| (cs, enc, &tail[..end], &tail[end + 2..])),
+                .split_once("?=")
+                .map(|(data, after)| (cs, enc, data, after)),
             _ => None,
         };
         let Some((charset, enc, data, after)) = word else {
-            out.extend_from_slice(&rest.as_bytes()[..start + 2]);
-            rest = &rest[start + 2..];
+            out.extend_from_slice(plain.as_bytes());
+            out.extend_from_slice(b"=?");
+            rest = marked;
             after_word = false;
             continue;
         };
@@ -153,13 +148,12 @@ fn decode_words(value: &str) -> Result<String> {
 /// Name and address from a `From:` header value.
 fn parse_from(value: &str) -> (String, String) {
     let value = value.trim();
-    if let (Some(open), Some(close)) = (value.find('<'), value.rfind('>'))
-        && open < close
+    if let Some((before, after)) = value.split_once('<')
+        && let Some((inside, _)) = after.rsplit_once('>')
     {
-        let email = value[open + 1..close].trim().to_string();
-        let mut name = value[..open].trim().to_string();
-        if name.len() >= 2 && name.starts_with('"') && name.ends_with('"') {
-            let inner = &name[1..name.len() - 1];
+        let email = inside.trim().to_string();
+        let mut name = before.trim().to_string();
+        if let Some(inner) = name.strip_prefix('"').and_then(|n| n.strip_suffix('"')) {
             let mut plain = String::new();
             let mut chars = inner.chars();
             while let Some(c) = chars.next() {
@@ -173,13 +167,10 @@ fn parse_from(value: &str) -> (String, String) {
         }
         return (if name.is_empty() { email.clone() } else { name }, email);
     }
-    if let (Some(open), Some(close)) = (value.find('('), value.rfind(')'))
-        && open < close
+    if let Some((before, after)) = value.split_once('(')
+        && let Some((inside, _)) = after.rsplit_once(')')
     {
-        return (
-            value[open + 1..close].trim().to_string(),
-            value[..open].trim().to_string(),
-        );
+        return (inside.trim().to_string(), before.trim().to_string());
     }
     (value.to_string(), value.to_string())
 }
@@ -188,13 +179,16 @@ fn parse_from(value: &str) -> (String, String) {
 fn clean_subject(subject: &str) -> String {
     let mut s = subject.trim_start();
     loop {
-        let lower = s.to_ascii_lowercase();
-        if lower.starts_with("re:") {
-            s = s[3..].trim_start();
-        } else if s.starts_with('[')
-            && let Some(close) = s.find(']')
+        if let Some(rest) = s
+            .get(..3)
+            .filter(|p| p.eq_ignore_ascii_case("re:"))
+            .and_then(|_| s.get(3..))
         {
-            s = s[close + 1..].trim_start();
+            s = rest.trim_start();
+        } else if s.starts_with('[')
+            && let Some((_, rest)) = s.split_once(']')
+        {
+            s = rest.trim_start();
         } else {
             break;
         }
@@ -218,11 +212,10 @@ fn headers(mail: &[u8]) -> (Vec<(String, String)>, usize) {
     let mut first = true;
     while pos < mail.len() {
         let pos_before = pos;
-        let end = mail[pos..]
-            .iter()
-            .position(|b| *b == b'\n')
-            .map_or(mail.len(), |i| pos + i);
-        let line = String::from_utf8_lossy(&mail[pos..end])
+        let rest = mail.get(pos..).unwrap_or_default();
+        let len = rest.iter().position(|b| *b == b'\n').unwrap_or(rest.len());
+        let end = pos + len;
+        let line = String::from_utf8_lossy(rest.get(..len).unwrap_or_default())
             .trim_end_matches('\r')
             .to_string();
         pos = (end + 1).min(mail.len());
@@ -284,7 +277,7 @@ pub(super) fn parse_mail(mail: &[u8]) -> Result<Mail> {
     let mut date = get("date");
     let mut subject = decode_words(&get("subject").unwrap_or_default())?;
     let message_id = get("message-id");
-    let body = &mail[body_at..];
+    let body = mail.get(body_at..).unwrap_or_default();
     // A header block at the top of the body overrides the email's own headers.
     let mut seen_any = false;
     let mut pending: Option<(String, String)> = None;

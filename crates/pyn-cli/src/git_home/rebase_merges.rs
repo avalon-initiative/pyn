@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use pyn_git::Expect;
 use pyn_object::{Commit, ObjectId};
 
@@ -56,7 +56,7 @@ impl LabelState {
             if self.taken.contains(&name) {
                 let full = id.to_hex();
                 name = (name.len() + 1..hex_len)
-                    .map(|n| full[..n].to_string())
+                    .filter_map(|n| full.get(..n).map(str::to_string))
                     .find(|n| !self.taken.contains(n))
                     .unwrap_or(full);
             }
@@ -76,10 +76,14 @@ impl LabelState {
         let looks_like_id = name.len() == hex_len && name.bytes().all(|b| b.is_ascii_hexdigit());
         if looks_like_id || name == "#" || self.taken.contains(&name) {
             let base = name.clone();
-            name = (2..)
-                .map(|n| format!("{base}-{n}"))
-                .find(|n| !self.taken.contains(n))
-                .expect("an endless range");
+            let mut n = 2u64;
+            name = loop {
+                let next = format!("{base}-{n}");
+                if !self.taken.contains(&next) {
+                    break next;
+                }
+                n += 1;
+            };
         }
         Ok(self.add(id, name))
     }
@@ -136,7 +140,10 @@ pub(super) fn make_script(
     let mut todo: HashMap<ObjectId, Item> = HashMap::new();
     let mut tips: Vec<ObjectId> = Vec::new();
     for id in &range.order {
-        let commit = &range.commits[id];
+        let commit = range
+            .commits
+            .get(id)
+            .context("a commit missing from the range")?;
         let empty = Commits::is_empty(git, id)?;
         if !empty && range.same_patch.contains(id) {
             continue;
@@ -148,7 +155,7 @@ pub(super) fn make_script(
         }
         let label = label_from_oneline(&oneline);
         let mut names = Vec::new();
-        for parent in &commit.parents[1..] {
+        for parent in commit.parents.iter().skip(1) {
             if !interesting.contains(parent) {
                 names.push(state.label_oid(git, parent, None)?);
                 continue;
@@ -164,7 +171,7 @@ pub(super) fn make_script(
     }
     let mut child_seen: HashSet<ObjectId> = HashSet::new();
     for (n, id) in range.order.iter().enumerate() {
-        for parent in &range.commits[id].parents {
+        for parent in range.commits.get(id).iter().flat_map(|c| &c.parents) {
             if interesting.contains(parent) && !child_seen.insert(*parent) {
                 state.label_oid(git, parent, Some("branch-point"))?;
             }
@@ -194,7 +201,10 @@ pub(super) fn make_script(
                 break;
             }
             list.push(id);
-            at = range.commits[&id].parents.first().copied();
+            at = range
+                .commits
+                .get(&id)
+                .and_then(|c| c.parents.first().copied());
         }
         match at {
             None => out.push(Item::with_arg(
@@ -400,8 +410,9 @@ pub(super) fn add_update_refs(
         out.push(item.clone());
         let Some(id) = item.id else { continue };
         pending.extend(at.remove(&id).unwrap_or_default());
-        let joins = items[n + 1..]
+        let joins = items
             .iter()
+            .skip(n + 1)
             .find(|i| i.counts())
             .is_some_and(|i| i.cmd.melds());
         if joins {
