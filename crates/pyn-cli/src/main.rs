@@ -890,26 +890,30 @@ enum RepoCommand {
         /// One line describing the repository.
         #[arg(long)]
         description: Option<String>,
-        /// An http or https link shown with the description.
-        #[arg(long)]
-        website: Option<String>,
+        /// A named http or https link shown with the description, as `NAME=URL`; repeat for a second.
+        #[arg(long = "link", value_parser = parse_link)]
+        links: Vec<api::RepoLink>,
         /// A topic; repeat for more.
         #[arg(long = "topic")]
         topics: Vec<String>,
     },
-    /// Show a repository: its description, website, topics, languages, visibility, counts and your role.
+    /// Show a repository: its description, links, topics, languages, visibility, counts and your role.
     Show {
         /// `owner/name`.
         name: String,
     },
-    /// Change a repository's description, website or topics; an empty value clears it. Owner and admin only.
+    /// Change a repository's description, links or topics; an empty description clears it. Owner and admin only.
     Edit {
         /// `owner/name`.
         name: String,
         #[arg(long)]
         description: Option<String>,
+        /// Replace the links with these, as `NAME=URL`; repeat for a second.
+        #[arg(long = "link", value_parser = parse_link, conflicts_with = "no_links")]
+        links: Vec<api::RepoLink>,
+        /// Remove every link.
         #[arg(long)]
-        website: Option<String>,
+        no_links: bool,
         /// Replace the topics with these; repeat for more.
         #[arg(long = "topic", conflicts_with = "no_topics")]
         topics: Vec<String>,
@@ -4386,6 +4390,17 @@ fn language_line(languages: &[api::LanguageShare]) -> String {
         .join(", ")
 }
 
+/// `NAME=URL`, split at the first `=`; the server checks both parts.
+fn parse_link(raw: &str) -> Result<api::RepoLink, String> {
+    let (name, url) = raw
+        .split_once('=')
+        .ok_or_else(|| format!("expected NAME=URL, got {raw:?}"))?;
+    Ok(api::RepoLink {
+        name: name.to_string(),
+        url: url.to_string(),
+    })
+}
+
 fn show_repo(r: &api::RepoInfo) {
     let visibility = match r.visibility {
         api::Visibility::Public => "public",
@@ -4393,7 +4408,15 @@ fn show_repo(r: &api::RepoInfo) {
     };
     println!("repository   {}/{}", r.owner, r.name);
     println!("description  {}", r.description.as_deref().unwrap_or("-"));
-    println!("website      {}", r.website.as_deref().unwrap_or("-"));
+    match r.links.split_first() {
+        None => println!("links        -"),
+        Some((first, rest)) => {
+            println!("links        {}: {}", first.name, first.url);
+            for l in rest {
+                println!("             {}: {}", l.name, l.url);
+            }
+        }
+    }
     let topics = if r.topics.is_empty() {
         "-".to_string()
     } else {
@@ -4426,7 +4449,7 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
             no_policy,
             default,
             description,
-            website,
+            links,
             topics,
         } => {
             let file = match &policy {
@@ -4463,7 +4486,7 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
                     init_pyn::DefaultMode::Exclusive => api::Mode::Exclusive,
                 }),
                 description,
-                website,
+                links: (!links.is_empty()).then_some(links),
                 topics: (!topics.is_empty()).then_some(topics),
                 allow_private_forks: None,
             };
@@ -4493,25 +4516,27 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
         RepoCommand::Edit {
             name,
             description,
-            website,
+            links,
+            no_links,
             topics,
             no_topics,
             allow_private_forks,
         } => {
             let topics = (no_topics || !topics.is_empty()).then_some(topics);
+            let links = (no_links || !links.is_empty()).then_some(links);
             if description.is_none()
-                && website.is_none()
+                && links.is_none()
                 && topics.is_none()
                 && allow_private_forks.is_none()
             {
                 bail!(
-                    "nothing to change: give --description, --website, --topic, --no-topics or --allow-private-forks"
+                    "nothing to change: give --description, --link, --no-links, --topic, --no-topics or --allow-private-forks"
                 );
             }
             let (owner, short) = address::split_repo(&name)?;
             let body = api::UpdateRepoRequest {
                 description: description.map(Some),
-                website: website.map(Some),
+                links,
                 topics,
                 allow_private_forks,
                 ..Default::default()

@@ -249,7 +249,7 @@ fn create_on_server(
             no_policy: false,
             default: None,
             description: None,
-            website: None,
+            links: Vec::new(),
             topics: Vec::new(),
         },
     )?;

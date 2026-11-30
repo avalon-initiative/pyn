@@ -2418,8 +2418,8 @@ impl MetadataStore for MemoryMetadataStore {
         if let Some(description) = update.description {
             repo.about.description = description;
         }
-        if let Some(website) = update.website {
-            repo.about.website = website;
+        if let Some(links) = update.links {
+            repo.about.links = links;
         }
         if let Some(topics) = update.topics {
             repo.about.topics = topics;

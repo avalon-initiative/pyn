@@ -7550,7 +7550,7 @@
             }
           },
           "400": {
-            "description": "invalid_repo_name or invalid_request (a lease or lock limit out of range, a description or website that does not validate)",
+            "description": "invalid_repo_name or invalid_request (a lease or lock limit out of range, a description or link that does not validate)",
             "content": {
               "application/json": {
                 "schema": {
@@ -7731,7 +7731,7 @@
             }
           },
           "400": {
-            "description": "invalid_request, including a lock limit change while the policy file sets one and a description or website that does not validate",
+            "description": "invalid_request, including a lock limit change while the policy file sets one and a description or link that does not validate",
             "content": {
               "application/json": {
                 "schema": {
@@ -18165,6 +18165,16 @@
             "description": "Defaults to 8.",
             "minimum": 0
           },
+          "links": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/RepoLink"
+            },
+            "description": "At most two named links; entries with a blank name and url are dropped."
+          },
           "max_locks_per_user": {
             "type": [
               "integer",
@@ -18223,13 +18233,6 @@
                 "type": "null"
               }
             ]
-          },
-          "website": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "An http or https link; blank means none."
           }
         }
       },
@@ -23204,7 +23207,7 @@
           "owner",
           "name",
           "description",
-          "website",
+          "links",
           "topics",
           "icon_url",
           "languages",
@@ -23294,6 +23297,13 @@
             "format": "int32",
             "description": "How long a lock lasts before it expires unless renewed.",
             "minimum": 0
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RepoLink"
+            },
+            "description": "Named links for the About block, shown as `<name>: <url>`, in the owner's order; empty when none."
           },
           "max_lease_hours": {
             "type": [
@@ -23399,13 +23409,24 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "RepoLink": {
+        "type": "object",
+        "description": "A named link in a repository's About block.",
+        "required": [
+          "name",
+          "url"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "1 to 40 characters with no control characters, trimmed."
           },
-          "website": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "An http or https link for the About block; null when unset."
+          "url": {
+            "type": "string",
+            "description": "An http or https link of at most 200 bytes, without credentials."
           }
         }
       },
@@ -25688,6 +25709,16 @@
             "format": "int32",
             "minimum": 0
           },
+          "links": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/RepoLink"
+            },
+            "description": "Replaces every link, at most two; `[]` removes them all and entries with a blank name and url are dropped."
+          },
           "max_locks_per_user": {
             "type": [
               "integer",
@@ -25724,13 +25755,6 @@
                 "type": "null"
               }
             ]
-          },
-          "website": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "An http or https link; `null` or blank clears it."
           }
         }
       },

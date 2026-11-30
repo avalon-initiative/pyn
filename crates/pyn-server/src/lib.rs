@@ -601,6 +601,7 @@ struct RepoAddress {
         api::StartedAccessSession,
         api::Visibility,
         api::RepoInfo,
+        api::RepoLink,
         api::RepoRef,
         api::ForkRepoRequest,
         api::StarState,
