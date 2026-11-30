@@ -169,6 +169,8 @@ pub struct ApiError {
     pub code: String,
     pub status: u16,
     pub message: String,
+    /// The second-factor methods a `second_factor_required` listed.
+    pub methods: Option<Vec<api::SecondFactorMethod>>,
 }
 
 impl std::fmt::Display for ApiError {
@@ -217,6 +219,7 @@ pub fn ok(resp: Reply) -> Result<Reply> {
                 code: crate::sanitize::text(&e.code).into_owned(),
                 status,
                 message,
+                methods: e.methods,
             }
             .into())
         }

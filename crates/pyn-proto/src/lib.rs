@@ -2825,6 +2825,22 @@ pub struct ErrorBody {
     /// The number of the open pull request with the same branches; present only with `pull_request_exists`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pull_request: Option<u64>,
+    /// What the account can pass the second step with; present only with `second_factor_required`, which comes only
+    /// after a right password. Empty when none is usable here (a passkey-only account on a server without passkeys).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub methods: Option<Vec<SecondFactorMethod>>,
+}
+
+/// A way to pass a password sign-in's second step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SecondFactorMethod {
+    /// An authenticator-app code, sent as `code`.
+    Totp,
+    /// A passkey sign-in (`POST /v1/session/passkey/begin`), which stands for the password and the second factor.
+    Passkey,
+    /// An unused recovery code, sent as `code`.
+    Recovery,
 }
 
 /// Response header carrying the revision number of returned content.

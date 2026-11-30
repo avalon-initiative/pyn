@@ -24,7 +24,7 @@ use crate::account_self::{
     AccountEmail, CommitEmailChange, CommitEmailChoice, EmailAdd, EmailRemove, PrimaryChange,
     RenameOutcome,
 };
-use crate::announcement::{Announcement, NewAnnouncement};
+use crate::announcement::{Announcement, AnnouncementEdit, NewAnnouncement};
 use crate::audit::{
     Actor, AuditAction, AuditDetail, AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent,
 };
@@ -558,12 +558,23 @@ pub trait AccessStore: Send + Sync {
     /// Stores the announcement under the next id, above every earlier one.
     async fn create_announcement(&self, new: NewAnnouncement) -> Result<Announcement>;
 
-    /// Announcements newest first (highest id first), only those below `before` when set.
+    /// Announcements newest first (highest id first), only those below `before` when set, and only those without
+    /// an expiry or expiring after `live_at` when set.
     async fn list_announcements(
         &self,
         before: Option<i64>,
         limit: usize,
+        live_at: Option<DateTime<Utc>>,
     ) -> Result<Vec<Announcement>>;
+
+    async fn announcement(&self, id: i64) -> Result<Option<Announcement>>;
+
+    /// Applies the edit in one write and returns the result; none if there is no such announcement.
+    async fn update_announcement(
+        &self,
+        id: i64,
+        edit: &AnnouncementEdit,
+    ) -> Result<Option<Announcement>>;
 
     /// Removes the announcement and returns it; none if there was none.
     async fn delete_announcement(&self, id: i64) -> Result<Option<Announcement>>;
