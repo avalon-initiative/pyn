@@ -60,6 +60,10 @@ conflicting paths and why. A pull request is never merged with conflicts: merge 
 and resolve them there, then push; the pull request follows. Merging a pull request whose head is already in the base marks it
 merged with no commit.
 
+![A pull request that cannot merge: "This branch has conflicts", listing art/castle_wall.png as a binary conflict and levels/castle.tscn as a content conflict, with the Merge button disabled.](../images/pull-request-conflict.png)
+
+*Two people changed the same texture and scene on different branches, so the pull request cannot merge; making those paths exclusive would have stopped the second edit at the lock.*
+
 ## Merging
 
 Merging writes the merge as `merge` does and then records the pull request as merged, with who merged it and the commit
