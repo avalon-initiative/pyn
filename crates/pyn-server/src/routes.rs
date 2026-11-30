@@ -616,6 +616,16 @@ fn table() -> Vec<Entry> {
             Reach::FullScope,
             self_service_api::set_commit_email,
         ),
+        get(
+            "/v1/me/preferences",
+            Reach::FullScope,
+            self_service_api::get_preferences,
+        ),
+        patch(
+            "/v1/me/preferences",
+            Reach::FullScope,
+            self_service_api::update_preferences,
+        ),
         put(
             "/v1/me/username",
             Reach::FullScope,

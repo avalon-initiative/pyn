@@ -187,6 +187,30 @@ impl AccessState {
         }
     }
 
+    pub(super) fn preferences(&self, user: &UserId) -> Option<Preferences> {
+        let account = self
+            .accounts
+            .get(user)
+            .filter(|a| a.kind == AccountKind::User)?;
+        Some(
+            self.preferences
+                .get(&account.id)
+                .copied()
+                .unwrap_or_default(),
+        )
+    }
+
+    pub(super) fn update_preferences(
+        &mut self,
+        user: &UserId,
+        update: &PreferencesUpdate,
+    ) -> Option<Preferences> {
+        let merged = self.preferences(user)?.merged(update);
+        let id = self.accounts.get(user)?.id.clone();
+        self.preferences.insert(id, merged);
+        Some(merged)
+    }
+
     pub(super) fn remove_email(
         &mut self,
         user: &UserId,

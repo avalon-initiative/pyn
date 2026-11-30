@@ -2655,6 +2655,30 @@ pub struct SetCommitEmailRequest {
     pub address: Option<String>,
 }
 
+/// The order a pull request's conversation lists its comments in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CommentOrder {
+    #[default]
+    OldestFirst,
+    NewestFirst,
+}
+
+/// The account's preferences, each at its default until the account sets it. Only the account's owner sees these.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct Preferences {
+    pub comment_order: CommentOrder,
+}
+
+/// A partial change to the preferences: a field that is present replaces that preference, an absent one keeps it.
+/// Unknown fields and values are refused.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdatePreferencesRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment_order: Option<CommentOrder>,
+}
+
 /// A username change; the old name is free for anyone to take afterwards.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct RenameRequest {

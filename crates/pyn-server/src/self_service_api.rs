@@ -1,10 +1,11 @@
-//! The caller's own email addresses and username (#982), the moved-address header and current author names.
+//! The caller's own email addresses, username (#982) and preferences, the moved-address header and current author
+//! names.
 
 use crate::json::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::Response;
-use pyn_core::{AccountEmail, PynError, UserId};
+use pyn_core::{AccountEmail, CommentOrder, Preferences, PreferencesUpdate, PynError, UserId};
 use pyn_proto as api;
 
 use crate::caller::FullScopeCaller;
@@ -131,6 +132,49 @@ pub(crate) async fn set_commit_email(
         .set_commit_email(&who, req.keep_private, req.address.as_deref())
         .await?;
     Ok(Json(commit_email_dto(set)))
+}
+
+fn comment_order_dto(o: CommentOrder) -> api::CommentOrder {
+    match o {
+        CommentOrder::OldestFirst => api::CommentOrder::OldestFirst,
+        CommentOrder::NewestFirst => api::CommentOrder::NewestFirst,
+    }
+}
+
+fn preferences_dto(p: Preferences) -> api::Preferences {
+    api::Preferences {
+        comment_order: comment_order_dto(p.comment_order),
+    }
+}
+
+#[utoipa::path(get, path = "/v1/me/preferences", responses(
+    (status = 200, body = api::Preferences, description = "the caller's preferences, defaults for those never set"),
+))]
+pub(crate) async fn get_preferences(
+    State(s): State<AppState>,
+    FullScopeCaller(who): FullScopeCaller,
+) -> ApiResult<Json<api::Preferences>> {
+    Ok(Json(preferences_dto(s.access.preferences(&who).await?)))
+}
+
+#[utoipa::path(patch, path = "/v1/me/preferences", request_body = api::UpdatePreferencesRequest, responses(
+    (status = 200, body = api::Preferences, description = "the preferences as they now stand; absent fields kept"),
+    (status = 422, body = api::ErrorBody, description = "invalid_request: an unknown preference or value"),
+))]
+pub(crate) async fn update_preferences(
+    State(s): State<AppState>,
+    FullScopeCaller(who): FullScopeCaller,
+    Json(req): Json<api::UpdatePreferencesRequest>,
+) -> ApiResult<Json<api::Preferences>> {
+    let update = PreferencesUpdate {
+        comment_order: req.comment_order.map(|o| match o {
+            api::CommentOrder::OldestFirst => CommentOrder::OldestFirst,
+            api::CommentOrder::NewestFirst => CommentOrder::NewestFirst,
+        }),
+    };
+    Ok(Json(preferences_dto(
+        s.access.update_preferences(&who, &update).await?,
+    )))
 }
 
 #[utoipa::path(put, path = "/v1/me/username", request_body = api::RenameRequest, responses(
