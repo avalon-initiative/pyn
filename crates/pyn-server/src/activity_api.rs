@@ -7,6 +7,7 @@ use serde::Deserialize;
 
 use crate::caller::AnyCaller;
 use crate::json::Json;
+use crate::outsiders::Hide;
 use crate::{ApiResult, AppState, audit_entry_dto};
 
 #[derive(Deserialize)]
@@ -34,7 +35,7 @@ fn kind_dto(kind: ActivityKind) -> api::ActivityKind {
            ("kind" = Option<String>, Query, description = "only this kind: push, branch, tag, lock or access"),
            ("before" = Option<i64>, Query, description = "entries older than this id"),
            ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
-    responses((status = 200, body = api::RecentActivityPage, description = "events in the repositories where the caller holds a role or watches (not at `ignore`), that they may read and their credential covers, newest first; access changes only where they hold view_audit or manage_users"),
+    responses((status = 200, body = api::RecentActivityPage, description = "events in the repositories where the caller holds a role or watches (not at `ignore`), that they may read and their credential covers, newest first; access changes only where they hold view_audit or manage_users; no actor in a public repository where the caller holds no role"),
               (status = 400, body = api::ErrorBody, description = "invalid_request: an unknown kind, or `name` without `owner`"),
               (status = 401, body = api::ErrorBody)))]
 pub(crate) async fn my_activity(
@@ -57,6 +58,7 @@ pub(crate) async fn my_activity(
     } else {
         None
     };
+    let outsider: Vec<bool> = found.iter().map(|a| a.outsider).collect();
     let mut entries: Vec<_> = found
         .into_iter()
         .map(|a| {
@@ -68,7 +70,7 @@ pub(crate) async fn my_activity(
                 name: a.repo.name,
                 kind: kind_dto(a.kind),
                 action: e.action,
-                actor: e.actor,
+                actor: Some(e.actor),
                 actor_current: None,
                 actor_public: None,
                 acting_admin: e.acting_admin,
@@ -79,6 +81,11 @@ pub(crate) async fn my_activity(
         })
         .collect();
     crate::self_service_api::annotate(&s, &mut entries).await?;
+    for (entry, hidden) in entries.iter_mut().zip(outsider) {
+        if hidden {
+            entry.hide_people();
+        }
+    }
     Ok(Json(api::RecentActivityPage {
         entries,
         next_before,

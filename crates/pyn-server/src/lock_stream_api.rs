@@ -11,6 +11,7 @@ use serde::Deserialize;
 use tokio::task::JoinHandle;
 
 use crate::caller::RepoReader;
+use crate::outsiders::Hide;
 use crate::shutdown::Drain;
 use crate::{ApiResult, AppState, RepoAddress};
 
@@ -33,16 +34,19 @@ fn cursor_of(raw: &str) -> Result<i64, PynError> {
         .ok_or_else(|| PynError::InvalidRequest(format!("{raw:?} is not a lock stream cursor")))
 }
 
-fn item(event: OutboxEvent) -> ApiResult<api::LockStreamEvent> {
-    let parsed = serde_json::from_str(&event.payload)
+fn item(event: OutboxEvent, outsider: bool) -> ApiResult<api::LockStreamEvent> {
+    let mut parsed: api::Event = serde_json::from_str(&event.payload)
         .map_err(|e| PynError::Storage(format!("lock event {}: {e}", event.id)))?;
+    if outsider {
+        parsed.hide_people();
+    }
     Ok(api::LockStreamEvent {
         cursor: event.id.to_string(),
         event: parsed,
     })
 }
 
-/// Lock changes of the repository after a cursor, oldest first. Waits up to `wait` seconds for one when there is none, or less when the server starts shutting down.
+/// Lock changes of the repository after a cursor, oldest first. Waits up to `wait` seconds for one when there is none, or less when the server starts shutting down. A caller with no role sees no holder, actor or reason.
 #[utoipa::path(get, path = "/v1/repos/{owner}/{name}/locks/events", operation_id = "lock_events",
     params(RepoAddress,
         ("after" = Option<String>, Query, description = "cursor of the last event seen; without it the stream starts now and returns no events"),
@@ -52,7 +56,9 @@ fn item(event: OutboxEvent) -> ApiResult<api::LockStreamEvent> {
               (status = 400, body = api::ErrorBody, description = "invalid_request: the cursor is not one this server issued")))]
 pub(crate) async fn lock_events(
     State(s): State<AppState>,
-    RepoReader { repo, .. }: RepoReader,
+    RepoReader {
+        repo, principal, ..
+    }: RepoReader,
     Query(q): Query<StreamQuery>,
 ) -> ApiResult<Json<api::LockStreamPage>> {
     let Some(raw) = q.after.as_deref() else {
@@ -75,7 +81,10 @@ pub(crate) async fn lock_events(
             || tokio::time::Instant::now() >= deadline
             || s.ready.drain.is_draining()
         {
-            let events = found.into_iter().map(item).collect::<ApiResult<Vec<_>>>()?;
+            let events = found
+                .into_iter()
+                .map(|e| item(e, principal.outsider))
+                .collect::<ApiResult<Vec<_>>>()?;
             let cursor = events
                 .last()
                 .map_or_else(|| raw.to_string(), |e| e.cursor.clone());

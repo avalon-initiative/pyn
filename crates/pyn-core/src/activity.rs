@@ -101,6 +101,8 @@ pub struct Activity {
     pub repo: RepoRecord,
     pub kind: ActivityKind,
     pub event: AuditEvent,
+    /// The caller reads the repository only because it is public, so the actor is not theirs to see.
+    pub outsider: bool,
 }
 
 #[cfg(test)]

@@ -198,14 +198,16 @@ async fn every_lock_transition_is_in_the_stream_in_order() {
     );
     let data: Vec<_> = page.events.iter().map(|e| &e.event.data).collect();
     assert!(matches!(data[0], api::EventData::LockAcquired(d)
-        if d.owner == "alice" && d.repo == "game" && d.path == "Content/a.umap" && d.holder == "alice"));
+        if d.owner == "alice" && d.repo == "game" && d.path == "Content/a.umap" && d.holder.as_deref() == Some("alice")));
     assert!(matches!(data[3], api::EventData::LockForced(d)
-        if d.holder == "alice" && d.actor == "bob" && d.reason.as_deref() == Some("stuck")));
+        if d.holder.as_deref() == Some("alice") && d.actor.as_deref() == Some("bob") && d.reason.as_deref() == Some("stuck")));
     assert!(matches!(data[5], api::EventData::LockReleased(d)
         if d.reason.as_deref() == Some("checkin")));
     assert!(matches!(data[7], api::EventData::LockExpired(d)
-        if d.holder == "alice" && d.expires_at == held.expires_at));
-    assert!(matches!(data[8], api::EventData::LockAcquired(d) if d.holder == "bob"));
+        if d.holder.as_deref() == Some("alice") && d.expires_at == held.expires_at));
+    assert!(
+        matches!(data[8], api::EventData::LockAcquired(d) if d.holder.as_deref() == Some("bob"))
+    );
     let cursors: Vec<i64> = page
         .events
         .iter()

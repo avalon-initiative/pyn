@@ -44,6 +44,7 @@ mod local_sync;
 mod local_tags;
 mod local_view;
 mod localfile;
+mod lock_view;
 mod lock_watch;
 mod lockcheck;
 mod log_filter;
@@ -95,6 +96,7 @@ use pyn_server::PynServer;
 use transport::Method;
 use workspace::{Settings, Workspace, resolve};
 
+use crate::lock_view::LockView;
 use userconfig::DEFAULT_SERVER;
 
 /// pyn: version control that merges what can be merged and locks what shouldn't be.
@@ -2526,7 +2528,7 @@ fn run(cli: Cli) -> Result<()> {
             }
             let rows: Vec<Vec<String>> = locks
                 .into_iter()
-                .map(|l| vec![l.owner, time::local(l.expires_at), l.path])
+                .map(|l| vec![l.holder().to_string(), l.until(), l.path])
                 .collect();
             table::show(&["OWNER", "EXPIRES", "PATH"], &rows, "no locks");
         }
@@ -2554,7 +2556,7 @@ fn run(cli: Cli) -> Result<()> {
                 let rows: Vec<Vec<String>> = s
                     .locks
                     .iter()
-                    .map(|l| vec![l.owner.clone(), l.path.clone()])
+                    .map(|l| vec![l.holder().to_string(), l.path.clone()])
                     .collect();
                 println!("{}", table::render(&["LOCKED BY", "PATH"], &rows));
             }
@@ -2566,7 +2568,10 @@ fn run(cli: Cli) -> Result<()> {
                     .map(|a| {
                         vec![
                             time::local(a.at),
-                            commit_format::shown_name(&a.actor, a.actor_current.as_deref()),
+                            commit_format::shown_name(
+                                a.actor.as_deref().unwrap_or(lock_view::UNNAMED),
+                                a.actor_current.as_deref(),
+                            ),
                             a.action.clone(),
                             a.path.clone().unwrap_or_else(|| "-".into()),
                         ]
@@ -2901,7 +2906,7 @@ fn run(cli: Cli) -> Result<()> {
                 .collect();
             table::show(&["CHANGE", "PATH"], &rows, "no path changes mode");
             for lock in &found.released_locks {
-                println!("would release {}'s lock on {}", lock.owner, lock.path);
+                println!("would release {}'s lock on {}", lock.holder(), lock.path);
             }
             stranded::print(
                 "Shared versions on other branches that this change would strand:",
@@ -2989,7 +2994,7 @@ fn run(cli: Cli) -> Result<()> {
                     if let Some(head) = &forwarded {
                         println!("updated {} to revision {}", head.path, head.id);
                     }
-                    println!("locked {} until {}", l.path, time::local(l.expires_at));
+                    println!("locked {} until {}", l.path, l.until());
                 }
                 Ok(())
             })?;
@@ -3505,7 +3510,7 @@ fn run(cli: Cli) -> Result<()> {
                 if json_out::on() {
                     json_out::print(serde_json::json!({ "removed": lock }));
                 } else {
-                    println!("removed {}'s lock on {path}", lock.owner);
+                    println!("removed {}'s lock on {path}", lock.holder());
                 }
                 Ok(())
             })?;
@@ -3693,7 +3698,7 @@ fn files_command(backend: &dyn Backend) -> Result<()> {
             vec![
                 sync::mode_name(f.mode).to_string(),
                 f.revision.map_or("-".to_string(), |r| format!("r{r}")),
-                f.lock.map_or("-".to_string(), |l| l.owner),
+                f.lock.map_or("-".to_string(), |l| l.holder().to_string()),
                 f.path,
             ]
         })
@@ -3726,7 +3731,9 @@ fn ls_command(backend: &dyn Backend, path: Option<&str>, at: Option<&str>) -> Re
             };
             vec![
                 format!("{:?}", e.mode).to_lowercase(),
-                e.lock.as_ref().map_or("-".to_string(), |l| l.owner.clone()),
+                e.lock
+                    .as_ref()
+                    .map_or("-".to_string(), |l| l.holder().to_string()),
                 format!("{}{slash}", e.name),
                 e.last_change.as_ref().map_or("-".to_string(), |r| {
                     format!(

@@ -29,15 +29,22 @@ pub use server_invitations::*;
 mod webhooks;
 pub use webhooks::*;
 
+/// A live lock. A caller with no role in a public repository sees only `path`: the holder and the times are member-only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Lock {
     pub path: String,
-    pub owner: String,
-    /// The owner's public identity; absent when the account is gone or not active.
+    /// The holder. Member-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// The owner's public identity; absent when the account is gone or not active. Member-only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<PublicIdentity>,
-    pub acquired_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    /// Member-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acquired_at: Option<DateTime<Utc>>,
+    /// Member-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 /// A live lock the caller holds, with the repository it is in.
@@ -871,7 +878,10 @@ pub struct TreeListing {
 pub struct ActivityEntry {
     pub id: i64,
     pub at: DateTime<Utc>,
-    pub actor: String,
+    /// Who acted. Member-only: absent, with `actor_current` and `actor_public`, for a caller with no role in a public
+    /// repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
     /// The actor's name now, when it differs from `actor`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor_current: Option<String>,
@@ -894,7 +904,7 @@ pub struct RepoSummary {
     pub shared_files: u64,
     /// Time of the newest revision; absent for an empty repository.
     pub updated_at: Option<DateTime<Utc>>,
-    /// Live locks with their holders, ordered by path.
+    /// Live locks ordered by path, with their holders for a member.
     pub locks: Vec<Lock>,
     /// Newest first.
     pub activity: Vec<ActivityEntry>,
@@ -2120,8 +2130,10 @@ pub struct RecentActivity {
     pub kind: ActivityKind,
     /// The audit action, such as `checkin` or `branch_created`.
     pub action: String,
-    /// The name the event was recorded with.
-    pub actor: String,
+    /// The name the event was recorded with. Member-only: absent, with `actor_current`, `actor_public` and
+    /// `acting_admin`, in a public repository where the caller has no role (one they watch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
     /// The actor's name now, when it differs from `actor`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor_current: Option<String>,

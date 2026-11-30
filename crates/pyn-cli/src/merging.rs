@@ -19,6 +19,7 @@ use crate::backend::Backend;
 use crate::branch;
 use crate::client::Api;
 use crate::localfile;
+use crate::lock_view::LockView;
 use crate::snapshot::short;
 use crate::staging::{self, Index};
 use crate::stranded;
@@ -978,7 +979,7 @@ fn write_change(
     set_read_only(
         &ws.dest(&change.path)?,
         change.mode == api::Mode::Exclusive
-            && lock.is_none_or(|l| l.owner != me)
+            && lock.is_none_or(|l| !l.held_by(me))
             && ws.exclusive_read_only(),
     )
 }
@@ -1021,7 +1022,7 @@ fn write_conflict(
         set_read_only(
             &ws.dest(path)?,
             conflict.mode == api::Mode::Exclusive
-                && lock.is_none_or(|l| l.owner != me)
+                && lock.is_none_or(|l| !l.held_by(me))
                 && ws.exclusive_read_only(),
         )?;
         state.insert(

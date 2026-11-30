@@ -56,6 +56,7 @@ mod oidc;
 mod openapi;
 mod orgs;
 mod outbox_events;
+mod outsiders;
 mod passkeys;
 mod profiles;
 mod push;

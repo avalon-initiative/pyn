@@ -390,8 +390,8 @@ impl Repositories {
         }
     }
 
-    /// What the caller may do in the repository: their role, plus read on a public one for anyone, signed in or not.
-    /// `None` hides a private repository from someone with no part in it.
+    /// What the caller may do in the repository: their role, plus read on a public one for anyone, signed in or not,
+    /// as an outsider when that is all they hold. `None` hides a private repository from someone with no part in it.
     pub async fn principal_for(
         &self,
         record: &RepoRecord,
@@ -418,6 +418,7 @@ impl Repositories {
                 permissions: [Permission::Read].into(),
                 email: None,
                 acting_admin: None,
+                outsider: true,
             }),
             _ => None,
         })

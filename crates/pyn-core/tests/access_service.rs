@@ -444,6 +444,7 @@ async fn role_definitions_need_a_role_in_the_repository() {
         permissions: perms(&[Read]),
         email: None,
         acting_admin: None,
+        outsider: false,
     };
     assert!(matches!(
         w.svc.role_definitions(&outsider, &w.repo, "a/game").await,
