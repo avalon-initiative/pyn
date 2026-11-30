@@ -29,6 +29,7 @@ mod branches;
 mod cleartext_warning;
 mod cli_json;
 mod closed_pipe;
+mod commit_email;
 mod commit_format_server;
 mod commit_stage_flags;
 mod config_git_home;

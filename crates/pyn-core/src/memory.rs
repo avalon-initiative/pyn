@@ -19,7 +19,10 @@ use crate::access_service::{
 use crate::access_session::{
     AccessSessionEnd, AccessSessionReach, AccessSessionRecord, OVERFLOW_ROUTE, ReachNote,
 };
-use crate::account_self::{AccountEmail, EmailAdd, EmailRemove, PrimaryChange, RenameOutcome};
+use crate::account_self::{
+    AccountEmail, CommitEmailChange, CommitEmailChoice, EmailAdd, EmailRemove, PrimaryChange,
+    RenameOutcome,
+};
 use crate::announcement::{Announcement, NewAnnouncement};
 use crate::audit::{AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent, brief};
 use crate::branch::{Branch, DEFAULT_BRANCH, conflicts};
@@ -2534,6 +2537,8 @@ struct AccessState {
     deletions: BTreeMap<UserId, AccountDeletion>,
     name_reservations: BTreeMap<String, NameReservation>,
     emails: Vec<self_service::EmailRow>,
+    /// Keyed by account id, which survives renames and is never reissued.
+    commit_emails: HashMap<AccountId, String>,
     spans: Vec<crate::account_self::NameSpan>,
     two_factor: two_factor::TwoFactorState,
 }
@@ -3561,6 +3566,18 @@ impl AccessStore for MemoryAccessStore {
             .state
             .locked()
             .remove_email(user, address, keep_verified))
+    }
+
+    async fn commit_email(&self, user: &UserId) -> Result<Option<CommitEmailChoice>> {
+        Ok(self.state.locked().commit_email(user))
+    }
+
+    async fn set_commit_email(
+        &self,
+        user: &UserId,
+        address: Option<&str>,
+    ) -> Result<CommitEmailChange> {
+        Ok(self.state.locked().set_commit_email(user, address))
     }
 
     async fn factors_of(&self, user: &UserId) -> Result<Vec<FactorRecord>> {

@@ -88,7 +88,10 @@ fn a_shared_path_commits_locally_and_publishes_nothing() {
         git(&ws, &["log", "-1", "--format=%s", "main"]),
         "local work\n"
     );
-    assert!(git(&ws, &["log", "-1", "--format=%an <%ae>", "main"]).starts_with("alice <alice@"));
+    assert_eq!(
+        git(&ws, &["log", "-1", "--format=%an <%ae>", "main"]),
+        format!("alice <{}>\n", env.commit_email("alice"))
+    );
     assert_eq!(
         git(&ws, &["diff-tree", "-r", "--name-status", "main~1", "main"]),
         "M\tSource/a.cpp\nA\tSource/new.cpp\n"

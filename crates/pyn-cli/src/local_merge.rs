@@ -1236,7 +1236,7 @@ pub fn finish(backend: &dyn Backend, ws: &Workspace, message: Option<String>) ->
         );
     }
     let tree = write_trees(&store, &files)?;
-    let who = signature(&backend.whoami()?);
+    let who = signature(backend, Some(ws))?;
     let (orig, theirs) = (id_of(&op.orig)?, id_of(&op.theirs)?);
     let repo = store.repo();
     match op.op {
@@ -1393,7 +1393,7 @@ fn resume(
         .tip(&state.branch)?
         .context("the rebase has no branch tip")?;
     let disk = flat(store, Some(tip))?;
-    let who = signature(&backend.whoami()?);
+    let who = signature(backend, Some(ws))?;
     proceed(
         backend,
         ws,
@@ -1411,7 +1411,7 @@ pub fn skip(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
     if op.op == Op::Merge {
         bail!("`--skip` drops a commit of a rebase or cherry-pick; there is none in progress");
     }
-    let who = signature(&backend.whoami()?);
+    let who = signature(backend, Some(ws))?;
     if op.paused {
         let tip = store
             .tip(&state.branch)?

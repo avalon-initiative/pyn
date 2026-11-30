@@ -165,7 +165,8 @@ Webhook events: `account.deletion_scheduled`, `account.deletion_restored` and `a
 ## Your email addresses
 
 An account can hold several email addresses, and only its owner ever sees them (no other user, no organization, no public
-profile; server administrators see an account's primary address in the admin account list, as before). One is the **primary**:
+profile; server administrators see an account's primary address in the admin account list, as before). Commits are the one
+exception, and only by choice: by default they carry a [private commit address](#your-commit-email), never one of these. One is the **primary**:
 the address the server uses for the account. The rules:
 
 - **Adding** an address (`POST /v1/me/emails`) leaves it **pending**: the server sends the same `{PYN_PUBLIC_URL}/verify-email?token=...`
@@ -183,10 +184,39 @@ the address the server uses for the account. The rules:
   server requires a verified address to sign up (open registration with `PYN_EMAIL_VERIFICATION`), the last verified address
   cannot be removed (`409 email_refused`); elsewhere it can.
 - Adding, verifying, choosing and removing an address are each recorded in the server audit log
-  (`email_added`, `email_verified`, `email_primary_changed`, `email_removed`).
+  (`email_added`, `email_verified`, `email_primary_changed`, `email_removed`), and so is a change of the
+  [commit email](#your-commit-email) (`commit_email_changed`).
 
 On the command line: `pyn account email list` (columns `PRIMARY STATUS ADDED ADDRESS`), `add <address>`, `primary <address>`,
 `remove <address>`, `resend <address>`.
+
+## Your commit email
+
+Every account has a **private commit address**, `<account id>+<name>@users.noreply.<host>`, as on other hosts (for example
+`u3f9c0d2e8a41b7c6d5e0f1a2+alice@users.noreply.pyn.example.org`). The host is that of the public URL (the address given in
+first-run setup, else `PYN_PUBLIC_URL`, whose default is `http://<PYN_ADDR>`), without its port. When that host is an IP
+address (the default on a server with no public URL) the domain is `users.noreply.pyn.invalid`, a reserved name that never
+receives mail. The id never changes, so the address stays recognisably the account's; the name part follows a rename. Nobody
+receives mail there.
+
+The setting **keep my email private** is on by default: the commits the server records on the account's behalf (web edits,
+check-ins, merges, reverts, policy changes, anything the server writes as the signed-in account) carry the private address as
+author and committer email. Turning it off chooses one of the account's **verified** addresses instead (the primary when none
+is named); a pending address is refused. Removing the chosen address from the account turns the setting back on, and adding
+it again does not choose it again.
+
+- `GET /v1/me/commit-email` gives `{keep_private, private_address, chosen?, address}`: `address` is what commits carry now.
+- `PUT /v1/me/commit-email {keep_private, address?}` changes it and answers the same shape. `keep_private: true` with an
+  `address` is `400 invalid_request`; an address the account does not hold (or no primary to default to) is `404
+  email_not_found`; an unverified one is `409 email_refused`. The change is recorded in the server audit log
+  (`commit_email_changed`).
+- `GET /v1/me` carries `commit_email`, the address commits carry now, to every credential of the account (it is what
+  history shows anyway), so the CLI can author [local commits](workspace.md#local-commits) the same way.
+
+Both routes need a full-scope credential, like the address routes. The setting covers only what the server writes: commits a
+client builds and pushes keep the author the client wrote ([pushed commits](commits.md#pushed-commits)), as in git. The development identity gets an account on first use, so it has a private address too; only a caller
+with no account at all would get the `<name>@pyn.invalid` placeholder. Changing the setting
+does not rewrite commits already recorded.
 
 ## Changing your username
 
@@ -645,8 +675,9 @@ is off, or on but nothing is delivered (the `log` sender).
 | `GET /v1/announcements`, `POST /v1/admin/announcements`, `DELETE /v1/admin/announcements/{id}` | [instance announcements](#instance-announcements): any signed-in user reads, administrators publish and remove |
 | `POST /v1/login`, `POST /v1/session` | `{username, password, code?}`; `403` `email_not_verified`, `approval_pending` or `account_disabled` after a right password; `401` `second_factor_required` or `second_factor_invalid` for an account with a [second factor](#two-factor-authentication); an account scheduled for deletion by its owner signs in, with a credential that reaches only the deletion routes |
 | `GET /v1/me/emails`, `POST /v1/me/emails {address}`, `POST /v1/me/emails/{address}/resend`, `PUT /v1/me/emails/{address}/primary`, `DELETE /v1/me/emails/{address}` | [your addresses](#your-email-addresses); `POST` gives `201` with the pending address |
+| `GET /v1/me/commit-email`, `PUT /v1/me/commit-email {keep_private, address?}` | `{keep_private, private_address, chosen?, address}`; see [your commit email](#your-commit-email) |
 | `PUT /v1/me/username` | `{username, password}` gives `200 {old_name, new_name, repositories}`; see [changing your username](#changing-your-username) |
-| `GET /v1/me` | `{id, user, admin}` |
+| `GET /v1/me` | `{id, user, admin, commit_email?}`; `commit_email` is the address the account's commits carry ([your commit email](#your-commit-email)) |
 | `GET /v1/admin/users?status=&limit=` | accounts oldest first: `{id, user, email, email_verified, status, disabled_at, disabled_reason, purge_at, admin, created_at}`; `purge_at` is the scheduled deletion time, as in `GET /v1/account/deletion`, or null |
 | `GET /v1/admin/repositories?q=&after=&limit=` | every repository on the server, private ones included, for a picker: `{repos: [{id, owner, name, visibility, created_at}], next_after}` ordered by owner then name. `q` matches `owner/name` case-insensitively (at most 64 characters), `after` is the `owner/name` of the last entry seen, `limit` is 50 by default and at most 200; `next_after` is null on the last page. Server administrators only, never a service credential (`403 server_admin_required`); `400 invalid_request` for a malformed `after` or a long `q` |
 | `GET /v1/admin/organizations?q=&after=&limit=` | every organization: `{organizations: [{id, name, created_at, member_count}], next_after}` ordered by name, paged and filtered the same way (`after` is a name). Same reach and errors |
@@ -661,7 +692,7 @@ is off, or on but nothing is delivered (the `log` sender).
 | `GET`/`PUT /v1/admin/two-factor`, `POST /v1/admin/users/{user}/two-factor/reset` | [requiring two-factor authentication](#requiring-two-factor-authentication) and an administrator's reset of an account's factors |
 | `DELETE /v1/admin/users/{user}/admin` | revokes the flag; the updated account. `409 last_server_admin` if no other active administrator would remain; revoking from a non-administrator changes nothing |
 | `GET /v1/admin/audit?before=&limit=` | `account_approved`, `account_disabled`, `account_enabled`, `account_deletion_scheduled`, `account_deletion_restored`, `account_deleted`, `admin_granted`, `admin_revoked`, `owner_limits_changed`, `owner_frozen`, `owner_unfrozen`, `server_setup_completed`, `server_access_mode_changed`, `external_account_created`, `external_identity_linked`, `external_identity_unlinked`, `account_added_by_admin`, `account_confirmation_resent`, `server_invitation_created`, `server_invitation_revoked`, `server_invitation_used`, `announcement_created`, `announcement_deleted` and the `webhook_*` [webhook](webhooks.md) events, same page shape as a repository's |
-| `GET /v1/admin/audit?before=&limit=` | `account_approved`, `account_disabled`, `account_enabled`, `account_renamed`, `email_added`, `email_verified`, `email_primary_changed`, `email_removed`, `two_factor_added`, `two_factor_removed`, `recovery_codes_regenerated`, `recovery_code_used`, `two_factor_reset`, `passkey_added`, `passkey_removed`, `passkey_clone_suspected`, `server_two_factor_requirement_changed`, `admin_granted`, `admin_revoked`, `owner_limits_changed`, `owner_frozen`, `owner_unfrozen`, `server_setup_completed`, `server_access_mode_changed`, `external_account_created`, `external_identity_linked`, `external_identity_unlinked`, `account_added_by_admin`, `account_confirmation_resent`, `server_invitation_created`, `server_invitation_revoked`, `server_invitation_used`, `announcement_created`, `announcement_deleted` and the `webhook_*` [webhook](webhooks.md) events, same page shape as a repository's |
+| `GET /v1/admin/audit?before=&limit=` | `account_approved`, `account_disabled`, `account_enabled`, `account_renamed`, `email_added`, `email_verified`, `email_primary_changed`, `email_removed`, `commit_email_changed`, `two_factor_added`, `two_factor_removed`, `recovery_codes_regenerated`, `recovery_code_used`, `two_factor_reset`, `passkey_added`, `passkey_removed`, `passkey_clone_suspected`, `server_two_factor_requirement_changed`, `admin_granted`, `admin_revoked`, `owner_limits_changed`, `owner_frozen`, `owner_unfrozen`, `server_setup_completed`, `server_access_mode_changed`, `external_account_created`, `external_identity_linked`, `external_identity_unlinked`, `account_added_by_admin`, `account_confirmation_resent`, `server_invitation_created`, `server_invitation_revoked`, `server_invitation_used`, `announcement_created`, `announcement_deleted` and the `webhook_*` [webhook](webhooks.md) events, same page shape as a repository's |
 
 On the command line (server administrators; each listing is an aligned table with the name last):
 

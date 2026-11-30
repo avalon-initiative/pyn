@@ -244,8 +244,8 @@ absolute, or climbs above the workspace root, is refused. In a git repository li
 
 ## Settings
 
-`pyn config get|set|list` reads and writes settings (`pyn config init` runs the first-run prompt). For now there are five: `server`, `user` (the development
-identity), `repo` (`owner/name`, set by `pyn clone`) and `local_store` (`true` or `false`, see [the local store](#the-local-store)) and `editor` (see [the editor](#the-editor)). `--repo` or `PYN_REPO` beats the workspace's `repo`, so one
+`pyn config get|set|list` reads and writes settings (`pyn config init` runs the first-run prompt). For now there are six: `server`, `user` (the development
+identity), `repo` (`owner/name`, set by `pyn clone`), `local_store` (`true` or `false`, see [the local store](#the-local-store)), `editor` (see [the editor](#the-editor)) and `email` (the author email of [local commits](#local-commits), like git's `user.email`; an address, without a name or `<>`). `--repo` or `PYN_REPO` beats the workspace's `repo`, so one
 workspace can still reach another repository for a single command. Outside a workspace, repository commands need one of them. `set` writes the workspace's file by default and your user file with `--global`; `get` shows the effective value,
 or one layer with `--local` or `--global`. In a git repository the workspace layer is that repository's `.pyn/local_only/config.toml`. A `PYN_SERVER` or `--server` always wins, and `PYN_DIR` points at a `.pyn`
 folder kept somewhere else.
@@ -320,7 +320,10 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
 - `pyn commit` records one commit on the local branch in `store/` and publishes nothing: the commit is git-encoded with
   SHA-256 ids, so the id is the one the server will accept on push, and the blobs of the staged files go into the store.
   The output says the commit is local and not yet published. The author and committer are your account name with the
-  placeholder email `<name>@pyn.invalid` the server uses for an account without one.
+  `email` setting (the workspace's, else your user file's: `pyn config set email you@example.org`, `--global` for every
+  workspace), else the [commit email](access.md#your-commit-email) the server reports in `GET /v1/me` (your private commit
+  address unless you chose a verified one), else `<name>@pyn.invalid` (a server too old to report one). `--author` still
+  sets the author of one commit. `pyn push` keeps the author and committer the client wrote.
 - `pyn commit` commits an exclusive path without its lock and prints a note naming `pyn lock <path>` (decisions #1062,
   #300 item 5). Taking a lock needs the server, a lease can lapse while you work, and an exclusive path is published only
   by the account that holds a live lock, so the lock is checked when the commits are pushed. Shared paths need no lock.
@@ -421,7 +424,7 @@ nesting deeper than 1024 folders is refused.
 The user file is `~/.config/pyn/config.toml` (`$XDG_CONFIG_HOME/pyn/config.toml`, or `$PYN_CONFIG_DIR/config.toml`) and
 is read on every run. `PYN_CLI_CONFIG=/path/to/file.toml` makes the CLI read and write that TOML file instead; it is
 separate from the server's `PYN_CONFIG`, which names a policy file. The keys are the settings above (`server`, `user`,
-`repo`, `local_store`, `editor`). Sign-in tokens never go in it: `pyn login` keeps them in `credentials.toml`, and no prompt asks for a password
+`repo`, `local_store`, `editor`, `email`). Sign-in tokens never go in it: `pyn login` keeps them in `credentials.toml`, and no prompt asks for a password
 or token.
 
 The first time a command needs the server and none is set by a flag, `PYN_SERVER`, the workspace or a user file, and
