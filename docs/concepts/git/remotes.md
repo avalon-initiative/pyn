@@ -1,3 +1,9 @@
+---
+title: "Remotes"
+description: "Remotes on both homes: configuring and querying them, fetch, shallow repositories and partial clones."
+audience: user
+---
+
 # Remotes
 
 Part of [Git compatibility](../git-compatibility.md). Remotes on both homes: configuring and querying them, fetch, shallow repositories and partial clones.

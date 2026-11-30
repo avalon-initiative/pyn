@@ -27,7 +27,7 @@ help:
 	@echo "  make docker-build-cli  build the CLI image locally"
 	@echo "  make fmt           auto-format"
 	@echo "  make fmt-check     format check, no writes"
-	@echo "  make lint          clippy + docs link check + public-boundary and oracle-text checks"
+	@echo "  make lint          clippy + docs check + public-boundary and oracle-text checks"
 	@echo "  make boundary-check  fail on private references, secrets, or a git spawn in runtime source"
 	@echo "  make oracle-text-check  fail on tests that compare git's message text or branch on its version"
 	@echo "  make test-modules-check  fail on a tests/*.rs file its crate's one test binary (tests/it.rs) leaves out"
@@ -113,7 +113,7 @@ clippy:
 	cargo clippy --workspace --all-targets -- -D warnings
 
 lint: clippy
-	python3 scripts/check_links.py
+	python3 scripts/check_docs.py
 	python3 scripts/check_public_boundary.py
 	python3 scripts/check_oracle_text.py
 	python3 scripts/test_check_oracle_text.py
@@ -139,7 +139,7 @@ demo:
 	scripts/demo.sh
 
 docs-check:
-	python3 scripts/check_links.py
+	python3 scripts/check_docs.py
 
 boundary-check:
 	python3 scripts/check_public_boundary.py

@@ -1,3 +1,9 @@
+---
+title: "CLI JSON output"
+description: "The versioned JSON shapes `pyn --json` prints for editor and engine integrations."
+audience: user
+---
+
 # CLI JSON output
 
 `--json` turns the commands an editor or engine integration calls into one JSON document on standard output. It is a global

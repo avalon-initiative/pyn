@@ -1,3 +1,9 @@
+---
+title: "Browsing a repository"
+description: "The folder listing and repository summary behind a repository's landing page."
+audience: user
+---
+
 # Browsing a repository
 
 Two read-only routes feed a repository landing page: a folder listing and a summary. Both need `read`. Like the file list,

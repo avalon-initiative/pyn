@@ -1,3 +1,9 @@
+---
+title: "The .pyn/ folder"
+description: "The .pyn/ folder: policy, ignore rules, local config, state and staging in a workspace."
+audience: user
+---
+
 # The `.pyn/` folder
 
 Everything pyn keeps in a workspace lives in one folder at the workspace root, `.pyn/`, the way a git repository keeps
@@ -152,7 +158,7 @@ workspace stops tracking the path. `pyn diff --cached` shows it as a deleted fil
 changing one, only with the lock held, and the commit consumes the lock. `pyn update` removes a file the server deleted when the
 workspace has no changes to it, and reports it as skipped when it has. See [deleting a path](README.md#deleting-a-path).
 
-Exclusive files are different only where they are published (decision #1062). `pyn add` stages an exclusive path without
+Exclusive files are different only where they are published. `pyn add` stages an exclusive path without
 its lock and prints a note naming `pyn lock <path>`; the lock is what publishing needs. Lock, edit, commit stays the
 exclusive flow, and the commit releases the lock. Without the local store a commit goes straight to the server, so there it
 (and `commit -a`) still refuses an exclusive path you do not hold, naming `pyn lock <path>`; with the store the commit is
@@ -462,7 +468,7 @@ histories diverged, a merge commit as in git (`pyn pull --rebase` replays the lo
 `pyn push` uploads the blobs and publishes the local commits, merge commits included, in one request, after which none of
 them is unpublished. Details, output and the refusals are in
 [commits](commits.md#fetch-pull-and-push-with-a-local-store). Deletions and policy-file commits are pushed like any other
-commit. A merge commit is pushed too (issue #338): a descendant exclusive pointer is adopted without a lock, a shared
+commit. A merge commit is pushed too: a descendant exclusive pointer is adopted without a lock, a shared
 file is merged by content, and an exclusive path both sides changed needs the person's lock (see
 [merge commits in a push](commits.md#merge-commits-in-a-push)).
 

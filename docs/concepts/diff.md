@@ -1,3 +1,9 @@
+---
+title: "Diffs"
+description: "Line diffs between two revisions, context expansion and the lock state of each path."
+audience: user
+---
+
 # Diffs
 
 A diff shows what a commit or branch changes, line by line. The server builds it in house from the stored revisions (decision #30:

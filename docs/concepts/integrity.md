@@ -1,3 +1,9 @@
+---
+title: "Tamper-evident history"
+description: "Tamper-evident history: the frozen hash encoding, the chained audit log and pyn verify."
+audience: user
+---
+
 # Tamper-evident history
 
 Decision #65. Every revision carries a hash that covers its own fields and the hash of the previous revision of the same
