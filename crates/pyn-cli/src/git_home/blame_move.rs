@@ -8,7 +8,7 @@ use anyhow::Result;
 use pyn_gitwork::{Entry as TreeEntry, Pathspec};
 use pyn_object::{FileMode, ObjectId};
 
-use super::Board;
+use super::{Board, item, item_mut};
 
 struct Ent {
     s: usize,
@@ -29,19 +29,27 @@ struct Pick {
 type Lines = Vec<(usize, usize)>;
 
 impl Board<'_> {
+    /// The final file's text of lines `l..l + n`.
+    fn final_lines(&self, l: usize, n: usize) -> Option<&[u8]> {
+        let start = *self.final_off.get(l)?;
+        let end = *self.final_off.get(l.checked_add(n)?)?;
+        self.final_text.get(start..end)
+    }
+
+    /// Lines outside the final file score as empty, so they are never moved.
     fn score(&self, l: usize, n: usize) -> usize {
-        let text = &self.final_text[self.final_off[l]..self.final_off[l + n]];
+        let text = self.final_lines(l, n).unwrap_or_default();
         1 + text.iter().filter(|b| b.is_ascii_alphanumeric()).count()
     }
 
     /// Entries from per-line suspects; runs of different sources interleave, so each is followed by offset and piece.
     fn entries(&self, suspects: &[(usize, usize)]) -> Vec<Ent> {
         let mut out: Vec<Ent> = Vec::new();
-        let mut open: HashMap<(isize, u64), usize> = HashMap::new();
+        let mut open: HashMap<(usize, u64), usize> = HashMap::new();
         for &(s, l) in suspects {
-            let key = (l as isize - s as isize, self.piece[l]);
-            match open.get(&key) {
-                Some(&i) if out[i].s + out[i].n == s => out[i].n += 1,
+            let key = (l.wrapping_sub(s), self.piece.get(l).copied().unwrap_or(0));
+            match open.get(&key).and_then(|&i| out.get_mut(i)) {
+                Some(e) if e.s + e.n == s => e.n += 1,
                 _ => {
                     open.insert(key, out.len());
                     out.push(Ent {
@@ -77,7 +85,7 @@ impl Board<'_> {
 
     /// The longest-scoring run of the entry's lines found unchanged in `file`; a later run wins a tie.
     fn best_split(&self, e: &Ent, file: &[u8]) -> Option<Pick> {
-        let text = &self.final_text[self.final_off[e.l]..self.final_off[e.l + e.n]];
+        let text = self.final_lines(e.l, e.n)?;
         let mut ws = if self.settings.ignore_whitespace {
             pyn_diff::Ws::all()
         } else {
@@ -142,7 +150,9 @@ impl Board<'_> {
     fn blame_run(&mut self, into: &mut Vec<(usize, Lines)>, origin: usize, run: Lines) {
         let piece = self.fresh_piece();
         for &(_, l) in &run {
-            self.piece[l] = piece;
+            if let Some(p) = self.piece.get_mut(l) {
+                *p = piece;
+            }
         }
         match into.iter_mut().find(|(o, _)| *o == origin) {
             Some((_, lines)) => lines.extend(run),
@@ -157,7 +167,7 @@ impl Board<'_> {
         found: &[Option<usize>],
     ) -> Result<()> {
         let (mv, cp) = (self.settings.move_score, self.settings.copy_score);
-        let suspects = std::mem::take(&mut self.origins[o].suspects);
+        let suspects = std::mem::take(&mut item_mut(&mut self.origins, o)?.suspects);
         let mut ents = self.entries(&suspects);
         let mut small = Vec::new();
         let mut blamed: Vec<(usize, Lines)> = Vec::new();
@@ -180,10 +190,11 @@ impl Board<'_> {
                 if ents.is_empty() {
                     break;
                 }
-                self.find_copy(o, parent, found[i], &mut ents, &mut small, &mut blamed)?;
+                let porigin = found.get(i).copied().flatten();
+                self.find_copy(o, parent, porigin, &mut ents, &mut small, &mut blamed)?;
             }
         }
-        self.origins[o].suspects = small
+        item_mut(&mut self.origins, o)?.suspects = small
             .iter()
             .chain(&ents)
             .flat_map(|e| (0..e.n).map(move |i| (e.s + i, e.l + i)))
@@ -234,8 +245,11 @@ impl Board<'_> {
         blamed: &mut Vec<(usize, Lines)>,
     ) -> Result<()> {
         let level = self.settings.copy_level;
-        let skip = porigin.map(|p| self.origins[p].path.clone());
-        let harder = level >= 3 || (level == 2 && skip.as_ref() != Some(&self.origins[o].path));
+        let skip = porigin
+            .map(|p| item(&self.origins, p).map(|x| x.path.clone()))
+            .transpose()?;
+        let harder =
+            level >= 3 || (level == 2 && skip.as_ref() != Some(&item(&self.origins, o)?.path));
         let sources: Vec<(Vec<u8>, TreeEntry)> = self
             .copy_sources(o, parent, harder)?
             .into_iter()
@@ -246,7 +260,10 @@ impl Board<'_> {
             .iter()
             .map(|(path, src)| self.origin(*parent, path, src.id, src.mode))
             .collect();
-        let resident: Vec<bool> = origins.iter().map(|o| self.origins[*o].loaded).collect();
+        let resident: Vec<bool> = origins
+            .iter()
+            .map(|o| self.origins.get(*o).is_some_and(|x| x.loaded))
+            .collect();
         let mut work = std::mem::take(ents);
         while !work.is_empty() {
             self.filter_small(small, &mut work, self.settings.copy_score);
@@ -266,9 +283,8 @@ impl Board<'_> {
             }
             let mut next = Vec::new();
             for (e, best) in work.into_iter().zip(picks) {
-                match best {
-                    Some((pick, i)) if pick.score > self.settings.copy_score => {
-                        let po = origins[i];
+                match best.and_then(|(pick, i)| Some((pick, *origins.get(i)?))) {
+                    Some((pick, po)) if pick.score > self.settings.copy_score => {
                         let (run, rest) = Self::cut(&e, pick);
                         self.blame_run(blamed, po, run);
                         next.extend(rest);
@@ -277,9 +293,12 @@ impl Board<'_> {
                 }
             }
             // git frees a candidate's origin, and so its file, unless lines were blamed on it
-            for (i, o) in origins.iter().enumerate() {
-                if !resident[i] && !blamed.iter().any(|(b, _)| b == o) {
-                    self.origins[*o].loaded = false;
+            for (o, resident) in origins.iter().zip(&resident) {
+                if !resident
+                    && !blamed.iter().any(|(b, _)| b == o)
+                    && let Some(x) = self.origins.get_mut(*o)
+                {
+                    x.loaded = false;
                 }
             }
             work = next;
@@ -299,7 +318,7 @@ impl Board<'_> {
             let old = self.git.repo.flatten(Some(&ptree), &Pathspec::default())?;
             return Ok(old.into_iter().collect());
         }
-        let commit = self.origins[o].commit;
+        let commit = item(&self.origins, o)?.commit;
         if let Some((f, fake)) = &self.fake
             && *f == commit
         {

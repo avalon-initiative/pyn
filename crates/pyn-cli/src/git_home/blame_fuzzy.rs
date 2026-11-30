@@ -13,11 +13,10 @@ fn is_space(c: u8) -> bool {
 pub(super) fn fingerprint(line: &[u8]) -> Fingerprint {
     let mut map = Fingerprint::new();
     let mut previous = 0u16;
-    for p in 0..=line.len() {
-        let c = if p == line.len() || is_space(line[p]) {
-            0
-        } else {
-            u16::from(line[p].to_ascii_lowercase())
+    for byte in line.iter().map(Some).chain(std::iter::once(None)) {
+        let c = match byte {
+            Some(&b) if !is_space(b) => u16::from(b.to_ascii_lowercase()),
+            _ => 0,
         };
         let pair = previous | (c << 8);
         previous = c;
@@ -53,6 +52,19 @@ fn subtract(a: &mut Fingerprint, b: &Fingerprint) {
 const NOTHING_MATCHES: i64 = -2;
 const NOT_CALCULATED: i64 = -1;
 
+fn index(i: i64) -> Option<usize> {
+    usize::try_from(i).ok()
+}
+
+fn read(row: &[i64], i: i64) -> Option<i64> {
+    row.get(index(i)?).copied()
+}
+
+fn write(row: &mut [i64], i: i64, value: i64) -> Option<()> {
+    *row.get_mut(index(i)?)? = value;
+    Some(())
+}
+
 /// Maps a line of the target chunk onto the parent chunk by position, centring on the middle of its span.
 struct Mapping {
     destination_start: i64,
@@ -62,9 +74,9 @@ struct Mapping {
 }
 
 impl Mapping {
-    fn map(&self, line: i64) -> i64 {
-        ((line - self.source_start) * 2 + 1) * self.destination_length / (self.source_length * 2)
-            + self.destination_start
+    fn map(&self, line: i64) -> Option<i64> {
+        let scaled = ((line - self.source_start) * 2 + 1) * self.destination_length;
+        Some(scaled.checked_div(self.source_length * 2)? + self.destination_start)
     }
 }
 
@@ -81,9 +93,10 @@ struct Rows<'a> {
     result: &'a mut [i64],
 }
 
+/// A step returns `None` on an index outside its rows, so the caller falls back to the whole-file scan.
 impl Matcher {
-    fn slot(&self, line_a: i64, local_b: i64, closest_a: i64) -> usize {
-        (line_a - closest_a + self.max_a + local_b * (self.max_a * 2 + 1)) as usize
+    fn slot(&self, line_a: i64, local_b: i64, closest_a: i64) -> i64 {
+        line_a - closest_a + self.max_a + local_b * (self.max_a * 2 + 1)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -96,22 +109,23 @@ impl Matcher {
         fa: &[Fingerprint],
         fb: &[Fingerprint],
         rows: &mut Rows,
-    ) {
-        if rows.certainties[local_b as usize] != NOT_CALCULATED {
-            return;
+    ) -> Option<()> {
+        if read(rows.certainties, local_b)? != NOT_CALCULATED {
+            return Some(());
         }
-        let closest = self.mapping.map(local_b + start_b) - start_a;
+        let closest = self.mapping.map(local_b + start_b)? - start_a;
         let search_start = (closest - self.max_a).max(0);
         let search_end = (closest + self.max_a + 1).min(length_a);
         let (mut best, mut second) = (0, 0);
         let (mut best_at, mut second_at) = (0, 0);
+        let target = fb.get(index(local_b)?)?;
         for i in search_start..search_end {
             let at = self.slot(i, local_b, closest);
-            if rows.similarities[at] == -1 {
-                rows.similarities[at] = similarity(&fb[local_b as usize], &fa[i as usize])
-                    * (1000 - (i - closest).abs());
+            if read(rows.similarities, at)? == -1 {
+                let score = similarity(target, fa.get(index(i)?)?) * (1000 - (i - closest).abs());
+                write(rows.similarities, at, score)?;
             }
-            let s = rows.similarities[at];
+            let s = read(rows.similarities, at)?;
             if s > best {
                 second = best;
                 second_at = best_at;
@@ -122,14 +136,13 @@ impl Matcher {
                 second_at = i;
             }
         }
-        let b = local_b as usize;
         if best == 0 {
-            rows.certainties[b] = NOTHING_MATCHES;
-            rows.result[b] = -1;
+            write(rows.certainties, local_b, NOTHING_MATCHES)?;
+            write(rows.result, local_b, -1)
         } else {
-            rows.certainties[b] = best * 2 - second;
-            rows.result[b] = start_a + best_at;
-            rows.second_best[b] = start_a + second_at;
+            write(rows.certainties, local_b, best * 2 - second)?;
+            write(rows.result, local_b, start_a + best_at)?;
+            write(rows.second_best, local_b, start_a + second_at)
         }
     }
 
@@ -144,46 +157,45 @@ impl Matcher {
         fa: &mut [Fingerprint],
         fb: &[Fingerprint],
         rows: &mut Rows,
-    ) {
+    ) -> Option<()> {
         let (mut most_local_b, mut most_certainty) = (-1i64, -1i64);
         for i in 0..length_b {
-            self.best_matches(start_a, length_a, start_b, i, fa, fb, rows);
-            if rows.certainties[i as usize] > most_certainty {
-                most_certainty = rows.certainties[i as usize];
+            self.best_matches(start_a, length_a, start_b, i, fa, fb, rows)?;
+            let certainty = read(rows.certainties, i)?;
+            if certainty > most_certainty {
+                most_certainty = certainty;
                 most_local_b = i;
             }
         }
         if most_local_b == -1 {
-            return;
+            return Some(());
         }
-        let most_a = rows.result[most_local_b as usize];
-        let fb_most = fb[most_local_b as usize].clone();
-        subtract(&mut fa[(most_a - start_a) as usize], &fb_most);
+        let most_a = read(rows.result, most_local_b)?;
+        let fb_most = fb.get(index(most_local_b)?)?;
+        subtract(fa.get_mut(index(most_a - start_a)?)?, fb_most);
 
         let invalidate_min = (most_local_b - self.max_b).max(0);
         let invalidate_max = (most_local_b + self.max_b + 1).min(length_b);
         for i in invalidate_min..invalidate_max {
-            let closest = self.mapping.map(i + start_b) - start_a;
+            let closest = self.mapping.map(i + start_b)? - start_a;
             if (most_a - start_a - closest).abs() > self.max_a {
                 continue;
             }
             let at = self.slot(most_a - start_a, i, closest);
-            rows.similarities[at] = -1;
+            write(rows.similarities, at, -1)?;
         }
         for i in (invalidate_min..most_local_b).rev() {
-            let u = i as usize;
-            if rows.certainties[u] >= 0
-                && (rows.result[u] >= most_a || rows.second_best[u] >= most_a)
+            if read(rows.certainties, i)? >= 0
+                && (read(rows.result, i)? >= most_a || read(rows.second_best, i)? >= most_a)
             {
-                rows.certainties[u] = NOT_CALCULATED;
+                write(rows.certainties, i, NOT_CALCULATED)?;
             }
         }
         for i in most_local_b + 1..invalidate_max {
-            let u = i as usize;
-            if rows.certainties[u] >= 0
-                && (rows.result[u] <= most_a || rows.second_best[u] <= most_a)
+            if read(rows.certainties, i)? >= 0
+                && (read(rows.result, i)? <= most_a || read(rows.second_best, i)? <= most_a)
             {
-                rows.certainties[u] = NOT_CALCULATED;
+                write(rows.certainties, i, NOT_CALCULATED)?;
             }
         }
 
@@ -196,27 +208,28 @@ impl Matcher {
                 fa,
                 fb,
                 rows,
-            );
+            )?;
         }
         if most_local_b + 1 < length_b {
-            let offset_b = most_local_b + 1;
-            let width = (self.max_a * 2 + 1) as usize;
+            let offset_b = index(most_local_b + 1)?;
+            let width = index(self.max_a * 2 + 1)?;
             let mut tail = Rows {
-                similarities: &mut rows.similarities[offset_b as usize * width..],
-                certainties: &mut rows.certainties[offset_b as usize..],
-                second_best: &mut rows.second_best[offset_b as usize..],
-                result: &mut rows.result[offset_b as usize..],
+                similarities: rows.similarities.get_mut(offset_b.checked_mul(width)?..)?,
+                certainties: rows.certainties.get_mut(offset_b..)?,
+                second_best: rows.second_best.get_mut(offset_b..)?,
+                result: rows.result.get_mut(offset_b..)?,
             };
             self.recurse(
                 most_a,
-                start_b + offset_b,
+                start_b + most_local_b + 1,
                 length_a + start_a - most_a,
-                length_b + start_b - (start_b + offset_b),
-                &mut fa[(most_a - start_a) as usize..],
-                &fb[offset_b as usize..],
+                length_b - most_local_b - 1,
+                fa.get_mut(index(most_a - start_a)?..)?,
+                fb.get(offset_b..)?,
                 &mut tail,
-            );
+            )?;
         }
+        Some(())
     }
 }
 
@@ -230,7 +243,7 @@ fn fuzzy_find(
     parent_len: i64,
 ) -> Option<Vec<i64>> {
     let (start_a, length_a, start_b, length_b) = (parent_slno, parent_len, tlno, same - tlno);
-    if length_a <= 0 {
+    if length_a <= 0 || length_b < 0 {
         return None;
     }
     let max_a = 10.min(length_a - 1);
@@ -245,8 +258,8 @@ fn fuzzy_find(
             source_length: length_b,
         },
     };
-    let n = length_b as usize;
-    let mut similarities = vec![-1i64; n * (max_a * 2 + 1) as usize];
+    let n = index(length_b)?;
+    let mut similarities = vec![-1i64; n.checked_mul(index(max_a * 2 + 1)?)?];
     let mut certainties = vec![NOT_CALCULATED; n];
     let mut second_best = vec![-1i64; n];
     let mut result = vec![-1i64; n];
@@ -261,28 +274,32 @@ fn fuzzy_find(
         start_b,
         length_a,
         length_b,
-        &mut parent[start_a as usize..],
-        &target[start_b as usize..],
+        parent.get_mut(index(start_a)?..)?,
+        target.get(index(start_b)?..)?,
         &mut rows,
-    );
+    )?;
     Some(result)
 }
 
 /// The parent line most similar to target line `t_idx` over the whole parent file, if one is similar enough.
-fn scan_parent_range(parent: &[Fingerprint], target: &[Fingerprint], t_idx: i64) -> i64 {
+fn scan_parent_range(
+    parent: &[Fingerprint],
+    target: &[Fingerprint],
+    t_idx: usize,
+) -> Option<usize> {
+    let line = target.get(t_idx)?;
     let mut best_sim = 10;
-    let mut best_idx = -1i64;
+    let mut best_idx: Option<usize> = None;
     for (p_idx, fp) in parent.iter().enumerate() {
-        let p_idx = p_idx as i64;
-        let sim = similarity(&target[t_idx as usize], fp);
+        let sim = similarity(line, fp);
         if sim < best_sim {
             continue;
         }
-        if sim == best_sim && best_idx != -1 && (best_idx - t_idx).abs() < (p_idx - t_idx).abs() {
+        if sim == best_sim && best_idx.is_some_and(|b| b.abs_diff(t_idx) < p_idx.abs_diff(t_idx)) {
             continue;
         }
         best_sim = sim;
-        best_idx = p_idx;
+        best_idx = Some(p_idx);
     }
     best_idx
 }
@@ -296,21 +313,24 @@ pub(super) fn guess_line_blames(
     same: usize,
     parent_len: usize,
 ) -> Vec<Option<usize>> {
-    let fuzzy = fuzzy_find(
-        parent,
-        target,
-        tlno as i64,
-        parent_slno as i64,
-        same as i64,
-        parent_len as i64,
-    );
-    (0..same - tlno)
+    let as_i64 = |n: usize| i64::try_from(n).ok();
+    let fuzzy = (|| {
+        fuzzy_find(
+            parent,
+            target,
+            as_i64(tlno)?,
+            as_i64(parent_slno)?,
+            as_i64(same)?,
+            as_i64(parent_len)?,
+        )
+    })();
+    (0..same.saturating_sub(tlno))
         .map(|i| {
-            let best = match &fuzzy {
-                Some(m) if m[i] >= 0 => m[i],
-                _ => scan_parent_range(parent, target, (tlno + i) as i64),
-            };
-            (best >= 0).then_some(best as usize)
+            let guessed = fuzzy
+                .as_ref()
+                .and_then(|m| m.get(i))
+                .and_then(|&b| index(b));
+            guessed.or_else(|| scan_parent_range(parent, target, tlno.checked_add(i)?))
         })
         .collect()
 }
@@ -324,5 +344,20 @@ mod tests {
         let (a, b) = (fingerprint(b"cat mat"), fingerprint(b"father rather"));
         assert_eq!(similarity(&a, &b), 2);
         assert_eq!(similarity(&fingerprint(b"tim"), &fingerprint(b"mit")), 0);
+    }
+
+    #[test]
+    fn ranges_past_the_lines_fall_back_instead_of_panicking() {
+        let mut parent = fingerprints(&[b"alpha beta".as_slice(), b"gamma delta"]);
+        let target = fingerprints(&[b"alpha beta!".as_slice()]);
+        assert_eq!(
+            guess_line_blames(&mut parent, &target, 0, 5, 1, 2),
+            vec![Some(0)]
+        );
+        assert_eq!(
+            guess_line_blames(&mut parent, &target, 3, 0, 5, 2),
+            vec![None, None]
+        );
+        assert!(guess_line_blames(&mut parent, &target, 2, 0, 1, 2).is_empty());
     }
 }

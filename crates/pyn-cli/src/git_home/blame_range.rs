@@ -14,20 +14,17 @@ pub(super) enum RangeError {
 /// `strtol` for a base-10 number: the value and how many bytes it used (0 when there is no number).
 fn strtol(text: &str) -> (i64, usize) {
     let bytes = text.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-        i += 1;
-    }
+    let mut i = bytes.iter().take_while(|b| b.is_ascii_whitespace()).count();
     let negative = bytes.get(i) == Some(&b'-');
     if matches!(bytes.get(i), Some(b'+' | b'-')) {
         i += 1;
     }
     let digits = i;
     let mut value: i64 = 0;
-    while i < bytes.len() && bytes[i].is_ascii_digit() {
-        value = value
-            .saturating_mul(10)
-            .saturating_add(i64::from(bytes[i] - b'0'));
+    while let Some(&b) = bytes.get(i)
+        && b.is_ascii_digit()
+    {
+        value = value.saturating_mul(10).saturating_add(i64::from(b - b'0'));
         i += 1;
     }
     if i == digits {
@@ -42,8 +39,10 @@ fn parse_loc<'a>(
     begin: i64,
     ret: &mut i64,
 ) -> Result<&'a str, RangeError> {
-    if begin >= 1 && (spec.starts_with('+') || spec.starts_with('-')) {
-        let (num, used) = strtol(&spec[1..]);
+    if begin >= 1
+        && let Some(offset) = spec.strip_prefix('+').or_else(|| spec.strip_prefix('-'))
+    {
+        let (num, used) = strtol(offset);
         if used == 0 {
             return Ok(spec);
         }
@@ -52,11 +51,11 @@ fn parse_loc<'a>(
         }
         let num = if spec.starts_with('-') { -num } else { num };
         *ret = match num {
-            n if n > 0 => begin + n - 2,
-            n if begin + n > 0 => begin + n,
+            n if n > 0 => begin.saturating_add(n).saturating_sub(2),
+            n if begin.saturating_add(n) > 0 => begin.saturating_add(n),
             _ => 1,
         };
-        return Ok(&spec[1 + used..]);
+        return Ok(offset.get(used..).unwrap_or_default());
     }
     let (num, used) = strtol(spec);
     if used > 0 {
@@ -64,7 +63,7 @@ fn parse_loc<'a>(
             return Err(RangeError::Fatal(format!("-L invalid line number: {num}")));
         }
         *ret = num;
-        return Ok(&spec[used..]);
+        return Ok(spec.get(used..).unwrap_or_default());
     }
     let (mut begin, mut spec) = (begin, spec);
     if begin < 0 {
@@ -80,16 +79,17 @@ fn parse_loc<'a>(
     }
     let bytes = spec.as_bytes();
     let mut end = 1;
-    while end < bytes.len() && bytes[end] != b'/' {
-        if bytes[end] == b'\\' {
+    while let Some(&b) = bytes.get(end)
+        && b != b'/'
+    {
+        if b == b'\\' {
             end += 1;
         }
         end += 1;
     }
-    if end >= bytes.len() {
+    let (Some(pattern), Some(rest)) = (spec.get(1..end), spec.get(end + 1..)) else {
         return Ok(spec);
-    }
-    let pattern = &spec[1..end];
+    };
     let regex = compile(pattern, Syntax::Basic, false).map_err(|e| {
         RangeError::Fatal(format!(
             "-L parameter '{pattern}' starting at line {begin}: {e}"
@@ -103,13 +103,18 @@ fn parse_loc<'a>(
         .find(|(_, line)| regex.is_match(line.strip_suffix(b"\n").unwrap_or(line)));
     match found {
         Some((at, _)) => {
-            *ret = at as i64 + 1;
-            Ok(&spec[end + 1..])
+            *ret = line_number(at);
+            Ok(rest)
         }
         None => Err(RangeError::Fatal(format!(
             "-L parameter '{pattern}' starting at line {begin}: No match"
         ))),
     }
+}
+
+/// The 1-based number of the line at index `at`.
+fn line_number(at: usize) -> i64 {
+    i64::try_from(at).map_or(i64::MAX, |n| n.saturating_add(1))
 }
 
 /// Whether a line (without its newline) starts a function; `None` for a built-in driver that is not ported.
@@ -126,7 +131,7 @@ fn parse_funcname(
         Some(rest) => (1, rest),
         None => (anchor, arg),
     };
-    let body = &rest[1..];
+    let body = rest.strip_prefix(':').unwrap_or(rest);
     let pattern = body.split(':').next().unwrap_or_default();
     if pattern.is_empty() {
         return Err(RangeError::Usage);
@@ -158,7 +163,7 @@ fn parse_funcname(
         .skip(begin + 1)
         .find(|(_, line)| is_func(&plain(line)))
         .map_or(lines.len(), |(at, _)| at);
-    Ok((begin as i64 + 1, end as i64))
+    Ok((line_number(begin), i64::try_from(end).unwrap_or(i64::MAX)))
 }
 
 /// The 1-based `(begin, end)` of `arg`, where 0 means open on that side; `anchor` is where a regex search starts.
@@ -168,7 +173,7 @@ pub(super) fn parse(
     anchor: i64,
     funcs: FuncLines<'_>,
 ) -> Result<(i64, i64), RangeError> {
-    let count = lines.len() as i64;
+    let count = i64::try_from(lines.len()).unwrap_or(i64::MAX);
     let anchor = anchor.clamp(1, count + 1);
     if arg.starts_with(':') || arg.starts_with("^:") {
         return parse_funcname(arg, lines, anchor, funcs);
@@ -176,7 +181,7 @@ pub(super) fn parse(
     let (mut begin, mut end) = (0, 0);
     let mut rest = parse_loc(arg, lines, -anchor, &mut begin)?;
     if let Some(after) = rest.strip_prefix(',') {
-        rest = parse_loc(after, lines, begin + 1, &mut end)?;
+        rest = parse_loc(after, lines, begin.saturating_add(1), &mut end)?;
     }
     if !rest.is_empty() {
         return Err(RangeError::Usage);
@@ -239,6 +244,14 @@ mod tests {
             parse(":main", &text(), 1, Some(&|_| true)),
             Err(RangeError::Fatal(_))
         ));
+    }
+
+    #[test]
+    fn huge_line_numbers_saturate_instead_of_overflowing() {
+        let max = i64::MAX;
+        assert!(range(&format!("{max},+1")).is_some());
+        assert!(range(&format!("{max},+{max}")).is_some());
+        assert_eq!(range("99999999999999999999999,-5"), Some((max - 5, max)));
     }
 
     #[test]

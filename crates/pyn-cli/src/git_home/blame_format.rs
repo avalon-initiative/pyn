@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use pyn_object::{ObjectId, Signature};
 
 use super::GitHome;
@@ -112,16 +112,37 @@ fn pad(out: &mut Vec<u8>, count: usize) {
 }
 
 impl Layout<'_> {
-    fn info(&self, e: &Entry) -> &Info {
-        &self.infos[&self.origins[e.origin].commit]
+    fn origin(&self, e: &Entry) -> Result<&Origin> {
+        self.origins
+            .get(e.origin)
+            .ok_or_else(|| anyhow!("blame origin {} out of range", e.origin))
+    }
+
+    fn info(&self, e: &Entry) -> Result<&Info> {
+        let commit = self.origin(e)?.commit;
+        self.infos
+            .get(&commit)
+            .ok_or_else(|| anyhow!("no details for commit {}", commit.to_hex()))
+    }
+
+    fn line(&self, lno: usize) -> Result<&[u8]> {
+        self.lines
+            .get(lno)
+            .copied()
+            .ok_or_else(|| anyhow!("blame line {lno} out of range"))
     }
 
     /// Letters and digits in the entry's lines, plus one.
-    fn score(&self, e: &Entry) -> usize {
-        1 + self.lines[e.lno..e.lno + e.count]
+    fn score(&self, e: &Entry) -> Result<usize> {
+        let lines = e
+            .lno
+            .checked_add(e.count)
+            .and_then(|end| self.lines.get(e.lno..end))
+            .ok_or_else(|| anyhow!("blame lines {} to {} out of range", e.lno, e.count))?;
+        Ok(1 + lines
             .iter()
             .map(|l| l.iter().filter(|b| b.is_ascii_alphanumeric()).count())
-            .sum::<usize>()
+            .sum::<usize>())
     }
 
     fn time(&self, who: &Signature) -> String {
@@ -149,45 +170,47 @@ impl Layout<'_> {
     }
 
     /// `--incremental`: each entry as the walk settles it, a commit's details only the first time.
-    pub fn incremental(&self, entries: &[Entry]) -> Vec<u8> {
+    pub fn incremental(&self, entries: &[Entry]) -> Result<Vec<u8>> {
         let mut out = Vec::new();
         let mut shown = HashSet::new();
         let all: HashSet<ObjectId> = self.origins.iter().map(|o| o.commit).collect();
         for e in entries {
-            let hex = self.origins[e.origin].commit.to_hex();
+            let hex = self.origin(e)?.commit.to_hex();
             out.extend_from_slice(
                 format!("{hex} {} {} {}\n", e.s_lno + 1, e.lno + 1, e.count).as_bytes(),
             );
-            self.details(e, &mut shown, &all, false, &mut out);
+            self.details(e, &mut shown, &all, false, &mut out)?;
         }
-        out
+        Ok(out)
     }
 
     pub fn render(&self, entries: &[Entry]) -> Result<Vec<u8>> {
         let mut out = Vec::new();
         if self.flags.porcelain {
-            self.porcelain(entries, &mut out);
+            self.porcelain(entries, &mut out)?;
         } else {
             self.columns(entries, &mut out)?;
         }
         Ok(out)
     }
 
-    fn line_text(&self, out: &mut Vec<u8>, lno: usize) {
-        out.extend_from_slice(self.lines[lno]);
-        if !self.lines[lno].ends_with(b"\n") {
+    fn line_text(&self, out: &mut Vec<u8>, lno: usize) -> Result<()> {
+        let line = self.line(lno)?;
+        out.extend_from_slice(line);
+        if !line.ends_with(b"\n") {
             out.push(b'\n');
         }
+        Ok(())
     }
 
     /// A repeated line of an entry takes the repeated-line color, else the age color; annotate output has none.
-    fn line_color(&self, e: &Entry, i: usize) -> Option<&str> {
+    fn line_color(&self, info: &Info, i: usize) -> Option<&str> {
         if self.flags.annotate {
             return None;
         }
         match &self.color.repeated {
             Some(c) if i > 0 => Some(c),
-            _ => self.color.heat(self.info(e).author.time),
+            _ => self.color.heat(info.author.time),
         }
     }
 
@@ -199,14 +222,14 @@ impl Layout<'_> {
         let abbreviations = self.git.repo.abbreviations(None)?;
         let mut auto = self.git.repo.abbreviation_len(None)?;
         for e in entries {
-            let o = &self.origins[e.origin];
+            let o = self.origin(e)?;
             auto = auto.max(abbreviations.short(&o.commit).len());
             if o.path != self.path {
                 show_name = true;
             }
             longest_file = longest_file.max(o.path.len());
             if seen.insert(o.commit) {
-                let who = &self.info(e).author;
+                let who = &self.info(e)?.author;
                 longest_author = longest_author.max(str_width(&self.name_of(who)));
             }
             longest_src = longest_src.max(e.s_lno + e.count);
@@ -214,18 +237,19 @@ impl Layout<'_> {
         }
         let hex_len = self.git.algorithm().digest_len() * 2;
         let abbrev_len = self.abbrev.unwrap_or(auto + 1);
-        let score_digits = entries
-            .iter()
-            .map(|e| decimal_width(self.score(e)))
-            .max()
-            .unwrap_or(1);
+        let mut score_digits = 1;
+        if self.flags.score_debug {
+            for e in entries {
+                score_digits = score_digits.max(decimal_width(self.score(e)?));
+            }
+        }
         let (orig_digits, digits) = (decimal_width(longest_src), decimal_width(longest_dst));
         for e in entries {
-            let o = &self.origins[e.origin];
-            let info = self.info(e);
+            let o = self.origin(e)?;
+            let info = self.info(e)?;
             let hex = o.commit.to_hex();
             for i in 0..e.count {
-                let color = self.line_color(e, i);
+                let color = self.line_color(info, i);
                 if let Some(c) = color {
                     out.extend_from_slice(c.as_bytes());
                 }
@@ -239,27 +263,28 @@ impl Layout<'_> {
                     if self.flags.blank_boundary {
                         shown = " ".repeat(hex.len());
                     } else if !self.flags.annotate {
-                        length -= 1;
+                        length = length.saturating_sub(1);
                         out.push(b'^');
                     }
                 }
                 if self.flags.mark_unblamable && e.unblamable {
-                    length -= 1;
+                    length = length.saturating_sub(1);
                     out.push(b'*');
                 }
                 if self.flags.mark_ignored && e.ignored {
-                    length -= 1;
+                    length = length.saturating_sub(1);
                     out.push(b'?');
                 }
-                out.extend_from_slice(&shown.as_bytes()[..length.min(shown.len())]);
+                let shown = shown.as_bytes();
+                out.extend_from_slice(shown.get(..length).unwrap_or(shown));
                 let lno = e.lno + i;
                 let name = self.name_of(&info.author);
                 if self.flags.score_debug && !self.flags.annotate {
                     out.extend_from_slice(
                         format!(
                             " {:>score_digits$} {:02}",
-                            self.score(e),
-                            self.refs[e.origin]
+                            self.score(e)?,
+                            self.refs.get(e.origin).copied().unwrap_or(0)
                         )
                         .as_bytes(),
                     );
@@ -278,7 +303,7 @@ impl Layout<'_> {
                         let mut p = o.path.clone();
                         p.truncate(longest_file);
                         out.extend_from_slice(&p);
-                        pad(out, longest_file - p.len());
+                        pad(out, longest_file.saturating_sub(p.len()));
                     }
                     if self.flags.show_number {
                         out.extend_from_slice(
@@ -288,7 +313,7 @@ impl Layout<'_> {
                     if !self.flags.no_author {
                         out.extend_from_slice(b" (");
                         out.extend_from_slice(&name);
-                        pad(out, longest_author - str_width(&name));
+                        pad(out, longest_author.saturating_sub(str_width(&name)));
                         out.extend_from_slice(
                             format!(" {:>10}", self.time(&info.author)).as_bytes(),
                         );
@@ -298,7 +323,7 @@ impl Layout<'_> {
                 if color.is_some() {
                     out.extend_from_slice(crate::diff_color::RESET.as_bytes());
                 }
-                self.line_text(out, lno);
+                self.line_text(out, lno)?;
             }
         }
         Ok(())
@@ -311,9 +336,9 @@ impl Layout<'_> {
         more: &HashSet<ObjectId>,
         repeat: bool,
         out: &mut Vec<u8>,
-    ) {
-        let o = &self.origins[e.origin];
-        let info = self.info(e);
+    ) -> Result<()> {
+        let o = self.origin(e)?;
+        let info = self.info(e)?;
         let first = repeat || shown.insert(o.commit);
         if first {
             let push = |out: &mut Vec<u8>, key: &str, value: &[u8]| {
@@ -354,8 +379,7 @@ impl Layout<'_> {
             }
         }
         if first || more.contains(&o.commit) {
-            if let Some(p) = o.previous {
-                let prev = &self.origins[p];
+            if let Some(prev) = o.previous.and_then(|p| self.origins.get(p)) {
                 out.extend_from_slice(
                     format!(
                         "previous {} {}\n",
@@ -367,6 +391,7 @@ impl Layout<'_> {
             }
             out.extend_from_slice(format!("filename {}\n", quote(self.git, &o.path)).as_bytes());
         }
+        Ok(())
     }
 
     fn per_line(&self, e: &Entry, out: &mut Vec<u8>) {
@@ -378,7 +403,7 @@ impl Layout<'_> {
         }
     }
 
-    fn porcelain(&self, entries: &[Entry], out: &mut Vec<u8>) {
+    fn porcelain(&self, entries: &[Entry], out: &mut Vec<u8>) -> Result<()> {
         let mut guilty: HashMap<ObjectId, usize> = HashMap::new();
         for o in self.origins.iter().filter(|o| o.guilty) {
             *guilty.entry(o.commit).or_insert(0) += 1;
@@ -390,27 +415,27 @@ impl Layout<'_> {
             .collect();
         let mut shown = HashSet::new();
         for e in entries {
-            let o = &self.origins[e.origin];
-            let hex = o.commit.to_hex();
+            let hex = self.origin(e)?.commit.to_hex();
             for i in 0..e.count {
                 if i == 0 {
                     out.extend_from_slice(
                         format!("{hex} {} {} {}\n", e.s_lno + 1, e.lno + 1, e.count).as_bytes(),
                     );
-                    self.details(e, &mut shown, &more, self.flags.line_porcelain, out);
+                    self.details(e, &mut shown, &more, self.flags.line_porcelain, out)?;
                     self.per_line(e, out);
                 } else {
                     out.extend_from_slice(
                         format!("{hex} {} {}\n", e.s_lno + 1 + i, e.lno + 1 + i).as_bytes(),
                     );
                     if self.flags.line_porcelain {
-                        self.details(e, &mut shown, &more, true, out);
+                        self.details(e, &mut shown, &more, true, out)?;
                     }
                     self.per_line(e, out);
                 }
                 out.push(b'\t');
-                self.line_text(out, e.lno + i);
+                self.line_text(out, e.lno + i)?;
             }
         }
+        Ok(())
     }
 }
