@@ -531,7 +531,7 @@ enum Editing {
     /// Rename or move files and folders; on a pyn server the move is staged as a deletion and an addition.
     Mv(mv_plan::MvArgs),
     /// Commit the staged changes as one unit of work (or the named paths as they are). On a pyn server the commit is local
-    /// until `pyn push` (a `--no-local-store` workspace publishes at once); publishing releases their locks.
+    /// until `pyn push`, except that the path form and a `--no-local-store` workspace publish at once; publishing releases their locks.
     Commit {
         /// Commit only these paths, as they are on disk, instead of the staged changes.
         paths: Vec<String>,
@@ -3050,7 +3050,7 @@ fn run(cli: Cli) -> Result<()> {
             };
             let r = backend
                 .commit_changeset(&body)
-                .map_err(|e| behind_hint(e, true))?;
+                .map_err(|e| path_commit_hint(e, Some(w)))?;
             let mut done = Vec::new();
             for (rev, (path, hash, file_mode)) in r.revisions.iter().zip(&hashes) {
                 sync::after_commit(&backend, w, path, rev.id, hash, *file_mode)?;
@@ -3103,7 +3103,7 @@ fn run(cli: Cli) -> Result<()> {
             };
             let r = backend
                 .commit_file(&body)
-                .map_err(|e| behind_hint(e, ws.is_some()))?;
+                .map_err(|e| path_commit_hint(e, ws.as_ref()))?;
             if let Some(w) = &ws {
                 sync::after_commit(&backend, w, &path, r.id, &hash, file_mode)?;
                 staging::Index::forget(w, std::slice::from_ref(&path))?;
@@ -5095,6 +5095,23 @@ fn behind_hint(err: anyhow::Error, in_workspace: bool) -> anyhow::Error {
         err.context("the server has a newer revision; run `pyn update` first")
     } else {
         err.context("pass `--base <revision>` with the revision your copy is at, or lock it from a workspace")
+    }
+}
+
+/// With the local store, `pyn pull` merges only committed work, so a stale `commit <path>` is committed first.
+fn path_commit_hint(err: anyhow::Error, ws: Option<&Workspace>) -> anyhow::Error {
+    let text = err.to_string();
+    match ws {
+        Some(w)
+            if w.settings().local_store_on()
+                && text.starts_with("stale_base")
+                && !text.ends_with("head is none") =>
+        {
+            err.context(
+                "the server has a newer revision; commit the change with `pyn add` and `pyn commit`, then run `pyn pull` to merge it",
+            )
+        }
+        _ => behind_hint(err, ws.is_some()),
     }
 }
 
