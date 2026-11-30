@@ -255,3 +255,60 @@ fn merging_over_other_peoples_locks_asks_first_and_leaves_the_locks() {
     let locks = env.ok(&main, "bob", &["locks"]);
     assert!(locks.contains("Content/m.umap"), "the lock stays: {locks}");
 }
+
+#[test]
+fn a_draft_is_edited_made_ready_and_merged() {
+    let env = start();
+    env.seed("alice", "Source/a.cpp", "one", None);
+    let ws = clone(&env, "ws");
+    env.ok(&ws, "alice", &["switch", "-c", "feature"]);
+    std::fs::write(ws.join("Source/b.cpp"), "new").unwrap();
+    env.ok(&ws, "alice", &["commit", "Source/b.cpp", "-m", "add b"]);
+    env.ok(&ws, "alice", &["pr", "create", "--title", "Wip", "--draft"]);
+
+    let err = env.fails(&ws, "alice", &["pr", "merge", "1"]);
+    assert!(
+        err.contains("pull_request_draft") && err.contains("pyn pr ready 1"),
+        "{err}"
+    );
+    let err = env.fails(&ws, "alice", &["pr", "edit", "1"]);
+    assert!(err.contains("nothing to edit"), "{err}");
+
+    let body = ws.join("body.md");
+    std::fs::write(&body, "the why\n").unwrap();
+    let out = env.ok(
+        &ws,
+        "alice",
+        &[
+            "pr",
+            "edit",
+            "1",
+            "--title",
+            "Add b",
+            "-F",
+            body.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(out.trim(), "edited #1");
+    let shown = env.ok(&ws, "alice", &["pr", "show", "1"]);
+    assert!(shown.contains("#1 Add b"), "{shown}");
+    assert!(shown.contains("draft by alice"), "{shown}");
+    assert!(shown.contains("the why"), "{shown}");
+
+    let out = env.ok(&ws, "alice", &["pr", "ready", "1"]);
+    assert_eq!(out.trim(), "#1 is ready for review");
+    assert_eq!(
+        cell_rows(&env.ok(&ws, "alice", &["pr", "list"]))[1][1],
+        "open"
+    );
+    let out = env.ok(&ws, "alice", &["pr", "ready", "1", "--undo"]);
+    assert_eq!(out.trim(), "#1 is a draft");
+    assert_eq!(
+        cell_rows(&env.ok(&ws, "alice", &["pr", "list"]))[1][1],
+        "draft"
+    );
+    env.ok(&ws, "alice", &["pr", "ready", "1"]);
+
+    let merged = env.ok(&ws, "alice", &["pr", "merge", "1"]);
+    assert!(merged.starts_with("merged #1 into main"), "{merged}");
+}

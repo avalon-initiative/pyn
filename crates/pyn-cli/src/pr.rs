@@ -23,7 +23,7 @@ pub enum PrCommand {
         /// Read the description from a file (`-` for standard input).
         #[arg(short = 'F', long)]
         body_file: Option<String>,
-        /// Open it as a draft, which cannot be merged until it is edited ready.
+        /// Open it as a draft, which cannot be merged until `pyn pr ready` marks it ready.
         #[arg(long)]
         draft: bool,
         /// The branch to merge into; the default branch if omitted.
@@ -69,6 +69,24 @@ pub enum PrCommand {
         /// Merge over locks other people hold on the changed paths (needs `force_unlock`) without asking; the locks stay.
         #[arg(long)]
         over_locks: bool,
+    },
+    /// Mark a draft ready for review, or turn a pull request back into a draft with `--undo`.
+    Ready {
+        number: u64,
+        #[arg(long)]
+        undo: bool,
+    },
+    /// Change a pull request's title or description.
+    Edit {
+        number: u64,
+        #[arg(short, long)]
+        title: Option<String>,
+        /// The new description.
+        #[arg(short, long, conflicts_with = "body_file")]
+        body: Option<String>,
+        /// Read the new description from a file (`-` for standard input).
+        #[arg(short = 'F', long)]
+        body_file: Option<String>,
     },
     /// Close a pull request without merging.
     Close { number: u64 },
@@ -308,6 +326,25 @@ fn text(body: Option<String>, file: Option<String>) -> Result<Option<String>> {
         )),
         (None, None) => Ok(None),
     }
+}
+
+fn update(api: &Api, number: u64, req: &api::UpdatePullRequest) -> Result<()> {
+    api.send(
+        api.request(Method::PATCH, &pull_route(api, number, "")?)
+            .json(req),
+    )?;
+    Ok(())
+}
+
+/// Points a merge refused for a draft at `pyn pr ready`.
+fn hint_draft(mut err: anyhow::Error, number: u64) -> anyhow::Error {
+    if let Some(e) = err.downcast_mut::<crate::client::ApiError>()
+        && e.code == "pull_request_draft"
+    {
+        e.message
+            .push_str(&format!(" (run `pyn pr ready {number}`)"));
+    }
+    err
 }
 
 fn pull_route(api: &Api, number: u64, tail: &str) -> Result<String> {
@@ -623,7 +660,8 @@ pub fn pr_command(backend: &dyn Backend, cmd: PrCommand) -> Result<()> {
                 .send(
                     api.request(Method::POST, &pull_route(api, number, "/merge")?)
                         .json(&req),
-                )?
+                )
+                .map_err(|e| hint_draft(e, number))?
                 .json()?;
             match p.merge_commit {
                 Some(c) => println!("merged #{number} into {} as {}", p.summary.base, short(&c)),
@@ -632,6 +670,35 @@ pub fn pr_command(backend: &dyn Backend, cmd: PrCommand) -> Result<()> {
                     p.summary.base
                 ),
             }
+        }
+        PrCommand::Ready { number, undo } => {
+            let req = api::UpdatePullRequest {
+                draft: Some(undo),
+                ..Default::default()
+            };
+            update(api, number, &req)?;
+            if undo {
+                println!("#{number} is a draft");
+            } else {
+                println!("#{number} is ready for review");
+            }
+        }
+        PrCommand::Edit {
+            number,
+            title,
+            body,
+            body_file,
+        } => {
+            let req = api::UpdatePullRequest {
+                title,
+                body: text(body, body_file)?,
+                draft: None,
+            };
+            if req.title.is_none() && req.body.is_none() {
+                bail!("nothing to edit: give --title, --body or --body-file");
+            }
+            update(api, number, &req)?;
+            println!("edited #{number}");
         }
         PrCommand::Close { number } => {
             api.send(api.request(Method::POST, &pull_route(api, number, "/close")?))?;
