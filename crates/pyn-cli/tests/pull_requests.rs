@@ -214,3 +214,44 @@ fn a_pull_request_is_reviewed_on_lines_and_merges_once_the_rule_is_met() {
     let merged = env.ok(&ws, "alice", &["pr", "merge", "1"]);
     assert!(merged.starts_with("merged #1 into main"), "{merged}");
 }
+
+#[test]
+fn merging_over_other_peoples_locks_asks_first_and_leaves_the_locks() {
+    let env = start_with_repo_and_accounts(&["alice", "bob"]);
+    env.ok(
+        &env.dir("home"),
+        "alice",
+        &["member", "set", "bob", "writer", "--repo", "alice/game"],
+    );
+    env.seed("alice", "Content/m.umap", "map", None);
+    let ws = clone(&env, "ws");
+    env.ok(&ws, "alice", &["switch", "-c", "feature"]);
+    env.ok(&ws, "alice", &["lock", "Content/m.umap"]);
+    std::fs::write(ws.join("Content/m.umap"), "map by alice").unwrap();
+    env.ok(&ws, "alice", &["commit", "Content/m.umap", "-m", "map"]);
+    env.ok(&ws, "alice", &["pr", "create", "--title", "Map"]);
+    let main = clone(&env, "main-ws");
+    env.ok(&main, "bob", &["lock", "Content/m.umap"]);
+
+    let shown = env.ok(&ws, "alice", &["pr", "show", "1"]);
+    assert!(
+        shown.contains("locked by others on changed paths (you may merge over them"),
+        "{shown}"
+    );
+    assert!(!shown.contains("blocks the merge"), "{shown}");
+    let mine = env.ok(&main, "bob", &["pr", "show", "1"]);
+    assert!(mine.contains("locked by you on changed paths"), "{mine}");
+
+    let err = env.fails(&ws, "alice", &["pr", "merge", "1"]);
+    assert!(
+        err.contains("--over-locks") && err.contains("bob") && err.contains("Content/m.umap"),
+        "{err}"
+    );
+    let listed = env.ok(&ws, "alice", &["pr", "list"]);
+    assert_eq!(cell_rows(&listed)[1][1], "open", "nothing was merged");
+
+    let merged = env.ok(&ws, "alice", &["pr", "merge", "1", "--over-locks"]);
+    assert!(merged.starts_with("merged #1 into main as "), "{merged}");
+    let locks = env.ok(&main, "bob", &["locks"]);
+    assert!(locks.contains("Content/m.umap"), "the lock stays: {locks}");
+}
