@@ -109,7 +109,7 @@ fn show(api: &Api, user: Option<String>) -> Result<()> {
         fields.push(("Organizations", orgs.join(", ")));
     }
     for (label, value) in fields {
-        println!("{:<14}{value}", format!("{label}:"));
+        println!("{:<13} {value}", format!("{label}:"));
     }
     println!("\nRepositories ({})", page.repository_count);
     let rows: Vec<Vec<String>> = page

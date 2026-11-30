@@ -53,10 +53,15 @@ fn state_dir(ws: &Workspace) -> std::path::PathBuf {
     ws.dir.join("local_only").join("state")
 }
 
-/// The message typed in the editor on an empty file under `comment`; `None` when nothing is left.
-pub(crate) fn edit_commit_message(ws: &Workspace, comment: &str) -> Result<Option<String>> {
-    let mut text = String::from(
-        "\n# Please enter the commit message for your changes. Lines starting\n# with '#' will be ignored, and an empty message aborts the commit.\n",
+/// The message made in the editor from `initial` (empty for a new commit) above `comment`; `None` when nothing is left.
+pub(crate) fn edit_commit_message(
+    ws: &Workspace,
+    initial: &str,
+    comment: &str,
+) -> Result<Option<String>> {
+    let mut text = format!("{initial}\n");
+    text.push_str(
+        "# Please enter the commit message for your changes. Lines starting\n# with '#' will be ignored, and an empty message aborts the commit.\n",
     );
     text.push_str(comment);
     let dir = ws.dir.join("local_only");

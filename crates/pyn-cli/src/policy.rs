@@ -53,10 +53,16 @@ impl Policy {
     }
 
     pub fn parse(text: &str) -> Option<Self> {
-        Self::build(toml::from_str(text).ok()?)
+        Self::check(text).ok()
     }
 
-    fn build(file: File) -> Option<Self> {
+    /// Like `parse`, with why the file is not a policy. The server checks more (unknown keys, path forms).
+    pub fn check(text: &str) -> Result<Self, String> {
+        let file = toml::from_str(text).map_err(|e| e.to_string())?;
+        Self::build(file)
+    }
+
+    fn build(file: File) -> Result<Self, String> {
         let mut policy = Self {
             default: file.meta.default.unwrap_or(api::Mode::Exclusive),
             exclusive_read_only: file.meta.exclusive_read_only,
@@ -71,7 +77,10 @@ impl Policy {
             for raw in &section.paths {
                 if raw.contains('*') || raw.contains('?') || raw.contains('[') || raw.contains('{')
                 {
-                    let glob = GlobBuilder::new(raw).literal_separator(true).build().ok()?;
+                    let glob = GlobBuilder::new(raw)
+                        .literal_separator(true)
+                        .build()
+                        .map_err(|e| format!("{raw:?}: {e}"))?;
                     policy.globs.push((glob.compile_matcher(), mode));
                 } else if raw.ends_with('/') {
                     policy.dirs.push((raw.clone(), mode));
@@ -81,7 +90,7 @@ impl Policy {
             }
         }
         policy.dirs.sort_by_key(|(d, _)| std::cmp::Reverse(d.len()));
-        Some(policy)
+        Ok(policy)
     }
 
     /// `meta.exclusive_read_only`, when the file sets it.
@@ -142,5 +151,9 @@ mod tests {
     #[test]
     fn a_broken_file_is_not_a_policy() {
         assert!(Policy::parse("[meta\n").is_none());
+        assert!(Policy::check("[meta\n").is_err());
+        assert!(Policy::check("[exclusive]\npaths = [\"a/[b\"]\n").is_err());
+        assert!(Policy::check("[meta]\ndefault = \"sometimes\"\n").is_err());
+        assert!(Policy::check("[meta]\nmax_locks_per_user = 3\n").is_ok());
     }
 }

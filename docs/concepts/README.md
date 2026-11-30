@@ -17,9 +17,11 @@ server hosts many, addressed as `owner/name`.
 
 ## Exclusive files and locks
 
-Exclusive files are materialized **read-only** on disk. To edit one, a user runs `pyn lock <path>`; the server
-grants a **leased lock** (8 hours by default) if nobody else holds it and the user's copy is at the current head.
-`pyn commit` (see [git compatibility](git-compatibility.md)) uploads the new content, creates the next revision and releases the lock; `pyn unlock <path>` gives the lock up without committing.
+Exclusive files are materialized **read-only** on disk. To edit one, a user runs `pyn lock <path>...`; the server
+grants a **leased lock** (8 hours by default) if nobody else holds it and the user's copy is at the current head. Given
+several paths, `pyn lock` and `pyn unlock` treat each on its own: a refused path is reported and the others still go
+through, and the command then exits `128` naming how many were not done.
+`pyn commit` (see [git compatibility](git-compatibility.md)) uploads the new content, creates the next revision and releases the lock; `pyn unlock <path>...` gives the lock up without committing.
 
 `pyn commit a b c -m "message"` commits several paths as one **changeset**, and so does `pyn commit -m "message"` for what
 `pyn add` staged (see [staging](workspace.md#staging)): one message, and every stale-base and lock

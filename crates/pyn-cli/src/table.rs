@@ -1,5 +1,10 @@
 //! The one table format every listing command prints: header row, aligned columns, last column unpadded.
 
+/// `1 file`, `2 files`.
+pub fn count(n: u64, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
 /// Renders `header` and `rows`; every column but the last is padded to its widest cell.
 pub fn render(header: &[&str], rows: &[Vec<String>]) -> String {
     let mut widths: Vec<usize> = header.iter().map(|h| h.chars().count()).collect();

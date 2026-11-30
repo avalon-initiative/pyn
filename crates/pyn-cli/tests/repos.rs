@@ -241,9 +241,9 @@ fn stars_are_set_removed_and_listed() {
     );
 
     let out = env.ok(&home, "bob", &["repo", "star", "alice/tools"]);
-    assert!(out.contains("starred alice/tools (1 stars)"), "{out}");
+    assert!(out.contains("starred alice/tools (1 star)"), "{out}");
     let again = env.ok(&home, "bob", &["repo", "star", "alice/tools"]);
-    assert!(again.contains("(1 stars)"), "{again}");
+    assert!(again.contains("(1 star)"), "{again}");
     let missing = env.fails(&home, "bob", &["repo", "star", "alice/nothing"]);
     assert!(missing.contains("repo_not_found"), "{missing}");
 
@@ -512,7 +512,7 @@ fn ls_and_summary_show_the_landing_page_data() {
     assert!(missing.contains("path_not_found"), "{missing}");
 
     let summary = env.ok(&home, "alice", &["summary"]);
-    assert!(summary.contains("main (1 branch), 1 files"), "{summary}");
+    assert!(summary.contains("main (1 branch), 1 file ("), "{summary}");
     let rows = cell_rows(&summary);
     assert!(
         rows.iter().any(|r| r == &["LOCKED BY", "PATH"]),
