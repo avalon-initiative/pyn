@@ -18,7 +18,7 @@ A commit carries what a git commit carries:
   whose author and committer times differ keeps both;
 - the **parents**: none for the first commit of a repository, else the head of the branch it was made on;
 - the **message**;
-- room for a **signature** (a `gpgsig` header), which a signed commit fills (see [signing](git-compatibility.md#signing)
+- room for a **signature** (a `gpgsig` header), which a signed commit fills (see [signing](git/tags-and-signing.md#signing)
   and [signed commits](#signed-commits));
 - the **tree**: a git tree of every file in the repository as of this commit, with nested trees and per-entry git file
   modes (`100644`, `100755`, `120000`) and blob ids. The tree is a plain git tree, built with `pyn-object`.
@@ -417,7 +417,7 @@ already published. Nothing is sent: the result is an unpublished commit like any
 ### Tags
 
 `pyn tag` in a workspace with the local store creates, lists and deletes lightweight and annotated tags as refs in the store, the
-forms and output being those of a [git home](git-compatibility.md#tags). A tag of the store is never pushed or fetched; the server's own
+forms and output being those of a [git home](git/tags-and-signing.md#tags). A tag of the store is never pushed or fetched; the server's own
 [tags](branches.md#tags) are separate and reached with `pyn tag --server`. `pyn show <tag>` prints an annotated tag's message before the commit, and `pyn diff`
 takes a tag wherever it takes a commit. `pyn log` takes tags as revisions and in ranges (`v1..v2`, `v1..`, `^v1 HEAD`, with `~N`/`^`); a tag of an unpublished local commit stops with a message to push first, as the listing is the server's history, and a path named like a tag is a path unless `--` follows the revisions.
 
@@ -512,7 +512,7 @@ The CLI follows git where it has an equivalent; the differences are listed below
   conclusion refuse them. `--amend` (with `-m`, `-F` or `--no-edit`) replaces an unpublished local tip ([local
   commits](workspace.md#local-commits)). The rest of git's flags (`-s`, `--allow-empty`,
   `--allow-empty-message`, `--cleanup`, `--reset-author`, `--trailer`, `-C`, ...) are a usage error (`129`) naming the flag;
-  [the full list](git-compatibility.md#commit-flags-on-a-git-home) says which a git repository takes.
+  [the full list](git/commits-and-branches.md#commit-flags-on-a-git-home) says which a git repository takes.
 - `pyn show [<commit>]` prints `commit <full hash>`, `Author: <name> <<email>>`, `Date:` and the message, then what the commit changed against its parent (the newest if none is named).
   With `--show-signature` a signed commit gets a `Signature:` line after its first line: `verified, signed by <account> with key <fingerprint>`, or `unverified (<why>)` with the key when there is one ([signed commits](#signed-commits)).
 - `pyn diff` prints a [unified diff](#diff-output).
