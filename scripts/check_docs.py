@@ -23,12 +23,23 @@ def anchors(path: pathlib.Path) -> set[str]:
     return {slug(m.group(1)) for m in re.finditer(r"^#{1,6}\s+(.*)$", text, re.M)}
 
 
-def front_matter(text: str) -> dict[str, str]:
+def front_matter(text: str, problems: list[str]) -> dict[str, str]:
+    # Flat `key: value` lines only; a plain value that YAML would misread must be quoted.
     m = FRONT.match(text)
     if not m:
         return {}
-    pairs = (line.partition(":") for line in m.group(1).splitlines() if ":" in line)
-    return {k.strip(): v.strip().strip("\"'") for k, _, v in pairs}
+    out = {}
+    for line in m.group(1).splitlines():
+        key, sep, value = line.partition(":")
+        value = value.strip()
+        if not sep or not key.strip():
+            problems.append(f"front matter line is not `key: value`: {line}")
+            continue
+        quoted = len(value) > 1 and value[0] == value[-1] and value[0] in "\"'"
+        if not quoted and (": " in value or " #" in value or value[:1] in "[]{}&*!|>'\"%@`#,?-"):
+            problems.append(f"quote the front matter value of `{key.strip()}`")
+        out[key.strip()] = value[1:-1] if quoted else value
+    return out
 
 
 def nav_pages(path: pathlib.Path) -> list[str]:
@@ -62,7 +73,9 @@ for md in sorted(ROOT.rglob("*.md")):
 published = set()
 for md in sorted(DOCS.rglob("*.md")):
     rel = md.relative_to(DOCS).as_posix()
-    fm = front_matter(md.read_text())
+    problems: list[str] = []
+    fm = front_matter(md.read_text(), problems)
+    bad += [f"docs/{rel}: {p}" for p in problems]
     for key in ("title", "description", "audience"):
         if not fm.get(key):
             bad.append(f"docs/{rel}: front matter needs `{key}`")
