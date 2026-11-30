@@ -40,7 +40,9 @@ based on the current head, whichever client sent it. The base is checked when th
 the commit the client's copy is based on (`base_commit`), and the server works out the path's revision at that commit from its
 own history. The commit may be on any branch, since a path has one lock across branches. The lock is refused with
 `stale_base` unless that revision is the locking branch's current revision of the path; a path no file has on either side
-(never added, or deleted) counts as the same. For a local commit the CLI names the newest server commit the
+(never added, or deleted) counts as the same. The comparison and the grant are one step: a commit that moves the branch's
+revision of the path in between, such as a pushed merge that takes the other side's newer revision without a lock, gets the
+lock refused with `stale_base` instead of granted on a stale base. For a local commit the CLI names the newest server commit the
 local work has taken in, so a local version of an older revision is refused. In a pushed merge, an exclusive path both sides
 changed is accepted only under the pusher's lock, as the person's resolution
 ([merges pushed from a local store](merging.md#merges-pushed-from-a-local-store)); pushed merges are not checked again. The

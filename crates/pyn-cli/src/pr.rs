@@ -1,6 +1,6 @@
 //! `pyn pr`: pull requests on a pyn server (docs/concepts/pull-requests.md).
 
-use std::io::Read;
+use std::io::{BufRead, Read, Write};
 
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
@@ -66,6 +66,9 @@ pub enum PrCommand {
         /// The merge commit's message.
         #[arg(short, long)]
         message: Option<String>,
+        /// Merge over locks other people hold on the changed paths (needs `force_unlock`) without asking; the locks stay.
+        #[arg(long)]
+        over_locks: bool,
     },
     /// Close a pull request without merging.
     Close { number: u64 },
@@ -328,6 +331,92 @@ fn short(id: &str) -> &str {
     id.get(..10).unwrap_or(id)
 }
 
+/// The caller and their permissions in the repository; `None` when the server does not say (signed out).
+fn caller(api: &Api) -> Option<api::Me> {
+    let route = api.repo_route("/me").ok()?;
+    api.send(api.get(&route)).ok()?.json().ok()
+}
+
+fn may_merge_over_locks(me: Option<&api::Me>) -> bool {
+    me.is_some_and(|m| m.permissions.iter().any(|p| p == "force_unlock"))
+}
+
+fn held_by_others<'a>(locks: &'a [api::Lock], me: Option<&api::Me>) -> Vec<&'a api::Lock> {
+    locks
+        .iter()
+        .filter(|l| me.is_none_or(|m| l.owner != m.user))
+        .collect()
+}
+
+/// The heading and rows `pr show` prints for the locks on the changed paths.
+fn lock_section<'a>(
+    locks: &'a [api::Lock],
+    me: Option<&api::Me>,
+) -> (&'static str, Vec<&'a api::Lock>) {
+    let others = held_by_others(locks, me);
+    if others.is_empty() {
+        (
+            "locked by you on changed paths (does not block the merge):",
+            locks.iter().collect(),
+        )
+    } else if may_merge_over_locks(me) {
+        (
+            "locked by others on changed paths (you may merge over them; the locks stay):",
+            others,
+        )
+    } else {
+        (
+            "locked by others on changed paths blocks the merge:",
+            others,
+        )
+    }
+}
+
+fn lock_table(locks: &[&api::Lock]) -> String {
+    let rows: Vec<Vec<String>> = locks
+        .iter()
+        .map(|l| vec![l.owner.clone(), time::local(l.expires_at), l.path.clone()])
+        .collect();
+    table::render(&["HOLDER", "EXPIRES", "PATH"], &rows)
+}
+
+/// Before merging over other people's locks: asks in a terminal, and needs `--over-locks` otherwise.
+fn confirm_over_locks(api: &Api, number: u64, over_locks: bool) -> Result<()> {
+    let p: api::PullRequest = api.send(api.get(&pull_route(api, number, "")?))?.json()?;
+    let me = caller(api);
+    let others = held_by_others(&p.locks, me.as_ref());
+    if over_locks || others.is_empty() || !may_merge_over_locks(me.as_ref()) {
+        return Ok(());
+    }
+    let mut err = std::io::stderr();
+    writeln!(
+        err,
+        "others hold locks on paths #{number} changes; merging lands it under them and the locks stay:\n{}",
+        lock_table(&others)
+    )?;
+    if crate::interactive()
+        && ask(
+            "Merge over these locks? [y/N] ",
+            &mut std::io::stdin().lock(),
+            &mut err,
+        )?
+    {
+        return Ok(());
+    }
+    bail!("not merged; to merge over the locks, run `pyn pr merge {number} --over-locks`")
+}
+
+fn ask(question: &str, input: &mut impl BufRead, out: &mut impl Write) -> Result<bool> {
+    write!(out, "{question}")?;
+    out.flush()?;
+    let mut line = String::new();
+    input.read_line(&mut line)?;
+    Ok(matches!(
+        line.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ))
+}
+
 /// `(author, base, head)` filter the list.
 fn list(
     api: &Api,
@@ -413,13 +502,9 @@ fn show(api: &Api, number: u64, commits: bool) -> Result<()> {
         println!("  conflict  {}", c.path);
     }
     if !p.locks.is_empty() {
-        println!("locked by others on changed paths blocks the merge:");
-        let rows: Vec<Vec<String>> = p
-            .locks
-            .iter()
-            .map(|l| vec![l.owner.clone(), time::local(l.expires_at), l.path.clone()])
-            .collect();
-        println!("{}", table::render(&["HOLDER", "EXPIRES", "PATH"], &rows));
+        let (header, shown) = lock_section(&p.locks, caller(api).as_ref());
+        println!("{header}");
+        println!("{}", lock_table(&shown));
     }
     show_review(&p.review);
     if !p.body.trim().is_empty() {
@@ -520,7 +605,9 @@ pub fn pr_command(backend: &dyn Backend, cmd: PrCommand) -> Result<()> {
             no_ff,
             ff_only,
             message,
+            over_locks,
         } => {
+            confirm_over_locks(api, number, over_locks)?;
             let req = api::MergePullRequest {
                 fast_forward: if no_ff {
                     Some(api::MergeFastForward::Never)
@@ -742,5 +829,58 @@ mod tests {
         assert_eq!(short("0123456789abcdef"), "0123456789");
         assert_eq!(short("abc"), "abc");
         assert_eq!(short("aéééééé"), "aéééééé");
+    }
+
+    fn lock(owner: &str) -> api::Lock {
+        api::Lock {
+            path: "Content/m.umap".into(),
+            owner: owner.into(),
+            identity: None,
+            acquired_at: chrono::Utc::now(),
+            expires_at: chrono::Utc::now(),
+        }
+    }
+
+    fn me(permissions: &[&str]) -> api::Me {
+        api::Me {
+            user_id: "u1".into(),
+            user: "alice".into(),
+            permissions: permissions.iter().map(|p| p.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn others_locks_block_the_merge_unless_the_caller_may_force_unlocks() {
+        let theirs = [lock("bob"), lock("alice")];
+        let (header, rows) = lock_section(&theirs, Some(&me(&["read", "checkin"])));
+        assert!(header.contains("blocks the merge"), "{header}");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].owner, "bob");
+        let (header, _) = lock_section(&theirs, Some(&me(&["checkin", "force_unlock"])));
+        assert!(header.contains("you may merge over them"), "{header}");
+        let (header, _) = lock_section(&theirs, None);
+        assert!(header.contains("blocks the merge"), "signed out: {header}");
+        let (header, rows) = lock_section(&theirs[1..], Some(&me(&["checkin"])));
+        assert!(header.contains("does not block"), "{header}");
+        assert_eq!(rows.len(), 1);
+    }
+
+    #[test]
+    fn only_a_yes_confirms_a_merge_over_locks() {
+        for (answer, yes) in [
+            ("y\n", true),
+            ("YES\n", true),
+            ("\n", false),
+            ("n\n", false),
+            ("", false),
+        ] {
+            let mut out = Vec::new();
+            assert_eq!(
+                ask("Merge? ", &mut answer.as_bytes(), &mut out).unwrap(),
+                yes,
+                "{answer:?}"
+            );
+            assert_eq!(out, b"Merge? ");
+        }
     }
 }

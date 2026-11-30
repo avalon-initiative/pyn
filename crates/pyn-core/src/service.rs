@@ -66,7 +66,7 @@ use crate::object::ObjectStore;
 use crate::read_at::{ReadAt, RefKind};
 use crate::repo::DEFAULT_MAX_LOCKS_PER_USER;
 use crate::rules::{MAX_POLICY_BYTES, Mode, POLICY_PATH, PathFilter, Rules, policy_too_large};
-use crate::store::MetadataStore;
+use crate::store::{LockBase, MetadataStore};
 use crate::stranded::StrandedVersion;
 use crate::sync::{Locked, RwLocked};
 use crate::tag::{Tag, validate_tag_name};
@@ -895,7 +895,8 @@ impl RepoService {
                 actual: head,
             });
         }
-        self.take_lock(path, user.into()).await
+        let base = LockBase { branch, head };
+        self.take_lock(path, user.into(), Some(base)).await
     }
 
     /// Like `checkout_on`, with the base taken from history: the path's revision at commit `spec` (any branch, a unique
@@ -929,7 +930,11 @@ impl RepoService {
                 actual,
             });
         }
-        self.take_lock(path, user.into()).await
+        let base = LockBase {
+            branch,
+            head: actual,
+        };
+        self.take_lock(path, user.into(), Some(base)).await
     }
 
     /// The path must be exclusive under the branch's effective policy or the default branch's.
@@ -942,8 +947,13 @@ impl RepoService {
         Ok(())
     }
 
-    /// Takes or renews the lease and audits it; no mode or base check.
-    async fn take_lock(&self, path: &RepoPath, who: Actor<'_>) -> Result<Lock> {
+    /// Takes or renews the lease and audits it; no mode check. A `base` is compared in the store's grant.
+    async fn take_lock(
+        &self,
+        path: &RepoPath,
+        who: Actor<'_>,
+        base: Option<LockBase<'_>>,
+    ) -> Result<Lock> {
         let user = who.user;
         let now = self.clock.now();
         let events = self.lock_events(Some(who), None).await;
@@ -957,6 +967,7 @@ impl RepoService {
                         now,
                         now + self.config.lease,
                         self.lock_limit().max,
+                        base,
                         events.as_deref(),
                     )
                     .await,
@@ -977,7 +988,7 @@ impl RepoService {
             return self.checkout_on(DEFAULT_BRANCH, path, user, head).await;
         }
         self.ensure_writable().await?;
-        self.take_lock(path, user).await
+        self.take_lock(path, user, None).await
     }
 
     /// The live lock on `path`, whoever holds it.

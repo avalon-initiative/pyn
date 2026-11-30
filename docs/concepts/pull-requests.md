@@ -192,12 +192,15 @@ pyn pr reviewers 12 bob carol [--remove]
 pyn pr rule [--approvals N] [--dismiss-stale on|off] [--block-on-changes on|off]
 pyn pr close 12
 pyn pr reopen 12
-pyn pr merge 12 [--no-ff | --ff-only] [-m MESSAGE]
+pyn pr merge 12 [--no-ff | --ff-only] [-m MESSAGE] [--over-locks]
 ```
 
 `create` proposes the workspace's branch unless `--head` names another. `list` is a table with the title last. `show` adds the
-approvals, each reviewer's standing review, the open review requests and unresolved threads, and why the review rule blocks the
-merge. `rule` with no flags prints the rule.
+approvals, each reviewer's standing review, the open review requests and unresolved threads, why the review rule blocks the
+merge, and the locks on the changed paths: those held by others, and whether they block the caller's merge or the caller may
+merge over them (`force_unlock`). `merge` over locks held by others names the paths and holders and asks to confirm in a
+terminal, and refuses without `--over-locks` when there is none, as the web app asks before it merges over locks; the server
+still decides whether the caller may merge over them at all. `rule` with no flags prints the rule.
 
 ## Not here yet
 
