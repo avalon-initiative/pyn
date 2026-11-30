@@ -1,3 +1,9 @@
+---
+title: "Tags and signing"
+description: "Tags, signing and verifying signatures on a git home."
+audience: user
+---
+
 # Tags and signing
 
 Part of [Git compatibility](../git-compatibility.md). Tags, signing and verifying signatures on a git home.

@@ -1,3 +1,9 @@
+---
+title: "Search and inspection"
+description: "grep, bisect, blame, reflogs, config flags, the inspection commands and the mailmap on a git home."
+audience: user
+---
+
 # Search and inspection
 
 Part of [Git compatibility](../git-compatibility.md). `grep`, `bisect`, `blame`, reflogs, config flag forms, the inspection commands and the mailmap on a git home.

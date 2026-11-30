@@ -1,3 +1,9 @@
+---
+title: "Concepts"
+description: "The pyn model: file history, collaboration policy and branch state, locks, deletions, restores and the audit log."
+audience: user
+---
+
 # Concepts
 
 New here? [Shared and exclusive paths](shared-and-exclusive.md) is the model on one page.
@@ -7,7 +13,7 @@ server hosts many, addressed as `owner/name`.
 
 1. **File content history.** Every path has immutable, numbered revisions (1, 2, 3, ...). A restore appends a new
    revision with old content; nothing is ever rewritten.
-   Commits are named by hash (decision #245). Numbered revisions remain for exclusive paths and for per-path history on a
+   Commits are named by hash. Numbered revisions remain for exclusive paths and for per-path history on a
    pyn server home; a shared path is identified by its content.
 2. **Collaboration policy.** Each path is `shared` (git-style: concurrent edits are allowed; merged by [`pyn merge`](merging.md), see [git compatibility](git-compatibility.md)) or
    `exclusive` (one editor at a time, enforced by the server). Policy is decided by [`pyn.toml`](pyn-toml.md) and is
@@ -115,8 +121,7 @@ restores.
 
 ## Exclusive files and branches
 
-A lock covers a path across every branch, so writers are serialized. The revisions of an exclusive path form a tree
-(decision #299): each records the revision it was based on, and a commit must be based on the committing branch's own
+A lock covers a path across every branch, so writers are serialized. The revisions of an exclusive path form a tree: each records the revision it was based on, and a commit must be based on the committing branch's own
 revision of the path, so a branch's value is never moved by another branch's commit. Each commit has a revision of every
 path (for an exclusive path, derived from the commit's ancestry and cached per commit; see [branches](branches.md)), which
 is how a past state of the whole project is shown. Rolling a branch back moves its pointers only.

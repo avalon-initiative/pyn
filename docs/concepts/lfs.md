@@ -1,6 +1,12 @@
+---
+title: "Git LFS API"
+description: "Use stock Git LFS locks and large-file transfers against a pyn server."
+audience: user
+---
+
 # Git LFS API
 
-A pyn server speaks the Git LFS Locks API and the Batch API with the `basic` and `tus` transfer adapters (decision #775). Stock
+A pyn server speaks the Git LFS Locks API and the Batch API with the `basic` and `tus` transfer adapters. Stock
 `git lfs lock`, `unlock` and `locks` work against it, and the locks taken that way are the same locks the pyn CLI and web app
 see. Stock `git lfs push` and `fetch` store and retrieve large files through it, and so does the pyn CLI's own client on a git
 home (see [Git LFS](git/lfs.md), whose `pyn lfs status` lists staged and unstaged pointers). The client transfers up to `lfs.concurrenttransfers` objects at once (default 8, #919).
@@ -104,7 +110,7 @@ not sent. A body that is not valid JSON is `422`. An unknown repository, or a pr
 Large files are stored once per repository, by the sha256 `oid` and length of their content, and moved with the `basic`
 transfer adapter, or for uploads the resumable [`tus`](#the-tus-transfer-adapter) one. Only objects uploaded through this API are served through it. A file checked in the pyn way is not an LFS
 object and is not found by `oid`, so the server never hashes native content on demand, and a native repository gains no pointer
-files: pointers exist only at this boundary (decision #775).
+files: pointers exist only at this boundary.
 
 Set the endpoint in the git repository the way it is shown under [Endpoint](#endpoint); git-lfs also derives it from a remote
 named `https://pyn.example/v1/repos/acme/game`.
@@ -209,7 +215,7 @@ The client (`pyn lfs push`, a push on a git home) offers `["tus", "basic"]` for 
   object, and a check-in checks them in its own step, so concurrent uploads and check-ins cannot pass a cap together.
 - Usage reports (`pyn usage`, `pyn repo usage`, the usage routes) show `lfs_bytes` next to `stored_bytes`.
 - Objects are not removed when a repository's other state changes. Deleting the repository removes its LFS records. The bytes
-  stay in the shared object store until [garbage collection](storage.md#planned-provisional) (#207), which must treat the
+  stay in the shared object store until [garbage collection](storage.md#planned-provisional), which must treat the
   object each LFS record names as referenced.
 - A failed upload leaves no record. Chunks of a large body that were already stored stay until garbage collection, and are
   reused if the upload is retried.

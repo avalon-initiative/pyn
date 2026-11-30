@@ -1,3 +1,9 @@
+---
+title: "Shared and exclusive paths"
+description: "The idea behind pyn on one page: merge what can be merged, lock what shouldn't be."
+audience: user
+---
+
 # Shared and exclusive paths
 
 The idea behind pyn on one page. The rest of the [concepts](README.md) fill in the detail.

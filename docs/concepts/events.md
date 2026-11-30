@@ -1,7 +1,13 @@
+---
+title: "Events"
+description: "The schema of lifecycle events: the JSON body of every webhook delivery."
+audience: operator
+---
+
 # Events
 
 pyn can tell other systems when something happens on the server: an account is approved, a repository is created, an
-owner reaches a limit. This page is the schema of those events, the JSON body of a webhook delivery. Signing and delivery are separate (decision #452), and
+owner reaches a limit. This page is the schema of those events, the JSON body of a webhook delivery. Signing and delivery are separate, and
 [subscriptions and their secrets](webhooks.md) are administered through the API. The schema lives in `pyn-proto` and is part of the OpenAPI document
 (`docs/generated/openapi.json`, schemas `Event` and `*Data`).
 

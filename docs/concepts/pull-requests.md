@@ -1,8 +1,14 @@
+---
+title: "Pull requests"
+description: "Proposing a merge, reviewing and commenting, and merging with lock awareness."
+audience: user
+---
+
 # Pull requests
 
 A **pull request** (a change request) proposes merging one [branch](branches.md) into another and holds the discussion
 about it. It lives in the repository next to branches and [merges](merging.md), under the repository's roles; a self-hosted
-server has it with no extra setup (decisions #680, #97). Pull requests are [reviewed](#reviews) on the whole and line by line,
+server has it with no extra setup. Pull requests are [reviewed](#reviews) on the whole and line by line,
 and a repository can require approvals before a merge. Provisional: required checks and the full rulesets are not built yet
 (see [what is not here yet](#not-here-yet)).
 

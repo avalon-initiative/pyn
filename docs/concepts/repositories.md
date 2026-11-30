@@ -1,3 +1,9 @@
+---
+title: "Repositories"
+description: "Owners, names, visibility, and the shape of the repository API."
+audience: user
+---
+
 # Repositories
 
 A server hosts many repositories, addressed as `owner/name`, the way GitHub does. Everything that belongs to one
@@ -49,7 +55,7 @@ app keep `/:owner/-/...` for organization pages.)
 
 ### Renamed owners and address redirects
 
-A user can [rename their account](access.md#changing-your-username) (decisions #983 and #986). The account's repositories move to the
+A user can [rename their account](access.md#changing-your-username). The account's repositories move to the
 new owner name and each old `owner/name` address keeps resolving to its repository:
 
 - A **redirect** is recorded per repository, keyed by the old owner name and the repository name (matched ignoring case). It points at
@@ -324,7 +330,7 @@ role). `pyn repo icon set owner/name FILE` uploads an icon and `pyn repo icon cl
 A fork is a copy of a repository under another owner, to work on without access to the original (decision #1282, settled in #1303).
 
 - **What is copied.** `POST /v1/repos/{owner}/{name}/forks` with `{owner?, name?, default_branch_only?}` (the caller, the source's
-  name and `true` by default) copies the source's files and history. By default only the **default branch** comes along (#1483): its
+  name and `true` by default) copies the source's files and history. By default only the **default branch** comes along: its
   head as the fork is made, the commits and trees reachable from it, the tags whose commits it reaches, and of the uploaded objects and
   LFS objects only those that history names (an LFS object is named by a pointer file in a copied revision). Each path keeps its
   revisions up to the newest one the branch reaches, so the path's revision chain stays whole and verifies: an earlier revision of the
@@ -350,7 +356,7 @@ A fork is a copy of a repository under another owner, to work on without access 
   repository, whoever owns them). `fork_of` is null for an original, once the source is deleted (the fork keeps everything it copied and
   becomes an ordinary repository), and when the caller can see the fork but not a private source, so a fork never reveals a private
   repository's address. `GET /v1/repos/{owner}/{name}/forks` lists the forks the caller may see, ordered by owner then name. Pull requests
-  between a fork and its source come later (#696).
+  between a fork and its source come later.
 - **Storage.** A fork counts in full against the forking owner's [storage limit](limits.md): the revision and LFS bytes it copies,
   as if uploaded, even where the server shares the stored objects; a default-branch fork counts only what it copied. A fork that would take the owner past the limit is refused with
   `409 storage_limit_reached`, whose message says how many bytes the fork needs, how many the owner uses and the limit, and nothing is
@@ -464,7 +470,7 @@ On the command line: `pyn repo star owner/name`, `pyn repo unstar owner/name` an
 ## Watching
 
 An account can watch a repository to be told what happens in it (decision #1282, settled in #1301). Watching stores the choice and
-queues the events for the notification inbox; the inbox itself and email are separate work (#699).
+queues the events for the notification inbox; the inbox itself and email are separate work.
 
 - **Levels.** `all` (every event of the repository), `locks` (the pyn-specific one: `lock.acquired`, `lock.released`,
   `lock.expired` and `lock.forced`) and `ignore` (nothing). An account with no level watches nothing, which is the default,

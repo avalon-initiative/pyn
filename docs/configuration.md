@@ -1,3 +1,9 @@
+---
+title: "Configuration"
+description: "Every environment variable for the server and the CLI."
+audience: operator
+---
+
 # Configuration
 
 Environment variables for the server and the CLI. Everything is optional for the local demo (`make dev`); a server you
