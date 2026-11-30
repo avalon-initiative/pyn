@@ -459,6 +459,9 @@ fn a_push_that_makes_a_path_shared_reports_the_lock_it_released() {
     assert!(env.ok(&ws, "alice", &["locks"]).contains("no locks"));
 }
 
+/// Parses as TOML, so the local check lets it through; the server refuses the absolute path.
+const SERVER_ONLY_INVALID: &str = "[exclusive]\npaths = [\"/Content\"]\n";
+
 #[test]
 fn an_invalid_policy_is_refused_whole_with_nothing_pushed() {
     let (env, ws) = seeded();
@@ -469,7 +472,7 @@ fn an_invalid_policy_is_refused_whole_with_nothing_pushed() {
         &ws,
         "alice",
         ".pyn/pyn.toml",
-        "this is not [valid toml",
+        SERVER_ONLY_INVALID,
         "bad policy",
     );
     let err = env.fails(&ws, "alice", &["push"]);
@@ -490,7 +493,7 @@ fn an_invalid_policy_is_refused_whole_with_nothing_pushed() {
     assert!(out.contains("1 local commit(s)"), "{out}");
     assert_eq!(
         std::fs::read_to_string(ws.join(".pyn/pyn.toml")).unwrap(),
-        "this is not [valid toml"
+        SERVER_ONLY_INVALID
     );
     assert!(
         env.ok(&ws, "alice", &["status"]).contains("pyn.toml"),
@@ -1790,6 +1793,86 @@ fn a_pushed_policy_that_turns_the_read_only_default_off_makes_exclusive_files_wr
     commit_local(&env, &ws, "alice", ".pyn/pyn.toml", policy, "policy");
     env.ok(&ws, "alice", &["push"]);
     assert!(writable(&ws, "Content/m.umap"));
+}
+
+#[test]
+fn a_policy_that_does_not_parse_is_refused_at_commit() {
+    let (env, ws) = seeded();
+    std::fs::create_dir_all(ws.join(".pyn")).unwrap();
+    std::fs::write(ws.join(".pyn/pyn.toml"), "this is not [valid toml").unwrap();
+    env.ok(&ws, "alice", &["add", ".pyn/pyn.toml"]);
+    let err = env.fails(&ws, "alice", &["commit", "-m", "bad policy"]);
+    assert!(err.contains(".pyn/pyn.toml"), "{err}");
+    assert!(
+        !env.ok(&ws, "alice", &["status"]).contains("local commit"),
+        "nothing was committed"
+    );
+}
+
+#[test]
+fn a_staged_new_path_shows_the_mode_the_policy_gives_it() {
+    let (env, ws) = seeded();
+    commit_local(&env, &ws, "alice", ".pyn/pyn.toml", POLICY, "policy");
+    env.ok(&ws, "alice", &["push"]);
+    std::fs::write(ws.join("Content/fresh.uasset"), "x").unwrap();
+    std::fs::write(ws.join("notes.txt"), "x").unwrap();
+    env.ok(&ws, "alice", &["add", "Content/fresh.uasset", "notes.txt"]);
+    let status = env.ok(&ws, "alice", &["status"]);
+    let mode = |path: &str| {
+        status
+            .lines()
+            .find(|l| l.ends_with(path))
+            .and_then(|l| l.split_whitespace().next())
+            .map(str::to_string)
+    };
+    assert_eq!(
+        mode("Content/fresh.uasset").as_deref(),
+        Some("exclusive"),
+        "{status}"
+    );
+    assert_eq!(mode("notes.txt").as_deref(), Some("shared"), "{status}");
+}
+
+fn staged_paths(env: &Env, ws: &Path) -> Vec<String> {
+    let status: serde_json::Value =
+        serde_json::from_str(&env.ok(ws, "alice", &["status", "--json"])).unwrap();
+    status["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["staged"] != "-")
+        .map(|f| format!("{} {}", f["path"], f["staged"]))
+        .collect()
+}
+
+#[test]
+fn aborting_a_conflicted_pull_leaves_nothing_staged() {
+    for (rebase, add) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (env, ws) = seeded();
+        if rebase {
+            rebase_clash(&env, &ws);
+        } else {
+            clash(&env, &ws);
+        }
+        write(&ws, "Source/untouched.txt", "kept");
+        let pull: &[&str] = if rebase {
+            &["pull", "--rebase"]
+        } else {
+            &["pull"]
+        };
+        env.fails(&ws, "alice", pull);
+        if add {
+            write(&ws, "Source/a.cpp", "resolved\ntwo\nthree\n");
+            env.ok(&ws, "alice", &["add", "Source/a.cpp"]);
+        }
+        env.ok(&ws, "alice", &["pull", "--abort"]);
+        assert_eq!(
+            staged_paths(&env, &ws),
+            Vec::<String>::new(),
+            "rebase {rebase}, add {add}"
+        );
+        assert_eq!(read(&ws, "Source/a.cpp"), "mine\ntwo\nthree\n");
+    }
 }
 
 #[test]

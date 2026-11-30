@@ -131,9 +131,6 @@ fn update_brings_in_newer_files_but_never_overwrites_local_edits() {
         "{status}"
     );
 
-    let stale = env.fails(&ws, "alice", &["lock", "Content/m.umap"]);
-    assert!(stale.contains("pyn update"), "{stale}");
-
     let out = env.ok(&ws, "alice", &["update"]);
     assert!(out.contains("updated 3 file(s)"), "{out}");
     assert!(
@@ -163,7 +160,7 @@ fn update_brings_in_newer_files_but_never_overwrites_local_edits() {
 }
 
 #[test]
-fn a_workspace_at_an_older_commit_locks_only_a_file_unchanged_since() {
+fn locking_an_unmodified_file_that_is_behind_brings_it_up_to_date() {
     let env = start();
     env.seed("alice", "Content/m.umap", "map one", None);
     env.seed("bob", "Content/m.umap", "map two", Some(1));
@@ -180,19 +177,40 @@ fn a_workspace_at_an_older_commit_locks_only_a_file_unchanged_since() {
     env.ok(&ws, "alice", &["lock", "Content/m.umap"]);
     env.ok(&ws, "alice", &["unlock", "Content/m.umap"]);
 
+    let map = ws.join("Content/m.umap");
     env.ok(&ws, "alice", &["update", "--revision", "HEAD~2"]);
-    assert_eq!(
-        std::fs::read_to_string(ws.join("Content/m.umap")).unwrap(),
-        "map one"
+    assert_eq!(std::fs::read_to_string(&map).unwrap(), "map one");
+    let out = env.ok(&ws, "alice", &["lock", "Content/m.umap"]);
+    assert!(
+        out.contains("updated Content/m.umap to revision 2"),
+        "{out}"
     );
+    assert_eq!(std::fs::read_to_string(&map).unwrap(), "map two");
+    assert!(!read_only(&map), "the lock makes the new copy writable");
+    let status = env.ok(&ws, "alice", &["status", "--short"]);
+    assert!(!status.contains("Content/m.umap"), "{status}");
+    std::fs::write(&map, "map three").unwrap();
+    let out = env.ok(&ws, "alice", &["commit", "Content/m.umap", "-m", "three"]);
+    assert!(out.contains("is now at revision 3"), "{out}");
+
+    env.ok(&ws, "alice", &["update", "--revision", "HEAD~2"]);
+    assert_eq!(std::fs::read_to_string(&map).unwrap(), "map two");
+    env.ok(&ws, "alice", &["edit", "Content/m.umap"]);
+    std::fs::write(&map, "map mine").unwrap();
     let stale = env.fails(&ws, "alice", &["lock", "Content/m.umap"]);
     assert!(
         stale.contains("stale_base") && stale.contains("pyn update"),
         "{stale}"
     );
+    assert_eq!(std::fs::read_to_string(&map).unwrap(), "map mine");
+    let locks = env.ok(&ws, "alice", &["locks"]);
+    assert!(!locks.contains("Content/m.umap"), "{locks}");
 
-    env.ok(&ws, "alice", &["update"]);
-    env.ok(&ws, "alice", &["lock", "Content/m.umap"]);
+    std::fs::write(&map, "map two").unwrap();
+    let out = env.ok(&ws, "alice", &["lock", "Content/m.umap", "--json"]);
+    let lock: serde_json::Value = serde_json::from_str(out.trim()).expect(&out);
+    assert_eq!(lock["lock"]["path"], "Content/m.umap");
+    assert_eq!(std::fs::read_to_string(&map).unwrap(), "map three");
 }
 
 #[test]

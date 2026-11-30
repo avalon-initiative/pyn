@@ -66,6 +66,10 @@ fn a_profile_is_set_shown_and_whoami_names_the_display_name() {
         "{cleared}"
     );
     assert!(cleared.contains("Company:      Acme"), "{cleared}");
+
+    env.ok(&home, "alice", &["org", "create", "acme"]);
+    let shown = env.ok(&home, "alice", &["profile", "show"]);
+    assert!(shown.contains("Organizations: acme"), "{shown}");
 }
 
 #[test]

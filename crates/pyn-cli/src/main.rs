@@ -468,16 +468,18 @@ enum Locking {
     },
     /// Show the repository summary: counts, locks and recent activity.
     Summary,
-    /// Take the lock on an exclusive file.
+    /// Take the lock on exclusive files, each on its own: one refused does not stop the others.
     Lock {
-        path: String,
-        /// Revision your copy is at; by default the workspace's, or the server's head outside a workspace.
+        #[arg(required = true)]
+        paths: Vec<String>,
+        /// Revision your copy is at; by default the workspace's, or the server's head outside a workspace. One path only.
         #[arg(long, value_parser = revision_number)]
         base: Option<u64>,
     },
-    /// Give up your lock without committing; with --force, remove someone else's (needs force_unlock and a reason).
+    /// Give up your locks without committing; with --force, remove someone else's (needs force_unlock and a reason).
     Unlock {
-        path: String,
+        #[arg(required = true)]
+        paths: Vec<String>,
         /// Remove another user's lock instead of giving up your own.
         #[arg(long, requires = "reason")]
         force: bool,
@@ -558,6 +560,9 @@ enum Editing {
         path: String,
         #[arg(long, value_parser = revision_number)]
         rev: Option<u64>,
+        /// Read the file at a commit, branch or tag instead (`HEAD`, `HEAD~N`, a hash, also of an unpublished commit).
+        #[arg(long, conflicts_with = "rev")]
+        commit: Option<String>,
         /// Write to this file instead of stdout.
         #[arg(short, long)]
         output: Option<std::path::PathBuf>,
@@ -1400,6 +1405,8 @@ fn parse_cli(args: Vec<std::ffi::OsString>) -> Result<Cli, clap::Error> {
     use clap::FromArgMatches;
     let matches = Cli::command().try_get_matches_from(args)?;
     let mut cli = Cli::from_arg_matches(&matches)?;
+    // A set but empty PYN_TOKEN means no token, so the saved sign-in applies.
+    cli.token = cli.token.filter(|t| !t.is_empty());
     if let Command::Branching(Branching::Merge(merge)) = &mut cli.command
         && let Some(("merge", sub)) = matches.subcommand()
     {
@@ -2001,6 +2008,17 @@ fn run(cli: Cli) -> Result<()> {
             git: opts, paths, ..
         }) = &cli.command
         && !paths.is_empty()
+        && opts.amend()
+    {
+        usage_error(
+            "`pyn commit --amend` replaces the unpublished local tip with what is staged; it takes no paths",
+        );
+    }
+    if git.is_none()
+        && let Command::Editing(Editing::Commit {
+            git: opts, paths, ..
+        }) = &cli.command
+        && !paths.is_empty()
         && let Some(flag) = opts.author_flag()
     {
         usage_error(&format!(
@@ -2524,8 +2542,12 @@ fn run(cli: Cli) -> Result<()> {
                 return Ok(());
             }
             println!(
-                "{} ({} branch), {} files ({} exclusive, {} shared)",
-                s.default_branch, s.branch_count, s.files, s.exclusive_files, s.shared_files
+                "{} ({}), {} ({} exclusive, {} shared)",
+                s.default_branch,
+                table::count(s.branch_count.into(), "branch", "branches"),
+                table::count(s.files, "file", "files"),
+                s.exclusive_files,
+                s.shared_files
             );
             if !s.locks.is_empty() {
                 println!();
@@ -2841,7 +2863,7 @@ fn run(cli: Cli) -> Result<()> {
             }
             let commit = args.first();
             if let Some((rev, file)) = commit.and_then(|c| c.split_once(':')) {
-                return show_file(&backend, rev, file);
+                return show_file(&backend, ws.as_ref(), rev, file);
             }
             let shown = ShowOpts {
                 diff: format.format(),
@@ -2892,46 +2914,85 @@ fn run(cli: Cli) -> Result<()> {
                 usage_error("`pyn config` needs a subcommand (list, get, set, init) or a git flag")
             }
         },
-        Command::Locking(Locking::Lock { path, base }) => {
+        Command::Locking(Locking::Lock {
+            base: Some(_),
+            paths,
+        }) if paths.len() > 1 => usage_error("`pyn lock --base` takes one path"),
+        Command::Locking(Locking::Lock { paths, base }) => {
             let api = backend.pyn_server("lock")?;
-            let path = rp(&path)?;
-            let known = ws
-                .as_ref()
-                .and_then(|w| w.load_state().ok())
-                .and_then(|s| s.get(&path).map(|k| k.revision));
-            let (base, committed) = match (base, &ws) {
-                (Some(b), _) => (LockBase::at_revision(&backend, &path, Some(b))?, false),
-                (None, Some(_)) => local_base(&backend, ws.as_ref(), &path, known)?,
-                (None, None) => (server_head(&backend, &path)?, false),
-            };
-            let body = api::CheckoutRequest {
-                path: path.clone(),
-                base_commit: base.commit,
-                base_revision: base.revision,
-                branch: api.branch.clone(),
-            };
-            let l: api::Lock = api
-                .send(
-                    api.request(Method::POST, &api.repo_route("/checkout")?)
-                        .json(&body),
-                )
-                .map_err(|e| {
-                    if committed {
-                        stale_local_hint(e)
-                    } else {
-                        behind_hint(e, ws.is_some())
+            each_path(&paths, "locked", |path| {
+                let path = rp(path)?;
+                let known = ws
+                    .as_ref()
+                    .and_then(|w| w.load_state().ok())
+                    .and_then(|s| s.get(&path).map(|k| k.revision));
+                let explicit = base.is_some();
+                let (base, committed) = match (base, &ws) {
+                    (Some(b), _) => (LockBase::at_revision(&backend, &path, Some(b))?, false),
+                    (None, Some(_)) => local_base(&backend, ws.as_ref(), &path, known)?,
+                    (None, None) => (server_head(&backend, &path)?, false),
+                };
+                let take = |base: LockBase| -> Result<api::Lock> {
+                    let body = api::CheckoutRequest {
+                        path: path.clone(),
+                        base_commit: base.commit,
+                        base_revision: base.revision,
+                        branch: api.branch.clone(),
+                    };
+                    api.send(
+                        api.request(Method::POST, &api.repo_route("/checkout")?)
+                            .json(&body),
+                    )?
+                    .json()
+                };
+                let unmodified = match &ws {
+                    Some(w) if !explicit && !committed => sync::unmodified(w, &path)?,
+                    _ => false,
+                };
+                let (taken, forwarded) = match take(base) {
+                    Err(e) if unmodified && is_stale_base(&e) => {
+                        match server_head_revision(&backend, &path)?
+                            .filter(|r| !r.deleted && Some(r.id) != known)
+                        {
+                            Some(head) => {
+                                let base = LockBase {
+                                    commit: Some(head.commit.clone()),
+                                    revision: None,
+                                };
+                                (take(base), Some(head))
+                            }
+                            None => (Err(e), None),
+                        }
                     }
-                })
-                .map_err(|e| held_by(api, &path, e))?
-                .json()?;
-            if let Some(w) = &ws {
-                sync::after_lock(w, &path)?;
-            }
-            if json_out::on() {
-                json_out::print_as("lock", &l);
-            } else {
-                println!("locked {} until {}", l.path, time::local(l.expires_at));
-            }
+                    taken => (taken, None),
+                };
+                let l = taken
+                    .map_err(|e| {
+                        if committed {
+                            stale_local_hint(e)
+                        } else if ws.is_some() && !explicit && known.is_some() {
+                            changed_copy_hint(e)
+                        } else {
+                            behind_hint(e, ws.is_some())
+                        }
+                    })
+                    .map_err(|e| held_by(api, &path, e))?;
+                if let Some(w) = &ws {
+                    sync::after_lock(w, &path)?;
+                    if let Some(head) = &forwarded {
+                        sync::fast_forward(&backend, w, head, &l)?;
+                    }
+                }
+                if json_out::on() {
+                    json_out::print_as("lock", &l);
+                } else {
+                    if let Some(head) = &forwarded {
+                        println!("updated {} to revision {}", head.path, head.id);
+                    }
+                    println!("locked {} until {}", l.path, time::local(l.expires_at));
+                }
+                Ok(())
+            })?;
         }
         Command::Locking(Locking::Edit { paths }) => {
             let w = in_workspace("edit")?;
@@ -2995,7 +3056,16 @@ fn run(cli: Cli) -> Result<()> {
                 bail!("--file and --base need a path");
             }
             let w = in_workspace("commit")?;
-            if merging::in_progress(w) && !merging::is_paused(w) {
+            if flags.amend() {
+                if merging::in_progress(w) {
+                    bail!(
+                        "you are in the middle of a merge or rebase, so the tip cannot be amended; conclude it \
+                         with `pyn commit` (or `pyn rebase --continue`), or give it up with `--abort`"
+                    );
+                }
+                let message = (!message.is_empty()).then(|| message.join("\n\n"));
+                staging::amend(&backend, w, message.as_deref(), (all, untracked), &flags)?;
+            } else if merging::in_progress(w) && !merging::is_paused(w) {
                 if let Some(flag) = flags.author_flag() {
                     bail!("`pyn commit {flag}` does not apply while finishing a merge");
                 }
@@ -3114,7 +3184,39 @@ fn run(cli: Cli) -> Result<()> {
                 &r.stranded,
             );
         }
-        Command::Editing(Editing::Get { path, rev, output }) => {
+        Command::Editing(Editing::Get {
+            path,
+            commit: Some(commit),
+            output,
+            ..
+        }) => {
+            let path = rp(&path)?;
+            let feature = "get --commit";
+            match output {
+                Some(file) => {
+                    let mut bytes = Vec::new();
+                    read_at_commit(&backend, ws.as_ref(), &commit, &path, feature, &mut bytes)?;
+                    std::fs::write(&file, &bytes)
+                        .with_context(|| format!("writing {}", file.display()))?;
+                    println!(
+                        "wrote {path} at {commit} ({} bytes) to {}",
+                        bytes.len(),
+                        file.display()
+                    );
+                }
+                None => read_at_commit(
+                    &backend,
+                    ws.as_ref(),
+                    &commit,
+                    &path,
+                    feature,
+                    &mut closed_pipe::stdout(),
+                )?,
+            }
+        }
+        Command::Editing(Editing::Get {
+            path, rev, output, ..
+        }) => {
             let path = rp(&path)?;
             match output {
                 Some(file) => {
@@ -3359,46 +3461,54 @@ fn run(cli: Cli) -> Result<()> {
             }
         }
         Command::Locking(Locking::Unlock {
-            path, force: false, ..
+            paths,
+            force: false,
+            ..
         }) => {
             let api = backend.pyn_server("unlock")?;
-            let path = rp(&path)?;
-            let body = api::ReleaseRequest { path: path.clone() };
-            api.send(
-                api.request(Method::POST, &api.repo_route("/release")?)
-                    .json(&body),
-            )?;
-            if let Some(w) = &ws {
-                sync::after_unlock(w, &path)?;
-            }
-            if json_out::on() {
-                json_out::print(serde_json::json!({ "unlocked": path }));
-            } else {
-                println!("unlocked {path}");
-            }
+            each_path(&paths, "unlocked", |path| {
+                let path = rp(path)?;
+                let body = api::ReleaseRequest { path: path.clone() };
+                api.send(
+                    api.request(Method::POST, &api.repo_route("/release")?)
+                        .json(&body),
+                )?;
+                if let Some(w) = &ws {
+                    sync::after_unlock(w, &path)?;
+                }
+                if json_out::on() {
+                    json_out::print(serde_json::json!({ "unlocked": path }));
+                } else {
+                    println!("unlocked {path}");
+                }
+                Ok(())
+            })?;
         }
         Command::Locking(Locking::Unlock {
-            path,
+            paths,
             reason: Some(reason),
             ..
         }) => {
             let api = backend.pyn_server("unlock")?;
-            let path = rp(&path)?;
-            let body = api::ForceUnlockRequest {
-                path: path.clone(),
-                reason,
-            };
-            let lock: api::Lock = api
-                .send(
-                    api.request(Method::POST, &api.repo_route("/force-unlock")?)
-                        .json(&body),
-                )?
-                .json()?;
-            if json_out::on() {
-                json_out::print(serde_json::json!({ "removed": lock }));
-            } else {
-                println!("removed {}'s lock on {path}", lock.owner);
-            }
+            each_path(&paths, "unlocked", |path| {
+                let path = rp(path)?;
+                let body = api::ForceUnlockRequest {
+                    path: path.clone(),
+                    reason: reason.clone(),
+                };
+                let lock: api::Lock = api
+                    .send(
+                        api.request(Method::POST, &api.repo_route("/force-unlock")?)
+                            .json(&body),
+                    )?
+                    .json()?;
+                if json_out::on() {
+                    json_out::print(serde_json::json!({ "removed": lock }));
+                } else {
+                    println!("removed {}'s lock on {path}", lock.owner);
+                }
+                Ok(())
+            })?;
         }
         Command::Locking(Locking::Unlock { .. }) => bail!("--force needs a --reason"),
         Command::History(History::Activity {
@@ -3508,6 +3618,27 @@ fn run(cli: Cli) -> Result<()> {
 }
 
 /// With `--json`, attaches the live lock on `path` to a `lock_held` refusal.
+/// Runs `act` on each path. One path fails as itself; with several, each refusal is reported and the rest still run.
+fn each_path(paths: &[String], done: &str, mut act: impl FnMut(&str) -> Result<()>) -> Result<()> {
+    if let [one] = paths {
+        return act(one);
+    }
+    if json_out::on() {
+        usage_error("--json takes one path at a time");
+    }
+    let mut failed = 0;
+    for path in paths {
+        if let Err(e) = act(path) {
+            failed += 1;
+            eprintln!("error: {path}: {}", sanitize::text(&fatal_message(&e)));
+        }
+    }
+    if failed > 0 {
+        bail!("{failed} of {} paths not {done}", paths.len());
+    }
+    Ok(())
+}
+
 fn held_by(api: &client::Api, path: &str, e: anyhow::Error) -> anyhow::Error {
     if !json_out::on()
         || e.downcast_ref::<client::ApiError>()
@@ -3907,15 +4038,49 @@ fn named_commit(backend: &dyn Backend, name: &str) -> Result<String> {
 }
 
 /// `pyn show <rev>:<path>`: a file's bytes at a commit, branch or tag; `HEAD` is the workspace's branch.
-fn show_file(backend: &dyn Backend, rev: &str, path: &str) -> Result<()> {
-    let api = backend.pyn_server("show <rev>:<path>")?;
+fn show_file(backend: &dyn Backend, ws: Option<&Workspace>, rev: &str, path: &str) -> Result<()> {
+    if rev.is_empty() {
+        usage_error("`pyn show :<path>` needs a revision before the colon on a pyn server");
+    }
+    read_at_commit(
+        backend,
+        ws,
+        rev,
+        path,
+        "show <rev>:<path>",
+        &mut closed_pipe::stdout(),
+    )
+}
+
+/// Writes a file's bytes at a commit, branch or tag: an unpublished commit (and `HEAD` over local commits) from the
+/// local store, anything else from the server.
+fn read_at_commit(
+    backend: &dyn Backend,
+    ws: Option<&Workspace>,
+    rev: &str,
+    path: &str,
+    feature: &str,
+    out: &mut dyn std::io::Write,
+) -> Result<()> {
+    let store = ws.and_then(local_store::LocalStore::open);
+    let tagged = match &store {
+        Some(store) => local_tags::expand(store, rev)?,
+        None => None,
+    };
+    let rev = tagged.as_ref().map_or(rev, |t| t.rev.as_str());
+    if let Some(store) = &store
+        && let Some(id) = local_view::resolve(store, &branch::name(ws), rev)?
+    {
+        out.write_all(&local_view::read_file(backend, store, &id, path)?)?;
+        return Ok(out.flush()?);
+    }
+    let api = backend.pyn_server(feature)?;
     let at = match rev {
-        "" => usage_error("`pyn show :<path>` needs a revision before the colon on a pyn server"),
         "HEAD" => None,
         r if snapshot::parse_commit(r).is_some() => Some(snapshot::resolve(backend, r)?),
         r => Some(r.to_string()),
     };
-    pyn_server::read_at(api, path, at.as_deref(), &mut closed_pipe::stdout())
+    pyn_server::read_at(api, path, at.as_deref(), out)
 }
 
 /// A pyn server remote has no options yet: anything but the bare command is a usage error.
@@ -4077,7 +4242,10 @@ fn set_star(api: &Api, name: &str, on: bool) -> Result<()> {
         .send(api.request(method, &format!("/v1/repos/{owner}/{short}/star")))?
         .json()?;
     let verb = if on { "starred" } else { "unstarred" };
-    println!("{verb} {name} ({} stars)", state.count);
+    println!(
+        "{verb} {name} ({})",
+        table::count(state.count, "star", "stars")
+    );
     Ok(())
 }
 
@@ -4677,11 +4845,8 @@ fn team_command(api: &Api, cmd: TeamCommand) -> Result<()> {
                 None => api.repo_route("/teams")?,
             };
             let teams: Vec<api::RepoTeam> = api.send(api.get(&route))?.json()?;
-            let rows: Vec<Vec<String>> = teams
-                .into_iter()
-                .map(|t| vec![t.role, t.name, t.slug])
-                .collect();
-            table::show(&["ROLE", "NAME", "TEAM"], &rows, "no teams");
+            let rows: Vec<Vec<String>> = teams.into_iter().map(|t| vec![t.role, t.slug]).collect();
+            table::show(&["ROLE", "TEAM"], &rows, "no teams");
         }
     }
     Ok(())
@@ -5057,21 +5222,30 @@ fn local_base(
 /// The commit of the head revision of `path` on the server's branch: outside a workspace there is no local copy to be
 /// stale. No base when the listing is refused (a missing folder, a locks-only token): the lock request gets the real answer.
 fn server_head(backend: &PynServer, path: &str) -> Result<LockBase> {
+    Ok(LockBase {
+        commit: server_head_revision(backend, path)?.map(|r| r.commit),
+        revision: None,
+    })
+}
+
+/// The head revision of `path` on the server's branch; none when the path has none or the listing is refused.
+fn server_head_revision(backend: &PynServer, path: &str) -> Result<Option<api::Revision>> {
     let folder = path.rsplit_once('/').map(|(dir, _)| dir);
     let listing = match backend.tree(folder) {
         Ok(listing) => listing,
-        Err(e) if e.downcast_ref::<client::ApiError>().is_some() => return Ok(LockBase::default()),
+        Err(e) if e.downcast_ref::<client::ApiError>().is_some() => return Ok(None),
         Err(e) => return Err(e),
     };
-    let head = listing
+    Ok(listing
         .entries
         .into_iter()
         .find(|e| e.path == path && e.kind == api::TreeEntryKind::File)
-        .and_then(|e| e.last_change);
-    Ok(LockBase {
-        commit: head.map(|r| r.commit),
-        revision: None,
-    })
+        .and_then(|e| e.last_change))
+}
+
+fn is_stale_base(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<client::ApiError>()
+        .is_some_and(|a| a.code == "stale_base")
 }
 
 /// A stale-base refusal for a path a local commit changed: the newer revision has to be pulled in and resolved first.
@@ -5113,6 +5287,18 @@ fn path_commit_hint(err: anyhow::Error, ws: Option<&Workspace>) -> anyhow::Error
         }
         _ => behind_hint(err, ws.is_some()),
     }
+}
+
+/// A stale lock on a tracked copy is left only for one changed on an older revision: an unchanged one is brought up to
+/// date instead.
+fn changed_copy_hint(err: anyhow::Error) -> anyhow::Error {
+    let text = err.to_string();
+    if !text.starts_with("stale_base") || text.ends_with("head is none") {
+        return err;
+    }
+    err.context(
+        "the server has a newer revision and your copy has changes on an older one; set them aside and run `pyn update` first",
+    )
 }
 
 fn interactive() -> bool {

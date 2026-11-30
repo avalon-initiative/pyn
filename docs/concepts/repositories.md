@@ -233,7 +233,7 @@ On the command line: `pyn team create <org> <name> [--slug S] [--description D]`
 created, name, team), `pyn team show <org>/<team>` (details, members and the repositories it holds roles in),
 `pyn team delete <org>/<team> [--yes]` (asks you to type `org/team`), `pyn team member add|remove <org>/<team> <user>`,
 `pyn team grant <org>/<team> <owner>/<repo> --role R`, `pyn team revoke <org>/<team> <owner>/<repo>` and
-`pyn team access [<owner>/<repo>]` (the teams that hold a role in a repository, defaulting to the current one).
+`pyn team access [<owner>/<repo>]` (the role and team of each team that holds a role in a repository, defaulting to the current one).
 
 Reading teams needs a [full-scope credential](access.md#full-scope-credentials), and a team's `repos` list only repositories the caller could open.
 Managing teams and their members needs, for a token, `administration` write on all of its account's repositories, as for organization members.

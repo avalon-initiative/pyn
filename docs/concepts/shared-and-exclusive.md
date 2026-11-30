@@ -43,7 +43,9 @@ own history. The commit may be on any branch, since a path has one lock across b
 (never added, or deleted) counts as the same. The comparison and the grant are one step: a commit that moves the branch's
 revision of the path in between, such as a pushed merge that takes the other side's newer revision without a lock, gets the
 lock refused with `stale_base` instead of granted on a stale base. For a local commit the CLI names the newest server commit the
-local work has taken in, so a local version of an older revision is refused. In a pushed merge, an exclusive path both sides
+local work has taken in, so a local version of an older revision is refused. A workspace copy that is only behind (unchanged
+since its revision) is not refused: the CLI takes the lock on the head revision and then brings the copy up to date
+([workspace](workspace.md)). In a pushed merge, an exclusive path both sides
 changed is accepted only under the pusher's lock, as the person's resolution
 ([merges pushed from a local store](merging.md#merges-pushed-from-a-local-store)); pushed merges are not checked again. The
 read-only bit on disk is a convenience that stops an editor saving the file in the first place; deleting it does not skip the

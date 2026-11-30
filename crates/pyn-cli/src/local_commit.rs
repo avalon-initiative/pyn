@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use pyn_git::Expect;
 use pyn_gitwork::{Entry, Pathspec};
 use pyn_object::{Commit, Kind, ObjectId, Signature, hash_object};
@@ -156,14 +156,67 @@ impl LocalStore {
         author: &Signature,
         who: &Signature,
     ) -> Result<Option<Made>> {
-        let repo = self.repo();
         let parent = self.tip(branch)?;
-        let parent_tree = match &parent {
-            Some(p) => Some(repo.commit(p)?.tree),
-            None => None,
-        };
-        let mut files: Files = repo.flatten(parent_tree.as_ref(), &Pathspec::default())?;
+        let parent_tree = self.tree_of(parent)?;
+        self.record(branch, parent, (parent_tree, parent_tree), staged, |tree| {
+            Commit {
+                tree,
+                parents: parent.into_iter().collect(),
+                author: author.clone(),
+                committer: who.clone(),
+                extra_headers: Vec::new(),
+                message: clean_message(&[message.to_string()]),
+            }
+        })
+    }
+
+    /// Replaces the unpublished tip `tip` with a commit of its tree and `staged` on the same parents, keeping its
+    /// headers but its signature; `None` when the result changes nothing against the first parent.
+    pub fn amend_tip(
+        &self,
+        branch: &str,
+        tip: ObjectId,
+        staged: &[Staged],
+        message: &str,
+        author: &Signature,
+        who: &Signature,
+    ) -> Result<Option<Made>> {
+        let old = self.repo().commit(&tip)?;
+        let parent_tree = self.tree_of(old.parents.first().copied())?;
+        self.record(
+            branch,
+            Some(tip),
+            (Some(old.tree), parent_tree),
+            staged,
+            |tree| Commit {
+                tree,
+                parents: old.parents,
+                author: author.clone(),
+                committer: who.clone(),
+                extra_headers: old
+                    .extra_headers
+                    .into_iter()
+                    .filter(|(k, _)| k.as_slice() != b"gpgsig" && k.as_slice() != b"gpgsig-sha256")
+                    .collect(),
+                message: clean_message(&[message.to_string()]),
+            },
+        )
+    }
+
+    /// Writes the commit `make` builds on the tree `base` plus `staged` and moves the branch to it from `from`; `None`
+    /// when that tree equals `parent_tree` (or is empty with no parent) and the commit merges nothing.
+    fn record(
+        &self,
+        branch: &str,
+        from: Option<ObjectId>,
+        (base, parent_tree): (Option<ObjectId>, Option<ObjectId>),
+        staged: &[Staged],
+        make: impl FnOnce(ObjectId) -> Commit,
+    ) -> Result<Option<Made>> {
+        let repo = self.repo();
+        let mut files: Files = repo.flatten(base.as_ref(), &Pathspec::default())?;
         let objects = repo.objects();
+        check_policy(staged)?;
         for s in staged {
             let path = s.path.clone().into_bytes();
             match &s.content {
@@ -183,25 +236,20 @@ impl LocalStore {
             }
         }
         let (tree, trees) = build_trees(&files)?;
-        if parent_tree == Some(tree) || (parent_tree.is_none() && files.is_empty()) {
+        let record = make(tree);
+        if record.parents.len() < 2
+            && (parent_tree == Some(tree) || (parent_tree.is_none() && files.is_empty()))
+        {
             return Ok(None);
         }
         for (id, body) in trees {
             let written = objects.write(Kind::Tree, &body)?;
             debug_assert_eq!(written, id);
         }
-        let record = Commit {
-            tree,
-            parents: parent.into_iter().collect(),
-            author: author.clone(),
-            committer: who.clone(),
-            extra_headers: Vec::new(),
-            message: clean_message(&[message.to_string()]),
-        };
         let body = record.encode(ALGORITHM)?;
         let id = hash_object(ALGORITHM, Kind::Commit, &body)?;
         objects.write(Kind::Commit, &body)?;
-        let expect = parent.map_or(Expect::Absent, Expect::Id);
+        let expect = from.map_or(Expect::Absent, Expect::Id);
         repo.refs()
             .update_checked(&local_ref(branch), expect, &id)
             .context("the local branch moved while committing; run the command again")?;
@@ -210,7 +258,7 @@ impl LocalStore {
             .len();
         Ok(Some(Made {
             id,
-            root: parent.is_none(),
+            root: record.parents.is_empty(),
             changed,
         }))
     }
@@ -274,6 +322,24 @@ impl LocalStore {
             .collect();
         Ok(Unpublished { ahead, paths })
     }
+}
+
+/// Refuses a staged `.pyn/pyn.toml` that does not parse, before the server would at push.
+fn check_policy(staged: &[Staged]) -> Result<()> {
+    for s in staged
+        .iter()
+        .filter(|s| s.path == crate::policy::POLICY_PATH)
+    {
+        if let Some((_, bytes)) = &s.content
+            && let Err(why) = crate::policy::Policy::check(&String::from_utf8_lossy(bytes))
+        {
+            bail!(
+                "{} is not a valid policy, so nothing was committed: {why}",
+                s.path
+            );
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
