@@ -1,3 +1,9 @@
+---
+title: "Putting a load balancer in front"
+description: "Run several server copies behind a load balancer: layouts, health checks, draining, timeouts and TLS."
+audience: operator
+---
+
 # Putting a load balancer in front
 
 How to run several copies of the bundled stack behind any load balancer: the layouts, what the copies must share, health checks, draining, timeouts, client addresses and TLS, with a worked example on DigitalOcean. What is and is not safe with several copies is in [scale-out](concepts/scale-out.md); the single-node setup, HTTPS and stopping are in [deployment](deployment.md). Provider-specific names and defaults below are marked "check the provider's documentation" where they are not something this repository can verify.

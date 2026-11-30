@@ -1,3 +1,9 @@
+---
+title: "Stash and choosing hunks"
+description: "stash, the patch modes that choose hunks, and interactive add on a git home."
+audience: user
+---
+
 # Stash and choosing hunks
 
 Part of [Git compatibility](../git-compatibility.md). `stash`, the patch modes that choose hunks and interactive `add` on a git home.

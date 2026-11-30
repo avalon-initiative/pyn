@@ -1,3 +1,9 @@
+---
+title: "CI and the pinned git"
+description: "How CI builds, caches and moves the pinned git version the compatibility tests compare against."
+audience: maintainer
+---
+
 # CI and the pinned git
 
 Many git-home tests use a real `git` as an oracle (decision #718). CI does not use the runner image's git, which drifts

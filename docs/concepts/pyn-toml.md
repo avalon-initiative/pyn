@@ -1,3 +1,9 @@
+---
+title: "pyn.toml"
+description: "The pyn.toml specification: which paths are shared or exclusive, and how policy changes are validated."
+audience: user
+---
+
 # `pyn.toml`
 
 The repository's collaboration policy, stored at `.pyn/pyn.toml` (see [the `.pyn/` folder](workspace.md)): which paths are `exclusive` (one editor at a time, enforced by the server) and
@@ -223,7 +229,7 @@ the conversion is diverged too.
   and the report of a merge that brings a policy file into it, list every stranded version in `stranded`: the path, the
   branch, who created the branch, the revision, its commit, author and time, and the conversion revision. `pyn commit` and
   `pyn merge` print it as a table. The preview lists the versions the change would strand.
-- **To the branch owners.** Notifications do not exist yet (#21, #76), so each stranded version is written to the
+- **To the branch owners.** Notifications do not exist yet, so each stranded version is written to the
   repository's [audit log](access.md) as one `version_stranded` event for the path, by whoever made the change, naming the
   branch, the person who created it, the revision with its author and time, the policy revision and the conversion
   revision. `pyn audit --action version_stranded` lists them.

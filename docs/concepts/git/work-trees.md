@@ -1,3 +1,9 @@
+---
+title: "Work trees and submodules"
+description: "Sparse checkout, linked work trees, submodules, bare repositories, a separate git directory and clean."
+audience: user
+---
+
 # Work trees and submodules
 
 Part of [Git compatibility](../git-compatibility.md). Sparse checkout, linked work trees, submodules, bare repositories, a separate git directory and `clean` on a git home.

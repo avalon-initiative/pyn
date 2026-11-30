@@ -1,3 +1,9 @@
+---
+title: "Quickstart"
+description: "From nothing to two people hitting a lock in a few minutes, with Docker and the pyn command."
+audience: user
+---
+
 # Quickstart
 
 From nothing to two people hitting a lock, in a few minutes. It runs a server on one machine with Docker and uses the `pyn` command

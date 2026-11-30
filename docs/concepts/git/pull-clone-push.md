@@ -1,3 +1,9 @@
+---
+title: "Pull, clone and push"
+description: "Pull, clone from a git URL, bundles and push on a git home."
+audience: user
+---
+
 # Pull, clone and push
 
 Part of [Git compatibility](../git-compatibility.md). Pull, clone from a git URL, bundles and push on a git home.
