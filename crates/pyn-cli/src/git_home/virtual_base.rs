@@ -18,7 +18,7 @@ fn ordered(git: &GitHome, bases: &[ObjectId]) -> Result<(Vec<ObjectId>, bool)> {
         timed.push((git.repo.commit(id)?.committer.time, *id));
     }
     timed.sort_by_key(|(time, _)| *time);
-    let ambiguous = timed.windows(2).any(|w| w[0].0 == w[1].0);
+    let ambiguous = timed.windows(2).any(|w| matches!(w, [a, b] if a.0 == b.0));
     Ok((timed.into_iter().map(|(_, id)| id).collect(), ambiguous))
 }
 
@@ -37,9 +37,12 @@ pub(super) fn virtual_tree(
     inner_settings.text.favor = None;
     inner_settings.marker_extra = settings.marker_extra + 2;
     let (order, ambiguous) = ordered(git, bases)?;
-    let mut heads = vec![order[0]];
-    let mut tree = tree_of(&order[0])?;
-    for next in &order[1..] {
+    let Some((first, rest)) = order.split_first() else {
+        bail!("no merge bases to merge");
+    };
+    let mut heads = vec![*first];
+    let mut tree = tree_of(first)?;
+    for next in rest {
         let inner = git.merge_bases_from(&heads, next)?;
         let (base, label) = match inner.as_slice() {
             [] => (None, "empty tree".to_string()),

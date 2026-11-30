@@ -674,8 +674,8 @@ impl Opts {
 
     /// The id shortened as `--abbrev` says (seven digits by default).
     pub fn short(&self, id: &str) -> String {
-        let n = self.abbrev.unwrap_or(DEFAULT_ABBREV).min(id.len());
-        id[..n].to_string()
+        let n = self.abbrev.unwrap_or(DEFAULT_ABBREV);
+        id.get(..n).unwrap_or(id).to_string()
     }
 
     /// The id as the raw format shows it.
@@ -764,5 +764,16 @@ mod tests {
         let o = chosen.with_config(&setting);
         assert_eq!((o.src_prefix.as_str(), o.dst_prefix.as_str()), ("a/", ""));
         assert!(!o.ws.no_indent_heuristic);
+    }
+
+    #[test]
+    fn an_id_shorter_than_the_abbreviation_or_not_ascii_is_kept_whole() {
+        let o = Opts {
+            abbrev: Some(3),
+            ..Opts::default()
+        };
+        assert_eq!(o.short("abcdef"), "abc");
+        assert_eq!(o.short("ab"), "ab");
+        assert_eq!(o.short("éé"), "éé");
     }
 }

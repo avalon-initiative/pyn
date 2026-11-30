@@ -255,7 +255,7 @@ fn bytes(backend: &dyn Backend, path: &str, blob: &Blob, probe: bool) -> Result<
             cleaned: Some(data),
             ..
         } => Ok(match probe {
-            true => data[..data.len().min(PROBE)].to_vec(),
+            true => data.get(..PROBE).unwrap_or(data).to_vec(),
             false => data.to_vec(),
         }),
         Source::Local { file } | Source::Worktree { file, .. } if localfile::is_symlink(file) => {
@@ -923,11 +923,14 @@ pub fn has_body(format: &Format, differs: bool, body: &str) -> bool {
 
 /// Appends the line that sets off the diff against parent `n` of a merge `c` (nothing for other commits or an empty diff).
 pub fn parent_heading(c: &api::Commit, n: usize, part: &str, out: &mut String) {
-    if c.parents.len() > 1 && !part.is_empty() {
+    if c.parents.len() > 1
+        && !part.is_empty()
+        && let Some(parent) = c.parents.get(n)
+    {
         out.push_str(&format!(
             "diff against parent {} ({})\n",
             n + 1,
-            crate::snapshot::short(&c.parents[n])
+            crate::snapshot::short(parent)
         ));
     }
 }

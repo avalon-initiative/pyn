@@ -68,7 +68,7 @@ pub fn render_with(all: &[Row], layout: &Layout) -> String {
         .count
         .filter(|c| *c > 0)
         .map_or(all.len(), |c| c.min(all.len()));
-    let rows = &all[..shown];
+    let rows = all.get(..shown).unwrap_or(all);
     let max_len = rows
         .iter()
         .map(|r| r.name.chars().count())
@@ -177,7 +177,7 @@ pub fn render_with(all: &[Row], layout: &Layout) -> String {
     }
     if shown < all.len() {
         out.push_str(" ...\n");
-        for row in &all[shown..] {
+        for row in all.iter().skip(shown) {
             if let Counts::Lines(a, d) = row.counts {
                 added += a;
                 deleted += d;
@@ -199,9 +199,9 @@ fn shorten(name: &str, width: usize) -> String {
         return format!("{name:<width$}");
     }
     let keep = width.saturating_sub(3);
-    let tail: String = chars[chars.len() - keep..].iter().collect();
-    let tail = match tail.find('/') {
-        Some(i) => tail[i..].to_string(),
+    let tail: String = chars.iter().skip(chars.len() - keep).collect();
+    let tail = match tail.find('/').and_then(|i| tail.get(i..)) {
+        Some(t) => t.to_string(),
         None => tail,
     };
     format!("...{tail:<keep$}")
@@ -238,19 +238,17 @@ pub fn rename_name(a: &str, b: &str) -> String {
         }
     }
     let adjust = usize::from(pfx > 0);
-    let floor = (pfx - adjust) as isize;
-    let (mut i, mut j) = (x.len() as isize, y.len() as isize);
+    let floor = pfx - adjust;
     let mut sfx = 0;
-    while i >= floor && j >= floor {
-        let (p, q) = (x.get(i as usize), y.get(j as usize));
+    // Back from one past the end of each, while both stay at or after `floor`.
+    for k in 0..=x.len().min(y.len()) - floor {
+        let (p, q) = (x.get(x.len() - k), y.get(y.len() - k));
         if p != q {
             break;
         }
         if p == Some(&b'/') {
-            sfx = x.len() - i as usize;
+            sfx = k;
         }
-        i -= 1;
-        j -= 1;
     }
     let mid = |s: &str| {
         s.get(pfx..s.len().saturating_sub(sfx).max(pfx))
@@ -262,10 +260,10 @@ pub fn rename_name(a: &str, b: &str) -> String {
     }
     format!(
         "{}{{{} => {}}}{}",
-        &a[..pfx],
+        a.get(..pfx).unwrap_or_default(),
         mid(a),
         mid(b),
-        &a[a.len() - sfx..]
+        a.get(a.len() - sfx..).unwrap_or_default()
     )
 }
 

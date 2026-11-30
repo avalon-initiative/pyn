@@ -1,5 +1,6 @@
 //! Rename and copy detection as git's diffcore does it: exact matches, same-name guesses, then a similarity matrix.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use anyhow::Result;
@@ -43,6 +44,10 @@ pub struct Options {
     pub harder: bool,
 }
 
+fn default_limit() -> i64 {
+    i64::try_from(DEFAULT_LIMIT).unwrap_or(i64::MAX)
+}
+
 impl Options {
     pub fn renames() -> Self {
         Self {
@@ -50,7 +55,7 @@ impl Options {
             brk: None,
             mode: Mode::Renames,
             score: DEFAULT_SCORE,
-            limit: DEFAULT_LIMIT as i64,
+            limit: default_limit(),
             harder: false,
         }
     }
@@ -67,7 +72,7 @@ impl Default for Defaults {
     fn default() -> Self {
         Self {
             mode: None,
-            limit: DEFAULT_LIMIT as i64,
+            limit: default_limit(),
         }
     }
 }
@@ -174,8 +179,10 @@ impl Request {
             } else if arg == "--no-renames" {
                 r.choice = Choice::Off;
                 continue;
-            } else if arg.starts_with("-l") && !arg.starts_with("--") {
-                let v = match &arg[2..] {
+            } else if let Some(v) = arg.strip_prefix("-l")
+                && !arg.starts_with("--")
+            {
+                let v = match v {
                     "" => args.next().unwrap_or_default(),
                     v => v.to_string(),
                 };
@@ -269,7 +276,7 @@ fn score_prefix(text: &str) -> (u64, &str) {
     } else {
         MAX_SCORE * num / scale
     };
-    (score, &text[end..])
+    (score, text.get(end..).unwrap_or_default())
 }
 
 /// A threshold clap checks but does not keep: the value is read from the arguments in order, see `Request::from_args`.
@@ -403,9 +410,9 @@ struct Dst<'a> {
 #[derive(Clone, Copy)]
 struct Score {
     src: usize,
-    dst: i64,
-    score: i64,
-    name: i64,
+    dst: Option<usize>,
+    score: u64,
+    name: bool,
 }
 
 #[derive(Default)]
@@ -478,19 +485,17 @@ pub(crate) fn span_counts(data: &[u8]) -> BTreeMap<u32, u64> {
 }
 
 fn basename_same(a: &str, b: &str) -> bool {
-    let (a, b) = (a.as_bytes(), b.as_bytes());
-    let (mut i, mut j) = (a.len(), b.len());
-    while i > 0 && j > 0 {
-        i -= 1;
-        j -= 1;
-        if a[i] != b[j] {
+    let (mut a, mut b) = (a.as_bytes(), b.as_bytes());
+    while let (Some((&x, ra)), Some((&y, rb))) = (a.split_last(), b.split_last()) {
+        if x != y {
             return false;
         }
-        if a[i] == b'/' {
+        if x == b'/' {
             return true;
         }
+        (a, b) = (ra, rb);
     }
-    (i == 0 || a[i - 1] == b'/') && (j == 0 || b[j - 1] == b'/')
+    a.last().is_none_or(|&c| c == b'/') && b.last().is_none_or(|&c| c == b'/')
 }
 
 fn base(path: &str) -> &str {
@@ -512,16 +517,15 @@ fn estimate(
         files.size((false, dst.0), dst.1, dst.2)?,
     );
     let (max, base_size) = (s.max(d), s.min(d));
-    if max * (MAX_SCORE - minimum) < (max - base_size) * MAX_SCORE {
+    if max * MAX_SCORE.saturating_sub(minimum) < (max - base_size) * MAX_SCORE {
         return Ok(0);
     }
     files.counts((true, src.0), src.1, src.2)?;
     files.counts((false, dst.0), dst.1, dst.2)?;
-    let (from, to) = (
-        files.cache[&(true, src.0)].counts.as_ref(),
-        files.cache[&(false, dst.0)].counts.as_ref(),
-    );
-    let (from, to) = (from.expect("counted above"), to.expect("counted above"));
+    let counts = |key| files.cache.get(&key).and_then(|c| c.counts.as_ref());
+    let (Some(from), Some(to)) = (counts((true, src.0)), counts((false, dst.0))) else {
+        return Ok(0);
+    };
     let copied: u64 = from
         .iter()
         .map(|(h, n)| to.get(h).map_or(0, |m| *n.min(m)))
@@ -529,28 +533,28 @@ fn estimate(
     Ok(if d == 0 { 0 } else { copied * MAX_SCORE / max })
 }
 
-fn compare(a: &Score, b: &Score) -> i64 {
-    if a.dst < 0 {
-        return i64::from(b.dst >= 0);
+fn compare(a: &Score, b: &Score) -> Ordering {
+    match (a.dst, b.dst) {
+        (None, other) => {
+            if other.is_some() {
+                Ordering::Greater
+            } else {
+                Ordering::Equal
+            }
+        }
+        (_, None) => Ordering::Less,
+        _ => b.score.cmp(&a.score).then(b.name.cmp(&a.name)),
     }
-    if b.dst < 0 {
-        return -1;
-    }
-    if a.score == b.score {
-        return b.name - a.name;
-    }
-    b.score - a.score
 }
 
 fn record_if_better(m: &mut [Score], o: Score) {
-    let mut worst = 0;
-    for i in 1..CANDIDATES {
-        if compare(&m[i], &m[worst]) > 0 {
-            worst = i;
-        }
-    }
-    if compare(&m[worst], &o) > 0 {
-        m[worst] = o;
+    let worst = m
+        .iter_mut()
+        .reduce(|worst, s| if compare(s, worst).is_gt() { s } else { worst });
+    if let Some(worst) = worst
+        && compare(worst, &o).is_gt()
+    {
+        *worst = o;
     }
 }
 
@@ -563,7 +567,7 @@ fn exact(srcs: &mut [Src], dsts: &mut [Dst], copies: bool) {
         let mut best: Option<(usize, u8)> = None;
         let mut left = 100;
         for &i in by_id.get(dst.blob.hash.as_str()).into_iter().flatten() {
-            let s = &srcs[i];
+            let Some(s) = srcs.get(i) else { continue };
             let regular = s.blob.is_regular() && dst.blob.is_regular();
             if !regular && s.blob.mode != dst.blob.mode {
                 continue;
@@ -584,15 +588,16 @@ fn exact(srcs: &mut [Src], dsts: &mut [Dst], copies: bool) {
             }
         }
         if let Some((i, _)) = best {
-            srcs[i].used += 1;
-            dst.from = Some((i, MAX_SCORE));
+            record(srcs, dst, i, MAX_SCORE);
         }
     }
 }
 
 fn record(srcs: &mut [Src], dst: &mut Dst, src: usize, score: u64) {
-    srcs[src].used += 1;
-    dst.from = Some((src, score));
+    if let Some(s) = srcs.get_mut(src) {
+        s.used += 1;
+        dst.from = Some((src, score));
+    }
 }
 
 /// Renames (and with `Mode::Copies`, copies) between `old` and `new`, as `git diff -M` / `-C` pairs them.
@@ -667,14 +672,20 @@ pub fn detect(backend: &dyn Backend, old: &Tree, new: &Tree, opts: &Options) -> 
     let mut rewrites = BTreeMap::new();
     let mut selfish = BTreeSet::new();
     for dst in dsts.iter().filter(|d| d.broken) {
-        let half = halves[dst.path];
-        let score = srcs[half].broken.unwrap_or(0);
+        let Some(&half) = halves.get(dst.path) else {
+            continue;
+        };
+        let score = srcs.get(half).and_then(|s| s.broken).unwrap_or(0);
         match dst.from {
             Some((s, _)) if s == half => {
                 selfish.insert(dst.path);
             }
             Some(_) => continue,
-            None => uses[half] += 1,
+            None => {
+                if let Some(u) = uses.get_mut(half) {
+                    *u += 1;
+                }
+            }
         }
         if score > 0 {
             rewrites.insert(dst.path.to_string(), score);
@@ -682,14 +693,16 @@ pub fn detect(backend: &dyn Backend, old: &Tree, new: &Tree, opts: &Options) -> 
     }
     let mut moved = BTreeMap::new();
     for dst in dsts.iter().filter(|d| !selfish.contains(d.path)) {
-        if let Some((s, score)) = dst.from {
-            uses[s] -= 1;
+        if let Some((s, score)) = dst.from
+            && let (Some(u), Some(src)) = (uses.get_mut(s), srcs.get(s))
+        {
+            *u = u.saturating_sub(1);
             moved.insert(
                 dst.path.to_string(),
                 Moved {
-                    src: srcs[s].path.to_string(),
+                    src: src.path.to_string(),
                     score,
-                    copy: uses[s] > 0,
+                    copy: *u > 0,
                 },
             );
         }
@@ -754,77 +767,83 @@ fn pair(backend: &dyn Backend, srcs: &mut [Src], dsts: &mut [Dst], opts: &Option
     }
     // Git drops the sources a rename has used, unless it is finding copies or a rewrite was broken.
     let culls = !copies && srcs.iter().all(|s| s.broken.is_none());
+    let unused = |srcs: &[Src], i: usize| srcs.get(i).is_some_and(|s| s.used == 0);
     let mut live: Vec<usize> = (0..srcs.len()).collect();
     if culls {
-        live.retain(|&i| srcs[i].used == 0);
+        live.retain(|&i| unused(srcs, i));
     }
     if !copies {
         let floor = minimum + (MAX_SCORE - minimum) / 2;
-        let mut sources: HashMap<&str, i64> = HashMap::new();
-        for &i in &live {
-            let b = base(srcs[i].path);
-            let v = if sources.contains_key(b) {
-                -1
-            } else {
-                i as i64
-            };
-            sources.insert(b, v);
+        // Only basenames unique on both sides pair up.
+        let mut sources: HashMap<&str, bool> = HashMap::new();
+        for s in live.iter().filter_map(|&i| srcs.get(i)) {
+            sources
+                .entry(base(s.path))
+                .and_modify(|unique| *unique = false)
+                .or_insert(true);
         }
-        let mut dests: HashMap<&str, i64> = HashMap::new();
+        let mut dests: HashMap<&str, Option<usize>> = HashMap::new();
         for (i, d) in dsts.iter().enumerate().filter(|(_, d)| d.from.is_none()) {
-            let b = base(d.path);
-            let v = if dests.contains_key(b) { -1 } else { i as i64 };
-            dests.insert(b, v);
+            dests
+                .entry(base(d.path))
+                .and_modify(|v| *v = None)
+                .or_insert(Some(i));
         }
         let picks: Vec<(usize, usize)> = live
             .iter()
-            .filter(|&&i| srcs[i].used == 0)
             .filter_map(|&i| {
-                let b = base(srcs[i].path);
+                let s = srcs.get(i).filter(|s| s.used == 0)?;
+                let b = base(s.path);
                 match (sources.get(b), dests.get(b)) {
-                    (Some(&s), Some(&d)) if s >= 0 && d >= 0 => Some((i, d as usize)),
+                    (Some(true), Some(&Some(d))) => Some((i, d)),
                     _ => None,
                 }
             })
             .collect();
         for (i, d) in picks {
-            if dsts[d].from.is_some() {
+            let (Some(s), Some(dst)) = (srcs.get(i), dsts.get(d)) else {
+                continue;
+            };
+            if dst.from.is_some() {
                 continue;
             }
             let score = estimate(
                 &mut files,
-                (i, srcs[i].path, srcs[i].blob),
-                (d, dsts[d].path, dsts[d].blob),
+                (i, s.path, s.blob),
+                (d, dst.path, dst.blob),
                 floor,
             )?;
-            if score >= floor {
-                record(srcs, &mut dsts[d], i, score);
+            if score >= floor
+                && let Some(dst) = dsts.get_mut(d)
+            {
+                record(srcs, dst, i, score);
             }
         }
         if culls {
-            live.retain(|&i| srcs[i].used == 0);
+            live.retain(|&i| unused(srcs, i));
         }
     }
     let remaining = dsts.iter().filter(|d| d.from.is_none()).count();
     if remaining == 0 || live.is_empty() {
         return Ok(());
     }
-    let modified = live.iter().filter(|&&i| !srcs[i].unmodified).count();
-    match too_many(remaining, (live.len(), modified), opts) {
+    let modified = |srcs: &[Src], i: usize| srcs.get(i).is_some_and(|s| !s.unmodified);
+    let modified_count = live.iter().filter(|&&i| modified(srcs, i)).count();
+    match too_many(remaining, (live.len(), modified_count), opts) {
         Crowd::Fine => {}
         Crowd::Refused => return Ok(()),
-        Crowd::Degraded => live.retain(|&i| !srcs[i].unmodified),
+        Crowd::Degraded => live.retain(|&i| modified(srcs, i)),
     }
     let mut matrix: Vec<Score> = Vec::new();
     for (d, dst) in dsts.iter().enumerate().filter(|(_, d)| d.from.is_none()) {
         let mut m = [Score {
             src: 0,
-            dst: -1,
+            dst: None,
             score: 0,
-            name: 0,
+            name: false,
         }; CANDIDATES];
         for &j in live.iter() {
-            let s = &srcs[j];
+            let Some(s) = srcs.get(j) else { continue };
             let score = estimate(
                 &mut files,
                 (j, s.path, s.blob),
@@ -835,28 +854,28 @@ fn pair(backend: &dyn Backend, srcs: &mut [Src], dsts: &mut [Dst], opts: &Option
                 &mut m,
                 Score {
                     src: j,
-                    dst: d as i64,
-                    score: score as i64,
-                    name: i64::from(basename_same(s.path, dst.path)),
+                    dst: Some(d),
+                    score,
+                    name: basename_same(s.path, dst.path),
                 },
             );
         }
         matrix.extend(m);
     }
-    matrix.sort_by(|a, b| compare(a, b).cmp(&0));
+    matrix.sort_by(compare);
     for allow_used in [false, true] {
         if allow_used && !copies {
             break;
         }
         for m in &matrix {
-            if m.dst < 0 || (m.score as u64) < minimum {
+            let Some(d) = m.dst.filter(|_| m.score >= minimum) else {
                 break;
-            }
-            let d = m.dst as usize;
-            if dsts[d].from.is_some() || (!allow_used && srcs[m.src].used > 0) {
+            };
+            let Some(dst) = dsts.get_mut(d) else { continue };
+            if dst.from.is_some() || (!allow_used && !unused(srcs, m.src)) {
                 continue;
             }
-            record(srcs, &mut dsts[d], m.src, m.score as u64);
+            record(srcs, dst, m.src, m.score);
         }
     }
     Ok(())
@@ -873,7 +892,7 @@ fn too_many(dsts: usize, (srcs, modified): (usize, usize), opts: &Options) -> Cr
     if opts.limit <= 0 {
         return Crowd::Fine;
     }
-    let limit = opts.limit as u128;
+    let limit = u128::from(opts.limit.unsigned_abs());
     let fits = |n: usize| (dsts as u128) * (n as u128) <= limit * limit;
     if fits(srcs) {
         return Crowd::Fine;

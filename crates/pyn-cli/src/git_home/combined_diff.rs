@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use pyn_gitwork::{Abbreviations, Pathspec};
 
 use super::GitHome;
@@ -124,6 +124,31 @@ struct SLine {
     p_lno: Vec<usize>,
 }
 
+impl SLine {
+    fn lno(&self, n: usize) -> usize {
+        self.p_lno.get(n).copied().unwrap_or(0)
+    }
+
+    fn set_lno(&mut self, n: usize, v: usize) {
+        if let Some(p) = self.p_lno.get_mut(n) {
+            *p = v;
+        }
+    }
+}
+
+fn flag(s: &[SLine], i: usize) -> u64 {
+    s.get(i).map_or(0, |l| l.flag)
+}
+
+fn or_flag(s: &mut [SLine], i: usize, bits: u64) {
+    if let Some(l) = s.get_mut(i) {
+        l.flag |= bits;
+    }
+}
+
+/// The most parents whose bits, with the two mark bits above them, fit a `u64` flag word.
+const MAX_PARENTS: usize = 62;
+
 fn lines(data: &[u8]) -> Vec<&[u8]> {
     data.split_inclusive(|b| *b == b'\n').collect()
 }
@@ -145,52 +170,41 @@ fn coalesce(base: &mut Vec<LLine>, new: Vec<Vec<u8>>, parent: usize) {
             .collect();
         return;
     }
-    let (nb, nn) = (base.len(), new.len());
-    let mut lcs = vec![vec![0usize; nn + 1]; nb + 1];
-    // 0 = match, 1 = base only, 2 = new only
-    let mut dir = vec![vec![0u8; nn + 1]; nb + 1];
-    for row in dir.iter_mut().skip(1) {
-        row[0] = 1;
-    }
-    for d in dir[0].iter_mut().skip(1) {
-        *d = 2;
-    }
-    for i in 1..=nb {
-        for j in 1..=nn {
-            if base[i - 1].text == new[j - 1] {
-                lcs[i][j] = lcs[i - 1][j - 1] + 1;
-                dir[i][j] = 0;
-            } else if lcs[i][j - 1] >= lcs[i - 1][j] {
-                lcs[i][j] = lcs[i][j - 1];
-                dir[i][j] = 2;
+    // lcs[i][j]: the longest common subsequence of base[..i] and new[..j].
+    let mut lcs: Vec<Vec<usize>> = vec![vec![0; new.len() + 1]];
+    for b in base.iter() {
+        let prev = lcs.last().map(Vec::as_slice).unwrap_or_default();
+        let mut row = vec![0];
+        for (j, n) in new.iter().enumerate() {
+            let at = |k: usize| prev.get(k).copied().unwrap_or(0);
+            let left = row.last().copied().unwrap_or(0);
+            row.push(if b.text == *n {
+                at(j) + 1
             } else {
-                lcs[i][j] = lcs[i - 1][j];
-                dir[i][j] = 1;
-            }
+                left.max(at(j + 1))
+            });
         }
+        lcs.push(row);
     }
-    let mut old: Vec<Option<LLine>> = std::mem::take(base).into_iter().map(Some).collect();
-    let mut news: Vec<Option<Vec<u8>>> = new.into_iter().map(Some).collect();
-    let (mut i, mut j) = (nb, nn);
+    let at = |i: usize, j: usize| lcs.get(i).and_then(|r| r.get(j)).copied().unwrap_or(0);
+    let (mut old, mut news) = (std::mem::take(base), new);
     let mut rev: Vec<LLine> = Vec::new();
-    while i != 0 || j != 0 {
-        match dir[i][j] {
-            0 => {
-                let mut l = old[i - 1].take().expect("a base line is used once");
-                l.map |= bit;
-                rev.push(l);
-                i -= 1;
-                j -= 1;
-            }
-            2 => {
-                let text = news[j - 1].take().expect("a new line is used once");
+    loop {
+        let (i, j) = (old.len(), news.len());
+        if let (Some(o), Some(n)) = (old.last_mut(), news.last())
+            && o.text == *n
+        {
+            o.map |= bit;
+            news.pop();
+        } else if j > 0 && (i == 0 || at(i, j - 1) >= at(i - 1, j)) {
+            if let Some(text) = news.pop() {
                 rev.push(LLine { text, map: bit });
-                j -= 1;
             }
-            _ => {
-                rev.push(old[i - 1].take().expect("a base line is used once"));
-                i -= 1;
-            }
+            continue;
+        }
+        match old.pop() {
+            Some(l) => rev.push(l),
+            None => break,
         }
     }
     rev.reverse();
@@ -202,16 +216,17 @@ fn combine_one(parent: &[u8], result: &[u8], sline: &mut [SLine], n: usize, cnt:
     let nmask = 1u64 << n;
     let plines = lines(parent);
     for h in crate::xdiff::hunks(parent, result, false, true) {
-        for l in &plines[h.a_start..h.a_start + h.a_count] {
-            sline[h.b_start].plost.push(chomp(l).to_vec());
+        let lost = plines.iter().skip(h.a_start).take(h.a_count);
+        if let Some(s) = sline.get_mut(h.b_start) {
+            s.plost.extend(lost.map(|l| chomp(l).to_vec()));
         }
-        for s in &mut sline[h.b_start..h.b_start + h.b_count] {
+        for s in sline.iter_mut().skip(h.b_start).take(h.b_count) {
             s.flag |= nmask;
         }
     }
     let mut p_lno = 1;
     for (lno, line) in sline.iter_mut().enumerate().take(cnt + 1) {
-        line.p_lno[n] = p_lno;
+        line.set_lno(n, p_lno);
         let plost = std::mem::take(&mut line.plost);
         coalesce(&mut line.lost, plost, n);
         p_lno += line.lost.iter().filter(|l| l.map & nmask != 0).count();
@@ -219,14 +234,16 @@ fn combine_one(parent: &[u8], result: &[u8], sline: &mut [SLine], n: usize, cnt:
             p_lno += 1;
         }
     }
-    sline[cnt + 1].p_lno[n] = p_lno;
+    if let Some(last) = sline.get_mut(cnt + 1) {
+        last.set_lno(n, p_lno);
+    }
 }
 
 /// Parent `i` has the same content as the already examined parent `j`: copy its result.
 fn reuse(sline: &mut [SLine], cnt: usize, i: usize, j: usize) {
     let (imask, jmask) = (1u64 << i, 1u64 << j);
-    for s in sline.iter_mut().take(cnt + 1) {
-        s.p_lno[i] = s.p_lno[j];
+    for s in sline.iter_mut().take(cnt + 2) {
+        s.set_lno(i, s.lno(j));
         for l in &mut s.lost {
             if l.map & jmask != 0 {
                 l.map |= imask;
@@ -236,21 +253,16 @@ fn reuse(sline: &mut [SLine], cnt: usize, i: usize, j: usize) {
             s.flag |= imask;
         }
     }
-    sline[cnt + 1].p_lno[i] = sline[cnt + 1].p_lno[j];
 }
 
-fn find_next(s: &[SLine], mark: u64, mut i: usize, cnt: usize, uninteresting: bool) -> usize {
-    while i <= cnt {
-        if (s[i].flag & mark == 0) == uninteresting {
-            return i;
-        }
-        i += 1;
-    }
-    i
+fn find_next(s: &[SLine], mark: u64, i: usize, cnt: usize, uninteresting: bool) -> usize {
+    (i..=cnt)
+        .find(|&k| (flag(s, k) & mark == 0) == uninteresting)
+        .unwrap_or(i.max(cnt + 1))
 }
 
 fn adjust_hunk_tail(s: &[SLine], all_mask: u64, hunk_begin: usize, i: usize) -> usize {
-    if hunk_begin < i && s[i - 1].flag & all_mask == 0 {
+    if hunk_begin < i && flag(s, i - 1) & all_mask == 0 {
         i - 1
     } else {
         i
@@ -267,10 +279,10 @@ fn give_context(s: &mut [SLine], cnt: usize, np: usize, context: usize) -> bool 
     'outer: while i <= cnt {
         let mut j = i.saturating_sub(context);
         while j < i {
-            if s[j].flag & mark == 0 {
-                s[j].flag |= no_pre_delete;
+            if flag(s, j) & mark == 0 {
+                or_flag(s, j, no_pre_delete);
             }
-            s[j].flag |= mark;
+            or_flag(s, j, mark);
             j += 1;
         }
         loop {
@@ -282,7 +294,7 @@ fn give_context(s: &mut [SLine], cnt: usize, np: usize, context: usize) -> bool 
             j = adjust_hunk_tail(s, all_mask, i, j);
             if k < j + context {
                 while j < k {
-                    s[j].flag |= mark;
+                    or_flag(s, j, mark);
                     j += 1;
                 }
                 i = k;
@@ -295,7 +307,7 @@ fn give_context(s: &mut [SLine], cnt: usize, np: usize, context: usize) -> bool 
                 cnt + 1
             };
             while j < k {
-                s[j].flag |= mark;
+                or_flag(s, j, mark);
                 j += 1;
             }
             break;
@@ -319,7 +331,7 @@ fn make_hunks(s: &mut [SLine], cnt: usize, np: usize, (dense, context): (bool, u
     }
     let mut i = 0;
     while i <= cnt {
-        while i <= cnt && s[i].flag & mark == 0 {
+        while i <= cnt && flag(s, i) & mark == 0 {
             i += 1;
         }
         if cnt < i {
@@ -328,7 +340,7 @@ fn make_hunks(s: &mut [SLine], cnt: usize, np: usize, (dense, context): (bool, u
         let hunk_begin = i;
         let mut j = i + 1;
         while j <= cnt {
-            if s[j].flag & mark == 0 {
+            if flag(s, j) & mark == 0 {
                 let mut contin = false;
                 let mut la = adjust_hunk_tail(s, all_mask, hunk_begin, j);
                 la = if la + context < cnt + 1 {
@@ -341,7 +353,7 @@ fn make_hunks(s: &mut [SLine], cnt: usize, np: usize, (dense, context): (bool, u
                     if j > la {
                         break;
                     }
-                    if s[la].flag & mark != 0 {
+                    if flag(s, la) & mark != 0 {
                         contin = true;
                         break;
                     }
@@ -356,7 +368,7 @@ fn make_hunks(s: &mut [SLine], cnt: usize, np: usize, (dense, context): (bool, u
         let hunk_end = j;
         let mut same_diff = 0u64;
         let mut has_interesting = false;
-        'scan: for l in &s[i..hunk_end] {
+        'scan: for l in s.iter().take(hunk_end).skip(i) {
             let this_diff = l.flag & all_mask;
             if this_diff != 0 {
                 if same_diff == 0 {
@@ -376,7 +388,7 @@ fn make_hunks(s: &mut [SLine], cnt: usize, np: usize, (dense, context): (bool, u
             }
         }
         if !has_interesting && same_diff != all_mask {
-            for l in &mut s[hunk_begin..hunk_end] {
+            for l in s.iter_mut().take(hunk_end).skip(hunk_begin) {
                 l.flag &= !mark;
             }
         }
@@ -401,9 +413,11 @@ fn dump(out: &mut Vec<u8>, s: &[SLine], text: &[&[u8]], np: usize, context: usiz
     let mut lno = 0;
     loop {
         let mut comment: Option<&[u8]> = None;
-        while lno <= cnt && s[lno].flag & mark == 0 {
-            if lno < cnt && comment_line(chomp(text[lno])) {
-                comment = Some(chomp(text[lno]));
+        while lno <= cnt && flag(s, lno) & mark == 0 {
+            if let Some(line) = text.get(lno).map(|l| chomp(l))
+                && comment_line(line)
+            {
+                comment = Some(line);
             }
             lno += 1;
         }
@@ -411,7 +425,7 @@ fn dump(out: &mut Vec<u8>, s: &[SLine], text: &[&[u8]], np: usize, context: usiz
             break;
         }
         let mut hunk_end = lno + 1;
-        while hunk_end <= cnt && s[hunk_end].flag & mark != 0 {
+        while hunk_end <= cnt && flag(s, hunk_end) & mark != 0 {
             hunk_end += 1;
         }
         // rlines is unsigned in git and wraps for a deleted file at -U0
@@ -421,15 +435,18 @@ fn dump(out: &mut Vec<u8>, s: &[SLine], text: &[&[u8]], np: usize, context: usiz
         }
         let mut null_context = 0;
         if context == 0 {
-            null_context = s[lno..hunk_end]
+            null_context = s
                 .iter()
+                .take(hunk_end)
+                .skip(lno)
                 .filter(|l| l.flag & (mark - 1) == 0)
                 .count();
             rlines = rlines.wrapping_sub(null_context as u64);
         }
         out.extend(std::iter::repeat_n(b'@', np + 1));
         for n in 0..np {
-            let (l0, l1) = (s[lno].p_lno[n], s[hunk_end].p_lno[n]);
+            let lno_at = |i: usize| s.get(i).map_or(0, |l| l.lno(n));
+            let (l0, l1) = (lno_at(lno), lno_at(hunk_end));
             let count = (l1 as u64)
                 .wrapping_sub(l0 as u64)
                 .wrapping_sub(null_context as u64);
@@ -447,11 +464,11 @@ fn dump(out: &mut Vec<u8>, s: &[SLine], text: &[&[u8]], np: usize, context: usiz
             if end != 0 {
                 out.push(b' ');
             }
-            out.extend_from_slice(&c[..end]);
+            out.extend_from_slice(c.get(..end).unwrap_or_default());
         }
         out.push(b'\n');
         while lno < hunk_end {
-            let sl = &s[lno];
+            let Some(sl) = s.get(lno) else { break };
             lno += 1;
             if sl.flag & no_pre_delete == 0 {
                 for ll in &sl.lost {
@@ -471,7 +488,7 @@ fn dump(out: &mut Vec<u8>, s: &[SLine], text: &[&[u8]], np: usize, context: usiz
             for j in 0..np {
                 out.push(if sl.flag & (1 << j) != 0 { b'+' } else { b' ' });
             }
-            out.extend_from_slice(chomp(text[lno - 1]));
+            out.extend_from_slice(text.get(lno - 1).map_or(&[][..], |l| chomp(l)));
             out.push(b'\n');
         }
     }
@@ -568,6 +585,7 @@ pub(super) fn patch(
     (full_index, working_tree): (bool, bool),
 ) -> Result<Option<String>> {
     let np = e.parents.len();
+    check_parents(np)?;
     let abbreviations = git.repo.abbreviations(None)?;
     if working_tree && e.result.is_none() {
         return Ok(Some(header(
@@ -605,10 +623,11 @@ pub(super) fn patch(
             ..SLine::default()
         })
         .collect();
+    let hashes: Vec<Option<&String>> = (e.parents.iter())
+        .map(|(b, _)| b.as_ref().map(|b| &b.hash))
+        .collect();
     for (i, parent) in parents.iter().enumerate() {
-        let same = (0..i).find(|&j| {
-            e.parents[i].0.as_ref().map(|b| &b.hash) == e.parents[j].0.as_ref().map(|b| &b.hash)
-        });
+        let same = (0..i).find(|&j| hashes.get(j) == hashes.get(i));
         match same {
             Some(j) => reuse(&mut sline, cnt, i, j),
             None => combine_one(parent, &result, &mut sline, i, cnt),
@@ -621,4 +640,32 @@ pub(super) fn patch(
     let mut out = header(git, (&abbreviations, full_index), e, dense, true).into_bytes();
     dump(&mut out, &sline, &text, np, context);
     Ok(Some(String::from_utf8_lossy(&out).into_owned()))
+}
+
+fn check_parents(np: usize) -> Result<()> {
+    if np > MAX_PARENTS {
+        bail!("a combined diff shows at most {MAX_PARENTS} parents, this merge has {np}");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_merge_with_more_parents_than_the_flag_bits_is_refused() {
+        assert!(check_parents(MAX_PARENTS).is_ok());
+        assert!(check_parents(MAX_PARENTS + 1).is_err());
+        assert!(check_parents(64).is_err());
+    }
+
+    #[test]
+    fn lost_lines_coalesce_by_their_common_subsequence() {
+        let mut base = Vec::new();
+        coalesce(&mut base, vec![b"a".to_vec(), b"b".to_vec()], 0);
+        coalesce(&mut base, vec![b"b".to_vec(), b"c".to_vec()], 1);
+        let got: Vec<(&[u8], u64)> = base.iter().map(|l| (l.text.as_slice(), l.map)).collect();
+        assert_eq!(got, vec![(&b"a"[..], 1), (&b"b"[..], 3), (&b"c"[..], 2)]);
+    }
 }

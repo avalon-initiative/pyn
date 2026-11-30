@@ -493,9 +493,9 @@ pub(super) fn shift_tree(
             candidate = 2;
         }
     }
-    match candidate {
-        1 => splice(git, one, prefix, two),
-        2 => Ok(inside_two.expect("candidate 2 has the folder")),
+    match (candidate, inside_two) {
+        (1, _) => splice(git, one, prefix, two),
+        (2, Some(sub)) => Ok(sub),
         _ => Ok(*two),
     }
 }

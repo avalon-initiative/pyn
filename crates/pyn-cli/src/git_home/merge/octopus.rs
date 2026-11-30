@@ -166,7 +166,12 @@ fn temp_label(seed: &ObjectId) -> String {
     let tail: String = hex
         .bytes()
         .take(6)
-        .map(|b| CHARS[usize::from(b) % CHARS.len()] as char)
+        .filter_map(|b| {
+            CHARS
+                .get(usize::from(b) % CHARS.len())
+                .copied()
+                .map(char::from)
+        })
         .collect();
     format!(".merge_file_{tail}")
 }

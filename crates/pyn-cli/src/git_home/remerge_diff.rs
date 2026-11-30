@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use pyn_object::{Commit, ObjectId};
 
 use super::GitHome;
@@ -69,7 +69,9 @@ fn messages(
 
 /// Merges the two parents of `c` again; a merge with several merge bases is refused.
 pub(super) fn recreate(git: &GitHome, c: &Commit) -> Result<Recreated> {
-    let (a, b) = (c.parents[0], c.parents[1]);
+    let &[a, b] = c.parents.as_slice() else {
+        bail!("a remerge diff needs a merge of two parents");
+    };
     let bases = git.merge_bases(&a, &b)?;
     if bases.len() > 1 {
         crate::usage_error("a remerge diff of a merge with several merge bases is not available");

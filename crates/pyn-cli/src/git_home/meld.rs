@@ -164,12 +164,13 @@ pub(crate) fn add(
         text.push_str(&format!(
             "\n# This is the commit message {}:\n\n{}",
             ordinal(count),
-            commented(&message[..cut])
+            commented(message.get(..cut).unwrap_or_default())
         ));
-        text.push_str(&completed(&message[cut..]));
+        let rest = message.get(cut..).unwrap_or(message);
+        text.push_str(&completed(rest));
         let keeps = flag == Flag::Replace && !seen && (dir.join(FIXUP).exists() || !had_squash);
         if keeps {
-            let body = message[cut..].trim_start_matches('\n');
+            let body = rest.trim_start_matches('\n');
             std::fs::write(dir.join(FIXUP), completed(body))?;
         } else {
             let _ = std::fs::remove_file(dir.join(FIXUP));
@@ -215,7 +216,7 @@ pub(crate) fn drop_last(dir: &Path) {
         clear(dir);
         return;
     };
-    let rest = text[..cut].split_once('\n').map_or("", |(_, rest)| rest);
+    let rest = (text.get(..cut).and_then(|t| t.split_once('\n'))).map_or("", |(_, rest)| rest);
     let _ = std::fs::write(
         dir.join(SQUASH),
         format!("{HEADER}{} commits.\n{rest}", count - 1),

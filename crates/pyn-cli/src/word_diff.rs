@@ -105,7 +105,7 @@ impl Pieces {
         let mut rest = text;
         while !rest.is_empty() {
             let end = rest.iter().position(|c| *c == b'\n');
-            let line = &rest[..end.unwrap_or(rest.len())];
+            let line = rest.get(..end.unwrap_or(rest.len())).unwrap_or(rest);
             if !line.is_empty() {
                 out.extend_from_slice(piece.color.as_bytes());
                 out.extend_from_slice(piece.prefix.as_bytes());
@@ -117,7 +117,7 @@ impl Pieces {
             }
             let Some(end) = end else { break };
             out.extend_from_slice(self.newline.as_bytes());
-            rest = &rest[end + 1..];
+            rest = rest.get(end + 1..).unwrap_or_default();
         }
     }
 }
@@ -130,11 +130,11 @@ fn words(text: &[u8], regex: Option<&Regex>) -> Vec<(usize, usize)> {
         match regex {
             None => {
                 let space = |c: u8| c.is_ascii_whitespace() || c == 0x0b;
-                while at < text.len() && space(text[at]) {
+                while text.get(at).is_some_and(|&c| space(c)) {
                     at += 1;
                 }
                 let start = at;
-                while at < text.len() && !space(text[at]) {
+                while text.get(at).is_some_and(|&c| !space(c)) {
                     at += 1;
                 }
                 if start < at {
@@ -147,7 +147,8 @@ fn words(text: &[u8], regex: Option<&Regex>) -> Vec<(usize, usize)> {
                     at = m.start() + 1;
                     continue;
                 }
-                let end = text[m.start()..m.end()]
+                let end = m
+                    .as_bytes()
                     .iter()
                     .position(|c| *c == b'\n')
                     .map_or(m.end(), |p| m.start() + p);
@@ -170,42 +171,60 @@ fn show(out: &mut Vec<u8>, minus: &[u8], plus: &[u8], re: Option<&Regex>, pieces
     let (mw, pw) = (words(minus, re), words(plus, re));
     let list = |text: &[u8], w: &[(usize, usize)]| -> Vec<u8> {
         w.iter()
-            .flat_map(|(a, b)| text[*a..*b].iter().copied().chain(std::iter::once(b'\n')))
+            .flat_map(|(a, b)| {
+                let word = text.get(*a..*b).unwrap_or_default();
+                word.iter().copied().chain(std::iter::once(b'\n'))
+            })
             .collect()
     };
     let edits = crate::xdiff::hunks_ws(&list(minus, &mw), &list(plus, &pw), &Ws::default(), false);
-    let span = |w: &[(usize, usize)], start: usize, count: usize| {
+    let span = |w: &[(usize, usize)], start: usize, count: usize| -> Option<(usize, usize)> {
         let begin = if count > 0 {
-            w[start].0
+            w.get(start)?.0
         } else if start == 0 {
             0
         } else {
-            w[start - 1].1
+            w.get(start - 1)?.1
         };
         let end = if count == 0 {
             begin
         } else {
-            w[start + count - 1].1
+            w.get(start + count - 1)?.1
         };
-        (begin, end)
+        Some((begin, end))
     };
+    let spans: Option<Vec<_>> = edits
+        .iter()
+        .map(|e| {
+            Some((
+                span(&mw, e.a_start, e.a_count)?,
+                span(&pw, e.b_start, e.b_count)?,
+            ))
+        })
+        .collect();
+    let Some(spans) = spans else {
+        pieces.write(out, &pieces.old, minus);
+        pieces.write(out, &pieces.new, plus);
+        return;
+    };
+    fn cut(text: &[u8], a: usize, b: usize) -> &[u8] {
+        text.get(a..b).unwrap_or_default()
+    }
     let mut current = 0;
-    for e in edits {
-        let (mb, me) = span(&mw, e.a_start, e.a_count);
-        let (pb, pe) = span(&pw, e.b_start, e.b_count);
+    for ((mb, me), (pb, pe)) in spans {
         if current != pb {
-            pieces.write(out, &pieces.context, &plus[current..pb]);
+            pieces.write(out, &pieces.context, cut(plus, current, pb));
         }
         if mb != me {
-            pieces.write(out, &pieces.old, &minus[mb..me]);
+            pieces.write(out, &pieces.old, cut(minus, mb, me));
         }
         if pb != pe {
-            pieces.write(out, &pieces.new, &plus[pb..pe]);
+            pieces.write(out, &pieces.new, cut(plus, pb, pe));
         }
         current = pe;
     }
     if current != plus.len() {
-        pieces.write(out, &pieces.context, &plus[current..]);
+        pieces.write(out, &pieces.context, cut(plus, current, plus.len()));
     }
 }
 
