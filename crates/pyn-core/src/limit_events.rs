@@ -158,6 +158,18 @@ pub enum DomainEvent {
         reason: Option<String>,
         acting_admin: Option<UserId>,
     },
+    /// A live lease ends within the warning lead; raised once per lease.
+    LockExpiring {
+        owner: UserId,
+        owner_id: AccountId,
+        repo: String,
+        repo_id: RepoId,
+        path: RepoPath,
+        holder: UserId,
+        expires_at: DateTime<Utc>,
+        /// The latest a renewal can move the lease to, when the policy caps the hold.
+        renewable_until: Option<DateTime<Utc>>,
+    },
     /// A lease that lapsed and was taken over; `expires_at` is when it ran out.
     LockExpired {
         owner: UserId,
@@ -189,6 +201,8 @@ pub enum LockChange<'a> {
     Released(&'a Lock),
     /// Consumed by a revision of its path.
     CheckedIn(&'a Lock),
+    /// A live lease entered the warning lead.
+    Expiring(&'a Lock),
     Expired(&'a Lock),
     Forced(&'a Lock),
 }
@@ -206,6 +220,7 @@ impl DomainEvent {
             | Self::RepositoryStorageCapChanged { repo_id, .. }
             | Self::LockAcquired { repo_id, .. }
             | Self::LockReleased { repo_id, .. }
+            | Self::LockExpiring { repo_id, .. }
             | Self::LockExpired { repo_id, .. }
             | Self::LockForced { repo_id, .. } => Some(repo_id),
             _ => None,
@@ -233,6 +248,7 @@ impl DomainEvent {
             Self::OwnerUnfrozen { .. } => "owner.unfrozen",
             Self::LockAcquired { .. } => "lock.acquired",
             Self::LockReleased { .. } => "lock.released",
+            Self::LockExpiring { .. } => "lock.expiring",
             Self::LockExpired { .. } => "lock.expired",
             Self::LockForced { .. } => "lock.forced",
         }

@@ -72,6 +72,9 @@ struct CreationTarget {
 /// How long a branch may go without a commit before the branch list calls it stale.
 pub const DEFAULT_BRANCH_STALE_DAYS: u32 = 90;
 
+/// How long before a lease ends `lock.expiring` is raised.
+pub const DEFAULT_LOCK_EXPIRING_MINUTES: u32 = 30;
+
 pub struct Repositories {
     meta: Arc<dyn MetadataStore>,
     objects: Arc<dyn ObjectStore>,
@@ -85,6 +88,7 @@ pub struct Repositories {
     uploads: crate::gate::UploadGate,
     merge_slots: Arc<tokio::sync::Semaphore>,
     branch_stale_days: u32,
+    expiring_lead: chrono::Duration,
     fork_caps: (u64, u64),
     archive_limits: crate::ArchiveLimits,
     services: Mutex<HashMap<crate::RepoId, (ServiceKey, Arc<RepoService>)>>,
@@ -139,6 +143,32 @@ impl Repositories {
         Ok(removed)
     }
 
+    /// Queues `lock.expiring` for each live lease ending within the lead that has none yet; returns how many.
+    pub async fn warn_expiring_locks(&self) -> Result<usize> {
+        if self.expiring_lead <= chrono::Duration::zero() {
+            return Ok(0);
+        }
+        let due = self
+            .meta
+            .expiring_locks(self.clock.now(), self.expiring_lead, 500)
+            .await?;
+        let mut warned = 0;
+        for (repo, lock) in due {
+            let Some(record) = self.meta.get_repo(&repo).await? else {
+                continue;
+            };
+            if self
+                .service_for(&record)
+                .await?
+                .warn_expiring(&lock.path, self.expiring_lead)
+                .await?
+            {
+                warned += 1;
+            }
+        }
+        Ok(warned)
+    }
+
     /// The repository's lock events with an id above `after`, oldest first, and the id to resume from.
     pub async fn lock_events_after(
         &self,
@@ -180,6 +210,7 @@ impl Repositories {
                 crate::merge::default_concurrent_merges(),
             )),
             branch_stale_days: DEFAULT_BRANCH_STALE_DAYS,
+            expiring_lead: chrono::Duration::minutes(i64::from(DEFAULT_LOCK_EXPIRING_MINUTES)),
             fork_caps: (
                 repo::DEFAULT_MAX_FORKS_PER_REPOSITORY,
                 repo::DEFAULT_MAX_FORKS_PER_OWNER,
@@ -194,6 +225,12 @@ impl Repositories {
         Rules::from_toml(text)?;
         self.initial_policy = Some(text.to_string());
         Ok(self)
+    }
+
+    /// How long before a lease ends `lock.expiring` is raised; zero raises none.
+    pub fn with_lock_expiring_lead(mut self, lead: chrono::Duration) -> Self {
+        self.expiring_lead = lead;
+        self
     }
 
     /// The per-user lock limit for repositories that set none; validated 1 to `MAX_LOCKS_PER_USER_CEILING`.

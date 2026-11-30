@@ -168,7 +168,9 @@ pub use repo_policy::{
     CreationEffect, CreationRule, CreationScope, CreationSubject, MemberCreation, RepoPolicy,
     Standing, SubjectKind,
 };
-pub use repositories::{CodeFacts, DEFAULT_BRANCH_STALE_DAYS, Repositories, StarState};
+pub use repositories::{
+    CodeFacts, DEFAULT_BRANCH_STALE_DAYS, DEFAULT_LOCK_EXPIRING_MINUTES, Repositories, StarState,
+};
 pub use rules::{Mode, PathFilter, PathMatch, RuleEntry, Rules};
 pub use service::{
     ARCHIVE_PAGE, ActivePolicy, ArchiveLimits, ArchiveSize, BranchStatus, COMPARE_MAX_COMMITS,
@@ -182,7 +184,9 @@ pub use service::{
     TusError, TusStatus, VERIFY_BUDGET, is_lfs_oid, sweep_tus_sessions,
 };
 pub use signing::{SignatureCheck, UnverifiedReason, Verification};
-pub use store::{LockBase, MetadataStore, UploadReservation};
+pub use store::{
+    LeaseRenewal, LockBase, MetadataStore, UploadReservation, hold_reached, renewed_expiry,
+};
 pub use stranded::{ConversionNote, StrandedVersion};
 pub use tag::{Tag, validate_tag_name};
 pub use tree::{EntryKind, EntryMode, HeadCounts, RepoSummary, TREE_MAX_PATHS, TreeEntry};

@@ -7,6 +7,7 @@ which are `shared` (concurrent edits; merged, see [merging](merging.md) and [git
 [meta]
 default = "exclusive"            # what an unlisted path is; "exclusive" if this is omitted
 max_locks_per_user = 5           # optional: locks one user may hold at once (1 to 10000)
+max_lease_hours = 72             # optional: longest one lock may be held, renewals included (1 to 8760)
 exclusive_read_only = true       # optional: exclusive files are read-only in a work tree until locked (default true)
 
 [exclusive]
@@ -77,6 +78,25 @@ The file wins over the setting: while it sets a limit, the setting cannot be cha
 `invalid_request`) and the repository reports `max_locks_set_by_policy`, so a settings page shows the value read-only.
 Remove the key from the file and the setting applies again. Changing the limit in the file takes effect with the revision
 and releases nothing: a user already over a lowered limit keeps their locks and cannot take new ones until they are under it.
+
+## Lease cap
+
+A lock lasts the repository's lease (`lease_hours`, 8 by default) and its holder can renew it: `pyn lock --renew`
+([leases and renewal](README.md#leases-and-renewal)) or locking the path again. `meta.max_lease_hours` caps how long one
+lock may be held in all, counted from when it was taken, so a client that keeps renewing cannot hold a path forever. It is
+optional; without it renewal has no end. It must be a whole number from 1 to 8760 (a year); anything else is `invalid_rules`.
+
+- A renewal moves the lease to now plus the lease, but never past the time the lock was taken plus `max_lease_hours`.
+- A renewal of a named lock that already ends at that point is refused with `lease_limit_reached` (HTTP 409), and nothing is
+  renewed. `pyn lock --renew` without paths renews the others and lists that one as held as long as the policy allows.
+- Locking the path again as the holder is never refused; it just does not move the lease past the cap.
+- A cap shorter than the lease shortens the first lease too.
+- A new lock starts a new hold: once the lock is released, committed or removed, the path can be locked again for the full
+  cap. An administrator can still remove it at any time with a forced unlock.
+
+Changing the cap takes effect with the revision, for renewals from then on; it never shortens a lease already granted.
+A repository reports the value in force as `max_lease_hours` (absent when the file sets none), and `lock.expiring` events
+carry `renewable_until` so an integration can tell whether a renewal will help.
 
 ## Read-only default
 

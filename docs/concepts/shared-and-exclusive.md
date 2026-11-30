@@ -30,7 +30,9 @@ repository.
 4. Ana runs `pyn commit` and `pyn push`. The new level version is uploaded and her lock is released. Ben can now lock the level, and
    starts from her version, not an older one: a lock is only granted when the caller's copy is based on a commit whose revision
    of the file is the current one.
-5. If Ana had left for a holiday without unlocking, the lease would run out by itself. An administrator can also remove a lock at
+5. A long session can outlast the lease. Ana's editor shows a warning when the lease is about to end (`lock.expiring`), and
+   `pyn lock --renew` extends it ([leases and renewal](README.md#leases-and-renewal)).
+6. If Ana had left for a holiday without unlocking, the lease would run out by itself. An administrator can also remove a lock at
    once with `pyn unlock --force --reason "..."`; the reason is recorded in the audit log.
 
 ## What the server enforces
@@ -45,7 +47,13 @@ revision of the path in between, such as a pushed merge that takes the other sid
 lock refused with `stale_base` instead of granted on a stale base. For a local commit the CLI names the newest server commit the
 local work has taken in, so a local version of an older revision is refused. A workspace copy that is only behind (unchanged
 since its revision) is not refused: the CLI takes the lock on the head revision and then brings the copy up to date
-([workspace](workspace.md)). In a pushed merge, an exclusive path both sides
+([workspace](workspace.md)). A copy with changes on an older revision is not refused either: editing an exclusive file
+without the lock is allowed, and the lock is what keeps others from publishing while the person catches up. The CLI takes
+the lock on the head revision and keeps the changes, and refuses to commit or push the file until the person keeps one
+side, theirs (the head, with the changes set aside as `<file>.mine`) or mine (the changes as the next revision after
+the head) ([a copy edited on an older revision](workspace.md#working-in-a-workspace)). The server does not track that
+state: the base the CLI sends is its statement of what the published change will build on, and publishing still needs
+the lock and a base equal to the head. In a pushed merge, an exclusive path both sides
 changed is accepted only under the pusher's lock, as the person's resolution
 ([merges pushed from a local store](merging.md#merges-pushed-from-a-local-store)); pushed merges are not checked again. The
 read-only bit on disk is a convenience that stops an editor saving the file in the first place; deleting it does not skip the
@@ -70,6 +78,12 @@ The base is compared by revision, not by content. So the rollback cases go as fo
 
 A request without `base_commit` may still name the revision itself (`base_revision`, which must be the branch's current
 one); that form is deprecated and kept only for older clients.
+
+The base check sees only what the client states. A commit recorded in a local store names its parent, and a push is
+accepted when that parent is the head. If the content was edited from an older revision and committed on top of the head,
+the server sees a change based on the head and cannot tell. The CLI therefore refuses such a commit, and refuses to push
+one an older CLI made, until the person keeps one side
+([local commits](workspace.md#local-commits)).
 
 ## Choosing a mode
 

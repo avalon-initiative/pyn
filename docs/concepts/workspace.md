@@ -91,16 +91,33 @@ you are inside the workspace and take paths relative to your current directory.
 - **No base revisions to remember.** `lock` and `commit` use the revision the workspace has. If the server has moved on
   and the local copy is unchanged (tracked, on disk, not staged, not in a local commit), `pyn lock` takes the lock on the
   branch's head revision and then writes that revision over the copy, writable, in one step: the lock is granted against the
-  revision it writes, so nobody can commit a newer one in between. A copy changed on an older revision keeps the
-  `stale_base` refusal and the hint to set the changes aside and run `pyn update`; `commit` always does. Outside a workspace there is no
+  revision it writes, so nobody can commit a newer one in between. Outside a workspace there is no
   local copy to be stale, so `pyn lock` takes the lock on the branch's head revision unless `--base` names one.
+- **A copy edited on an older revision.** Exclusive files can be changed without the lock (`pyn edit`), and `pyn update`
+  and `pyn pull` still bring every unchanged exclusive file to the head, lock or no lock; the lock guards only publishing.
+  When the server has moved on and the copy has changes (on disk or staged, not in a local commit), `pyn lock` still takes
+  the lock on the head revision, so nobody else publishes meanwhile, and leaves the changes in place. The copy is then an
+  edit of an older revision: the workspace records the path, the revision the edit builds on and the head the lock was
+  taken at in `.pyn/local_only/state/needs_resolve.toml`, and `pyn commit` (every form) and `pyn push` refuse the path, exit
+  `128`, until one side is kept. A binary file cannot be merged, so resolving it means choosing:
+  - `pyn lock --keep-mine <path>` keeps the changes as an edit of the head: the copy is recorded at the head revision,
+    still modified, and the next commit publishes it as the revision after the head.
+  - `pyn lock --take-theirs <path>` moves the copy to `<path>.mine` (refused if that file exists), takes it out of the
+    staged changes and writes the head revision in its place, writable under the lock.
+
+  On a terminal `pyn lock` asks which side to keep (`m`, `t`, or `l` to decide later); otherwise, and always with `--json`,
+  it reports the path as needing a resolve and exits `0`, since the lock was granted. Running `pyn lock` with either flag
+  later renews the lock at the head and resolves. `pyn status` shows the path as `needs resolve: edited on rN, locked at
+  rM`, with a line under the counts. The mark lapses by itself once the copy is recorded at another revision (an update
+  after the changes are undone, for example). `pyn commit <path> --base N` and `--file` are left to the server, which
+  refuses a stale base. A path changed in a local commit is not part of this: see [Local commits](#local-commits).
 - **Branches.** A workspace is on one [branch](branches.md), `main` until `pyn switch` or `pyn checkout` changes it, and every
   command works on that branch. `pyn status` starts with `On branch <name>`.
 - **`pyn status`** prints a table of what differs, one row per file, with the columns `MODE`, `REV`, `STAGED`, `STATE`,
   `LOCK` and `PATH`, then a one-line summary of counts (staged, modified, behind, new, untracked, locked by you, locked by
   others). `STAGED` is `added`, `modified` or `deleted` for a path in the staging index and `-` otherwise. `STATE`
   is `modified` (an edit after what was staged, or since the last update when nothing is staged), `deleted locally` (a deletion not staged yet), `behind (head rN)`, `new` (on the server, not downloaded yet),
-  `untracked`, or `clean` for a file that is only listed because it is locked. `LOCK` shows the holder (`you` for your
+  `untracked`, `needs resolve` (see above), or `clean` for a file that is only listed because it is locked. `LOCK` shows the holder (`you` for your
   own locks) and the time left, for example `alice · 7h 59m`. A path that is locked but has no revision yet shows
   `locked, not checked in yet`; `pyn update` has nothing to fetch for it. Clean, unlocked files are left out, and a
   workspace with no differences and no locks prints `everything is up to date`.
@@ -336,6 +353,22 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   the server does not list yet is judged by the policy file in your commits, and a push that changes `.pyn/pyn.toml` is left
   to the server. The server makes the same check and stays the guarantee. With the server unreachable the push cannot
   happen, and the commits stay local.
+- A local commit never records an exclusive file's changes made on an older revision than the local branch has. After
+  `pyn update` moves the branch to the server's tip, a copy it skipped for its changes is still an edit of the revision it
+  was recorded at, and committing it on the tip would replace the newer revision unseen: the server cannot tell, since the
+  commit builds on its head. So every form of `pyn commit` (staged changes, `-a`, `-u`, `--amend`) refuses such a path,
+  exit `128`, before anything is staged or written, naming the revision the changes are on, the one the branch has, and
+  the way to keep one side: `pyn lock --keep-mine <path>` or `pyn lock --take-theirs <path>` (see
+  [a copy edited on an older revision](#working-in-a-workspace)). A deletion staged on an older revision counts the same.
+  Concluding a merge or rebase refuses such a path among the staged ones it did not stop on; the conflicts it stopped on
+  are the person's resolution. `pyn commit <path>` sends the revision to the server, which refuses a stale one.
+- `pyn push` refuses a local commit that already holds such a change (one made by an older pyn): an exclusive path the
+  unpublished commits change while the workspace still records the copy at an older revision than the server's commit
+  they build on is named with both revisions, exit `128`, nothing sent. The hint is to undo the commit with
+  `pyn reset HEAD~1`, then commit the file again to keep the changes as the next revision, or take the server's with
+  `pyn checkout -- <path>`. The check reads the workspace's record, so it
+  covers only pushes of the workspace's branch, and a commit that deleted the path, or a later `pyn update` that recorded
+  the path at the server's revision, leaves nothing to compare.
 - `pyn status` adds `added|modified|deleted in a local commit` to the paths the unpublished commits changed, and a
   closing line with the number of local commits the server lacks.
 - `pyn update` brings the server's tip and its history into the store but leaves the local branch and the files that

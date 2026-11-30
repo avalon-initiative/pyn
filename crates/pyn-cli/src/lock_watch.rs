@@ -21,7 +21,7 @@ const LONGEST_RETRY: Duration = Duration::from_secs(30);
 pub struct Change {
     /// Where to resume after this change; none when polling.
     pub cursor: Option<String>,
-    /// `lock.acquired`, `lock.released`, `lock.expired` or `lock.forced`.
+    /// `lock.acquired`, `lock.released`, `lock.expiring`, `lock.expired` or `lock.forced`.
     pub kind: &'static str,
     pub at: DateTime<Utc>,
     pub path: String,
@@ -49,6 +49,10 @@ impl Change {
         let detail = match self.kind {
             "lock.acquired" => format!(
                 "until {}",
+                crate::time::local(self.expires_at.unwrap_or(self.at))
+            ),
+            "lock.expiring" => format!(
+                "ends {}",
                 crate::time::local(self.expires_at.unwrap_or(self.at))
             ),
             "lock.expired" => format!(
@@ -92,6 +96,16 @@ fn from_stream(item: &api::LockStreamEvent) -> Option<Change> {
             expires_at: None,
             actor: d.holder.clone(),
             reason: d.reason.clone(),
+        },
+        api::EventData::LockExpiring(d) => Change {
+            cursor,
+            kind: "lock.expiring",
+            at,
+            path: d.path.clone(),
+            holder: Some(d.holder.clone()),
+            expires_at: Some(d.expires_at),
+            actor: None,
+            reason: None,
         },
         api::EventData::LockExpired(d) => Change {
             cursor,
@@ -451,6 +465,35 @@ mod tests {
         assert_eq!(query(&seen[1].1, "after"), Some("7"));
         assert_eq!(query(&seen[2].1, "after"), Some("8"));
         assert!(query(&seen[1].1, "wait").is_some());
+    }
+
+    #[test]
+    fn an_expiring_warning_names_the_holder_and_when_the_lease_ends() {
+        let item = api::LockStreamEvent {
+            cursor: "9".into(),
+            event: api::Event::new(
+                "e9",
+                t(450),
+                "https://pyn.test",
+                api::EventData::LockExpiring(api::LockExpiringData {
+                    owner: "o".into(),
+                    owner_id: "u1".into(),
+                    repo: "r".into(),
+                    repo_id: "r1".into(),
+                    path: "Content/a.umap".into(),
+                    holder: "alice".into(),
+                    expires_at: t(480),
+                    renewable_until: None,
+                }),
+            ),
+        };
+        let c = from_stream(&item).unwrap();
+        let doc = c.document();
+        assert_eq!(doc["type"], "lock.expiring");
+        assert_eq!(doc["holder"], "alice");
+        assert_eq!(doc["expires_at"], serde_json::to_value(t(480)).unwrap());
+        assert!(doc["actor"].is_null() && doc["reason"].is_null());
+        assert!(c.line().contains("expiring"), "{}", c.line());
     }
 
     #[test]

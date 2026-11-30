@@ -159,6 +159,7 @@ async fn info_with_owner(
         max_locks_per_user: limit.max,
         max_locks_per_user_setting: r.settings.max_locks,
         max_locks_set_by_policy: limit.from_policy,
+        max_lease_hours: limit.max_lease_hours,
         exclusive_read_only: read_only.enabled,
         exclusive_read_only_source: match read_only.source {
             ReadOnlySource::Repository => api::ReadOnlySource::Repository,

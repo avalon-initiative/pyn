@@ -5,7 +5,7 @@ flag (`pyn locks --json`, `pyn --json locks`) and works against a pyn server; on
 server and repository selection are unchanged (`--server`, `--token`, `--repo`, `PYN_SERVER`, `PYN_TOKEN`, `PYN_REPO`, the
 workspace and user config), so an integration inherits the user's sign-in.
 
-Supported: `whoami`, `status`, `branch` (the list form), `log`, `locks` (and `--mine`, and `--watch`, which prints one document per line: see below), `lock`, `unlock` (and `--force`), `files`, `ls`, `summary`, `activity` and `admin access-session start|end|list`. Any other
+Supported: `whoami`, `status`, `branch` (the list form), `log`, `locks` (and `--mine`, and `--watch`, which prints one document per line: see below), `lock` (and `--renew`), `unlock` (and `--force`), `files`, `ls`, `summary`, `activity` and `admin access-session start|end|list`. Any other
 command with `--json` is a usage error (exit 129). `status --json` cannot be combined with `--short`, `--porcelain` or `-b`.
 
 ## Versioning
@@ -23,7 +23,8 @@ field here means what it means there. Shapes are provisional until the first rel
 | `whoami` elsewhere | `{"version", "user", "user_id", "display_name": string or null, "admin": bool}` |
 | `locks` | `{"version", "locks": [Lock]}` |
 | `locks --mine` | `{"version", "locks": [MyLock]}` |
-| `lock <path>` | `{"version", "lock": Lock}` (one path: `lock` and `unlock` with several paths refuse `--json` with exit 129) |
+| `lock <path>` | `{"version", "lock": Lock}` (one path: `lock` and `unlock` with several paths refuse `--json` with exit 129), plus the fields of [a copy edited on an older revision](#lock-on-a-copy-edited-on-an-older-revision) |
+| `lock --renew [<path>...]` | `{"version", "renewed": [Lock], "at_limit": [Lock]}` (`at_limit`: locks left as they were because they already end at the policy's [lease cap](concepts/pyn-toml.md#lease-cap); only when no path is named) |
 | `unlock <path>` | `{"version", "unlocked": path}` |
 | `unlock --force <path> --reason ...` | `{"version", "removed": Lock}` (the lock that was removed) |
 | `files` | `{"version", "files": [FileEntry]}` |
@@ -61,7 +62,7 @@ and `lock` null when unlocked. `TreeEntry` is `{name, path, kind, mode, last_cha
     }
   ],
   "counts": {"staged": 0, "modified": 1, "behind": 1, "ahead": 0, "unmerged": 0, "new": 0, "untracked": 0,
-             "locked_by_you": 1, "locked_by_others": 0, "needs_lock": 0, "blocked_by_lock": 0},
+             "locked_by_you": 1, "locked_by_others": 0, "needs_lock": 0, "blocked_by_lock": 0, "needs_resolve": 0},
   "unpublished_commits": 0
 }
 ```
@@ -69,10 +70,26 @@ and `lock` null when unlocked. `TreeEntry` is `{name, path, kind, mode, last_cha
 `branch` is the workspace's current branch, null when its HEAD is detached. Like the table, `files` lists only paths that differ, are staged or are locked. `revision` is null for a file the
 workspace has not synced. `staged` is `-`, `added`, `modified` or `deleted`. `states` holds stable tokens: `modified`,
 `behind`, `ahead`, `deleted_locally`, `untracked`, `new`, `locked_unpublished`, `local_commit`, `unmerged`, `merged`,
-`needs_lock` and `blocked_by_lock`. The last two are for an exclusive file that is modified, deleted, staged or in a local
+`needs_lock`, `blocked_by_lock` and `needs_resolve`. `needs_lock` and `blocked_by_lock` are for an exclusive file that is modified, deleted, staged or in a local
 commit while the signed-in user holds no lock on it: `needs_lock` when nobody holds it, `blocked_by_lock` when someone else
 does (`lock.owner` names them). `pyn push` refuses both; `counts.needs_lock` and `counts.blocked_by_lock` total them.
+`needs_resolve` is for an exclusive file with changes on an older revision than the head its lock was taken at
+([below](#lock-on-a-copy-edited-on-an-older-revision)); `counts.needs_resolve` totals them, and commit and push refuse them.
 `lock.mine` is true when the signed-in user holds it. `pyn edit` has no `--json` document.
+
+### `lock` on a copy edited on an older revision
+
+When the workspace copy has changes and the server has a newer revision, `lock` takes the lock at the head and never asks
+with `--json`. Without `--keep-mine` or `--take-theirs` it leaves the changes in place and adds `needs_resolve`, exit `0`:
+
+```json
+{"version": 1, "lock": {"path": "Content/m.umap", "owner": "alice", "acquired_at": "...", "expires_at": "..."}, "needs_resolve": {"base": 3, "head": 4}}
+```
+
+`base` is the revision the changes build on and `head` the one the lock was taken at. `lock --keep-mine <path>` adds
+`"kept": "mine"` (the copy is recorded at the head and stays modified); `lock --take-theirs <path>` adds `"kept": "theirs"` and
+`"set_aside"`, the repository path the changes were moved to (`<path>.mine`). An unchanged copy that is behind is brought
+up to date and gets none of these fields.
 
 ### `branch`
 
@@ -126,11 +143,12 @@ never an enclosing array:
  "holder": "alice", "expires_at": "2030-01-01T20:00:00Z", "actor": "alice", "reason": null}
 ```
 
-`type` is `lock.acquired`, `lock.released`, `lock.expired` or `lock.forced`, the event types of
+`type` is `lock.acquired`, `lock.released`, `lock.expiring`, `lock.expired` or `lock.forced`, the event types of
 [lock events](concepts/events.md#lock-events); a type a later version adds is skipped by this version. `expires_at` is when
-the lease ends (`lock.acquired`) or ended (`lock.expired`), and null otherwise. `actor` is who did it: the holder for
-`lock.acquired` and `lock.released`, the one who removed it for `lock.forced`, null for `lock.expired`. `holder` and `actor`
-are null in a public repository where the caller has no role. `reason` is `checkin`
+the lease ends (`lock.acquired`, and `lock.expiring`, the warning that it ends soon unless renewed) or ended (`lock.expired`),
+and null otherwise. `actor` is who did it: the holder for `lock.acquired` and `lock.released`, the one who removed it for
+`lock.forced`, null for `lock.expiring` and `lock.expired`. `holder` and `actor` are null in a public repository where the
+caller has no role. `reason` is `checkin`
 for a release by a check-in or push, the unlock reason for `lock.forced`, else null. Only changes after the watch started
 are printed.
 
@@ -142,7 +160,8 @@ with the error the other commands give, exit code included.
 
 A server that has no change stream (an older one) is polled instead, every `--interval` seconds (default 2). Polling
 compares successive lock lists, so its documents have `cursor` null and a `lock.released` cannot tell a release from a
-check-in or a forced unlock (`actor` and `reason` are null); a lock that disappears after its expiry is `lock.expired`.
+check-in or a forced unlock (`actor` and `reason` are null); a lock that disappears after its expiry is `lock.expired`, and
+there is no `lock.expiring`.
 A lock taken and released between two polls is never seen.
 
 The watch needs a pyn server (a git repository refuses it) and cannot combine with `--mine`. It ends when its output closes

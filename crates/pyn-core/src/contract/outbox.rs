@@ -229,6 +229,67 @@ pub async fn lock_events_read_back_by_repository_and_cursor(
     );
 }
 
+/// Two server copies sweeping one store raise one `lock.expiring` per lease; a renewal starts a new lease.
+pub async fn an_expiring_lease_raises_one_event_across_servers(
+    meta: Store,
+    access_store: Access,
+    hooks: Webhooks,
+) {
+    let w = world(meta.clone(), access_store.clone(), hooks.clone()).await;
+    let alice = who("alice");
+    access_store.ensure_user(&alice.user, t0()).await.unwrap();
+    w.repos
+        .create(&alice, &alice.user, "game", None, None)
+        .await
+        .unwrap();
+    let game = w.repos.open("alice", "game").await.unwrap();
+    let copy = Repositories::new(
+        meta,
+        Arc::new(MemoryObjectStore::new()),
+        Arc::new(MemoryAuditStore::new()),
+        w.access.clone(),
+        w.clock.clone(),
+        Rules::empty(),
+    );
+    let path = crate::RepoPath::try_from("a.bin".to_string()).unwrap();
+    let start = hooks.lock_events_head().await.unwrap();
+    game.service
+        .checkout(&path, &alice.user, None)
+        .await
+        .unwrap();
+    assert_eq!(w.repos.warn_expiring_locks().await.unwrap(), 0);
+
+    w.clock.advance(Duration::minutes(7 * 60 + 45));
+    let (one, two) = tokio::join!(w.repos.warn_expiring_locks(), copy.warn_expiring_locks());
+    assert_eq!(one.unwrap() + two.unwrap(), 1, "one warning per lease");
+    assert_eq!(copy.warn_expiring_locks().await.unwrap(), 0);
+
+    game.service
+        .renew(std::slice::from_ref(&path), &alice.user)
+        .await
+        .unwrap();
+    w.clock.advance(Duration::minutes(7 * 60 + 45));
+    assert_eq!(copy.warn_expiring_locks().await.unwrap(), 1);
+    w.clock.advance(Duration::hours(1));
+    assert_eq!(w.repos.warn_expiring_locks().await.unwrap(), 0);
+    assert_eq!(w.repos.sweep_expired_locks().await.unwrap(), 1);
+
+    let events = hooks
+        .lock_events_after(game.record.id.as_str(), start, 100)
+        .await
+        .unwrap();
+    let types: Vec<_> = events.iter().map(|e| e.event_type.as_str()).collect();
+    assert_eq!(
+        types,
+        [
+            "lock.acquired",
+            "lock.expiring",
+            "lock.expiring",
+            "lock.expired"
+        ]
+    );
+}
+
 pub async fn changes_queue_their_events_in_order(
     meta: Store,
     access_store: Access,

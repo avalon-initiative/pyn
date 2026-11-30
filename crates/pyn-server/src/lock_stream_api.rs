@@ -1,4 +1,4 @@
-//! A repository's lock changes as a cursor long-poll, and the sweep that makes lapsed leases raise `lock.expired`.
+//! A repository's lock changes as a cursor long-poll, and the sweep that raises `lock.expiring` and `lock.expired`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -95,12 +95,16 @@ pub(crate) async fn lock_events(
     }
 }
 
-/// Removes lapsed leases every `every`, raising `lock.expired` for each so a stream shows the expiry when it happens.
+/// Every `every`, raises `lock.expiring` for leases inside the warning lead and removes lapsed ones with `lock.expired`,
+/// so a stream shows both when they happen. Each lease's events are claimed in the store, so every copy may run it.
 pub fn spawn_sweep(repos: Arc<Repositories>, every: Duration, drain: Drain) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(every);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         while drain.tick(&mut tick).await {
+            if let Err(e) = repos.warn_expiring_locks().await {
+                tracing::error!(error = %e, "lock expiring sweep failed");
+            }
             if let Err(e) = repos.sweep_expired_locks().await {
                 tracing::error!(error = %e, "lock expiry sweep failed");
             }

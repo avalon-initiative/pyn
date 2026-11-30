@@ -1215,6 +1215,10 @@ fn push_branch(
             branch,
         ));
     }
+    check_resolved(ws, store, &outgoing, branch)?;
+    if local == crate::branch::name(Some(ws)) {
+        check_edit_bases(backend, ws, store, &outgoing, (published, branch))?;
+    }
     check_locks(backend, store, &outgoing, (local, branch))?;
     let (blobs, commits, trees) = store.plan(&outgoing)?;
     let packed = backend
@@ -1319,6 +1323,55 @@ fn push_packed(
         pack.object(FrameKind::Commit, body)?;
     }
     packed::push(api, branch, pack.finish()?)
+}
+
+/// Refuses an exclusive path the outgoing commits change while the workspace records its copy at an older revision than
+/// the server commit they build on: an older pyn committed an edit of that revision over the newer one.
+fn check_edit_bases(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    store: &LocalStore,
+    outgoing: &Outgoing,
+    (published, branch): (Option<ObjectId>, &str),
+) -> Result<()> {
+    let Some(at) = published.or(outgoing.base) else {
+        return Ok(());
+    };
+    let paths = store.outgoing_paths(outgoing)?;
+    let behind = crate::edit_base::behind_in_commits(backend, ws, &at, &paths)?;
+    if behind.is_empty() {
+        return Ok(());
+    }
+    Err(LockRejected(format!(
+        " ! [rejected]        {branch} -> {branch} (edited on an older revision)\n\
+         error: failed to push some refs: a local commit records changes to an exclusive file made on an older revision \
+         than the server has{}\n\
+         hint: undo the commit with `pyn reset HEAD~1`, then commit the file again to keep your changes as the next \
+         revision, or `pyn checkout -- <path>` to take the server's\nnothing was pushed; the server is unchanged",
+        crate::edit_base::lines(&behind, "the server")
+    ))
+    .into())
+}
+
+/// Refuses an exclusive path in the unpublished commits whose local copy was edited on an older revision than the head
+/// its lock was taken at, until one side is kept: the server would take it as an edit of the head.
+fn check_resolved(
+    ws: &Workspace,
+    store: &LocalStore,
+    outgoing: &Outgoing,
+    branch: &str,
+) -> Result<()> {
+    if crate::stale_edit::pending(ws)?.is_empty() {
+        return Ok(());
+    }
+    let paths = store.outgoing_paths(outgoing)?;
+    match crate::stale_edit::lines(ws, paths.iter().map(String::as_str))? {
+        None => Ok(()),
+        Some(lines) => Err(LockRejected(format!(
+            " ! [rejected]        {branch} -> {branch} (needs resolve)\nerror: failed to push some refs: an exclusive file was edited on an older revision{lines}\nnothing was pushed; the server is unchanged"
+        ))
+        .into()),
+    }
 }
 
 /// Refuses before sending when an exclusive path in the unpublished commits lacks the pusher's live lock; the server

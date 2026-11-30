@@ -1143,6 +1143,11 @@ pub fn finish(
     }
     let index = Index::load(ws)?;
     check_resolved(&state, &index)?;
+    if !state.target_commit.is_empty() {
+        crate::edit_base::refuse_merge(backend, ws, &state.target_commit, |p| {
+            state.paths.get(p).is_some_and(|t| t.conflict.is_some())
+        })?;
+    }
     let mut resolutions = Vec::new();
     for (path, staged) in &index.entries {
         if staged.deleted {

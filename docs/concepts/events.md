@@ -130,6 +130,7 @@ The set is closed for subscriptions: a [webhook](webhooks.md) lists only these t
 | `owner.limit_reached` | An operation was refused because an owner reached a limit. |
 | `lock.acquired` | A path was locked. |
 | `lock.released` | A lock was released, or consumed by a check-in. |
+| `lock.expiring` | A lock's lease ends soon unless its holder renews it. |
 | `lock.expired` | A lock lapsed and its lease ended. |
 | `lock.forced` | An administrator or a policy change broke a lock. |
 
@@ -552,11 +553,19 @@ a replica running ahead can push `last_event_at` into the future. Postgres uses 
 
 ### Lock events
 
-Raised in the same transaction as the lock change, so a refused change (a held path, the lock limit, a release by a non-holder) raises nothing. Every lock event names the repository by `owner` and `repo` (its name), with `owner_id` and `repo_id`, and the locked `path`. A renewal (checking out again while holding a live lock) raises no event.
+Raised in the same transaction as the lock change, so a refused change (a held path, the lock limit, a release by a non-holder) raises nothing. Every lock event names the repository by `owner` and `repo` (its name), with `owner_id` and `repo_id`, and the locked `path`. A renewal (`POST .../renew`, or checking out again while holding a live lock) raises no event of its own; the next
+`lock.expiring` for the lock carries the new `expires_at`.
+
+`lock.expiring` is raised by the same sweep, for each live lease that ends within `PYN_LOCK_EXPIRING_MINUTES` (30 by default;
+0 turns it off) of now. It is raised once per lease: the lock row records which expiry was warned for, in the same
+transaction as the event, so a sweep after a restart does not raise it again and several server copies sweeping the same
+database raise it once between them. A renewal or a new lock on the path is a new lease and can be warned again. A server
+that was down for the whole lead raises it late, as soon as it is back, while the lease is still live; a lease that lapsed
+meanwhile gets only `lock.expired`. A lease shorter than the lead is warned as soon as the sweep sees it.
 
 Expiry is raised by whichever of two things removes the lapsed lease first: a sweep that runs on the server every few seconds, or the next checkout of that path (by anyone, the former holder included), which raises it immediately before that checkout's `lock.acquired`. The lease row is removed in the same transaction as the event, so each lapse raises exactly one `lock.expired`, and `expires_at` is when it ran out, not when it was noticed. A check-in or push that consumes the holder's lock (the lock is released with the path's revision, in the same transaction) raises `lock.released` with `reason` `checkin`. A policy change that makes a path shared releases the live locks on it as `lock.forced`, not `lock.released`. Deleting a repository raises no lock events: `repository.deleted` covers the locks it removes.
 
-The actor of `lock.acquired` and `lock.released` is the holder; `lock.forced` names its `actor`; `lock.expired` has none (the clock did it).
+The actor of `lock.acquired` and `lock.released` is the holder; `lock.forced` names its `actor`; `lock.expiring` and `lock.expired` have none (the clock did it).
 When an administrator caused the change while acting as that account in an [access session](access.md#administrator-access-sessions), `lock.acquired`, `lock.released` and `lock.forced` carry `acting_admin`, the administrator's name. The field is absent from every other event, never null; a receiver that does not know it ignores it.
 
 ### Following a repository's lock changes
@@ -571,7 +580,7 @@ It is a cursor long-poll rather than a server-sent stream. A client holds one re
 | `wait` | Seconds to hold the request open when nothing is newer than `after` (default 0, at most 25). It returns as soon as an event exists. |
 | `limit` | Most events returned (default 100, at most 500). |
 
-The response is `{"events": [{"cursor", "event"}], "cursor"}`. `event` is the webhook envelope above (`lock.acquired`, `lock.released`, `lock.expired` or `lock.forced`; ignore a type you do not know). `cursor` on the response is where to resume: the last returned event's, or `after` unchanged when there was none. A cursor is an opaque string that only grows; a malformed one is `invalid_request`. Lock events are visible in cursor order, so resuming from the last cursor never skips an event. Events are kept for 30 days like the rest of the outbox: a cursor older than that resumes at the oldest event still kept. The stream carries only lock events, whatever webhook subscriptions exist, and it does not depend on any being configured.
+The response is `{"events": [{"cursor", "event"}], "cursor"}`. `event` is the webhook envelope above (`lock.acquired`, `lock.released`, `lock.expiring`, `lock.expired` or `lock.forced`; ignore a type you do not know). `cursor` on the response is where to resume: the last returned event's, or `after` unchanged when there was none. A cursor is an opaque string that only grows; a malformed one is `invalid_request`. Lock events are visible in cursor order, so resuming from the last cursor never skips an event. Events are kept for 30 days like the rest of the outbox: a cursor older than that resumes at the oldest event still kept. The stream carries only lock events, whatever webhook subscriptions exist, and it does not depend on any being configured.
 
 When the server is shutting down it answers a waiting request at once with the events it has (often none, with `cursor` unchanged) rather than holding the shutdown for the rest of `wait`; the client reconnects, which reaches another copy or the restarted server ([stopping](../deployment.md#stopping-and-restarting)).
 
@@ -607,6 +616,34 @@ A path was locked, including by taking over a lapsed lease.
 The holder released the lock, or a check-in or push consumed it.
 
 `data`: `owner`, `owner_id`, `repo`, `repo_id`, `path`, `holder`, `reason` (`checkin` when a revision of the path consumed the lock; null for an explicit release); `acting_admin` as for `lock.acquired`.
+
+### `lock.expiring`
+
+A live lease ends within the server's lead time unless its holder renews it (see above). Raised once per lease.
+
+`data`: `owner`, `owner_id`, `repo`, `repo_id`, `path`, `holder`, `expires_at` (when the lease ends), `renewable_until` (the
+latest a renewal can move the lease to under the policy's [lease cap](pyn-toml.md#lease-cap); null when the policy sets none,
+and equal to `expires_at` when renewing can no longer help).
+
+```json
+{
+  "id": "evt_01J9ZX3K5V8Q2M7R4T6N0B1C2E",
+  "type": "lock.expiring",
+  "created_at": "2026-03-05T04:36:07Z",
+  "server": "https://pyn.example.com",
+  "version": 1,
+  "data": {
+    "owner": "studio",
+    "owner_id": "o7d2e41b90c3a58f6e1d4b7a3",
+    "repo": "game",
+    "repo_id": "r5e8a0c3f1b7d92460a4c8e15",
+    "path": "Content/Maps/Main.umap",
+    "holder": "alice",
+    "expires_at": "2026-03-05T05:06:07Z",
+    "renewable_until": null
+  }
+}
+```
 
 ### `lock.expired`
 
