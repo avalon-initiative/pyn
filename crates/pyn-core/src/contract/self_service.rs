@@ -3,7 +3,7 @@
 use super::{Access, Store, at, harness, new_account, path, repo_record, token, user};
 use crate::access::{OrgRole, Role, SignupStage};
 use crate::account_self::{CommitEmailChange, EmailAdd, EmailRemove, PrimaryChange, RenameOutcome};
-use crate::{RepoId, TokenId};
+use crate::{CommentOrder, Preferences, PreferencesUpdate, RepoId, TokenId};
 
 async fn active(store: &Access, name: &str, address: &str, minute: i64) {
     store
@@ -610,4 +610,67 @@ pub async fn the_commit_email_is_a_verified_address_of_the_account_or_private(st
         store.commit_email(&alice).await.unwrap().unwrap().chosen,
         None
     );
+}
+
+pub async fn preferences_default_merge_and_follow_a_rename(store: Access) {
+    active(&store, "alice", "a@example.org", 0).await;
+    active(&store, "bob", "b@example.org", 0).await;
+    let alice = user("alice");
+    assert_eq!(
+        store.preferences(&alice).await.unwrap(),
+        Some(Preferences::default())
+    );
+    assert_eq!(store.preferences(&user("nobody")).await.unwrap(), None);
+    assert_eq!(
+        store
+            .update_preferences(&user("nobody"), &PreferencesUpdate::default())
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(
+        store
+            .create_org(&user("acme"), &alice, at(1))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        store.preferences(&user("acme")).await.unwrap(),
+        None,
+        "an organization has no preferences"
+    );
+
+    let newest = PreferencesUpdate {
+        comment_order: Some(CommentOrder::NewestFirst),
+    };
+    let set = store
+        .update_preferences(&alice, &newest)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(set.comment_order, CommentOrder::NewestFirst);
+    assert_eq!(
+        store
+            .update_preferences(&alice, &PreferencesUpdate::default())
+            .await
+            .unwrap(),
+        Some(set),
+        "an empty update keeps what is set"
+    );
+    assert_eq!(store.preferences(&alice).await.unwrap(), Some(set));
+    assert_eq!(
+        store.preferences(&user("bob")).await.unwrap(),
+        Some(Preferences::default()),
+        "preferences are per account"
+    );
+
+    assert!(matches!(
+        store
+            .rename_account(&alice, &user("alicia"), at(5), &[])
+            .await
+            .unwrap(),
+        RenameOutcome::Renamed { .. }
+    ));
+    assert_eq!(store.preferences(&user("alicia")).await.unwrap(), Some(set));
+    assert_eq!(store.preferences(&alice).await.unwrap(), None);
 }

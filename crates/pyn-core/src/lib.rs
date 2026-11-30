@@ -40,7 +40,9 @@ pub mod merge;
 pub mod object;
 pub mod oidc;
 pub mod org_settings;
+pub mod paging;
 pub mod passwords;
+pub mod preferences;
 pub mod profile;
 pub mod profiles;
 pub mod pull;
@@ -104,7 +106,11 @@ pub use account_self::{
     PrimaryChange, RenameOutcome, noreply_domain, private_commit_address,
 };
 pub use activity::{Activity, ActivityKind, ActivityQuery};
-pub use announcement::{ANNOUNCEMENT_TITLE_CHARS, Announcement, NewAnnouncement};
+pub use announcement::{
+    ANNOUNCEMENT_BODY_BYTES, ANNOUNCEMENT_DEFAULT_HOURS, ANNOUNCEMENT_EXCERPT_CHARS,
+    ANNOUNCEMENT_MAX_HOURS, ANNOUNCEMENT_TITLE_CHARS, Announcement, AnnouncementChange,
+    AnnouncementDraft, AnnouncementEdit, NewAnnouncement,
+};
 pub use audit::{
     Actor, AuditAction, AuditDetail, AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent,
 };
@@ -150,6 +156,7 @@ pub use oidc::{
 };
 pub use org_settings::{OrgSettings, ReadOnlyDefault, ReadOnlySource};
 pub use passwords::{InlinePasswords, PasswordWorker};
+pub use preferences::{CommentOrder, Preferences, PreferencesUpdate};
 pub use profile::{
     Avatar, ImageKind, OrgProfile, OrgProfileFields, OwnerProfile, Profile, ProfileFields,
     ProfileVisibility,
@@ -161,8 +168,8 @@ pub use ratelimit::{RateLimitStore, RateState};
 pub use read_at::{ReadAt, RefKind};
 pub use repo::{
     DEFAULT_MAX_FORKS_PER_OWNER, DEFAULT_MAX_FORKS_PER_REPOSITORY, DEFAULT_MAX_LOCKS_PER_USER,
-    ForkCopy, ForkLimits, MAX_LOCKS_PER_USER_CEILING, RepoAbout, RepoRecord, RepoSettings,
-    RepoUpdate, Visibility, subtree_ids, validate_max_locks,
+    ForkCopy, ForkLimits, MAX_LOCKS_PER_USER_CEILING, RepoAbout, RepoLink, RepoRecord,
+    RepoSettings, RepoUpdate, Visibility, subtree_ids, validate_max_locks,
 };
 pub use repo_policy::{
     CreationEffect, CreationRule, CreationScope, CreationSubject, MemberCreation, RepoPolicy,
@@ -173,15 +180,16 @@ pub use repositories::{
 };
 pub use rules::{Mode, PathFilter, PathMatch, RuleEntry, Rules};
 pub use service::{
-    ARCHIVE_PAGE, ActivePolicy, ArchiveLimits, ArchiveSize, BranchStatus, COMPARE_MAX_COMMITS,
-    COMPARE_MAX_PATHS, ChangeEntry, ChangeKind, CommitPage, Comparison, DEFAULT_ARCHIVE_MAX_BYTES,
-    DEFAULT_ARCHIVE_MAX_FILES, DIFF_DEFAULT_CONTEXT, DIFF_MAX_CONTEXT, DIFF_MAX_FILE_BYTES,
-    Deletion, Diff, DiffHunk, DiffLine, DiffLineKind, DiffOptions, DiffStatus, FETCH_DEFAULT_LIMIT,
-    FETCH_MAX_EXAMINED, FETCH_MAX_HAVES, FETCH_MAX_LIMIT, FetchPage, FetchQuery, FetchedCommit,
-    FileDiff, FileEntry, FileLines, LINES_MAX, LockLimit, PathChange, PolicyPreview, PushObjects,
-    Pushed, Recorded, RepoService, RepoServiceContext, ServiceConfig, Snapshot, SnapshotEntry,
-    TUS_APPEND_LEASE_MINUTES, TUS_MAX_SESSIONS_PER_USER, TUS_SESSION_TTL_HOURS, TusAppended,
-    TusError, TusStatus, VERIFY_BUDGET, is_lfs_oid, sweep_tus_sessions,
+    ARCHIVE_PAGE, ActivePolicy, ArchiveLimits, ArchiveSize, BranchStatus, BranchView,
+    COMPARE_MAX_COMMITS, COMPARE_MAX_PATHS, ChangeEntry, ChangeKind, CommitPage, Comparison,
+    DEFAULT_ARCHIVE_MAX_BYTES, DEFAULT_ARCHIVE_MAX_FILES, DIFF_DEFAULT_CONTEXT, DIFF_MAX_CONTEXT,
+    DIFF_MAX_FILE_BYTES, Deletion, Diff, DiffHunk, DiffLine, DiffLineKind, DiffOptions, DiffStatus,
+    FETCH_DEFAULT_LIMIT, FETCH_MAX_EXAMINED, FETCH_MAX_HAVES, FETCH_MAX_LIMIT, FetchPage,
+    FetchQuery, FetchedCommit, FileDiff, FileEntry, FileLines, LINES_MAX, LockLimit, LockView,
+    PathChange, PolicyPreview, PushObjects, Pushed, Recorded, RepoService, RepoServiceContext,
+    ServiceConfig, Snapshot, SnapshotEntry, TUS_APPEND_LEASE_MINUTES, TUS_MAX_SESSIONS_PER_USER,
+    TUS_SESSION_TTL_HOURS, TusAppended, TusError, TusStatus, VERIFY_BUDGET, is_lfs_oid,
+    sweep_tus_sessions,
 };
 pub use signing::{SignatureCheck, UnverifiedReason, Verification};
 pub use store::{
@@ -193,7 +201,7 @@ pub use tree::{EntryKind, EntryMode, HeadCounts, RepoSummary, TREE_MAX_PATHS, Tr
 pub use two_factor::{
     ChallengePurpose, ChallengeRecord, FactorKind, FactorRecord, FactorRemoval, MAX_GRACE_DAYS,
     MAX_PASSKEYS, NOTICE_PASSKEY_CLONE_SUSPECTED, NOTICE_TWO_FACTOR_RESET, NoticeRecord,
-    PasskeyRecord, RequiredBy, Requirement, TwoFactorPolicy, rotate_seed_key,
+    PasskeyRecord, RequiredBy, Requirement, SecondFactorMethod, TwoFactorPolicy, rotate_seed_key,
 };
 pub use types::{
     AccountId, ChangesetItem, Commit, CommitFilter, LfsObject, Lock, MAX_CHANGESET_ITEMS,

@@ -1,7 +1,13 @@
+---
+title: "Releasing"
+description: "How a pyn release is tagged, built and published."
+audience: maintainer
+---
+
 # Releasing
 
 A release is a `v<MAJOR>.<MINOR>.<PATCH>[-title-slug]` tag on `main`. Pushing the tag starts the
-[release workflow](../.github/workflows/release.yml); nothing publishes without a `v*` tag, and there is no manual
+[release workflow](https://github.com/avalon-initiative/pyn/blob/main/.github/workflows/release.yml); nothing publishes without a `v*` tag, and there is no manual
 publish path. Provisional: the releases `v0.1.0-alpha` to `v0.1.3-alpha` have been cut this way; the version stays in 0.1.x for now.
 
 The optional suffix is a free-text title slug (`v1.0.0-first-stable`). It is only a title and changes no flag: no release is
@@ -14,7 +20,7 @@ takes Latest from a higher version.
 `main` is protected, so the version bump goes through a pull request and the tag goes on the merged commit.
 
 1. On an up-to-date, clean `main`, run `make release` (optionally `VER=1.0.0 TITLE="First stable"`; `make release-skip-tests`
-   or `SKIP_CHECKS=1` skips the gate, `FORCE_CHECKS=1` always runs it). [`scripts/release.sh`](../scripts/release.sh)
+   or `SKIP_CHECKS=1` skips the gate, `FORCE_CHECKS=1` always runs it). [`scripts/release.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/release.sh)
    requires `gh` to be logged in, runs `make check` unless [CI already passed on this tree](#when-the-gate-is-skipped), asks for the version (it must be greater than the current one) and an optional title, and refuses a tag
    that already exists locally or on origin, and any existing tag for the same `X.Y.Z`, whatever its title, since the image tag would be overwritten.
 2. It creates `release-v<version>`, bumps the workspace version and the intra-workspace requirements, refreshes
@@ -35,7 +41,7 @@ repository with a stub `gh`; it is part of `make check`.
 The server (`pyn`) and the web app (`pyn-web`) have independent versions: either is released alone, and no release needs the
 other to be at any version (see [compatibility](deployment.md#compatibility)). Maintainers with a sibling `pyn-web` checkout can
 release one or both in one go as a convenience: `make release-all VER=0.2.0 WEB_VER=0.1.4 TITLE="First stable"`
-([`scripts/release-all.sh`](../scripts/release-all.sh); the checkout is `../pyn-web` unless `PYN_WEB_DIR` says otherwise).
+([`scripts/release-all.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/release-all.sh); the checkout is `../pyn-web` unless `PYN_WEB_DIR` says otherwise).
 `VER` is the pyn version and `WEB_VER` the pyn-web version; give either or both, and `TITLE` (`WEB_TITLE` for pyn-web, defaulting
 to `TITLE`). It refuses to start unless each repository being released is on `main` with a clean tree and its version is greater
 than its own current one. It then runs `release.sh` in each (with `YES=1`), waits for the pull requests to turn green
@@ -54,7 +60,7 @@ web image the pyn smoke test pulls is likely published by then.
 ## What the pipeline does
 
 The `preflight` job (cheap) refuses a tag whose commit is not on `main`, checks the tag against the workspace version
-([`scripts/verify-release-version.sh`](../scripts/verify-release-version.sh)) and decides whether the gate must run (see
+([`scripts/verify-release-version.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/verify-release-version.sh)) and decides whether the gate must run (see
 [below](#when-the-gate-is-skipped)). Everything after it starts at once, except the two public steps (4 and 5), which wait
 for the gate.
 
@@ -77,9 +83,9 @@ for the gate.
    `ghcr.io/avalon-initiative/pyn-core:v<MAJOR>.<MINOR>.<PATCH>` (linux/amd64 and linux/arm64). The image tag is the plain
    version only, never the title (`v1.0.0-first-stable` publishes `pyn-core:v1.0.0`); there is no `latest` tag.
 5. Once the same condition holds and the binaries are built, creates the GitHub Release with the archives, a `SHA256SUMS` file and the release notes; the title is the tag. The body
-   ([`scripts/release-body.sh`](../scripts/release-body.sh)) is the non-empty `## TLDR` section of the release pull request
+   ([`scripts/release-body.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/release-body.sh)) is the non-empty `## TLDR` section of the release pull request
    of the tagged commit (up to the next `##` heading), then GitHub's generated "What's changed"; without a TLDR it is the
-   generated notes alone. [`scripts/release-latest.sh`](../scripts/release-latest.sh) picks `--latest` or `--latest=false`
+   generated notes alone. [`scripts/release-latest.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/release-latest.sh) picks `--latest` or `--latest=false`
    by comparing `X.Y.Z` with the existing release tags.
 6. In parallel with step 5, after step 4, runs the [smoke test](#smoke-test) against the published images. It is not a dependency of the
    GitHub Release and never blocks it.
@@ -93,7 +99,7 @@ it starts private, and pulls need a login until then.
 
 ## When the gate is skipped
 
-The gate would repeat what CI already ran on the release pull request. [`scripts/ci-green-for-tree.sh`](../scripts/ci-green-for-tree.sh)
+The gate would repeat what CI already ran on the release pull request. [`scripts/ci-green-for-tree.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/ci-green-for-tree.sh)
 `[<commit>]` exits 0 only when the commit came from a pull request whose head has the same git tree and whose latest `CI`
 run concluded `success` (the `ci` workflow covers the unit, Postgres and image jobs, so `gate` and `live` are skipped
 together). It prints one line saying which pull request and run satisfied it, or why not; any error is non-zero.
@@ -118,14 +124,14 @@ Outcomes of the tag workflow, with `gate` and `live` as one column (a gate that 
 
 ## Smoke test
 
-[`scripts/smoke-release.sh`](../scripts/smoke-release.sh) checks what was actually published: it takes `deploy/docker-compose.yml`
+[`scripts/smoke-release.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/smoke-release.sh) checks what was actually published: it takes `deploy/docker-compose.yml`
 from the checkout, writes a throwaway `.env` (`PYN_SERVER_VERSION=v<version>`, `PYN_WEB_VERSION`, random secrets, a free web port) in a temporary
 directory and starts the stack under its own compose project, so it does not touch a real deployment (it still needs host
 port 7878 for the server). It then checks `/healthz` and the web app, completes first-run setup with the token from the
 server log through `POST /v1/setup`, and confirms `GET /v1/setup` reports `initialised`. It always removes the stack and its
 volumes (`docker compose down --volumes`), and on failure prints `compose ps` and the logs first.
 
-The release workflow runs it as the `smoke` job once the images are published ([`smoke.yml`](../.github/workflows/smoke.yml)).
+The release workflow runs it as the `smoke` job once the images are published ([`smoke.yml`](https://github.com/avalon-initiative/pyn/blob/main/.github/workflows/smoke.yml)).
 The web version is an optional second argument and defaults to the latest pyn-web release (the two are versioned independently).
 The web image is built by pyn-web's own tag workflow, which can finish after this one, so the script retries the pull for
 about ten minutes (`SMOKE_PULL_ATTEMPTS`, `SMOKE_PULL_WAIT`).

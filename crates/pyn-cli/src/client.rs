@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, bail};
 use pyn_proto as api;
+use serde::de::DeserializeOwned;
 
 use crate::transport::{Auth, Call, Method, Reply, Transport};
 
@@ -119,7 +120,48 @@ impl Api {
             }
         }
     }
+
+    /// Every item of the paged list `req` asks for, in pages of the largest size, sending each page's `split` cursor
+    /// back as `cursor` (`after` or `before`) until there is none.
+    pub fn all_pages<P: DeserializeOwned, T>(
+        &self,
+        req: &Call,
+        cursor: &str,
+        split: impl Fn(P) -> (Vec<T>, Option<String>),
+    ) -> Result<Vec<T>> {
+        let mut all = Vec::new();
+        let mut next: Option<String> = None;
+        loop {
+            let mut call = req.clone().query(&[("limit", PAGE_MAX)]);
+            if let Some(n) = &next {
+                call = call.query(&[(cursor, n)]);
+            }
+            let (items, more) = split(self.send(call)?.json()?);
+            all.extend(items);
+            match more {
+                Some(n) => next = Some(n),
+                None => return Ok(all),
+            }
+        }
+    }
+
+    /// Every live lock in the current repository, ordered by path.
+    pub fn list_locks(&self) -> Result<Vec<api::Lock>> {
+        let req = self.get(&self.repo_route("/locks")?);
+        self.all_pages(&req, "after", |p: api::LockPage| (p.locks, p.next_after))
+    }
+
+    /// Every branch of the current repository, the default one first.
+    pub fn list_branches(&self) -> Result<Vec<api::Branch>> {
+        let req = self.get(&self.repo_route("/branches")?);
+        self.all_pages(&req, "after", |p: api::BranchPage| {
+            (p.branches, p.next_after)
+        })
+    }
 }
+
+/// The largest page the server's paged lists return.
+pub const PAGE_MAX: &str = "200";
 
 /// A non-2xx response: the server's error code and message.
 #[derive(Debug)]
@@ -127,6 +169,8 @@ pub struct ApiError {
     pub code: String,
     pub status: u16,
     pub message: String,
+    /// The second-factor methods a `second_factor_required` listed.
+    pub methods: Option<Vec<api::SecondFactorMethod>>,
 }
 
 impl std::fmt::Display for ApiError {
@@ -175,6 +219,7 @@ pub fn ok(resp: Reply) -> Result<Reply> {
                 code: crate::sanitize::text(&e.code).into_owned(),
                 status,
                 message,
+                methods: e.methods,
             }
             .into())
         }

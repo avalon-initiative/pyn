@@ -539,7 +539,7 @@ async fn ids_are_exposed_consistently_and_never_reused() {
     assert_eq!(one.json::<api::RepoUsage>().repo_id, created.id);
 
     let listed = send(&app, &alice, "GET", "/v1/repos", None).await;
-    assert_eq!(listed.json::<Vec<api::RepoInfo>>()[0].id, created.id);
+    assert_eq!(listed.json::<api::RepoPage>().repos[0].id, created.id);
 
     let renamed = send(
         &app,

@@ -1,7 +1,19 @@
 //! Watching as a viewer may see it: the count and the caller's own level come with a repository the viewer can read.
 
 use super::*;
+use crate::paging::{cut, older_than, parse_time_cursor, time_cursor};
 use crate::watch::{Notification, WatchLevel, WatchState};
+
+/// Watched repositories with the actor's role, level and when it last changed, and the cursor of the next page.
+pub type WatchedPage = (
+    Vec<(
+        RepoRecord,
+        Option<Role>,
+        WatchLevel,
+        chrono::DateTime<chrono::Utc>,
+    )>,
+    Option<String>,
+);
 
 impl Repositories {
     /// The watcher count of a repository the caller already holds, and `viewer`'s own level.
@@ -35,31 +47,38 @@ impl Repositories {
         Ok((open.record, state))
     }
 
-    /// The repositories the actor watches that they may still read, newest change first, each with their role and level.
-    /// A repository they lost access to is skipped, so it stops appearing without the level being forgotten.
+    /// One page of the repositories the actor watches that they may still read, newest change first, after the
+    /// `before` cursor, each with their role and level. A repository they lost access to is skipped, so it stops
+    /// appearing without the level being forgotten.
     pub async fn watched_by(
         &self,
         actor: &Identity,
-    ) -> Result<
-        Vec<(
-            RepoRecord,
-            Option<Role>,
-            WatchLevel,
-            chrono::DateTime<chrono::Utc>,
-        )>,
-    > {
-        let mut out = Vec::new();
+        before: Option<&str>,
+        limit: usize,
+    ) -> Result<WatchedPage> {
+        let before = before.map(parse_time_cursor).transpose()?;
+        let mut seen = Vec::new();
         for (id, level, at) in self.access.watched_by(&actor.user).await? {
+            if before.as_ref().is_some_and(|c| !older_than(at, &id, c)) {
+                continue;
+            }
             let Some(record) = self.meta.get_repo(&id).await? else {
                 continue;
             };
-            if self.principal_for(&record, Some(actor)).await?.is_none() {
-                continue;
+            if self.principal_for(&record, Some(actor)).await?.is_some() {
+                seen.push((record, level, at));
+                if seen.len() > limit.max(1) {
+                    break;
+                }
             }
+        }
+        let (seen, next) = cut(seen, limit, |(r, _, at)| time_cursor(*at, &r.id));
+        let mut out = Vec::with_capacity(seen.len());
+        for (record, level, at) in seen {
             let role = self.access.role_for(&record.id, Some(actor)).await?;
             out.push((record, role, level, at));
         }
-        Ok(out)
+        Ok((out, next))
     }
 
     /// The events queued for the actor after `after`, oldest first, only for repositories they may still read: revoked

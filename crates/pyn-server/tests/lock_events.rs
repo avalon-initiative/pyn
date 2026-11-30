@@ -165,17 +165,17 @@ async fn lock_changes_queue_events_with_the_change() {
         ]
     );
     assert!(matches!(&data[0], EventData::LockAcquired(d)
-        if d.owner == "alice" && d.repo == "game" && d.path == "Content/a.umap" && d.holder == "alice"));
+        if d.owner == "alice" && d.repo == "game" && d.path == "Content/a.umap" && d.holder.as_deref() == Some("alice")));
     assert!(matches!(&data[3], EventData::LockForced(d)
-        if d.holder == "alice" && d.actor == "bob" && d.reason.as_deref() == Some("stuck")));
+        if d.holder.as_deref() == Some("alice") && d.actor.as_deref() == Some("bob") && d.reason.as_deref() == Some("stuck")));
     assert!(
-        matches!(&data[1], EventData::LockReleased(d) if d.holder == "alice" && d.reason.is_none())
+        matches!(&data[1], EventData::LockReleased(d) if d.holder.as_deref() == Some("alice") && d.reason.is_none())
     );
     assert!(matches!(&data[5], EventData::LockReleased(d)
-        if d.holder == "alice" && d.path == "Content/a.umap" && d.reason.as_deref() == Some("checkin")));
+        if d.holder.as_deref() == Some("alice") && d.path == "Content/a.umap" && d.reason.as_deref() == Some("checkin")));
     assert!(matches!(&data[7], EventData::LockExpired(d)
-        if d.holder == "alice" && d.expires_at == first.expires_at));
-    assert!(matches!(&data[8], EventData::LockAcquired(d) if d.holder == "bob"));
+        if d.holder.as_deref() == Some("alice") && d.expires_at == first.expires_at));
+    assert!(matches!(&data[8], EventData::LockAcquired(d) if d.holder.as_deref() == Some("bob")));
 }
 
 #[tokio::test]

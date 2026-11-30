@@ -1,3 +1,9 @@
+---
+title: "Patches and hooks"
+description: "Patch commands and the client hooks pyn runs on a git home."
+audience: user
+---
+
 # Patches and hooks
 
 Part of [Git compatibility](../git-compatibility.md). Patch commands and the client hooks pyn runs on a git home.

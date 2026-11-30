@@ -54,6 +54,7 @@ mod oidc_api;
 mod org_api;
 mod org_settings_api;
 pub mod origin;
+mod outsiders;
 mod owner_path;
 mod pack_api;
 mod passkeys_api;
@@ -153,6 +154,8 @@ struct RepoAddress {
         self_service_api::delete_email,
         self_service_api::get_commit_email,
         self_service_api::set_commit_email,
+        self_service_api::get_preferences,
+        self_service_api::update_preferences,
         self_service_api::rename_account,
         two_factor_api::two_factor_status,
         two_factor_api::begin_totp,
@@ -206,7 +209,10 @@ struct RepoAddress {
         server_invitation_api::create_invitation,
         server_invitation_api::revoke_invitation,
         announcement_api::list_announcements,
+        announcement_api::get_announcement,
+        announcement_api::list_all_announcements,
         announcement_api::create_announcement,
+        announcement_api::update_announcement,
         announcement_api::delete_announcement,
         admin_api::approve,
         admin_api::disable,
@@ -383,6 +389,7 @@ struct RepoAddress {
     ),
     components(schemas(
         api::Lock,
+        api::LockPage,
         api::Revision,
         api::HistoryPage,
         api::HistoryAuthors,
@@ -394,6 +401,7 @@ struct RepoAddress {
         api::UnverifiedReason,
         api::CommitPage,
         api::Branch,
+        api::BranchPage,
         api::BranchComparison,
         api::CompareChange,
         api::PullRequestState,
@@ -538,6 +546,9 @@ struct RepoAddress {
         api::AddEmailRequest,
         api::CommitEmail,
         api::SetCommitEmailRequest,
+        api::CommentOrder,
+        api::Preferences,
+        api::UpdatePreferencesRequest,
         api::TwoFactorFactor,
         api::Passkey,
         api::BeginPasskeyRequest,
@@ -586,6 +597,7 @@ struct RepoAddress {
         api::ProfileVisibility,
         api::PublicProfile,
         api::MyLock,
+        api::MyLockPage,
         api::Me,
         api::OrgInfo,
         api::OrgInvitation,
@@ -601,14 +613,17 @@ struct RepoAddress {
         api::StartedAccessSession,
         api::Visibility,
         api::RepoInfo,
+        api::RepoLink,
         api::RepoRef,
         api::ForkRepoRequest,
         api::StarState,
         api::StarredRepo,
+        api::StarredRepoPage,
         api::WatchLevel,
         api::WatchState,
         api::SetWatchRequest,
         api::WatchedRepo,
+        api::WatchedRepoPage,
         api::CreateRepoRequest,
         api::UpdateRepoRequest,
         api::CreateTokenRequest,
@@ -664,6 +679,7 @@ struct RepoAddress {
         api::AdminDeleteAccountRequest,
         api::AdminDeleteAccountResult,
         api::DeletionBlockers,
+        api::SecondFactorMethod,
         api::AccountDeletionSettings,
         api::AdminSettings,
         api::EmailSettings,
@@ -678,6 +694,7 @@ struct RepoAddress {
         api::Announcement,
         api::AnnouncementPage,
         api::CreateAnnouncementRequest,
+        api::UpdateAnnouncementRequest,
         api::AddAccountRequest,
         api::UpdateStatus,
         api::AdministratorSummary,
@@ -880,7 +897,7 @@ fn status_for(e: &PynError) -> StatusCode {
         PynError::PasskeysUnavailable => StatusCode::NOT_IMPLEMENTED,
         PynError::NotInitialised => StatusCode::SERVICE_UNAVAILABLE,
         PynError::Unauthenticated(_)
-        | PynError::SecondFactorRequired
+        | PynError::SecondFactorRequired { .. }
         | PynError::SecondFactorInvalid
         | PynError::PasskeyInvalid { .. }
         | PynError::ExternalSignInFailed(_) => StatusCode::UNAUTHORIZED,
@@ -942,6 +959,14 @@ fn status_for(e: &PynError) -> StatusCode {
     }
 }
 
+fn second_factor_method(m: pyn_core::SecondFactorMethod) -> api::SecondFactorMethod {
+    match m {
+        pyn_core::SecondFactorMethod::Totp => api::SecondFactorMethod::Totp,
+        pyn_core::SecondFactorMethod::Passkey => api::SecondFactorMethod::Passkey,
+        pyn_core::SecondFactorMethod::Recovery => api::SecondFactorMethod::Recovery,
+    }
+}
+
 /// The message a client sees; an internal error's detail stays in the log.
 fn public_message(e: &PynError) -> String {
     if is_internal(e) {
@@ -971,6 +996,12 @@ impl IntoResponse for ApiError {
             },
             pull_request: match self.0 {
                 PynError::PullRequestExists(n) => Some(n),
+                _ => None,
+            },
+            methods: match &self.0 {
+                PynError::SecondFactorRequired { methods } => {
+                    Some(methods.iter().map(|m| second_factor_method(*m)).collect())
+                }
                 _ => None,
             },
         };
@@ -1023,10 +1054,10 @@ fn read_ref_dto(at: &pyn_core::ReadAt) -> api::ReadRef {
 fn lock_dto(l: pyn_core::Lock) -> api::Lock {
     api::Lock {
         path: l.path.to_string(),
-        owner: l.owner.to_string(),
+        owner: Some(l.owner.to_string()),
         identity: None,
-        acquired_at: l.acquired_at,
-        expires_at: l.expires_at,
+        acquired_at: Some(l.acquired_at),
+        expires_at: Some(l.expires_at),
     }
 }
 
@@ -1165,22 +1196,61 @@ async fn capabilities(State(s): State<AppState>) -> Json<api::ServerCapabilities
     })
 }
 
-/// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/locks", params(RepoAddress),
-    responses((status = 200, body = Vec<api::Lock>)))]
+/// A page size from a `limit` parameter: 50 when omitted, at least 1 and at most 200.
+pub(crate) fn page_size(limit: Option<usize>) -> usize {
+    limit.unwrap_or(50).clamp(1, 200)
+}
+
+#[derive(Deserialize)]
+struct LockListQuery {
+    filter: Option<String>,
+    after: Option<String>,
+    limit: Option<usize>,
+}
+
+/// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role. A caller
+/// with no role sees only the locked paths.
+#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/locks",
+    params(RepoAddress,
+           ("filter" = Option<String>, Query, description = "`mine`: only the caller's locks (none without a sign-in); `expiring`: only leases ending within the server's `lock.expiring` lead (30 minutes by default); every live lock if omitted"),
+           ("after" = Option<String>, Query, description = "return locks after this path"),
+           ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
+    responses((status = 200, body = api::LockPage, description = "live locks ordered by path"),
+              (status = 400, body = api::ErrorBody, description = "invalid_request for an unknown filter, or invalid_path for a malformed `after`")))]
 async fn list_locks(
     State(s): State<AppState>,
-    RepoReader { repo, .. }: RepoReader,
-) -> ApiResult<Json<Vec<api::Lock>>> {
-    let mut locks: Vec<_> = repo
+    RepoReader {
+        repo,
+        principal,
+        identity,
+    }: RepoReader,
+    Query(q): Query<LockListQuery>,
+) -> ApiResult<Json<api::LockPage>> {
+    let view = match q.filter.as_deref() {
+        None => pyn_core::LockView::All,
+        Some("mine") if identity.is_some() => pyn_core::LockView::HeldBy(principal.user.clone()),
+        Some("mine") => {
+            return Ok(Json(api::LockPage {
+                locks: Vec::new(),
+                next_after: None,
+            }));
+        }
+        Some("expiring") => pyn_core::LockView::ExpiringWithin(s.repos.lock_expiring_lead()),
+        Some(other) => {
+            return Err(PynError::InvalidRequest(format!(
+                "filter is not mine or expiring: {other:?}"
+            ))
+            .into());
+        }
+    };
+    let after = q.after.map(RepoPath::new).transpose()?;
+    let (found, next_after) = repo
         .service
-        .locks()
-        .await?
-        .into_iter()
-        .map(lock_dto)
-        .collect();
-    self_service_api::annotate_identities(&s, &mut locks).await?;
-    Ok(Json(locks))
+        .lock_page(&view, after.as_ref(), page_size(q.limit))
+        .await?;
+    let mut locks: Vec<_> = found.into_iter().map(lock_dto).collect();
+    self_service_api::annotate_held(&s, &principal, locks.iter_mut()).await?;
+    Ok(Json(api::LockPage { locks, next_after }))
 }
 
 #[utoipa::path(post, path = "/v1/repos/{owner}/{name}/checkout", params(RepoAddress), request_body = api::CheckoutRequest, responses(
@@ -1986,7 +2056,9 @@ fn mode_dto(mode: pyn_core::Mode) -> api::Mode {
               (status = 400, body = api::ErrorBody, description = "invalid_request for ref with branch, ambiguous_commit for an abbreviation of several commits")))]
 async fn list_files(
     State(s): State<AppState>,
-    RepoReader { repo, .. }: RepoReader,
+    RepoReader {
+        repo, principal, ..
+    }: RepoReader,
     Query(q): Query<FilesQuery>,
 ) -> ApiResult<Json<api::FilePage>> {
     let limit = q.limit.unwrap_or(200).clamp(1, 1000);
@@ -2015,7 +2087,12 @@ async fn list_files(
             lock: f.lock.map(lock_dto),
         })
         .collect();
-    self_service_api::annotate_held(&s, entries.iter_mut().filter_map(|e| e.lock.as_mut())).await?;
+    self_service_api::annotate_held(
+        &s,
+        &principal,
+        entries.iter_mut().filter_map(|e| e.lock.as_mut()),
+    )
+    .await?;
     Ok(Json(api::FilePage {
         entries,
         next_after,
@@ -2041,7 +2118,9 @@ struct TreeQuery {
               (status = 404, body = api::ErrorBody, description = "path_not_found, branch_not_found or ref_not_found")))]
 async fn tree(
     State(s): State<AppState>,
-    RepoReader { repo, .. }: RepoReader,
+    RepoReader {
+        repo, principal, ..
+    }: RepoReader,
     Query(q): Query<TreeQuery>,
 ) -> ApiResult<Json<api::TreeListing>> {
     let raw = q.path.unwrap_or_default();
@@ -2055,7 +2134,7 @@ async fn tree(
         .await?;
     let entries = repo.service.tree_at(&at, dir.as_ref()).await?;
     let mut entries: Vec<_> = entries.into_iter().map(tree_entry_dto).collect();
-    self_service_api::annotate_tree(&s, &mut entries).await?;
+    self_service_api::annotate_tree(&s, &principal, &mut entries).await?;
     signatures::annotate_revisions(
         &s,
         &repo.service,
@@ -2105,7 +2184,9 @@ struct SummaryQuery {
               (status = 400, body = api::ErrorBody, description = "invalid_request for ref with branch, ambiguous_commit for an abbreviation of several commits")))]
 async fn summary(
     State(s): State<AppState>,
-    RepoReader { repo, .. }: RepoReader,
+    RepoReader {
+        repo, principal, ..
+    }: RepoReader,
     Query(q): Query<SummaryQuery>,
 ) -> ApiResult<Json<api::RepoSummary>> {
     let at = repo
@@ -2130,7 +2211,7 @@ async fn summary(
             .map(|e| api::ActivityEntry {
                 id: e.id,
                 at: e.at,
-                actor: e.actor.to_string(),
+                actor: Some(e.actor.to_string()),
                 actor_current: None,
                 actor_public: None,
                 action: e.action.to_string(),
@@ -2139,8 +2220,8 @@ async fn summary(
             .collect(),
         at: read_ref_dto(&at),
     };
-    self_service_api::annotate(&s, &mut summary.activity).await?;
-    self_service_api::annotate_identities(&s, &mut summary.locks).await?;
+    self_service_api::annotate_activity(&s, &principal, &mut summary.activity).await?;
+    self_service_api::annotate_held(&s, &principal, summary.locks.iter_mut()).await?;
     Ok(Json(summary))
 }
 

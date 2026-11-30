@@ -575,6 +575,7 @@ const EXEMPT: &[(&str, &str)] = &[
     ),
     ("revoke_server_invitation", "an operator action"),
     ("create_announcement", "server-wide, not under an owner"),
+    ("update_announcement", "server-wide, not under an owner"),
     ("delete_announcement", "server-wide, not under an owner"),
     ("disable", "an operator action"),
     ("enable", "an operator action"),
@@ -626,6 +627,7 @@ const EXEMPT: &[(&str, &str)] = &[
     ("set_primary_email", "contact details stay manageable"),
     ("delete_email", "contact details stay manageable"),
     ("set_commit_email", "contact details stay manageable"),
+    ("update_preferences", "display choices stay manageable"),
     (
         "rename_account",
         "refused as owner_frozen while frozen (core self_service tests)",
@@ -975,7 +977,7 @@ async fn reads_sign_in_and_releasing_a_lock_continue_under_a_freeze() {
     .await;
     assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.code());
     let r = send(&f.app, held, "GET", "/v1/repos/alice/game/locks", None).await;
-    assert_eq!(r.json::<Vec<api::Lock>>().len(), 0);
+    assert_eq!(r.json::<api::LockPage>().locks.len(), 0);
     let r = send(
         &f.app,
         held,

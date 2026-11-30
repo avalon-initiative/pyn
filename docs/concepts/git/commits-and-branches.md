@@ -1,3 +1,9 @@
+---
+title: "Commits, branches and reset"
+description: "Staging and committing, removing and moving files, branches and switching, and reset on a git home."
+audience: user
+---
+
 # Commits, branches and reset
 
 Part of [Git compatibility](../git-compatibility.md). Staging and committing, removing and moving, branches and switching, and reset on a git home.

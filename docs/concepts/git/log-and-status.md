@@ -1,3 +1,9 @@
+---
+title: "Log, show and status"
+description: "log, show, rename and copy detection and the short status format on a git home."
+audience: user
+---
+
 # Log, show and status
 
 Part of [Git compatibility](../git-compatibility.md). `log`, `show`, rename and copy detection and the short status format on a git home.

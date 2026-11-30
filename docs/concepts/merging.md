@@ -1,8 +1,13 @@
+---
+title: "Merging"
+description: "Merge base, merge commits, conflicts and resolution, for shared and exclusive paths."
+audience: user
+---
+
 # Merging
 
 Merging brings the commits of one [branch](branches.md) (or any commit) into another. It follows git's model, extended only
-where exclusive files need it: shared paths are merged by content, exclusive paths take the pointer that descends from the other and conflict when both sides changed
-(decision #299), and a mode conversion that met parallel work is a conflict the person decides (decision #195).
+where exclusive files need it: shared paths are merged by content, exclusive paths take the pointer that descends from the other and conflict when both sides changed, and a mode conversion that met parallel work is a conflict the person decides.
 A [pull request](pull-requests.md) proposes a merge and carries the discussion. Remotes are separate work, see [Remotes](git/remotes.md). In a git repository `pyn merge` follows git instead, see [Merging on a git home](git/merge.md#merging).
 
 ## The operation
@@ -57,7 +62,7 @@ force there. A branch cannot change a path's mode.
 Three-way by content, on the base, ours and theirs versions of the path:
 
 - same content on both sides, or changed on one side only: that side's content;
-- changed on both sides, as text: a line-based three-way merge ([`pyn-merge`](../../crates/pyn-merge/src/lib.rs), diff3
+- changed on both sides, as text: a line-based three-way merge ([`pyn-merge`](https://github.com/avalon-initiative/pyn/blob/main/crates/pyn-merge/src/lib.rs), diff3
   over Myers diffs). Changes whose ranges overlap or touch are merged only when identical, otherwise the region is a
   conflict, as in git;
 - changed on both sides and binary (a NUL in the first part of either, a symbolic link, or larger than 8 MiB), or text
@@ -164,7 +169,7 @@ a diverged exclusive path needs a new revision under the pusher's live lease, an
 
 ## Command line
 
-`pyn merge <branch>` merges the branch into the workspace's branch, with git's flags (decision #218): `-m <message>`,
+`pyn merge <branch>` merges the branch into the workspace's branch, with git's flags: `-m <message>`,
 `--no-ff`, `--ff-only`, `--no-commit` (stop before committing, leaving the merge in progress) and `--abort`. `--preview` is
 pyn's own: it prints what would merge and what would conflict and changes nothing. See [the workspace](workspace.md#merging)
 for what the workspace shows.

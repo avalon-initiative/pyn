@@ -1,7 +1,13 @@
+---
+title: "Webhooks: subscriptions and secrets"
+description: "Webhook subscriptions, signing secrets and rotation, and how events are signed and delivered."
+audience: operator
+---
+
 # Webhooks: subscriptions and secrets
 
 A webhook subscription tells the server where to send [lifecycle events](events.md) and which types to send. This page
-covers administering subscriptions and their signing secrets, and how events are signed and delivered (decision #452).
+covers administering subscriptions and their signing secrets, and how events are signed and delivered.
 
 ## Who may manage them
 

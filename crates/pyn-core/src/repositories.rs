@@ -14,6 +14,7 @@ use crate::error::{PynError, Result};
 use crate::limit_events::DomainEvent;
 use crate::limits::{MAX_LIMIT_VALUE, RepoBreakdown, RepoUsage, Usage};
 use crate::object::ObjectStore;
+use crate::paging::{cut, repo_cursor, repo_path_cursor};
 use crate::repo::{
     self, DEFAULT_MAX_LOCKS_PER_USER, ForkLimits, RepoAbout, RepoRecord, RepoSettings, RepoUpdate,
     Visibility,
@@ -29,9 +30,10 @@ mod activity;
 mod forks;
 mod icon;
 mod stars;
-pub use stars::StarState;
+pub use stars::{StarState, StarredPage};
 mod visible;
 mod watching;
+pub use watching::WatchedPage;
 
 fn limit_detail(settings: &RepoSettings) -> String {
     settings
@@ -283,6 +285,11 @@ impl Repositories {
         chrono::Duration::days(i64::from(self.branch_stale_days))
     }
 
+    /// How long before a lease ends a lock counts as expiring.
+    pub fn lock_expiring_lead(&self) -> chrono::Duration {
+        self.expiring_lead
+    }
+
     /// Admits one more upload by `user`, or `UploadsBusy`; hold the permit until the upload ends.
     pub fn upload_permit(&self, user: &UserId) -> Result<crate::gate::UploadPermit> {
         self.uploads.admit(user)
@@ -427,8 +434,8 @@ impl Repositories {
         }
     }
 
-    /// What the caller may do in the repository: their role, plus read on a public one for anyone, signed in or not.
-    /// `None` hides a private repository from someone with no part in it.
+    /// What the caller may do in the repository: their role, plus read on a public one for anyone, signed in or not,
+    /// as an outsider when that is all they hold. `None` hides a private repository from someone with no part in it.
     pub async fn principal_for(
         &self,
         record: &RepoRecord,
@@ -455,6 +462,7 @@ impl Repositories {
                 permissions: [Permission::Read].into(),
                 email: None,
                 acting_admin: None,
+                outsider: true,
             }),
             _ => None,
         })
@@ -792,13 +800,16 @@ impl Repositories {
         Ok(())
     }
 
-    /// Repositories the identity belongs to (every repository for the development identity), optionally one
-    /// owner's, with the identity's role in each.
+    /// One page of the repositories the identity belongs to (every repository for the development identity),
+    /// optionally one owner's, ordered by address after `after` (`owner/name`), with the identity's role in each.
     pub async fn list(
         &self,
         who: &Identity,
         owner: Option<&UserId>,
-    ) -> Result<Vec<(RepoRecord, Option<Role>)>> {
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<(RepoRecord, Option<Role>)>, Option<String>)> {
+        let after = after.map(repo_cursor).transpose()?;
         let all = self.meta.list_repos(owner).await?;
         let member: HashSet<_> = match &who.credential {
             Credential::Unrestricted => all.iter().map(|r| r.id.clone()).collect(),
@@ -816,12 +827,23 @@ impl Repositories {
                     .collect()
             }
         };
-        let mut out = Vec::new();
-        for record in all.into_iter().filter(|r| member.contains(&r.id)) {
+        let mut found: Vec<RepoRecord> = all
+            .into_iter()
+            .filter(|r| {
+                member.contains(&r.id)
+                    && after
+                        .as_ref()
+                        .is_none_or(|(o, n)| (r.owner.as_str(), r.name.as_str()) > (o.as_str(), *n))
+            })
+            .collect();
+        found.sort_by(|a, b| (a.owner.as_str(), &a.name).cmp(&(b.owner.as_str(), &b.name)));
+        let (found, next) = cut(found, limit, RepoRecord::address);
+        let mut out = Vec::with_capacity(found.len());
+        for record in found {
             let role = self.access.role_for(&record.id, Some(who)).await?;
             out.push((record, role));
         }
-        Ok(out)
+        Ok((out, next))
     }
 
     /// One page of every repository of any visibility ordered by address, for a server administrator, and the address
@@ -839,14 +861,8 @@ impl Repositories {
         }
         let query = crate::access_service::organizations::search_term(query)?;
         let limit = limit.max(1);
-        let after = after
-            .map(|a| {
-                a.split_once('/')
-                    .map(|(owner, name)| (UserId::new(owner), name))
-                    .ok_or_else(|| PynError::InvalidRequest(format!("invalid cursor {a:?}")))
-            })
-            .transpose()?;
-        let mut found = self
+        let after = after.map(repo_cursor).transpose()?;
+        let found = self
             .meta
             .list_repos_page(
                 query.as_deref(),
@@ -854,13 +870,7 @@ impl Repositories {
                 limit.saturating_add(1),
             )
             .await?;
-        let next = (found.len() > limit)
-            .then(|| {
-                found.truncate(limit);
-                found.last().map(RepoRecord::address)
-            })
-            .flatten();
-        Ok((found, next))
+        Ok(cut(found, limit, RepoRecord::address))
     }
 
     /// One page of public repositories ordered by address, strictly after `after` (`owner/name`), with the caller's
@@ -872,26 +882,15 @@ impl Repositories {
         limit: usize,
     ) -> Result<(Vec<(RepoRecord, Option<Role>)>, Option<String>)> {
         let limit = limit.max(1);
-        let after = after
-            .map(|a| {
-                a.split_once('/')
-                    .map(|(owner, name)| (UserId::new(owner), name))
-                    .ok_or_else(|| PynError::InvalidRequest(format!("invalid cursor {a:?}")))
-            })
-            .transpose()?;
-        let mut found = self
+        let after = after.map(repo_cursor).transpose()?;
+        let found = self
             .meta
             .list_public_repos(
                 after.as_ref().map(|(o, n)| (o, *n)),
                 limit.saturating_add(1),
             )
             .await?;
-        let next = (found.len() > limit)
-            .then(|| {
-                found.truncate(limit);
-                found.last().map(RepoRecord::address)
-            })
-            .flatten();
+        let (found, next) = cut(found, limit, RepoRecord::address);
         let mut out = Vec::with_capacity(found.len());
         for record in found {
             let role = self.access.role_for(&record.id, who).await?;
@@ -900,9 +899,16 @@ impl Repositories {
         Ok((out, next))
     }
 
-    /// The caller's live locks in every repository they can read and the credential covers, ordered by address then path.
-    /// A token owned by the account with `account_locks` read covers every repository its creator can read.
-    pub async fn locks_of(&self, who: &Identity) -> Result<Vec<(RepoRecord, Lock)>> {
+    /// One page of the caller's live locks in every repository they can read and the credential covers, ordered by
+    /// address then path, after `after` (`owner/name/path`). A token owned by the account with `account_locks` read
+    /// covers every repository its creator can read.
+    pub async fn locks_of(
+        &self,
+        who: &Identity,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<(RepoRecord, Lock)>, Option<String>)> {
+        let after = after.map(repo_path_cursor).transpose()?;
         let creator = Identity {
             user: who.user.clone(),
             credential: Credential::Session,
@@ -932,8 +938,15 @@ impl Repositories {
                 out.push((record.clone(), lock));
             }
         }
+        out.retain(|(r, l)| {
+            after
+                .as_ref()
+                .is_none_or(|(a, p)| (r.address().as_str(), l.path.as_str()) > (a.as_str(), *p))
+        });
         out.sort_by_cached_key(|(r, l)| (r.address(), l.path.clone()));
-        Ok(out)
+        Ok(cut(out, limit, |(r, l)| {
+            format!("{}/{}", r.address(), l.path)
+        }))
     }
 
     /// Only the owner (or an owner of the owning organization), holding admin rights in the repository, may
@@ -979,8 +992,8 @@ impl Repositories {
         if let Some(description) = update.description.take() {
             update.description = Some(repo::validate_description(description)?);
         }
-        if let Some(website) = update.website.take() {
-            update.website = Some(repo::validate_website(website)?);
+        if let Some(links) = update.links.take() {
+            update.links = Some(repo::validate_links(links)?);
         }
         if let Some(topics) = update.topics.take() {
             update.topics = Some(crate::languages::validate_topics(topics)?);
@@ -1018,7 +1031,7 @@ impl Repositories {
                 "description",
                 record.about.description != updated.about.description,
             ),
-            ("website", record.about.website != updated.about.website),
+            ("links", record.about.links != updated.about.links),
             ("topics", record.about.topics != updated.about.topics),
             ("icon", record.about.icon != updated.about.icon),
         ];

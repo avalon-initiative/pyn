@@ -1,3 +1,9 @@
+---
+title: "Shared and exclusive paths"
+description: "The idea behind pyn on one page: merge what can be merged, lock what shouldn't be."
+audience: user
+---
+
 # Shared and exclusive paths
 
 The idea behind pyn on one page. The rest of the [concepts](README.md) fill in the detail.
@@ -15,6 +21,10 @@ pyn gives each path one of two modes, set in the repository's [`.pyn/pyn.toml`](
 
 The mode is a policy choice, not a file-type rule: a text scene can be exclusive, and a binary can be shared if the team accepts
 whole-file conflicts. The file is versioned, so the rules change through a reviewed commit like code.
+
+![A repository in the web app: a banner says one exclusive file is locked by qa-erin, folders are marked shared or exclusive, and the side panel counts 2 exclusive and 3 shared files and lists the locked file with its holder and time left.](../images/repository-overview.png)
+
+*A repository in the web app: which paths are exclusive or shared, and who holds a lock right now.*
 
 ## A worked example
 
@@ -34,6 +44,10 @@ repository.
    `pyn lock --renew` extends it ([leases and renewal](README.md#leases-and-renewal)).
 6. If Ana had left for a holiday without unlocking, the lease would run out by itself. An administrator can also remove a lock at
    once with `pyn unlock --force --reason "..."`; the reason is recorded in the audit log.
+
+![A locked exclusive file in the web app: the file header shows the Exclusive badge, the holder qa-erin with the time left on the lease, and the rule that made it exclusive, matches rule "locked/".](../images/locked-file.png)
+
+*An exclusive file while someone holds its lock: the holder, the time left on the lease, and the policy rule behind the mode.*
 
 ## What the server enforces
 

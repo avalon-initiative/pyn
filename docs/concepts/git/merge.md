@@ -1,3 +1,9 @@
+---
+title: "Merging on a git home"
+description: "merge on a git home: strategies, octopus merges, renames, options and the message editor."
+audience: user
+---
+
 # Merging on a git home
 
 Part of [Git compatibility](../git-compatibility.md). `merge` on a git home: strategies, octopus merges, renames, options and the message editor.

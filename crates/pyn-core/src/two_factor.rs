@@ -29,6 +29,14 @@ pub enum FactorKind {
     Totp,
 }
 
+/// A way to pass a password sign-in's second step, as `second_factor_required` lists them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecondFactorMethod {
+    Totp,
+    Passkey,
+    Recovery,
+}
+
 impl FactorKind {
     pub fn as_str(self) -> &'static str {
         match self {

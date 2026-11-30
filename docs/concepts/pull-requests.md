@@ -1,8 +1,14 @@
+---
+title: "Pull requests"
+description: "Proposing a merge, reviewing and commenting, and merging with lock awareness."
+audience: user
+---
+
 # Pull requests
 
 A **pull request** (a change request) proposes merging one [branch](branches.md) into another and holds the discussion
 about it. It lives in the repository next to branches and [merges](merging.md), under the repository's roles; a self-hosted
-server has it with no extra setup (decisions #680, #97). Pull requests are [reviewed](#reviews) on the whole and line by line,
+server has it with no extra setup. Pull requests are [reviewed](#reviews) on the whole and line by line,
 and a repository can require approvals before a merge. Provisional: required checks and the full rulesets are not built yet
 (see [what is not here yet](#not-here-yet)).
 
@@ -54,6 +60,10 @@ conflicting paths and why. A pull request is never merged with conflicts: merge 
 and resolve them there, then push; the pull request follows. Merging a pull request whose head is already in the base marks it
 merged with no commit.
 
+![A pull request that cannot merge: "This branch has conflicts", listing art/castle_wall.png as a binary conflict and levels/castle.tscn as a content conflict, with the Merge button disabled.](../images/pull-request-conflict.png)
+
+*Two people changed the same texture and scene on different branches, so the pull request cannot merge; making those paths exclusive would have stopped the second edit at the lock.*
+
 ## Merging
 
 Merging writes the merge as `merge` does and then records the pull request as merged, with who merged it and the commit
@@ -86,7 +96,8 @@ not).
 
 Anyone who can read may comment, on a pull request in any state. Each comment, and each state change, is an **event** in one
 ordered timeline: `comment` (with the `body`), `merged` (with the `commit`), `closed` and `reopened`, each with the actor and
-time. Events are never edited or removed. A pull request counts its comments.
+time. Events are never edited or removed. A pull request counts its comments. The routes list the timeline oldest first; a
+client shows it newest first when the reader's [`comment_order` preference](profiles.md#preferences) says so.
 
 ## Reviews
 

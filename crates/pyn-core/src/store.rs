@@ -201,6 +201,22 @@ pub trait MetadataStore: Send + Sync {
 
     async fn list_locks(&self, repo: &RepoId, now: DateTime<Utc>) -> Result<Vec<Lock>>;
 
+    /// At most `limit` live locks ordered by path (bytewise), strictly after `after` when given. A store may override
+    /// this with a query.
+    async fn list_locks_page(
+        &self,
+        repo: &RepoId,
+        now: DateTime<Utc>,
+        after: Option<&RepoPath>,
+        limit: usize,
+    ) -> Result<Vec<Lock>> {
+        let mut all = self.list_locks(repo, now).await?;
+        all.retain(|l| after.is_none_or(|a| &l.path > a));
+        all.sort_by(|a, b| a.path.cmp(&b.path));
+        all.truncate(limit);
+        Ok(all)
+    }
+
     /// The live locks `owner` holds in every repository, ordered by repository id then path.
     async fn list_locks_of(
         &self,
@@ -348,6 +364,22 @@ pub trait MetadataStore: Send + Sync {
 
     /// The branches of the repository, the default one first, then by name.
     async fn list_branches(&self, repo: &RepoId) -> Result<Vec<Branch>>;
+
+    /// At most `limit` branches in `list_branches` order (names bytewise); with `after`, only the branches other than
+    /// the default one named strictly after it. A store may override this with a query.
+    async fn list_branches_page(
+        &self,
+        repo: &RepoId,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<Branch>> {
+        let mut all = self.list_branches(repo).await?;
+        if let Some(a) = after {
+            all.retain(|b| !b.default && b.name.as_str() > a);
+        }
+        all.truncate(limit);
+        Ok(all)
+    }
 
     async fn get_branch(&self, repo: &RepoId, name: &str) -> Result<Option<Branch>>;
 
@@ -699,6 +731,23 @@ pub trait MetadataStore: Send + Sync {
 
     /// The repositories forked from `source`, ordered by owner, then name.
     async fn list_forks(&self, source: &RepoId) -> Result<Vec<RepoRecord>>;
+
+    /// At most `limit` forks of `source` ordered by owner, then name (bytewise), strictly after `after` when given. A
+    /// store may override this with a query.
+    async fn list_forks_page(
+        &self,
+        source: &RepoId,
+        after: Option<(&UserId, &str)>,
+        limit: usize,
+    ) -> Result<Vec<RepoRecord>> {
+        let mut all = self.list_forks(source).await?;
+        all.retain(|r| {
+            after.is_none_or(|(o, n)| (r.owner.as_str(), r.name.as_str()) > (o.as_str(), n))
+        });
+        all.sort_by(|a, b| (a.owner.as_str(), &a.name).cmp(&(b.owner.as_str(), &b.name)));
+        all.truncate(limit);
+        Ok(all)
+    }
 
     async fn count_forks(&self, source: &RepoId) -> Result<u64>;
 

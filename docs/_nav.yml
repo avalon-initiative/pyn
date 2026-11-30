@@ -1,0 +1,185 @@
+# Sidebar for the documentation site: sections in order, each page a path under docs/ (or path + title).
+# A page entry may also be a nested section ({section, pages}); sections are collapsible, `collapsed` sets the default.
+# Every page whose audience is not maintainer must be listed (make docs-check).
+- section: Get started
+  pages:
+    - quickstart.md
+    - getting-started.md
+    - concepts/shared-and-exclusive.md
+    - path: README.md
+      title: All pages
+- section: Concepts
+  pages:
+    - path: concepts/README.md
+      title: The model
+    - concepts/repositories.md
+    - concepts/workspace.md
+    - concepts/commits.md
+    - concepts/branches.md
+    - concepts/merging.md
+    - concepts/diff.md
+    - concepts/pull-requests.md
+    - concepts/browsing.md
+    - concepts/access.md
+    - concepts/profiles.md
+    - concepts/integrity.md
+- section: Guides
+  pages:
+    - coming-from.md
+    - engines.md
+    - troubleshooting.md
+    - guides/make-a-folder-exclusive.md
+    - guides/locks.md
+    - guides/resolve-a-merge-conflict.md
+    - guides/review-and-merge-a-pull-request.md
+    - guides/token-for-ci.md
+    - guides/add-a-webhook.md
+    - guides/back-up-and-restore.md
+- section: Self-hosting
+  collapsed: true
+  pages:
+    - deployment.md
+    - configuration.md
+    - load-balancing.md
+    - concepts/scale-out.md
+    - concepts/external-sign-in.md
+    - concepts/limits.md
+    - concepts/storage.md
+- section: Reference
+  pages:
+    - concepts/pyn-toml.md
+    - cli-json.md
+    - section: CLI commands
+      collapsed: true
+      pages:
+        - path: cli/README.md
+          title: Overview
+        - cli/login.md
+        - cli/logout.md
+        - cli/register.md
+        - cli/account.md
+        - cli/password.md
+        - cli/clone.md
+        - cli/repo.md
+        - cli/org.md
+        - cli/invitation.md
+        - cli/team.md
+        - cli/branch.md
+        - cli/switch.md
+        - cli/checkout.md
+        - cli/merge.md
+        - cli/pr.md
+        - cli/tag.md
+        - cli/stash.md
+        - cli/worktree.md
+        - cli/submodule.md
+        - cli/clean.md
+        - cli/grep.md
+        - cli/bisect.md
+        - cli/blame.md
+        - cli/annotate.md
+        - cli/reflog.md
+        - cli/lfs.md
+        - cli/rebase.md
+        - cli/migrate.md
+        - cli/cherry-pick.md
+        - cli/revert.md
+        - cli/reset.md
+        - cli/remote.md
+        - cli/fetch.md
+        - cli/pull.md
+        - cli/push.md
+        - cli/ls-remote.md
+        - cli/bundle.md
+        - cli/status.md
+        - cli/init.md
+        - cli/init-git.md
+        - cli/convert.md
+        - cli/update.md
+        - cli/diff.md
+        - cli/rev-parse.md
+        - cli/check-attr.md
+        - cli/ls-files.md
+        - cli/ls-tree.md
+        - cli/cat-file.md
+        - cli/verify-commit.md
+        - cli/verify-tag.md
+        - cli/show-ref.md
+        - cli/sparse-checkout.md
+        - cli/count-objects.md
+        - cli/fsck.md
+        - cli/prune.md
+        - cli/gc.md
+        - cli/pack-refs.md
+        - cli/prune-packed.md
+        - cli/pack-objects.md
+        - cli/unpack-objects.md
+        - cli/maintenance.md
+        - cli/repack.md
+        - cli/shortlog.md
+        - cli/check-mailmap.md
+        - cli/describe.md
+        - cli/name-rev.md
+        - cli/format-patch.md
+        - cli/apply.md
+        - cli/am.md
+        - cli/show.md
+        - cli/config.md
+        - cli/whoami.md
+        - cli/version.md
+        - cli/profile.md
+        - cli/key.md
+        - cli/invite.md
+        - cli/user.md
+        - cli/locks.md
+        - cli/files.md
+        - cli/ls.md
+        - cli/summary.md
+        - cli/lock.md
+        - cli/unlock.md
+        - cli/edit.md
+        - cli/add.md
+        - cli/rm.md
+        - cli/mv.md
+        - cli/commit.md
+        - cli/get.md
+        - cli/policy.md
+        - cli/restore.md
+        - cli/activity.md
+        - cli/audit.md
+        - cli/log.md
+        - cli/verify.md
+        - cli/token.md
+        - cli/setup.md
+        - cli/admin.md
+        - cli/watch.md
+        - cli/unwatch.md
+        - cli/watching.md
+        - cli/usage.md
+        - cli/member.md
+        - cli/role.md
+    - concepts/lfs.md
+    - concepts/events.md
+    - concepts/webhooks.md
+    - section: Git compatibility
+      collapsed: true
+      pages:
+        - path: concepts/git-compatibility.md
+          title: Overview
+        - concepts/git/commands.md
+        - concepts/git/git-home.md
+        - concepts/git/remotes.md
+        - concepts/git/pull-clone-push.md
+        - concepts/git/transports.md
+        - concepts/git/commits-and-branches.md
+        - concepts/git/merge.md
+        - concepts/git/rebase.md
+        - concepts/git/stash-and-hunks.md
+        - concepts/git/tags-and-signing.md
+        - concepts/git/log-and-status.md
+        - concepts/git/inspection.md
+        - concepts/git/files.md
+        - concepts/git/work-trees.md
+        - concepts/git/patches-and-hooks.md
+        - concepts/git/storage.md
+        - concepts/git/lfs.md

@@ -463,7 +463,8 @@ async fn a_team_grant_gives_its_members_access_and_shows_everywhere() {
     assert_eq!(r.json::<api::RepoInfo>().role.as_deref(), Some("writer"));
     let r = call(app, bob, "GET", "/v1/repos", None).await;
     let listed: Vec<_> = r
-        .json::<Vec<api::RepoInfo>>()
+        .json::<api::RepoPage>()
+        .repos
         .into_iter()
         .map(|i| (i.owner, i.name, i.role))
         .collect();
@@ -551,7 +552,8 @@ async fn a_team_grant_gives_its_members_access_and_shows_everywhere() {
     assert_eq!(
         call(app, bob, "GET", "/v1/repos", None)
             .await
-            .json::<Vec<api::RepoInfo>>()
+            .json::<api::RepoPage>()
+            .repos
             .len(),
         0
     );

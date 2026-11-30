@@ -293,6 +293,9 @@ pub struct Principal {
     pub email: Option<String>,
     /// The administrator acting as `user` in an access session; audit and webhook events name it beside `user`.
     pub acting_admin: Option<UserId>,
+    /// Holds no role here and reads only because the repository is public: responses leave out who holds a lock and
+    /// since when, and who did what.
+    pub outsider: bool,
 }
 
 impl Principal {
@@ -320,6 +323,7 @@ impl Principal {
             permissions: Permission::ALL.into(),
             email: None,
             acting_admin: None,
+            outsider: false,
         }
     }
 
@@ -1139,7 +1143,7 @@ pub mod account {
     const MAX_EMAIL_LENGTH: usize = 254;
 
     /// Names that routes or pages use, so no user or organization may take them.
-    pub const RESERVED_NAMES: [&str; 32] = [
+    pub const RESERVED_NAMES: [&str; 33] = [
         "_",
         "-",
         "about",
@@ -1158,6 +1162,7 @@ pub mod account {
         "notifications",
         "openapi",
         "orgs",
+        "platform",
         "pricing",
         "privacy",
         "readyz",
@@ -2068,7 +2073,7 @@ mod tests {
         }
         assert!(validate_username(&"x".repeat(40)).is_err());
         assert!(validate_username(&"X".repeat(39)).is_ok());
-        for reserved in ["Admin", " ORGS ", "_", " - ", "Settings"] {
+        for reserved in ["Admin", " ORGS ", "_", " - ", "Settings", "Platform"] {
             assert!(
                 matches!(validate_username(reserved), Err(PynError::ReservedName(_))),
                 "{reserved:?}"
