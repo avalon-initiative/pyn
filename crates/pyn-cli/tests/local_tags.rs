@@ -108,7 +108,10 @@ fn show_resolves_a_tag_and_an_annotated_tag_shows_its_message_first() {
 
     let shown = env.ok(&ws, "alice", &["show", "note"]);
     assert!(
-        shown.starts_with("tag note\nTagger: alice <alice@pyn.invalid>\nDate:   "),
+        shown.starts_with(&format!(
+            "tag note\nTagger: alice <{}>\nDate:   ",
+            env.commit_email("alice")
+        )),
         "{shown}"
     );
     let (tag, commit) = shown.split_once("\n\nrelease one\n\n").expect(&shown);

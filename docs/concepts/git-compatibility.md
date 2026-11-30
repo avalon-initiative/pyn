@@ -2235,7 +2235,7 @@ byte as git writes it. There is no editor, so `-a` needs `-m`. `-f` replaces a t
 (`Deleted tag '<name>' (was <id>)`). `-s`, `-u <keyid>`, `--no-sign` and `tag.gpgsign` sign an annotated tag (see [Signing](#signing)). Tags get no reflog unless `core.logAllRefUpdates=always`. As in git, `-a`, `-m`, `-f`, `-s` and `-u` need a tag name and are a usage error (`129`) when listing or with `-d`, and `-l` with `-d` is too; `-d` with no name does nothing.
 
 On a pyn server workspace with `local_store` on, `pyn tag` has the same create, list (`-l`), `-a`/`-m`, `-f` and `-d` forms, with the
-tag refs kept in the local store (`refs/tags/` there). The tagger is the signed-in account (`<account>@pyn.invalid`), `HEAD` is
+tag refs kept in the local store (`refs/tags/` there). The tagger is the signed-in account with the same email as a [local commit](workspace.md#local-commits), `HEAD` is
 the workspace branch's local tip, and the commit is `HEAD~N`, a hash or another tag. Tags are local only: `pyn push` and
 `pyn pull` neither send nor fetch them, the server's own immutable [tags](branches.md#tags) are a separate list, reached with `pyn tag --server` (a workspace without
 the store uses it automatically). `pyn show`, `pyn diff` and `pyn log` accept a tag name

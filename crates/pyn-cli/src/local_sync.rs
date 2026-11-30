@@ -862,7 +862,7 @@ pub fn pull(
         );
         return sync::update(backend, ws, &[], None);
     }
-    let who = signature(&backend.whoami()?);
+    let who = signature(backend, Some(ws))?;
     if rebase {
         let Some(outgoing) = store.outgoing(&branch)? else {
             bail!("the local branch cannot be related to the fetched commits");

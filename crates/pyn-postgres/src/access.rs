@@ -9,18 +9,19 @@ use pyn_core::two_factor::{
 use pyn_core::{
     AccessMode, AccessSessionEnd, AccessSessionReach, AccessSessionReason, AccessSessionRecord,
     AccessStore, AccountDeletion, AccountDisable, AccountEmail, AccountId, AccountKind,
-    AccountPurge, AccountRecord, AccountStatus, AdminRevoke, Announcement, Avatar, CreationEffect,
-    CreationRule, CreationScope, CreationSubject, DeletionSchedule, EmailAdd, EmailRemove,
-    EventDraft, ExternalCreate, ExternalIdentity, GrantLevel, IdentityUnlink, InvitationAccept,
-    InvitationCreate, InvitationGrant, InviteId, InviteRecord, Limits, LimitsChange, LimitsEvent,
-    MemberCreation, NameReservation, NewAccount, NewAnnouncement, NewExternalAccount, NewSecret,
-    OVERFLOW_ROUTE, OidcFlow, OrgDeleteMark, OrgInvitation, OrgMemberChange, OrgProfile,
-    OrgProfileFields, OrgRole, OrgSettings, OwnerProfile, Permission, PrimaryChange, Profile,
-    ProfileFields, ProfileVisibility, PynError, RateLimitStore, RateState, ReachNote,
-    RegistrationMode, RenameOutcome, RepoAccess, RepoId, RepoPolicy, Result, Role, RoleDefinitions,
-    ServerInvitation, ServerSettings, ServiceCredentialRecord, ServiceScope, SessionRecord,
-    SignupStage, SshKeyRecord, SubjectKind, TeamId, TeamRecord, TokenId, TokenRecord,
-    TokenResource, UserId, VerificationRecord, WatchLevel,
+    AccountPurge, AccountRecord, AccountStatus, AdminRevoke, Announcement, Avatar,
+    CommitEmailChange, CommitEmailChoice, CreationEffect, CreationRule, CreationScope,
+    CreationSubject, DeletionSchedule, EmailAdd, EmailRemove, EventDraft, ExternalCreate,
+    ExternalIdentity, GrantLevel, IdentityUnlink, InvitationAccept, InvitationCreate,
+    InvitationGrant, InviteId, InviteRecord, Limits, LimitsChange, LimitsEvent, MemberCreation,
+    NameReservation, NewAccount, NewAnnouncement, NewExternalAccount, NewSecret, OVERFLOW_ROUTE,
+    OidcFlow, OrgDeleteMark, OrgInvitation, OrgMemberChange, OrgProfile, OrgProfileFields, OrgRole,
+    OrgSettings, OwnerProfile, Permission, PrimaryChange, Profile, ProfileFields,
+    ProfileVisibility, PynError, RateLimitStore, RateState, ReachNote, RegistrationMode,
+    RenameOutcome, RepoAccess, RepoId, RepoPolicy, Result, Role, RoleDefinitions, ServerInvitation,
+    ServerSettings, ServiceCredentialRecord, ServiceScope, SessionRecord, SignupStage,
+    SshKeyRecord, SubjectKind, TeamId, TeamRecord, TokenId, TokenRecord, TokenResource, UserId,
+    VerificationRecord, WatchLevel,
 };
 use pyn_core::{Notification, OutboxEvent};
 use sqlx::Row;
@@ -2464,6 +2465,18 @@ impl AccessStore for PgMetadataStore {
         keep_verified: bool,
     ) -> Result<EmailRemove> {
         self.remove_email_row(user, address, keep_verified).await
+    }
+
+    async fn commit_email(&self, user: &UserId) -> Result<Option<CommitEmailChoice>> {
+        self.commit_email_of(user).await
+    }
+
+    async fn set_commit_email(
+        &self,
+        user: &UserId,
+        address: Option<&str>,
+    ) -> Result<CommitEmailChange> {
+        self.set_commit_email_row(user, address).await
     }
 
     async fn rename_account(

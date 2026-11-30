@@ -20,7 +20,10 @@ use crate::access_session::{
     AccessSessionEnd, AccessSessionReach, AccessSessionReason, AccessSessionRecord,
     AccessSessionView, ReachNote, session_credential,
 };
-use crate::account_self::{AccountEmail, EmailAdd, EmailRemove, PrimaryChange, RenameOutcome};
+use crate::account_self::{
+    AccountEmail, CommitEmailChange, CommitEmailChoice, EmailAdd, EmailRemove, PrimaryChange,
+    RenameOutcome,
+};
 use crate::announcement::{Announcement, NewAnnouncement};
 use crate::audit::{
     Actor, AuditAction, AuditDetail, AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent,
@@ -96,7 +99,7 @@ pub use passkeys::{
     PasskeyAssertion, PasskeyAttestation, PasskeyCreation, PasskeyRegistered, PasskeyRequest,
 };
 pub use recovery::{AdminRecovery, HOST_RECOVERY_ACTOR};
-pub use self_service::{AccountRename, MAX_ACCOUNT_EMAILS};
+pub use self_service::{AccountRename, CommitEmail, MAX_ACCOUNT_EMAILS};
 pub use server_invitations::{CreatedServerInvitation, NewServerInvitation};
 pub use setup::{SetupRequest, SetupStatus, generate_setup_token};
 pub use teams::TeamDetail;
@@ -711,6 +714,18 @@ pub trait AccessStore: Send + Sync {
         address: &str,
         keep_verified: bool,
     ) -> Result<EmailRemove>;
+
+    /// The account's id and its chosen commit email, when that is still one of its verified addresses; `None` for no
+    /// account.
+    async fn commit_email(&self, user: &UserId) -> Result<Option<CommitEmailChoice>>;
+
+    /// Chooses one of the account's verified addresses as its commit email, or with `None` keeps the email private.
+    /// Removing the address with `remove_email` clears the choice.
+    async fn set_commit_email(
+        &self,
+        user: &UserId,
+        address: Option<&str>,
+    ) -> Result<CommitEmailChange>;
 
     /// The account's second factors, pending ones included, oldest first.
     async fn factors_of(&self, user: &UserId) -> Result<Vec<FactorRecord>>;
@@ -1624,15 +1639,11 @@ impl AccessService {
         Ok(self.store.role_definitions(repo).await?.get(role).clone())
     }
 
-    async fn account_email(&self, user: &UserId) -> Result<Option<String>> {
-        Ok(self.store.account(user).await?.and_then(|a| a.email))
-    }
-
     pub async fn principal(&self, repo: &RepoId, user: &UserId) -> Result<Principal> {
         Ok(Principal {
             user: user.clone(),
             permissions: self.role_permissions(repo, user).await?,
-            email: self.account_email(user).await?,
+            email: self.commit_address(user).await?,
             acting_admin: None,
         })
     }
@@ -1749,7 +1760,10 @@ impl AccessService {
     /// What the identity may do in `repo`: its role, further limited by a token's permissions and repositories.
     pub async fn principal_in(&self, repo: &RepoId, who: &Identity) -> Result<Principal> {
         match &who.credential {
-            Credential::Unrestricted => Ok(Principal::unrestricted(who.user.clone())),
+            Credential::Unrestricted => Ok(Principal {
+                email: self.commit_address(&who.user).await?,
+                ..Principal::unrestricted(who.user.clone())
+            }),
             Credential::Session => self.principal(repo, &who.user).await,
             Credential::AccessSession(_) => Ok(Principal {
                 acting_admin: who.acting_admin().cloned(),
@@ -1769,7 +1783,7 @@ impl AccessService {
                 Ok(Principal {
                     user: who.user.clone(),
                     permissions: record.permissions().intersection(&role).copied().collect(),
-                    email: self.account_email(&who.user).await?,
+                    email: self.commit_address(&who.user).await?,
                     acting_admin: None,
                 })
             }

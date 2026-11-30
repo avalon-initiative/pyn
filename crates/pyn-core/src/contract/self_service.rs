@@ -2,7 +2,7 @@
 
 use super::{Access, Store, at, harness, new_account, path, repo_record, token, user};
 use crate::access::{OrgRole, Role, SignupStage};
-use crate::account_self::{EmailAdd, EmailRemove, PrimaryChange, RenameOutcome};
+use crate::account_self::{CommitEmailChange, EmailAdd, EmailRemove, PrimaryChange, RenameOutcome};
 use crate::{RepoId, TokenId};
 
 async fn active(store: &Access, name: &str, address: &str, minute: i64) {
@@ -493,5 +493,121 @@ pub async fn a_live_repository_ends_the_redirect_for_its_own_name_only(store: St
             .unwrap()
             .is_none(),
         "renaming a repository to the name ends that redirect too"
+    );
+}
+
+pub async fn the_commit_email_is_a_verified_address_of_the_account_or_private(store: Access) {
+    active(&store, "alice", "a@example.org", 0).await;
+    let alice = user("alice");
+    let id = store.account(&alice).await.unwrap().unwrap().id;
+    let choice = store.commit_email(&alice).await.unwrap().unwrap();
+    assert_eq!(choice.account, id);
+    assert_eq!(choice.chosen, None, "private by default");
+    assert_eq!(store.commit_email(&user("nobody")).await.unwrap(), None);
+
+    store
+        .add_email(&alice, "b@example.org", at(1))
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .set_commit_email(&alice, Some("b@example.org"))
+            .await
+            .unwrap(),
+        CommitEmailChange::Unverified
+    );
+    assert_eq!(
+        store
+            .set_commit_email(&alice, Some("zzz@example.org"))
+            .await
+            .unwrap(),
+        CommitEmailChange::NotFound
+    );
+    assert_eq!(
+        store.set_commit_email(&user("nobody"), None).await.unwrap(),
+        CommitEmailChange::NotFound
+    );
+    store
+        .confirm_added_email(&alice, "b@example.org", at(2))
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .set_commit_email(&alice, Some("b@example.org"))
+            .await
+            .unwrap(),
+        CommitEmailChange::Changed
+    );
+    assert_eq!(
+        store
+            .commit_email(&alice)
+            .await
+            .unwrap()
+            .unwrap()
+            .chosen
+            .as_deref(),
+        Some("b@example.org")
+    );
+
+    store
+        .set_primary_email(&alice, "b@example.org")
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .commit_email(&alice)
+            .await
+            .unwrap()
+            .unwrap()
+            .chosen
+            .as_deref(),
+        Some("b@example.org"),
+        "a primary change keeps the choice"
+    );
+    assert_eq!(
+        store
+            .set_commit_email(&alice, Some("a@example.org"))
+            .await
+            .unwrap(),
+        CommitEmailChange::Changed,
+        "an additional verified address can be chosen"
+    );
+    assert_eq!(
+        store
+            .remove_email(&alice, "a@example.org", true)
+            .await
+            .unwrap(),
+        EmailRemove::Removed
+    );
+    assert_eq!(
+        store.commit_email(&alice).await.unwrap().unwrap().chosen,
+        None,
+        "removing the chosen address makes the email private again"
+    );
+    store
+        .add_email(&alice, "a@example.org", at(3))
+        .await
+        .unwrap();
+    store
+        .confirm_added_email(&alice, "a@example.org", at(4))
+        .await
+        .unwrap();
+    assert_eq!(
+        store.commit_email(&alice).await.unwrap().unwrap().chosen,
+        None,
+        "adding it back does not choose it again"
+    );
+
+    store
+        .set_commit_email(&alice, Some("b@example.org"))
+        .await
+        .unwrap();
+    assert_eq!(
+        store.set_commit_email(&alice, None).await.unwrap(),
+        CommitEmailChange::Changed
+    );
+    assert_eq!(
+        store.commit_email(&alice).await.unwrap().unwrap().chosen,
+        None
     );
 }

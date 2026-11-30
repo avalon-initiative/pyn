@@ -68,8 +68,9 @@ fn log_format_expands_placeholders() {
     assert_eq!(
         run(&env, &ws, &["log", "--format=%an <%ae>|%cn|%s|%p|%%"]),
         format!(
-            "alice <alice@pyn.invalid>|alice|change a|{}|%\nalice <alice@pyn.invalid>|alice|seed||%\n",
-            &ids[1][..7]
+            "alice <{email}>|alice|change a|{}|%\nalice <{email}>|alice|seed||%\n",
+            &ids[1][..7],
+            email = env.commit_email("alice")
         )
     );
     assert_eq!(
@@ -93,7 +94,8 @@ fn log_named_formats_and_date_styles() {
     let medium = run(&env, &ws, &["log", "-n", "1", "--pretty"]);
     let lines: Vec<&str> = medium.lines().collect();
     assert_eq!(lines[0], format!("commit {}", ids[0]));
-    assert_eq!(lines[1], "Author: alice <alice@pyn.invalid>");
+    let email = env.commit_email("alice");
+    assert_eq!(lines[1], format!("Author: alice <{email}>"));
     assert!(lines[2].starts_with("Date:   ") && lines[2].ends_with(" +0000"));
     assert_eq!(
         &lines[3..],
@@ -109,7 +111,7 @@ fn log_named_formats_and_date_styles() {
     assert_eq!(
         short,
         format!(
-            "commit {}\nAuthor: alice <alice@pyn.invalid>\n\n    change a\n",
+            "commit {}\nAuthor: alice <{email}>\n\n    change a\n",
             ids[0]
         )
     );
