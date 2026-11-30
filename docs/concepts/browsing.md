@@ -169,7 +169,7 @@ Two limits apply before the first byte is sent ([configuration](../configuration
 
 ## Command line
 
-`pyn log <path>` (alias `pyn history`) lists one path's revisions, oldest first (`REV`, `AUTHOR`, `WHEN`, `MESSAGE`), following the cursor in pages of 200. `pyn log` without a
+`pyn log <path>` (alias `pyn history`) lists one path's revisions, newest first (`REV`, `AUTHOR`, `WHEN`, `MESSAGE`), following the cursor in pages of 200. `pyn log` without a
 path lists the repository's, newest first, with a `PATH` column after `MESSAGE`; `--filter <glob>` narrows it and
 `--limit <n>` (default 50) sets how many to show, following the cursor as needed. `pyn log --commits` lists [commits](commits.md) instead.
 The `MESSAGE` column holds the message's subject (its first paragraph on one line); when a message has a body, the body follows its row, indented by four spaces, as the `commit` views of git do (see [commit messages](commits.md#commit-messages)). `pyn log --oneline` lists commits, one line each: the abbreviated hash and the subject. In a workspace with a [local store](workspace.md#the-local-store), `pyn log` lists the unpublished local commits first, with `local` as the `REV`.

@@ -47,6 +47,7 @@ mod localfile;
 mod lock_watch;
 mod lockcheck;
 mod log_filter;
+mod log_json;
 mod ls_remote;
 mod merging;
 mod migrate;
@@ -112,7 +113,7 @@ struct Cli {
     /// The repository as owner/name; falls back to the workspace's setting, then your user setting.
     #[arg(long, env = "PYN_REPO", global = true)]
     repo: Option<String>,
-    /// Machine-readable output for whoami, status, locks, lock, unlock, files, ls, summary and admin access-session; see docs/cli-json.md.
+    /// Machine-readable output for whoami, status, branch, log, locks, lock, unlock, files, ls, summary, activity and admin access-session; see docs/cli-json.md.
     #[arg(long, global = true)]
     json: bool,
     #[command(subcommand)]
@@ -637,7 +638,7 @@ enum History {
         #[arg(long, default_value_t = 50)]
         limit: usize,
     },
-    /// Show a path's revisions (oldest first), or without a path the repository's, newest first.
+    /// Show a path's revisions, or without a path the repository's, newest first.
     #[command(visible_alias = "history")]
     Log {
         path: Option<String>,
@@ -1556,6 +1557,8 @@ fn json_supported(command: &Command) -> bool {
         Command::Identity(Identity::Whoami)
             | Command::Identity(Identity::Version { check: true })
             | Command::Workspaces(Workspaces::Status(_))
+            | Command::Branching(Branching::Branch(_))
+            | Command::History(History::Log { .. })
             | Command::Locking(Locking::Locks { .. })
             | Command::Locking(Locking::Lock { .. })
             | Command::Locking(Locking::Unlock { .. })
@@ -3124,6 +3127,26 @@ fn run(cli: Cli) -> Result<()> {
                 }
                 None => backend.read(&path, rev, &mut closed_pipe::stdout())?,
             }
+        }
+        Command::History(History::Log {
+            path,
+            filter,
+            commits,
+            limit,
+            at,
+            git: log_args,
+        }) if json_out::on() => {
+            if filter.is_some()
+                || log_args.format().first_given().is_some()
+                || log_args.diff_given()
+                || log_filter::selects(path.as_deref(), &log_args, &cwd, false)
+                || (commits && !log_args.dashed().is_empty())
+            {
+                usage_error("`pyn log --json` takes only a path, -n and --ref");
+            }
+            let path = path.or_else(|| log_args.sole_dashed().map(str::to_string));
+            let path = path.map(|p| rp(&p)).transpose()?;
+            log_json::print(&backend, ws.as_ref(), path.as_deref(), limit, at.as_deref())?;
         }
         Command::History(History::Log {
             path,

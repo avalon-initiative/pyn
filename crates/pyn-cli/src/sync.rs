@@ -554,7 +554,9 @@ pub fn status(
         );
     }
     if crate::json_out::on() {
+        let branch = (!crate::branch::is_detached(Some(ws))).then(|| crate::branch::name(Some(ws)));
         crate::json_out::print(serde_json::json!({
+            "branch": branch,
             "files": json_files,
             "exclusive_read_only": ws.exclusive_read_only(),
             "counts": {
