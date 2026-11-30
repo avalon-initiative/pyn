@@ -1,4 +1,5 @@
-//! The HTTP contract of account self-service (#982): the caller's addresses, username change and moved addresses.
+//! The HTTP contract of account self-service (#982): the caller's addresses, username change, moved addresses and
+//! preferences.
 
 use crate::cred;
 use cred::{Cred, WithCred};
@@ -677,4 +678,50 @@ async fn the_commit_email_is_private_by_default_and_can_be_a_verified_address() 
 
     let r = send(&s.app, set(serde_json::json!({"keep_private": true}))).await;
     assert_eq!(r.json::<api::CommitEmail>().address, private);
+}
+
+#[tokio::test]
+async fn preferences_default_merge_and_refuse_unknown_values() {
+    let s = server();
+    signup(&s, "alice", "a@example.org").await;
+    let r = send(&s.app, call("alice", "GET", "/v1/me/preferences", None)).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(
+        r.json::<serde_json::Value>(),
+        serde_json::json!({"comment_order": "oldest_first"})
+    );
+
+    let patch = |body: serde_json::Value| call("alice", "PATCH", "/v1/me/preferences", Some(body));
+    for refused in [
+        serde_json::json!({"comment_order": "sideways"}),
+        serde_json::json!({"comment_order": null, "theme": "dark"}),
+    ] {
+        let r = send(&s.app, patch(refused.clone())).await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (StatusCode::UNPROCESSABLE_ENTITY, "invalid_request"),
+            "{refused}"
+        );
+    }
+    let r = send(
+        &s.app,
+        patch(serde_json::json!({"comment_order": "newest_first"})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(
+        r.json::<api::Preferences>().comment_order,
+        api::CommentOrder::NewestFirst
+    );
+    let r = send(&s.app, patch(serde_json::json!({}))).await;
+    assert_eq!(
+        r.json::<api::Preferences>().comment_order,
+        api::CommentOrder::NewestFirst,
+        "an absent field keeps its value"
+    );
+    let r = send(&s.app, call("alice", "GET", "/v1/me/preferences", None)).await;
+    assert_eq!(
+        r.json::<api::Preferences>().comment_order,
+        api::CommentOrder::NewestFirst
+    );
 }

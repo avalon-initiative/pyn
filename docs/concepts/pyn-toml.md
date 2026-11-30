@@ -156,6 +156,11 @@ invalid values are errors too: with a safe default, a typo like `[exlusive]` mus
 
 ## Reading the active policy
 
+![The Policy tab of a repository: set by a commit, default mode Shared, and two exclusive rules, .pyn/pyn.toml and locked/.](../images/policy.png)
+
+*The policy in force on the default branch, as the web app shows it from this route.*
+
+
 `GET /v1/repos/{owner}/{name}/policy` returns the policy in force at the default branch head, parsed, so a client never
 parses TOML. It is readable under the same rules as the tree (a public repository needs no credential; a private one
 is not found for anyone without a role). The body:
