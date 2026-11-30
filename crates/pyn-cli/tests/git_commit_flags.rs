@@ -922,7 +922,6 @@ fn a_pyn_server_home_still_refuses_the_git_only_flags() {
     for flags in [
         &["-s"][..],
         &["--signoff"],
-        &["--amend"],
         &["--allow-empty-message"],
         &["--cleanup=strip"],
         &["--reset-author"],

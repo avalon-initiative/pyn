@@ -3,7 +3,7 @@
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use pyn_gitwork::Pathspec;
-use pyn_object::{ObjectId, Signature};
+use pyn_object::{FileMode, ObjectId, Signature};
 use pyn_proto as api;
 
 use crate::backend::Backend;
@@ -222,6 +222,73 @@ pub fn commit_trees(
     Ok((old, new, changed_paths(store, commit)?))
 }
 
+/// The commit `text` names when it starts at an unpublished commit: `HEAD` while the branch has local commits, or a
+/// hash of one on any local branch. `None` leaves it to the server.
+pub fn resolve(store: &LocalStore, branch: &str, text: &str) -> Result<Option<ObjectId>> {
+    let Some(found) = snapshot::parse_commit(text) else {
+        return Ok(None);
+    };
+    let start = match &found.base {
+        Base::Head => unpublished_chain(store, branch)?.first().copied(),
+        Base::Hash(h) => {
+            let mut names = vec![branch.to_string()];
+            names.extend(
+                store
+                    .heads()?
+                    .into_iter()
+                    .map(|(n, _)| n)
+                    .filter(|n| n != branch),
+            );
+            let mut hit = None;
+            for name in names {
+                hit = unpublished_chain(store, &name)?
+                    .into_iter()
+                    .find(|c| c.to_hex().starts_with(h.as_str()));
+                if hit.is_some() {
+                    break;
+                }
+            }
+            hit
+        }
+    };
+    let Some(start) = start else {
+        return Ok(None);
+    };
+    found
+        .follow(text, start, |id| Ok(store.repo().commit(id)?.parents))
+        .map(Some)
+}
+
+/// The bytes of `path` at the store's commit `id`; a blob the store lacks is read from the server by id.
+pub fn read_file(
+    backend: &dyn Backend,
+    store: &LocalStore,
+    id: &ObjectId,
+    path: &str,
+) -> Result<Vec<u8>> {
+    let short_id = short(&id.to_hex()).to_string();
+    let missing = || anyhow::anyhow!("{path} does not exist at commit {short_id}");
+    let mut tree = store.repo().commit(id)?.tree;
+    let mut parts = path.trim_matches('/').split('/').peekable();
+    while let Some(part) = parts.next() {
+        let entry = store
+            .repo()
+            .tree(&tree)?
+            .into_iter()
+            .find(|e| e.name == part.as_bytes())
+            .ok_or_else(missing)?;
+        match (parts.peek(), entry.mode) {
+            (Some(_), FileMode::Tree) => tree = entry.id,
+            (None, FileMode::Regular | FileMode::Executable | FileMode::Symlink) => {
+                return store.blob(backend, &entry.id.to_hex());
+            }
+            (None, FileMode::Tree) => anyhow::bail!("{path} is a folder at commit {short_id}"),
+            _ => return Err(missing()),
+        }
+    }
+    Err(missing())
+}
+
 /// Prints the unpublished commit `text` names (HEAD by default) and returns true; false if it names none.
 pub fn show(
     backend: &dyn Backend,
@@ -230,22 +297,9 @@ pub fn show(
     text: Option<&str>,
     opts: &crate::ShowOpts,
 ) -> Result<bool> {
-    let chain = unpublished_chain(store, branch)?;
-    let text = text.unwrap_or("HEAD");
-    let Some(found) = snapshot::parse_commit(text) else {
+    let Some(cur) = resolve(store, branch, text.unwrap_or("HEAD"))? else {
         return Ok(false);
     };
-    let id = match &found.base {
-        Base::Head => chain.first().copied(),
-        Base::Hash(h) => chain
-            .iter()
-            .find(|c| c.to_hex().starts_with(h.as_str()))
-            .copied(),
-    };
-    let Some(start) = id else {
-        return Ok(false);
-    };
-    let cur = found.follow(text, start, |id| Ok(store.repo().commit(id)?.parents))?;
     let commit = api_commit(store, &cur)?;
     if opts.no_patch {
         print!("{}", opts.head(&commit)?.0);

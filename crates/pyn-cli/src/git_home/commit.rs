@@ -104,12 +104,11 @@ impl GitCommitArgs {
         }
     }
 
-    /// The first flag that was given, for the refusal on a pyn server.
+    /// The first flag that was given, for the refusal on a pyn server (which takes `--amend` with the local store).
     pub fn first_given(&self) -> Option<&'static str> {
         let flags = [
             ("--allow-empty", self.allow_empty),
             ("--signoff", self.signoff),
-            ("--amend", self.amend),
             ("--edit", self.edit),
             ("--allow-empty-message", self.allow_empty_message),
             ("--cleanup", self.cleanup.is_some()),
@@ -121,6 +120,14 @@ impl GitCommitArgs {
             .into_iter()
             .find_map(|(f, on)| on.then_some(f))
             .or_else(|| self.sign.first_given())
+    }
+
+    pub fn amend(&self) -> bool {
+        self.amend
+    }
+
+    pub fn no_edit(&self) -> bool {
+        self.no_edit
     }
 
     /// The first of `--author` and `--date` that was given.
