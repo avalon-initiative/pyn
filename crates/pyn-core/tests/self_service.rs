@@ -571,3 +571,62 @@ async fn a_rename_is_audited_with_both_names_and_the_old_name_is_not_reserved() 
         .unwrap();
     assert_eq!(after, [None], "later entries by the new alice are theirs");
 }
+
+#[tokio::test]
+async fn commits_carry_the_private_address_unless_a_verified_one_is_chosen() {
+    let w = world();
+    signup(&w, "alice", "a@example.org").await;
+    let alice = session("alice");
+    let id = w.access.account_id(&user("alice")).await.unwrap();
+    let repo = pyn_core::RepoId::new("alice/game");
+    let commit_email = || async {
+        w.access
+            .principal_in(&repo, &alice)
+            .await
+            .unwrap()
+            .person()
+            .email
+    };
+    let private = format!("{id}+alice@users.noreply.pyn.example");
+    let setting = w.access.commit_email(&alice).await.unwrap();
+    assert!(setting.keep_private());
+    assert_eq!(setting.private_address, private);
+    assert_eq!(commit_email().await, private);
+
+    let err = w
+        .access
+        .set_commit_email(&alice, true, Some("a@example.org"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::InvalidRequest(_)), "{err}");
+    let err = w
+        .access
+        .set_commit_email(&alice, false, Some("zzz@example.org"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::EmailNotFound), "{err}");
+    w.access.add_email(&alice, "b@example.org").await.unwrap();
+    let err = w
+        .access
+        .set_commit_email(&alice, false, Some("b@example.org"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::EmailRefused(_)), "{err}");
+
+    let set = w
+        .access
+        .set_commit_email(&alice, false, None)
+        .await
+        .unwrap();
+    assert_eq!(set.address(), "a@example.org", "the primary by default");
+    assert_eq!(commit_email().await, "a@example.org");
+    assert!(
+        server_log(&w)
+            .await
+            .iter()
+            .any(|(action, _, _)| action == "commit_email_changed")
+    );
+
+    w.access.set_commit_email(&alice, true, None).await.unwrap();
+    assert_eq!(commit_email().await, private);
+}

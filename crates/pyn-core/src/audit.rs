@@ -87,6 +87,7 @@ pub enum AuditAction {
     EmailVerified,
     EmailPrimaryChanged,
     EmailRemoved,
+    CommitEmailChanged,
     TwoFactorAdded,
     TwoFactorRemoved,
     RecoveryCodesRegenerated,
@@ -136,7 +137,7 @@ pub enum AuditAction {
 }
 
 impl AuditAction {
-    pub const ALL: [AuditAction; 104] = [
+    pub const ALL: [AuditAction; 105] = [
         AuditAction::Checkout,
         AuditAction::Release,
         AuditAction::Checkin,
@@ -195,6 +196,7 @@ impl AuditAction {
         AuditAction::EmailVerified,
         AuditAction::EmailPrimaryChanged,
         AuditAction::EmailRemoved,
+        AuditAction::CommitEmailChanged,
         AuditAction::TwoFactorAdded,
         AuditAction::TwoFactorRemoved,
         AuditAction::RecoveryCodesRegenerated,
@@ -303,6 +305,7 @@ impl AuditAction {
             Self::EmailVerified => "email_verified",
             Self::EmailPrimaryChanged => "email_primary_changed",
             Self::EmailRemoved => "email_removed",
+            Self::CommitEmailChanged => "commit_email_changed",
             Self::TwoFactorAdded => "two_factor_added",
             Self::TwoFactorRemoved => "two_factor_removed",
             Self::RecoveryCodesRegenerated => "recovery_codes_regenerated",

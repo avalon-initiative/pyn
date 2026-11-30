@@ -2,8 +2,8 @@
 
 use chrono::{DateTime, Utc};
 use pyn_core::{
-    AccountEmail, AccountId, EmailAdd, EmailRemove, EventDraft, PrimaryChange, RenameOutcome,
-    Result, UserId,
+    AccountEmail, AccountId, CommitEmailChange, CommitEmailChoice, EmailAdd, EmailRemove,
+    EventDraft, PrimaryChange, RenameOutcome, Result, UserId,
 };
 use sqlx::Row;
 
@@ -195,6 +195,74 @@ impl PgMetadataStore {
         Ok(PrimaryChange::Changed)
     }
 
+    pub(crate) async fn commit_email_of(&self, user: &UserId) -> Result<Option<CommitEmailChoice>> {
+        let row = sqlx::query(
+            "SELECT u.account_id,
+                    CASE WHEN (u.email = u.commit_email AND u.email_verified_at IS NOT NULL)
+                           OR EXISTS (SELECT 1 FROM account_emails e
+                                       WHERE e.user_id = u.id AND e.address = u.commit_email
+                                         AND e.verified_at IS NOT NULL)
+                         THEN u.commit_email END AS chosen
+               FROM users u WHERE u.id = $1",
+        )
+        .bind(user.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(row.map(|r| CommitEmailChoice {
+            account: AccountId::new(r.get::<String, _>("account_id")),
+            chosen: r.get("chosen"),
+        }))
+    }
+
+    pub(crate) async fn set_commit_email_row(
+        &self,
+        user: &UserId,
+        address: Option<&str>,
+    ) -> Result<CommitEmailChange> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let slot =
+            sqlx::query("SELECT email, email_verified_at FROM users WHERE id = $1 FOR UPDATE")
+                .bind(user.as_str())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?;
+        let Some(slot) = slot else {
+            return Ok(CommitEmailChange::NotFound);
+        };
+        if let Some(address) = address {
+            let verified = if slot.get::<Option<String>, _>("email").as_deref() == Some(address) {
+                Some(
+                    slot.get::<Option<DateTime<Utc>>, _>("email_verified_at")
+                        .is_some(),
+                )
+            } else {
+                sqlx::query(
+                    "SELECT verified_at FROM account_emails WHERE user_id = $1 AND address = $2",
+                )
+                .bind(user.as_str())
+                .bind(address)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?
+                .map(|r| r.get::<Option<DateTime<Utc>>, _>("verified_at").is_some())
+            };
+            match verified {
+                None => return Ok(CommitEmailChange::NotFound),
+                Some(false) => return Ok(CommitEmailChange::Unverified),
+                Some(true) => {}
+            }
+        }
+        sqlx::query("UPDATE users SET commit_email = $2 WHERE id = $1")
+            .bind(user.as_str())
+            .bind(address)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(CommitEmailChange::Changed)
+    }
+
     pub(crate) async fn remove_email_row(
         &self,
         user: &UserId,
@@ -241,6 +309,12 @@ impl PgMetadataStore {
         if keep_verified && removing_verified && verified_now == 1 {
             return Ok(EmailRemove::LastVerified);
         }
+        sqlx::query("UPDATE users SET commit_email = NULL WHERE id = $1 AND commit_email = $2")
+            .bind(user.as_str())
+            .bind(address)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
         if !primary {
             sqlx::query("DELETE FROM account_emails WHERE user_id = $1 AND address = $2")
                 .bind(user.as_str())

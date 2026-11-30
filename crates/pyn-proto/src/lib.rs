@@ -923,6 +923,10 @@ pub struct Account {
     /// required or the account has one, and for a credential that is not full-scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub two_factor_required: Option<TwoFactorRequired>,
+    /// The email the server records on the commits it makes for the account, and the CLI's default for local commits:
+    /// the private commit address unless the account chose a verified one. Absent for a caller without an account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_email: Option<String>,
 }
 
 /// A requirement that the account hold a second factor, and what happens at the deadline.
@@ -2605,6 +2609,28 @@ pub struct AccountEmail {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AddEmailRequest {
     pub address: String,
+}
+
+/// The email recorded on the commits the server makes for the account. Only the account's owner sees this.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CommitEmail {
+    /// True by default: commits carry `private_address`, never one of the account's addresses.
+    pub keep_private: bool,
+    /// `<account id>+<name>@users.noreply.<host>`; it follows a rename.
+    pub private_address: String,
+    /// The verified address commits carry instead; absent while the email is kept private.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen: Option<String>,
+    /// The address commits carry now.
+    pub address: String,
+}
+
+/// Keeps the email private, or chooses a verified address (the primary when `address` is omitted) for commits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SetCommitEmailRequest {
+    pub keep_private: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
 }
 
 /// A username change; the old name is free for anyone to take afterwards.

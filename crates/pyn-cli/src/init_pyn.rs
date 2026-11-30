@@ -259,6 +259,7 @@ fn create_on_server(
         repo: Some(repo.to_string()),
         local_store: None,
         editor: None,
+        email: None,
     }
     .save(&ws.config_path())
 }

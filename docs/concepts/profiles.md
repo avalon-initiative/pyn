@@ -53,12 +53,13 @@ copy a client already displays outlives it.
 | `PUT /v1/me/profile` | Replaces your display name, bio, location, company and links. A field left out is cleared. |
 | `PUT /v1/me/avatar` | Sets your avatar from the request body (the raw image bytes). |
 | `DELETE /v1/me/avatar` | Removes your avatar. |
-| `GET /v1/me` | Your account, with `has_password` and your `profile`. A credential that is not full-scope gets only the account `id` and `user` and the public view of the profile. |
+| `GET /v1/me` | Your account, with `has_password`, your `profile` and `commit_email`. A credential that is not full-scope gets only the account `id`, `user`, `commit_email` and the public view of the profile. |
 
 Editing needs a full-scope credential (a session, or a sign-in token from `pyn login`; a fine-grained token never is, whatever it holds).
 
 `GET /v1/me` through a credential that is not full-scope (a repository-scoped or read-only token) answers "who am I" and nothing
-more: the account name and id, `admin` false, and the profile as a stranger sees it (hidden fields absent, no `visibility`
+more: the account name and id, `admin` false, the [commit email](access.md#your-commit-email) its commits already
+carry, and the profile as a stranger sees it (hidden fields absent, no `visibility`
 object), with no `has_password`. A CI token can therefore identify its owner without reading what the owner hid. Full-scope
 credentials get the full own view.
 

@@ -85,6 +85,7 @@ pub(crate) async fn me(
                 }),
             false => None,
         },
+        commit_email: s.access.commit_address(&who.user).await?,
     }))
 }
 

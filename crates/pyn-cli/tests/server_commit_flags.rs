@@ -238,7 +238,10 @@ fn author_and_date_are_recorded_and_the_committer_stays_the_pusher() {
             &ws,
             &["log", "-1", "--format=%an|%ae|%at|%ai|%cn|%ce", "main"]
         ),
-        "Pat Doe|pat@example.org|1700000000|2023-11-15 00:13:20 +0200|alice|alice@pyn.invalid\n"
+        format!(
+            "Pat Doe|pat@example.org|1700000000|2023-11-15 00:13:20 +0200|alice|{}\n",
+            env.commit_email("alice")
+        )
     );
 }
 

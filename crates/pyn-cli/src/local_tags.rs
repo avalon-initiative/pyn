@@ -64,14 +64,15 @@ pub fn run(backend: &dyn Backend, ws: Option<&Workspace>, args: TagArgs) -> Resu
     }
     let branch = branch::name(ws);
     match args.names.as_slice() {
-        [name] => create(backend, &store, &branch, &args, name, None),
-        [name, target] => create(backend, &store, &branch, &args, name, Some(target)),
+        [name] => create(backend, ws, &store, &branch, &args, name, None),
+        [name, target] => create(backend, ws, &store, &branch, &args, name, Some(target)),
         _ => bail!("too many arguments to create a tag; the usage is `pyn tag <name> [<commit>]`"),
     }
 }
 
 fn create(
     backend: &dyn Backend,
+    ws: Option<&Workspace>,
     store: &LocalStore,
     branch: &str,
     args: &TagArgs,
@@ -90,7 +91,7 @@ fn create(
         Err(e) => return Err(e),
     };
     let id = if args.annotate || !args.message.is_empty() {
-        let tagger = signature(&backend.whoami()?);
+        let tagger = signature(backend, ws)?;
         let tag = git_home::annotation(store.repo(), name, object, tagger, &args.message)?;
         let body = tag.encode(crate::local_store::ALGORITHM)?;
         store.repo().objects().write(Kind::Tag, &body)?

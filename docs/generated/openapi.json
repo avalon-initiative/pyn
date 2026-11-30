@@ -3415,6 +3415,86 @@
         "x-pyn-reach": "account_scoped:account_profile:write"
       }
     },
+    "/v1/me/commit-email": {
+      "get": {
+        "tags": [
+          "self_service_api"
+        ],
+        "operationId": "get_commit_email",
+        "responses": {
+          "200": {
+            "description": "the email the server records on the caller's commits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommitEmail"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "full_scope"
+      },
+      "put": {
+        "tags": [
+          "self_service_api"
+        ],
+        "operationId": "set_commit_email",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetCommitEmailRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "the setting as it now stands",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommitEmail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: an address with keep_private, or not a valid address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "email_not_found: not an address of the caller (or no primary to default to)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "email_refused: the address is not verified",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "full_scope"
+      }
+    },
     "/v1/me/emails": {
       "get": {
         "tags": [
@@ -16144,6 +16224,13 @@
             "type": "boolean",
             "description": "Runs the server: may approve and disable accounts under `/v1/admin`."
           },
+          "commit_email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The email the server records on the commits it makes for the account, and the CLI's default for local commits:\nthe private commit address unless the account chose a verified one. Absent for a caller without an account."
+          },
           "has_password": {
             "type": [
               "boolean",
@@ -17759,6 +17846,36 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "CommitEmail": {
+        "type": "object",
+        "description": "The email recorded on the commits the server makes for the account. Only the account's owner sees this.",
+        "required": [
+          "keep_private",
+          "private_address",
+          "address"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The address commits carry now."
+          },
+          "chosen": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The verified address commits carry instead; absent while the email is kept private."
+          },
+          "keep_private": {
+            "type": "boolean",
+            "description": "True by default: commits carry `private_address`, never one of the account's addresses."
+          },
+          "private_address": {
+            "type": "string",
+            "description": "`<account id>+<name>@users.noreply.<host>`; it follows a rename."
           }
         }
       },
@@ -24105,6 +24222,24 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "SetCommitEmailRequest": {
+        "type": "object",
+        "description": "Keeps the email private, or chooses a verified address (the primary when `address` is omitted) for commits.",
+        "required": [
+          "keep_private"
+        ],
+        "properties": {
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "keep_private": {
+            "type": "boolean"
           }
         }
       },
