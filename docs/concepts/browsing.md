@@ -54,11 +54,13 @@ branch when omitted; `404 branch_not_found` for an unknown one), or `ref` for a 
 
 - `default_branch` and `branch_count`: the default branch's name (`main`) and how many [branches](branches.md) the repository has.
   Tags are not counted.
-- `files`, `exclusive_files`, `shared_files`: paths that exist on the default branch, split by the policy in force now. The
+- `files`, `exclusive_files`, `shared_files`: paths that exist in the commit read (the default branch's head unless `branch`
+  or `ref` names another), split by the policy in force now. The
   store keeps a count with each commit, taken from the mode each revision was recorded under, so the summary is a read of
   one row however large the repository is. A policy change from exclusive to shared writes no revision, so a recorded
   count can be higher than the policy's answer. When the recorded exclusive count is not zero, the summary therefore
-  counts the head's paths against the current rules (a paged read of the heads, kept until the head or the policy changes).
+  counts that commit's paths against the current rules (a paged read of its snapshot, kept per commit until the policy
+  changes).
   A repository with more than 100,000 files reports the recorded count instead, which is stale only for paths whose
   policy went from exclusive to shared and that have not been changed since.
 - `updated_at`: the time of the newest revision made on the default branch's line, a deletion included.
