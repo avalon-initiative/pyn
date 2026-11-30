@@ -1832,3 +1832,88 @@ fn a_staged_new_path_shows_the_mode_the_policy_gives_it() {
     );
     assert_eq!(mode("notes.txt").as_deref(), Some("shared"), "{status}");
 }
+
+fn staged_paths(env: &Env, ws: &Path) -> Vec<String> {
+    let status: serde_json::Value =
+        serde_json::from_str(&env.ok(ws, "alice", &["status", "--json"])).unwrap();
+    status["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["staged"] != "-")
+        .map(|f| format!("{} {}", f["path"], f["staged"]))
+        .collect()
+}
+
+#[test]
+fn aborting_a_conflicted_pull_leaves_nothing_staged() {
+    for (rebase, add) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (env, ws) = seeded();
+        if rebase {
+            rebase_clash(&env, &ws);
+        } else {
+            clash(&env, &ws);
+        }
+        write(&ws, "Source/untouched.txt", "kept");
+        let pull: &[&str] = if rebase {
+            &["pull", "--rebase"]
+        } else {
+            &["pull"]
+        };
+        env.fails(&ws, "alice", pull);
+        if add {
+            write(&ws, "Source/a.cpp", "resolved\ntwo\nthree\n");
+            env.ok(&ws, "alice", &["add", "Source/a.cpp"]);
+        }
+        env.ok(&ws, "alice", &["pull", "--abort"]);
+        assert_eq!(
+            staged_paths(&env, &ws),
+            Vec::<String>::new(),
+            "rebase {rebase}, add {add}"
+        );
+        assert_eq!(read(&ws, "Source/a.cpp"), "mine\ntwo\nthree\n");
+    }
+}
+
+#[test]
+fn a_stale_path_commit_suggests_commit_and_pull_and_that_resolves_it() {
+    let (env, ws) = seeded();
+    let other = clone_with(&env, "other", &["--local-store"]);
+    std::fs::write(other.join("Source/a.cpp"), "one\ntwo\nTHREE\n").unwrap();
+    env.ok(&other, "alice", &["commit", "-m", "x", "Source/a.cpp"]);
+
+    std::fs::write(ws.join("Source/a.cpp"), "ONE\ntwo\nthree\n").unwrap();
+    for args in [
+        &["commit", "-m", "y", "Source/a.cpp"][..],
+        &["commit", "-m", "y", "Source/a.cpp", "Source/b.cpp"],
+    ] {
+        let err = env.fails(&ws, "alice", args);
+        assert!(
+            err.contains("stale_base")
+                && err.contains("pyn commit")
+                && err.contains("pyn pull")
+                && !err.contains("pyn update"),
+            "{err}"
+        );
+    }
+
+    env.ok(&ws, "alice", &["add", "Source/a.cpp"]);
+    env.ok(&ws, "alice", &["commit", "-m", "y"]);
+    env.ok(&ws, "alice", &["pull"]);
+    assert_eq!(read(&ws, "Source/a.cpp"), "ONE\ntwo\nTHREE\n");
+}
+
+#[test]
+fn a_stale_path_commit_without_the_local_store_suggests_update() {
+    let env = start();
+    env.seed("alice", "Source/a.cpp", "one", None);
+    let ws = clone_with(&env, "ws", &["--no-local-store"]);
+    env.seed("alice", "Source/a.cpp", "two", Some(1));
+    std::fs::write(ws.join("Source/a.cpp"), "mine").unwrap();
+    let err = env.fails(&ws, "alice", &["commit", "-m", "y", "Source/a.cpp"]);
+    assert!(
+        err.contains("stale_base") && err.contains("pyn update"),
+        "{err}"
+    );
+    assert!(!err.contains("pyn pull"), "{err}");
+}

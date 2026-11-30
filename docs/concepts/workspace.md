@@ -339,9 +339,21 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   local commits changed alone. It reports such a file as skipped only when the server has a newer revision than the local
   work builds on; after a pull merged or rebased onto the server's commits, the file is recorded at the server's revision.
 - `pyn log --commits` lists the unpublished commits above the server's (the hash is marked `(local)`), and `pyn show [<commit>]`
-  shows one (`HEAD` or a hash of an unpublished commit; anything else is read from the server). `pyn log` and
+  shows one (`HEAD` or a hash of an unpublished commit; anything else is read from the server). `pyn show <commit>:<path>` and
+  `pyn get <path> --commit <commit>` read a file at one the same way: `HEAD` while the branch has unpublished commits, `HEAD~N`
+  from there, a local tag, and the hash of an unpublished commit on any local branch come from the store (a blob it lacks is
+  read from the server by id); anything else, and `HEAD` with nothing unpublished, is read from the server. A path the commit
+  does not have, or a folder, fails. `pyn log` and
   `pyn log <path>` list the unpublished commits first, newest first, one row per changed path with `local` as the `REV`
   and `(deleted)` after the message when the commit removes the path; `--filter` and `-n`/`--limit` apply to them too.
+- `pyn commit --amend` replaces the tip of the branch while it is an unpublished local commit, as `git commit --amend` does: the
+  new commit has the tip's parents and author (name, email and date; `--author` and `--date` change them), its tree is the
+  tip's with the staged changes (`-a` and `-u` stage first, and nothing staged is fine), and the committer is you, now. The
+  message is the one `-m` or `-F` gives, the tip's with `--no-edit`, or otherwise the tip's opened in [the editor](#the-editor).
+  The replaced commit stays in the store unreferenced. It is refused with exit `128`, changing nothing, when the tip is
+  published (published commits are immutable: make a new commit, or `pyn revert`), when the branch has no commit, while a
+  merge or rebase is in progress, and in a workspace without the local store; with paths it is a usage error (`129`). An amend
+  that would leave the commit changing nothing exits `1` (`pyn reset --soft HEAD~1` drops the commit instead).
 - `pyn commit <path>` on a file that has not changed since its last revision says `nothing to commit` (exit `1`).
 - `pyn status` shows `local` as the revision of a file only a local commit has added.
 - A file stays writable after a local commit while you still hold its lock; it goes read-only when you unlock or when the
@@ -374,8 +386,10 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   `exclusive`, a glob that does not compile) and commits nothing; the server's fuller check (unknown keys, path forms,
   an entry in both lists) still runs at push.
 
-Unchanged by the store: `pyn commit <path> --file ... [--base ...]` and `pyn merge` still publish straight to the
-server, and the server stays the only authority over commits, locks and policy.
+Unchanged by the store: `pyn commit <path>... [--file ...] [--base ...]` and `pyn merge` still publish straight to the
+server, and the server stays the only authority over commits, locks and policy. When the server has a newer revision of a
+named path, `pyn commit <path>` is refused with `stale_base` and a hint to commit the change (`pyn add`, `pyn commit`) and
+run `pyn pull`, since a pull merges only committed work; without the store the hint is `pyn update`.
 
 ### Local branches
 

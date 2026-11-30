@@ -533,7 +533,7 @@ enum Editing {
     /// Rename or move files and folders; on a pyn server the move is staged as a deletion and an addition.
     Mv(mv_plan::MvArgs),
     /// Commit the staged changes as one unit of work (or the named paths as they are). On a pyn server the commit is local
-    /// until `pyn push` (a `--no-local-store` workspace publishes at once); publishing releases their locks.
+    /// until `pyn push`, except that the path form and a `--no-local-store` workspace publish at once; publishing releases their locks.
     Commit {
         /// Commit only these paths, as they are on disk, instead of the staged changes.
         paths: Vec<String>,
@@ -560,6 +560,9 @@ enum Editing {
         path: String,
         #[arg(long, value_parser = revision_number)]
         rev: Option<u64>,
+        /// Read the file at a commit, branch or tag instead (`HEAD`, `HEAD~N`, a hash, also of an unpublished commit).
+        #[arg(long, conflicts_with = "rev")]
+        commit: Option<String>,
         /// Write to this file instead of stdout.
         #[arg(short, long)]
         output: Option<std::path::PathBuf>,
@@ -2005,6 +2008,17 @@ fn run(cli: Cli) -> Result<()> {
             git: opts, paths, ..
         }) = &cli.command
         && !paths.is_empty()
+        && opts.amend()
+    {
+        usage_error(
+            "`pyn commit --amend` replaces the unpublished local tip with what is staged; it takes no paths",
+        );
+    }
+    if git.is_none()
+        && let Command::Editing(Editing::Commit {
+            git: opts, paths, ..
+        }) = &cli.command
+        && !paths.is_empty()
         && let Some(flag) = opts.author_flag()
     {
         usage_error(&format!(
@@ -2849,7 +2863,7 @@ fn run(cli: Cli) -> Result<()> {
             }
             let commit = args.first();
             if let Some((rev, file)) = commit.and_then(|c| c.split_once(':')) {
-                return show_file(&backend, rev, file);
+                return show_file(&backend, ws.as_ref(), rev, file);
             }
             let shown = ShowOpts {
                 diff: format.format(),
@@ -3010,7 +3024,16 @@ fn run(cli: Cli) -> Result<()> {
                 bail!("--file and --base need a path");
             }
             let w = in_workspace("commit")?;
-            if merging::in_progress(w) && !merging::is_paused(w) {
+            if flags.amend() {
+                if merging::in_progress(w) {
+                    bail!(
+                        "you are in the middle of a merge or rebase, so the tip cannot be amended; conclude it \
+                         with `pyn commit` (or `pyn rebase --continue`), or give it up with `--abort`"
+                    );
+                }
+                let message = (!message.is_empty()).then(|| message.join("\n\n"));
+                staging::amend(&backend, w, message.as_deref(), (all, untracked), &flags)?;
+            } else if merging::in_progress(w) && !merging::is_paused(w) {
                 if let Some(flag) = flags.author_flag() {
                     bail!("`pyn commit {flag}` does not apply while finishing a merge");
                 }
@@ -3065,7 +3088,7 @@ fn run(cli: Cli) -> Result<()> {
             };
             let r = backend
                 .commit_changeset(&body)
-                .map_err(|e| behind_hint(e, true))?;
+                .map_err(|e| path_commit_hint(e, Some(w)))?;
             let mut done = Vec::new();
             for (rev, (path, hash, file_mode)) in r.revisions.iter().zip(&hashes) {
                 sync::after_commit(&backend, w, path, rev.id, hash, *file_mode)?;
@@ -3118,7 +3141,7 @@ fn run(cli: Cli) -> Result<()> {
             };
             let r = backend
                 .commit_file(&body)
-                .map_err(|e| behind_hint(e, ws.is_some()))?;
+                .map_err(|e| path_commit_hint(e, ws.as_ref()))?;
             if let Some(w) = &ws {
                 sync::after_commit(&backend, w, &path, r.id, &hash, file_mode)?;
                 staging::Index::forget(w, std::slice::from_ref(&path))?;
@@ -3129,7 +3152,39 @@ fn run(cli: Cli) -> Result<()> {
                 &r.stranded,
             );
         }
-        Command::Editing(Editing::Get { path, rev, output }) => {
+        Command::Editing(Editing::Get {
+            path,
+            commit: Some(commit),
+            output,
+            ..
+        }) => {
+            let path = rp(&path)?;
+            let feature = "get --commit";
+            match output {
+                Some(file) => {
+                    let mut bytes = Vec::new();
+                    read_at_commit(&backend, ws.as_ref(), &commit, &path, feature, &mut bytes)?;
+                    std::fs::write(&file, &bytes)
+                        .with_context(|| format!("writing {}", file.display()))?;
+                    println!(
+                        "wrote {path} at {commit} ({} bytes) to {}",
+                        bytes.len(),
+                        file.display()
+                    );
+                }
+                None => read_at_commit(
+                    &backend,
+                    ws.as_ref(),
+                    &commit,
+                    &path,
+                    feature,
+                    &mut closed_pipe::stdout(),
+                )?,
+            }
+        }
+        Command::Editing(Editing::Get {
+            path, rev, output, ..
+        }) => {
             let path = rp(&path)?;
             match output {
                 Some(file) => {
@@ -3951,15 +4006,49 @@ fn named_commit(backend: &dyn Backend, name: &str) -> Result<String> {
 }
 
 /// `pyn show <rev>:<path>`: a file's bytes at a commit, branch or tag; `HEAD` is the workspace's branch.
-fn show_file(backend: &dyn Backend, rev: &str, path: &str) -> Result<()> {
-    let api = backend.pyn_server("show <rev>:<path>")?;
+fn show_file(backend: &dyn Backend, ws: Option<&Workspace>, rev: &str, path: &str) -> Result<()> {
+    if rev.is_empty() {
+        usage_error("`pyn show :<path>` needs a revision before the colon on a pyn server");
+    }
+    read_at_commit(
+        backend,
+        ws,
+        rev,
+        path,
+        "show <rev>:<path>",
+        &mut closed_pipe::stdout(),
+    )
+}
+
+/// Writes a file's bytes at a commit, branch or tag: an unpublished commit (and `HEAD` over local commits) from the
+/// local store, anything else from the server.
+fn read_at_commit(
+    backend: &dyn Backend,
+    ws: Option<&Workspace>,
+    rev: &str,
+    path: &str,
+    feature: &str,
+    out: &mut dyn std::io::Write,
+) -> Result<()> {
+    let store = ws.and_then(local_store::LocalStore::open);
+    let tagged = match &store {
+        Some(store) => local_tags::expand(store, rev)?,
+        None => None,
+    };
+    let rev = tagged.as_ref().map_or(rev, |t| t.rev.as_str());
+    if let Some(store) = &store
+        && let Some(id) = local_view::resolve(store, &branch::name(ws), rev)?
+    {
+        out.write_all(&local_view::read_file(backend, store, &id, path)?)?;
+        return Ok(out.flush()?);
+    }
+    let api = backend.pyn_server(feature)?;
     let at = match rev {
-        "" => usage_error("`pyn show :<path>` needs a revision before the colon on a pyn server"),
         "HEAD" => None,
         r if snapshot::parse_commit(r).is_some() => Some(snapshot::resolve(backend, r)?),
         r => Some(r.to_string()),
     };
-    pyn_server::read_at(api, path, at.as_deref(), &mut closed_pipe::stdout())
+    pyn_server::read_at(api, path, at.as_deref(), out)
 }
 
 /// A pyn server remote has no options yet: anything but the bare command is a usage error.
@@ -5139,6 +5228,23 @@ fn behind_hint(err: anyhow::Error, in_workspace: bool) -> anyhow::Error {
         err.context("the server has a newer revision; run `pyn update` first")
     } else {
         err.context("pass `--base <revision>` with the revision your copy is at, or lock it from a workspace")
+    }
+}
+
+/// With the local store, `pyn pull` merges only committed work, so a stale `commit <path>` is committed first.
+fn path_commit_hint(err: anyhow::Error, ws: Option<&Workspace>) -> anyhow::Error {
+    let text = err.to_string();
+    match ws {
+        Some(w)
+            if w.settings().local_store_on()
+                && text.starts_with("stale_base")
+                && !text.ends_with("head is none") =>
+        {
+            err.context(
+                "the server has a newer revision; commit the change with `pyn add` and `pyn commit`, then run `pyn pull` to merge it",
+            )
+        }
+        _ => behind_hint(err, ws.is_some()),
     }
 }
 
