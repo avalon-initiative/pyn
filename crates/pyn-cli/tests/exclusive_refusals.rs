@@ -472,3 +472,52 @@ fn merge_over_a_file_locked_by_another_user_brings_the_later_revision_in_read_on
     assert_eq!(read(&ws, MAP), "topic map");
     assert!(read_only(&ws, MAP));
 }
+
+#[test]
+fn lock_and_unlock_take_several_paths_and_report_each_refusal() {
+    const OTHER: &str = "Content/n.umap";
+    const THIRD: &str = "Content/o.umap";
+    let env = start();
+    for path in [MAP, OTHER, THIRD] {
+        env.seed("alice", path, "map", None);
+    }
+    let ws = clone_with(&env, "ws", &[]);
+    let theirs = clone_with(&env, "theirs", &[]);
+    env.ok(&theirs, "bob", &["lock", OTHER]);
+
+    let out = env.run(&ws, "alice", &["lock", MAP, OTHER, THIRD]);
+    assert_eq!(out.status.code(), Some(128));
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(
+        stdout.contains(&format!("locked {MAP}")) && stdout.contains(&format!("locked {THIRD}")),
+        "{stdout}"
+    );
+    assert!(
+        stderr.contains(OTHER) && stderr.contains("lock_held"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("1 of 3 paths not locked"), "{stderr}");
+    assert!(!read_only(&ws, MAP) && !read_only(&ws, THIRD));
+
+    let out = env.ok(&ws, "alice", &["unlock", MAP, THIRD]);
+    assert!(
+        out.contains(&format!("unlocked {MAP}")) && out.contains(&format!("unlocked {THIRD}")),
+        "{out}"
+    );
+    assert!(read_only(&ws, MAP) && read_only(&ws, THIRD));
+    let locks = env.ok(&ws, "alice", &["locks"]);
+    assert!(
+        !locks.contains(MAP) && !locks.contains(THIRD) && locks.contains(OTHER),
+        "{locks}"
+    );
+
+    let (code, _) = refused(&env, &ws, "alice", &["lock", "--base", "1", MAP, THIRD]);
+    assert_eq!(code, 129);
+    let (code, _) = refused(&env, &ws, "alice", &["--json", "lock", MAP, THIRD]);
+    assert_eq!(code, 129);
+    let (code, _) = refused(&env, &ws, "alice", &["lock"]);
+    assert_eq!(code, 129);
+}

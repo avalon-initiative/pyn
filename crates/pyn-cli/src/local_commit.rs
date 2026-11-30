@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use pyn_git::Expect;
 use pyn_gitwork::{Entry, Pathspec};
 use pyn_object::{Commit, Kind, ObjectId, Signature, hash_object};
@@ -164,6 +164,7 @@ impl LocalStore {
         };
         let mut files: Files = repo.flatten(parent_tree.as_ref(), &Pathspec::default())?;
         let objects = repo.objects();
+        check_policy(staged)?;
         for s in staged {
             let path = s.path.clone().into_bytes();
             match &s.content {
@@ -274,6 +275,24 @@ impl LocalStore {
             .collect();
         Ok(Unpublished { ahead, paths })
     }
+}
+
+/// Refuses a staged `.pyn/pyn.toml` that does not parse, before the server would at push.
+fn check_policy(staged: &[Staged]) -> Result<()> {
+    for s in staged
+        .iter()
+        .filter(|s| s.path == crate::policy::POLICY_PATH)
+    {
+        if let Some((_, bytes)) = &s.content
+            && let Err(why) = crate::policy::Policy::check(&String::from_utf8_lossy(bytes))
+        {
+            bail!(
+                "{} is not a valid policy, so nothing was committed: {why}",
+                s.path
+            );
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

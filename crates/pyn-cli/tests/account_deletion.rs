@@ -1,4 +1,4 @@
-//! Account deletion from the command line: `pyn account`, and `pyn admin user delete`.
+//! Account deletion from the command line: `pyn account`, and `pyn admin user delete`; and the saved sign-in.
 
 use crate::common;
 
@@ -151,4 +151,13 @@ fn an_administrator_deletes_a_disabled_account_with_a_reason() {
     );
     assert!(!again.status.success());
     assert!(text(&again).contains("name_reserved"), "{}", text(&again));
+}
+
+#[test]
+fn an_empty_pyn_token_falls_back_to_the_saved_sign_in() {
+    let (env, home) = set_up();
+    login(&env, &home, "alice");
+    let out = env.run_with_vars(&home, "-", &["whoami"], "UTC", &[("PYN_TOKEN", "")]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("alice"), "{}", text(&out));
 }

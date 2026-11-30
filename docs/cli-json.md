@@ -23,7 +23,7 @@ field here means what it means there. Shapes are provisional until the first rel
 | `whoami` elsewhere | `{"version", "user", "user_id", "display_name": string or null, "admin": bool}` |
 | `locks` | `{"version", "locks": [Lock]}` |
 | `locks --mine` | `{"version", "locks": [MyLock]}` |
-| `lock <path>` | `{"version", "lock": Lock}` |
+| `lock <path>` | `{"version", "lock": Lock}` (one path: `lock` and `unlock` with several paths refuse `--json` with exit 129) |
 | `unlock <path>` | `{"version", "unlocked": path}` |
 | `unlock --force <path> --reason ...` | `{"version", "removed": Lock}` (the lock that was removed) |
 | `files` | `{"version", "files": [FileEntry]}` |
