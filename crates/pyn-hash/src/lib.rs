@@ -1,17 +1,6 @@
 //! Canonical hash encodings of revisions and audit events (docs/concepts/integrity.md). Frozen: a change to any byte
 //! of an encoding needs a new domain tag, never an edit.
 
-#![warn(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::indexing_slicing,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_possible_wrap
-)]
-
 use sha2::{Digest, Sha256};
 
 pub const REVISION_TAG: &str = "pyn-revision-v1";

@@ -4,17 +4,6 @@
 //! final content-addressed key. The store sits behind `ChunkedStore`, so it sees whole objects up to 1 MiB, chunks up
 //! to 4 MiB and manifests.
 
-#![warn(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::indexing_slicing,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_possible_wrap
-)]
-
 mod client;
 mod settings;
 mod sigv4;

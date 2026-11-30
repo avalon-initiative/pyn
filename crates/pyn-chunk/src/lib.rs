@@ -1,16 +1,5 @@
 //! Content-defined chunking shared by the server and the CLI, so both cut large files at the same places.
 
-#![warn(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::indexing_slicing,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_possible_wrap
-)]
-
 pub const SMALL_OBJECT: usize = 1 << 20;
 pub const MIN_CHUNK: usize = 256 << 10;
 const AVG_CHUNK: usize = 1 << 20;

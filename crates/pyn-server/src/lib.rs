@@ -1,16 +1,5 @@
 //! HTTP API over `pyn_core::RepoService`. Handlers translate; they hold no policy.
 
-#![warn(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::indexing_slicing,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_possible_wrap
-)]
-
 use std::sync::Arc;
 
 use axum::Router;
