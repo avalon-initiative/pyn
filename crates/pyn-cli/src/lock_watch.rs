@@ -27,6 +27,8 @@ pub struct Change {
     pub path: String,
     pub holder: Option<String>,
     pub expires_at: Option<DateTime<Utc>>,
+    /// The latest a renewal can move the lease to; only `lock.expiring` carries it, and only under a lease cap.
+    pub renewable_until: Option<DateTime<Utc>>,
     pub actor: Option<String>,
     pub reason: Option<String>,
 }
@@ -40,6 +42,7 @@ impl Change {
             "path": self.path,
             "holder": self.holder,
             "expires_at": self.expires_at,
+            "renewable_until": self.renewable_until,
             "actor": self.actor,
             "reason": self.reason,
         }))
@@ -84,6 +87,7 @@ fn from_stream(item: &api::LockStreamEvent) -> Option<Change> {
             path: d.path.clone(),
             holder: d.holder.clone(),
             expires_at: Some(d.expires_at),
+            renewable_until: None,
             actor: d.holder.clone(),
             reason: None,
         },
@@ -94,6 +98,7 @@ fn from_stream(item: &api::LockStreamEvent) -> Option<Change> {
             path: d.path.clone(),
             holder: d.holder.clone(),
             expires_at: None,
+            renewable_until: None,
             actor: d.holder.clone(),
             reason: d.reason.clone(),
         },
@@ -104,6 +109,7 @@ fn from_stream(item: &api::LockStreamEvent) -> Option<Change> {
             path: d.path.clone(),
             holder: Some(d.holder.clone()),
             expires_at: Some(d.expires_at),
+            renewable_until: d.renewable_until,
             actor: None,
             reason: None,
         },
@@ -114,6 +120,7 @@ fn from_stream(item: &api::LockStreamEvent) -> Option<Change> {
             path: d.path.clone(),
             holder: d.holder.clone(),
             expires_at: Some(d.expires_at),
+            renewable_until: None,
             actor: None,
             reason: None,
         },
@@ -124,6 +131,7 @@ fn from_stream(item: &api::LockStreamEvent) -> Option<Change> {
             path: d.path.clone(),
             holder: d.holder.clone(),
             expires_at: None,
+            renewable_until: None,
             actor: d.actor.clone(),
             reason: d.reason.clone(),
         },
@@ -243,6 +251,7 @@ fn change(kind: &'static str, lock: &api::Lock, at: DateTime<Utc>) -> Change {
         path: lock.path.clone(),
         holder: lock.owner.clone(),
         expires_at: lock.expires_at.filter(|_| kind != "lock.released"),
+        renewable_until: None,
         actor: lock.owner.clone().filter(|_| acquired),
         reason: None,
     }
@@ -500,7 +509,7 @@ mod tests {
                     path: "Content/a.umap".into(),
                     holder: "alice".into(),
                     expires_at: t(480),
-                    renewable_until: None,
+                    renewable_until: Some(t(600)),
                 }),
             ),
         };
@@ -509,6 +518,10 @@ mod tests {
         assert_eq!(doc["type"], "lock.expiring");
         assert_eq!(doc["holder"], "alice");
         assert_eq!(doc["expires_at"], serde_json::to_value(t(480)).unwrap());
+        assert_eq!(
+            doc["renewable_until"],
+            serde_json::to_value(t(600)).unwrap()
+        );
         assert!(doc["actor"].is_null() && doc["reason"].is_null());
         assert!(c.line().contains("expiring"), "{}", c.line());
     }
@@ -525,6 +538,7 @@ mod tests {
             (Some("Content/a.umap"), Some("alice"))
         );
         assert!(doc["expires_at"].is_string());
+        assert!(doc.as_object().unwrap()["renewable_until"].is_null());
         assert!(!doc.to_string().contains('\n'));
         let line = c.line();
         assert!(
