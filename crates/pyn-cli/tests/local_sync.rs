@@ -1736,3 +1736,58 @@ fn a_rebased_pull_pushes_a_policy_that_makes_a_teammates_edited_path_exclusive()
         "bob's edit\n"
     );
 }
+
+#[cfg(unix)]
+fn writable(ws: &Path, path: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(ws.join(path))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o222
+        != 0
+}
+
+#[cfg(unix)]
+#[test]
+fn a_push_that_releases_the_lock_on_a_new_exclusive_path_leaves_it_read_only() {
+    let (env, ws) = seeded();
+    std::fs::create_dir_all(ws.join("Content")).unwrap();
+    std::fs::write(ws.join("Content/fresh.uasset"), "x").unwrap();
+    env.ok(&ws, "alice", &["add", "Content/fresh.uasset"]);
+    env.ok(&ws, "alice", &["lock", "Content/fresh.uasset"]);
+    env.ok(&ws, "alice", &["commit", "-m", "fresh"]);
+    assert!(writable(&ws, "Content/fresh.uasset"), "under the lock");
+    env.ok(&ws, "alice", &["push"]);
+    assert!(!env.ok(&ws, "alice", &["locks"]).contains("fresh.uasset"));
+    assert!(!writable(&ws, "Content/fresh.uasset"));
+    assert!(writable(&ws, "Source/a.cpp"), "shared files stay writable");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pushed_policy_that_makes_a_path_exclusive_leaves_it_read_only() {
+    let (env, ws) = seeded();
+    assert!(writable(&ws, "Source/b.cpp"));
+    commit_local(&env, &ws, "alice", ".pyn/pyn.toml", POLICY, "policy");
+    env.ok(&ws, "alice", &["push"]);
+    assert!(
+        !writable(&ws, "Source/b.cpp"),
+        "exclusive now, with no lock"
+    );
+    assert!(writable(&ws, "Source/a.cpp"), "still shared");
+    let status = env.ok(&ws, "alice", &["status"]);
+    let row = status.lines().find(|l| l.contains("Source/b.cpp"));
+    assert!(row.is_none_or(|r| r.starts_with("exclusive")), "{status}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pushed_policy_that_turns_the_read_only_default_off_makes_exclusive_files_writable() {
+    let (env, ws) = seeded();
+    assert!(!writable(&ws, "Content/m.umap"));
+    let policy = "[meta]\ndefault = \"shared\"\nexclusive_read_only = false\n[exclusive]\npaths = [\"Content/\"]\n";
+    commit_local(&env, &ws, "alice", ".pyn/pyn.toml", policy, "policy");
+    env.ok(&ws, "alice", &["push"]);
+    assert!(writable(&ws, "Content/m.umap"));
+}

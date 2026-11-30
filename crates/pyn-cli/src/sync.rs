@@ -554,7 +554,9 @@ pub fn status(
         );
     }
     if crate::json_out::on() {
+        let branch = (!crate::branch::is_detached(Some(ws))).then(|| crate::branch::name(Some(ws)));
         crate::json_out::print(serde_json::json!({
+            "branch": branch,
             "files": json_files,
             "exclusive_read_only": ws.exclusive_read_only(),
             "counts": {
@@ -830,6 +832,28 @@ pub fn after_commit(
     file_mode: api::FileMode,
 ) -> Result<()> {
     after_commits(backend, ws, &[(path, revision, hash, file_mode)])
+}
+
+/// After a push: the pushed paths, and those whose mode the server now reports differently (a pushed policy change),
+/// take the server's mode and lock, and the read-only bit follows them as after an update.
+pub fn after_push(backend: &dyn Backend, ws: &Workspace, pushed: &BTreeSet<&str>) -> Result<()> {
+    let me = backend.whoami()?;
+    let mut state = ws.load_state()?;
+    for entry in backend.list_files()? {
+        let Some(known) = state.get_mut(&entry.path) else {
+            continue;
+        };
+        let mode = mode_name(entry.mode);
+        if known.mode == mode && !pushed.contains(entry.path.as_str()) {
+            continue;
+        }
+        known.mode = mode.to_string();
+        let target = ws.dest(&entry.path)?;
+        if localfile::exists(&target) {
+            set_read_only(&target, wants_read_only(ws, &entry, &me))?;
+        }
+    }
+    ws.save_state(&state)
 }
 
 /// `after_commit` for many paths, reading and writing the workspace state once.

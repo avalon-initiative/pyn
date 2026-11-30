@@ -386,6 +386,9 @@ pub fn branch_command(
 ) -> Result<()> {
     let api = backend.pyn_server("branch")?;
     args.track.refuse_off_git("branch");
+    if crate::json_out::on() {
+        return print_json(api, ws, &args);
+    }
     if let Some(w) = ws
         && let Some(store) = LocalStore::open(w)
     {
@@ -536,6 +539,55 @@ fn list_branches(
         };
         println!("{mark} {shown:<width$}  {id}  {subject}");
     }
+    Ok(())
+}
+
+/// `branch --json`: the list form only, with `ahead` for a local-store branch that follows a server branch.
+fn print_json(api: &Api, ws: Option<&Workspace>, args: &BranchArgs) -> Result<()> {
+    let listing_only = args.names.is_empty()
+        && !(args.delete
+            || args.force_delete
+            || args.rename
+            || args.force_rename
+            || args.copy
+            || args.force_copy
+            || args.force
+            || args.unset_upstream
+            || args.show_current
+            || args.all
+            || args.remotes
+            || args.quiet
+            || args.verbose > 0
+            || args.set_upstream_to.is_some());
+    if !listing_only {
+        crate::usage_error("`pyn branch --json` only lists branches");
+    }
+    let current = ws.filter(|w| !is_detached(Some(w))).map(|w| name(Some(w)));
+    let branches: Vec<serde_json::Value> = match ws.and_then(LocalStore::open) {
+        Some(store) => {
+            let mut out = Vec::new();
+            for (name, tip) in store.heads()? {
+                let ahead = match store.upstream(&name)? {
+                    Some(_) => Some(store.unpublished(&name)?.ahead),
+                    None => None,
+                };
+                let mut entry = serde_json::json!({ "name": name, "head": tip.to_hex() });
+                if let (Some(n), Some(fields)) = (ahead, entry.as_object_mut()) {
+                    fields.insert("ahead".into(), n.into());
+                }
+                out.push(entry);
+            }
+            out
+        }
+        None => {
+            let mut all = branches(api)?;
+            all.sort_by(|a, b| a.name.cmp(&b.name));
+            all.into_iter()
+                .map(|b| serde_json::json!({ "name": b.name, "head": b.commit }))
+                .collect()
+        }
+    };
+    crate::json_out::print(serde_json::json!({ "current": current, "branches": branches }));
     Ok(())
 }
 

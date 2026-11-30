@@ -77,11 +77,12 @@ a folder named after the repository, downloads every file at its head revision (
 you are inside the workspace and take paths relative to your current directory.
 
 - **Read-only exclusive files.** Exclusive files are read-only until you hold the lock. `pyn lock` makes the file
-  writable; `pyn commit` and `pyn unlock` make it read-only again. Shared files are always writable. A repository can turn
+  writable; `pyn commit`, `pyn unlock` and a `pyn push` that releases the lock make it read-only again. Shared files are
+  always writable. A repository can turn
   this default off (`meta.exclusive_read_only = false` in [`pyn.toml`](pyn-toml.md#read-only-default)) and an organization
   can turn it off for its repositories ([organization settings](repositories.md#organization-settings)); the repository's
   setting wins, then the organization's, then on. The client reads the value in force from the server and applies it when it
-  makes or lifts the read-only bit (`pyn update`, `pyn status`, `pyn lock`, `pyn commit`, `pyn unlock`, `pyn switch`, `pyn merge`),
+  makes or lifts the read-only bit (`pyn update`, `pyn status`, `pyn lock`, `pyn commit`, `pyn unlock`, `pyn push`, `pyn switch`, `pyn merge`),
   so changing it makes the next `pyn update` or `pyn status` rewrite the bit on the exclusive files you do not lock. With no
   server to ask, the work tree's own `.pyn/pyn.toml` decides. `pyn status --json` carries it as `exclusive_read_only`. The read-only bit is a
   courtesy and not the guarantee (anyone can `chmod` the file); the server still publishes an exclusive path only for the
@@ -340,7 +341,10 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   and `(deleted)` after the message when the commit removes the path; `--filter` and `-n`/`--limit` apply to them too.
 - `pyn commit <path>` on a file that has not changed since its last revision says `nothing to commit` (exit `1`).
 - `pyn status` shows `local` as the revision of a file only a local commit has added.
-- A file stays writable after a local commit while you still hold its lock; it goes read-only when you unlock.
+- A file stays writable after a local commit while you still hold its lock; it goes read-only when you unlock or when the
+  push that publishes it releases the lock. After a push, the pushed files and any file a pushed policy change made
+  exclusive or shared take the mode the server reports, so an exclusive file without your lock is read-only, as after an
+  update.
 - `pyn branch -v` shows each local branch's tip, and how many commits a branch that follows a server branch has not
   published.
 - Branches are local, as in git ([local branches](#local-branches)); `pyn switch` and `pyn checkout <branch>` leave a branch
