@@ -548,12 +548,14 @@ fn refuse_stale_edits(ws: &Workspace, all: bool) -> Result<()> {
     crate::stale_edit::refuse_commit(ws, paths.iter().map(String::as_str))
 }
 
-/// Stages the changed tracked files (`all`) and the untracked ones before a commit.
+/// Stages the changed tracked files (`all`) and the untracked ones before a commit, once no exclusive copy among them
+/// or the staged ones builds on an older revision than the local branch has.
 fn stage_for_commit(
     backend: &dyn Backend,
     ws: &Workspace,
     (all, untracked): (bool, bool),
 ) -> Result<()> {
+    crate::edit_base::refuse_commit(backend, ws, all)?;
     if all || untracked {
         let args = AddArgs {
             paths: if untracked {

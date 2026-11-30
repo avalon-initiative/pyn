@@ -24,6 +24,7 @@ mod diff_opts;
 mod diff_raw;
 mod diffstat;
 mod dirstat;
+mod edit_base;
 mod ext_diff;
 mod freeze;
 mod git_home;
