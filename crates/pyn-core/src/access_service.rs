@@ -43,6 +43,7 @@ use crate::oidc::{
 };
 use crate::org_settings::OrgSettings;
 use crate::passwords::{InlinePasswords, PasswordWorker};
+use crate::preferences::{Preferences, PreferencesUpdate};
 use crate::profile::{
     Avatar, OrgProfile, OrgProfileFields, OwnerProfile, Profile, ProfileFields, ProfileVisibility,
 };
@@ -737,6 +738,16 @@ pub trait AccessStore: Send + Sync {
         user: &UserId,
         address: Option<&str>,
     ) -> Result<CommitEmailChange>;
+
+    /// The account's preferences, defaults for those it never set; `None` for no user account.
+    async fn preferences(&self, user: &UserId) -> Result<Option<Preferences>>;
+
+    /// Applies `update` over the stored preferences in one step and returns the result; `None` for no user account.
+    async fn update_preferences(
+        &self,
+        user: &UserId,
+        update: &PreferencesUpdate,
+    ) -> Result<Option<Preferences>>;
 
     /// The account's second factors, pending ones included, oldest first.
     async fn factors_of(&self, user: &UserId) -> Result<Vec<FactorRecord>>;

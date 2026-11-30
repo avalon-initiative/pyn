@@ -627,6 +627,7 @@ const EXEMPT: &[(&str, &str)] = &[
     ("set_primary_email", "contact details stay manageable"),
     ("delete_email", "contact details stay manageable"),
     ("set_commit_email", "contact details stay manageable"),
+    ("update_preferences", "display choices stay manageable"),
     (
         "rename_account",
         "refused as owner_frozen while frozen (core self_service tests)",

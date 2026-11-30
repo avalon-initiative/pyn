@@ -2,8 +2,9 @@
 
 use chrono::{DateTime, Utc};
 use pyn_core::{
-    AccountEmail, AccountId, CommitEmailChange, CommitEmailChoice, EmailAdd, EmailRemove,
-    EventDraft, PrimaryChange, RenameOutcome, Result, UserId,
+    AccountEmail, AccountId, CommentOrder, CommitEmailChange, CommitEmailChoice, EmailAdd,
+    EmailRemove, EventDraft, Preferences, PreferencesUpdate, PrimaryChange, RenameOutcome, Result,
+    UserId,
 };
 use sqlx::Row;
 
@@ -263,6 +264,32 @@ impl PgMetadataStore {
         Ok(CommitEmailChange::Changed)
     }
 
+    pub(crate) async fn preferences_of(&self, user: &UserId) -> Result<Option<Preferences>> {
+        let row = sqlx::query("SELECT comment_order FROM users WHERE id = $1 AND kind = 'user'")
+            .bind(user.as_str())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db)?;
+        row.map(|r| preferences_from(&r)).transpose()
+    }
+
+    pub(crate) async fn update_preferences_row(
+        &self,
+        user: &UserId,
+        update: &PreferencesUpdate,
+    ) -> Result<Option<Preferences>> {
+        let row = sqlx::query(
+            "UPDATE users SET comment_order = COALESCE($2, comment_order)
+              WHERE id = $1 AND kind = 'user' RETURNING comment_order",
+        )
+        .bind(user.as_str())
+        .bind(update.comment_order.map(CommentOrder::as_str))
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)?;
+        row.map(|r| preferences_from(&r)).transpose()
+    }
+
     pub(crate) async fn remove_email_row(
         &self,
         user: &UserId,
@@ -516,4 +543,14 @@ impl PgMetadataStore {
         tx.commit().await.map_err(db)?;
         Ok(moved.into_iter().map(|(id, _)| id).collect())
     }
+}
+
+fn preferences_from(row: &sqlx::postgres::PgRow) -> Result<Preferences> {
+    Ok(Preferences {
+        comment_order: row
+            .get::<Option<String>, _>("comment_order")
+            .map(|s| CommentOrder::parse(&s))
+            .transpose()?
+            .unwrap_or_default(),
+    })
 }

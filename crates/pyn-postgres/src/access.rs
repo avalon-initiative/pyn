@@ -16,12 +16,12 @@ use pyn_core::{
     InvitationGrant, InviteId, InviteRecord, Limits, LimitsChange, LimitsEvent, MemberCreation,
     NameReservation, NewAccount, NewAnnouncement, NewExternalAccount, NewSecret, OVERFLOW_ROUTE,
     OidcFlow, OrgDeleteMark, OrgInvitation, OrgMemberChange, OrgProfile, OrgProfileFields, OrgRole,
-    OrgSettings, OwnerProfile, Permission, PrimaryChange, Profile, ProfileFields,
-    ProfileVisibility, PynError, RateLimitStore, RateState, ReachNote, RegistrationMode,
-    RenameOutcome, RepoAccess, RepoId, RepoPolicy, Result, Role, RoleDefinitions, ServerInvitation,
-    ServerSettings, ServiceCredentialRecord, ServiceScope, SessionRecord, SignupStage,
-    SshKeyRecord, SubjectKind, TeamId, TeamRecord, TokenId, TokenRecord, TokenResource, UserId,
-    VerificationRecord, WatchLevel,
+    OrgSettings, OwnerProfile, Permission, Preferences, PreferencesUpdate, PrimaryChange, Profile,
+    ProfileFields, ProfileVisibility, PynError, RateLimitStore, RateState, ReachNote,
+    RegistrationMode, RenameOutcome, RepoAccess, RepoId, RepoPolicy, Result, Role, RoleDefinitions,
+    ServerInvitation, ServerSettings, ServiceCredentialRecord, ServiceScope, SessionRecord,
+    SignupStage, SshKeyRecord, SubjectKind, TeamId, TeamRecord, TokenId, TokenRecord,
+    TokenResource, UserId, VerificationRecord, WatchLevel,
 };
 use pyn_core::{Notification, OutboxEvent};
 use sqlx::postgres::PgRow;
@@ -2528,6 +2528,18 @@ impl AccessStore for PgMetadataStore {
         address: Option<&str>,
     ) -> Result<CommitEmailChange> {
         self.set_commit_email_row(user, address).await
+    }
+
+    async fn preferences(&self, user: &UserId) -> Result<Option<Preferences>> {
+        self.preferences_of(user).await
+    }
+
+    async fn update_preferences(
+        &self,
+        user: &UserId,
+        update: &PreferencesUpdate,
+    ) -> Result<Option<Preferences>> {
+        self.update_preferences_row(user, update).await
     }
 
     async fn rename_account(

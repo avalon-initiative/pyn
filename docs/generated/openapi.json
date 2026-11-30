@@ -4647,6 +4647,66 @@
         "x-pyn-reach": "full_scope"
       }
     },
+    "/v1/me/preferences": {
+      "get": {
+        "tags": [
+          "self_service_api"
+        ],
+        "operationId": "get_preferences",
+        "responses": {
+          "200": {
+            "description": "the caller's preferences, defaults for those never set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Preferences"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "full_scope"
+      },
+      "patch": {
+        "tags": [
+          "self_service_api"
+        ],
+        "operationId": "update_preferences",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdatePreferencesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "the preferences as they now stand; absent fields kept",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Preferences"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "invalid_request: an unknown preference or value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "full_scope"
+      }
+    },
     "/v1/me/profile": {
       "put": {
         "tags": [
@@ -18012,6 +18072,14 @@
           }
         }
       },
+      "CommentOrder": {
+        "type": "string",
+        "description": "The order a pull request's conversation lists its comments in.",
+        "enum": [
+          "oldest_first",
+          "newest_first"
+        ]
+      },
       "CommentPullRequest": {
         "type": "object",
         "required": [
@@ -21946,6 +22014,18 @@
           "file",
           "initial"
         ]
+      },
+      "Preferences": {
+        "type": "object",
+        "description": "The account's preferences, each at its default until the account sets it. Only the account's owner sees these.",
+        "required": [
+          "comment_order"
+        ],
+        "properties": {
+          "comment_order": {
+            "$ref": "#/components/schemas/CommentOrder"
+          }
+        }
       },
       "Profile": {
         "type": "object",
@@ -25886,6 +25966,23 @@
             "description": "http or https only, at most 200 characters, no user name or password."
           }
         }
+      },
+      "UpdatePreferencesRequest": {
+        "type": "object",
+        "description": "A partial change to the preferences: a field that is present replaces that preference, an absent one keeps it.\nUnknown fields and values are refused.",
+        "properties": {
+          "comment_order": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CommentOrder"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "UpdateProfileRequest": {
         "type": "object",

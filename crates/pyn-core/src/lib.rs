@@ -41,6 +41,7 @@ pub mod object;
 pub mod oidc;
 pub mod org_settings;
 pub mod passwords;
+pub mod preferences;
 pub mod profile;
 pub mod profiles;
 pub mod pull;
@@ -154,6 +155,7 @@ pub use oidc::{
 };
 pub use org_settings::{OrgSettings, ReadOnlyDefault, ReadOnlySource};
 pub use passwords::{InlinePasswords, PasswordWorker};
+pub use preferences::{CommentOrder, Preferences, PreferencesUpdate};
 pub use profile::{
     Avatar, ImageKind, OrgProfile, OrgProfileFields, OwnerProfile, Profile, ProfileFields,
     ProfileVisibility,

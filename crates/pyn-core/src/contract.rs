@@ -10195,6 +10195,7 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; added_addresses_are_unique_pending_until_verified_and_the_primary_must_be_verified);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; removing_an_address_promotes_a_verified_one_and_can_keep_the_last);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; the_commit_email_is_a_verified_address_of_the_account_or_private);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; preferences_default_merge_and_follow_a_rename);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_rename_moves_what_names_the_account_and_refuses_a_taken_name);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; name_spans_resolve_an_author_to_the_accounts_current_name);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; an_owner_freezes_with_a_reason_and_time_and_unfreezes);
