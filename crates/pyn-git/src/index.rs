@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use pyn_object::{Algorithm, ObjectId};
 
 use crate::error::{Error, Result, corrupt, invalid, io_at};
-use crate::util::checksum;
+use crate::util::{be32, checksum, low_byte};
 
 const FLAG_ASSUME_VALID: u16 = 0x8000;
 const FLAG_EXTENDED: u16 = 0x4000;
@@ -18,6 +18,13 @@ const EXT_INTENT_TO_ADD: u16 = 0x2000;
 pub struct Timestamp {
     pub seconds: u32,
     pub nanos: u32,
+}
+
+/// The low 32 bits of a stat field, which is all the index keeps (as git does). Signed fields go through
+/// `cast_unsigned` first, matching C's conversion.
+pub fn stat_word(value: u64) -> u32 {
+    let [a, b, c, d, ..] = value.to_le_bytes();
+    u32::from_le_bytes([a, b, c, d])
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,26 +80,32 @@ fn cache_tree_ids(algorithm: Algorithm, mut data: &[u8]) -> Vec<ObjectId> {
         let Some(nul) = data.iter().position(|b| *b == 0) else {
             break;
         };
-        let rest = &data[nul + 1..];
-        let Some(nl) = rest.iter().position(|b| *b == b'\n') else {
+        let Some(rest) = data.get(nul + 1..) else {
             break;
         };
-        let Some(count) = std::str::from_utf8(&rest[..nl])
+        let Some((line, after)) = rest
+            .iter()
+            .position(|b| *b == b'\n')
+            .and_then(|nl| rest.split_at_checked(nl))
+        else {
+            break;
+        };
+        let Some(count) = std::str::from_utf8(line)
             .ok()
             .and_then(|l| l.split_once(' '))
             .and_then(|(c, _)| c.parse::<i64>().ok())
         else {
             break;
         };
-        data = &rest[nl + 1..];
+        data = after.get(1..).unwrap_or_default();
         if count >= 0 {
-            let Some(raw) = data.get(..hl) else {
+            let Some((raw, after)) = data.split_at_checked(hl) else {
                 break;
             };
             if let Ok(id) = ObjectId::from_bytes(algorithm, raw) {
                 out.push(id);
             }
-            data = &data[hl..];
+            data = after;
         }
     }
     out
@@ -133,18 +146,25 @@ impl Index {
         if bytes.len() < 12 + hl {
             return Err(corrupt("index", "truncated"));
         }
-        let (body, trailer) = bytes.split_at(bytes.len() - hl);
+        let (body, trailer) = bytes
+            .split_at_checked(bytes.len() - hl)
+            .ok_or_else(|| corrupt("index", "truncated"))?;
         if checksum(algorithm, body) != trailer {
             return Err(Error::Checksum { what: "index" });
         }
-        if &body[..4] != b"DIRC" {
+        let Some((b"DIRC", header)) = body.split_first_chunk::<4>() else {
             return Err(corrupt("index", "bad signature"));
-        }
-        let version = be32(&body[4..]);
+        };
+        let (version, count) = match header.first_chunk::<8>() {
+            Some([v0, v1, v2, v3, c0, c1, c2, c3]) => (
+                u32::from_be_bytes([*v0, *v1, *v2, *v3]),
+                u32::from_be_bytes([*c0, *c1, *c2, *c3]) as usize,
+            ),
+            None => return Err(corrupt("index", "truncated")),
+        };
         if !(2..=4).contains(&version) {
             return Err(Error::Unsupported(format!("index version {version}")));
         }
-        let count = be32(&body[8..]) as usize;
         let mut pos = 12;
         let mut entries: Vec<IndexEntry> = Vec::with_capacity(count.min(1 << 20));
         for _ in 0..count {
@@ -155,22 +175,25 @@ impl Index {
         }
         let mut trees = Vec::new();
         while pos < body.len() {
-            let head = body
+            let Some((signature, size)) = body
                 .get(pos..pos + 8)
-                .ok_or_else(|| corrupt("index", "truncated extension header"))?;
-            let len = be32(&head[4..]) as usize;
-            if !head[0].is_ascii_uppercase() {
+                .and_then(|h| h.split_first_chunk::<4>())
+            else {
+                return Err(corrupt("index", "truncated extension header"));
+            };
+            let len = be32(size).ok_or_else(|| corrupt("index", "truncated extension header"))?;
+            if !signature[0].is_ascii_uppercase() {
                 return Err(Error::Unsupported(format!(
                     "required index extension {:?}",
-                    String::from_utf8_lossy(&head[..4])
+                    String::from_utf8_lossy(signature)
                 )));
             }
             let end = pos
-                .checked_add(8 + len)
+                .checked_add(8 + len as usize)
                 .filter(|e| *e <= body.len())
                 .ok_or_else(|| corrupt("index", "extension runs past the end"))?;
-            if &head[..4] == b"TREE" {
-                trees = cache_tree_ids(algorithm, &body[pos + 8..end]);
+            if signature == b"TREE" {
+                trees = cache_tree_ids(algorithm, body.get(pos + 8..end).unwrap_or_default());
             }
             pos = end;
         }
@@ -190,7 +213,7 @@ impl Index {
         sorted.sort_by(|a, b| (&a.path, a.stage).cmp(&(&b.path, b.stage)));
         if sorted
             .windows(2)
-            .any(|w| w[0].path == w[1].path && w[0].stage == w[1].stage)
+            .any(|w| matches!(w, [a, b] if a.path == b.path && a.stage == b.stage))
         {
             return Err(invalid("index", "duplicate path and stage"));
         }
@@ -224,8 +247,9 @@ impl Index {
             }
             out.extend_from_slice(e.id.as_bytes());
             let extended = version >= 3 && e.needs_extended();
-            let mut flags =
-                u16::from(e.stage) << FLAG_STAGE_SHIFT | (e.path.len().min(0xfff) as u16);
+            let name_len =
+                u16::try_from(e.path.len()).map_or(FLAG_NAME_MASK, |n| n.min(FLAG_NAME_MASK));
+            let mut flags = u16::from(e.stage) << FLAG_STAGE_SHIFT | name_len;
             if e.assume_valid {
                 flags |= FLAG_ASSUME_VALID;
             }
@@ -246,7 +270,7 @@ impl Index {
             if version == 4 {
                 let common = prev.iter().zip(&e.path).take_while(|(a, b)| a == b).count();
                 write_offset_varint(&mut out, (prev.len() - common) as u64);
-                out.extend_from_slice(&e.path[common..]);
+                out.extend_from_slice(e.path.get(common..).unwrap_or_default());
                 out.push(0);
                 prev = &e.path;
             } else {
@@ -291,39 +315,60 @@ fn parse_entry(
     let hl = algorithm.digest_len();
     let trunc = || corrupt("index", "truncated entry");
     let fixed = body.get(start..start + 40 + hl + 2).ok_or_else(trunc)?;
-    let word = |i: usize| be32(&fixed[i * 4..]);
-    let id = ObjectId::from_bytes(algorithm, &fixed[40..40 + hl])?;
-    let flags = u16::from_be_bytes([fixed[40 + hl], fixed[41 + hl]]);
+    let (stat, rest) = fixed.split_first_chunk::<40>().ok_or_else(trunc)?;
+    let (raw_id, flag_bytes) = rest.split_at_checked(hl).ok_or_else(trunc)?;
+    let mut words = [0u32; 10];
+    for (w, b) in words.iter_mut().zip(stat.as_chunks::<4>().0) {
+        *w = u32::from_be_bytes(*b);
+    }
+    let [
+        ctime,
+        ctime_ns,
+        mtime,
+        mtime_ns,
+        dev,
+        ino,
+        mode,
+        uid,
+        gid,
+        size,
+    ] = words;
+    let id = ObjectId::from_bytes(algorithm, raw_id)?;
+    let flags = u16::from_be_bytes(*flag_bytes.first_chunk::<2>().ok_or_else(trunc)?);
     let mut pos = start + 40 + hl + 2;
     let mut ext = 0;
     if flags & FLAG_EXTENDED != 0 {
         if version < 3 {
             return Err(corrupt("index", "extended flags in a version 2 index"));
         }
-        let b = body.get(pos..pos + 2).ok_or_else(trunc)?;
-        ext = u16::from_be_bytes([b[0], b[1]]);
+        let b = body
+            .get(pos..)
+            .and_then(|b| b.first_chunk::<2>())
+            .ok_or_else(trunc)?;
+        ext = u16::from_be_bytes(*b);
         pos += 2;
     }
 
     let path;
     if version == 4 {
-        let (strip, used) = read_offset_varint(&body[pos..])?;
+        let (strip, used) = read_offset_varint(body.get(pos..).ok_or_else(trunc)?)?;
         pos += used;
         let prev = prev.unwrap_or(&[]);
-        let keep = prev
-            .len()
-            .checked_sub(usize::try_from(strip).map_err(|_| trunc())?)
+        let kept = usize::try_from(strip)
+            .ok()
+            .and_then(|strip| prev.get(..prev.len().checked_sub(strip)?))
             .ok_or_else(|| corrupt("index", "path prefix longer than the previous path"))?;
-        let nul = body[pos..].iter().position(|b| *b == 0).ok_or_else(trunc)?;
-        path = [&prev[..keep], &body[pos..pos + nul]].concat();
-        pos += nul + 1;
+        let name = nul_terminated(body, pos).ok_or_else(trunc)?;
+        path = [kept, name].concat();
+        pos += name.len() + 1;
     } else {
         let declared = usize::from(flags & FLAG_NAME_MASK);
-        let nul = body[pos..].iter().position(|b| *b == 0).ok_or_else(trunc)?;
+        let name = nul_terminated(body, pos).ok_or_else(trunc)?;
+        let nul = name.len();
         if declared < 0xfff && declared != nul {
             return Err(corrupt("index", "path length differs from its flags"));
         }
-        path = body[pos..pos + nul].to_vec();
+        path = name.to_vec();
         let len = pos + nul - start;
         pos = start + (len + 8) / 8 * 8;
         if pos > body.len() {
@@ -336,21 +381,21 @@ fn parse_entry(
     Ok((
         IndexEntry {
             ctime: Timestamp {
-                seconds: word(0),
-                nanos: word(1),
+                seconds: ctime,
+                nanos: ctime_ns,
             },
             mtime: Timestamp {
-                seconds: word(2),
-                nanos: word(3),
+                seconds: mtime,
+                nanos: mtime_ns,
             },
-            dev: word(4),
-            ino: word(5),
-            mode: word(6),
-            uid: word(7),
-            gid: word(8),
-            size: word(9),
+            dev,
+            ino,
+            mode,
+            uid,
+            gid,
+            size,
             id,
-            stage: ((flags >> FLAG_STAGE_SHIFT) & 3) as u8,
+            stage: low_byte(u64::from((flags >> FLAG_STAGE_SHIFT) & 3)),
             assume_valid: flags & FLAG_ASSUME_VALID != 0,
             skip_worktree: ext & EXT_SKIP_WORKTREE != 0,
             intent_to_add: ext & EXT_INTENT_TO_ADD != 0,
@@ -379,22 +424,21 @@ fn read_offset_varint(data: &[u8]) -> Result<(u64, usize)> {
     Ok((value, i))
 }
 
+/// The bytes from `pos` up to the next NUL, if there is one.
+fn nul_terminated(body: &[u8], pos: usize) -> Option<&[u8]> {
+    let rest = body.get(pos..)?;
+    rest.get(..rest.iter().position(|b| *b == 0)?)
+}
+
 fn write_offset_varint(out: &mut Vec<u8>, mut value: u64) {
-    let mut buf = [0u8; 10];
-    let mut pos = buf.len() - 1;
-    buf[pos] = (value & 0x7f) as u8;
+    let mut groups = vec![low_byte(value & 0x7f)];
     value >>= 7;
     while value != 0 {
         value -= 1;
-        pos -= 1;
-        buf[pos] = 0x80 | (value & 0x7f) as u8;
+        groups.push(0x80 | low_byte(value & 0x7f));
         value >>= 7;
     }
-    out.extend_from_slice(&buf[pos..]);
-}
-
-fn be32(b: &[u8]) -> u32 {
-    u32::from_be_bytes(b[..4].try_into().unwrap())
+    out.extend(groups.iter().rev());
 }
 
 #[cfg(test)]
@@ -418,5 +462,39 @@ mod tests {
             write_offset_varint(&mut b, v);
             assert_eq!(read_offset_varint(&b).unwrap(), (v, b.len()), "{v}");
         }
+    }
+
+    #[test]
+    fn every_truncated_body_with_a_valid_checksum_fails_cleanly() {
+        let id = ObjectId::from_hex(Algorithm::Sha1, &"1".repeat(40)).unwrap();
+        for version in [2, 3, 4] {
+            let mut index = Index::new(version);
+            for path in ["a", "dir/b", "dir/c\u{e9}"] {
+                let mut e = IndexEntry::new(path, 0o100644, id);
+                e.skip_worktree = path == "a";
+                index.entries.push(e);
+            }
+            let bytes = index.encode(Algorithm::Sha1).unwrap();
+            let body = &bytes[..bytes.len() - 20];
+            for n in 0..body.len() {
+                let mut cut = body[..n].to_vec();
+                let sum = checksum(Algorithm::Sha1, &cut);
+                cut.extend(sum);
+                assert!(
+                    Index::parse(&cut, Algorithm::Sha1).is_err(),
+                    "v{version} cut at {n}"
+                );
+            }
+            assert_eq!(
+                Index::parse(&bytes, Algorithm::Sha1).unwrap().entries.len(),
+                3
+            );
+        }
+    }
+
+    #[test]
+    fn stat_words_keep_the_low_bits() {
+        assert_eq!(stat_word(0x1_2345_6789), 0x2345_6789);
+        assert_eq!(stat_word((-1i64).cast_unsigned()), u32::MAX);
     }
 }

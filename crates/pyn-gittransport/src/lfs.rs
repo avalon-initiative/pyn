@@ -421,27 +421,31 @@ impl Client {
         let mut failures = Vec::new();
         for chunk in unique(objects).chunks(BATCH_SIZE) {
             let (_, entries) = self.batch("download", chunk)?;
-            let mut outcomes: Vec<Option<Error>> = chunk.iter().map(|_| None).collect();
+            let mut outcomes: Vec<Option<Error>> = Vec::with_capacity(chunk.len());
             let mut jobs = Vec::new();
             for (i, object) in chunk.iter().enumerate() {
-                match entries.iter().find(|e| e.oid == object.oid) {
-                    None => outcomes[i] = Some(lfs("the LFS server did not answer for it")),
+                outcomes.push(match entries.iter().find(|e| e.oid == object.oid) {
+                    None => Some(lfs("the LFS server did not answer for it")),
                     Some(e) => match (&e.error, e.actions.get("download")) {
-                        (Some(err), _) => outcomes[i] = Some(object_error(err)),
-                        (None, None) => {
-                            outcomes[i] = Some(lfs("the LFS server offers no download for it"));
+                        (Some(err), _) => Some(object_error(err)),
+                        (None, None) => Some(lfs("the LFS server offers no download for it")),
+                        (None, Some(action)) => {
+                            jobs.push((i, object, action));
+                            None
                         }
-                        (None, Some(action)) => jobs.push((i, object, action)),
                     },
-                }
+                });
             }
             pool(
                 &jobs,
                 self.concurrency,
                 &|(_, object, action)| self.fetch_one(object, action, tmp),
                 |n, fetched| {
-                    let (i, object, _) = jobs[n];
-                    outcomes[i] = fetched.and_then(|path| install(object, &path)).err();
+                    if let Some(&(i, object, _)) = jobs.get(n)
+                        && let Some(slot) = outcomes.get_mut(i)
+                    {
+                        *slot = fetched.and_then(|path| install(object, &path)).err();
+                    }
                 },
             );
             for (object, outcome) in chunk.iter().zip(outcomes) {
@@ -505,18 +509,21 @@ impl Client {
         let (mut failures, mut sent) = (Vec::new(), 0);
         for chunk in unique(objects).chunks(BATCH_SIZE) {
             let (transfer, entries) = self.batch("upload", chunk)?;
-            let mut outcomes: Vec<Option<Error>> = chunk.iter().map(|_| None).collect();
+            let mut outcomes: Vec<Option<Error>> = Vec::with_capacity(chunk.len());
             let mut jobs = Vec::new();
             for (i, object) in chunk.iter().enumerate() {
                 let Some(entry) = entries.iter().find(|e| e.oid == object.oid) else {
-                    outcomes[i] = Some(lfs("the LFS server did not answer for it"));
+                    outcomes.push(Some(lfs("the LFS server did not answer for it")));
                     continue;
                 };
                 if let Some(err) = &entry.error {
-                    outcomes[i] = Some(object_error(err));
-                } else if let Some(put) = entry.actions.get("upload") {
+                    outcomes.push(Some(object_error(err)));
+                    continue;
+                }
+                if let Some(put) = entry.actions.get("upload") {
                     jobs.push((i, object, put, entry.actions.get("verify")));
                 }
+                outcomes.push(None);
             }
             pool(
                 &jobs,
@@ -534,7 +541,11 @@ impl Client {
                 |n, put| {
                     match put {
                         Ok(()) => sent += 1,
-                        Err(e) => outcomes[jobs[n].0] = Some(e),
+                        Err(e) => {
+                            if let Some(slot) = jobs.get(n).and_then(|j| outcomes.get_mut(j.0)) {
+                                *slot = Some(e);
+                            }
+                        }
                     };
                 },
             );
@@ -745,7 +756,10 @@ fn verify(path: &Path, object: &Object) -> Result<bool> {
         if n == 0 {
             break;
         }
-        hash.update(&buf[..n]);
+        hash.update(
+            buf.get(..n)
+                .ok_or_else(|| lfs("a read overran its buffer"))?,
+        );
         len += n as u64;
     }
     let hex: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
@@ -763,7 +777,7 @@ fn object_error(e: &ObjectError) -> Error {
 pub(crate) fn status_error(code: u16, body: &str, what: &str) -> Error {
     let message = serde_json::from_str::<serde_json::Value>(body)
         .ok()
-        .and_then(|v| v["message"].as_str().map(str::to_owned))
+        .and_then(|v| v.get("message")?.as_str().map(str::to_owned))
         .map(|m| format!(": {}", redact_text(&m)))
         .unwrap_or_default();
     lfs(match code {

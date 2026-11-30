@@ -184,24 +184,24 @@ fn scp_split(s: &str) -> Option<(&str, &str)> {
 pub(crate) fn decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%'
-            && i + 2 < b.len()
-            && let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2]))
+    let mut rest = b;
+    while let Some((&c, tail)) = rest.split_first() {
+        if c == b'%'
+            && let Some((&[hi, lo], after)) = tail.split_first_chunk::<2>()
+            && let (Some(h), Some(l)) = (hex(hi), hex(lo))
         {
             out.push(h << 4 | l);
-            i += 3;
+            rest = after;
             continue;
         }
-        out.push(b[i]);
-        i += 1;
+        out.push(c);
+        rest = tail;
     }
     String::from_utf8_lossy(&out).into_owned()
 }
 
 fn hex(c: u8) -> Option<u8> {
-    (c as char).to_digit(16).map(|d| d as u8)
+    (c as char).to_digit(16).and_then(|d| u8::try_from(d).ok())
 }
 
 /// Replaces the credentials of every `scheme://userinfo@` in `text`, for messages that may quote a URL.
@@ -531,5 +531,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(scoped_value(&config, "http", "proxy", &url), Some("p2"));
+    }
+
+    #[test]
+    fn every_prefix_of_an_escaped_path_decodes() {
+        let s = "a%2Fb%zz%4";
+        for n in 0..=s.len() {
+            let _ = decode(&s[..n]);
+        }
+        assert_eq!(decode(s), "a/b%zz%4");
     }
 }

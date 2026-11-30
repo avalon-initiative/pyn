@@ -76,7 +76,7 @@ pub fn parse_grant(json: &[u8], now: SystemTime) -> Result<Grant> {
 fn parse_rfc3339(s: &str) -> Option<SystemTime> {
     let b = s.as_bytes();
     let num = |from: usize, to: usize| -> Option<i64> { s.get(from..to)?.parse().ok() };
-    if b.len() < 20 || !matches!(b[10], b'T' | b't' | b' ') {
+    if b.len() < 20 || !matches!(b.get(10), Some(b'T' | b't' | b' ')) {
         return None;
     }
     let (y, mo, d, h, mi, sec) = (
@@ -88,9 +88,9 @@ fn parse_rfc3339(s: &str) -> Option<SystemTime> {
         num(17, 19)?,
     );
     let mut i = 19;
-    if b[i] == b'.' {
+    if b.get(i) == Some(&b'.') {
         i += 1;
-        while i < b.len() && b[i].is_ascii_digit() {
+        while b.get(i).is_some_and(u8::is_ascii_digit) {
             i += 1;
         }
     }
@@ -447,5 +447,15 @@ mod tests {
             .unwrap();
         assert_eq!(g.expires, Some(T0 + Duration::from_secs(1300)));
         assert_eq!(calls.len(), 1);
+    }
+
+    #[test]
+    fn every_prefix_of_a_timestamp_parses_without_panicking() {
+        for s in ["2026-11-29T10:11:12.123+01:30", "2026-11-29t10:11:12Z"] {
+            for n in 0..s.len() {
+                assert_eq!(parse_rfc3339(&s[..n]), None, "{}", &s[..n]);
+            }
+            assert!(parse_rfc3339(s).is_some());
+        }
     }
 }

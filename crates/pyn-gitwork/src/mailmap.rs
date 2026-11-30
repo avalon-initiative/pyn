@@ -37,24 +37,21 @@ fn trim(text: &[u8]) -> &[u8] {
         .iter()
         .rposition(|b| !is_space(*b))
         .map_or(start, |e| e + 1);
-    &text[start..end]
+    text.get(start..end).unwrap_or_default()
 }
 
 /// The trimmed name before the first `<`, the email up to the next `>`, and the text after it.
 type Part<'a> = (Option<&'a [u8]>, &'a [u8], &'a [u8]);
 
 fn part(buf: &[u8], allow_empty_email: bool) -> Option<Part<'_>> {
-    let left = buf.iter().position(|b| *b == b'<')?;
-    let right = left + 1 + buf[left + 1..].iter().position(|b| *b == b'>')?;
-    if !allow_empty_email && left + 1 == right {
+    let (name, rest) = buf.split_at_checked(buf.iter().position(|b| *b == b'<')?)?;
+    let rest = rest.get(1..)?;
+    let (email, after) = rest.split_at_checked(rest.iter().position(|b| *b == b'>')?)?;
+    if !allow_empty_email && email.is_empty() {
         return None;
     }
-    let name = trim(&buf[..left]);
-    Some((
-        (!name.is_empty()).then_some(name),
-        &buf[left + 1..right],
-        &buf[right + 1..],
-    ))
+    let name = trim(name);
+    Some(((!name.is_empty()).then_some(name), email, after.get(1..)?))
 }
 
 impl Mailmap {
@@ -204,5 +201,20 @@ mod tests {
     fn an_empty_commit_email_can_be_mapped() {
         let m = from("Fixed <f@x> <>\n");
         assert_eq!(mapped(&m, "N", ""), "Fixed <f@x>");
+    }
+
+    #[test]
+    fn every_prefix_parses_without_panicking() {
+        let text =
+            "Proper Name <proper@e.x> Commit Name <commit@e.x>\n<p@e.x> <>\n# c\nN\u{e9} <n@e.x>\n";
+        for n in 0..=text.len() {
+            let mut m = Mailmap::new();
+            m.parse(&text.as_bytes()[..n]);
+            let _ = m.map(b"Commit Name", b"commit@e.x");
+        }
+        assert_eq!(
+            mapped(&from(text), "Commit Name", "commit@e.x"),
+            "Proper Name <proper@e.x>"
+        );
     }
 }

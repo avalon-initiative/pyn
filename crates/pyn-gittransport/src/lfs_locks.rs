@@ -64,8 +64,8 @@ struct Conflict {
 }
 
 fn with_ref(mut body: serde_json::Value, refname: Option<&str>) -> serde_json::Value {
-    if let Some(name) = refname {
-        body["ref"] = serde_json::json!({ "name": name });
+    if let (Some(name), Some(o)) = (refname, body.as_object_mut()) {
+        o.insert("ref".into(), serde_json::json!({ "name": name }));
     }
     body
 }
@@ -165,8 +165,8 @@ impl Client {
         let (mut out, mut cursor) = (Verified::default(), None::<String>);
         for _ in 0..MAX_PAGES {
             let mut body = with_ref(serde_json::json!({}), refname);
-            if let Some(c) = &cursor {
-                body["cursor"] = serde_json::json!(c);
+            if let (Some(c), Some(o)) = (&cursor, body.as_object_mut()) {
+                o.insert("cursor".into(), serde_json::json!(c));
             }
             let (code, text) = self.locks_call(&url, Some(body.to_string()))?;
             match code {

@@ -103,7 +103,11 @@ impl Repo {
 
     /// Makes `--ignore-submodules=<when>` win over every configured setting for this repository's inspections.
     pub fn force_submodule_ignore(&self, when: &str) -> Result<()> {
-        *self.ignore_override.lock().expect("ignore override lock") = Some(parse_ignore(when)?);
+        let parsed = parse_ignore(when)?;
+        *self
+            .ignore_override
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(parsed);
         Ok(())
     }
 
@@ -158,52 +162,52 @@ pub struct Submodules<'a> {
 
 impl Submodules<'_> {
     fn config(&self) -> Result<&SubmoduleConfig> {
-        if self.config.get().is_none() {
-            let modules = self.repo.gitmodules()?;
-            let mut config = SubmoduleConfig {
-                default: self
-                    .repo
-                    .config()
-                    .get("diff.ignoresubmodules")
-                    .map(str::to_owned),
-                ..SubmoduleConfig::default()
-            };
-            for e in modules.entries() {
-                let Some(name) = e.subsection.as_ref().filter(|_| e.section == "submodule") else {
-                    continue;
-                };
-                match e.key.as_str() {
-                    "path" => {
-                        if let Some(path) = &e.value {
-                            config.paths.insert(path.as_bytes().to_vec(), name.clone());
-                        }
-                    }
-                    "ignore" => {
-                        let value = e.value.as_deref().unwrap_or("");
-                        if parse_ignore(value).is_ok() {
-                            config.ignores.insert(name.clone(), value.to_owned());
-                        } else {
-                            eprintln!(
-                                "warning: Invalid parameter '{value}' for config option 'submodule.{name}.ignore'"
-                            );
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            for e in self.repo.config().entries() {
-                if e.section == "submodule"
-                    && e.key == "ignore"
-                    && let Some(name) = &e.subsection
-                {
-                    config
-                        .ignores
-                        .insert(name.clone(), e.value.clone().unwrap_or_default());
-                }
-            }
-            let _ = self.config.set(config);
+        if let Some(config) = self.config.get() {
+            return Ok(config);
         }
-        Ok(self.config.get().expect("submodule settings initialized"))
+        let modules = self.repo.gitmodules()?;
+        let mut config = SubmoduleConfig {
+            default: self
+                .repo
+                .config()
+                .get("diff.ignoresubmodules")
+                .map(str::to_owned),
+            ..SubmoduleConfig::default()
+        };
+        for e in modules.entries() {
+            let Some(name) = e.subsection.as_ref().filter(|_| e.section == "submodule") else {
+                continue;
+            };
+            match e.key.as_str() {
+                "path" => {
+                    if let Some(path) = &e.value {
+                        config.paths.insert(path.as_bytes().to_vec(), name.clone());
+                    }
+                }
+                "ignore" => {
+                    let value = e.value.as_deref().unwrap_or("");
+                    if parse_ignore(value).is_ok() {
+                        config.ignores.insert(name.clone(), value.to_owned());
+                    } else {
+                        eprintln!(
+                            "warning: Invalid parameter '{value}' for config option 'submodule.{name}.ignore'"
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        for e in self.repo.config().entries() {
+            if e.section == "submodule"
+                && e.key == "ignore"
+                && let Some(name) = &e.subsection
+            {
+                config
+                    .ignores
+                    .insert(name.clone(), e.value.clone().unwrap_or_default());
+            }
+        }
+        Ok(self.config.get_or_init(|| config))
     }
 
     pub fn ignore(&self, path: &[u8], default: SubmoduleIgnore) -> Result<SubmoduleIgnore> {
@@ -211,7 +215,7 @@ impl Submodules<'_> {
             .repo
             .ignore_override
             .lock()
-            .expect("ignore override lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
         {
             return Ok(forced);
         }
@@ -267,7 +271,9 @@ impl Submodules<'_> {
             untracked: false,
         };
         if ignore != SubmoduleIgnore::Dirty {
-            if child.dirt.is_none() {
+            let (modified, untracked) = if let Some(dirt) = child.dirt {
+                dirt
+            } else {
                 child.repo.validate_diff_ignore_submodules()?;
                 let (mut modified, mut untracked) = (false, false);
                 for e in child.repo.status()?.entries {
@@ -281,8 +287,8 @@ impl Submodules<'_> {
                 }
                 // Keep untracked dirt until the caller's status/diff policy is applied.
                 child.dirt = Some((modified, untracked));
-            }
-            let (modified, untracked) = child.dirt.expect("child inspected");
+                (modified, untracked)
+            };
             state.modified = modified;
             state.untracked = untracked && ignore != SubmoduleIgnore::Untracked;
         }

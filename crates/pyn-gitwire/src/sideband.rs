@@ -80,9 +80,11 @@ impl<R: Read> Read for SidebandReader<'_, R> {
             return Ok(0);
         }
         loop {
-            if self.pos < self.buf.len() {
-                let n = out.len().min(self.buf.len() - self.pos);
-                out[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
+            if let Some(rest) = self.buf.get(self.pos..).filter(|r| !r.is_empty()) {
+                let n = out.len().min(rest.len());
+                for (o, b) in out.iter_mut().zip(rest) {
+                    *o = *b;
+                }
                 self.pos += n;
                 return Ok(n);
             }

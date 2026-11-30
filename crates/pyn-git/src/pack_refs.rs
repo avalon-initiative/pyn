@@ -142,43 +142,49 @@ impl RefStore {
 
 /// git's `wildmatch` without `WM_PATHNAME`: `*` and `?` match any character, `[...]` a class.
 fn wildmatch(pat: &[u8], text: &[u8]) -> bool {
-    match pat.first() {
-        None => text.is_empty(),
-        Some(b'*') => (0..=text.len()).any(|i| wildmatch(&pat[1..], &text[i..])),
-        Some(b'?') => !text.is_empty() && wildmatch(&pat[1..], &text[1..]),
-        Some(b'[') => {
-            let Some(end) = pat[1..]
+    let Some((&p, rest)) = pat.split_first() else {
+        return text.is_empty();
+    };
+    let first = text.split_first();
+    match p {
+        b'*' => (0..=text.len()).any(|i| text.get(i..).is_some_and(|t| wildmatch(rest, t))),
+        b'?' => first.is_some_and(|(_, t)| wildmatch(rest, t)),
+        b'[' => {
+            let class = rest
                 .iter()
                 .skip(1)
                 .position(|b| *b == b']')
-                .map(|e| e + 2)
-            else {
-                return text.first() == Some(&b'[') && wildmatch(&pat[1..], &text[1..]);
+                .and_then(|e| rest.split_at_checked(e + 1));
+            let Some((set, after)) = class else {
+                return first.is_some_and(|(c, t)| *c == b'[' && wildmatch(rest, t));
             };
-            let Some(c) = text.first() else {
+            let Some((c, t)) = first else {
                 return false;
             };
-            let set = &pat[1..end];
-            let (negate, set) = match set.first() {
-                Some(b'!' | b'^') => (true, &set[1..]),
+            let (negate, mut set) = match set.split_first() {
+                Some((b'!' | b'^', s)) => (true, s),
                 _ => (false, set),
             };
             let mut hit = false;
-            let mut i = 0;
-            while i < set.len() {
-                if i + 2 < set.len() && set[i + 1] == b'-' {
-                    hit |= (set[i]..=set[i + 2]).contains(c);
-                    i += 3;
-                } else {
-                    hit |= set[i] == *c;
-                    i += 1;
+            loop {
+                match set {
+                    [lo, b'-', hi, tail @ ..] => {
+                        hit |= (*lo..=*hi).contains(c);
+                        set = tail;
+                    }
+                    [x, tail @ ..] => {
+                        hit |= x == c;
+                        set = tail;
+                    }
+                    [] => break,
                 }
             }
-            hit != negate && wildmatch(&pat[end + 1..], &text[1..])
+            hit != negate && wildmatch(after.get(1..).unwrap_or_default(), t)
         }
-        Some(b'\\') if pat.len() > 1 => {
-            text.first() == Some(&pat[1]) && wildmatch(&pat[2..], &text[1..])
-        }
-        Some(c) => text.first() == Some(c) && wildmatch(&pat[1..], &text[1..]),
+        b'\\' if !rest.is_empty() => match (rest.split_first(), first) {
+            (Some((e, after)), Some((c, t))) => e == c && wildmatch(after, t),
+            _ => false,
+        },
+        c => first.is_some_and(|(x, t)| *x == c && wildmatch(rest, t)),
     }
 }

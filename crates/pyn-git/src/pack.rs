@@ -33,6 +33,8 @@ pub struct Pack {
     idx_path: PathBuf,
     file: File,
     idx: Vec<u8>,
+    /// The pack's trailing checksum, which the index repeats.
+    checksum: Vec<u8>,
     count: usize,
     pack_len: u64,
     by_offset: std::sync::OnceLock<std::collections::HashMap<u64, usize>>,
@@ -72,14 +74,15 @@ impl Pack {
         if idx.len() < min {
             return Err(corrupt("pack index", "truncated"));
         }
-        if idx[..4] != IDX_MAGIC {
+        let truncated = || corrupt("pack index", "truncated");
+        if idx.first_chunk::<4>() != Some(&IDX_MAGIC) {
             return Err(Error::Unsupported("pack index version 1".into()));
         }
-        let version = be32(&idx[4..]);
+        let version = word(&idx, 4).ok_or_else(truncated)?;
         if version != 2 {
             return Err(Error::Unsupported(format!("pack index version {version}")));
         }
-        let count = be32(&idx[8 + 255 * 4..]) as usize;
+        let count = word(&idx, 8 + 255 * 4).ok_or_else(truncated)? as usize;
         let fixed = min
             .checked_add(
                 count
@@ -92,7 +95,7 @@ impl Pack {
         }
         let mut prev = 0;
         for i in 0..256 {
-            let v = be32(&idx[8 + i * 4..]);
+            let v = word(&idx, 8 + i * 4).ok_or_else(truncated)?;
             if v < prev || v as usize > count {
                 return Err(corrupt("pack index", "fan-out table is not monotonic"));
             }
@@ -103,14 +106,15 @@ impl Pack {
         let pack_len = file.metadata().map_err(io_at(&pack_path))?.len();
         let mut header = [0u8; 12];
         read_exact_at(&file, &mut header, 0, &pack_path)?;
-        if &header[..4] != b"PACK" {
+        let [p, a, c, k, v0, v1, v2, v3, n0, n1, n2, n3] = header;
+        if [p, a, c, k] != *b"PACK" {
             return Err(corrupt("pack", "bad signature"));
         }
-        let pack_version = be32(&header[4..]);
+        let pack_version = u32::from_be_bytes([v0, v1, v2, v3]);
         if pack_version != 2 && pack_version != 3 {
             return Err(Error::Unsupported(format!("pack version {pack_version}")));
         }
-        if be32(&header[8..]) as usize != count {
+        if u32::from_be_bytes([n0, n1, n2, n3]) as usize != count {
             return Err(corrupt("pack", "object count differs from the index"));
         }
         if pack_len < (12 + hl) as u64 {
@@ -118,7 +122,7 @@ impl Pack {
         }
         let mut trailer = vec![0u8; hl];
         read_exact_at(&file, &mut trailer, pack_len - hl as u64, &pack_path)?;
-        if trailer != idx[idx.len() - 2 * hl..idx.len() - hl] {
+        if Some(trailer.as_slice()) != pack_checksum(&idx, hl) {
             return Err(corrupt(
                 "pack",
                 "trailer differs from the index (truncated or replaced)",
@@ -130,6 +134,7 @@ impl Pack {
             idx_path: idx_path.to_path_buf(),
             file,
             idx,
+            checksum: trailer,
             count,
             pack_len,
             by_offset: std::sync::OnceLock::new(),
@@ -160,73 +165,87 @@ impl Pack {
         8 + 256 * 4
     }
 
-    fn id_at(&self, i: usize) -> &[u8] {
-        crate::counters::bump(|c| c.id_accesses += 1);
-        let s = self.ids_start() + i * self.hl();
-        &self.idx[s..s + self.hl()]
+    fn truncated() -> Error {
+        corrupt("pack index", "truncated tables")
     }
 
-    fn crc_at(&self, i: usize) -> u32 {
-        be32(&self.idx[self.ids_start() + self.count * self.hl() + i * 4..])
+    fn id_at(&self, i: usize) -> Result<&[u8]> {
+        crate::counters::bump(|c| c.id_accesses += 1);
+        let s = self.ids_start() + i * self.hl();
+        self.idx.get(s..s + self.hl()).ok_or_else(Self::truncated)
+    }
+
+    fn crc_at(&self, i: usize) -> Result<u32> {
+        word(&self.idx, self.ids_start() + self.count * self.hl() + i * 4)
+            .ok_or_else(Self::truncated)
     }
 
     fn offset_at(&self, i: usize) -> Result<u64> {
         let base = self.ids_start() + self.count * (self.hl() + 4);
-        let raw = be32(&self.idx[base + i * 4..]);
+        let raw = word(&self.idx, base + i * 4).ok_or_else(Self::truncated)?;
         if raw & 0x8000_0000 == 0 {
             return Ok(u64::from(raw));
         }
         let slot = (raw & 0x7fff_ffff) as usize;
         let large = base + self.count * 4 + slot * 8;
-        let end = large + 8;
-        if end > self.idx.len() - 2 * self.hl() {
-            return Err(corrupt("pack index", "large offset out of range"));
-        }
-        Ok(u64::from_be_bytes(self.idx[large..end].try_into().unwrap()))
+        let tables = self.idx.len().saturating_sub(2 * self.hl());
+        self.idx
+            .get(..tables)
+            .and_then(|t| t.get(large..)?.first_chunk::<8>())
+            .map(|b| u64::from_be_bytes(*b))
+            .ok_or_else(|| corrupt("pack index", "large offset out of range"))
+    }
+
+    /// The fan-out range of ids whose first byte is from `lo` to `hi`.
+    fn bucket(&self, lo: u8, hi: u8) -> Result<(usize, usize)> {
+        let begin = match lo.checked_sub(1) {
+            None => 0,
+            Some(before) => {
+                word(&self.idx, 8 + usize::from(before) * 4).ok_or_else(Self::truncated)?
+            }
+        };
+        let end = word(&self.idx, 8 + usize::from(hi) * 4).ok_or_else(Self::truncated)?;
+        Ok((begin as usize, end as usize))
     }
 
     /// Position of `id` in the sorted id table.
-    fn find(&self, id: &ObjectId) -> Option<usize> {
+    fn find(&self, id: &ObjectId) -> Result<Option<usize>> {
         if id.algorithm() != self.algorithm {
-            return None;
+            return Ok(None);
         }
         let want = id.as_bytes();
-        let first = want[0] as usize;
-        let hi = be32(&self.idx[8 + first * 4..]) as usize;
-        let lo = if first == 0 {
-            0
-        } else {
-            be32(&self.idx[8 + (first - 1) * 4..]) as usize
+        let Some(&first) = want.first() else {
+            return Ok(None);
         };
-        let (mut lo, mut hi) = (lo, hi);
+        let (mut lo, mut hi) = self.bucket(first, first)?;
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            match self.id_at(mid).cmp(want) {
+            match self.id_at(mid)?.cmp(want) {
                 std::cmp::Ordering::Less => lo = mid + 1,
                 std::cmp::Ordering::Greater => hi = mid,
-                std::cmp::Ordering::Equal => return Some(mid),
+                std::cmp::Ordering::Equal => return Ok(Some(mid)),
             }
         }
-        None
+        Ok(None)
     }
 
-    /// Extends a minimum of at least two hex digits using neighboring binary ids in the fan-out bucket.
+    /// Extends a minimum of at least two hex digits using neighboring binary ids in the fan-out bucket; a corrupt
+    /// index selects the full hash width.
     pub fn abbreviation_len(&self, id: &ObjectId, minimum: usize) -> usize {
         if id.algorithm() != self.algorithm {
             return minimum;
         }
-        let want = id.as_bytes();
-        let first = want[0] as usize;
-        let begin = if first == 0 {
-            0
-        } else {
-            be32(&self.idx[8 + (first - 1) * 4..]) as usize
-        };
-        let end = be32(&self.idx[8 + first * 4..]) as usize;
+        self.abbreviation_len_checked(id.as_bytes(), minimum)
+            .unwrap_or(2 * self.hl())
+    }
+
+    fn abbreviation_len_checked(&self, want: &[u8], minimum: usize) -> Result<usize> {
+        let first = *want.first().ok_or_else(Self::truncated)?;
+        let (begin, end) = self.bucket(first, first)?;
         let (mut lo, mut hi) = (begin, end);
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            if self.id_at(mid) < want {
+            if self.id_at(mid)? < want {
                 lo = mid + 1;
             } else {
                 hi = mid;
@@ -234,88 +253,88 @@ impl Pack {
         }
         let mut len = minimum;
         if lo > begin {
-            len = len.max(distinguishing_len(want, self.id_at(lo - 1)));
+            len = len.max(distinguishing_len(want, self.id_at(lo - 1)?));
         }
-        let next = lo + usize::from(lo < end && self.id_at(lo) == want);
+        let next = lo + usize::from(lo < end && self.id_at(lo)? == want);
         if next < end {
-            len = len.max(distinguishing_len(want, self.id_at(next)));
+            len = len.max(distinguishing_len(want, self.id_at(next)?));
         }
-        len
+        Ok(len)
     }
 
     /// Ids whose hex starts with `prefix` (lowercase hex, possibly odd length), in id order.
-    pub fn ids_with_prefix(&self, prefix: &str) -> Vec<ObjectId> {
+    pub fn ids_with_prefix(&self, prefix: &str) -> Result<Vec<ObjectId>> {
         let digits: Vec<u8> = prefix.bytes().filter_map(hex_digit).collect();
         if digits.len() != prefix.len() || digits.len() > 2 * self.hl() {
-            return Vec::new();
-        }
-        if digits.is_empty() {
-            return self.ids().collect();
+            return Ok(Vec::new());
         }
         let mut want: Vec<u8> = digits
             .chunks(2)
-            .map(|c| c[0] << 4 | c.get(1).copied().unwrap_or(0))
+            .map(|c| match c {
+                [hi, lo] => hi << 4 | lo,
+                [hi] => hi << 4,
+                _ => 0,
+            })
             .collect();
+        let Some(&first) = want.first() else {
+            return (0..self.count).map(|i| self.id(i)).collect();
+        };
         let mask = if digits.len() % 2 == 1 { 0xf0 } else { 0xff };
-        let last = want.len() - 1;
-        want[last] &= mask;
+        if let Some(last) = want.last_mut() {
+            *last &= mask;
+        }
         let order = |id: &[u8]| {
-            let mut head = id[..want.len()].to_vec();
-            head[last] &= mask;
+            let mut head = id.get(..want.len()).unwrap_or(id).to_vec();
+            if let Some(last) = head.last_mut() {
+                *last &= mask;
+            }
             head.cmp(&want)
         };
-        let first = want[0] as usize;
-        let (lo_byte, hi_byte) = if digits.len() == 1 {
-            (first, first | 0x0f)
+        let hi_byte = if digits.len() == 1 {
+            first | 0x0f
         } else {
-            (first, first)
+            first
         };
-        let begin = if lo_byte == 0 {
-            0
-        } else {
-            be32(&self.idx[8 + (lo_byte - 1) * 4..]) as usize
-        };
-        let end = be32(&self.idx[8 + hi_byte * 4..]) as usize;
-        let start = begin
-            + self.search(begin, end, |i| {
-                order(self.id_at(i)) == std::cmp::Ordering::Less
-            });
-        let stop = begin
-            + self.search(begin, end, |i| {
-                order(self.id_at(i)) != std::cmp::Ordering::Greater
-            });
-        (start..stop)
-            .map(|i| ObjectId::from_bytes(self.algorithm, self.id_at(i)).expect("length checked"))
-            .collect()
+        let (begin, end) = self.bucket(first, hi_byte)?;
+        let start = self.search(begin, end, |id| order(id) == std::cmp::Ordering::Less)?;
+        let stop = self.search(begin, end, |id| order(id) != std::cmp::Ordering::Greater)?;
+        (start..stop).map(|i| self.id(i)).collect()
     }
 
-    /// The first offset in `begin..end` (relative to `begin`) where `before` is false.
-    fn search(&self, begin: usize, end: usize, before: impl Fn(usize) -> bool) -> usize {
+    /// The first position in `begin..end` whose id `before` rejects.
+    fn search(&self, begin: usize, end: usize, before: impl Fn(&[u8]) -> bool) -> Result<usize> {
         let (mut lo, mut hi) = (begin, end);
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            if before(mid) {
+            if before(self.id_at(mid)?) {
                 lo = mid + 1;
             } else {
                 hi = mid;
             }
         }
-        lo - begin
+        Ok(lo)
+    }
+
+    fn id(&self, i: usize) -> Result<ObjectId> {
+        Ok(ObjectId::from_bytes(self.algorithm, self.id_at(i)?)?)
     }
 
     pub fn contains(&self, id: &ObjectId) -> bool {
-        self.find(id).is_some()
+        matches!(self.find(id), Ok(Some(_)))
     }
 
+    #[allow(
+        clippy::expect_used,
+        reason = "open checked that the index holds `count` ids of the digest length"
+    )]
     pub fn ids(&self) -> impl Iterator<Item = ObjectId> + '_ {
         crate::counters::bump(|c| c.pack_enumerations += 1);
-        (0..self.count)
-            .map(|i| ObjectId::from_bytes(self.algorithm, self.id_at(i)).expect("length checked"))
+        (0..self.count).map(|i| self.id(i).expect("id table checked at open"))
     }
 
     /// The base and the inflated delta of `id` when it is stored as a delta against an object of this pack.
     pub fn stored_delta(&self, id: &ObjectId) -> Result<Option<(ObjectId, Vec<u8>)>> {
-        let Some(i) = self.find(id) else {
+        let Some(i) = self.find(id)? else {
             return Ok(None);
         };
         let (raw, body) = self.read_raw(self.offset_at(i)?)?;
@@ -331,7 +350,7 @@ impl Pack {
                 let found = *map
                     .get(&offset)
                     .ok_or_else(|| corrupt("pack", "delta base is not an entry"))?;
-                ObjectId::from_bytes(self.algorithm, self.id_at(found))?
+                self.id(found)?
             }
         };
         Ok(Some((base, body)))
@@ -346,15 +365,16 @@ impl Pack {
     }
 
     fn pack_checksum(&self) -> &[u8] {
-        let hl = self.hl();
-        &self.idx[self.idx.len() - 2 * hl..self.idx.len() - hl]
+        &self.checksum
     }
 
     /// The `.rev` file: for each pack position in file order, the index position of its object.
     pub fn reverse_index(&self) -> Result<Vec<u8>> {
         let mut order: Vec<(u64, u32)> = Vec::with_capacity(self.count);
         for i in 0..self.count {
-            order.push((self.offset_at(i)?, i as u32));
+            let position =
+                u32::try_from(i).map_err(|_| corrupt("pack index", "too many objects"))?;
+            order.push((self.offset_at(i)?, position));
         }
         order.sort_unstable();
         let mut out = b"RIDX".to_vec();
@@ -385,7 +405,7 @@ impl Pack {
 
     /// How `id` is stored, without resolving deltas.
     pub fn entry_kind(&self, id: &ObjectId) -> Result<Option<EntryKind>> {
-        let Some(i) = self.find(id) else {
+        let Some(i) = self.find(id)? else {
             return Ok(None);
         };
         let (raw, _) = self.read_raw(self.offset_at(i)?)?;
@@ -399,7 +419,7 @@ impl Pack {
     /// Reads and fully resolves `id`, verifying its hash.
     pub fn read(&self, id: &ObjectId) -> Result<Option<Object>> {
         crate::counters::bump(|c| c.pack_reads += 1);
-        let Some(i) = self.find(id) else {
+        let Some(i) = self.find(id)? else {
             return Ok(None);
         };
         let object = self.read_at(self.offset_at(i)?)?;
@@ -428,7 +448,7 @@ impl Pack {
                 }
                 Raw::Ref(base) => {
                     chain.push(body);
-                    let i = self.find(&base).ok_or(Error::ObjectNotFound(base))?;
+                    let i = self.find(&base)?.ok_or(Error::ObjectNotFound(base))?;
                     at = self.offset_at(i)?;
                 }
             }
@@ -444,7 +464,7 @@ impl Pack {
 
     /// Parses the entry header at `offset` and inflates its payload (the delta bytes for a delta entry).
     fn read_raw(&self, offset: u64) -> Result<(Raw, Vec<u8>)> {
-        if offset < 12 || offset >= self.pack_len - self.hl() as u64 {
+        if offset < 12 || offset >= self.pack_len.saturating_sub(self.hl() as u64) {
             return Err(corrupt("pack", "entry offset out of range"));
         }
         let mut r = BufReader::with_capacity(
@@ -460,7 +480,7 @@ impl Pack {
                 Error::Read(e) => corrupt("pack", format!("truncated entry: {e}")),
                 e => e,
             })?;
-        let mut data = Vec::with_capacity(size.min(64 << 20) as usize);
+        let mut data = Vec::with_capacity(usize::try_from(size.min(64 << 20)).unwrap_or(0));
         ZlibDecoder::new(&mut r)
             .take(size.saturating_add(1))
             .read_to_end(&mut data)
@@ -477,18 +497,22 @@ impl Pack {
     /// Checks both file checksums and every entry's CRC32 against the index.
     pub fn verify(&self) -> Result<()> {
         let hl = self.hl();
-        let idx_body = self.idx.len() - hl;
-        if checksum(self.algorithm, &self.idx[..idx_body]) != self.idx[idx_body..] {
+        let (idx_body, idx_sum) = self
+            .idx
+            .split_at_checked(self.idx.len().saturating_sub(hl))
+            .ok_or_else(Self::truncated)?;
+        if checksum(self.algorithm, idx_body) != idx_sum {
             return Err(Error::Checksum { what: "pack index" });
         }
         let mut hasher = Checksummer::new(self.algorithm);
-        let body_len = self.pack_len - hl as u64;
+        let body_len = self.pack_len.saturating_sub(hl as u64);
         let mut pos = 0u64;
         let mut buf = vec![0u8; 1 << 16];
         while pos < body_len {
-            let n = ((body_len - pos) as usize).min(buf.len());
-            read_exact_at(&self.file, &mut buf[..n], pos, &self.pack_path)?;
-            hasher.update(&buf[..n]);
+            let n = usize::try_from(body_len - pos).map_or(buf.len(), |n| n.min(buf.len()));
+            let chunk = buf.get_mut(..n).ok_or_else(Self::truncated)?;
+            read_exact_at(&self.file, chunk, pos, &self.pack_path)?;
+            hasher.update(chunk);
             pos += n as u64;
         }
         let mut trailer = vec![0u8; hl];
@@ -507,9 +531,11 @@ impl Pack {
             if end <= start || end > body_len {
                 return Err(corrupt("pack", "entry offsets overlap or leave the pack"));
             }
-            let mut bytes = vec![0u8; (end - start) as usize];
+            let len =
+                usize::try_from(end - start).map_err(|_| corrupt("pack", "entry too large"))?;
+            let mut bytes = vec![0u8; len];
             read_exact_at(&self.file, &mut bytes, start, &self.pack_path)?;
-            if crc32fast::hash(&bytes) != self.crc_at(i) {
+            if crc32fast::hash(&bytes) != self.crc_at(i)? {
                 return Err(Error::Checksum { what: "pack entry" });
             }
         }
@@ -589,14 +615,23 @@ pub(crate) fn read_entry_header<R: Read>(
     Ok((raw, size))
 }
 
-fn be32(b: &[u8]) -> u32 {
-    u32::from_be_bytes(b[..4].try_into().unwrap())
+/// The big-endian word at `at`, if `buf` holds it.
+fn word(buf: &[u8], at: usize) -> Option<u32> {
+    buf.get(at..)?
+        .first_chunk::<4>()
+        .map(|b| u32::from_be_bytes(*b))
+}
+
+/// The pack checksum an index carries just before its own.
+fn pack_checksum(idx: &[u8], hl: usize) -> Option<&[u8]> {
+    let end = idx.len().checked_sub(hl)?;
+    idx.get(end.checked_sub(hl)?..end)
 }
 
 fn read_exact_at(file: &File, buf: &mut [u8], mut pos: u64, path: &Path) -> Result<()> {
     let mut done = 0;
-    while done < buf.len() {
-        let n = read_at(file, &mut buf[done..], pos).map_err(io_at(path))?;
+    while let Some(rest) = buf.get_mut(done..).filter(|r| !r.is_empty()) {
+        let n = read_at(file, rest, pos).map_err(io_at(path))?;
         if n == 0 {
             return Err(corrupt("pack", "unexpected end of file"));
         }
@@ -607,5 +642,49 @@ fn read_exact_at(file: &File, buf: &mut [u8], mut pos: u64, path: &Path) -> Resu
 }
 
 fn hex_digit(b: u8) -> Option<u8> {
-    char::from(b).to_digit(16).map(|d| d as u8)
+    char::from(b)
+        .to_digit(16)
+        .and_then(|d| u8::try_from(d).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_truncated_entry_header_fails_cleanly() {
+        // ofs-delta of size 5 whose base is 256 bytes back; ref-delta of size 5
+        let ofs = [0xe5u8, 0x00, 0x81, 0x00];
+        assert!(matches!(
+            read_entry_header(&mut &ofs[..], 1000, Algorithm::Sha1),
+            Ok((Raw::Ofs(744), 5))
+        ));
+        let mut refd = vec![0x75u8];
+        refd.extend([0xab; 20]);
+        assert!(matches!(
+            read_entry_header(&mut &refd[..], 1000, Algorithm::Sha1),
+            Ok((Raw::Ref(_), 5))
+        ));
+        for entry in [&ofs[..], &refd[..]] {
+            for n in 0..entry.len() {
+                assert!(read_entry_header(&mut &entry[..n], 1000, Algorithm::Sha1).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn a_pack_index_shorter_than_its_tables_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let idx = dir.path().join("p.idx");
+        let mut bytes = IDX_MAGIC.to_vec();
+        bytes.extend(2u32.to_be_bytes());
+        bytes.extend((0..256).flat_map(|_| 1000u32.to_be_bytes()));
+        bytes.extend([0; 40]);
+        std::fs::write(&idx, &bytes).unwrap();
+        assert!(Pack::open(&idx, Algorithm::Sha1).is_err());
+        for n in 0..bytes.len() {
+            std::fs::write(&idx, &bytes[..n]).unwrap();
+            assert!(Pack::open(&idx, Algorithm::Sha1).is_err());
+        }
+    }
 }

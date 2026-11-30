@@ -70,8 +70,12 @@ fn parse_commands(
             Packet::Flush => return Ok((commands, caps)),
             other => return Err(Wire::Protocol(format!("unexpected {other:?} in commands")).into()),
         };
-        let (head, tail) = match data.iter().position(|b| *b == 0) {
-            Some(i) => (&data[..i], Some(&data[i + 1..])),
+        let (head, tail) = match data
+            .iter()
+            .position(|b| *b == 0)
+            .and_then(|i| data.split_at_checked(i))
+        {
+            Some((h, t)) => (h, t.get(1..)),
             None => (&data[..], None),
         };
         if let Some(t) = tail

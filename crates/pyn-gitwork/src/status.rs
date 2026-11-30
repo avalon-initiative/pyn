@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 
-use pyn_git::{Index, IndexEntry};
+use pyn_git::{Index, IndexEntry, stat_word};
 use pyn_object::{Algorithm, FileMode, Kind as ObjectKind, ObjectHasher, ObjectId};
 
 use crate::error::{Error, Result, io_at};
@@ -122,7 +122,10 @@ pub fn hash_worktree_file(algorithm: Algorithm, path: &Path) -> Result<(FileMode
         if n == 0 {
             break;
         }
-        hasher.update(&buf[..n])?;
+        let read = buf
+            .get(..n)
+            .ok_or_else(|| io_at(path)(std::io::Error::other("a read overran its buffer")))?;
+        hasher.update(read)?;
     }
     Ok((mode, hasher.finish()?))
 }
@@ -209,11 +212,11 @@ struct StatCheck {
 fn stat_matches(meta: &Metadata, e: &IndexEntry, check: StatCheck) -> bool {
     use std::os::unix::fs::MetadataExt;
     // Whole seconds only: git is built without nanosecond stat comparison by default.
-    meta.len() as u32 == e.size
-        && meta.mtime() as u32 == e.mtime.seconds
-        && (!check.ctime || meta.ctime() as u32 == e.ctime.seconds)
+    stat_word(meta.len()) == e.size
+        && stat_word(meta.mtime().cast_unsigned()) == e.mtime.seconds
+        && (!check.ctime || stat_word(meta.ctime().cast_unsigned()) == e.ctime.seconds)
         && (!check.owner_and_inode
-            || (meta.ino() as u32 == e.ino && meta.uid() == e.uid && meta.gid() == e.gid))
+            || (stat_word(meta.ino()) == e.ino && meta.uid() == e.uid && meta.gid() == e.gid))
 }
 
 #[cfg(not(unix))]
@@ -256,7 +259,10 @@ impl Repo {
         let index = self.read_index()?;
         let modules = self.submodules();
         let mut rows: BTreeMap<Vec<u8>, StatusEntry> = BTreeMap::new();
-        let forced_all = *self.ignore_override.lock().expect("ignore override lock")
+        let forced_all = *self
+            .ignore_override
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             == Some(SubmoduleIgnore::All);
         let committed = match head.id() {
             Some(id) if forced_all => Some(self.commit(&id)?.tree),
@@ -505,7 +511,7 @@ impl Repo {
         if !mode_differs && !racy && stat_matches(&meta, e, stat) {
             return Ok(None);
         }
-        if size_decides && !mode_differs && e.size != 0 && meta.len() as u32 != e.size {
+        if size_decides && !mode_differs && e.size != 0 && stat_word(meta.len()) != e.size {
             return Ok(Some(Kind::Modified));
         }
         let (_, id) = self.hash_worktree_entry(&e.path, &path, Some(e.id))?;
@@ -530,11 +536,10 @@ impl Repo {
             if e.mode == GITLINK {
                 gitlinks.insert(&e.path);
             }
-            let mut end = 0;
-            while let Some(i) = e.path[end..].iter().position(|b| *b == b'/') {
-                end += i;
-                dirs.insert(e.path[..end].to_vec());
-                end += 1;
+            for (i, _) in e.path.iter().enumerate().filter(|(_, b)| **b == b'/') {
+                if let Some(dir) = e.path.get(..i) {
+                    dirs.insert(dir.to_vec());
+                }
             }
         }
         let walk = Walk {

@@ -104,7 +104,7 @@ fn pack_prefix_lookup_reads_only_the_matching_range() {
         take_id_accesses();
         for id in &ids {
             let hex = id.to_hex();
-            let found = pack.ids_with_prefix(&hex[..8]);
+            let found = pack.ids_with_prefix(&hex[..8]).unwrap();
             let accesses = take_id_accesses();
             assert!(found.contains(id));
             let bound = 2 * ((usize::BITS - ids.len().leading_zeros()) as usize + 1) + found.len();

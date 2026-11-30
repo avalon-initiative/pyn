@@ -97,7 +97,7 @@ pub fn check_path_as(path: &[u8], windows: bool) -> Result<(), UnsafePath> {
     if path.len() > MAX_PATH_BYTES {
         return bad(Reason::TooLong);
     }
-    if path[0] == b'/' {
+    if path.first() == Some(&b'/') {
         return bad(Reason::Absolute);
     }
     if path.contains(&b'\\') {
@@ -140,7 +140,7 @@ pub fn check_link_target(link: &[u8], target: &[u8]) -> Result<(), UnsafePath> {
     if target.is_empty() {
         return bad(Reason::LinkEmpty);
     }
-    if target[0] == b'/' || target[0] == b'\\' || has_drive(target) {
+    if matches!(target.first(), Some(b'/' | b'\\')) || has_drive(target) {
         return bad(Reason::LinkAbsolute);
     }
     if target.contains(&b'\\') || has_control(target) {
@@ -164,13 +164,11 @@ pub fn check_link_target(link: &[u8], target: &[u8]) -> Result<(), UnsafePath> {
 
 fn has_control(bytes: &[u8]) -> bool {
     bytes.iter().any(|b| *b < 0x20 || *b == 0x7f)
-        || bytes
-            .windows(2)
-            .any(|w| w[0] == 0xC2 && (0x80..=0x9f).contains(&w[1]))
+        || bytes.windows(2).any(|w| matches!(w, [0xC2, 0x80..=0x9f]))
 }
 
 fn has_drive(part: &[u8]) -> bool {
-    part.len() >= 2 && part[0].is_ascii_alphabetic() && part[1] == b':'
+    matches!(part, [d, b':', ..] if d.is_ascii_alphabetic())
 }
 
 fn windows_unstorable(part: &[u8]) -> bool {
@@ -186,7 +184,7 @@ fn windows_unstorable(part: &[u8]) -> bool {
     matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || (upper.len() == 4
             && (upper.starts_with("COM") || upper.starts_with("LPT"))
-            && upper.as_bytes()[3].is_ascii_digit())
+            && upper.as_bytes().get(3).is_some_and(u8::is_ascii_digit))
 }
 
 #[cfg(test)]

@@ -20,18 +20,14 @@ pub fn parse_rules(text: &[u8]) -> Vec<Rule> {
 }
 
 fn parse_line(line: &[u8]) -> Option<Rule> {
-    if line.is_empty() || line[0] == b'#' {
+    if line.is_empty() || line.first() == Some(&b'#') {
         return None;
     }
-    let mut line = trim_trailing_spaces(line);
+    let line = trim_trailing_spaces(line);
     let negated = line.first() == Some(&b'!');
-    if negated {
-        line = &line[1..];
-    }
+    let line = line.strip_prefix(b"!").unwrap_or(line);
     let dir_only = line.last() == Some(&b'/');
-    if dir_only {
-        line = &line[..line.len() - 1];
-    }
+    let line = line.strip_suffix(b"/").unwrap_or(line);
     if line.is_empty() {
         return None;
     }
@@ -48,8 +44,8 @@ fn parse_line(line: &[u8]) -> Option<Rule> {
 fn trim_trailing_spaces(line: &[u8]) -> &[u8] {
     let mut keep = 0;
     let mut i = 0;
-    while i < line.len() {
-        match line[i] {
+    while let Some(&c) = line.get(i) {
+        match c {
             b'\\' => {
                 i += 2;
                 keep = i.min(line.len());
@@ -61,7 +57,7 @@ fn trim_trailing_spaces(line: &[u8]) -> &[u8] {
             }
         }
     }
-    &line[..keep]
+    line.get(..keep).unwrap_or(line)
 }
 
 impl Rule {
@@ -123,7 +119,10 @@ impl Ignore {
     /// first. The caller has already skipped ignored folders, since a file in one cannot be re-included.
     pub fn is_ignored(&self, levels: &[Level], path: &[u8], is_dir: bool) -> bool {
         for level in levels.iter().rev() {
-            if let Some(hit) = verdict(&level.rules, &path[level.base.len()..], is_dir, self.fold) {
+            let Some(rel) = path.get(level.base.len()..) else {
+                continue;
+            };
+            if let Some(hit) = verdict(&level.rules, rel, is_dir, self.fold) {
                 return hit;
             }
         }
@@ -211,5 +210,13 @@ mod tests {
         let rules = vec![Level::new(b"", parse_rules(b"README\n"))];
         assert!(!Ignore::default().is_ignored(&rules, b"readme", false));
         assert!(Ignore::new(vec![], vec![], true).is_ignored(&rules, b"readme", false));
+    }
+
+    #[test]
+    fn every_prefix_of_rules_parses_without_panicking() {
+        let text = b"!/a\\ \\\nb/ \n#c\n\\";
+        for n in 0..=text.len() {
+            let _ = parse_rules(&text[..n]);
+        }
     }
 }

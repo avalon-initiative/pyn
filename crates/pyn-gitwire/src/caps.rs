@@ -181,8 +181,12 @@ fn read_refs<R: Read>(
         lines += 1;
         bytes += line.len();
         check_bounds(lines, bytes, max_lines, max_bytes)?;
-        let (head, caps) = match line.iter().position(|&b| b == 0) {
-            Some(i) => (&line[..i], Some(&line[i + 1..])),
+        let (head, caps) = match line
+            .iter()
+            .position(|&b| b == 0)
+            .and_then(|i| line.split_at_checked(i))
+        {
+            Some((h, c)) => (h, c.get(1..)),
             None => (&line[..], None),
         };
         if let Some(c) = caps.filter(|_| !seen_caps) {
@@ -364,5 +368,28 @@ mod tests {
     fn unknown_object_format_is_unsupported() {
         let c = Capabilities::parse_tokens("object-format=sha3");
         assert!(matches!(c.object_format(), Err(Error::Unsupported(_))));
+    }
+
+    #[test]
+    fn every_truncated_advertisement_fails_cleanly() {
+        let buf = build(|w| {
+            w.write_line(&format!("{A} HEAD\0multi_ack symref=HEAD:refs/heads/main"))
+                .unwrap();
+            w.write_line(&format!("{B} refs/heads/main")).unwrap();
+            w.write_flush().unwrap();
+        });
+        for n in 0..buf.len() {
+            assert!(
+                read_advertisement_within(&buf[..n], 100, 10_000).is_err(),
+                "cut at {n}"
+            );
+        }
+        assert_eq!(
+            read_advertisement_within(&buf[..], 100, 10_000)
+                .unwrap()
+                .refs
+                .len(),
+            2
+        );
     }
 }

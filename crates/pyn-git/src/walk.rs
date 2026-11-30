@@ -1,4 +1,5 @@
 use std::cmp::Reverse;
+use std::collections::hash_map::Entry;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
 use pyn_object::{Algorithm, Kind, ObjectId};
@@ -24,11 +25,15 @@ impl Queue {
     }
 
     fn pop(&mut self) -> Option<ObjectId> {
-        self.heap.pop().map(|(_, Reverse(i))| self.ids[i])
+        self.heap
+            .pop()
+            .and_then(|(_, Reverse(i))| self.ids.get(i).copied())
     }
 
     fn iter(&self) -> impl Iterator<Item = &ObjectId> {
-        self.heap.iter().map(|(_, Reverse(i))| &self.ids[*i])
+        self.heap
+            .iter()
+            .filter_map(|(_, Reverse(i))| self.ids.get(*i))
     }
 }
 
@@ -86,6 +91,17 @@ enum Child {
     Blob(ObjectId),
 }
 
+/// Whether `id` is marked uninteresting; an unmarked id counts as wanted, which only sends more.
+fn flagged(marks: &HashMap<ObjectId, bool>, id: &ObjectId) -> bool {
+    marks.get(id).copied().unwrap_or(false)
+}
+
+/// `data` split around its first `sep`, which neither half keeps.
+fn split_at_byte(data: &[u8], sep: u8) -> Option<(&[u8], &[u8])> {
+    let (head, tail) = data.split_at_checked(data.iter().position(|b| *b == sep)?)?;
+    Some((head, tail.get(1..)?))
+}
+
 /// Subtrees and blobs of a tree body in stored order; submodule entries are skipped.
 fn tree_children(alg: Algorithm, id: &ObjectId, body: &[u8]) -> Result<Vec<Child>> {
     let bad = || corrupt("tree", format!("{id}: malformed entry"));
@@ -93,17 +109,15 @@ fn tree_children(alg: Algorithm, id: &ObjectId, body: &[u8]) -> Result<Vec<Child
     let mut out = Vec::new();
     let mut rest = body;
     while !rest.is_empty() {
-        let sp = rest.iter().position(|b| *b == b' ').ok_or_else(bad)?;
-        let mode = std::str::from_utf8(&rest[..sp])
+        let (mode, after) = split_at_byte(rest, b' ').ok_or_else(bad)?;
+        let mode = std::str::from_utf8(mode)
             .ok()
             .and_then(|m| u32::from_str_radix(m, 8).ok())
             .ok_or_else(bad)?;
-        rest = &rest[sp + 1..];
-        let nul = rest.iter().position(|b| *b == 0).ok_or_else(bad)?;
-        rest = &rest[nul + 1..];
-        let raw = rest.get(..n).ok_or_else(bad)?;
+        let (_, after) = split_at_byte(after, 0).ok_or_else(bad)?;
+        let (raw, after) = after.split_at_checked(n).ok_or_else(bad)?;
         let child = ObjectId::from_bytes(alg, raw)?;
-        rest = &rest[n..];
+        rest = after;
         match mode & 0o170000 {
             0o040000 => out.push(Child::Tree(child)),
             0o160000 => {}
@@ -178,18 +192,19 @@ impl Walker<'_> {
     }
 
     fn commit(&mut self, id: &ObjectId) -> Result<&CommitInfo> {
-        if !self.commits.contains_key(id) {
-            let o = self.db.read(id)?;
-            if o.kind != Kind::Commit {
-                return Err(corrupt("commit", format!("{id}: not a commit")));
-            }
-            let mut info = parse_commit(self.db.algorithm(), id, &o.data)?;
-            if self.db.is_shallow(id) {
-                info.parents.clear();
-            }
-            self.commits.insert(*id, info);
+        let slot = match self.commits.entry(*id) {
+            Entry::Occupied(known) => return Ok(known.into_mut()),
+            Entry::Vacant(slot) => slot,
+        };
+        let o = self.db.read(id)?;
+        if o.kind != Kind::Commit {
+            return Err(corrupt("commit", format!("{id}: not a commit")));
         }
-        Ok(&self.commits[id])
+        let mut info = parse_commit(self.db.algorithm(), id, &o.data)?;
+        if self.db.is_shallow(id) {
+            info.parents.clear();
+        }
+        Ok(slot.insert(info))
     }
 
     /// Adds `root` and everything below it to `seen`, appending newly seen ids to `out` in tree order.
@@ -388,7 +403,7 @@ pub fn reachable_objects_filtered(
     let mut commits = Vec::new();
     let mut slop = SLOP;
     while let Some(id) = heap.pop() {
-        let un = uninteresting[&id];
+        let un = flagged(&uninteresting, &id);
         let parents = w.commit(&id)?.parents.clone();
         if !un {
             commits.push(id);
@@ -396,7 +411,7 @@ pub fn reachable_objects_filtered(
         for p in parents {
             push(&mut w, &mut heap, p, un, &mut uninteresting)?;
         }
-        if heap.iter().all(|i| uninteresting[i]) {
+        if heap.iter().all(|i| flagged(&uninteresting, i)) {
             if slop == 0 {
                 break;
             }
@@ -405,13 +420,13 @@ pub fn reachable_objects_filtered(
             slop = SLOP;
         }
     }
-    commits.retain(|c| !uninteresting[c]);
+    commits.retain(|c| !flagged(&uninteresting, c));
 
     let mut boundary = Vec::new();
     let mut edge = HashSet::new();
     for c in &commits {
         for p in w.commit(c)?.parents.clone() {
-            if uninteresting[&p] && edge.insert(p) {
+            if flagged(&uninteresting, &p) && edge.insert(p) {
                 boundary.push(p);
                 let t = w.commit(&p)?.tree;
                 w.walk_tree(t, &mut seen, None)?;
@@ -576,7 +591,9 @@ pub fn shallow_cut(
     let mut reached = Vec::new();
     while let Some(c) = queue.pop_front() {
         reached.push(c);
-        let d = depth[&c];
+        let d = *depth
+            .get(&c)
+            .ok_or_else(|| corrupt("shallow walk", format!("{c}: queued without a depth")))?;
         let parents = w.commit(&c)?.parents.clone();
         if parents.is_empty() && !matches!(deepen, Deepen::Depth { .. }) {
             continue;

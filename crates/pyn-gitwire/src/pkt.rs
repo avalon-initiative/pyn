@@ -341,4 +341,15 @@ mod tests {
             vec![b"a\n".to_vec(), b"b\n".to_vec()]
         );
     }
+
+    #[test]
+    fn every_prefix_decodes_or_fails_without_panicking() {
+        let mut buf = Vec::new();
+        encode_data(&mut buf, b"hello\n").unwrap();
+        buf.extend_from_slice(b"00000001ERR");
+        for n in 0..buf.len() {
+            let _ = decode(&buf[..n]);
+        }
+        assert!(decode(b"0003").is_err() && decode(b"00g0").is_err());
+    }
 }

@@ -41,7 +41,12 @@ pub struct ConfigFile {
 }
 
 fn line_of(text: &str, pos: usize) -> usize {
-    text[..pos].bytes().filter(|b| *b == b'\n').count() + 1
+    text.as_bytes()
+        .iter()
+        .take(pos)
+        .filter(|b| **b == b'\n')
+        .count()
+        + 1
 }
 
 impl ConfigFile {
@@ -63,19 +68,30 @@ impl ConfigFile {
         let mut section: Option<(String, Option<String>)> = None;
         let mut pos = 0;
         while pos < text.len() {
-            let tail = &text[pos..];
+            let tail = text
+                .get(pos..)
+                .ok_or_else(|| invalid("config", "an item ends inside a character"))?;
             let body = tail.trim_start_matches([' ', '\t', '\r']);
             let lead = tail.len() - body.len();
             let line = line_of(text, pos);
+            let bad = |what: &str| invalid("config", format!("line {line}: {what}"));
+            let cut = |s: &'_ str, end: usize| -> Result<String> {
+                s.get(..end)
+                    .map(str::to_owned)
+                    .ok_or_else(|| bad("bad offset"))
+            };
             let end = match body.chars().next() {
                 Some('\n') => lead + 1,
                 Some('#' | ';') | None => lead + body.find('\n').map_or(body.len(), |n| n + 1),
                 Some('[') => {
-                    let mut p = Parser::at_line(&body[1..], line);
+                    let mut p = Parser::at_line(body.get(1..).unwrap_or_default(), line);
                     p.header()?;
                     section = p.section.clone();
-                    let close = lead + 1 + (body.len() - 1 - p.remaining());
-                    let rest = &tail[close..];
+                    let close = (body.len() - 1)
+                        .checked_sub(p.remaining())
+                        .map(|n| lead + 1 + n)
+                        .ok_or_else(|| bad("bad offset"))?;
+                    let rest = tail.get(close..).ok_or_else(|| bad("bad offset"))?;
                     let trimmed = rest.trim_start_matches([' ', '\t', '\r']);
                     let comment = matches!(trimmed.chars().next(), Some('#' | ';'));
                     let end = if comment || trimmed.starts_with('\n') || trimmed.is_empty() {
@@ -83,9 +99,11 @@ impl ConfigFile {
                     } else {
                         close
                     };
-                    let (section, sub) = section.clone().expect("a header sets the section");
+                    let (section, sub) = section
+                        .clone()
+                        .ok_or_else(|| bad("a header without a section"))?;
                     items.push(Item {
-                        text: tail[..end].to_owned(),
+                        text: cut(tail, end)?,
                         kind: Kind::Header {
                             section,
                             sub,
@@ -100,8 +118,11 @@ impl ConfigFile {
                     let mut p = Parser::at_line(body, line);
                     p.section = section.clone();
                     p.variable()?;
-                    let mut end = body.len() - p.remaining();
-                    if !body[..end].ends_with('\n') {
+                    let mut end = body
+                        .len()
+                        .checked_sub(p.remaining())
+                        .ok_or_else(|| bad("bad offset"))?;
+                    if !cut(body, end)?.ends_with('\n') {
                         while let Some(c) = p.peek().filter(|c| *c != '\n' && c.is_whitespace()) {
                             end += c.len_utf8();
                             p.bump();
@@ -110,9 +131,12 @@ impl ConfigFile {
                             end += 1;
                         }
                     }
-                    let entry = p.entries.pop().expect("a variable adds an entry");
+                    let entry = p
+                        .entries
+                        .pop()
+                        .ok_or_else(|| bad("a variable without a value"))?;
                     items.push(Item {
-                        text: tail[..lead + end].to_owned(),
+                        text: cut(tail, lead + end)?,
                         kind: Kind::Var {
                             section: entry.section,
                             sub: entry.subsection,
@@ -131,7 +155,7 @@ impl ConfigFile {
                 }
             };
             items.push(Item {
-                text: tail[..end].to_owned(),
+                text: cut(tail, end)?,
                 kind: Kind::Other,
             });
             pos += end;
@@ -172,13 +196,17 @@ impl ConfigFile {
         Ok(())
     }
 
+    fn kind(&self, i: usize) -> Option<&Kind> {
+        self.items.get(i).map(|item| &item.kind)
+    }
+
     fn is_header(&self, i: usize, section: &str, sub: Option<&str>) -> bool {
-        matches!(&self.items[i].kind, Kind::Header { section: s, sub: b, .. }
+        matches!(self.kind(i), Some(Kind::Header { section: s, sub: b, .. })
             if s.eq_ignore_ascii_case(section) && b.as_deref() == sub)
     }
 
     fn var_value(&self, i: usize, section: &str, sub: Option<&str>, key: &str) -> Option<&str> {
-        match &self.items[i].kind {
+        match self.kind(i)? {
             Kind::Var {
                 section: s,
                 sub: b,
@@ -237,7 +265,7 @@ impl ConfigFile {
     /// Index one past the last item of the section whose header is at `h`.
     fn section_end(&self, h: usize) -> usize {
         (h + 1..self.items.len())
-            .find(|&i| matches!(self.items[i].kind, Kind::Header { .. }))
+            .find(|&i| matches!(self.kind(i), Some(Kind::Header { .. })))
             .unwrap_or(self.items.len())
     }
 
@@ -307,7 +335,7 @@ impl ConfigFile {
         let end = self.section_end(h);
         let at = (h + 1..end)
             .rev()
-            .find(|&i| matches!(self.items[i].kind, Kind::Var { .. }))
+            .find(|&i| matches!(self.kind(i), Some(Kind::Var { .. })))
             .unwrap_or(h)
             + 1;
         self.ensure_newline_at(at - 1);
@@ -335,7 +363,10 @@ impl ConfigFile {
         if i > 0 {
             self.ensure_newline_at(i - 1);
         }
-        let item = &mut self.items[i];
+        let item = self
+            .items
+            .get_mut(i)
+            .ok_or_else(|| invalid("config", "no such line"))?;
         item.text = text;
         if let Kind::Var { value: v, .. } = &mut item.kind {
             *v = Some(value.to_owned());
@@ -383,7 +414,7 @@ impl ConfigFile {
             self.items.remove(i);
             if let Some(h) = (0..i)
                 .rev()
-                .find(|&j| matches!(self.items[j].kind, Kind::Header { .. }))
+                .find(|&j| matches!(self.kind(j), Some(Kind::Header { .. })))
             {
                 self.drop_if_empty(h);
             }
@@ -397,18 +428,19 @@ impl ConfigFile {
 
     /// Removes the section at `h` when only blank lines are left and no comment sits above it, as git does.
     fn drop_if_empty(&mut self, h: usize) {
-        let Kind::Header { comment: false, .. } = self.items[h].kind else {
+        let Some(Kind::Header { comment: false, .. }) = self.kind(h) else {
             return;
         };
         let end = self.section_end(h);
-        if !(h + 1..end).all(|i| self.items[i].blank()) {
+        let blank = |i: usize| self.items.get(i).is_some_and(Item::blank);
+        if !(h + 1..end).all(blank) {
             return;
         }
         let mut start = h;
-        while start > 0 && self.items[start - 1].blank() {
+        while start > 0 && blank(start - 1) {
             start -= 1;
         }
-        if start > 0 && matches!(self.items[start - 1].kind, Kind::Other) {
+        if start > 0 && matches!(self.kind(start - 1), Some(Kind::Other)) {
             return;
         }
         self.items.drain(start..end);
@@ -445,7 +477,11 @@ impl ConfigFile {
         for &h in headers.iter().rev() {
             let end = self.section_end(h);
             self.ensure_newline_at(end - 1);
-            let copy: Vec<Item> = self.items[h..end].to_vec();
+            let copy: Vec<Item> = self
+                .items
+                .get(h..end)
+                .map(<[Item]>::to_vec)
+                .unwrap_or_default();
             self.items.splice(end..end, copy);
             self.retitle(end, new_sub)?;
         }
@@ -453,18 +489,21 @@ impl ConfigFile {
     }
 
     fn retitle(&mut self, i: usize, new_sub: &str) -> Result<()> {
+        let end = self.section_end(i);
+        let Some(item) = self.items.get_mut(i) else {
+            return Ok(());
+        };
         let Kind::Header {
             section: name,
             close,
             ..
-        } = self.items[i].kind.clone()
+        } = item.kind.clone()
         else {
             return Ok(());
         };
-        let tail = self.items[i].text.get(close..).unwrap_or("").to_owned();
+        let tail = item.text.get(close..).unwrap_or("").to_owned();
         let head = Self::header_text(&name, Some(new_sub))?;
         let head = head.trim_end_matches('\n');
-        let item = &mut self.items[i];
         item.text = format!("{head}{tail}");
         if let Kind::Header {
             sub: s, close: c, ..
@@ -473,8 +512,8 @@ impl ConfigFile {
             *s = Some(new_sub.to_owned());
             *c = head.len();
         }
-        for j in i + 1..self.section_end(i) {
-            if let Kind::Var { sub: s, .. } = &mut self.items[j].kind {
+        for item in self.items.iter_mut().take(end).skip(i + 1) {
+            if let Kind::Var { sub: s, .. } = &mut item.kind {
                 *s = Some(new_sub.to_owned());
             }
         }
@@ -687,5 +726,17 @@ mod tests {
                 .render()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn every_prefix_parses_back_to_itself_or_fails() {
+        let text = "[core]\n\tbare = false ; c\u{e9}\n[remote \"orig\u{e9}n\"] # x\n\turl = https://h/\u{e9}\n\
+                    \tfetch = +refs/*:refs/*\n";
+        for (n, _) in text.char_indices() {
+            if let Ok(f) = ConfigFile::parse(&text[..n]) {
+                assert_eq!(f.render(), &text[..n]);
+            }
+        }
+        assert_eq!(file(text).render(), text);
     }
 }
