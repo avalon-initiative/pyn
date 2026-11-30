@@ -3252,7 +3252,7 @@
             }
           },
           "401": {
-            "description": "unauthenticated; or, after a right password, second_factor_required (the account has a second factor and no code was sent) or second_factor_invalid",
+            "description": "unauthenticated; or, after a right password, second_factor_required (the account has a second factor and no code was sent; `methods` lists what it can pass the step with) or second_factor_invalid",
             "content": {
               "application/json": {
                 "schema": {
@@ -15703,7 +15703,7 @@
             }
           },
           "401": {
-            "description": "unauthenticated; or, after a right password, second_factor_required (the account has a second factor and no code was sent) or second_factor_invalid",
+            "description": "unauthenticated; or, after a right password, second_factor_required (the account has a second factor and no code was sent; `methods` lists what it can pass the step with) or second_factor_invalid",
             "content": {
               "application/json": {
                 "schema": {
@@ -19241,6 +19241,16 @@
           },
           "message": {
             "type": "string"
+          },
+          "methods": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/SecondFactorMethod"
+            },
+            "description": "What the account can pass the second step with; present only with `second_factor_required`, which comes only\nafter a right password. Empty when none is usable here (a passkey-only account on a server without passkeys)."
           },
           "pull_request": {
             "type": [
@@ -24469,6 +24479,15 @@
             "format": "int64"
           }
         }
+      },
+      "SecondFactorMethod": {
+        "type": "string",
+        "description": "A way to pass a password sign-in's second step.",
+        "enum": [
+          "totp",
+          "passkey",
+          "recovery"
+        ]
       },
       "ServerAccess": {
         "type": "object",

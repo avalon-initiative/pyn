@@ -8,8 +8,8 @@ use hmac::{Hmac, KeyInit, Mac};
 use pyn_core::memory::{MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore};
 use pyn_core::{
     AccessConfig, AccessService, AuditAction, AuditQuery, AuditScope, AuditStore, Clock,
-    Credential, Identity, ManualClock, PynError, Registration, RegistrationMode, SecretKey,
-    TotpConfirmed, UserId, WebhookSettings,
+    Credential, Identity, ManualClock, PynError, Registration, RegistrationMode,
+    SecondFactorMethod, SecretKey, TotpConfirmed, UserId, WebhookSettings,
 };
 use sha1::Sha1;
 
@@ -230,6 +230,27 @@ async fn enrolment_needs_the_password_and_a_code_from_the_app() {
     assert_eq!(status.factors.len(), 1);
     assert_eq!(status.recovery_codes_left, 10);
     assert!(status.factors[0].confirmed_at.is_some());
+}
+
+#[tokio::test]
+async fn the_challenge_lists_the_methods_and_a_wrong_password_never_reaches_it() {
+    let w = world(None);
+    signup(&w, "alice").await;
+    enrol(&w, "alice").await;
+    match w.access.login("alice", PASSWORD, None).await {
+        Err(PynError::SecondFactorRequired { methods }) => assert_eq!(
+            methods,
+            [SecondFactorMethod::Totp, SecondFactorMethod::Recovery],
+            "no passkey: this server has no public address for passkeys"
+        ),
+        other => panic!("expected second_factor_required, got {other:?}"),
+    }
+    is(
+        w.access
+            .start_session_with("alice", "wrong wrong wrong", None, false, None)
+            .await,
+        "unauthenticated",
+    );
 }
 
 #[tokio::test]

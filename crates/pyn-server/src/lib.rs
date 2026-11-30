@@ -674,6 +674,7 @@ struct RepoAddress {
         api::AdminDeleteAccountRequest,
         api::AdminDeleteAccountResult,
         api::DeletionBlockers,
+        api::SecondFactorMethod,
         api::AccountDeletionSettings,
         api::AdminSettings,
         api::EmailSettings,
@@ -891,7 +892,7 @@ fn status_for(e: &PynError) -> StatusCode {
         PynError::PasskeysUnavailable => StatusCode::NOT_IMPLEMENTED,
         PynError::NotInitialised => StatusCode::SERVICE_UNAVAILABLE,
         PynError::Unauthenticated(_)
-        | PynError::SecondFactorRequired
+        | PynError::SecondFactorRequired { .. }
         | PynError::SecondFactorInvalid
         | PynError::PasskeyInvalid { .. }
         | PynError::ExternalSignInFailed(_) => StatusCode::UNAUTHORIZED,
@@ -953,6 +954,14 @@ fn status_for(e: &PynError) -> StatusCode {
     }
 }
 
+fn second_factor_method(m: pyn_core::SecondFactorMethod) -> api::SecondFactorMethod {
+    match m {
+        pyn_core::SecondFactorMethod::Totp => api::SecondFactorMethod::Totp,
+        pyn_core::SecondFactorMethod::Passkey => api::SecondFactorMethod::Passkey,
+        pyn_core::SecondFactorMethod::Recovery => api::SecondFactorMethod::Recovery,
+    }
+}
+
 /// The message a client sees; an internal error's detail stays in the log.
 fn public_message(e: &PynError) -> String {
     if is_internal(e) {
@@ -982,6 +991,12 @@ impl IntoResponse for ApiError {
             },
             pull_request: match self.0 {
                 PynError::PullRequestExists(n) => Some(n),
+                _ => None,
+            },
+            methods: match &self.0 {
+                PynError::SecondFactorRequired { methods } => {
+                    Some(methods.iter().map(|m| second_factor_method(*m)).collect())
+                }
                 _ => None,
             },
         };

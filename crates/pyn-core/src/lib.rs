@@ -199,7 +199,7 @@ pub use tree::{EntryKind, EntryMode, HeadCounts, RepoSummary, TREE_MAX_PATHS, Tr
 pub use two_factor::{
     ChallengePurpose, ChallengeRecord, FactorKind, FactorRecord, FactorRemoval, MAX_GRACE_DAYS,
     MAX_PASSKEYS, NOTICE_PASSKEY_CLONE_SUSPECTED, NOTICE_TWO_FACTOR_RESET, NoticeRecord,
-    PasskeyRecord, RequiredBy, Requirement, TwoFactorPolicy, rotate_seed_key,
+    PasskeyRecord, RequiredBy, Requirement, SecondFactorMethod, TwoFactorPolicy, rotate_seed_key,
 };
 pub use types::{
     AccountId, ChangesetItem, Commit, CommitFilter, LfsObject, Lock, MAX_CHANGESET_ITEMS,
