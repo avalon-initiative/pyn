@@ -1791,3 +1791,45 @@ fn a_pushed_policy_that_turns_the_read_only_default_off_makes_exclusive_files_wr
     env.ok(&ws, "alice", &["push"]);
     assert!(writable(&ws, "Content/m.umap"));
 }
+
+fn staged_paths(env: &Env, ws: &Path) -> Vec<String> {
+    let status: serde_json::Value =
+        serde_json::from_str(&env.ok(ws, "alice", &["status", "--json"])).unwrap();
+    status["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["staged"] != "-")
+        .map(|f| format!("{} {}", f["path"], f["staged"]))
+        .collect()
+}
+
+#[test]
+fn aborting_a_conflicted_pull_leaves_nothing_staged() {
+    for (rebase, add) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (env, ws) = seeded();
+        if rebase {
+            rebase_clash(&env, &ws);
+        } else {
+            clash(&env, &ws);
+        }
+        write(&ws, "Source/untouched.txt", "kept");
+        let pull: &[&str] = if rebase {
+            &["pull", "--rebase"]
+        } else {
+            &["pull"]
+        };
+        env.fails(&ws, "alice", pull);
+        if add {
+            write(&ws, "Source/a.cpp", "resolved\ntwo\nthree\n");
+            env.ok(&ws, "alice", &["add", "Source/a.cpp"]);
+        }
+        env.ok(&ws, "alice", &["pull", "--abort"]);
+        assert_eq!(
+            staged_paths(&env, &ws),
+            Vec::<String>::new(),
+            "rebase {rebase}, add {add}"
+        );
+        assert_eq!(read(&ws, "Source/a.cpp"), "mine\ntwo\nthree\n");
+    }
+}
