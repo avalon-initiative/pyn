@@ -415,6 +415,18 @@ tokens, password), create repositories in its own namespace and read public repo
   content at any revision, history, summary, locks and repository info, and the [Git LFS](lfs.md#authentication) objects of the repository (download only: LFS uploads and LFS lock routes still need a credential). A role keeps the permissions it already has.
   Everything else needs a role: lock, checkin, restore, upload, force-unlock, audit, members, roles and invitations
   answer `403` to a signed-in person without the permission and `401` to an anonymous request.
+- **Who is working on what stays with members.** Someone with no role in a public repository, signed out or signed in,
+  reads everything above but no account names: a lock is only its `path` (no `owner`, `identity`, `acquired_at` or
+  `expires_at`), so a path shows as locked or free; [summary](browsing.md#summary) activity keeps its entries and counts
+  without `actor`, `actor_current` or `actor_public`; the [lock stream](events.md#following-a-repositorys-lock-changes) leaves out `holder`, `actor`
+  and `acting_admin` and nulls a forced unlock's `reason`; [recent activity](#recent-activity) from a public repository
+  they only watch leaves out the actor fields and reads `lock removed` for a forced unlock's detail; and the Git LFS lock
+  list and verify leave out `owner` and `locked_at`. The same rule covers every route that carries a lock (the lock list,
+  files, tree, summary, diff, a pull request and its diff), and the fields are left out rather than blanked. Members, and
+  any role at all, see them as before. Commit authorship stays, as in any version history, with the
+  [commit address](access.md#your-commit-email) each author chose.
+- Writes, locks and pushes need a role: an account with no role fetches and clones a public repository (shared and
+  exclusive content alike) and is refused (`403`) everything that changes it.
 - **Private** answers `404 repo_not_found` to anyone without a role, which is also what a repository that does not exist
   answers; a token limited to other repositories gets the same `404`, with the same body. A request that presents a credential that is wrong or expired is `401` either way.
 - A token limited to other repositories, or a role without `read`, still reads a public repository (`read` only); its writes there, rename and delete included, answer `403`, never `401`.
@@ -496,7 +508,8 @@ reads the repositories' [audit logs](access.md#audit), so it adds no store of it
 - **Which repositories.** Those where the caller holds a role (directly, through a team, as an owner of the owning
   organization, or through its [base role](access.md#base-role)) and those they watch at `all` or `locks`, that they can still
   read. A fine-grained token sees only the repositories it covers. A repository the caller loses access to drops out at once,
-  history included; a deleted one is gone. Each entry carries the repository's current `owner` and `name`.
+  history included; a deleted one is gone. Each entry carries the repository's current `owner` and `name`. An entry from a
+  public repository the caller only watches names no actor (see [visibility](#visibility)).
 - **Which events.** Grouped into a `kind`: `push` (`checkin`, `delete`, `restore`: one entry per file version, so a push of
   several files shows several), `branch` (`branch_created`, `branch_deleted`, `branch_renamed`, `branch_merged`), `tag`
   (`tag_created`, `tag_deleted`), `lock` (`checkout`, `release`, `force_unlock`) and `access` (`member_added`, `role_changed`,

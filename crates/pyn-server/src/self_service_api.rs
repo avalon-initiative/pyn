@@ -4,10 +4,11 @@ use crate::json::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::Response;
-use pyn_core::{AccountEmail, PynError, UserId};
+use pyn_core::{AccountEmail, Principal, PynError, UserId};
 use pyn_proto as api;
 
 use crate::caller::FullScopeCaller;
+use crate::outsiders::Hide;
 use crate::{ApiResult, AppState};
 
 fn email_dto(e: AccountEmail) -> api::AccountEmail {
@@ -199,7 +200,7 @@ pub(crate) trait Identified {
 
 impl Identified for api::Lock {
     fn user(&self) -> UserId {
-        UserId::new(&self.owner)
+        UserId::new(self.owner.as_deref().unwrap_or_default())
     }
     fn set_identity(&mut self, who: Option<api::PublicIdentity>) {
         self.identity = who;
@@ -265,7 +266,10 @@ impl Named for api::Commit {
 
 impl Named for api::ActivityEntry {
     fn written(&self) -> (UserId, chrono::DateTime<chrono::Utc>) {
-        (UserId::new(&self.actor), self.at)
+        (
+            UserId::new(self.actor.as_deref().unwrap_or_default()),
+            self.at,
+        )
     }
     fn set_current(&mut self, now: Option<String>) {
         self.actor_current = now;
@@ -277,7 +281,10 @@ impl Named for api::ActivityEntry {
 
 impl Named for api::RecentActivity {
     fn written(&self) -> (UserId, chrono::DateTime<chrono::Utc>) {
-        (UserId::new(&self.actor), self.at)
+        (
+            UserId::new(self.actor.as_deref().unwrap_or_default()),
+            self.at,
+        )
     }
     fn set_current(&mut self, now: Option<String>) {
         self.actor_current = now;
@@ -393,7 +400,11 @@ pub(crate) async fn annotate_commits(s: &AppState, commits: &mut [api::Commit]) 
 }
 
 /// Like `annotate`, for each tree entry's last change and lock holder.
-pub(crate) async fn annotate_tree(s: &AppState, entries: &mut [api::TreeEntry]) -> ApiResult<()> {
+pub(crate) async fn annotate_tree(
+    s: &AppState,
+    viewer: &Principal,
+    entries: &mut [api::TreeEntry],
+) -> ApiResult<()> {
     let asked: Vec<_> = entries
         .iter()
         .filter_map(|e| e.last_change.as_ref())
@@ -405,18 +416,42 @@ pub(crate) async fn annotate_tree(s: &AppState, entries: &mut [api::TreeEntry]) 
         r.set_current(now);
         r.set_public(who);
     }
-    annotate_held(s, entries.iter_mut().filter_map(|e| e.lock.as_mut())).await
+    annotate_held(
+        s,
+        viewer,
+        entries.iter_mut().filter_map(|e| e.lock.as_mut()),
+    )
+    .await
 }
 
-/// Fills the public identity of each lock holder.
+/// Fills the public identity of each lock holder for a member; an outsider sees only that the path is locked. Every
+/// response carrying a lock goes through here.
 pub(crate) async fn annotate_held<'a>(
     s: &AppState,
+    viewer: &Principal,
     locks: impl Iterator<Item = &'a mut api::Lock>,
 ) -> ApiResult<()> {
     let mut locks: Vec<_> = locks.collect();
+    if viewer.outsider {
+        locks.iter_mut().for_each(|l| l.hide_people());
+        return Ok(());
+    }
     let users: Vec<_> = locks.iter().map(|l| l.user()).collect();
     for (l, who) in locks.iter_mut().zip(identities(s, &users).await?) {
         l.set_identity(who);
     }
     Ok(())
+}
+
+/// Fills each actor's current name and identity for a member; an outsider sees what happened but not who did it.
+pub(crate) async fn annotate_activity(
+    s: &AppState,
+    viewer: &Principal,
+    entries: &mut [api::ActivityEntry],
+) -> ApiResult<()> {
+    if viewer.outsider {
+        entries.iter_mut().for_each(Hide::hide_people);
+        return Ok(());
+    }
+    annotate(s, entries).await
 }

@@ -3253,7 +3253,7 @@
         ],
         "responses": {
           "200": {
-            "description": "events in the repositories where the caller holds a role or watches (not at `ignore`), that they may read and their credential covers, newest first; access changes only where they hold view_audit or manage_users",
+            "description": "events in the repositories where the caller holds a role or watches (not at `ignore`), that they may read and their credential covers, newest first; access changes only where they hold view_audit or manage_users; no actor in a public repository where the caller holds no role",
             "content": {
               "application/json": {
                 "schema": {
@@ -10474,7 +10474,7 @@
     "/v1/repos/{owner}/{name}/locks": {
       "get": {
         "tags": [],
-        "summary": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
+        "summary": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role. A caller\nwith no role sees only the locked paths.",
         "operationId": "list_locks",
         "parameters": [
           {
@@ -10518,7 +10518,7 @@
         "tags": [
           "lock_stream_api"
         ],
-        "summary": "Lock changes of the repository after a cursor, oldest first. Waits up to `wait` seconds for one when there is none, or less when the server starts shutting down.",
+        "summary": "Lock changes of the repository after a cursor, oldest first. Waits up to `wait` seconds for one when there is none, or less when the server starts shutting down. A caller with no role sees no holder, actor or reason.",
         "operationId": "lock_events",
         "parameters": [
           {
@@ -16761,7 +16761,6 @@
         "required": [
           "id",
           "at",
-          "actor",
           "action"
         ],
         "properties": {
@@ -16770,7 +16769,11 @@
             "description": "checkout, release, checkin, restore or force_unlock."
           },
           "actor": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who acted. Member-only: absent, with `actor_current` and `actor_public`, for a caller with no role in a public\nrepository."
           },
           "actor_current": {
             "type": [
@@ -19584,26 +19587,32 @@
       },
       "Lock": {
         "type": "object",
+        "description": "A live lock. A caller with no role in a public repository sees only `path`: the holder and the times are member-only.",
         "required": [
-          "path",
-          "owner",
-          "acquired_at",
-          "expires_at"
+          "path"
         ],
         "properties": {
           "acquired_at": {
-            "type": "string",
-            "format": "date-time"
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Member-only."
           },
           "expires_at": {
-            "type": "string",
-            "format": "date-time"
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Member-only."
           },
           "identity": {
             "oneOf": [
               {
                 "$ref": "#/components/schemas/PublicIdentity",
-                "description": "The owner's public identity; absent when the account is gone or not active."
+                "description": "The owner's public identity; absent when the account is gone or not active. Member-only."
               },
               {
                 "type": "null"
@@ -19611,7 +19620,11 @@
             ]
           },
           "owner": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The holder. Member-only."
           },
           "path": {
             "type": "string"
@@ -19627,7 +19640,6 @@
           "repo",
           "repo_id",
           "path",
-          "holder",
           "expires_at"
         ],
         "properties": {
@@ -19643,7 +19655,11 @@
             "format": "date-time"
           },
           "holder": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Member-only in a repository's lock stream; always present in a webhook delivery."
           },
           "owner": {
             "type": "string"
@@ -19671,7 +19687,6 @@
           "repo",
           "repo_id",
           "path",
-          "holder",
           "expires_at"
         ],
         "properties": {
@@ -19681,8 +19696,11 @@
             "description": "When the lease ran out."
           },
           "holder": {
-            "type": "string",
-            "description": "Who held the lapsed lease."
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who held the lapsed lease. Member-only in a repository's lock stream; always present in a webhook delivery."
           },
           "owner": {
             "type": "string"
@@ -19757,8 +19775,6 @@
           "repo",
           "repo_id",
           "path",
-          "holder",
-          "actor",
           "reason"
         ],
         "properties": {
@@ -19770,11 +19786,17 @@
             "description": "The administrator who acted as `actor` in an access session; absent otherwise."
           },
           "actor": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "holder": {
-            "type": "string",
-            "description": "Whose lock was removed."
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Whose lock was removed. Member-only in a repository's lock stream, like `actor`; both are always present in a\nwebhook delivery."
           },
           "owner": {
             "type": "string"
@@ -19789,7 +19811,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "Null in a repository's lock stream for a caller with no role in the repository."
           },
           "repo": {
             "type": "string"
@@ -19808,7 +19831,6 @@
           "repo",
           "repo_id",
           "path",
-          "holder",
           "reason"
         ],
         "properties": {
@@ -19820,7 +19842,11 @@
             "description": "The administrator who acted as `holder` in an access session; absent otherwise."
           },
           "holder": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Member-only in a repository's lock stream; always present in a webhook delivery."
           },
           "owner": {
             "type": "string"
@@ -22789,7 +22815,6 @@
           "name",
           "kind",
           "action",
-          "actor",
           "detail"
         ],
         "properties": {
@@ -22805,8 +22830,11 @@
             "description": "The audit action, such as `checkin` or `branch_created`."
           },
           "actor": {
-            "type": "string",
-            "description": "The name the event was recorded with."
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name the event was recorded with. Member-only: absent, with `actor_current`, `actor_public` and\n`acting_admin`, in a public repository where the caller has no role (one they watch)."
           },
           "actor_current": {
             "type": [
@@ -23540,7 +23568,7 @@
             "items": {
               "$ref": "#/components/schemas/Lock"
             },
-            "description": "Live locks with their holders, ordered by path."
+            "description": "Live locks ordered by path, with their holders for a member."
           },
           "ref": {
             "$ref": "#/components/schemas/ReadRef",

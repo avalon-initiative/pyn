@@ -54,6 +54,7 @@ mod oidc_api;
 mod org_api;
 mod org_settings_api;
 pub mod origin;
+mod outsiders;
 mod owner_path;
 mod pack_api;
 mod passkeys_api;
@@ -1023,10 +1024,10 @@ fn read_ref_dto(at: &pyn_core::ReadAt) -> api::ReadRef {
 fn lock_dto(l: pyn_core::Lock) -> api::Lock {
     api::Lock {
         path: l.path.to_string(),
-        owner: l.owner.to_string(),
+        owner: Some(l.owner.to_string()),
         identity: None,
-        acquired_at: l.acquired_at,
-        expires_at: l.expires_at,
+        acquired_at: Some(l.acquired_at),
+        expires_at: Some(l.expires_at),
     }
 }
 
@@ -1165,12 +1166,15 @@ async fn capabilities(State(s): State<AppState>) -> Json<api::ServerCapabilities
     })
 }
 
-/// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.
+/// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role. A caller
+/// with no role sees only the locked paths.
 #[utoipa::path(get, path = "/v1/repos/{owner}/{name}/locks", params(RepoAddress),
     responses((status = 200, body = Vec<api::Lock>)))]
 async fn list_locks(
     State(s): State<AppState>,
-    RepoReader { repo, .. }: RepoReader,
+    RepoReader {
+        repo, principal, ..
+    }: RepoReader,
 ) -> ApiResult<Json<Vec<api::Lock>>> {
     let mut locks: Vec<_> = repo
         .service
@@ -1179,7 +1183,7 @@ async fn list_locks(
         .into_iter()
         .map(lock_dto)
         .collect();
-    self_service_api::annotate_identities(&s, &mut locks).await?;
+    self_service_api::annotate_held(&s, &principal, locks.iter_mut()).await?;
     Ok(Json(locks))
 }
 
@@ -1986,7 +1990,9 @@ fn mode_dto(mode: pyn_core::Mode) -> api::Mode {
               (status = 400, body = api::ErrorBody, description = "invalid_request for ref with branch, ambiguous_commit for an abbreviation of several commits")))]
 async fn list_files(
     State(s): State<AppState>,
-    RepoReader { repo, .. }: RepoReader,
+    RepoReader {
+        repo, principal, ..
+    }: RepoReader,
     Query(q): Query<FilesQuery>,
 ) -> ApiResult<Json<api::FilePage>> {
     let limit = q.limit.unwrap_or(200).clamp(1, 1000);
@@ -2015,7 +2021,12 @@ async fn list_files(
             lock: f.lock.map(lock_dto),
         })
         .collect();
-    self_service_api::annotate_held(&s, entries.iter_mut().filter_map(|e| e.lock.as_mut())).await?;
+    self_service_api::annotate_held(
+        &s,
+        &principal,
+        entries.iter_mut().filter_map(|e| e.lock.as_mut()),
+    )
+    .await?;
     Ok(Json(api::FilePage {
         entries,
         next_after,
@@ -2041,7 +2052,9 @@ struct TreeQuery {
               (status = 404, body = api::ErrorBody, description = "path_not_found, branch_not_found or ref_not_found")))]
 async fn tree(
     State(s): State<AppState>,
-    RepoReader { repo, .. }: RepoReader,
+    RepoReader {
+        repo, principal, ..
+    }: RepoReader,
     Query(q): Query<TreeQuery>,
 ) -> ApiResult<Json<api::TreeListing>> {
     let raw = q.path.unwrap_or_default();
@@ -2055,7 +2068,7 @@ async fn tree(
         .await?;
     let entries = repo.service.tree_at(&at, dir.as_ref()).await?;
     let mut entries: Vec<_> = entries.into_iter().map(tree_entry_dto).collect();
-    self_service_api::annotate_tree(&s, &mut entries).await?;
+    self_service_api::annotate_tree(&s, &principal, &mut entries).await?;
     signatures::annotate_revisions(
         &s,
         &repo.service,
@@ -2105,7 +2118,9 @@ struct SummaryQuery {
               (status = 400, body = api::ErrorBody, description = "invalid_request for ref with branch, ambiguous_commit for an abbreviation of several commits")))]
 async fn summary(
     State(s): State<AppState>,
-    RepoReader { repo, .. }: RepoReader,
+    RepoReader {
+        repo, principal, ..
+    }: RepoReader,
     Query(q): Query<SummaryQuery>,
 ) -> ApiResult<Json<api::RepoSummary>> {
     let at = repo
@@ -2130,7 +2145,7 @@ async fn summary(
             .map(|e| api::ActivityEntry {
                 id: e.id,
                 at: e.at,
-                actor: e.actor.to_string(),
+                actor: Some(e.actor.to_string()),
                 actor_current: None,
                 actor_public: None,
                 action: e.action.to_string(),
@@ -2139,8 +2154,8 @@ async fn summary(
             .collect(),
         at: read_ref_dto(&at),
     };
-    self_service_api::annotate(&s, &mut summary.activity).await?;
-    self_service_api::annotate_identities(&s, &mut summary.locks).await?;
+    self_service_api::annotate_activity(&s, &principal, &mut summary.activity).await?;
+    self_service_api::annotate_held(&s, &principal, summary.locks.iter_mut()).await?;
     Ok(Json(summary))
 }
 

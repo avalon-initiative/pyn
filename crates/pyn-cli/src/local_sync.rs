@@ -20,6 +20,7 @@ use crate::git_home::ServerPush;
 use crate::local_commit::signature;
 use crate::local_merge::{self, Control};
 use crate::local_store::{ALGORITHM, Files, LocalStore, Trees, build_trees, parse_id};
+use crate::lock_view::LockView;
 use crate::lockcheck::{Gap, Locks};
 use crate::snapshot::{self, short};
 use crate::staging::Index;
@@ -719,7 +720,7 @@ pub(crate) fn my_locks(remote: &dyn Backend) -> Result<HashSet<String>> {
     let me = remote.whoami()?;
     Ok(locks
         .into_iter()
-        .filter(|l| l.owner == me)
+        .filter(|l| l.held_by(&me))
         .map(|l| l.path)
         .collect())
 }

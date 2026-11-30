@@ -75,7 +75,7 @@ pub fn activity(api: &Api, filter: Filter) -> Result<()> {
                 time::local(e.at),
                 format!("{}/{}", e.owner, e.name),
                 commit_format::actor_as(
-                    &e.actor,
+                    e.actor.as_deref().unwrap_or(crate::lock_view::UNNAMED),
                     e.actor_current.as_deref(),
                     e.acting_admin.as_deref(),
                 ),

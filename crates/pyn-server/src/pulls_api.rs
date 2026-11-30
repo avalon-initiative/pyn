@@ -7,7 +7,7 @@ use axum::extract::{Path, Query, State};
 use pyn_core::merge::{ConflictKind, FastForward, MergeOutcome};
 use pyn_core::pull::{PullEdit, PullEvent, PullEventKind, PullFilter, PullRequest, PullState};
 use pyn_core::service::{DIFF_DEFAULT_CONTEXT, MergePull, OpenPull, PullDetail};
-use pyn_core::{Commit, DiffOptions, ObjectId, PynError, REPO_ALGORITHM, UserId};
+use pyn_core::{Commit, DiffOptions, ObjectId, Principal, PynError, REPO_ALGORITHM, UserId};
 use pyn_proto as api;
 use serde::Deserialize;
 
@@ -100,6 +100,7 @@ fn outcome_dto(o: MergeOutcome) -> api::MergeOutcome {
 async fn detail_dto(
     s: &AppState,
     repo: &pyn_core::repositories::OpenRepo,
+    viewer: &Principal,
     d: PullDetail,
 ) -> ApiResult<api::PullRequest> {
     let mut users: Vec<UserId> = pull_users(&d.pull).collect();
@@ -114,7 +115,7 @@ async fn detail_dto(
         ),
     };
     let mut locks: Vec<api::Lock> = d.locks.into_iter().map(lock_dto).collect();
-    crate::self_service_api::annotate_held(s, locks.iter_mut()).await?;
+    crate::self_service_api::annotate_held(s, viewer, locks.iter_mut()).await?;
     let (outcome, conflicts) = match d.mergeability {
         Some(m) => (
             Some(outcome_dto(m.outcome)),
@@ -149,10 +150,11 @@ async fn detail_dto(
 async fn detail_of(
     s: &AppState,
     repo: &pyn_core::repositories::OpenRepo,
+    viewer: &Principal,
     number: u64,
 ) -> ApiResult<Json<api::PullRequest>> {
     let d = repo.service.pull_detail(number).await?;
-    Ok(Json(detail_dto(s, repo, d).await?))
+    Ok(Json(detail_dto(s, repo, viewer, d).await?))
 }
 
 #[derive(Deserialize)]
@@ -236,7 +238,7 @@ pub(crate) async fn create_pull(
             },
         )
         .await?;
-    detail_of(&s, &repo, p.number).await
+    detail_of(&s, &repo, &who, p.number).await
 }
 
 #[utoipa::path(get, path = "/v1/repos/{owner}/{name}/pulls/{number}",
@@ -246,10 +248,12 @@ pub(crate) async fn create_pull(
 /// One pull request with its mergeability, change counts, locks and participants.
 pub(crate) async fn get_pull(
     State(s): State<AppState>,
-    RepoReader { repo, .. }: RepoReader,
+    RepoReader {
+        repo, principal, ..
+    }: RepoReader,
     Path((_, _, number)): Path<(String, String, u64)>,
 ) -> ApiResult<Json<api::PullRequest>> {
-    detail_of(&s, &repo, number).await
+    detail_of(&s, &repo, &principal, number).await
 }
 
 #[utoipa::path(patch, path = "/v1/repos/{owner}/{name}/pulls/{number}",
@@ -282,7 +286,7 @@ pub(crate) async fn update_pull(
             },
         )
         .await?;
-    detail_of(&s, &repo, number).await
+    detail_of(&s, &repo, &who, number).await
 }
 
 fn commit_dto(c: &Commit, ids: &Idents) -> api::PullCommit {
@@ -326,7 +330,9 @@ pub(crate) struct DiffQuery {
 /// The line diff of a pull request.
 pub(crate) async fn pull_diff(
     State(s): State<AppState>,
-    RepoReader { repo, .. }: RepoReader,
+    RepoReader {
+        repo, principal, ..
+    }: RepoReader,
     Path((_, _, number)): Path<(String, String, u64)>,
     Query(q): Query<DiffQuery>,
 ) -> ApiResult<Json<api::RepoDiff>> {
@@ -335,7 +341,7 @@ pub(crate) async fn pull_diff(
         .service
         .pull_diff(number, q.context.unwrap_or(DIFF_DEFAULT_CONTEXT))
         .await?;
-    Ok(Json(crate::diff_api::diff_dto(&s, d).await?))
+    Ok(Json(crate::diff_api::diff_dto(&s, &principal, d).await?))
 }
 
 fn event_dto(e: &PullEvent, ids: &Idents) -> api::PullEvent {
@@ -438,7 +444,7 @@ pub(crate) async fn close_pull(
     Path((_, _, number)): Path<(String, String, u64)>,
 ) -> ApiResult<Json<api::PullRequest>> {
     repo.service.close_pull(&who, number).await?;
-    detail_of(&s, &repo, number).await
+    detail_of(&s, &repo, &who, number).await
 }
 
 #[utoipa::path(post, path = "/v1/repos/{owner}/{name}/pulls/{number}/reopen",
@@ -459,7 +465,7 @@ pub(crate) async fn reopen_pull(
     Path((_, _, number)): Path<(String, String, u64)>,
 ) -> ApiResult<Json<api::PullRequest>> {
     repo.service.reopen_pull(&who, number).await?;
-    detail_of(&s, &repo, number).await
+    detail_of(&s, &repo, &who, number).await
 }
 
 #[utoipa::path(post, path = "/v1/repos/{owner}/{name}/pulls/{number}/merge",
@@ -499,5 +505,5 @@ pub(crate) async fn merge_pull(
             .transpose()?,
     };
     repo.service.merge_pull(&who, number, request).await?;
-    detail_of(&s, &repo, number).await
+    detail_of(&s, &repo, &who, number).await
 }
