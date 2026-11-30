@@ -23355,12 +23355,13 @@
           "exclusive_files": {
             "type": "integer",
             "format": "int64",
+            "description": "Those of `files` the policy in force makes exclusive.",
             "minimum": 0
           },
           "files": {
             "type": "integer",
             "format": "int64",
-            "description": "Paths with at least one revision on the default branch.",
+            "description": "Paths that exist in the commit `ref` resolves to.",
             "minimum": 0
           },
           "locks": {

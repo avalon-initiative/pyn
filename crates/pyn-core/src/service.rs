@@ -206,10 +206,12 @@ pub struct LockLimit {
 /// The exclusive count of a head under the rules of one policy revision.
 #[derive(Clone, Copy)]
 struct LiveCount {
-    head: ObjectId,
     policy: Option<RevisionId>,
     exclusive: u64,
 }
+
+/// Heads whose live exclusive count is kept; the cache starts over past this.
+const LIVE_COUNT_HEADS: usize = 64;
 
 /// Largest repository whose summary re-counts exclusive paths against the live rules; larger ones report the recorded count.
 const SUMMARY_LIVE_MAX_FILES: u64 = 100_000;
@@ -253,7 +255,7 @@ pub struct RepoService {
     applied: RwLock<Applied>,
     /// Parsed policy files by revision, which never change.
     parsed: Mutex<HashMap<RevisionId, Arc<Rules>>>,
-    live_exclusive: Mutex<Option<LiveCount>>,
+    live_exclusive: Mutex<HashMap<ObjectId, LiveCount>>,
     languages: Mutex<Option<(ObjectId, Arc<Vec<LanguageShare>>)>>,
     meta: Arc<dyn MetadataStore>,
     objects: Arc<dyn ObjectStore>,
@@ -288,7 +290,7 @@ impl RepoService {
                 rules,
             }),
             parsed: Mutex::new(HashMap::new()),
-            live_exclusive: Mutex::new(None),
+            live_exclusive: Mutex::new(HashMap::new()),
             languages: Mutex::new(None),
             meta,
             objects,
@@ -1812,8 +1814,6 @@ impl RepoService {
         })
     }
 
-    /// Live paths of `head` that the current rules make exclusive. The stored count follows recorded modes, which a policy
-    /// change to shared leaves behind, so it is re-counted (once per head and policy) when it is not already zero.
     /// Bytes per language at the head of the default branch, largest first; computed once per head.
     pub async fn languages(&self) -> Result<Arc<Vec<LanguageShare>>> {
         let Some(head) = self.head_of(DEFAULT_BRANCH).await? else {
@@ -1849,35 +1849,36 @@ impl RepoService {
         Ok(shares)
     }
 
+    /// Paths in `head`'s snapshot the current rules make exclusive. The stored count follows recorded modes, which a policy
+    /// change to shared leaves behind, so it is re-counted (once per head and policy) when it is not already zero.
     async fn live_exclusive(&self, head: &ObjectId, counts: &HeadCounts) -> Result<u64> {
         if counts.exclusive_files == 0 || counts.files > SUMMARY_LIVE_MAX_FILES {
             return Ok(counts.exclusive_files);
         }
         let policy = self.applied.read_locked().revision;
-        if let Some(c) = *self.live_exclusive.locked()
-            && c.head == *head
+        if let Some(c) = self.live_exclusive.locked().get(head)
             && c.policy == policy
         {
             return Ok(c.exclusive);
         }
         let (mut exclusive, mut after) = (0, None);
         loop {
-            let heads = self
+            let page = self
                 .meta
-                .list_head_revisions(&self.repo, after.as_ref(), SUMMARY_PAGE)
+                .snapshot_page(&self.repo, head, None, after.as_ref(), SUMMARY_PAGE)
                 .await?;
-            let Some(last) = heads.last() else { break };
+            let Some(last) = page.last() else { break };
             after = Some(last.path.clone());
-            exclusive += heads
+            exclusive += page
                 .iter()
-                .filter(|r| !r.deleted && self.mode_for(&r.path) == Mode::Exclusive)
+                .filter(|r| self.mode_for(&r.path) == Mode::Exclusive)
                 .count() as u64;
         }
-        *self.live_exclusive.locked() = Some(LiveCount {
-            head: *head,
-            policy,
-            exclusive,
-        });
+        let mut cache = self.live_exclusive.locked();
+        if cache.len() >= LIVE_COUNT_HEADS {
+            cache.clear();
+        }
+        cache.insert(*head, LiveCount { policy, exclusive });
         Ok(exclusive)
     }
 

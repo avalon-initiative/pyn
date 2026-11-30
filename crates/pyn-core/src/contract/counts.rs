@@ -310,3 +310,51 @@ pub async fn the_summary_counts_exclusive_paths_against_the_live_policy(store: S
     set_policy(&h, none, Some(4)).await;
     assert_eq!(exclusive(&h).await, 1);
 }
+
+pub async fn the_summary_counts_exclusive_paths_in_the_snapshot_it_reads(store: Store) {
+    let h = harness(store);
+    let exclusive = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Source/*.cpp\"]\n";
+    set_policy(&h, exclusive, None).await;
+    let put = |branch: &'static str, name: &'static str| {
+        let h = &h;
+        async move {
+            let p = path(name);
+            h.svc.checkout(&p, &user("alice"), None).await.unwrap();
+            put_on(h, branch, "alice", &p, name, None).await;
+        }
+    };
+    put("main", "Source/a.cpp").await;
+    h.svc
+        .create_tag(&who("alice"), "v1", None, None)
+        .await
+        .unwrap();
+    let v1 = h.svc.resolve_read("v1").await.unwrap();
+    h.svc
+        .create_branch(&who("alice"), "feature", None)
+        .await
+        .unwrap();
+    put("main", "Source/b.cpp").await;
+    put("feature", "Source/c.cpp").await;
+    put("feature", "Source/d.cpp").await;
+
+    let commit = h
+        .svc
+        .resolve_read(&v1.commit.unwrap().to_hex())
+        .await
+        .unwrap();
+    let reads = [
+        ("main", h.svc.branch_at("main").await.unwrap(), 3),
+        ("feature", h.svc.branch_at("feature").await.unwrap(), 4),
+        ("tag", v1, 2),
+        ("commit", commit, 2),
+        ("main again", h.svc.branch_at("main").await.unwrap(), 3),
+    ];
+    for (name, at, want) in reads {
+        let s = h.svc.summary_at(&at, 1).await.unwrap();
+        assert_eq!(
+            (s.files, s.exclusive_files, s.shared_files),
+            (want, want, 0),
+            "{name}"
+        );
+    }
+}
