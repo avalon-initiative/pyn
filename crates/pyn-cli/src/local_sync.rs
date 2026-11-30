@@ -1274,6 +1274,11 @@ fn push_branch(
         }
         ws.save_state(&state)?;
     }
+    if policy_pushed {
+        sync::refresh_read_only(backend, ws)?;
+    }
+    let pushed = kept.iter().map(|&(path, ..)| path).collect();
+    sync::after_push(backend, ws, &pushed)?;
     print_pushed(backend, (published, head), (local, branch), &response)
 }
 
