@@ -1,3 +1,9 @@
+---
+title: "Signing in with an external provider"
+description: "Let people sign in with an OpenID Connect provider alongside passwords."
+audience: operator
+---
+
 # Signing in with an external provider
 
 A server can let people sign in with an OpenID Connect provider, such as a company identity provider, as well as with a

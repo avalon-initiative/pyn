@@ -16,8 +16,8 @@ use pyn_core::{
     FolderUsage, ForkCopy, ForkLimits, HeadCounts, HistoryBy, HistoryCursor, HistoryScan,
     LeaseRenewal, LfsObject, Lock, LockBase, LockChange, LockEventBuilder, MetadataStore, Mode,
     ObjectId, PathFilter, PathUsage, Person, PushedCommit, PynError, REPO_ALGORITHM, RepoAbout,
-    RepoBreakdown, RepoId, RepoPath, RepoRecord, RepoSettings, RepoUpdate, RepoUsage, Result,
-    Revision, RevisionHash, RevisionId, StorageCap, Tag, TusCancel, TusClaim, TusSession,
+    RepoBreakdown, RepoId, RepoLink, RepoPath, RepoRecord, RepoSettings, RepoUpdate, RepoUsage,
+    Result, Revision, RevisionHash, RevisionId, StorageCap, Tag, TusCancel, TusClaim, TusSession,
     UploadReservation, Usage, UserId, Visibility, subtree_ids,
 };
 use sqlx::migrate::MigrateDatabase;
@@ -259,6 +259,29 @@ async fn reachable_trees(
     }
 }
 
+fn repo_links(row: &PgRow) -> Result<Vec<RepoLink>> {
+    let names: Vec<String> = row.get("link_names");
+    let urls: Vec<String> = row.get("link_urls");
+    if names.len() != urls.len() {
+        return Err(PynError::Storage(
+            "link names and urls differ in length".into(),
+        ));
+    }
+    Ok(names
+        .into_iter()
+        .zip(urls)
+        .map(|(name, url)| RepoLink { name, url })
+        .collect())
+}
+
+fn link_names(links: &[RepoLink]) -> Vec<&str> {
+    links.iter().map(|l| l.name.as_str()).collect()
+}
+
+fn link_urls(links: &[RepoLink]) -> Vec<&str> {
+    links.iter().map(|l| l.url.as_str()).collect()
+}
+
 fn repo_from(row: &PgRow) -> Result<RepoRecord> {
     Ok(RepoRecord {
         id: RepoId::new(row.get::<String, _>("id")),
@@ -281,7 +304,7 @@ fn repo_from(row: &PgRow) -> Result<RepoRecord> {
         created_at: row.get("created_at"),
         about: RepoAbout {
             description: row.get("description"),
-            website: row.get("website"),
+            links: repo_links(row)?,
             topics: row.get("topics"),
             icon: profile::image_of(row, "icon")?,
         },
@@ -3062,8 +3085,9 @@ impl MetadataStore for PgMetadataStore {
         }
         let inserted = sqlx::query(
             "INSERT INTO repositories (id, owner, name, visibility, lease_hours, max_locks, max_storage_bytes, initial_policy,
-                 created_at, description, website, topics, allow_private_forks, fork_of, icon_content, icon_type, icon_size)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
+                 created_at, description, link_names, link_urls, topics, allow_private_forks, fork_of, icon_content, icon_type,
+                 icon_size)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)",
         )
         .bind(repo.id.as_str())
         .bind(repo.owner.as_str())
@@ -3075,7 +3099,8 @@ impl MetadataStore for PgMetadataStore {
         .bind(&repo.initial_policy)
         .bind(repo.created_at)
         .bind(&repo.about.description)
-        .bind(&repo.about.website)
+        .bind(link_names(&repo.about.links))
+        .bind(link_urls(&repo.about.links))
         .bind(&repo.about.topics)
         .bind(repo.settings.allow_private_forks)
         .bind(repo.fork_of.as_ref().map(RepoId::as_str))
@@ -3188,8 +3213,8 @@ impl MetadataStore for PgMetadataStore {
         };
         sqlx::query(
             "INSERT INTO repositories (id, owner, name, visibility, lease_hours, max_locks, max_storage_bytes, initial_policy,
-                 created_at, description, website, topics, allow_private_forks, fork_of)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+                 created_at, description, link_names, link_urls, topics, allow_private_forks, fork_of)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
         )
         .bind(fork.id.as_str())
         .bind(owner)
@@ -3201,7 +3226,8 @@ impl MetadataStore for PgMetadataStore {
         .bind(&fork.initial_policy)
         .bind(fork.created_at)
         .bind(&fork.about.description)
-        .bind(&fork.about.website)
+        .bind(link_names(&fork.about.links))
+        .bind(link_urls(&fork.about.links))
         .bind(&fork.about.topics)
         .bind(fork.settings.allow_private_forks)
         .bind(source.as_str())
@@ -3480,7 +3506,8 @@ impl MetadataStore for PgMetadataStore {
                  allow_private_forks = CASE WHEN $5 THEN $15 ELSE allow_private_forks END,
                  max_storage_bytes = CASE WHEN $7 THEN $8 ELSE max_storage_bytes END,
                  description = CASE WHEN $9 THEN $10 ELSE description END,
-                 website = CASE WHEN $11 THEN $12 ELSE website END,
+                 link_names = CASE WHEN $11 THEN $12::text[] ELSE link_names END,
+                 link_urls = CASE WHEN $11 THEN $20::text[] ELSE link_urls END,
                  topics = CASE WHEN $13 THEN $14::text[] ELSE topics END,
                  icon_content = CASE WHEN $16 THEN $17 ELSE icon_content END,
                  icon_type = CASE WHEN $16 THEN $18 ELSE icon_type END,
@@ -3498,8 +3525,8 @@ impl MetadataStore for PgMetadataStore {
         .bind(update.storage_cap.flatten().map(|n| column(n, "storage cap")).transpose()?)
         .bind(update.description.is_some())
         .bind(update.description.clone().flatten())
-        .bind(update.website.is_some())
-        .bind(update.website.clone().flatten())
+        .bind(update.links.is_some())
+        .bind(link_names(update.links.as_deref().unwrap_or_default()))
         .bind(update.topics.is_some())
         .bind(update.topics.clone().unwrap_or_default())
         .bind(update.settings.is_some_and(|s| s.allow_private_forks))
@@ -3507,6 +3534,7 @@ impl MetadataStore for PgMetadataStore {
         .bind(icon.map(|i| i.content.to_hex()))
         .bind(icon.map(|i| i.kind.media_type()))
         .bind(icon.map(|i| column(i.size, "icon size")).transpose()?)
+        .bind(link_urls(update.links.as_deref().unwrap_or_default()))
         .fetch_optional(&mut *tx)
         .await;
         match updated {
@@ -3694,7 +3722,7 @@ mod tests {
             .await
             .unwrap();
         sqlx::query(
-            "DELETE FROM _sqlx_migrations WHERE version IN (8, 11, 42, 46, 72, 73, 74, 75)",
+            "DELETE FROM _sqlx_migrations WHERE version IN (8, 11, 42, 46, 72, 73, 74, 75, 82)",
         )
         .execute(&store.pool)
         .await
@@ -3733,6 +3761,36 @@ mod tests {
         assert_eq!(store.list_repos(None).await.unwrap().len(), 1);
         let locks = store.list_locks(&repo.id, Utc::now()).await.unwrap();
         assert_eq!(locks.len(), 1, "existing data stays under the same id");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs PYN_DATABASE_URL"]
+    async fn a_website_becomes_a_link_named_website() {
+        let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+        let store = PgMetadataStore::connect_in_scratch_schema(&url)
+            .await
+            .unwrap();
+        for stmt in [
+            "ALTER TABLE repositories DROP COLUMN link_names, DROP COLUMN link_urls, ADD COLUMN website text",
+            "DELETE FROM _sqlx_migrations WHERE version = 82",
+            "INSERT INTO users (id, created_at) VALUES ('alice', now())",
+            "INSERT INTO repositories (id, owner, name, visibility, lease_hours, created_at, website) VALUES
+               ('r1', 'alice', 'game', 'private', 8, now(), 'https://example.com'),
+               ('r2', 'alice', 'tools', 'private', 8, now(), NULL)",
+        ] {
+            sqlx::query(stmt).execute(&store.pool).await.unwrap();
+        }
+        migrate(&store).await;
+        let linked = store.get_repo(&RepoId::new("r1")).await.unwrap().unwrap();
+        assert_eq!(
+            linked.about.links,
+            [RepoLink {
+                name: "Website".into(),
+                url: "https://example.com".into(),
+            }]
+        );
+        let bare = store.get_repo(&RepoId::new("r2")).await.unwrap().unwrap();
+        assert!(bare.about.links.is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread")]

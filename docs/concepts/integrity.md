@@ -1,3 +1,9 @@
+---
+title: "Tamper-evident history"
+description: "Tamper-evident history: the frozen hash encoding, the chained audit log and pyn verify."
+audience: user
+---
+
 # Tamper-evident history
 
 Decision #65. Every revision carries a hash that covers its own fields and the hash of the previous revision of the same
@@ -139,7 +145,7 @@ file mode) and its author, committer and message. Revisions made before v2 are n
 only by the commit record that lists them; the migrated commits themselves are covered from the moment they were created.
 
 A hash chain shows that what is there is consistent, not that nothing was cut off the end: removing the newest revisions or
-events leaves a valid chain. A client that remembers a head hash can detect that; a signed commit proves authorship (see [signing](git-compatibility.md#signing)).
+events leaves a valid chain. A client that remembers a head hash can detect that; a signed commit proves authorship (see [signing](git/tags-and-signing.md#signing)).
 
 ## Where hashes are checked
 

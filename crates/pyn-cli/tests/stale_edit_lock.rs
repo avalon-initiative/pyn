@@ -156,11 +156,15 @@ fn without_the_store_the_kept_edit_is_committed_as_the_next_revision() {
 #[test]
 fn push_refuses_a_marked_path_in_a_local_commit() {
     let (env, ws) = edited_behind(&[]);
+    std::fs::write(ws.join(MAP), "map one").unwrap();
     env.ok(&ws, "alice", &["update"]);
+    env.ok(&ws, "alice", &["edit", MAP]);
+    std::fs::write(ws.join(MAP), "map mine").unwrap();
     env.ok(&ws, "alice", &["commit", "-am", "mine"]);
+    // A mark left by a guided lock that was never resolved, on the revision the commit was made from.
     std::fs::write(
         ws.join(".pyn/local_only/state/needs_resolve.toml"),
-        format!("[files.\"{MAP}\"]\nbase = 1\nhead = 2\n"),
+        format!("[files.\"{MAP}\"]\nbase = 2\nhead = 3\n"),
     )
     .unwrap();
     let (code, err) = exit_code(&env, &ws, &["push"]);

@@ -13,6 +13,7 @@ fn limited(name: &str, permissions: &[Permission]) -> Principal {
         permissions: permissions.iter().copied().collect(),
         email: None,
         acting_admin: None,
+        outsider: false,
     }
 }
 

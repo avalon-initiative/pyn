@@ -1,3 +1,9 @@
+---
+title: "Profiles"
+description: "Display name, bio, links and avatar on an account, and who sees what."
+audience: user
+---
+
 # Profiles
 
 An account can carry a small public profile: who this person is and what they work on. A profile is optional; an account

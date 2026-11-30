@@ -1656,6 +1656,7 @@ impl AccessService {
             permissions: self.role_permissions(repo, user).await?,
             email: self.commit_address(user).await?,
             acting_admin: None,
+            outsider: false,
         })
     }
 
@@ -1785,6 +1786,7 @@ impl AccessService {
                 permissions: BTreeSet::new(),
                 email: None,
                 acting_admin: None,
+                outsider: false,
             }),
             Credential::Token(record) => {
                 if !self.token_covers(record, repo).await? {
@@ -1796,6 +1798,7 @@ impl AccessService {
                     permissions: record.permissions().intersection(&role).copied().collect(),
                     email: self.commit_address(&who.user).await?,
                     acting_admin: None,
+                    outsider: false,
                 })
             }
         }
@@ -1832,6 +1835,7 @@ impl AccessService {
             permissions: BTreeSet::new(),
             email: None,
             acting_admin: None,
+            outsider: false,
         })
     }
 
@@ -2119,6 +2123,7 @@ impl AccessService {
             permissions: own.permissions(),
             email: None,
             acting_admin: None,
+            outsider: false,
         };
         Self::require_grants_held(&held, grants)?;
         if !own.sign_in && own.owner != req.owner {

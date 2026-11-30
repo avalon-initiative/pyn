@@ -29,6 +29,7 @@ impl Repositories {
         );
         let every = matches!(who.credential, Credential::Unrestricted);
         let mut repos = HashMap::new();
+        let mut outsiders = HashSet::new();
         let (mut readable, mut managed) = (Vec::new(), Vec::new());
         for record in self.meta.list_repos(query.owner.as_ref()).await? {
             if !(every || ids.contains(&record.id))
@@ -48,6 +49,9 @@ impl Repositories {
                 managed.push(scope);
             } else {
                 readable.push(scope);
+            }
+            if held.outsider {
+                outsiders.insert(record.id.clone());
             }
             repos.insert(record.id.clone(), record);
         }
@@ -84,6 +88,7 @@ impl Repositories {
                 Some(Activity {
                     repo: repos.get(&id)?.clone(),
                     kind: ActivityKind::of(event.action)?,
+                    outsider: outsiders.contains(&id),
                     event,
                 })
             })

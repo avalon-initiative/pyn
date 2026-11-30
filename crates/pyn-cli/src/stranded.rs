@@ -3,6 +3,7 @@
 
 use pyn_proto as api;
 
+use crate::lock_view::LockView;
 use crate::table;
 use crate::time;
 
@@ -15,9 +16,9 @@ pub fn print_released(locks: &[api::Lock]) {
     for l in locks {
         println!(
             "  released {}'s lock on {} (held until {})",
-            l.owner,
+            l.holder(),
             l.path,
-            time::local(l.expires_at)
+            l.until()
         );
     }
 }

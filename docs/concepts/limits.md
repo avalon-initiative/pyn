@@ -1,3 +1,9 @@
+---
+title: "Limits and usage"
+description: "Optional per-owner caps on repositories, storage and more, and how usage is counted."
+audience: operator
+---
+
 # Limits and usage
 
 Limits are optional. A server enforces nothing until its operator sets a limit: with none configured, no owner is
@@ -219,7 +225,7 @@ pyn usage alice                          # each repository with its cap
 
 A server administrator, or a service credential with the `manage_freeze` scope, can freeze a user or an organization: a
 read-only state that keeps every byte. It is generic, with no plan or payment concept in the server: a lapsed account, an
-abuse report or a migration all use the same switch (decision #429). A freeze has a reason and a time, both shown to the
+abuse report or a migration all use the same switch. A freeze has a reason and a time, both shown to the
 owner's members.
 
 While an owner is frozen, **every write under it** is refused with `403 owner_frozen`, whoever asks (the owner, a member,

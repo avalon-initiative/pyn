@@ -158,8 +158,8 @@ pub const DEFAULT_MAX_FORKS_PER_OWNER: u64 = 100;
 pub struct RepoAbout {
     /// One line of plain text.
     pub description: Option<String>,
-    /// An http or https link.
-    pub website: Option<String>,
+    /// At most `MAX_LINKS` named http or https links, in the order given; see `validate_links`.
+    pub links: Vec<RepoLink>,
     /// Lowercase labels, in the order given; see `languages::validate_topics`.
     pub topics: Vec<String>,
     /// An image stored like an avatar; never copied to a fork.
@@ -170,7 +170,7 @@ impl RepoAbout {
     pub fn validated(self) -> Result<Self> {
         Ok(Self {
             description: validate_description(self.description)?,
-            website: validate_website(self.website)?,
+            links: validate_links(self.links)?,
             topics: crate::languages::validate_topics(self.topics)?,
             icon: self.icon,
         })
@@ -193,8 +193,8 @@ pub struct RepoUpdate {
     pub storage_cap: Option<Option<u64>>,
     /// `Some(None)` clears the description.
     pub description: Option<Option<String>>,
-    /// `Some(None)` clears the website.
-    pub website: Option<Option<String>>,
+    /// Replaces every link; an empty list removes them.
+    pub links: Option<Vec<RepoLink>>,
     /// Replaces every topic; an empty list removes them.
     pub topics: Option<Vec<String>>,
     /// `Some(None)` removes the icon.
@@ -208,12 +208,47 @@ pub fn validate_description(value: Option<String>) -> Result<Option<String>> {
     crate::profile::text("description", value, MAX_DESCRIPTION_CHARS, false)
 }
 
-/// Trims a website; blank becomes `None`. Checked like an organization's url.
-pub fn validate_website(value: Option<String>) -> Result<Option<String>> {
-    match value.as_deref().map(str::trim) {
-        None | Some("") => Ok(None),
-        Some(url) => crate::profile::link("website", url).map(Some),
+/// A named link in a repository's About block, shown as `<name>: <url>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoLink {
+    pub name: String,
+    pub url: String,
+}
+
+pub const MAX_LINKS: usize = 2;
+pub const MAX_LINK_NAME_CHARS: usize = 40;
+
+/// Trims each link and drops blank ones. A name is one line of at most `MAX_LINK_NAME_CHARS` characters,
+/// a url is checked like an organization's url, and there are at most `MAX_LINKS`.
+pub fn validate_links(links: Vec<RepoLink>) -> Result<Vec<RepoLink>> {
+    let mut valid = Vec::new();
+    for RepoLink { name, url } in links {
+        let name = crate::profile::text("link name", Some(name), MAX_LINK_NAME_CHARS, false)?;
+        let url = url.trim();
+        match (name, url) {
+            (None, "") => continue,
+            (None, _) => {
+                return Err(PynError::InvalidRequest(
+                    "invalid link name: required".into(),
+                ));
+            }
+            (Some(_), "") => {
+                return Err(PynError::InvalidRequest(
+                    "invalid link url: required".into(),
+                ));
+            }
+            (Some(name), url) => valid.push(RepoLink {
+                name,
+                url: crate::profile::link("link url", url)?,
+            }),
+        }
     }
+    if valid.len() > MAX_LINKS {
+        return Err(PynError::InvalidRequest(format!(
+            "invalid links: at most {MAX_LINKS}"
+        )));
+    }
+    Ok(valid)
 }
 
 pub const MAX_NAME_LEN: usize = 100;
@@ -317,18 +352,48 @@ mod tests {
     }
 
     #[test]
-    fn a_website_is_an_http_link_without_credentials() {
+    fn links_are_trimmed_named_http_links_and_blank_ones_drop() {
+        let link = |name: &str, url: &str| RepoLink {
+            name: name.into(),
+            url: url.into(),
+        };
         assert_eq!(
-            validate_website(Some(" https://example.com/game ".into())).unwrap(),
-            Some("https://example.com/game".into())
+            validate_links(vec![
+                link("  Docs ", " https://example.com/docs "),
+                link(" ", ""),
+            ])
+            .unwrap(),
+            [link("Docs", "https://example.com/docs")]
         );
-        assert_eq!(validate_website(Some("".into())).unwrap(), None);
+        assert!(validate_links(Vec::new()).unwrap().is_empty());
+        let max_name = "é".repeat(MAX_LINK_NAME_CHARS);
+        assert_eq!(
+            validate_links(vec![link(&max_name, "http://a.example")]).unwrap()[0].name,
+            max_name
+        );
         for bad in [
-            "ftp://example.com",
-            "example.com",
-            "https://u:p@example.com",
+            vec![link("Docs", "ftp://example.com")],
+            vec![link("Docs", "example.com")],
+            vec![link("Docs", "https://u:p@example.com")],
+            vec![link(
+                "Docs",
+                &format!("https://example.com/{}", "x".repeat(200)),
+            )],
+            vec![link("", "https://example.com")],
+            vec![link("Docs", " ")],
+            vec![link("Do\ncs", "https://example.com")],
+            vec![link("Do\tcs", "https://example.com")],
+            vec![link(
+                &"x".repeat(MAX_LINK_NAME_CHARS + 1),
+                "https://example.com",
+            )],
+            vec![
+                link("A", "https://a.example"),
+                link("B", "https://b.example"),
+                link("C", "https://c.example"),
+            ],
         ] {
-            assert!(validate_website(Some(bad.into())).is_err(), "{bad}");
+            assert!(validate_links(bad.clone()).is_err(), "{bad:?}");
         }
     }
 }

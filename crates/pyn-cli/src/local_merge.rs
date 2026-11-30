@@ -1218,6 +1218,13 @@ pub fn finish(backend: &dyn Backend, ws: &Workspace, message: Option<String>) ->
             );
         }
     }
+    let (orig, theirs) = (id_of(&op.orig)?, id_of(&op.theirs)?);
+    if let Some(at) = crate::edit_base::server_commit_under(&store, &state.branch, &[orig, theirs])?
+    {
+        crate::edit_base::refuse_merge(backend, ws, &at.to_hex(), |p| {
+            state.paths.get(p).is_some_and(|t| t.conflict.is_some())
+        })?;
+    }
     let mut files = flat_tree(&store, &id_of(&op.result_tree)?)?;
     for (path, staged) in &index.entries {
         if staged.deleted {
@@ -1237,7 +1244,6 @@ pub fn finish(backend: &dyn Backend, ws: &Workspace, message: Option<String>) ->
     }
     let tree = write_trees(&store, &files)?;
     let who = signature(backend, Some(ws))?;
-    let (orig, theirs) = (id_of(&op.orig)?, id_of(&op.theirs)?);
     let repo = store.repo();
     match op.op {
         Op::Merge => {

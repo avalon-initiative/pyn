@@ -1,3 +1,9 @@
+---
+title: "Access: roles, permissions and tokens"
+description: "Roles, permissions, accounts, sign-in, sessions, two-factor authentication and access tokens."
+audience: user
+---
+
 # Access: roles, permissions and tokens
 
 Every request is checked against a permission. Health, the OpenAPI document and registration are open, and so is reading
@@ -107,7 +113,7 @@ default (`PYN_SESSION_DAYS`). Signing in needs no role anywhere: a new account w
 
 ## Deleting an account
 
-An account can be deleted three ways (decisions #975 and #976). All three end in one **purge**.
+An account can be deleted three ways. All three end in one **purge**.
 
 **Self-service.** `pyn account delete` (`POST /v1/account/deletion {password}`) asks for the password again, then disables the account
 and schedules its purge after a **recovery window** of 30 days (`PYN_ACCOUNT_DELETION_WINDOW_DAYS`); the answer carries `purge_at`. Every status answer (including `GET /v1/account/deletion` before anything is scheduled) carries `window_days`, the effective recovery window, so a regular user sees it without admin settings.
@@ -290,7 +296,7 @@ An account can add a second step to password sign-in; see [two-factor authentica
 
 ## Two-factor authentication
 
-An account can require a second factor at password sign-in (decision #1097). Today that is an authenticator app (a time-based
+An account can require a second factor at password sign-in. Today that is an authenticator app (a time-based
 one-time password, RFC 6238: SHA-1, six digits, 30 seconds), a [passkey or security key](#passkeys-and-security-keys) (WebAuthn),
 and single-use recovery codes. It is opt-in until a [server administrator or an organization owner requires it](#requiring-two-factor-authentication). Nothing here needs email or a paid service.
 
@@ -417,8 +423,7 @@ Registration, rename and removal are on the [enrolment routes](#requiring-two-fa
 
 ### Requiring two-factor authentication
 
-A server administrator can require a second factor of every account, and an organization owner of the organization's members
-(decision #1097). Both come with a **grace period** of 0 to 90 days (default 7).
+A server administrator can require a second factor of every account, and an organization owner of the organization's members. Both come with a **grace period** of 0 to 90 days (default 7).
 
 | Route | Notes |
 | --- | --- |
@@ -441,7 +446,7 @@ An administrator is held to a server-wide requirement like anyone, so enrol befo
 on the host remains the way back in.
 
 **Who is held to it.** Sessions and sign-in tokens (what `pyn login` makes), which are people signing in. Other tokens, SSH
-keys and service credentials are automation and are not challenged (decision #1097): they keep working after the deadline, and
+keys and service credentials are automation and are not challenged: they keep working after the deadline, and
 cannot be made or revoked by a blocked account because token creation is not an enrolment route.
 
 **Reset.** An administrator resets an account that lost its device and recovery codes. The reset removes the factors and
@@ -721,7 +726,7 @@ The admin routes answer `403 server_admin_required` to anyone else and `404 user
 
 ## Tokens
 
-Tokens are modelled on GitHub's fine-grained tokens (decisions #1092 and #1099). A token is built once, for one **resource
+Tokens are modelled on GitHub's fine-grained tokens. A token is built once, for one **resource
 owner**, one set of repositories and a list of per-resource permissions, and is never widened or edited afterwards; to use one
 on a new repository, make a new token. It is shown once when created; only a hash is stored.
 
@@ -887,7 +892,7 @@ narrower token gets `403 forbidden`; a service credential keeps its `manage_limi
 
 An administrator sometimes has to see what an account sees: a repository with an inappropriate name, tooling its owner keeps
 private. By default an administrator sees what any other viewer sees ([profiles](profiles.md)); an **access session** is
-the one way in, modelled on GitHub Enterprise Server's impersonation (decision #1024) and not covert: the account is told
+the one way in, modelled on GitHub Enterprise Server's impersonation and not covert: the account is told
 and every use is audited. It is a distinct credential kind (`pyna_<id>_<secret>`), never a standing grant.
 
 | | |
@@ -897,7 +902,7 @@ and every use is audited. It is a distinct credential kind (`pyna_<id>_<secret>`
 | Length | one hour, fixed at start. Using the session never extends it and nothing renews it: a further session is a new start with its own reason, and its own notification |
 | End | `POST /v1/admin/access-sessions/{id}/end` (`pyn admin access-session end <id>`): any server administrator may end any session, at once. A session that ran out stops working at `expires_at` without anyone acting |
 | List | `GET /v1/admin/access-sessions?user=&limit=` (`pyn admin access-session list`): newest first, each with the routes it called |
-| Who | the target must be an active user account (`404 user_not_found`, `403 account_inactive`), never the administrator's own (`400`). One administrator may act as another: the two are the actor and the target, and there is no separate approval step (decision #1024) |
+| Who | the target must be an active user account (`404 user_not_found`, `403 account_inactive`), never the administrator's own (`400`). One administrator may act as another: the two are the actor and the target, and there is no separate approval step |
 | Stops early | when the administrator is no longer an active administrator, or the account is no longer active (disabled, scheduled for deletion), the session is refused (`401` or `403`) while that holds, and works again if it is undone before the hour is over |
 
 ### What a session reaches
@@ -1131,7 +1136,7 @@ A read of a public repository skips the grant check: any caller, signed out or w
 | `audit:read` | the audit log |
 
 The listings under `members:write` and the usage breakdown are guarded at the write level because the core requires
-`manage_users` and `manage_roles` for them and no read-level grant adds those (decision #1117). Members read lists roles only,
+`manage_users` and `manage_roles` for them and no read-level grant adds those. Members read lists roles only,
 and administration read grants nothing yet. A token holding contents read also holds locks read, so a read-only token keeps
 listing locks; a token holding only locks read lists locks and reads no files, tree or history. Policy offers write only: the
 rules are `.pyn/pyn.toml`, read with `contents:read`.
@@ -1158,7 +1163,7 @@ creator's role alone, as before.
 | `account_ssh_keys:write` | `POST /v1/keys`, `DELETE /v1/keys/{id}` |
 
 The organization write routes used to accept a personal token for all repositories holding repository `administration` write
-(`namespace`). They now need an organization-owned token with the matching organization grant (decision #1120), so such
+(`namespace`). They now need an organization-owned token with the matching organization grant, so such
 a personal token gets `403 forbidden` on them. `GET /v1/orgs/{org}/profile`, `GET /v1/orgs/{org}/avatar` and `GET /v1/orgs/{org}` stay as
 they were (any credential, the public view; the caller's `role` only for a full-scope credential). `GET /v1/me/locks` stays
 `any_credential`: a repository token lists the locks in its repositories, and a token holding `account_locks` read lists the creator's
@@ -1201,7 +1206,7 @@ password is asked for twice, or read from standard input. `--registration` defau
 sign the administrator in: run `pyn login <username>` next. On a server that is already set up it stops before asking anything.
 
 `make dev` starts a server with a fixed demo `PYN_SETUP_TOKEN`, and the demo script completes setup with it before
-seeding; see the [README](../../README.md#run-it).
+seeding; see the [README](https://github.com/avalon-initiative/pyn/blob/main/README.md#run-it).
 
 `PYN_DEV_AUTH=true` is a test-only escape hatch: it lets any request name itself with an `X-Pyn-User` header and grants it
 every permission. Never set it on a server others can reach.
