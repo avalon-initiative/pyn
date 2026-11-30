@@ -88,9 +88,12 @@ you are inside the workspace and take paths relative to your current directory.
   courtesy and not the guarantee (anyone can `chmod` the file); the server still publishes an exclusive path only for the
   account that holds its lock. To work offline, `pyn edit <path>...` (files or folders) makes the exclusive files writable
   with no server and no lock, and says the lock is needed to publish; it does not take one.
-- **No base revisions to remember.** `lock` and `commit` use the revision the workspace has. If the server has moved on,
-  the command tells you to run `pyn update`. Outside a workspace there is no local copy to be stale, so `pyn lock` takes the
-  lock on the branch's head revision unless `--base` names one.
+- **No base revisions to remember.** `lock` and `commit` use the revision the workspace has. If the server has moved on
+  and the local copy is unchanged (tracked, on disk, not staged, not in a local commit), `pyn lock` takes the lock on the
+  branch's head revision and then writes that revision over the copy, writable, in one step: the lock is granted against the
+  revision it writes, so nobody can commit a newer one in between. A copy changed on an older revision keeps the
+  `stale_base` refusal and the hint to set the changes aside and run `pyn update`; `commit` always does. Outside a workspace there is no
+  local copy to be stale, so `pyn lock` takes the lock on the branch's head revision unless `--base` names one.
 - **Branches.** A workspace is on one [branch](branches.md), `main` until `pyn switch` or `pyn checkout` changes it, and every
   command works on that branch. `pyn status` starts with `On branch <name>`.
 - **`pyn status`** prints a table of what differs, one row per file, with the columns `MODE`, `REV`, `STAGED`, `STATE`,
@@ -379,8 +382,12 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   `stale_base` and a hint to run `pyn pull`: the pull then stops on the exclusive conflict, and the person chooses a side
   and takes the lock to conclude it ([conflicts in a pull](commits.md#conflicts-in-a-pull)), so a newer revision is never
   overwritten unseen. A path that
-  exists only in a local commit (the server has no revision of it) is locked with no base, and `pyn status` shows the mode
-  the policy gives it, so a new path under an exclusive rule is `exclusive` and `pyn lock <path>` then `pyn push` works.
+  exists only in a local commit or is staged as new (the server has no revision of it) is locked with no base, and `pyn status`
+  shows the mode the policy at the local branch's tip gives it, so a new path under an exclusive rule is `exclusive` and
+  `pyn lock <path>` then `pyn push` works.
+- `pyn commit` refuses a staged `.pyn/pyn.toml` that is not valid TOML or has the wrong shape (a mode that is not `shared` or
+  `exclusive`, a glob that does not compile) and commits nothing; the server's fuller check (unknown keys, path forms,
+  an entry in both lists) still runs at push.
 
 Unchanged by the store: `pyn commit <path>... [--file ...] [--base ...]` and `pyn merge` still publish straight to the
 server, and the server stays the only authority over commits, locks and policy. When the server has a newer revision of a

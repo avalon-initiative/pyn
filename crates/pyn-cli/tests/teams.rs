@@ -152,7 +152,7 @@ fn a_team_is_granted_and_revoked_a_role_and_member_list_shows_the_source() {
     assert!(personal.contains("not_org_repo"), "{personal}");
 
     let access = cell_rows(&env.ok(&home, "alice", &["team", "access", "acme/game"]));
-    assert_eq!(access, [["ROLE", "NAME", "TEAM"], ["writer", "art", "art"]]);
+    assert_eq!(access, [["ROLE", "TEAM"], ["writer", "art"]]);
     let shown = env.ok(&home, "bob", &["team", "show", "acme/art"]);
     assert!(
         shown.contains("writer") && shown.contains("acme/game"),

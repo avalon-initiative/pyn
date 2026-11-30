@@ -381,14 +381,13 @@ pub fn run(command: Command, git: &GitHome, cwd: &Path) -> Result<()> {
         }
         Command::Locking(Locking::Lock { renew: true, .. }) => server_only("lock --renew"),
         Command::Locking(Locking::Lock { paths, .. }) => {
-            let [path] = paths.as_slice() else {
-                bail!("`pyn lock` takes one path")
-            };
-            super::lfs_lock::lock(git, cwd, path)
+            crate::each_path(&paths, "locked", |p| super::lfs_lock::lock(git, cwd, p))
         }
         Command::Locking(Locking::Edit { paths }) => super::lfs_lock::edit(git, cwd, &paths),
-        Command::Locking(Locking::Unlock { path, force, .. }) => {
-            super::lfs_lock::unlock(git, cwd, &path, force)
+        Command::Locking(Locking::Unlock { paths, force, .. }) => {
+            crate::each_path(&paths, "unlocked", |p| {
+                super::lfs_lock::unlock(git, cwd, p, force)
+            })
         }
         Command::Editing(Editing::Policy(PolicyCommand::Lint { policy })) => {
             super::lfs_lock::lint_lockable(git, policy.as_deref())

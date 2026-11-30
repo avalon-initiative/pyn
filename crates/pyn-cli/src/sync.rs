@@ -304,8 +304,12 @@ pub fn status(
         Some(store) => store.unpublished(&crate::branch::name(Some(ws)))?,
         None => Unpublished::default(),
     };
+    let adds = index
+        .entries
+        .iter()
+        .any(|(p, s)| !s.deleted && !state.contains_key(p));
     let policy = match LocalStore::open(ws) {
-        Some(store) if !unpublished.paths.is_empty() => {
+        Some(store) if adds || !unpublished.paths.is_empty() => {
             store.policy_at_tip(&crate::branch::name(Some(ws)))?
         }
         _ => None,
@@ -479,10 +483,13 @@ pub fn status(
         if notes.is_empty() && lock.is_none() && staged_entry.is_none() {
             continue;
         }
-        let local_mode = match (&policy, unpublished.paths.get(path)) {
-            (Some(p), Some(Change::Added | Change::Modified))
-                if entry.is_none_or(|e| e.revision.is_none()) =>
-            {
+        let local_only = stage == "added"
+            || matches!(
+                unpublished.paths.get(path),
+                Some(Change::Added | Change::Modified)
+            );
+        let local_mode = match &policy {
+            Some(p) if local_only && entry.is_none_or(|e| e.revision.is_none()) => {
                 Some(mode_name(p.mode_for(path)))
             }
             _ => None,
@@ -775,6 +782,41 @@ fn merged_revisions(
 fn local_changes(known: &FileState, path: &Path) -> Result<bool> {
     let (file_mode, bytes) = localfile::read(path)?;
     Ok(known.changed(file_mode, &bytes))
+}
+
+/// Whether the tracked copy of `path` is on disk, not staged and unchanged since its recorded revision.
+pub fn unmodified(ws: &Workspace, path: &str) -> Result<bool> {
+    let Some(known) = ws.load_state()?.remove(path) else {
+        return Ok(false);
+    };
+    let target = ws.dest(path)?;
+    if !localfile::exists(&target) || staging::Index::load(ws)?.entries.contains_key(path) {
+        return Ok(false);
+    }
+    Ok(!local_changes(&known, &target)?)
+}
+
+/// Writes `head` over an unmodified copy once `lock` on it is granted against that revision.
+pub fn fast_forward(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    head: &api::Revision,
+    lock: &api::Lock,
+) -> Result<()> {
+    let entry = api::FileEntry {
+        path: head.path.clone(),
+        mode: api::Mode::Exclusive,
+        revision: Some(head.id),
+        file_mode: head.file_mode,
+        lock: Some(lock.clone()),
+    };
+    let mut state = ws.load_state()?;
+    state.insert(
+        head.path.clone(),
+        fetch(backend, ws, &entry, head.id, &lock.owner)?,
+    );
+    ws.save_state(&state)?;
+    crate::local_store::refresh(backend, ws)
 }
 
 pub fn after_lock(ws: &Workspace, path: &str) -> Result<()> {

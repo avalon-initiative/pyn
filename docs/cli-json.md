@@ -23,7 +23,7 @@ field here means what it means there. Shapes are provisional until the first rel
 | `whoami` elsewhere | `{"version", "user", "user_id", "display_name": string or null, "admin": bool}` |
 | `locks` | `{"version", "locks": [Lock]}` |
 | `locks --mine` | `{"version", "locks": [MyLock]}` |
-| `lock <path>` | `{"version", "lock": Lock}` |
+| `lock <path>` | `{"version", "lock": Lock}` (one path: `lock` and `unlock` with several paths refuse `--json` with exit 129) |
 | `lock --renew [<path>...]` | `{"version", "renewed": [Lock], "at_limit": [Lock]}` (`at_limit`: locks left as they were because they already end at the policy's [lease cap](concepts/pyn-toml.md#lease-cap); only when no path is named) |
 | `unlock <path>` | `{"version", "unlocked": path}` |
 | `unlock --force <path> --reason ...` | `{"version", "removed": Lock}` (the lock that was removed) |

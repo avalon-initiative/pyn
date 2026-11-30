@@ -904,8 +904,9 @@ pub struct ActivityEntry {
 pub struct RepoSummary {
     pub default_branch: String,
     pub branch_count: u32,
-    /// Paths with at least one revision on the default branch.
+    /// Paths that exist in the commit `ref` resolves to.
     pub files: u64,
+    /// Those of `files` the policy in force makes exclusive.
     pub exclusive_files: u64,
     pub shared_files: u64,
     /// Time of the newest revision; absent for an empty repository.

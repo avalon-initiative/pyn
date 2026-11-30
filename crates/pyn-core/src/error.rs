@@ -58,7 +58,8 @@ pub enum PynError {
         until: DateTime<Utc>,
     },
     #[error(
-        "repository limit reached: {owner} may own at most {limit} repositories on this server"
+        "repository limit reached: {owner} may own at most {limit} {} on this server",
+        if *limit == 1 { "repository" } else { "repositories" }
     )]
     RepoLimitReached { owner: String, limit: u64 },
     #[error("member limit reached: {org} may have at most {limit} members on this server")]
