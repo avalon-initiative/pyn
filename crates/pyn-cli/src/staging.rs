@@ -504,6 +504,7 @@ pub fn commit(
     (all, untracked): (bool, bool),
     flags: &GitCommitArgs,
 ) -> Result<()> {
+    refuse_stale_edits(ws, all)?;
     stage_for_commit(backend, ws, (all, untracked))?;
     let index = Index::load(ws)?;
     if index.entries.is_empty() {
@@ -532,6 +533,19 @@ pub fn commit(
         return commit_local(backend, ws, &store, &index, message, flags);
     }
     commit_to_server(backend, ws, &index, message, flags)
+}
+
+/// Refuses, before anything is staged, a commit that would take in a copy edited on an older revision than its lock.
+fn refuse_stale_edits(ws: &Workspace, all: bool) -> Result<()> {
+    let mut paths: Vec<String> = Index::load(ws)?.entries.into_keys().collect();
+    if all {
+        for path in crate::stale_edit::pending(ws)?.into_keys() {
+            if !sync::unmodified(ws, &path)? {
+                paths.push(path);
+            }
+        }
+    }
+    crate::stale_edit::refuse_commit(ws, paths.iter().map(String::as_str))
 }
 
 /// Stages the changed tracked files (`all`) and the untracked ones before a commit, once no exclusive copy among them
@@ -667,6 +681,7 @@ pub fn amend(
             crate::snapshot::short(&tip.to_hex())
         );
     }
+    refuse_stale_edits(ws, all)?;
     stage_for_commit(backend, ws, (all, untracked))?;
     let index = Index::load(ws)?;
     let old = store.repo().commit(&tip)?;

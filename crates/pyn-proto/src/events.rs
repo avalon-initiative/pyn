@@ -245,6 +245,23 @@ pub struct LockReleasedData {
     pub acting_admin: Option<String>,
 }
 
+/// `lock.expiring`: a live lease ends within the server's warning lead (`PYN_LOCK_EXPIRING_MINUTES`). Raised once per
+/// lease: a renewal starts a new one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct LockExpiringData {
+    pub owner: String,
+    pub owner_id: String,
+    pub repo: String,
+    pub repo_id: String,
+    pub path: String,
+    pub holder: String,
+    /// When the lease ends unless renewed.
+    pub expires_at: DateTime<Utc>,
+    /// The latest a renewal can move the lease to, under the policy's `meta.max_lease_hours`; null when it sets none.
+    #[schema(required = true)]
+    pub renewable_until: Option<DateTime<Utc>>,
+}
+
 /// `lock.expired`: a lease had lapsed when the path was locked again; observed lazily, not at the expiry instant.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct LockExpiredData {
@@ -282,7 +299,8 @@ pub struct LockForcedData {
 pub struct LockStreamEvent {
     /// Resume after this event by passing it as `after`.
     pub cursor: String,
-    /// The same envelope a webhook delivers: `lock.acquired`, `lock.released`, `lock.expired` or `lock.forced`.
+    /// The same envelope a webhook delivers: `lock.acquired`, `lock.released`, `lock.expiring`, `lock.expired` or
+    /// `lock.forced`.
     pub event: Event,
 }
 
@@ -318,6 +336,7 @@ pub enum EventData {
     OwnerLimitReached(OwnerLimitReachedData),
     LockAcquired(LockAcquiredData),
     LockReleased(LockReleasedData),
+    LockExpiring(LockExpiringData),
     LockExpired(LockExpiredData),
     LockForced(LockForcedData),
     /// A type this build does not know, kept verbatim so it round-trips.
@@ -328,7 +347,7 @@ pub enum EventData {
 }
 
 /// Every event type this build knows.
-pub const KNOWN_EVENT_TYPES: [&str; 22] = [
+pub const KNOWN_EVENT_TYPES: [&str; 23] = [
     "account.created",
     "account.approved",
     "account.disabled",
@@ -349,6 +368,7 @@ pub const KNOWN_EVENT_TYPES: [&str; 22] = [
     "owner.limit_reached",
     "lock.acquired",
     "lock.released",
+    "lock.expiring",
     "lock.expired",
     "lock.forced",
 ];
@@ -378,6 +398,7 @@ pub fn event_type_description(event_type: &str) -> Option<&'static str> {
         "owner.limit_reached" => "An operation was refused because an owner reached a limit.",
         "lock.acquired" => "A path was locked.",
         "lock.released" => "A lock was released, or consumed by a check-in.",
+        "lock.expiring" => "A lock's lease ends soon unless its holder renews it.",
         "lock.expired" => "A lock lapsed and its lease ended.",
         "lock.forced" => "An administrator or a policy change broke a lock.",
         _ => return None,
@@ -426,6 +447,7 @@ impl EventData {
             Self::OwnerLimitReached(_) => "owner.limit_reached",
             Self::LockAcquired(_) => "lock.acquired",
             Self::LockReleased(_) => "lock.released",
+            Self::LockExpiring(_) => "lock.expiring",
             Self::LockExpired(_) => "lock.expired",
             Self::LockForced(_) => "lock.forced",
             Self::Other { event_type, .. } => event_type,
@@ -454,6 +476,7 @@ impl EventData {
             Self::OwnerLimitReached(d) => serde_json::to_value(d),
             Self::LockAcquired(d) => serde_json::to_value(d),
             Self::LockReleased(d) => serde_json::to_value(d),
+            Self::LockExpiring(d) => serde_json::to_value(d),
             Self::LockExpired(d) => serde_json::to_value(d),
             Self::LockForced(d) => serde_json::to_value(d),
             Self::Other { data, .. } => Ok(data.clone()),
@@ -488,6 +511,7 @@ impl EventData {
             "owner.limit_reached" => Self::OwnerLimitReached(serde_json::from_value(data)?),
             "lock.acquired" => Self::LockAcquired(serde_json::from_value(data)?),
             "lock.released" => Self::LockReleased(serde_json::from_value(data)?),
+            "lock.expiring" => Self::LockExpiring(serde_json::from_value(data)?),
             "lock.expired" => Self::LockExpired(serde_json::from_value(data)?),
             "lock.forced" => Self::LockForced(serde_json::from_value(data)?),
             other => Self::Other {

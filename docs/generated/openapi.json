@@ -13592,6 +13592,85 @@
         "x-pyn-reach": "repo_scoped:locks:write"
       }
     },
+    "/v1/repos/{owner}/{name}/renew": {
+      "post": {
+        "tags": [],
+        "summary": "Extend the leases of locks the caller holds, every one in the repository when no paths are named. Takes no new slot.",
+        "operationId": "renew",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RenewResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_path, or invalid_request for more than 10000 paths",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "not_lock_holder: a named path has no live lock of the caller; nothing is renewed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "lease_limit_reached: a named lock already ends at the policy's max_lease_hours; nothing is renewed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "repo_scoped:locks:write"
+      }
+    },
     "/v1/repos/{owner}/{name}/restore": {
       "post": {
         "tags": [],
@@ -19622,6 +19701,53 @@
           }
         }
       },
+      "LockExpiringData": {
+        "type": "object",
+        "description": "`lock.expiring`: a live lease ends within the server's warning lead (`PYN_LOCK_EXPIRING_MINUTES`). Raised once per\nlease: a renewal starts a new one.",
+        "required": [
+          "owner",
+          "owner_id",
+          "repo",
+          "repo_id",
+          "path",
+          "holder",
+          "expires_at",
+          "renewable_until"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the lease ends unless renewed."
+          },
+          "holder": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "renewable_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "The latest a renewal can move the lease to, under the policy's `meta.max_lease_hours`; null when it sets none."
+          },
+          "repo": {
+            "type": "string"
+          },
+          "repo_id": {
+            "type": "string"
+          }
+        }
+      },
       "LockForcedData": {
         "type": "object",
         "description": "`lock.forced`: a live lock was removed without its holder, by a forced unlock or a policy change.",
@@ -19734,7 +19860,7 @@
           },
           "event": {
             "$ref": "#/components/schemas/Event",
-            "description": "The same envelope a webhook delivers: `lock.acquired`, `lock.released`, `lock.expired` or `lock.forced`."
+            "description": "The same envelope a webhook delivers: `lock.acquired`, `lock.released`, `lock.expiring`, `lock.expired` or\n`lock.forced`."
           }
         }
       },
@@ -22961,6 +23087,42 @@
           }
         }
       },
+      "RenewRequest": {
+        "type": "object",
+        "description": "Paths whose leases to renew; empty or absent renews every lock the caller holds in the repository.",
+        "properties": {
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "RenewResponse": {
+        "type": "object",
+        "description": "The result of a renewal, each list ordered by path.",
+        "required": [
+          "renewed",
+          "at_limit"
+        ],
+        "properties": {
+          "at_limit": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Lock"
+            },
+            "description": "Locks left as they were because they already end at the policy's `meta.max_lease_hours`; only when no\npaths were named (a named one is refused with `lease_limit_reached`)."
+          },
+          "renewed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Lock"
+            },
+            "description": "The locks whose lease moved, with the new expiry."
+          }
+        }
+      },
       "ReplyPullThread": {
         "type": "object",
         "required": [
@@ -23131,6 +23293,15 @@
             "type": "integer",
             "format": "int32",
             "description": "How long a lock lasts before it expires unless renewed.",
+            "minimum": 0
+          },
+          "max_lease_hours": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The policy file's `meta.max_lease_hours`: the longest one lock may be held, renewals included; absent when it\nsets none.",
             "minimum": 0
           },
           "max_locks_per_user": {
@@ -26054,6 +26225,7 @@
           "owner.limit_reached",
           "lock.acquired",
           "lock.released",
+          "lock.expiring",
           "lock.expired",
           "lock.forced"
         ]

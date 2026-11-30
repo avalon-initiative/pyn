@@ -195,18 +195,6 @@ fn locking_an_unmodified_file_that_is_behind_brings_it_up_to_date() {
 
     env.ok(&ws, "alice", &["update", "--revision", "HEAD~2"]);
     assert_eq!(std::fs::read_to_string(&map).unwrap(), "map two");
-    env.ok(&ws, "alice", &["edit", "Content/m.umap"]);
-    std::fs::write(&map, "map mine").unwrap();
-    let stale = env.fails(&ws, "alice", &["lock", "Content/m.umap"]);
-    assert!(
-        stale.contains("stale_base") && stale.contains("pyn update"),
-        "{stale}"
-    );
-    assert_eq!(std::fs::read_to_string(&map).unwrap(), "map mine");
-    let locks = env.ok(&ws, "alice", &["locks"]);
-    assert!(!locks.contains("Content/m.umap"), "{locks}");
-
-    std::fs::write(&map, "map two").unwrap();
     let out = env.ok(&ws, "alice", &["lock", "Content/m.umap", "--json"]);
     let lock: serde_json::Value = serde_json::from_str(out.trim()).expect(&out);
     assert_eq!(lock["lock"]["path"], "Content/m.umap");

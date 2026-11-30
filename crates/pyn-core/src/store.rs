@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 
 use crate::branch::{Branch, DEFAULT_BRANCH};
 use crate::error::Result;
@@ -28,6 +28,29 @@ pub struct LockBase<'a> {
     pub head: Option<RevisionId>,
 }
 
+/// What a lease renewal did: the locks it extended and, when no paths were named, the ones already at the policy cap.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LeaseRenewal {
+    pub renewed: Vec<Lock>,
+    pub at_limit: Vec<Lock>,
+}
+
+/// The end of `lock`'s longest hold under `max_hold`, when its lease already reaches it.
+pub fn hold_reached(lock: &Lock, max_hold: Option<Duration>) -> Option<DateTime<Utc>> {
+    let end = lock.acquired_at + max_hold?;
+    (lock.expires_at >= end).then_some(end)
+}
+
+/// The expiry a holder's renewal moves `lock` to: `requested`, capped at its longest hold, never earlier than it was.
+pub fn renewed_expiry(
+    lock: &Lock,
+    requested: DateTime<Utc>,
+    max_hold: Option<Duration>,
+) -> DateTime<Utc> {
+    let capped = max_hold.map_or(requested, |m| requested.min(lock.acquired_at + m));
+    capped.max(lock.expires_at)
+}
+
 /// A hold on part of a repository's unreferenced-upload budget while an upload streams in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UploadReservation(pub i64);
@@ -47,13 +70,16 @@ pub trait MetadataStore: Send + Sync {
         expires_at: DateTime<Utc>,
         max_locks: u32,
     ) -> Result<Lock> {
-        self.acquire_lock_with_events(repo, path, owner, now, expires_at, max_locks, None, None)
-            .await
+        self.acquire_lock_with_events(
+            repo, path, owner, now, expires_at, max_locks, None, None, None,
+        )
+        .await
     }
 
     /// Like `acquire_lock`, queueing in the same transaction `Expired` for a lapsed lease it replaces and `Acquired`
     /// for a new one; a renewal and a refusal queue nothing. With a `base`, the path's pointer on its branch must
     /// still be `base.head` in the same step (`StaleBase`), so no commit can move it between a check and the grant.
+    /// With `max_hold` the lease ends no later than `acquired_at + max_hold`, and a renewal never shortens it.
     #[allow(clippy::too_many_arguments)]
     async fn acquire_lock_with_events(
         &self,
@@ -63,9 +89,25 @@ pub trait MetadataStore: Send + Sync {
         now: DateTime<Utc>,
         expires_at: DateTime<Utc>,
         max_locks: u32,
+        max_hold: Option<Duration>,
         base: Option<LockBase<'_>>,
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<Lock>;
+
+    /// Moves the leases `owner` holds on `paths` (every live one in the repository when `None`) to `expires_at`,
+    /// capped at `acquired_at + max_hold` and never earlier than now, in one step; takes no slot and queues nothing.
+    /// A named path without a live lock of `owner` is `NotLockHolder` and one already at its cap `LeaseLimitReached`,
+    /// both renewing nothing; unnamed locks at their cap come back in `at_limit`.
+    #[allow(clippy::too_many_arguments)]
+    async fn renew_locks(
+        &self,
+        repo: &RepoId,
+        owner: &UserId,
+        paths: Option<&[RepoPath]>,
+        now: DateTime<Utc>,
+        expires_at: DateTime<Utc>,
+        max_hold: Option<Duration>,
+    ) -> Result<LeaseRenewal>;
 
     /// `NotLockHolder` if there is no live lock or another user holds it.
     async fn release_lock(
@@ -128,6 +170,30 @@ pub trait MetadataStore: Send + Sync {
         _repo: &RepoId,
         _path: &RepoPath,
         _now: DateTime<Utc>,
+        _events: Option<LockEventBuilder<'_>>,
+    ) -> Result<Option<Lock>> {
+        Ok(None)
+    }
+
+    /// Up to `limit` live leases ending within `lead` of `now` that no caller has claimed a warning for, soonest first.
+    async fn expiring_locks(
+        &self,
+        _now: DateTime<Utc>,
+        _lead: Duration,
+        _limit: u32,
+    ) -> Result<Vec<(RepoId, Lock)>> {
+        Ok(Vec::new())
+    }
+
+    /// Claims the warning for the path's live lease if it ends within `lead` of `now` and is unclaimed, queueing
+    /// `Expiring` in the same transaction. A renewal that moves the lease, or a new lock, makes it claimable again;
+    /// exactly one caller sees each lease.
+    async fn warn_expiring_lock_with_events(
+        &self,
+        _repo: &RepoId,
+        _path: &RepoPath,
+        _now: DateTime<Utc>,
+        _lead: Duration,
         _events: Option<LockEventBuilder<'_>>,
     ) -> Result<Option<Lock>> {
         Ok(None)

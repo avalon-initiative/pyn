@@ -213,6 +213,12 @@ fn write_cases(owner: &str, org: bool, content: &str) -> Vec<Case> {
             Some(json!({"path": "Content/x.umap"})),
         ),
         case(
+            "renew",
+            "POST",
+            format!("{repo}/renew"),
+            Some(json!({"paths": ["Content/x.umap"]})),
+        ),
+        case(
             "checkin",
             "POST",
             format!("{repo}/checkin"),

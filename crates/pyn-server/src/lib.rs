@@ -317,6 +317,7 @@ struct RepoAddress {
         get_content,
         checkout,
         release,
+        renew,
         checkin,
         changeset,
         restore,
@@ -464,6 +465,8 @@ struct RepoAddress {
         api::SnapshotPage,
         api::CheckoutRequest,
         api::ReleaseRequest,
+        api::RenewRequest,
+        api::RenewResponse,
         api::RestoreRequest,
         api::ForceUnlockRequest,
         api::PolicyPreviewRequest,
@@ -703,6 +706,7 @@ struct RepoAddress {
         api::OwnerLimitReachedData,
         api::LockAcquiredData,
         api::LockReleasedData,
+        api::LockExpiringData,
         api::LockExpiredData,
         api::LockForcedData,
         api::Webhook,
@@ -790,6 +794,7 @@ fn status_for(e: &PynError) -> StatusCode {
     match e {
         PynError::LockHeld { .. }
         | PynError::LockLimitReached { .. }
+        | PynError::LeaseLimitReached { .. }
         | PynError::RepoLimitReached { .. }
         | PynError::MemberLimitReached { .. }
         | PynError::StorageLimitReached { .. }
@@ -1236,6 +1241,33 @@ async fn release(
         .release(&RepoPath::from_stored(req.path)?, &who)
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(post, path = "/v1/repos/{owner}/{name}/renew", params(RepoAddress), request_body = api::RenewRequest, responses(
+    (status = 200, body = api::RenewResponse),
+    (status = 403, body = api::ErrorBody, description = "not_lock_holder: a named path has no live lock of the caller; nothing is renewed"),
+    (status = 409, body = api::ErrorBody, description = "lease_limit_reached: a named lock already ends at the policy's max_lease_hours; nothing is renewed"),
+    (status = 400, body = api::ErrorBody, description = "invalid_path, or invalid_request for more than 10000 paths"),
+))]
+/// Extend the leases of locks the caller holds, every one in the repository when no paths are named. Takes no new slot.
+async fn renew(
+    RepoCaller {
+        repo,
+        principal: who,
+        ..
+    }: RepoCaller,
+    Json(req): Json<api::RenewRequest>,
+) -> ApiResult<Json<api::RenewResponse>> {
+    let paths = req
+        .paths
+        .into_iter()
+        .map(RepoPath::from_stored)
+        .collect::<Result<Vec<_>, _>>()?;
+    let renewal = repo.service.renew(&paths, &who).await?;
+    Ok(Json(api::RenewResponse {
+        renewed: renewal.renewed.into_iter().map(lock_dto).collect(),
+        at_limit: renewal.at_limit.into_iter().map(lock_dto).collect(),
+    }))
 }
 
 #[utoipa::path(post, path = "/v1/repos/{owner}/{name}/checkin", params(RepoAddress), request_body = api::CheckinRequest, responses(

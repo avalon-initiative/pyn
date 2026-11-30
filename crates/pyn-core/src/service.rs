@@ -196,11 +196,13 @@ pub struct RepoServiceContext {
 
 type LockEvents = Box<dyn Fn(LockChange<'_>) -> Result<crate::EventDraft> + Send + Sync>;
 
-/// The per-user lock limit in force and whether the policy file set it.
+/// The per-user lock limit in force and whether the policy file set it, with the policy's cap on one lock's hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LockLimit {
     pub max: u32,
     pub from_policy: bool,
+    /// `meta.max_lease_hours`, when the policy file sets it.
+    pub max_lease_hours: Option<u32>,
 }
 
 /// The exclusive count of a head under the rules of one policy revision.
@@ -509,10 +511,12 @@ impl RepoService {
     }
 
     pub fn lock_limit(&self) -> LockLimit {
-        let policy = self.rules().max_locks_per_user();
+        let rules = self.rules();
+        let policy = rules.max_locks_per_user();
         LockLimit {
             max: policy.unwrap_or(self.config.max_locks),
             from_policy: policy.is_some(),
+            max_lease_hours: rules.max_lease_hours(),
         }
     }
 
@@ -803,6 +807,7 @@ impl RepoService {
         let record = self.meta.get_repo(&self.repo).await.ok().flatten()?;
         let (owner, owner_id, events) = self.limit_events.clone();
         let now = self.clock.now();
+        let max_hold = self.rules().max_lease();
         Some(Box::new(move |change| {
             let (repo, owner) = (record.name.clone(), owner.clone());
             let (repo_id, owner_id) = (record.id.clone(), owner_id.clone());
@@ -836,6 +841,16 @@ impl RepoService {
                     holder: l.owner.clone(),
                     reason: Some("checkin".into()),
                     acting_admin: acting_admin.clone(),
+                },
+                LockChange::Expiring(l) => DomainEvent::LockExpiring {
+                    owner,
+                    owner_id,
+                    repo,
+                    repo_id,
+                    path: l.path.clone(),
+                    holder: l.owner.clone(),
+                    expires_at: l.expires_at,
+                    renewable_until: max_hold.map(|m| l.acquired_at + m),
                 },
                 LockChange::Expired(l) => DomainEvent::LockExpired {
                     owner,
@@ -969,6 +984,7 @@ impl RepoService {
                         now,
                         now + self.config.lease,
                         self.lock_limit().max,
+                        self.rules().max_lease(),
                         base,
                         events.as_deref(),
                     )
@@ -1012,6 +1028,63 @@ impl RepoService {
             .await?;
         self.record(user, AuditAction::Release, path, "released".to_string())
             .await
+    }
+
+    /// Extends the leases the caller holds on `paths`, or on every lock they hold here when `paths` is empty, by the
+    /// repository's lease, up to the policy's `max_lease_hours`; takes no slot. See `MetadataStore::renew_locks`.
+    pub async fn renew<'a>(
+        &self,
+        paths: &[RepoPath],
+        user: impl Into<Actor<'a>>,
+    ) -> Result<crate::LeaseRenewal> {
+        let user = user.into();
+        if paths.len() > crate::repo::MAX_LOCKS_PER_USER_CEILING as usize {
+            return Err(PynError::InvalidRequest(format!(
+                "a renewal names at most {} paths",
+                crate::repo::MAX_LOCKS_PER_USER_CEILING
+            )));
+        }
+        self.ensure_writable().await?;
+        let mut named = paths.to_vec();
+        named.sort();
+        named.dedup();
+        let now = self.clock.now();
+        let renewal = self
+            .meta
+            .renew_locks(
+                &self.repo,
+                user.user,
+                (!named.is_empty()).then_some(named.as_slice()),
+                now,
+                now + self.config.lease,
+                self.rules().max_lease(),
+            )
+            .await?;
+        for lock in &renewal.renewed {
+            let detail =
+                AuditDetail::from("renewed".to_string()).time("expires_at", lock.expires_at);
+            self.record(user, AuditAction::Checkout, &lock.path, detail)
+                .await?;
+        }
+        Ok(renewal)
+    }
+
+    /// Queues `lock.expiring` for the path's lease if it ends within `lead` and no caller has yet; false otherwise.
+    pub async fn warn_expiring(&self, path: &RepoPath, lead: Duration) -> Result<bool> {
+        let Some(events) = self.lock_events(None, None).await else {
+            return Ok(false);
+        };
+        Ok(self
+            .meta
+            .warn_expiring_lock_with_events(
+                &self.repo,
+                path,
+                self.clock.now(),
+                lead,
+                Some(events.as_ref()),
+            )
+            .await?
+            .is_some())
     }
 
     /// Removes a lease that ran out and queues `lock.expired`; false when it was already swept or taken again.

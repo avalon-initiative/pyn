@@ -600,6 +600,23 @@ pub struct ReleaseRequest {
     pub path: String,
 }
 
+/// Paths whose leases to renew; empty or absent renews every lock the caller holds in the repository.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct RenewRequest {
+    #[serde(default)]
+    pub paths: Vec<String>,
+}
+
+/// The result of a renewal, each list ordered by path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RenewResponse {
+    /// The locks whose lease moved, with the new expiry.
+    pub renewed: Vec<Lock>,
+    /// Locks left as they were because they already end at the policy's `meta.max_lease_hours`; only when no
+    /// paths were named (a named one is refused with `lease_limit_reached`).
+    pub at_limit: Vec<Lock>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CheckinRequest {
     pub path: String,
@@ -1455,6 +1472,10 @@ pub struct RepoInfo {
     pub max_locks_per_user_setting: Option<u32>,
     /// True when `.pyn/pyn.toml` sets the limit; the setting then cannot be changed.
     pub max_locks_set_by_policy: bool,
+    /// The policy file's `meta.max_lease_hours`: the longest one lock may be held, renewals included; absent when it
+    /// sets none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_lease_hours: Option<u32>,
     /// Whether exclusive files are read-only in a work tree until their lock is held: the policy file's
     /// `meta.exclusive_read_only`, else the owning organization's setting, else on.
     #[serde(default = "default_true")]

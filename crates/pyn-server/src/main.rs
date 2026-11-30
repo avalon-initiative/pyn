@@ -332,6 +332,7 @@ async fn main() -> anyhow::Result<()> {
         uploads_per_server,
         merges,
         branch_stale_days,
+        lock_expiring_minutes,
         fork_caps,
         archive_limits,
         update_check,
@@ -537,6 +538,8 @@ async fn main() -> anyhow::Result<()> {
     repos = repos.with_upload_limits(uploads_per_user, uploads_per_server);
     repos = repos.with_max_concurrent_merges(merges);
     repos = repos.with_branch_stale_days(branch_stale_days);
+    repos =
+        repos.with_lock_expiring_lead(chrono::Duration::minutes(i64::from(lock_expiring_minutes)));
     repos = repos.with_fork_caps(fork_caps.0, fork_caps.1);
     repos = repos.with_archive_limits(archive_limits);
     tracing::info!(

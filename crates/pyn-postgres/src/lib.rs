@@ -14,8 +14,8 @@ use pyn_core::merge::{MergeWrite, MergeWritten};
 use pyn_core::{
     BREAKDOWN_PATHS, Branch, ChangesetItem, Commit, CommitFilter, EventDraft, FileMode,
     FolderUsage, ForkCopy, ForkLimits, HeadCounts, HistoryBy, HistoryCursor, HistoryScan,
-    LfsObject, Lock, LockBase, LockChange, LockEventBuilder, MetadataStore, Mode, ObjectId,
-    PathFilter, PathUsage, Person, PushedCommit, PynError, REPO_ALGORITHM, RepoAbout,
+    LeaseRenewal, LfsObject, Lock, LockBase, LockChange, LockEventBuilder, MetadataStore, Mode,
+    ObjectId, PathFilter, PathUsage, Person, PushedCommit, PynError, REPO_ALGORITHM, RepoAbout,
     RepoBreakdown, RepoId, RepoPath, RepoRecord, RepoSettings, RepoUpdate, RepoUsage, Result,
     Revision, RevisionHash, RevisionId, StorageCap, Tag, TusCancel, TusClaim, TusSession,
     UploadReservation, Usage, UserId, Visibility, subtree_ids,
@@ -1101,6 +1101,10 @@ impl PgMetadataStore {
     }
 }
 
+fn seconds(d: chrono::Duration) -> f64 {
+    d.num_milliseconds() as f64 / 1000.0
+}
+
 impl Drop for PgMetadataStore {
     fn drop(&mut self) {
         let (Some(schema), Some(url)) = (self.scratch_schema.take(), self.scratch_url.take())
@@ -1139,6 +1143,7 @@ impl MetadataStore for PgMetadataStore {
         now: DateTime<Utc>,
         expires_at: DateTime<Utc>,
         max_locks: u32,
+        max_hold: Option<chrono::Duration>,
         base: Option<LockBase<'_>>,
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<Lock> {
@@ -1149,6 +1154,8 @@ impl MetadataStore for PgMetadataStore {
             ON CONFLICT (repo, path) DO UPDATE SET
                 acquired_at = CASE WHEN l.owner = EXCLUDED.owner AND l.expires_at > $4
                                    THEN l.acquired_at ELSE EXCLUDED.acquired_at END,
+                expiry_warned_for = CASE WHEN l.owner = EXCLUDED.owner AND l.expires_at > $4
+                                         THEN l.expiry_warned_for END,
                 owner = EXCLUDED.owner,
                 expires_at = EXCLUDED.expires_at
             WHERE l.owner = EXCLUDED.owner OR l.expires_at <= $4
@@ -1180,6 +1187,10 @@ impl MetadataStore for PgMetadataStore {
             .map(lock_from)
             .transpose()?;
             let live = current.as_ref().is_some_and(|l| l.expires_at > lease);
+            let expires_at = match current.as_ref().filter(|l| live && &l.owner == owner) {
+                Some(held) => pyn_core::renewed_expiry(held, expires_at, max_hold),
+                None => max_hold.map_or(expires_at, |m| expires_at.min(lease + m)),
+            };
             if !live {
                 let held: i64 = sqlx::query_scalar(
                     "SELECT count(*) FROM locks WHERE repo = $1 AND owner = $2 AND expires_at > $3",
@@ -1229,6 +1240,136 @@ impl MetadataStore for PgMetadataStore {
             }
         }
         Err(PynError::Storage("lock acquisition kept racing".into()))
+    }
+
+    async fn renew_locks(
+        &self,
+        repo: &RepoId,
+        owner: &UserId,
+        paths: Option<&[RepoPath]>,
+        now: DateTime<Utc>,
+        expires_at: DateTime<Utc>,
+        max_hold: Option<chrono::Duration>,
+    ) -> Result<LeaseRenewal> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let lease = self.lease_now(&mut tx, now).await?;
+        let expires_at = lease + (expires_at - now);
+        let rows = match paths {
+            Some(paths) => {
+                let named: Vec<&str> = paths.iter().map(RepoPath::as_str).collect();
+                sqlx::query(
+                    "SELECT path, owner, acquired_at, expires_at FROM locks
+                     WHERE repo = $1 AND path = ANY($2) ORDER BY path FOR UPDATE",
+                )
+                .bind(repo.as_str())
+                .bind(named)
+                .fetch_all(&mut *tx)
+                .await
+            }
+            None => {
+                sqlx::query(
+                    "SELECT path, owner, acquired_at, expires_at FROM locks
+                     WHERE repo = $1 AND owner = $2 AND expires_at > $3 ORDER BY path FOR UPDATE",
+                )
+                .bind(repo.as_str())
+                .bind(owner.as_str())
+                .bind(lease)
+                .fetch_all(&mut *tx)
+                .await
+            }
+        }
+        .map_err(db)?;
+        let found = rows.iter().map(lock_from).collect::<Result<Vec<_>>>()?;
+        let held = |l: &&Lock| &l.owner == owner && l.expires_at > lease;
+        if let Some(paths) = paths {
+            for p in paths {
+                let Some(l) = found.iter().find(|l| &l.path == p).filter(held) else {
+                    return Err(PynError::NotLockHolder(p.clone()));
+                };
+                if let Some(until) = pyn_core::hold_reached(l, max_hold) {
+                    return Err(PynError::LeaseLimitReached {
+                        path: p.clone(),
+                        until,
+                    });
+                }
+            }
+        }
+        let mut renewal = LeaseRenewal::default();
+        for mut lock in found.into_iter().filter(|l| held(&l)) {
+            if pyn_core::hold_reached(&lock, max_hold).is_some() {
+                renewal.at_limit.push(lock);
+                continue;
+            }
+            lock.expires_at = pyn_core::renewed_expiry(&lock, expires_at, max_hold);
+            sqlx::query("UPDATE locks SET expires_at = $3 WHERE repo = $1 AND path = $2")
+                .bind(repo.as_str())
+                .bind(lock.path.as_str())
+                .bind(lock.expires_at)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+            renewal.renewed.push(lock);
+        }
+        tx.commit().await.map_err(db)?;
+        Ok(renewal)
+    }
+
+    async fn expiring_locks(
+        &self,
+        now: DateTime<Utc>,
+        lead: chrono::Duration,
+        limit: u32,
+    ) -> Result<Vec<(RepoId, Lock)>> {
+        let rows = sqlx::query(
+            "SELECT repo, path, owner, acquired_at, expires_at FROM locks
+             WHERE expires_at > COALESCE($1::timestamptz, now())
+               AND expires_at <= COALESCE($1::timestamptz, now()) + make_interval(secs => $2)
+               AND expiry_warned_for IS DISTINCT FROM expires_at
+             ORDER BY expires_at LIMIT $3",
+        )
+        .bind(self.bound_now(now))
+        .bind(seconds(lead))
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.iter()
+            .map(|r| Ok((RepoId::new(r.get::<String, _>("repo")), lock_from(r)?)))
+            .collect()
+    }
+
+    async fn warn_expiring_lock_with_events(
+        &self,
+        repo: &RepoId,
+        path: &RepoPath,
+        now: DateTime<Utc>,
+        lead: chrono::Duration,
+        events: Option<LockEventBuilder<'_>>,
+    ) -> Result<Option<Lock>> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        // A concurrent claim re-checks the condition after the first commits, so exactly one returns the row.
+        let row = sqlx::query(
+            "UPDATE locks SET expiry_warned_for = expires_at
+             WHERE repo = $1 AND path = $2
+               AND expires_at > COALESCE($3::timestamptz, now())
+               AND expires_at <= COALESCE($3::timestamptz, now()) + make_interval(secs => $4)
+               AND expiry_warned_for IS DISTINCT FROM expires_at
+             RETURNING path, owner, acquired_at, expires_at",
+        )
+        .bind(repo.as_str())
+        .bind(path.as_str())
+        .bind(self.bound_now(now))
+        .bind(seconds(lead))
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+        let lock = row.as_ref().map(lock_from).transpose()?;
+        if let (Some(build), Some(lock)) = (events, &lock) {
+            let draft = build(LockChange::Expiring(lock))?;
+            self.queue_events(&mut tx, &[draft]).await?;
+        }
+        tx.commit().await.map_err(db)?;
+        Ok(lock)
     }
 
     async fn release_lock_with_events(

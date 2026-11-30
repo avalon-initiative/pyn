@@ -102,6 +102,23 @@ pub fn flag_or(name: &str, default: bool) -> bool {
     var(name).map_or(default, |v| v == "true")
 }
 
+/// The longest `PYN_LOCK_EXPIRING_MINUTES`: a day.
+const MAX_LOCK_EXPIRING_MINUTES: u32 = 24 * 60;
+
+fn lock_expiring_value(raw: Option<&str>) -> Result<u32, String> {
+    let Some(raw) = raw else {
+        return Ok(pyn_core::DEFAULT_LOCK_EXPIRING_MINUTES);
+    };
+    raw.parse::<u32>()
+        .ok()
+        .filter(|m| *m <= MAX_LOCK_EXPIRING_MINUTES)
+        .ok_or_else(|| {
+            format!(
+                "PYN_LOCK_EXPIRING_MINUTES must be a whole number of minutes from 0 to {MAX_LOCK_EXPIRING_MINUTES}"
+            )
+        })
+}
+
 pub fn number<T: std::str::FromStr>(name: &str, default: T) -> Result<T, String> {
     match var(name) {
         Some(v) => v
@@ -327,6 +344,8 @@ pub struct Settings {
     pub uploads_per_server: u32,
     pub merges: usize,
     pub branch_stale_days: u32,
+    /// Minutes before a lease ends that `lock.expiring` is raised; 0 raises none.
+    pub lock_expiring_minutes: u32,
     /// Forks one repository may have and one owner may own.
     pub fork_caps: (u64, u64),
     pub archive_limits: ArchiveLimits,
@@ -463,6 +482,11 @@ impl Settings {
                 DEFAULT_BRANCH_STALE_DAYS
             }
         };
+        let lock_expiring_minutes = c.or_default(
+            "PYN_LOCK_EXPIRING_MINUTES",
+            lock_expiring_value(var("PYN_LOCK_EXPIRING_MINUTES").as_deref()),
+            pyn_core::DEFAULT_LOCK_EXPIRING_MINUTES,
+        );
         let fork_caps = (
             c.or_default(
                 "PYN_MAX_FORKS_PER_REPO",
@@ -540,6 +564,7 @@ impl Settings {
             uploads_per_server,
             merges,
             branch_stale_days,
+            lock_expiring_minutes,
             fork_caps,
             archive_limits,
             update_check,
@@ -879,6 +904,20 @@ mod tests {
         for bad in ["0", "-1", "36501", "200000000000", "1.5", ""] {
             let err = day_value("PYN_SESSION_DAYS", bad, 1).unwrap_err();
             assert!(err.starts_with("PYN_SESSION_DAYS must be"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn the_expiring_lead_defaults_to_thirty_minutes_and_is_bounded() {
+        assert_eq!(lock_expiring_value(None), Ok(30));
+        assert_eq!(lock_expiring_value(Some("0")), Ok(0));
+        assert_eq!(lock_expiring_value(Some("1440")), Ok(1440));
+        for bad in ["1441", "-1", "1.5", "", "soon"] {
+            let err = lock_expiring_value(Some(bad)).unwrap_err();
+            assert!(
+                err.starts_with("PYN_LOCK_EXPIRING_MINUTES"),
+                "{bad:?}: {err}"
+            );
         }
     }
 

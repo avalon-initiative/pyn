@@ -123,6 +123,7 @@ struct Meta {
     #[serde(default = "default_mode")]
     default: Mode,
     max_locks_per_user: Option<u32>,
+    max_lease_hours: Option<u32>,
     exclusive_read_only: Option<bool>,
 }
 
@@ -131,6 +132,7 @@ impl Default for Meta {
         Self {
             default: default_mode(),
             max_locks_per_user: None,
+            max_lease_hours: None,
             exclusive_read_only: None,
         }
     }
@@ -153,6 +155,7 @@ struct Section {
 pub struct Rules {
     default: Mode,
     max_locks: Option<u32>,
+    max_lease_hours: Option<u32>,
     exclusive_read_only: Option<bool>,
     exact: HashMap<String, (Mode, usize)>,
     /// Folder entries stored with a trailing `/`.
@@ -214,6 +217,7 @@ impl Rules {
         Self {
             default,
             max_locks: None,
+            max_lease_hours: None,
             exclusive_read_only: None,
             exact: HashMap::new(),
             dirs: Vec::new(),
@@ -239,6 +243,15 @@ impl Rules {
             .max_locks_per_user
             .map(|n| repo::validate_max_locks(n).map_err(|e| PynError::InvalidRules(e.to_string())))
             .transpose()?;
+        rules.max_lease_hours = match file.meta.max_lease_hours {
+            Some(h) if !(1..=repo::MAX_HOLD_HOURS).contains(&h) => {
+                return Err(PynError::InvalidRules(format!(
+                    "max_lease_hours is 1 to {}",
+                    repo::MAX_HOLD_HOURS
+                )));
+            }
+            h => h,
+        };
         for (mode, section) in [
             (Mode::Exclusive, &file.exclusive),
             (Mode::Shared, &file.shared),
@@ -295,6 +308,16 @@ impl Rules {
     /// `meta.max_locks_per_user`, when the file sets it.
     pub fn max_locks_per_user(&self) -> Option<u32> {
         self.max_locks
+    }
+
+    /// `meta.max_lease_hours`: how long one lock may be held in all, renewals included, when the file sets it.
+    pub fn max_lease_hours(&self) -> Option<u32> {
+        self.max_lease_hours
+    }
+
+    pub fn max_lease(&self) -> Option<chrono::Duration> {
+        self.max_lease_hours
+            .map(|h| chrono::Duration::hours(i64::from(h)))
     }
 
     /// `meta.exclusive_read_only`, when the file sets it.
@@ -604,6 +627,21 @@ paths = ["Content/docs/", "**/*.md", "docs/"]
             "[meta]\nexclusive_read_only = \"no\"\n",
             "[meta]\nexclusive_read_only = 1\n",
             "exclusive_read_only = false\n",
+        ] {
+            let err = Rules::from_toml(bad).unwrap_err();
+            assert!(matches!(err, PynError::InvalidRules(_)), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn the_lease_cap_is_optional_and_validated() {
+        assert_eq!(Rules::from_toml("").unwrap().max_lease(), None);
+        let set = Rules::from_toml("[meta]\nmax_lease_hours = 24\n").unwrap();
+        assert_eq!(set.max_lease(), Some(chrono::Duration::hours(24)));
+        for bad in [
+            "[meta]\nmax_lease_hours = 0\n",
+            "[meta]\nmax_lease_hours = 8761\n",
+            "[meta]\nmax_lease_hours = \"1d\"\n",
         ] {
             let err = Rules::from_toml(bad).unwrap_err();
             assert!(matches!(err, PynError::InvalidRules(_)), "{bad}: {err}");
