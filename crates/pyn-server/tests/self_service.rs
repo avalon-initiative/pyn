@@ -575,7 +575,12 @@ async fn every_history_surface_shows_the_current_name_and_the_rename_reaches_the
     )
     .await
     .json();
-    assert!(summary.activity.iter().all(|a| a.actor == "alice"));
+    assert!(
+        summary
+            .activity
+            .iter()
+            .all(|a| a.actor.as_deref() == Some("alice"))
+    );
     assert!(
         summary
             .activity

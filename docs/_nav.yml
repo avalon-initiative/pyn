@@ -1,0 +1,66 @@
+# Sidebar for the documentation site: sections in order, each page a path under docs/ (or path + title).
+# Every page whose audience is not maintainer must be listed (make docs-check).
+- section: Get started
+  pages:
+    - quickstart.md
+    - getting-started.md
+    - concepts/shared-and-exclusive.md
+    - path: README.md
+      title: All pages
+- section: Concepts
+  pages:
+    - path: concepts/README.md
+      title: The model
+    - concepts/repositories.md
+    - concepts/workspace.md
+    - concepts/commits.md
+    - concepts/branches.md
+    - concepts/merging.md
+    - concepts/diff.md
+    - concepts/pull-requests.md
+    - concepts/browsing.md
+    - concepts/access.md
+    - concepts/profiles.md
+    - concepts/integrity.md
+- section: Guides
+  pages:
+    - coming-from.md
+    - engines.md
+    - troubleshooting.md
+- section: Self-hosting
+  pages:
+    - deployment.md
+    - configuration.md
+    - load-balancing.md
+    - concepts/scale-out.md
+    - concepts/external-sign-in.md
+    - concepts/limits.md
+    - concepts/storage.md
+- section: Git compatibility
+  pages:
+    - path: concepts/git-compatibility.md
+      title: Overview
+    - concepts/git/commands.md
+    - concepts/git/git-home.md
+    - concepts/git/remotes.md
+    - concepts/git/pull-clone-push.md
+    - concepts/git/transports.md
+    - concepts/git/commits-and-branches.md
+    - concepts/git/merge.md
+    - concepts/git/rebase.md
+    - concepts/git/stash-and-hunks.md
+    - concepts/git/tags-and-signing.md
+    - concepts/git/log-and-status.md
+    - concepts/git/inspection.md
+    - concepts/git/files.md
+    - concepts/git/work-trees.md
+    - concepts/git/patches-and-hooks.md
+    - concepts/git/storage.md
+    - concepts/git/lfs.md
+- section: Reference
+  pages:
+    - concepts/pyn-toml.md
+    - cli-json.md
+    - concepts/lfs.md
+    - concepts/events.md
+    - concepts/webhooks.md

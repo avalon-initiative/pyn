@@ -19,6 +19,7 @@ use crate::backend::Backend;
 use crate::branch;
 use crate::client::Api;
 use crate::localfile;
+use crate::lock_view::LockView;
 use crate::snapshot::short;
 use crate::staging::{self, Index};
 use crate::stranded;
@@ -978,7 +979,7 @@ fn write_change(
     set_read_only(
         &ws.dest(&change.path)?,
         change.mode == api::Mode::Exclusive
-            && lock.is_none_or(|l| l.owner != me)
+            && lock.is_none_or(|l| !l.held_by(me))
             && ws.exclusive_read_only(),
     )
 }
@@ -1021,7 +1022,7 @@ fn write_conflict(
         set_read_only(
             &ws.dest(path)?,
             conflict.mode == api::Mode::Exclusive
-                && lock.is_none_or(|l| l.owner != me)
+                && lock.is_none_or(|l| !l.held_by(me))
                 && ws.exclusive_read_only(),
         )?;
         state.insert(
@@ -1142,6 +1143,11 @@ pub fn finish(
     }
     let index = Index::load(ws)?;
     check_resolved(&state, &index)?;
+    if !state.target_commit.is_empty() {
+        crate::edit_base::refuse_merge(backend, ws, &state.target_commit, |p| {
+            state.paths.get(p).is_some_and(|t| t.conflict.is_some())
+        })?;
+    }
     let mut resolutions = Vec::new();
     for (path, staged) in &index.entries {
         if staged.deleted {

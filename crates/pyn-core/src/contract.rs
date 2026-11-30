@@ -2892,6 +2892,7 @@ fn restricted(name: &str, permissions: &[Permission]) -> Principal {
         permissions: permissions.iter().copied().collect(),
         email: None,
         acting_admin: None,
+        outsider: false,
     }
 }
 
@@ -6328,6 +6329,7 @@ pub async fn effective_roles_resolve_across_direct_team_and_owner_grants(store: 
         .into(),
         email: None,
         acting_admin: None,
+        outsider: false,
     };
     assert!(matches!(
         access

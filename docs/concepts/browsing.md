@@ -1,3 +1,9 @@
+---
+title: "Browsing a repository"
+description: "The folder listing and repository summary behind a repository's landing page."
+audience: user
+---
+
 # Browsing a repository
 
 Two read-only routes feed a repository landing page: a folder listing and a summary. Both need `read`. Like the file list,
@@ -68,6 +74,8 @@ branch when omitted; `404 branch_not_found` for an unknown one), or `ref` for a 
 - `activity`: the newest `n` (default 10, at most 100) file and lock events from the [audit log](access.md): `checkout`,
   `release`, `checkin`, `restore`, `force_unlock`. Administrative events (members, roles, tokens, repository changes) and
   the free-text detail stay behind `view_audit`.
+- For someone with no role in a public repository, each lock is only its `path` and each activity entry has no actor
+  ([visibility](repositories.md#visibility)); the counts and entries are the same.
 
 Watchers, forks and tags do not exist on the server and are not reported.
 

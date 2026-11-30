@@ -1,3 +1,9 @@
+---
+title: "CLI JSON output"
+description: "The versioned JSON shapes `pyn --json` prints for editor and engine integrations."
+audience: user
+---
+
 # CLI JSON output
 
 `--json` turns the commands an editor or engine integration calls into one JSON document on standard output. It is a global
@@ -37,11 +43,12 @@ field here means what it means there. Shapes are provisional until the first rel
 | `admin access-session list` | `{"version", "sessions": [AccessSessionInfo]}` |
 | `activity` | `{"version", "entries": [RecentActivity], "next_before": id or null}` |
 
-`Lock` is `{path, owner, acquired_at, expires_at}`; `MyLock` adds `name` (the repository) next to `owner`. `FileEntry` is
+`Lock` is `{path, owner, acquired_at, expires_at}`, only `{path}` in a public repository where the caller has no role
+(the server leaves the rest out; text output shows the holder as `someone`); `MyLock` adds `name` (the repository) next to `owner`. `FileEntry` is
 `{path, mode, revision, file_mode, lock}` with `mode` `shared` or `exclusive`, `revision` null when the path has none yet
 and `lock` null when unlocked. `TreeEntry` is `{name, path, kind, mode, last_change, lock}`. `AccessSessionInfo` is `{id, admin, user, reason, notes, started_at, expires_at, ended_at, state, reached: [{method, route, target, refused, count, first_at, last_at}]}`. `RepoSummary` is
 `{default_branch, branch_count, files, exclusive_files, shared_files, updated_at, locks, activity}`. `RecentActivity` is
-`{id, at, owner, name, kind, action, actor, actor_current?, actor_public?, acting_admin?, path, detail, times?}` (see
+`{id, at, owner, name, kind, action, actor?, actor_current?, actor_public?, acting_admin?, path, detail, times?}` (see
 [Recent activity](concepts/repositories.md#recent-activity)).
 
 ### `status`
@@ -146,7 +153,8 @@ never an enclosing array:
 [lock events](concepts/events.md#lock-events); a type a later version adds is skipped by this version. `expires_at` is when
 the lease ends (`lock.acquired`, and `lock.expiring`, the warning that it ends soon unless renewed) or ended (`lock.expired`),
 and null otherwise. `actor` is who did it: the holder for `lock.acquired` and `lock.released`, the one who removed it for
-`lock.forced`, null for `lock.expiring` and `lock.expired`. `reason` is `checkin`
+`lock.forced`, null for `lock.expiring` and `lock.expired`. `holder` and `actor` are null in a public repository where the
+caller has no role. `reason` is `checkin`
 for a release by a check-in or push, the unlock reason for `lock.forced`, else null. Only changes after the watch started
 are printed.
 

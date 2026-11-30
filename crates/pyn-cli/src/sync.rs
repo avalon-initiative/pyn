@@ -12,6 +12,7 @@ use crate::local_commit::{Change, Unpublished};
 use crate::local_store::LocalStore;
 use crate::local_store::parse_id;
 use crate::localfile;
+use crate::lock_view::LockView;
 use crate::short_status::{self, Format, Row};
 use crate::snapshot::short;
 use crate::staging;
@@ -31,7 +32,7 @@ pub fn mode_name(mode: api::Mode) -> &'static str {
 /// Exclusive files stay read-only until their owner holds the lock, unless the repository turned that default off.
 pub(crate) fn wants_read_only(ws: &Workspace, entry: &api::FileEntry, me: &str) -> bool {
     entry.mode == api::Mode::Exclusive
-        && entry.lock.as_ref().is_none_or(|l| l.owner != me)
+        && entry.lock.as_ref().is_none_or(|l| !l.held_by(me))
         && ws.exclusive_read_only()
 }
 
@@ -443,13 +444,13 @@ pub fn status(
         let lock_json = entry.and_then(|e| e.lock.as_ref()).map(|l| {
             serde_json::json!({
                 "owner": l.owner,
-                "mine": l.owner == me,
+                "mine": l.held_by(&me),
                 "acquired_at": l.acquired_at,
                 "expires_at": l.expires_at,
             })
         });
         let lock = entry.and_then(|e| e.lock.as_ref()).map(|lock| {
-            let by_me = lock.owner == me;
+            let by_me = lock.held_by(&me);
             if by_me {
                 mine += 1
             } else {
@@ -457,8 +458,8 @@ pub fn status(
             }
             format!(
                 "{} \u{b7} {}",
-                if by_me { "you" } else { &lock.owner },
-                time_left(lock.expires_at)
+                if by_me { "you" } else { lock.holder() },
+                lock.expires_at.map_or_else(|| "-".to_string(), time_left)
             )
         });
         let index_column = match stage {
@@ -506,10 +507,10 @@ pub fn status(
         });
         if mode == "exclusive" && changed {
             match entry.and_then(|e| e.lock.as_ref()) {
-                Some(l) if l.owner == me => {}
+                Some(l) if l.held_by(&me) => {}
                 Some(l) => {
                     blocked += 1;
-                    notes.push(format!("push blocked: locked by {}", l.owner));
+                    notes.push(format!("push blocked: locked by {}", l.holder()));
                     states.push("blocked_by_lock");
                 }
                 None => {
@@ -829,7 +830,7 @@ pub fn fast_forward(
     let mut state = ws.load_state()?;
     state.insert(
         head.path.clone(),
-        fetch(backend, ws, &entry, head.id, &lock.owner)?,
+        fetch(backend, ws, &entry, head.id, lock.holder())?,
     );
     ws.save_state(&state)?;
     crate::local_store::refresh(backend, ws)

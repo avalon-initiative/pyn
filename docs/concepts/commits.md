@@ -1,7 +1,13 @@
+---
+title: "Commits, snapshots and diff"
+description: "The commit record, changesets, snapshots and comparing any two commits."
+audience: user
+---
+
 # Commits, snapshots and diff
 
 A **commit** is one atomic write to a repository: a single `pyn commit`, or a whole [changeset](README.md#exclusive-files-and-locks).
-Commits are git commits (decision #245): each has git's commit id, the SHA-256 hash of the commit object, and is named by
+Commits are git commits: each has git's commit id, the SHA-256 hash of the commit object, and is named by
 that hash or an abbreviation of it. A rejected write makes no commit. A commit is made on a [branch](branches.md) and has the
 branch's head as its parent; a [merge commit](merging.md) has two, the target's head first.
 
@@ -18,7 +24,7 @@ A commit carries what a git commit carries:
   whose author and committer times differ keeps both;
 - the **parents**: none for the first commit of a repository, else the head of the branch it was made on;
 - the **message**;
-- room for a **signature** (a `gpgsig` header), which a signed commit fills (see [signing](git-compatibility.md#signing)
+- room for a **signature** (a `gpgsig` header), which a signed commit fills (see [signing](git/tags-and-signing.md#signing)
   and [signed commits](#signed-commits));
 - the **tree**: a git tree of every file in the repository as of this commit, with nested trees and per-entry git file
   modes (`100644`, `100755`, `120000`) and blob ids. The tree is a plain git tree, built with `pyn-object`.
@@ -38,7 +44,7 @@ Existing history was migrated once into a single mainline, now the default branc
 
 ## Commit messages
 
-A message is a subject, a blank line and a body, as in git (decision #809). The **subject** is the first paragraph with its
+A message is a subject, a blank line and a body, as in git. The **subject** is the first paragraph with its
 lines joined by single spaces; the **body** is what follows the blank lines after it, and may be empty. The stored message and
 the API are unchanged: the server keeps and returns the text as written, and each client derives the split. The CLI shows
 the subject alone wherever a message sits on one line (the `MESSAGE` column of `pyn log`, `pyn ls`, `pyn restore`, `pyn branch`,
@@ -153,7 +159,7 @@ commits need that the server may not have. Blobs are not in the body: they are u
 
 A `branch` the server does not have is created by the push, atomically with the commits: a refused push leaves no branch behind. It needs the same `checkin` permission as `POST .../branches`, a valid name (`invalid_branch_name`, 400) that does not clash with an existing branch (`branch_exists`, 409), and the first commit's parent must be a commit the repository has (`push_invalid` otherwise; `commit_not_found` for a parent that is not stored). On an empty repository the first commit may be a root commit. The new branch's policy is the one in force at that parent. Deleting a branch is the existing `DELETE .../branches/{branch}` route; `pyn push --delete <branch>` and `pyn push origin :<branch>` call it.
 
-The route is additive: `changesets` and `checkin` remain the direct route (decision #300), and no existing field changed.
+The route is additive: `changesets` and `checkin` remain the direct route, and no existing field changed.
 
 `GET /v1/capabilities` needs no credentials and answers `{local_commits: true, version, revision, packed_transfer}` on a server with these routes (`packed_transfer` is true on a server with the [packed routes](#packed-transfer)). `version` is the server's release version and `revision` the commit it was built from (null when the build did not record one: `PYN_REVISION` at compile time, set by the Docker `REVISION` build arg and the release binaries). A response without `version` comes from an older server, and the CLI still reads `local_commits` from it. A client checks it before it keeps commits locally (`pyn clone`, `pyn migrate`); a server without the route (404) or with `local_commits` false is too old, and the client refuses with a message to upgrade or opt out. The direct routes stay for the web app and for use without a workspace.
 
@@ -169,7 +175,7 @@ A push is audited like the checkins it makes: one `checkin` entry per revision, 
 
 ### The fetch route
 
-`POST /v1/repos/{owner}/{name}/fetch` lists what a client lacks, so it can keep commits and trees locally (decision #300).
+`POST /v1/repos/{owner}/{name}/fetch` lists what a client lacks, so it can keep commits and trees locally.
 It follows the repository's read access like `objects/{id}`: a public repository needs no credentials, and a private one is
 `404` to anyone without a role. The body is JSON, every field optional:
 `{branches?, haves?, cursor?, limit?}`.
@@ -268,7 +274,7 @@ repository is readable without credentials). A client that keeps commits and tre
   repository is the owner's bootstrap and needs no lock; later ones follow the policy file's own mode. The rules a policy commit
   brings apply to the commits after it in the same push, not to its own other files. Deleting the policy file from the default branch
   is `push_unsupported`. On any other branch the policy file is an ordinary file, not parsed, until a merge brings it to the
-  default branch (decision #38). Several policy commits in one push are applied one after the other against the
+  default branch. Several policy commits in one push are applied one after the other against the
   final head.
 - Refused with `push_unsupported`, for now: a commit with more than two parents or the same parent twice; a commit with one
   parent that changes no file; a submodule entry; the policy file's removal from the default branch; and a message without its
@@ -315,8 +321,7 @@ have no new field.
 
 ### Fetch, pull and push with a local store
 
-In a workspace with local commits, the default ([workspace](workspace.md#the-local-store)), the three commands use these routes
-(decision #300); in a workspace cloned with `--no-local-store` they are unchanged (`fetch` and `pull` run `pyn update`, `push`
+In a workspace with local commits, the default ([workspace](workspace.md#the-local-store)), the three commands use these routes; in a workspace cloned with `--no-local-store` they are unchanged (`fetch` and `pull` run `pyn update`, `push`
 says there is nothing to push).
 
 - On a server that offers [packed transfer](#packed-transfer) the commands below use the packed routes, and the JSON routes
@@ -417,7 +422,7 @@ already published. Nothing is sent: the result is an unpublished commit like any
 ### Tags
 
 `pyn tag` in a workspace with the local store creates, lists and deletes lightweight and annotated tags as refs in the store, the
-forms and output being those of a [git home](git-compatibility.md#tags). A tag of the store is never pushed or fetched; the server's own
+forms and output being those of a [git home](git/tags-and-signing.md#tags). A tag of the store is never pushed or fetched; the server's own
 [tags](branches.md#tags) are separate and reached with `pyn tag --server`. `pyn show <tag>` prints an annotated tag's message before the commit, and `pyn diff`
 takes a tag wherever it takes a commit. `pyn log` takes tags as revisions and in ranges (`v1..v2`, `v1..`, `^v1 HEAD`, with `~N`/`^`); a tag of an unpublished local commit stops with a message to push first, as the listing is the server's history, and a path named like a tag is a path unless `--` follows the revisions.
 
@@ -512,7 +517,7 @@ The CLI follows git where it has an equivalent; the differences are listed below
   conclusion refuse them. `--amend` (with `-m`, `-F` or `--no-edit`) replaces an unpublished local tip ([local
   commits](workspace.md#local-commits)). The rest of git's flags (`-s`, `--allow-empty`,
   `--allow-empty-message`, `--cleanup`, `--reset-author`, `--trailer`, `-C`, ...) are a usage error (`129`) naming the flag;
-  [the full list](git-compatibility.md#commit-flags-on-a-git-home) says which a git repository takes.
+  [the full list](git/commits-and-branches.md#commit-flags-on-a-git-home) says which a git repository takes.
 - `pyn show [<commit>]` prints `commit <full hash>`, `Author: <name> <<email>>`, `Date:` and the message, then what the commit changed against its parent (the newest if none is named).
   With `--show-signature` a signed commit gets a `Signature:` line after its first line: `verified, signed by <account> with key <fingerprint>`, or `unverified (<why>)` with the key when there is one ([signed commits](#signed-commits)).
 - `pyn diff` prints a [unified diff](#diff-output).
@@ -536,7 +541,7 @@ Output is the unified format git prints: `diff --git a/<path> b/<path>`, `new fi
 <old>..<new>` line with seven characters of each blob id, `--- a/<path>` and `+++ b/<path>` (`/dev/null` for a created or
 deleted file), then `@@ -a,b +c,d @@` hunks (followed, as in git, by the nearest earlier line that starts with a letter, `_` or `$`), with `\ No newline at end of file` where it applies. A file with a NUL byte in its
 first 8000 bytes is binary and prints `Binary files a/<path> and b/<path> differ` (`Bin <old> -> <new> bytes` in `--stat`); only that first block of it is fetched for a patch.
-The diff is Myers' algorithm, built in with no dependency on git (decision #30), computed in the CLI. For inputs with more than
+The diff is Myers' algorithm, built in with no dependency on git, computed in the CLI. For inputs with more than
 2000 changed lines the changed region is shown as one replacement instead of a minimal diff, to bound memory.
 
 #### Differences from git

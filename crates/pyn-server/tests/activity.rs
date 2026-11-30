@@ -223,7 +223,7 @@ async fn activity_lists_the_callers_repositories_newest_first() {
     let lock = &all.entries[0];
     assert_eq!(lock.kind, api::ActivityKind::Lock);
     assert_eq!(lock.path.as_deref(), Some("Content/a.umap"));
-    assert_eq!(lock.actor, "alice");
+    assert_eq!(lock.actor.as_deref(), Some("alice"));
     assert!(lock.actor_public.is_some());
     assert_eq!(all.entries[1].kind, api::ActivityKind::Access);
     assert_eq!(all.entries[2].kind, api::ActivityKind::Push);

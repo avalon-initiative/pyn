@@ -6,6 +6,7 @@ use anyhow::Result;
 use pyn_proto as api;
 
 use crate::backend::Backend;
+use crate::lock_view::LockView;
 
 /// An exclusive path the user cannot publish: `holder` is the other account holding it, or none when no live lock exists.
 pub(crate) struct Gap {
@@ -51,10 +52,10 @@ impl Locks {
         }
         let lock = entry.and_then(|e| e.lock.as_ref());
         match lock {
-            Some(l) if l.owner == self.me => None,
+            Some(l) if l.held_by(&self.me) => None,
             Some(l) => Some(Gap {
                 path: path.to_string(),
-                holder: Some(l.owner.clone()),
+                holder: Some(l.holder().to_string()),
             }),
             None => Some(Gap {
                 path: path.to_string(),
@@ -99,10 +100,10 @@ mod tests {
             file_mode: api::FileMode::Regular,
             lock: owner.map(|o| api::Lock {
                 path: path.into(),
-                owner: o.into(),
+                owner: Some(o.into()),
                 identity: None,
-                acquired_at: chrono::Utc::now(),
-                expires_at: chrono::Utc::now(),
+                acquired_at: Some(chrono::Utc::now()),
+                expires_at: Some(chrono::Utc::now()),
             }),
         }
     }

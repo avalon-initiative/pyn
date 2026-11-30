@@ -1,3 +1,9 @@
+---
+title: "The .pyn/ folder"
+description: "The .pyn/ folder: policy, ignore rules, local config, state and staging in a workspace."
+audience: user
+---
+
 # The `.pyn/` folder
 
 Everything pyn keeps in a workspace lives in one folder at the workspace root, `.pyn/`, the way a git repository keeps
@@ -52,7 +58,7 @@ it, whereas the local settings layer in the order above.
 
 In a git repository `.pyn/` holds only pyn's own state, in `local_only/`, and `pyn convert` hides it from git by adding `.pyn/` to
 `.git/info/exclude`, so git never sees it. The policy file is not read there: a git repository has no exclusive paths. See
-[git compatibility](git-compatibility.md#on-a-git-home) for how pyn tells a git repository from a pyn server workspace.
+[git compatibility](git/git-home.md) for how pyn tells a git repository from a pyn server workspace.
 
 ## The `repo_tool` marker
 
@@ -67,7 +73,7 @@ git repository is unaffected. `pyn convert` and `pyn init-git` (which also creat
 which pyn's configs and server features apply even though a `.git` remains. A repository created or cloned from a pyn server
 needs no marker: absence means `pyn`. A present marker wins over inferring the home from `.git` and the clone's state files,
 and an unknown value is an error. The nearest folder that makes a claim decides; the full rule is in
-[which home](git-compatibility.md#which-home).
+[which home](git/git-home.md#which-home).
 
 ## Working in a workspace
 
@@ -152,7 +158,7 @@ workspace stops tracking the path. `pyn diff --cached` shows it as a deleted fil
 changing one, only with the lock held, and the commit consumes the lock. `pyn update` removes a file the server deleted when the
 workspace has no changes to it, and reports it as skipped when it has. See [deleting a path](README.md#deleting-a-path).
 
-Exclusive files are different only where they are published (decision #1062). `pyn add` stages an exclusive path without
+Exclusive files are different only where they are published. `pyn add` stages an exclusive path without
 its lock and prints a note naming `pyn lock <path>`; the lock is what publishing needs. Lock, edit, commit stays the
 exclusive flow, and the commit releases the lock. Without the local store a commit goes straight to the server, so there it
 (and `commit -a`) still refuses an exclusive path you do not hold, naming `pyn lock <path>`; with the store the commit is
@@ -353,6 +359,22 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   the server does not list yet is judged by the policy file in your commits, and a push that changes `.pyn/pyn.toml` is left
   to the server. The server makes the same check and stays the guarantee. With the server unreachable the push cannot
   happen, and the commits stay local.
+- A local commit never records an exclusive file's changes made on an older revision than the local branch has. After
+  `pyn update` moves the branch to the server's tip, a copy it skipped for its changes is still an edit of the revision it
+  was recorded at, and committing it on the tip would replace the newer revision unseen: the server cannot tell, since the
+  commit builds on its head. So every form of `pyn commit` (staged changes, `-a`, `-u`, `--amend`) refuses such a path,
+  exit `128`, before anything is staged or written, naming the revision the changes are on, the one the branch has, and
+  the way to keep one side: `pyn lock --keep-mine <path>` or `pyn lock --take-theirs <path>` (see
+  [a copy edited on an older revision](#working-in-a-workspace)). A deletion staged on an older revision counts the same.
+  Concluding a merge or rebase refuses such a path among the staged ones it did not stop on; the conflicts it stopped on
+  are the person's resolution. `pyn commit <path>` sends the revision to the server, which refuses a stale one.
+- `pyn push` refuses a local commit that already holds such a change (one made by an older pyn): an exclusive path the
+  unpublished commits change while the workspace still records the copy at an older revision than the server's commit
+  they build on is named with both revisions, exit `128`, nothing sent. The hint is to undo the commit with
+  `pyn reset HEAD~1`, then commit the file again to keep the changes as the next revision, or take the server's with
+  `pyn checkout -- <path>`. The check reads the workspace's record, so it
+  covers only pushes of the workspace's branch, and a commit that deleted the path, or a later `pyn update` that recorded
+  the path at the server's revision, leaves nothing to compare.
 - `pyn status` adds `added|modified|deleted in a local commit` to the paths the unpublished commits changed, and a
   closing line with the number of local commits the server lacks.
 - `pyn update` brings the server's tip and its history into the store but leaves the local branch and the files that
@@ -446,7 +468,7 @@ histories diverged, a merge commit as in git (`pyn pull --rebase` replays the lo
 `pyn push` uploads the blobs and publishes the local commits, merge commits included, in one request, after which none of
 them is unpublished. Details, output and the refusals are in
 [commits](commits.md#fetch-pull-and-push-with-a-local-store). Deletions and policy-file commits are pushed like any other
-commit. A merge commit is pushed too (issue #338): a descendant exclusive pointer is adopted without a lock, a shared
+commit. A merge commit is pushed too: a descendant exclusive pointer is adopted without a lock, a shared
 file is merged by content, and an exclusive path both sides changed needs the person's lock (see
 [merge commits in a push](commits.md#merge-commits-in-a-push)).
 
