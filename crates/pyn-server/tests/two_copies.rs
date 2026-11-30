@@ -347,7 +347,7 @@ async fn a_lock_taken_on_one_copy_is_refused_and_listed_on_the_other() {
             None,
         )
         .await;
-    let held: Vec<_> = locks
+    let held: Vec<_> = locks["locks"]
         .as_array()
         .unwrap()
         .iter()

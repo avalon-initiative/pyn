@@ -171,7 +171,7 @@ async fn names_share_one_namespace_and_reserved_names_are_refused() {
         "sign-up cannot take it: {err}"
     );
 
-    for reserved in ["_", "orgs", "settings", "admin", "-"] {
+    for reserved in ["_", "orgs", "settings", "admin", "-", "platform"] {
         let err = w.access.create_org(&alice, reserved).await.unwrap_err();
         assert!(
             matches!(err, PynError::ReservedName(_)),
@@ -387,7 +387,7 @@ async fn organization_owners_resolve_to_admin_on_every_repository_it_owns() {
             .contains(&personal.id)
     );
 
-    let listed = w.repos.list(&alice, None).await.unwrap();
+    let listed = w.repos.list(&alice, None, None, 200).await.unwrap().0;
     assert_eq!(
         listed
             .iter()
@@ -398,7 +398,14 @@ async fn organization_owners_resolve_to_admin_on_every_repository_it_owns() {
             ("acme/tools".to_string(), Some(Role::Admin))
         ]
     );
-    assert!(w.repos.list(&carol, None).await.unwrap().is_empty());
+    assert!(
+        w.repos
+            .list(&carol, None, None, 200)
+            .await
+            .unwrap()
+            .0
+            .is_empty()
+    );
 
     let mut narrowed = token_for("alice", &[Permission::Read]);
     if let Credential::Token(t) = &mut narrowed.credential {
@@ -851,9 +858,10 @@ async fn removing_a_member_drops_their_direct_grants_in_the_organizations_reposi
     assert!(w.access.orgs_of(&user("bob")).await.unwrap().is_empty());
     assert!(
         w.repos
-            .list(&bob, None)
+            .list(&bob, None, None, 200)
             .await
             .unwrap()
+            .0
             .iter()
             .all(|(r, _)| r.owner == user("bob"))
     );
@@ -933,7 +941,14 @@ async fn the_member_role_alone_grants_no_repository_access() {
             .permissions
             .is_empty()
     );
-    assert!(w.repos.list(&bob, None).await.unwrap().is_empty());
+    assert!(
+        w.repos
+            .list(&bob, None, None, 200)
+            .await
+            .unwrap()
+            .0
+            .is_empty()
+    );
     assert!(w.access.repos_of(&user("bob")).await.unwrap().is_empty());
 }
 
