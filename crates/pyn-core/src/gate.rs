@@ -1,10 +1,10 @@
 //! Bounds on how many uploads run at once, per user and for the whole process.
 
-use crate::sync::Locked;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use crate::error::{PynError, Result};
+use crate::sync::Locked;
 use crate::types::UserId;
 
 pub const DEFAULT_UPLOADS_PER_USER: u32 = 8;

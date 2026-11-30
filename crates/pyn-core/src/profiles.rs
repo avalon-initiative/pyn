@@ -174,7 +174,8 @@ pub(crate) async fn image_bytes(
     let Some(read) = objects.read(&image.content, None).await? else {
         return Ok(None);
     };
-    let mut bytes = Vec::with_capacity(image.size as usize);
+    let cap = image.size.min(crate::profile::MAX_AVATAR_BYTES + 1);
+    let mut bytes = Vec::with_capacity(usize::try_from(cap).unwrap_or(0));
     read.reader
         .take(crate::profile::MAX_AVATAR_BYTES + 1)
         .read_to_end(&mut bytes)

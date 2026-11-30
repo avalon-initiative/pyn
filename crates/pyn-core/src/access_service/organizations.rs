@@ -32,12 +32,14 @@ impl AccessService {
         let limit = limit.max(1);
         let mut found = self
             .store
-            .list_orgs(query.as_deref(), after, limit + 1)
+            .list_orgs(query.as_deref(), after, limit.saturating_add(1))
             .await?;
-        let next = (found.len() > limit).then(|| {
-            found.truncate(limit);
-            found[limit - 1].0.user.to_string()
-        });
+        let next = (found.len() > limit)
+            .then(|| {
+                found.truncate(limit);
+                found.last().map(|f| f.0.user.to_string())
+            })
+            .flatten();
         Ok((found, next))
     }
 

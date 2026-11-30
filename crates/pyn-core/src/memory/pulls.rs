@@ -24,10 +24,12 @@ impl PullData {
     }
 
     fn comments(&self, number: u64) -> u32 {
-        self.events
+        let count = self
+            .events
             .iter()
             .filter(|e| e.number == number && e.kind == PullEventKind::Comment)
-            .count() as u32
+            .count();
+        crate::types::count_u32(count)
     }
 
     fn view(&self, p: &PullRequest) -> PullRequest {

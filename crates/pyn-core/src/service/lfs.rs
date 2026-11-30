@@ -1,7 +1,6 @@
 //! Objects served through the Git LFS API: uploaded with a declared sha256 oid, recorded per repository, kept in the
 //! object store under their blob id.
 
-use crate::sync::Locked;
 use std::ops::Range;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -14,6 +13,7 @@ use super::RepoService;
 use super::uploads::Rollback;
 use crate::error::{PynError, Result};
 use crate::object::{Keying, ObjectReader};
+use crate::sync::Locked;
 use crate::types::{LfsObject, UserId};
 
 /// A valid LFS oid: 64 lowercase hex digits.
@@ -59,7 +59,7 @@ impl AsyncRead for Verifying {
     ) -> Poll<std::io::Result<()>> {
         let before = buf.filled().len();
         std::task::ready!(self.inner.as_mut().poll_read(cx, buf))?;
-        let fresh = &buf.filled()[before..];
+        let fresh = buf.filled().get(before..).unwrap_or_default();
         if !fresh.is_empty() {
             self.read += fresh.len() as u64;
             if let Some(h) = self.hasher.as_mut() {

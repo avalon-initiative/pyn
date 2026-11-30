@@ -70,9 +70,9 @@ impl RepoPath {
     /// A path for a new write: structural rules plus length, control character and reserved-name limits.
     pub fn new(s: impl Into<String>) -> Result<Self> {
         let s = s.into();
-        let local_only = s.len() >= LOCAL_ONLY_PREFIX.len()
-            && s.is_char_boundary(LOCAL_ONLY_PREFIX.len())
-            && s[..LOCAL_ONLY_PREFIX.len()].eq_ignore_ascii_case(LOCAL_ONLY_PREFIX)
+        let local_only = s
+            .get(..LOCAL_ONLY_PREFIX.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(LOCAL_ONLY_PREFIX))
             && matches!(s.as_bytes().get(LOCAL_ONLY_PREFIX.len()), None | Some(b'/'));
         if structurally_valid(&s)
             && let Some(seg) = s.split('/').find(|seg| is_git_dir_name(seg.as_bytes()))
@@ -496,4 +496,9 @@ pub struct LfsObject {
     pub object: ObjectId,
     pub created_at: DateTime<Utc>,
     pub created_by: UserId,
+}
+
+/// A count for a `u32` field, saturating at `u32::MAX`.
+pub(crate) fn count_u32(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
 }

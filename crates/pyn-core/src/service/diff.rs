@@ -384,7 +384,7 @@ impl RepoService {
             return Err(PynError::InvalidRequest(format!("{path} is binary")));
         }
         let all = pyn_diff::split_lines(&bytes);
-        let first = (start as usize - 1).min(all.len());
+        let first = (start as usize).saturating_sub(1).min(all.len());
         let last = end
             .map_or(usize::MAX, |e| e as usize)
             .min(first.saturating_add(LINES_MAX))
@@ -395,7 +395,12 @@ impl RepoService {
             revision: found.id.0,
             total: count(all.len()),
             start,
-            lines: all[first..last].iter().map(|l| text_of(l).0).collect(),
+            lines: all
+                .get(first..last)
+                .unwrap_or_default()
+                .iter()
+                .map(|l| text_of(l).0)
+                .collect(),
         })
     }
 }
@@ -431,10 +436,13 @@ fn pair_renames(changed: Vec<Changed>) -> Vec<(RepoPath, Option<RepoPath>, Chang
         .enumerate()
         .filter(|(i, _)| !dropped.contains(i))
         .map(|(i, mut c)| {
-            let old = from_of.get(&i).map(|d| {
-                c.before = olds[*d].1.clone();
-                olds[*d].0.clone()
-            });
+            let old = from_of
+                .get(&i)
+                .and_then(|d| olds.get(*d))
+                .map(|(path, before)| {
+                    c.before = before.clone();
+                    path.clone()
+                });
             (c.path.clone(), old, c)
         })
         .collect()

@@ -51,17 +51,19 @@ impl ImageKind {
 
     /// The format the bytes start as, judged from their magic numbers alone.
     pub fn sniff(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() >= 33 && bytes.starts_with(b"\x89PNG\r\n\x1a\n") && &bytes[12..16] == b"IHDR"
+        if bytes.len() >= 33
+            && bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+            && bytes.get(12..16) == Some(b"IHDR".as_slice())
         {
             return Some(Self::Png);
         }
-        if bytes.len() >= 4 && bytes.starts_with(&[0xFF, 0xD8, 0xFF]) && bytes[3] >= 0xC0 {
+        if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) && bytes.get(3).is_some_and(|&b| b >= 0xC0) {
             return Some(Self::Jpeg);
         }
         if bytes.len() >= 20
             && bytes.starts_with(b"RIFF")
-            && &bytes[8..12] == b"WEBP"
-            && matches!(&bytes[12..16], b"VP8 " | b"VP8L" | b"VP8X")
+            && bytes.get(8..12) == Some(b"WEBP".as_slice())
+            && matches!(bytes.get(12..16), Some(b"VP8 " | b"VP8L" | b"VP8X"))
         {
             return Some(Self::Webp);
         }
@@ -475,12 +477,13 @@ mod tests {
     #[test]
     fn an_avatar_over_the_limit_is_too_large_even_if_it_is_an_image() {
         let mut big = png();
-        big.resize(MAX_AVATAR_BYTES as usize + 1, 0);
+        let max = usize::try_from(MAX_AVATAR_BYTES).unwrap();
+        big.resize(max + 1, 0);
         assert!(matches!(
             check_avatar(&big),
             Err(PynError::ObjectTooLarge { .. })
         ));
-        big.truncate(MAX_AVATAR_BYTES as usize);
+        big.truncate(max);
         assert!(check_avatar(&big).is_ok());
     }
 }

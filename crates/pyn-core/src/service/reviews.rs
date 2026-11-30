@@ -1,6 +1,7 @@
 //! Reviews of pull requests: who may review, comment on lines, resolve threads and request reviewers, the line anchors,
 //! and whether the repository's review rule lets a pull request merge (docs/concepts/pull-requests.md#reviews).
 
+use crate::types::count_u32;
 use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
@@ -592,12 +593,14 @@ impl RepoService {
         let rule = pulls.review_rule(&self.repo).await?;
         let reviews = pulls.reviews(&self.repo, p.number).await?;
         let requested = pulls.review_requests(&self.repo, p.number).await?;
-        let unresolved_threads = pulls
-            .threads(&self.repo, p.number)
-            .await?
-            .iter()
-            .filter(|t| t.resolved.is_none())
-            .count() as u32;
+        let unresolved_threads = count_u32(
+            pulls
+                .threads(&self.repo, p.number)
+                .await?
+                .iter()
+                .filter(|t| t.resolved.is_none())
+                .count(),
+        );
         let head = self.pull_head(p).await.ok().flatten();
         let verdicts = standing(&reviews, head);
         let approving = || {
@@ -605,10 +608,12 @@ impl RepoService {
                 .iter()
                 .filter(|v| v.state == ReviewState::Approve && v.reviewer != p.author)
         };
-        let stale_approvals = approving().filter(|v| v.stale).count() as u32;
-        let approvals = approving()
-            .filter(|v| !v.stale || !rule.dismiss_stale_approvals)
-            .count() as u32;
+        let stale_approvals = count_u32(approving().filter(|v| v.stale).count());
+        let approvals = count_u32(
+            approving()
+                .filter(|v| !v.stale || !rule.dismiss_stale_approvals)
+                .count(),
+        );
         let changes_requested: Vec<UserId> = verdicts
             .iter()
             .filter(|v| v.state == ReviewState::RequestChanges)

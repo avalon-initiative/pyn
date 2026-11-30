@@ -1,4 +1,3 @@
-use crate::sync::Locked;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
@@ -6,6 +5,7 @@ use chrono::{DateTime, Utc};
 
 use crate::access::AccountKind;
 use crate::repo::Visibility;
+use crate::sync::Locked;
 use crate::{AccountId, EventDraft, Limits, Lock, PynError, RepoId, RepoPath, Result, UserId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

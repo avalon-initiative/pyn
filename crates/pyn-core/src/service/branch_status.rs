@@ -59,8 +59,8 @@ impl RepoService {
                 None => 0,
             };
             (
-                ahead.min(COMPARE_MAX_COMMITS) as u32,
-                behind.min(COMPARE_MAX_COMMITS) as u32,
+                crate::types::count_u32(ahead.min(COMPARE_MAX_COMMITS)),
+                crate::types::count_u32(behind.min(COMPARE_MAX_COMMITS)),
                 ahead > COMPARE_MAX_COMMITS || behind > COMPARE_MAX_COMMITS,
             )
         };

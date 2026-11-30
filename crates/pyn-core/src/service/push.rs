@@ -150,8 +150,9 @@ impl RepoService {
         if created {
             self.require_new_branch_name(branch).await?;
         }
+        let first_parent = records.first().and_then(|r| r.parents.first().copied());
         let tip = if created {
-            records[0].parents.first().copied()
+            first_parent
         } else {
             self.head_of(branch).await?
         };
@@ -169,7 +170,7 @@ impl RepoService {
         let mut chain = records
             .iter()
             .any(|r| r.parents.len() > 1)
-            .then(|| Chain::new(records[0].parents.first().copied(), tip));
+            .then(|| Chain::new(first_parent, tip));
         let mut policies = Vec::new();
         let mut merges = Vec::new();
         let mut arrivals = Vec::new();
@@ -207,7 +208,7 @@ impl RepoService {
                     parent_tree,
                     record.tree,
                     &pushed_trees,
-                    ChangeCap::new(MAX_PUSH_CHANGES - total_changes),
+                    ChangeCap::new(MAX_PUSH_CHANGES.saturating_sub(total_changes)),
                 )
                 .await?;
             let mut adopted = Vec::new();
@@ -219,9 +220,9 @@ impl RepoService {
                     record.id
                 )));
             }
-            if let (true, Some(chain)) = (record.parents.len() > 1, chain.as_mut()) {
+            if let (Some(&second), Some(chain)) = (record.parents.get(1), chain.as_mut()) {
                 if !on_default
-                    && let Some(theirs) = self.policy_revision_at(&record.parents[1]).await?
+                    && let Some(theirs) = self.policy_revision_at(&second).await?
                     && Some(theirs.id) > rules_id
                 {
                     rules_id = Some(theirs.id);
@@ -233,7 +234,7 @@ impl RepoService {
                 changes = out.news;
                 adopted = out.adopted;
                 if !known {
-                    merges.push((record.id, record.parents[1]));
+                    merges.push((record.id, second));
                 }
                 if on_default && let Some(rev) = adopted.iter().find(|r| r.path == policy_path) {
                     if known {
@@ -325,8 +326,7 @@ impl RepoService {
                     .await,
             )
             .await?;
-        if created {
-            let head = commits_ids.last().expect("a push has commits");
+        if created && let Some(head) = commits_ids.last() {
             self.record_repo(
                 who.into(),
                 AuditAction::BranchCreated,
@@ -404,9 +404,7 @@ impl RepoService {
         }
         let parsed = pyn_object::Commit::parse(REPO_ALGORITHM, &raw)
             .map_err(|e| invalid(format!("commit {id} is not a git commit: {e}")))?;
-        if parsed.parents.len() > 2
-            || parsed.parents.len() == 2 && parsed.parents[0] == parsed.parents[1]
-        {
+        if parsed.parents.len() > 2 || matches!(parsed.parents.as_slice(), [a, b] if a == b) {
             return Err(unsupported(format!(
                 "commit {id} has {} parents; a merge commit has two different ones",
                 parsed.parents.len()

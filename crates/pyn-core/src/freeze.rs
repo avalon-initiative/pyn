@@ -1,11 +1,11 @@
 //! A frozen owner keeps every byte and stays readable; every write under it is refused.
 
-use crate::sync::Locked;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
 
+use crate::sync::Locked;
 use crate::{PynError, Result, UserId};
 
 /// The longest reason a freeze records, in bytes.

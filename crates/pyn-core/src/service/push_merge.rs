@@ -187,7 +187,12 @@ impl RepoService {
         changes: &[TreeChange],
         rules: &Rules,
     ) -> Result<MergeOutcome> {
-        let second = record.parents[1];
+        let Some(&second) = record.parents.get(1) else {
+            return Err(PynError::PushInvalid(format!(
+                "merge commit {} has no second parent",
+                record.id
+            )));
+        };
         let Some(start) = chain.start else {
             return Err(PynError::PushInvalid(format!(
                 "merge commit {} has no first parent",

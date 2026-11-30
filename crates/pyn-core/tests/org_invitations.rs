@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use chrono::{Duration, TimeZone, Utc};
+use chrono::{DateTime, Duration, TimeZone, Utc};
 use pyn_core::memory::{MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore};
 use pyn_core::{
     AccessConfig, AccessService, AuditAction, AuditQuery, AuditScope, AuditStore, Credential,
@@ -16,6 +16,17 @@ struct World {
 }
 
 async fn world(mode: OrgMemberAdd) -> World {
+    world_with(mode, |_| {}).await
+}
+
+async fn world_with(mode: OrgMemberAdd, config: impl FnOnce(&mut AccessConfig)) -> World {
+    let mut cfg = AccessConfig {
+        registration: pyn_core::RegistrationMode::Open,
+        require_email_verification: false,
+        org_member_add: mode,
+        ..AccessConfig::default()
+    };
+    config(&mut cfg);
     let clock = Arc::new(ManualClock::new(
         Utc.with_ymd_and_hms(2026, 10, 8, 9, 0, 0).unwrap(),
     ));
@@ -25,12 +36,7 @@ async fn world(mode: OrgMemberAdd) -> World {
         clock.clone(),
         Arc::new(pyn_core::MemoryLimitEvents::new()),
     )
-    .with_config(AccessConfig {
-        registration: pyn_core::RegistrationMode::Open,
-        require_email_verification: false,
-        org_member_add: mode,
-        ..AccessConfig::default()
-    })
+    .with_config(cfg)
     .with_registry(Arc::new(MemoryMetadataStore::new()))
     .with_audit(audit.clone());
     for name in ["alice", "bob", "carol"] {
@@ -91,6 +97,17 @@ async fn invite(w: &World, name: &str, role: OrgRole) {
         .await
         .unwrap();
     assert!(matches!(added, OrgAdd::Invited(_)));
+}
+
+#[tokio::test]
+async fn an_invitation_lifetime_past_the_calendar_saturates() {
+    let w = world_with(OrgMemberAdd::Invite, |c| {
+        c.org_invitation_ttl = Duration::MAX
+    })
+    .await;
+    invite(&w, "bob", OrgRole::Member).await;
+    let pending = w.access.my_org_invitations(&session("bob")).await.unwrap();
+    assert_eq!(pending[0].expires_at, DateTime::<Utc>::MAX_UTC);
 }
 
 #[tokio::test]

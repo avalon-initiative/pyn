@@ -243,9 +243,13 @@ pub fn generate_recovery_codes() -> Result<Vec<String>> {
                 .map_err(|e| PynError::Storage(format!("random source: {e}")))?;
             let text: String = raw
                 .iter()
-                .map(|b| CODE_ALPHABET[(b & 31) as usize] as char)
+                .filter_map(|b| CODE_ALPHABET.get(usize::from(b & 31)))
+                .map(|&c| char::from(c))
                 .collect();
-            Ok(format!("{}-{}", &text[..5], &text[5..]))
+            let (head, tail) = text
+                .split_at_checked(5)
+                .ok_or_else(|| PynError::Storage("recovery code too short".into()))?;
+            Ok(format!("{head}-{tail}"))
         })
         .collect()
 }

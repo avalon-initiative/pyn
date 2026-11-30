@@ -185,6 +185,10 @@ fn io_err(e: io::Error) -> PynError {
     PynError::Storage(e.to_string())
 }
 
+fn overran() -> PynError {
+    PynError::Storage("a reader returned more bytes than its buffer holds".into())
+}
+
 /// Reads into `buf` until it holds `want` bytes or the stream ends.
 async fn fill(reader: &mut ObjectReader, buf: &mut Vec<u8>, want: usize) -> Result<()> {
     let mut chunk = vec![0u8; 256 << 10];
@@ -193,7 +197,7 @@ async fn fill(reader: &mut ObjectReader, buf: &mut Vec<u8>, want: usize) -> Resu
         if n == 0 {
             break;
         }
-        buf.extend_from_slice(&chunk[..n]);
+        buf.extend_from_slice(chunk.get(..n).ok_or_else(overran)?);
     }
     Ok(())
 }
@@ -358,7 +362,7 @@ impl ObjectStore for ChunkedStore {
                 if n == 0 {
                     break;
                 }
-                whole.update(&buf[..n])?;
+                whole.update(buf.get(..n).ok_or_else(overran)?)?;
             }
         }
         let key = whole.finish()?;

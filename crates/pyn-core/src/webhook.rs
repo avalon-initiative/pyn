@@ -14,14 +14,14 @@ pub fn event_id() -> Result<String> {
     getrandom::fill(&mut b).map_err(|e| PynError::Storage(format!("no randomness: {e}")))?;
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
-    let h = hex::encode(b);
+    let [t0, t1, t2, t3, m0, m1, v0, v1, r0, r1, node @ ..] = b;
     Ok(format!(
         "{}-{}-{}-{}-{}",
-        &h[..8],
-        &h[8..12],
-        &h[12..16],
-        &h[16..20],
-        &h[20..]
+        hex::encode([t0, t1, t2, t3]),
+        hex::encode([m0, m1]),
+        hex::encode([v0, v1]),
+        hex::encode([r0, r1]),
+        hex::encode(node)
     ))
 }
 
@@ -38,7 +38,7 @@ pub const RETENTION_DAYS: i64 = 30;
 const JITTER_SPREAD: f64 = 0.2;
 
 /// Base wait in seconds after the nth failed attempt; the 7 waits add up to about 22 hours.
-const BACKOFF_SECONDS: [i64; 7] = [60, 300, 900, 3_600, 10_800, 21_600, 43_200];
+const BACKOFF_SECONDS: [u32; 7] = [60, 300, 900, 3_600, 10_800, 21_600, 43_200];
 
 /// Retention as a duration.
 pub fn retention() -> Duration {
@@ -79,9 +79,12 @@ pub fn retry_delay(attempt: u32, jitter: f64) -> Option<Duration> {
     if attempt == 0 || attempt >= MAX_ATTEMPTS {
         return None;
     }
-    let base = BACKOFF_SECONDS[attempt as usize - 1] as f64;
+    let base = *BACKOFF_SECONDS.get(usize::try_from(attempt).ok()?.checked_sub(1)?)?;
     let factor = 1.0 - JITTER_SPREAD / 2.0 + JITTER_SPREAD * jitter.clamp(0.0, 1.0);
-    Some(Duration::milliseconds((base * factor * 1000.0) as i64))
+    let wait = std::time::Duration::try_from_secs_f64(f64::from(base) * factor).ok()?;
+    Some(Duration::milliseconds(
+        i64::try_from(wait.as_millis()).ok()?,
+    ))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

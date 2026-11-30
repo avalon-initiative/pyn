@@ -359,8 +359,13 @@ impl AccessService {
                 },
             )
             .await?;
-        let next_before = (rows.len() > limit as usize).then(|| rows[limit as usize - 1].event_id);
-        rows.truncate(limit as usize);
+        let keep = usize::try_from(limit).unwrap_or(usize::MAX);
+        let next_before = (rows.len() > keep)
+            .then(|| {
+                rows.truncate(keep);
+                rows.last().map(|r| r.event_id)
+            })
+            .flatten();
         Ok(DeliveryPage {
             deliveries: rows,
             next_before,

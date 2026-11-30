@@ -1,10 +1,10 @@
 //! First-run setup: a fresh server serves only the setup routes until its first administrator exists.
 
-use crate::sync::Locked;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::*;
+use crate::sync::Locked;
 
 const SETTINGS_TTL: Duration = Duration::seconds(60);
 const SETUP_WINDOW: Duration = Duration::minutes(15);

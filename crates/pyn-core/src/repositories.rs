@@ -1,7 +1,6 @@
 //! The repository registry as a service: who may create, change and delete repositories, and a `RepoService`
 //! built on demand for each.
 
-use crate::sync::Locked;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
@@ -22,6 +21,7 @@ use crate::repo::{
 use crate::rules::{Mode, POLICY_PATH, Rules, starter_policy};
 use crate::service::{DEFAULT_UNREFERENCED_UPLOAD_BYTES, LockLimit, RepoService, ServiceConfig};
 use crate::store::MetadataStore;
+use crate::sync::Locked;
 use crate::types::{Lock, RepoPath, UserId};
 use crate::webhook::OutboxEvent;
 
@@ -814,13 +814,15 @@ impl Repositories {
             .list_repos_page(
                 query.as_deref(),
                 after.as_ref().map(|(o, n)| (o, *n)),
-                limit + 1,
+                limit.saturating_add(1),
             )
             .await?;
-        let next = (found.len() > limit).then(|| {
-            found.truncate(limit);
-            found[limit - 1].address()
-        });
+        let next = (found.len() > limit)
+            .then(|| {
+                found.truncate(limit);
+                found.last().map(RepoRecord::address)
+            })
+            .flatten();
         Ok((found, next))
     }
 
@@ -842,12 +844,17 @@ impl Repositories {
             .transpose()?;
         let mut found = self
             .meta
-            .list_public_repos(after.as_ref().map(|(o, n)| (o, *n)), limit + 1)
+            .list_public_repos(
+                after.as_ref().map(|(o, n)| (o, *n)),
+                limit.saturating_add(1),
+            )
             .await?;
-        let next = (found.len() > limit).then(|| {
-            found.truncate(limit);
-            found[limit - 1].address()
-        });
+        let next = (found.len() > limit)
+            .then(|| {
+                found.truncate(limit);
+                found.last().map(RepoRecord::address)
+            })
+            .flatten();
         let mut out = Vec::with_capacity(found.len());
         for record in found {
             let role = self.access.role_for(&record.id, who).await?;

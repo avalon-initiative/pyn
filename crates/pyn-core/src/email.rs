@@ -1,9 +1,9 @@
-use crate::sync::Locked;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
 
 use crate::error::Result;
+use crate::sync::Locked;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmailMessage {

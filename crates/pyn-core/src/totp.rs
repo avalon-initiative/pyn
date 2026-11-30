@@ -21,19 +21,16 @@ pub fn step_at(unix_secs: i64) -> i64 {
     unix_secs.div_euclid(PERIOD_SECS)
 }
 
-/// The HOTP value of `counter`, truncated to `digits` (RFC 4226 section 5.3).
-pub fn hotp(secret: &[u8], counter: u64, digits: u32) -> u32 {
-    let mut mac = <Hmac<Sha1> as KeyInit>::new_from_slice(secret).expect("HMAC takes any key");
+/// The HOTP value of `counter`, truncated to `digits` (RFC 4226 section 5.3); `None` past nine digits.
+pub fn hotp(secret: &[u8], counter: u64, digits: u32) -> Option<u32> {
+    let mut mac = <Hmac<Sha1> as KeyInit>::new_from_slice(secret).ok()?;
     mac.update(&counter.to_be_bytes());
     let digest = mac.finalize().into_bytes();
-    let offset = (digest[digest.len() - 1] & 0x0f) as usize;
-    let word = u32::from_be_bytes([
-        digest[offset] & 0x7f,
-        digest[offset + 1],
-        digest[offset + 2],
-        digest[offset + 3],
-    ]);
-    word % 10u32.pow(digits)
+    let offset = usize::from(digest.last()? & 0x0f);
+    let &[a, b, c, d] = digest.get(offset..offset + 4)? else {
+        return None;
+    };
+    Some(u32::from_be_bytes([a & 0x7f, b, c, d]) % 10u32.checked_pow(digits)?)
 }
 
 /// The step `code` is valid for at `unix_secs` and after `after_step`, if any. Steps already used are refused, so a
@@ -49,11 +46,10 @@ pub fn verify(secret: &[u8], code: &str, unix_secs: i64, after_step: Option<i64>
         let Ok(counter) = u64::try_from(step) else {
             continue;
         };
-        let expected = format!(
-            "{:0width$}",
-            hotp(secret, counter, DIGITS),
-            width = DIGITS as usize
-        );
+        let Some(value) = hotp(secret, counter, DIGITS) else {
+            continue;
+        };
+        let expected = format!("{value:0width$}", width = DIGITS as usize);
         // Every step is compared, so timing does not say which one matched.
         let same = constant_time_eq(expected.as_bytes(), code.as_bytes());
         if same && after_step.is_none_or(|last| step > last) {
@@ -76,12 +72,20 @@ pub fn base32(data: &[u8]) -> String {
         buffer = (buffer << 8) | u32::from(byte);
         bits += 8;
         while bits >= 5 {
-            out.push(ALPHABET[((buffer >> (bits - 5)) & 31) as usize] as char);
+            out.extend(
+                ALPHABET
+                    .get(((buffer >> (bits - 5)) & 31) as usize)
+                    .map(|&c| char::from(c)),
+            );
             bits -= 5;
         }
     }
     if bits > 0 {
-        out.push(ALPHABET[((buffer << (5 - bits)) & 31) as usize] as char);
+        out.extend(
+            ALPHABET
+                .get(((buffer << (5 - bits)) & 31) as usize)
+                .map(|&c| char::from(c)),
+        );
     }
     out
 }
@@ -122,8 +126,8 @@ mod tests {
         ];
         for (counter, want) in expected.into_iter().enumerate() {
             assert_eq!(
-                hotp(RFC_SECRET, counter as u64, 6),
-                want,
+                hotp(RFC_SECRET, u64::try_from(counter).unwrap(), 6),
+                Some(want),
                 "counter {counter}"
             );
         }
@@ -141,8 +145,8 @@ mod tests {
         ];
         for (time, want) in vectors {
             assert_eq!(
-                hotp(RFC_SECRET, step_at(time) as u64, 8),
-                want,
+                hotp(RFC_SECRET, u64::try_from(step_at(time)).unwrap(), 8),
+                Some(want),
                 "time {time}"
             );
         }
@@ -150,7 +154,10 @@ mod tests {
 
     #[test]
     fn a_code_verifies_within_the_skew_and_not_beyond() {
-        let code = |time: i64| format!("{:06}", hotp(RFC_SECRET, step_at(time) as u64, 6));
+        let code = |time: i64| {
+            let step = u64::try_from(step_at(time)).unwrap();
+            format!("{:06}", hotp(RFC_SECRET, step, 6).unwrap())
+        };
         let now = 1_700_000_000;
         assert_eq!(
             verify(RFC_SECRET, &code(now), now, None),
@@ -165,7 +172,8 @@ mod tests {
     #[test]
     fn a_used_step_is_refused_and_malformed_codes_never_match() {
         let now = 1_700_000_000;
-        let code = format!("{:06}", hotp(RFC_SECRET, step_at(now) as u64, 6));
+        let step = u64::try_from(step_at(now)).unwrap();
+        let code = format!("{:06}", hotp(RFC_SECRET, step, 6).unwrap());
         let step = step_at(now);
         assert_eq!(verify(RFC_SECRET, &code, now, Some(step - 1)), Some(step));
         assert_eq!(verify(RFC_SECRET, &code, now, Some(step)), None);

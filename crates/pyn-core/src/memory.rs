@@ -1,6 +1,5 @@
 //! In-memory stores for tests and the dev server; one `Mutex` makes each primitive atomic.
 
-use crate::sync::Locked;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
@@ -47,6 +46,7 @@ use crate::repo_policy::{
 };
 use crate::rules::{Mode, PathFilter};
 use crate::store::{MetadataStore, UploadReservation};
+use crate::sync::Locked;
 use crate::tag::Tag;
 use crate::tree::HeadCounts;
 use crate::two_factor::{
@@ -180,7 +180,7 @@ impl State {
             return Err(PynError::StorageLimitReached {
                 owner: repo.to_string(),
                 limit: cap,
-                used: used - size,
+                used: used.saturating_sub(size),
             });
         }
         Ok(())
@@ -243,8 +243,9 @@ impl State {
         let contents = self
             .revisions
             .iter()
-            .filter(|((r, path), _)| r == repo && last.contains_key(path))
-            .flat_map(|((_, path), revs)| revs.iter().filter(|v| v.id <= last[path]))
+            .filter(|((r, _), _)| r == repo)
+            .filter_map(|((_, path), revs)| last.get(path).map(|&top| (top, revs)))
+            .flat_map(|(top, revs)| revs.iter().filter(move |v| v.id <= top))
             .map(|v| v.content)
             .collect();
         Ok(BranchPick {
@@ -304,7 +305,10 @@ impl State {
         items: &[ChangesetItem],
     ) -> Result<CommitDraft> {
         let changes = items.iter().map(|i| i.revision.tree_change()).collect();
-        let first = &items[0].revision;
+        let first = &items
+            .first()
+            .ok_or_else(|| PynError::InvalidRequest("empty changeset".into()))?
+            .revision;
         self.draft_with(
             repo,
             parent,
@@ -552,14 +556,20 @@ impl State {
         }
 
         let known = commits.iter().take_while(|c| c.known).count();
-        let start = match known {
-            0 => commits[0].record.parents.first().copied(),
-            n => Some(commits[n - 1].record.id),
+        let last_known = known
+            .checked_sub(1)
+            .and_then(|k| commits.get(k))
+            .map(|c| c.record.id);
+        let start = match last_known {
+            None => commits
+                .first()
+                .and_then(|c| c.record.parents.first().copied()),
+            known => known,
         };
         let mut pointers = start.map_or_else(BTreeMap::new, |p| self.pointers_at(repo, &p));
         let mut out = Vec::new();
-        if known > 0 {
-            self.set_head(repo, branch, commits[known - 1].record.id);
+        if let Some(id) = last_known {
+            self.set_head(repo, branch, id);
         }
         for (i, c) in commits.into_iter().enumerate().skip(known) {
             let items = c
@@ -719,6 +729,10 @@ impl MemoryMetadataStore {
 
     /// Rewrites a stored revision in place, the way an attacker with database access would.
     #[cfg(feature = "test-support")]
+    #[allow(
+        clippy::expect_used,
+        reason = "test support behind a feature, never in a runtime build"
+    )]
     pub fn tamper(
         &self,
         repo: &RepoId,
@@ -737,6 +751,10 @@ impl MemoryMetadataStore {
 }
 
 #[cfg(feature = "test-support")]
+#[allow(
+    clippy::expect_used,
+    reason = "test support behind a feature, never in a runtime build"
+)]
 impl MemoryMetadataStore {
     /// Rewrites a stored commit record in place, the way an attacker with database access would.
     pub fn tamper_commit(&self, repo: &RepoId, id: &ObjectId, f: impl FnOnce(&mut Commit)) {
@@ -955,12 +973,11 @@ impl MetadataStore for MemoryMetadataStore {
         cap: Option<StorageCap>,
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<Vec<Revision>> {
-        if items.is_empty() {
+        let Some(author) = items.first().map(|i| &i.revision.author) else {
             return Ok(Vec::new());
-        }
+        };
         let mut st = self.state.locked();
         let held = st.repo_locks(repo);
-        let author = &items[0].revision.author;
         st.ensure_default_branch(repo, author, now);
         let head = st.branch(repo, branch)?.head;
         let parent = head.and_then(|h| st.commit_record(repo, &h).cloned());
@@ -1191,7 +1208,7 @@ impl MetadataStore for MemoryMetadataStore {
         let branch = all
             .iter_mut()
             .find(|b| b.name == from)
-            .expect("checked above");
+            .ok_or_else(|| PynError::BranchNotFound(from.to_string()))?;
         branch.name = to.to_string();
         Ok(branch.clone())
     }
@@ -1303,7 +1320,9 @@ impl MetadataStore for MemoryMetadataStore {
             Some(b) => all.iter().position(|c| &c.id == b).unwrap_or(0),
             None => all.len(),
         };
-        Ok(all[..end]
+        Ok(all
+            .get(..end)
+            .unwrap_or_default()
             .iter()
             .rev()
             .filter(|c| reachable.as_ref().is_none_or(|r| r.contains(&c.id)))
@@ -1328,7 +1347,9 @@ impl MetadataStore for MemoryMetadataStore {
             Some(b) => all.iter().position(|c| &c.id == b).unwrap_or(0),
             None => all.len(),
         };
-        Ok(all[..end]
+        Ok(all
+            .get(..end)
+            .unwrap_or_default()
             .iter()
             .rev()
             .filter(|c| reachable.as_ref().is_none_or(|r| r.contains(&c.id)))
@@ -1374,7 +1395,9 @@ impl MetadataStore for MemoryMetadataStore {
                         "the request would examine more than {max_examined} commits"
                     )));
                 }
-                stack.extend(all[at].parents.iter().filter_map(|p| index.get(p).copied()));
+                if let Some(c) = all.get(at) {
+                    stack.extend(c.parents.iter().filter_map(|p| index.get(p).copied()));
+                }
             }
             Ok(seen)
         };
@@ -1385,7 +1408,7 @@ impl MetadataStore for MemoryMetadataStore {
         Ok(out
             .into_iter()
             .take(limit)
-            .map(|i| all[i].clone())
+            .filter_map(|i| all.get(i).cloned())
             .collect())
     }
 
@@ -1544,11 +1567,11 @@ impl MetadataStore for MemoryMetadataStore {
         if s.busy_until.is_some_and(|b| b > now) {
             return Ok(TusClaim::Busy);
         }
-        let (offset, len) = (range.start, range.end - range.start);
+        let (offset, len) = (range.start, range.end.saturating_sub(range.start));
         if offset != s.offset {
             return Ok(TusClaim::Offset { expected: s.offset });
         }
-        if len > s.size - s.offset {
+        if len > s.size.saturating_sub(s.offset) {
             return Ok(TusClaim::TooLong);
         }
         s.busy_until = Some(busy_until);
@@ -1693,7 +1716,8 @@ impl MetadataStore for MemoryMetadataStore {
         }
         st.next_reservation += 1;
         let id = st.next_reservation;
-        let until = now + Duration::seconds(ttl_secs);
+        let ttl = Duration::try_seconds(ttl_secs).unwrap_or(Duration::MAX);
+        let until = crate::clock::saturating_add(now, ttl);
         st.reservations.insert(id, (repo.clone(), bytes, until));
         Ok(UploadReservation(id))
     }
@@ -1883,7 +1907,10 @@ impl MetadataStore for MemoryMetadataStore {
             if i == budget {
                 return Ok(HistoryScan {
                     revisions,
-                    resume: Some(HistoryCursor::of(revs[i - 1])),
+                    resume: i
+                        .checked_sub(1)
+                        .and_then(|p| revs.get(p))
+                        .map(|r| HistoryCursor::of(r)),
                 });
             }
             if filter.is_none_or(|f| f.is_match(&r.path)) {
@@ -1985,7 +2012,11 @@ impl MetadataStore for MemoryMetadataStore {
                 .count() as u64
                 >= limit
         {
-            let what = st.repos[&source].address();
+            let what = st
+                .repos
+                .get(&source)
+                .ok_or_else(|| PynError::RepoNotFound(source.to_string()))?
+                .address();
             return Err(PynError::ForkLimitReached { what, limit });
         }
         if let Some(limit) = limits.per_owner
@@ -2419,7 +2450,12 @@ impl ObjectStore for MemoryObjectStore {
         };
         let total = bytes.len() as u64;
         let range = crate::object::clamp_range(range, total);
-        let part = bytes[range.start as usize..range.end as usize].to_vec();
+        let part = usize::try_from(range.start)
+            .ok()
+            .zip(usize::try_from(range.end).ok())
+            .and_then(|(start, end)| bytes.get(start..end))
+            .ok_or_else(|| PynError::Storage(format!("range {range:?} outside object {hash}")))?
+            .to_vec();
         Ok(Some(ObjectRead {
             reader: Box::pin(std::io::Cursor::new(part)),
             total,
@@ -2511,8 +2547,7 @@ impl AccessState {
     }
 }
 
-fn plain_account(user: &UserId, now: DateTime<Utc>) -> AccountRecord {
-    let id = AccountId::generate(AccountKind::User).expect("system randomness");
+fn plain_account(id: AccountId, user: &UserId, now: DateTime<Utc>) -> AccountRecord {
     AccountRecord {
         id,
         user: user.clone(),
@@ -2588,11 +2623,12 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn ensure_user(&self, user: &UserId, now: DateTime<Utc>) -> Result<()> {
-        self.state
-            .locked()
-            .accounts
-            .entry(user.clone())
-            .or_insert_with(|| plain_account(user, now));
+        let mut st = self.state.locked();
+        if !st.accounts.contains_key(user) {
+            let id = AccountId::generate(AccountKind::User)?;
+            st.accounts
+                .insert(user.clone(), plain_account(id, user, now));
+        }
         Ok(())
     }
 
@@ -2832,10 +2868,7 @@ impl AccessStore for MemoryAccessStore {
             return Ok(false);
         }
         self.outbox.queue(events)?;
-        let record = AccountRecord {
-            id: id.clone(),
-            ..plain_account(user, now)
-        };
+        let record = plain_account(id.clone(), user, now);
         st.accounts.insert(user.clone(), record);
         Ok(true)
     }
@@ -2856,14 +2889,18 @@ impl AccessStore for MemoryAccessStore {
         if st.accounts.contains_key(org) {
             return Ok(false);
         }
+        let owner_id = match st.accounts.contains_key(owner) {
+            true => None,
+            false => Some(AccountId::generate(AccountKind::User)?),
+        };
         self.outbox.queue(events)?;
-        st.accounts
-            .entry(owner.clone())
-            .or_insert_with(|| plain_account(owner, now));
+        if let Some(owner_id) = owner_id {
+            st.accounts
+                .insert(owner.clone(), plain_account(owner_id, owner, now));
+        }
         let record = AccountRecord {
-            id: id.clone(),
             kind: AccountKind::Org,
-            ..plain_account(org, now)
+            ..plain_account(id.clone(), org, now)
         };
         st.accounts.insert(org.clone(), record);
         st.org_roles
@@ -3460,10 +3497,9 @@ impl AccessStore for MemoryAccessStore {
         self.outbox.queue(events)?;
         st.passwords.insert(new.user.clone(), new.password_hash);
         let account = AccountRecord {
-            id: new.id,
             email: new.email,
             signup: new.signup,
-            ..plain_account(&new.user, new.created_at)
+            ..plain_account(new.id, &new.user, new.created_at)
         };
         st.accounts.insert(new.user, account);
         Ok(true)
@@ -3724,8 +3760,10 @@ impl AccessStore for MemoryAccessStore {
         {
             return Ok(false);
         }
+        let Some(account) = st.accounts.get_mut(user) else {
+            return Ok(false);
+        };
         self.outbox.queue(events)?;
-        let account = st.accounts.get_mut(user).expect("checked above");
         account.email_verified_at = Some(now);
         account.signup = signup;
         Ok(true)
@@ -3804,8 +3842,10 @@ impl AccessStore for MemoryAccessStore {
                 return Ok(AccountDisable::LastAdmin);
             }
         }
+        let Some(account) = st.accounts.get_mut(user) else {
+            return Ok(AccountDisable::NoAccount);
+        };
         self.outbox.queue(events)?;
-        let account = st.accounts.get_mut(user).unwrap();
         (account.disabled_at, account.disabled_reason) = (Some(at), reason);
         Ok(AccountDisable::Disabled)
     }
@@ -3837,7 +3877,10 @@ impl AccessStore for MemoryAccessStore {
         if !others {
             return Ok(AdminRevoke::LastAdmin);
         }
-        st.accounts.get_mut(user).unwrap().is_admin = false;
+        let Some(account) = st.accounts.get_mut(user) else {
+            return Ok(AdminRevoke::NotAdmin);
+        };
+        account.is_admin = false;
         Ok(AdminRevoke::Revoked)
     }
 
@@ -3938,10 +3981,9 @@ impl AccessStore for MemoryAccessStore {
         self.outbox.queue(events)?;
         let verified_at = new.email.is_some().then_some(new.identity.created_at);
         let account = AccountRecord {
-            id: new.id,
             email: new.email,
             email_verified_at: verified_at,
-            ..plain_account(&new.user, new.identity.created_at)
+            ..plain_account(new.id, &new.user, new.identity.created_at)
         };
         st.accounts.insert(new.user, account);
         st.identities.push(new.identity);
@@ -4064,9 +4106,11 @@ impl AccessStore for MemoryAccessStore {
                 return Ok(DeletionSchedule::LastAdmin);
             }
         }
+        let Some(account) = st.accounts.get_mut(&deletion.user) else {
+            return Ok(DeletionSchedule::NoAccount);
+        };
         self.outbox.queue(events)?;
         if disable {
-            let account = st.accounts.get_mut(&deletion.user).unwrap();
             account.disabled_at = Some(deletion.scheduled_at);
             account.disabled_reason = Some("account deletion requested".into());
         }
@@ -4080,13 +4124,15 @@ impl AccessStore for MemoryAccessStore {
         events: &[EventDraft],
     ) -> Result<bool> {
         let mut st = self.state.locked();
-        if !st.deletions.contains_key(user) || !st.accounts.contains_key(user) {
+        if !st.deletions.contains_key(user) {
             return Ok(false);
         }
+        let Some(account) = st.accounts.get_mut(user) else {
+            return Ok(false);
+        };
         self.outbox.queue(events)?;
-        st.deletions.remove(user);
-        let account = st.accounts.get_mut(user).unwrap();
         (account.disabled_at, account.disabled_reason) = (None, None);
+        st.deletions.remove(user);
         Ok(true)
     }
 
@@ -4157,7 +4203,9 @@ impl AccessStore for MemoryAccessStore {
         }
         self.outbox.queue(events)?;
         self.watches.locked().drop_user(user);
-        let record = st.accounts.remove(user).expect("checked above");
+        let Some(record) = st.accounts.remove(user) else {
+            return Ok(AccountPurge::NoAccount);
+        };
         st.passwords.remove(user);
         st.password_change.remove(user);
         st.verifications.retain(|_, v| &v.user != user);
@@ -4248,11 +4296,10 @@ impl AccessStore for MemoryAccessStore {
         self.outbox.queue(events)?;
         st.passwords.insert(admin.user.clone(), admin.password_hash);
         let account = AccountRecord {
-            id: admin.id,
             email: admin.email,
             signup: admin.signup,
             is_admin: true,
-            ..plain_account(&admin.user, admin.created_at)
+            ..plain_account(admin.id, &admin.user, admin.created_at)
         };
         st.accounts.insert(admin.user, account);
         st.settings = Some(settings);
@@ -4823,6 +4870,10 @@ impl MemoryAuditStore {
 
     /// Rewrites a stored event in place, the way an attacker with database access would.
     #[cfg(feature = "test-support")]
+    #[allow(
+        clippy::expect_used,
+        reason = "test support behind a feature, never in a runtime build"
+    )]
     pub fn tamper(&self, id: i64, f: impl FnOnce(&mut AuditEvent)) {
         let mut events = self.events.locked();
         let (_, e) = events
@@ -4843,7 +4894,9 @@ impl MemoryAuditStore {
 impl AuditStore for MemoryAuditStore {
     async fn record(&self, scope: &AuditScope, event: NewAuditEvent) -> Result<()> {
         let mut events = self.events.locked();
-        let id = events.len() as i64 + 1;
+        let id = i64::try_from(events.len())
+            .map_err(|_| PynError::Storage("audit log full".into()))?
+            + 1;
         let key = scope.key();
         let previous = events
             .iter()
@@ -5272,27 +5325,29 @@ impl WebhookStore for MemoryWebhookStore {
     ) -> Result<Vec<DueDelivery>> {
         let mut s = self.state.locked();
         let s = &mut *s;
-        let mut due: Vec<usize> = (0..s.deliveries.len())
-            .filter(|&i| {
-                let d = &s.deliveries[i];
+        let mut due: Vec<(&mut Delivery, &OutboxEvent, &Subscription)> = s
+            .deliveries
+            .iter_mut()
+            .filter(|d| {
                 d.status == DeliveryStatus::Pending
                     && d.next_attempt_at <= now
                     && d.claimed_until.is_none_or(|c| c <= now)
-                    && s.subscriptions
-                        .get(&d.subscription_id)
-                        .is_some_and(|sub| sub.enabled)
+            })
+            .filter_map(|d| {
+                let event = s.events.get(&d.event_id)?;
+                let sub = s.subscriptions.get(&d.subscription_id)?;
+                sub.enabled.then_some((d, event, sub))
             })
             .collect();
-        due.sort_by_key(|&i| (s.deliveries[i].next_attempt_at, s.deliveries[i].event_id));
-        due.truncate(limit as usize);
+        due.sort_by_key(|(d, _, _)| (d.next_attempt_at, d.event_id));
+        due.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         let mut out = Vec::new();
-        for i in due {
-            let d = &mut s.deliveries[i];
+        for (d, event, subscription) in due {
             d.claimed_until = Some(now + lease);
             out.push(DueDelivery {
                 delivery: d.clone(),
-                event: s.events[&d.event_id].clone(),
-                subscription: s.subscriptions[&d.subscription_id].clone(),
+                event: event.clone(),
+                subscription: subscription.clone(),
             });
         }
         Ok(out)
