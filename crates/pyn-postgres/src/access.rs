@@ -26,6 +26,7 @@ use pyn_core::{Notification, OutboxEvent};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
+use crate::num::{column, column_i32, row_limit, stored};
 use crate::{PgMetadataStore, db};
 
 fn permissions(names: Vec<String>) -> Result<BTreeSet<Permission>> {
@@ -105,7 +106,8 @@ fn service_credential_from(row: &PgRow) -> Result<ServiceCredentialRecord> {
         allowed_sources: row.get("allowed_sources"),
         rate_limit_per_minute: row
             .get::<Option<i32>, _>("rate_limit_per_minute")
-            .map(|n| n as u32),
+            .map(|n| stored(n, "rate_limit_per_minute"))
+            .transpose()?,
     })
 }
 
@@ -168,7 +170,7 @@ async fn insert_member(
             .fetch_one(&mut **tx)
             .await
             .map_err(db)?;
-        if !taken && count as u64 >= limit {
+        if !taken && stored::<_, u64>(count, "members")? >= limit {
             return Err(PynError::MemberLimitReached {
                 org: org.to_string(),
                 limit,
@@ -187,13 +189,17 @@ async fn insert_member(
     Ok(added.rows_affected() == 1)
 }
 
-fn limits_from(row: &PgRow) -> Limits {
-    let get = |column: &str| row.get::<Option<i64>, _>(column).map(|n| n as u64);
-    Limits {
-        repositories: get("max_repositories"),
-        members: get("max_members"),
-        storage_bytes: get("max_storage_bytes"),
-    }
+fn limits_from(row: &PgRow) -> Result<Limits> {
+    let get = |name: &str| {
+        row.get::<Option<i64>, _>(name)
+            .map(|n| stored(n, name))
+            .transpose()
+    };
+    Ok(Limits {
+        repositories: get("max_repositories")?,
+        members: get("max_members")?,
+        storage_bytes: get("max_storage_bytes")?,
+    })
 }
 
 fn team_from(row: &PgRow) -> TeamRecord {
@@ -373,7 +379,7 @@ impl PgMetadataStore {
         change: LimitsChange,
         event: Option<LimitsEvent<'_>>,
     ) -> Result<Limits> {
-        let big = |v: Option<Option<u64>>| v.flatten().map(|n| n as i64);
+        let big = |v: Option<Option<u64>>| v.flatten().map(|n| column(n, "limit")).transpose();
         let mut tx = self.pool.begin().await.map_err(db)?;
         let row = sqlx::query(
             "INSERT INTO owner_limits (owner, max_repositories, max_members, max_storage_bytes)
@@ -386,15 +392,15 @@ impl PgMetadataStore {
         )
         .bind(owner.as_str())
         .bind(change.repositories.is_some())
-        .bind(big(change.repositories))
+        .bind(big(change.repositories)?)
         .bind(change.members.is_some())
-        .bind(big(change.members))
+        .bind(big(change.members)?)
         .bind(change.storage_bytes.is_some())
-        .bind(big(change.storage_bytes))
+        .bind(big(change.storage_bytes)?)
         .fetch_one(&mut *tx)
         .await
         .map_err(db)?;
-        let limits = limits_from(&row);
+        let limits = limits_from(&row)?;
         if let Some(event) = event {
             self.queue_events(&mut tx, &[event(&limits)?]).await?;
         }
@@ -510,7 +516,7 @@ impl AccessStore for PgMetadataStore {
             .fetch_one(&self.pool)
             .await
             .map_err(db)?;
-        Ok(n as u64)
+        stored(n, "stars")
     }
 
     async fn stars_of(&self, user: &UserId) -> Result<Vec<(RepoId, DateTime<Utc>)>> {
@@ -578,7 +584,7 @@ impl AccessStore for PgMetadataStore {
         .fetch_one(&self.pool)
         .await
         .map_err(db)?;
-        Ok(n as u64)
+        stored(n, "watchers")
     }
 
     async fn watches_of(&self, user: &UserId) -> Result<Vec<(RepoId, WatchLevel, DateTime<Utc>)>> {
@@ -1141,7 +1147,7 @@ impl AccessStore for PgMetadataStore {
         )
         .bind(after.map(UserId::as_str))
         .bind(query)
-        .bind(limit as i64)
+        .bind(row_limit(limit))
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
@@ -1596,7 +1602,12 @@ impl AccessStore for PgMetadataStore {
         .bind(&record.last_used_from)
         .bind(record.expires_at)
         .bind(&record.allowed_sources)
-        .bind(record.rate_limit_per_minute.map(|n| n as i32))
+        .bind(
+            record
+                .rate_limit_per_minute
+                .map(|n| column_i32(n, "rate limit"))
+                .transpose()?,
+        )
         .execute(&self.pool)
         .await
         .map_err(db)?;
@@ -1715,7 +1726,7 @@ impl AccessStore for PgMetadataStore {
              ORDER BY started_at DESC, id DESC LIMIT $2",
         )
         .bind(account.map(AccountId::as_str))
-        .bind(limit as i64)
+        .bind(row_limit(limit))
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
@@ -1799,7 +1810,7 @@ impl AccessStore for PgMetadataStore {
         .fetch_one(&mut *tx)
         .await
         .map_err(db)?;
-        let (row, note) = if (itemised as usize) < max_routes {
+        let (row, note) = if stored::<_, usize>(itemised, "itemised routes")? < max_routes {
             (reach, ReachNote::First)
         } else {
             let overflow = AccessSessionReach {
@@ -1851,18 +1862,19 @@ impl AccessStore for PgMetadataStore {
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
-        Ok(rows
-            .iter()
-            .map(|r| AccessSessionReach {
-                method: r.get("method"),
-                route: r.get("route"),
-                target: r.get("target"),
-                refused: r.get("refused"),
-                count: r.get::<i64, _>("count") as u64,
-                first_at: r.get("first_at"),
-                last_at: r.get("last_at"),
+        rows.iter()
+            .map(|r| {
+                Ok(AccessSessionReach {
+                    method: r.get("method"),
+                    route: r.get("route"),
+                    target: r.get("target"),
+                    refused: r.get("refused"),
+                    count: stored(r.get::<i64, _>("count"), "count")?,
+                    first_at: r.get("first_at"),
+                    last_at: r.get("last_at"),
+                })
             })
-            .collect())
+            .collect()
     }
 
     async fn list_orgs(
@@ -1882,12 +1894,17 @@ impl AccessStore for PgMetadataStore {
         )
         .bind(after.map(UserId::as_str))
         .bind(query)
-        .bind(limit as i64)
+        .bind(row_limit(limit))
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
         rows.iter()
-            .map(|r| Ok((account_from(r)?, r.get::<i64, _>("members") as u64)))
+            .map(|r| {
+                Ok((
+                    account_from(r)?,
+                    stored(r.get::<i64, _>("members"), "members")?,
+                ))
+            })
             .collect()
     }
 
@@ -2053,7 +2070,11 @@ impl AccessStore for PgMetadataStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(db)?;
-        Ok(row.as_ref().map(limits_from).unwrap_or_default())
+        Ok(row
+            .as_ref()
+            .map(limits_from)
+            .transpose()?
+            .unwrap_or_default())
     }
 
     async fn update_owner_limits(&self, owner: &UserId, change: LimitsChange) -> Result<Limits> {
@@ -2078,10 +2099,9 @@ impl AccessStore for PgMetadataStore {
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
-        Ok(rows
-            .iter()
-            .map(|r| (UserId::new(r.get::<String, _>("owner")), limits_from(r)))
-            .collect())
+        rows.iter()
+            .map(|r| Ok((UserId::new(r.get::<String, _>("owner")), limits_from(r)?)))
+            .collect()
     }
 
     async fn set_org_role(
@@ -2641,7 +2661,7 @@ impl AccessStore for PgMetadataStore {
         .fetch_one(&self.pool)
         .await
         .map_err(db)?;
-        Ok(count as u64)
+        stored(count, "admins")
     }
 
     async fn revoke_admin(&self, user: &UserId) -> Result<AdminRevoke> {
@@ -2685,7 +2705,7 @@ impl AccessStore for PgMetadataStore {
                         ELSE disabled_at IS NULL AND signup = $1 END)
              ORDER BY created_at, id LIMIT $2")
         .bind(status.map(AccountStatus::as_str))
-        .bind(limit as i64)
+        .bind(row_limit(limit))
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
@@ -3067,7 +3087,7 @@ impl AccessStore for PgMetadataStore {
             "SELECT * FROM account_deletions WHERE purge_at <= $1 ORDER BY purge_at, user_id LIMIT $2",
         )
         .bind(now)
-        .bind(limit as i64)
+        .bind(row_limit(limit))
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
@@ -3086,7 +3106,7 @@ impl AccessStore for PgMetadataStore {
              ORDER BY u.disabled_at, u.id LIMIT $2",
         )
         .bind(cutoff)
-        .bind(limit as i64)
+        .bind(row_limit(limit))
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
@@ -3286,7 +3306,7 @@ impl AccessStore for PgMetadataStore {
              ORDER BY reserved_until, name LIMIT $2",
         )
         .bind(now)
-        .bind(limit as i64)
+        .bind(row_limit(limit))
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
@@ -3352,7 +3372,12 @@ impl AccessStore for PgMetadataStore {
         .bind(settings.registration.map(RegistrationMode::as_str))
         .bind(settings.access_mode.as_str())
         .bind(settings.two_factor.map(|p| p.since))
-        .bind(settings.two_factor.map(|p| p.grace_days as i32))
+        .bind(
+            settings
+                .two_factor
+                .map(|p| column_i32(p.grace_days, "grace days"))
+                .transpose()?,
+        )
         .execute(&mut *tx)
         .await
         .map_err(db)?;
@@ -3440,7 +3465,7 @@ impl RateLimitStore for PgMetadataStore {
         .await
         .map_err(db)?;
         Ok(RateState {
-            count: row.get::<i32, _>("count") as u32,
+            count: stored(row.get::<i32, _>("count"), "count")?,
             resets_at: row.get("resets_at"),
         })
     }
@@ -3454,10 +3479,13 @@ impl RateLimitStore for PgMetadataStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(db)?;
-        Ok(row.map(|r| RateState {
-            count: r.get::<i32, _>("count") as u32,
-            resets_at: r.get("resets_at"),
-        }))
+        row.map(|r| {
+            Ok(RateState {
+                count: stored(r.get::<i32, _>("count"), "count")?,
+                resets_at: r.get("resets_at"),
+            })
+        })
+        .transpose()
     }
 
     async fn refund(&self, key: &str, now: DateTime<Utc>) -> Result<()> {

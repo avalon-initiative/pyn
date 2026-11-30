@@ -99,7 +99,7 @@ impl DeliveryWorker {
         Ok(RunStats {
             claimed,
             delivered,
-            failed: claimed - delivered,
+            failed: claimed.saturating_sub(delivered),
         })
     }
 
@@ -191,7 +191,7 @@ impl DeliveryWorker {
                     {
                         tracing::warn!(%error, "webhook retention purge failed");
                     }
-                    next_purge = now + Duration::hours(1);
+                    next_purge = pyn_core::clock::saturating_add(now, Duration::hours(1));
                 }
                 if !busy && !drain.sleep(self.config.poll).await {
                     break;

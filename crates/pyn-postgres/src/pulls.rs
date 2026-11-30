@@ -12,6 +12,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{Postgres, Row, Transaction};
 
 use super::{PgMetadataStore, UNIQUE_VIOLATION, db, object_id};
+use crate::num::{column, key, row_limit, stored};
 
 macro_rules! pull_select {
     ($tail:literal) => {
@@ -41,7 +42,7 @@ fn pull_from(row: &PgRow) -> Result<PullRequest> {
         _ => None,
     };
     Ok(PullRequest {
-        number: row.get::<i64, _>("number") as u64,
+        number: stored(row.get::<i64, _>("number"), "number")?,
         title: row.get("title"),
         body: row.get("body"),
         state: PullState::parse(&row.get::<String, _>("state"))?,
@@ -58,20 +59,23 @@ fn pull_from(row: &PgRow) -> Result<PullRequest> {
             .map(|u| UserId::new(&u)),
         merge_commit: optional_id(row, "merge_commit")?,
         frozen,
-        comments: row.get::<i64, _>("comments") as u32,
+        comments: stored(row.get::<i64, _>("comments"), "comments")?,
     })
 }
 
 fn event_from(row: &PgRow) -> Result<PullEvent> {
     Ok(PullEvent {
-        id: row.get::<i64, _>("id") as u64,
-        number: row.get::<i64, _>("number") as u64,
+        id: stored(row.get::<i64, _>("id"), "id")?,
+        number: stored(row.get::<i64, _>("number"), "number")?,
         kind: PullEventKind::parse(&row.get::<String, _>("kind"))?,
         actor: UserId::new(row.get::<String, _>("actor")),
         at: row.get("at"),
         body: row.get("body"),
         commit: optional_id(row, "commit_id")?,
-        review: row.get::<Option<i64>, _>("review").map(|r| r as u64),
+        review: row
+            .get::<Option<i64>, _>("review")
+            .map(|r| stored(r, "review"))
+            .transpose()?,
         review_state: row
             .get::<Option<String>, _>("review_state")
             .map(|s| ReviewState::parse(&s))
@@ -99,7 +103,7 @@ impl PgMetadataStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(db)?;
-        Ok(n.unwrap_or(0) as u64)
+        stored(n.unwrap_or(0), "pull number")
     }
 
     pub(super) async fn locked_pull(
@@ -111,7 +115,7 @@ impl PgMetadataStore {
             "WHERE p.repo = $1 AND p.number = $2 FOR UPDATE OF p"
         ))
         .bind(repo.as_str())
-        .bind(number as i64)
+        .bind(key(number))
         .fetch_optional(&mut **tx)
         .await
         .map_err(db)?;
@@ -128,7 +132,7 @@ impl PgMetadataStore {
     ) -> Result<PullRequest> {
         let row = sqlx::query(pull_select!("WHERE p.repo = $1 AND p.number = $2"))
             .bind(repo.as_str())
-            .bind(number as i64)
+            .bind(key(number))
             .fetch_one(&mut **tx)
             .await
             .map_err(db)?;
@@ -176,7 +180,7 @@ impl PullStore for PgMetadataStore {
                 db(e)
             });
         }
-        let pull = Self::reload(&mut tx, repo, number as u64).await?;
+        let pull = Self::reload(&mut tx, repo, stored(number, "pull number")?).await?;
         tx.commit().await.map_err(db)?;
         Ok(pull)
     }
@@ -184,7 +188,7 @@ impl PullStore for PgMetadataStore {
     async fn get_pull(&self, repo: &RepoId, number: u64) -> Result<Option<PullRequest>> {
         let row = sqlx::query(pull_select!("WHERE p.repo = $1 AND p.number = $2"))
             .bind(repo.as_str())
-            .bind(number as i64)
+            .bind(key(number))
             .fetch_optional(&self.pool)
             .await
             .map_err(db)?;
@@ -208,12 +212,12 @@ impl PullStore for PgMetadataStore {
              ORDER BY p.number DESC LIMIT $7"
         ))
         .bind(repo.as_str())
-        .bind(before.map(|b| b as i64))
+        .bind(before.map(key))
         .bind(filter.state.map(PullState::as_str))
         .bind(filter.base.as_deref())
         .bind(filter.head.as_deref())
         .bind(filter.author.as_ref().map(UserId::as_str))
-        .bind(limit as i64)
+        .bind(row_limit(limit))
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
@@ -237,7 +241,7 @@ impl PullStore for PgMetadataStore {
         .fetch_one(&self.pool)
         .await
         .map_err(db)?;
-        Ok(n as u64)
+        stored(n, "pulls")
     }
 
     async fn edit_pull(
@@ -261,7 +265,7 @@ impl PullStore for PgMetadataStore {
              WHERE repo = $1 AND number = $2",
         )
         .bind(repo.as_str())
-        .bind(number as i64)
+        .bind(key(number))
         .bind(edit.title)
         .bind(edit.body)
         .bind(edit.draft)
@@ -307,7 +311,7 @@ impl PullStore for PgMetadataStore {
                          frozen_base = $4, frozen_head = $5 WHERE repo = $1 AND number = $2",
                 )
                 .bind(repo.as_str())
-                .bind(number as i64)
+                .bind(key(number))
                 .bind(now)
                 .bind(base.to_hex())
                 .bind(head.to_hex())
@@ -320,7 +324,7 @@ impl PullStore for PgMetadataStore {
                          frozen_base = NULL, frozen_head = NULL WHERE repo = $1 AND number = $2",
                 )
                 .bind(repo.as_str())
-                .bind(number as i64)
+                .bind(key(number))
                 .bind(now)
                 .execute(&mut *tx)
                 .await
@@ -332,7 +336,7 @@ impl PullStore for PgMetadataStore {
                      WHERE repo = $1 AND number = $2",
                 )
                 .bind(repo.as_str())
-                .bind(number as i64)
+                .bind(key(number))
                 .bind(now)
                 .bind(actor.as_str())
                 .bind(commit.map(|c| c.to_hex()))
@@ -346,8 +350,7 @@ impl PullStore for PgMetadataStore {
             drop(tx);
             return Err(if is_unique(&e) {
                 PynError::PullRequestExists(
-                    self.open_twin(repo, &p.base, &p.head, number as i64)
-                        .await?,
+                    self.open_twin(repo, &p.base, &p.head, key(number)).await?,
                 )
             } else {
                 db(e)
@@ -357,7 +360,7 @@ impl PullStore for PgMetadataStore {
             "INSERT INTO pull_events (repo, number, kind, actor, at, commit_id) VALUES ($1, $2, $3, $4, $5, $6)",
         )
         .bind(repo.as_str())
-        .bind(number as i64)
+        .bind(column(number, "pull number")?)
         .bind(kind.as_str())
         .bind(actor.as_str())
         .bind(now)
@@ -382,7 +385,7 @@ impl PullStore for PgMetadataStore {
         Self::locked_pull(&mut tx, repo, number).await?;
         sqlx::query("UPDATE pull_requests SET updated_at = $3 WHERE repo = $1 AND number = $2")
             .bind(repo.as_str())
-            .bind(number as i64)
+            .bind(key(number))
             .bind(now)
             .execute(&mut *tx)
             .await
@@ -392,7 +395,7 @@ impl PullStore for PgMetadataStore {
              RETURNING id, number, kind, actor, at, body, commit_id, review, review_state, subject",
         )
         .bind(repo.as_str())
-        .bind(number as i64)
+        .bind(column(number, "pull number")?)
         .bind(actor.as_str())
         .bind(now)
         .bind(body)
@@ -416,9 +419,9 @@ impl PullStore for PgMetadataStore {
              ORDER BY id LIMIT $4",
         )
         .bind(repo.as_str())
-        .bind(number as i64)
-        .bind(after.map(|a| a as i64))
-        .bind(limit as i64)
+        .bind(key(number))
+        .bind(after.map(key))
+        .bind(row_limit(limit))
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;

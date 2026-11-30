@@ -5,6 +5,7 @@ use pyn_core::{ObjectId, PynError, RepoId, Result, TusCancel, TusClaim, TusSessi
 use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, Postgres, Row, Transaction};
 
+use crate::num::{column, stored};
 use crate::{PgMetadataStore, db, object_id};
 
 const COLUMNS: &str =
@@ -18,12 +19,12 @@ fn session(row: &PgRow) -> Result<TusSession> {
         repo: RepoId::new(row.get::<String, _>("repo")),
         oid: row.get("oid"),
         owner: UserId::new(row.get::<String, _>("owner")),
-        size: row.get::<i64, _>("size") as u64,
-        offset: row.get::<i64, _>("received") as u64,
+        size: stored(row.get::<i64, _>("size"), "size")?,
+        offset: stored(row.get::<i64, _>("received"), "received")?,
         parts: ids
             .iter()
             .zip(sizes)
-            .map(|(id, n)| Ok((object_id(id, "upload part")?, n as u64)))
+            .map(|(id, n)| Ok((object_id(id, "upload part")?, stored(n, "part size")?)))
             .collect::<Result<_>>()?,
         created: created
             .iter()
@@ -74,7 +75,7 @@ impl PgMetadataStore {
             .fetch_one(&mut *tx)
             .await
             .map_err(db)?;
-        if open as usize >= max_open {
+        if stored::<_, usize>(open, "open uploads")? >= max_open {
             return Err(PynError::UploadsBusy {
                 scope: "resumable uploads",
             });
@@ -85,7 +86,7 @@ impl PgMetadataStore {
         .bind(new.repo.as_str())
         .bind(&new.oid)
         .bind(new.owner.as_str())
-        .bind(new.size as i64)
+        .bind(column(new.size, "size")?)
         .bind(new.expires)
         .execute(&mut *tx)
         .await
@@ -113,13 +114,13 @@ impl PgMetadataStore {
         if have.busy_until.is_some_and(|b| b > now) {
             return Ok(TusClaim::Busy);
         }
-        let (offset, len) = (range.start, range.end - range.start);
+        let (offset, len) = (range.start, range.end.saturating_sub(range.start));
         if offset != have.offset {
             return Ok(TusClaim::Offset {
                 expected: have.offset,
             });
         }
-        if len > have.size - have.offset {
+        if len > have.size.saturating_sub(have.offset) {
             return Ok(TusClaim::TooLong);
         }
         sqlx::query("UPDATE tus_sessions SET busy_until = $3 WHERE repo = $1 AND oid = $2")
@@ -146,7 +147,8 @@ impl PgMetadataStore {
         expires: DateTime<Utc>,
     ) -> Result<Option<TusSession>> {
         let (part_ids, part_sizes): (Vec<String>, Vec<i64>) = part
-            .map(|(id, n)| (id.to_hex(), n as i64))
+            .map(|(id, n)| Ok::<_, PynError>((id.to_hex(), column(n, "part size")?)))
+            .transpose()?
             .into_iter()
             .unzip();
         let added: i64 = part_sizes.iter().sum();
@@ -232,7 +234,7 @@ impl PgMetadataStore {
         .fetch_one(&self.pool)
         .await
         .map_err(db)?;
-        Ok(n as u64)
+        stored(n, "held bytes")
     }
 
     pub(crate) async fn tus_held_by_owner(&self, owner: &UserId) -> Result<u64> {
@@ -244,7 +246,7 @@ impl PgMetadataStore {
         .fetch_one(&self.pool)
         .await
         .map_err(db)?;
-        Ok(n as u64)
+        stored(n, "held bytes")
     }
 }
 

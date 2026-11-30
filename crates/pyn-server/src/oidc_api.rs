@@ -24,7 +24,7 @@ fn binding_cookie(value: &str, max_age_secs: i64, secure: bool) -> HeaderValue {
         "{}={value}; Path={BINDING_PATH}; Max-Age={max_age_secs}; HttpOnly; SameSite=Lax{secure}",
         api::OIDC_BINDING_COOKIE
     );
-    HeaderValue::from_str(&cookie).expect("cookie is ASCII")
+    crate::content_type::ascii_header(&cookie)
 }
 
 fn redirect(to: &str) -> Response {

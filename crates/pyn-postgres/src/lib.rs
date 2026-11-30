@@ -1,5 +1,16 @@
 //! PostgreSQL `MetadataStore`. Every lock and revision operation is one atomic statement or transaction.
 
+#![warn(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap
+)]
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -36,6 +47,7 @@ mod content_ids;
 mod counts;
 mod hashing;
 mod history_migration;
+mod num;
 mod profile;
 mod pulls;
 mod reviews;
@@ -43,6 +55,8 @@ mod self_service;
 mod tus;
 mod two_factor;
 mod webhook;
+
+use num::{column, column_i32, key, row_limit, stored};
 
 /// Which clock judges lease expiry and rate-limit windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,7 +109,7 @@ fn object_id(hex: &str, what: &str) -> Result<ObjectId> {
 
 /// The all-zero id stands in for the commit of a row `migrate_history` has not reached yet.
 fn unmigrated_commit() -> ObjectId {
-    ObjectId::from_hex(REPO_ALGORITHM, &"0".repeat(64)).expect("64 hex digits")
+    ObjectId::zero(REPO_ALGORITHM)
 }
 
 fn file_mode_from(s: &str) -> Result<FileMode> {
@@ -120,19 +134,20 @@ fn revision_from(row: &PgRow) -> Result<Revision> {
                 .unwrap_or_default(),
         });
     Ok(Revision {
-        id: RevisionId(row.get::<i64, _>("id") as u64),
+        id: RevisionId(stored(row.get::<i64, _>("id"), "id")?),
         path: RepoPath::from_stored(row.get::<String, _>("path"))?,
         content: ObjectId::from_hex(REPO_ALGORITHM, &row.get::<String, _>("content"))
             .map_err(|e| PynError::Storage(format!("revision content id: {e}")))?,
         legacy_content: row.get("content_v1"),
         author: UserId::new(row.get::<String, _>("author")),
         person,
-        hash_version: row.get::<i32, _>("hash_version") as u32,
+        hash_version: stored(row.get::<i32, _>("hash_version"), "hash_version")?,
         message: row.get("message"),
         created_at: row.get("created_at"),
         restored_from: row
             .get::<Option<i64>, _>("restored_from")
-            .map(|r| RevisionId(r as u64)),
+            .map(|r| stored(r, "restored_from").map(RevisionId))
+            .transpose()?,
         mode: row
             .get::<Option<String>, _>("mode")
             .map(|m| mode_from(&m))
@@ -150,7 +165,8 @@ fn revision_from(row: &PgRow) -> Result<Revision> {
             .map(RevisionHash::new),
         base: row
             .get::<Option<i64>, _>("base_id")
-            .map(|b| RevisionId(b as u64)),
+            .map(|b| stored(b, "base_id").map(RevisionId))
+            .transpose()?,
     })
 }
 
@@ -261,13 +277,17 @@ fn repo_from(row: &PgRow) -> Result<RepoRecord> {
         name: row.get("name"),
         visibility: Visibility::from_str(row.get("visibility"))?,
         settings: RepoSettings {
-            lease_hours: row.get::<i32, _>("lease_hours") as u32,
-            max_locks: row.get::<Option<i32>, _>("max_locks").map(|n| n as u32),
+            lease_hours: stored(row.get::<i32, _>("lease_hours"), "lease_hours")?,
+            max_locks: row
+                .get::<Option<i32>, _>("max_locks")
+                .map(|n| stored(n, "max_locks"))
+                .transpose()?,
             allow_private_forks: row.get("allow_private_forks"),
         },
         storage_cap: row
             .get::<Option<i64>, _>("max_storage_bytes")
-            .map(|n| n as u64),
+            .map(|n| stored(n, "max_storage_bytes"))
+            .transpose()?,
         initial_policy: row.get("initial_policy"),
         created_at: row.get("created_at"),
         about: RepoAbout {
@@ -351,7 +371,7 @@ async fn append_revision(
         }
     }
 
-    let expected = expected_head.map_or(0, |r| r.0 as i64);
+    let expected = expected_head.map_or(0, |r| key(r.0));
     let line: i64 = sqlx::query_scalar(
         "SELECT COALESCE(max(id), 0) FROM revisions WHERE repo = $1 AND path = $2",
     )
@@ -365,7 +385,7 @@ async fn append_revision(
         return Err(PynError::StaleBase {
             path: revision.path,
             expected: expected_head,
-            actual: (base > 0).then_some(RevisionId(base as u64)),
+            actual: u64::try_from(base).ok().filter(|&b| b > 0).map(RevisionId),
         });
     }
     let previous: Option<RevisionHash> = sqlx::query_scalar::<_, Option<String>>(
@@ -385,13 +405,19 @@ async fn append_revision(
         revision.mode,
         revision.content,
     );
+    let next = line
+        .checked_add(1)
+        .ok_or_else(|| PynError::Storage(format!("revision line of {path} is full")))?;
     let created = revision.create(
-        RevisionId((line + 1) as u64),
+        RevisionId(stored(next, "revision id")?),
         previous,
         expected_head,
         commit.1,
     );
-    let person = created.person.as_ref().expect("a new revision is v2");
+    let person = created
+        .person
+        .as_ref()
+        .ok_or_else(|| PynError::Storage("a new revision has no author identity".into()))?;
     // The repository's writes are serialized by `next_commit`; the guard still refuses a line that moved.
     let inserted = sqlx::query(
         "INSERT INTO revisions (repo, path, id, content, author, message, created_at, restored_from, mode, size, changeset,
@@ -402,17 +428,22 @@ async fn append_revision(
     )
     .bind(repo.as_str())
     .bind(path.as_str())
-    .bind(line + 1)
+    .bind(next)
     .bind(content.to_hex())
     .bind(created.author.as_str())
     .bind(&created.message)
     .bind(created.created_at)
     .bind(line)
-    .bind(created.restored_from.map(|r| r.0 as i64))
+    .bind(
+        created
+            .restored_from
+            .map(|r| column(r.0, "revision id"))
+            .transpose()?,
+    )
     .bind(mode_str(mode))
-    .bind(size as i64)
+    .bind(column(size, "size")?)
     .bind(&created.changeset)
-    .bind(commit.0 as i64)
+    .bind(column(commit.0, "commit number")?)
     .bind(created.hash.as_str())
     .bind(created.previous.as_ref().map(RevisionHash::as_str))
     .bind(created.commit.to_hex())
@@ -420,8 +451,8 @@ async fn append_revision(
     .bind(&person.name)
     .bind(&person.email)
     .bind(person.offset_minutes)
-    .bind(created.hash_version as i32)
-    .bind(created.base.map(|b| b.0 as i64))
+    .bind(column_i32(created.hash_version, "hash version")?)
+    .bind(created.base.map(|b| column(b.0, "revision id")).transpose()?)
     .bind(created.deleted)
     .fetch_optional(&mut **tx)
     .await;
@@ -441,7 +472,9 @@ async fn append_revision(
                     .fetch_one(&mut **tx)
                     .await
                     .map_err(db)?;
-            return Err(stale(head.map(|h| RevisionId(h as u64))));
+            return Err(stale(
+                head.and_then(|h| u64::try_from(h).ok()).map(RevisionId),
+            ));
         }
         Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some(UNIQUE_VIOLATION) => {
             return Err(stale(None));
@@ -456,29 +489,33 @@ async fn append_revision(
         )
         .bind(repo.as_str())
         .bind(content.to_hex())
-        .bind(line + 1)
+        .bind(next)
         .bind(path.as_str())
         .fetch_one(&mut **tx)
         .await
         .map_err(db)?;
         if !known {
             if let Some(max) = cap.max_bytes {
-                let total = owner_stored(tx, &cap.owner).await? + owner_lfs(tx, &cap.owner).await?;
-                if total as u64 > max {
+                let total = owner_stored(tx, &cap.owner)
+                    .await?
+                    .saturating_add(owner_lfs(tx, &cap.owner).await?);
+                if total > max {
                     return Err(PynError::StorageLimitReached {
                         owner: cap.owner.to_string(),
                         limit: max,
-                        used: total as u64 - size,
+                        used: total.saturating_sub(size),
                     });
                 }
             }
             if let Some(max) = cap.repo_max_bytes {
-                let total = repo_stored(tx, repo).await? + repo_lfs(&mut **tx, repo).await?;
-                if total as u64 > max {
+                let total = repo_stored(tx, repo)
+                    .await?
+                    .saturating_add(repo_lfs(&mut **tx, repo).await?);
+                if total > max {
                     return Err(PynError::RepoStorageLimitReached {
                         repository: cap.repository.clone(),
                         limit: max,
-                        used: total as u64 - size,
+                        used: total.saturating_sub(size),
                     });
                 }
             }
@@ -498,7 +535,11 @@ async fn draft(
     items: &[ChangesetItem],
 ) -> Result<CommitDraft> {
     let changes = items.iter().map(|i| i.revision.tree_change()).collect();
-    let first = &items[0].revision;
+    let Some(first) = items.first().map(|i| &i.revision) else {
+        return Err(PynError::Storage(
+            "a commit needs at least one change".into(),
+        ));
+    };
     draft_with(
         tx,
         repo,
@@ -577,7 +618,7 @@ async fn store_commit(
         .bind(repo.as_str())
         .bind(draft.record.id.to_hex())
         .bind(r.path.as_str())
-        .bind(r.id.0 as i64)
+        .bind(column(r.id.0, "revision id")?)
         .execute(&mut **tx)
         .await
         .map_err(db)?;
@@ -605,7 +646,7 @@ async fn insert_commit(
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)",
     )
     .bind(repo.as_str())
-    .bind(seq as i64)
+    .bind(column(seq, "sequence")?)
     .bind(c.id.to_hex())
     .bind(c.parents.first().map(ObjectId::to_hex))
     .bind(c.tree.to_hex())
@@ -671,15 +712,15 @@ async fn next_commit(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, repo: &Repo
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
-    Ok(n as u64)
+    stored(n, "commit number")
 }
 
 /// Bytes of distinct content across the owner's repositories.
 async fn unreferenced<'e>(
     exec: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
     repo: &RepoId,
-) -> Result<i64> {
-    sqlx::query_scalar(
+) -> Result<u64> {
+    let n: i64 = sqlx::query_scalar(
         "SELECT COALESCE(SUM(o.size), 0)::bigint FROM repo_objects o
          WHERE o.repo = $1 AND NOT o.assembled
            AND NOT EXISTS (SELECT 1 FROM revisions r WHERE r.repo = o.repo AND r.content = o.id)
@@ -688,7 +729,8 @@ async fn unreferenced<'e>(
     .bind(repo.as_str())
     .fetch_one(exec)
     .await
-    .map_err(db)
+    .map_err(db)?;
+    stored(n, "unreferenced bytes")
 }
 
 async fn insert_upload(
@@ -703,40 +745,41 @@ async fn insert_upload(
     )
     .bind(repo.as_str())
     .bind(id.to_hex())
-    .bind(size as i64)
+    .bind(column(size, "size")?)
     .execute(&mut **tx)
     .await
     .map_err(db)?
     .rows_affected();
     if inserted == 1 {
-        let used = unreferenced(&mut **tx, repo).await? as u64;
+        let used = unreferenced(&mut **tx, repo).await?;
         if used > cap {
             return Err(PynError::StorageLimitReached {
                 owner: repo.to_string(),
                 limit: cap,
-                used: used - size,
+                used: used.saturating_sub(size),
             });
         }
     }
     Ok(())
 }
 
-async fn repo_stored(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, repo: &RepoId) -> Result<i64> {
-    sqlx::query_scalar(
+async fn repo_stored(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, repo: &RepoId) -> Result<u64> {
+    let n: i64 = sqlx::query_scalar(
         "SELECT COALESCE(SUM(size), 0)::bigint FROM (
              SELECT DISTINCT content, size FROM revisions WHERE repo = $1) t",
     )
     .bind(repo.as_str())
     .fetch_one(&mut **tx)
     .await
-    .map_err(db)
+    .map_err(db)?;
+    stored(n, "stored bytes")
 }
 
 async fn owner_stored(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     owner: &UserId,
-) -> Result<i64> {
-    sqlx::query_scalar(
+) -> Result<u64> {
+    let n: i64 = sqlx::query_scalar(
         "SELECT COALESCE(SUM(size), 0)::bigint FROM (
              SELECT DISTINCT r.repo, r.content, r.size FROM revisions r
              JOIN repositories p ON p.id = r.repo WHERE p.owner = $1) t",
@@ -744,29 +787,34 @@ async fn owner_stored(
     .bind(owner.as_str())
     .fetch_one(&mut **tx)
     .await
-    .map_err(db)
+    .map_err(db)?;
+    stored(n, "stored bytes")
 }
 
-async fn owner_lfs(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, owner: &UserId) -> Result<i64> {
-    sqlx::query_scalar(
+async fn owner_lfs(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, owner: &UserId) -> Result<u64> {
+    let n: i64 = sqlx::query_scalar(
         "SELECT COALESCE(SUM(l.size), 0)::bigint FROM lfs_objects l
          JOIN repositories p ON p.id = l.repo WHERE p.owner = $1",
     )
     .bind(owner.as_str())
     .fetch_one(&mut **tx)
     .await
-    .map_err(db)
+    .map_err(db)?;
+    stored(n, "lfs bytes")
 }
 
 async fn repo_lfs<'e>(
     exec: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
     repo: &RepoId,
-) -> Result<i64> {
-    sqlx::query_scalar("SELECT COALESCE(SUM(size), 0)::bigint FROM lfs_objects WHERE repo = $1")
-        .bind(repo.as_str())
-        .fetch_one(exec)
-        .await
-        .map_err(db)
+) -> Result<u64> {
+    let n: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(size), 0)::bigint FROM lfs_objects WHERE repo = $1",
+    )
+    .bind(repo.as_str())
+    .fetch_one(exec)
+    .await
+    .map_err(db)?;
+    stored(n, "lfs bytes")
 }
 
 fn branch_from(row: &PgRow) -> Result<Branch> {
@@ -1315,13 +1363,13 @@ impl MetadataStore for PgMetadataStore {
         cap: Option<StorageCap>,
         events: Option<LockEventBuilder<'_>>,
     ) -> Result<Vec<Revision>> {
-        if items.is_empty() {
+        let Some(first) = items.first() else {
             return Ok(Vec::new());
-        }
+        };
         let mut tx = self.pool.begin().await.map_err(db)?;
         let seq = next_commit(&mut tx, repo).await?;
         if branch == DEFAULT_BRANCH {
-            ensure_default_branch(&mut tx, repo, &items[0].revision.author, now).await?;
+            ensure_default_branch(&mut tx, repo, &first.revision.author, now).await?;
         }
         let head: Option<Option<String>> =
             sqlx::query_scalar("SELECT head FROM branches WHERE repo = $1 AND name = $2")
@@ -1515,9 +1563,12 @@ impl MetadataStore for PgMetadataStore {
             .flat_map(|c| c.items.iter().map(|i| i.path.as_str().to_string()))
             .collect();
         let known = commits.iter().take_while(|c| c.known).count();
-        let start = match known {
-            0 => commits[0].record.parents.first().copied(),
-            n => Some(commits[n - 1].record.id),
+        let last_known = known.checked_sub(1).and_then(|n| commits.get(n));
+        let start = match last_known {
+            Some(c) => Some(c.record.id),
+            None => commits
+                .first()
+                .and_then(|c| c.record.parents.first().copied()),
         };
         let mut at_branch: HashMap<String, i64> = match &start {
             Some(p) => pointers(&mut *tx, repo, p, Some(&paths))
@@ -1528,11 +1579,11 @@ impl MetadataStore for PgMetadataStore {
         };
         let mut out = Vec::new();
         let mut released = Vec::new();
-        if known > 0 {
+        if let Some(c) = last_known {
             sqlx::query("UPDATE branches SET head = $3 WHERE repo = $1 AND name = $2")
                 .bind(repo.as_str())
                 .bind(branch)
-                .bind(commits[known - 1].record.id.to_hex())
+                .bind(c.record.id.to_hex())
                 .execute(&mut *tx)
                 .await
                 .map_err(db)?;
@@ -1546,7 +1597,8 @@ impl MetadataStore for PgMetadataStore {
                 let item = ChangesetItem {
                     expected_head: at_branch
                         .get(revision.path.as_str())
-                        .map(|r| RevisionId(*r as u64)),
+                        .and_then(|r| u64::try_from(*r).ok())
+                        .map(RevisionId),
                     revision,
                     lock_holder: None,
                 };
@@ -1566,13 +1618,13 @@ impl MetadataStore for PgMetadataStore {
                 );
             }
             for r in &revs {
-                at_branch.insert(r.path.as_str().to_string(), r.id.0 as i64);
+                at_branch.insert(r.path.as_str().to_string(), column(r.id.0, "revision id")?);
                 if last_use.get(r.path.as_str()) == Some(&i) {
                     released.extend(delete_lock(&mut tx, repo, r.path.as_str()).await?);
                 }
             }
             for r in &c.adopted {
-                at_branch.insert(r.path.as_str().to_string(), r.id.0 as i64);
+                at_branch.insert(r.path.as_str().to_string(), column(r.id.0, "revision id")?);
             }
             let pointed: Vec<Revision> = c.adopted.iter().chain(&revs).cloned().collect();
             let draft = CommitDraft {
@@ -2002,7 +2054,7 @@ impl MetadataStore for PgMetadataStore {
         )
         .bind(repo.as_str())
         .bind(path.as_str())
-        .bind(id.0 as i64)
+        .bind(key(id.0))
         .fetch_optional(&self.pool)
         .await
         .map_err(db)?;
@@ -2048,7 +2100,7 @@ impl MetadataStore for PgMetadataStore {
         )
         .bind(repo.as_str())
         .bind(prefix)
-        .bind(limit as i64)
+        .bind(row_limit(limit))
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
@@ -2072,7 +2124,7 @@ impl MetadataStore for PgMetadataStore {
         .bind(tip.map(ObjectId::to_hex))
         .bind(repo.as_str())
         .bind(before.map(ObjectId::to_hex))
-        .bind(limit as i64)
+        .bind(row_limit(limit))
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
@@ -2115,7 +2167,7 @@ impl MetadataStore for PgMetadataStore {
         .bind(tip.map(ObjectId::to_hex))
         .bind(repo.as_str())
         .bind(before.map(ObjectId::to_hex))
-        .bind(limit as i64)
+        .bind(row_limit(limit))
         .bind(filter.exclude.as_ref().map(ObjectId::to_hex))
         .bind(filter.author.as_deref().map(str::to_lowercase))
         .bind(filter.since)
@@ -2179,8 +2231,8 @@ impl MetadataStore for PgMetadataStore {
         .bind(hex(tips))
         .bind(hex(haves))
         .bind(floor)
-        .bind(max_examined as i64)
-        .bind(limit as i64)
+        .bind(row_limit(max_examined))
+        .bind(row_limit(limit))
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
@@ -2222,7 +2274,8 @@ impl MetadataStore for PgMetadataStore {
         let Some((_, id)) = found.into_iter().next() else {
             return Ok(None);
         };
-        self.get_revision(repo, path, RevisionId(id as u64)).await
+        self.get_revision(repo, path, RevisionId(stored(id, "revision id")?))
+            .await
     }
 
     async fn commit_pointers(&self, repo: &RepoId, commit: &ObjectId) -> Result<Vec<Revision>> {
@@ -2258,7 +2311,7 @@ impl MetadataStore for PgMetadataStore {
         rows.iter()
             .map(|r| {
                 let id = object_id(&r.get::<String, _>("content"), "revision content")?;
-                Ok((id, r.get::<i64, _>("size") as u64))
+                Ok((id, stored(r.get::<i64, _>("size"), "size")?))
             })
             .collect()
     }
@@ -2320,7 +2373,7 @@ impl MetadataStore for PgMetadataStore {
         )
         .bind(repo.as_str())
         .bind(&object.oid)
-        .bind(object.size as i64)
+        .bind(column(object.size, "size")?)
         .bind(object.object.to_hex())
         .bind(object.created_at)
         .bind(object.created_by.as_str())
@@ -2332,24 +2385,26 @@ impl MetadataStore for PgMetadataStore {
         }
         if let Some(cap) = &cap {
             if let Some(max) = cap.max_bytes {
-                let total = (owner_stored(&mut tx, &cap.owner).await?
-                    + owner_lfs(&mut tx, &cap.owner).await?) as u64;
+                let total = owner_stored(&mut tx, &cap.owner)
+                    .await?
+                    .saturating_add(owner_lfs(&mut tx, &cap.owner).await?);
                 if total > max {
                     return Err(PynError::StorageLimitReached {
                         owner: cap.owner.to_string(),
                         limit: max,
-                        used: total - object.size,
+                        used: total.saturating_sub(object.size),
                     });
                 }
             }
             if let Some(max) = cap.repo_max_bytes {
-                let total =
-                    (repo_stored(&mut tx, repo).await? + repo_lfs(&mut *tx, repo).await?) as u64;
+                let total = repo_stored(&mut tx, repo)
+                    .await?
+                    .saturating_add(repo_lfs(&mut *tx, repo).await?);
                 if total > max {
                     return Err(PynError::RepoStorageLimitReached {
                         repository: cap.repository.clone(),
                         limit: max,
-                        used: total - object.size,
+                        used: total.saturating_sub(object.size),
                     });
                 }
             }
@@ -2370,7 +2425,7 @@ impl MetadataStore for PgMetadataStore {
         row.map(|row| {
             Ok(LfsObject {
                 oid: row.get("oid"),
-                size: row.get::<i64, _>("size") as u64,
+                size: stored(row.get::<i64, _>("size"), "size")?,
                 object: object_id(&row.get::<String, _>("object"), "lfs object")?,
                 created_at: row.get("created_at"),
                 created_by: UserId::new(row.get::<String, _>("created_by")),
@@ -2380,7 +2435,7 @@ impl MetadataStore for PgMetadataStore {
     }
 
     async fn lfs_bytes(&self, repo: &RepoId) -> Result<u64> {
-        Ok(repo_lfs(&self.pool, repo).await? as u64)
+        repo_lfs(&self.pool, repo).await
     }
 
     async fn tus_session(&self, repo: &RepoId, oid: &str) -> Result<Option<TusSession>> {
@@ -2511,7 +2566,9 @@ impl MetadataStore for PgMetadataStore {
         .fetch_one(&mut *tx)
         .await
         .map_err(db)?;
-        let used = (unreferenced(&mut *tx, repo).await? as u64).saturating_add(held as u64);
+        let used = unreferenced(&mut *tx, repo)
+            .await?
+            .saturating_add(stored(held, "reserved bytes")?);
         if used.saturating_add(bytes) > cap {
             return Err(PynError::StorageLimitReached {
                 owner: repo.to_string(),
@@ -2523,8 +2580,11 @@ impl MetadataStore for PgMetadataStore {
             "INSERT INTO upload_reservations (repo, bytes, expires_at) VALUES ($1, $2, $3) RETURNING id",
         )
         .bind(repo.as_str())
-        .bind(bytes.min(i64::MAX as u64) as i64)
-        .bind(now + chrono::Duration::seconds(ttl_secs))
+        .bind(i64::try_from(bytes).unwrap_or(i64::MAX))
+        .bind(pyn_core::clock::saturating_add(
+            now,
+            chrono::Duration::try_seconds(ttl_secs).unwrap_or(chrono::Duration::MAX),
+        ))
         .fetch_one(&mut *tx)
         .await
         .map_err(db)?;
@@ -2564,7 +2624,7 @@ impl MetadataStore for PgMetadataStore {
     }
 
     async fn unreferenced_bytes(&self, repo: &RepoId) -> Result<u64> {
-        Ok(unreferenced(&self.pool, repo).await? as u64)
+        unreferenced(&self.pool, repo).await
     }
 
     async fn get_tree(&self, repo: &RepoId, id: &ObjectId) -> Result<Option<Vec<u8>>> {
@@ -2617,7 +2677,7 @@ impl MetadataStore for PgMetadataStore {
         .bind(commit.to_hex())
         .bind(prefix)
         .bind(after.map(RepoPath::as_str))
-        .bind(limit.min(i64::MAX as usize) as i64)
+        .bind(row_limit(limit))
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
@@ -2643,7 +2703,7 @@ impl MetadataStore for PgMetadataStore {
         )))
         .bind(repo.as_str())
         .bind(after.map(RepoPath::as_str))
-        .bind(limit.min(i64::MAX as usize) as i64)
+        .bind(row_limit(limit))
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
@@ -2689,8 +2749,8 @@ impl MetadataStore for PgMetadataStore {
         .bind(within.map(ObjectId::to_hex))
         .bind(repo.as_str())
         .bind(path.as_str())
-        .bind(after.map_or(0, |a| a.0 as i64))
-        .bind(limit.min(i64::MAX as usize) as i64)
+        .bind(after.map_or(0, |a| key(a.0)))
+        .bind(row_limit(limit))
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
@@ -2732,8 +2792,8 @@ impl MetadataStore for PgMetadataStore {
         .bind(repo.as_str())
         .bind(before.map(|c| c.created_at))
         .bind(before.map(|c| c.path.as_str().to_string()))
-        .bind(before.map(|c| c.id.0 as i64))
-        .bind(rows_wanted as i64)
+        .bind(before.map(|c| key(c.id.0)))
+        .bind(row_limit(rows_wanted))
         .bind(filter.and_then(PathFilter::prefix))
         .bind(&by.authors)
         .bind(by.since)
@@ -2811,7 +2871,7 @@ impl MetadataStore for PgMetadataStore {
             .fetch_one(&mut *tx)
             .await
             .map_err(db)?;
-            if !taken && held as u64 >= limit {
+            if !taken && stored::<_, u64>(held, "owned repositories")? >= limit {
                 return Err(PynError::RepoLimitReached {
                     owner: repo.owner.to_string(),
                     limit,
@@ -2827,9 +2887,9 @@ impl MetadataStore for PgMetadataStore {
         .bind(repo.owner.as_str())
         .bind(&repo.name)
         .bind(repo.visibility.as_str())
-        .bind(repo.settings.lease_hours as i32)
-        .bind(repo.settings.max_locks.map(|n| n as i32))
-        .bind(repo.storage_cap.map(|n| n as i64))
+        .bind(column_i32(repo.settings.lease_hours, "lease hours")?)
+        .bind(repo.settings.max_locks.map(|n| column_i32(n, "max locks")).transpose()?)
+        .bind(repo.storage_cap.map(|n| column(n, "storage cap")).transpose()?)
         .bind(&repo.initial_policy)
         .bind(repo.created_at)
         .bind(&repo.about.description)
@@ -2839,7 +2899,7 @@ impl MetadataStore for PgMetadataStore {
         .bind(repo.fork_of.as_ref().map(RepoId::as_str))
         .bind(repo.about.icon.as_ref().map(|i| i.content.to_hex()))
         .bind(repo.about.icon.as_ref().map(|i| i.kind.media_type()))
-        .bind(repo.about.icon.as_ref().map(|i| i.size as i64))
+        .bind(repo.about.icon.as_ref().map(|i| column(i.size, "icon size")).transpose()?)
         .execute(&mut *tx)
         .await;
         match inserted {
@@ -2906,7 +2966,7 @@ impl MetadataStore for PgMetadataStore {
             return Err(PynError::RepoExists(fork.address()));
         }
         if let Some(limit) = limits.repositories
-            && row.get::<i64, _>("owned") as u64 >= limit
+            && stored::<_, u64>(row.get::<i64, _>("owned"), "owned")? >= limit
         {
             return Err(PynError::RepoLimitReached {
                 owner: owner.to_string(),
@@ -2914,21 +2974,22 @@ impl MetadataStore for PgMetadataStore {
             });
         }
         if let Some(limit) = limits.per_repository
-            && row.get::<i64, _>("forks") as u64 >= limit
+            && stored::<_, u64>(row.get::<i64, _>("forks"), "forks")? >= limit
         {
             let what = row.get("address");
             return Err(PynError::ForkLimitReached { what, limit });
         }
         if let Some(limit) = limits.per_owner
-            && row.get::<i64, _>("owned_forks") as u64 >= limit
+            && stored::<_, u64>(row.get::<i64, _>("owned_forks"), "owned_forks")? >= limit
         {
             let what = owner.to_string();
             return Err(PynError::ForkLimitReached { what, limit });
         }
         let used = match limits.storage_bytes {
             Some(_) => Some(
-                (owner_stored(&mut tx, &fork.owner).await?
-                    + owner_lfs(&mut tx, &fork.owner).await?) as u64,
+                owner_stored(&mut tx, &fork.owner)
+                    .await?
+                    .saturating_add(owner_lfs(&mut tx, &fork.owner).await?),
             ),
             None => None,
         };
@@ -2952,9 +3013,9 @@ impl MetadataStore for PgMetadataStore {
         .bind(owner)
         .bind(&fork.name)
         .bind(fork.visibility.as_str())
-        .bind(fork.settings.lease_hours as i32)
-        .bind(fork.settings.max_locks.map(|n| n as i32))
-        .bind(fork.storage_cap.map(|n| n as i64))
+        .bind(column_i32(fork.settings.lease_hours, "lease hours")?)
+        .bind(fork.settings.max_locks.map(|n| column_i32(n, "max locks")).transpose()?)
+        .bind(fork.storage_cap.map(|n| column(n, "storage cap")).transpose()?)
         .bind(&fork.initial_policy)
         .bind(fork.created_at)
         .bind(&fork.about.description)
@@ -3036,7 +3097,7 @@ impl MetadataStore for PgMetadataStore {
                 .map_err(db)?;
         }
         if let (Some(limit), Some(used)) = (limits.storage_bytes, used) {
-            let stored: i64 = sqlx::query_scalar(
+            let bytes: i64 = sqlx::query_scalar(
                 "SELECT COALESCE(SUM(size), 0)::bigint
                  FROM (SELECT DISTINCT content, size FROM revisions WHERE repo = $1) d",
             )
@@ -3044,8 +3105,9 @@ impl MetadataStore for PgMetadataStore {
             .fetch_one(&mut *tx)
             .await
             .map_err(db)?;
-            let needed = (stored + repo_lfs(&mut *tx, &fork.id).await?) as u64;
-            if used + needed > limit {
+            let needed = stored::<_, u64>(bytes, "stored bytes")?
+                .saturating_add(repo_lfs(&mut *tx, &fork.id).await?);
+            if used.saturating_add(needed) > limit {
                 return Err(PynError::ForkStorageLimitReached {
                     owner: owner.to_string(),
                     limit,
@@ -3082,7 +3144,7 @@ impl MetadataStore for PgMetadataStore {
             .map(|r| {
                 Ok((
                     object_id(r.get("content"), "content")?,
-                    r.get::<i64, _>("size") as u64,
+                    stored(r.get::<i64, _>("size"), "size")?,
                 ))
             })
             .collect()
@@ -3105,7 +3167,7 @@ impl MetadataStore for PgMetadataStore {
             .fetch_one(&self.pool)
             .await
             .map_err(db)?;
-        Ok(n as u64)
+        stored(n, "forks")
     }
 
     async fn find_repo(&self, owner: &UserId, name: &str) -> Result<Option<RepoRecord>> {
@@ -3188,7 +3250,7 @@ impl MetadataStore for PgMetadataStore {
         )
         .bind(after.map(|(o, _)| o.as_str()))
         .bind(after.map(|(_, n)| n))
-        .bind(limit as i64)
+        .bind(row_limit(limit))
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
@@ -3210,7 +3272,7 @@ impl MetadataStore for PgMetadataStore {
         .bind(after.map(|(o, _)| o.as_str()))
         .bind(after.map(|(_, n)| n))
         .bind(query)
-        .bind(limit as i64)
+        .bind(row_limit(limit))
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
@@ -3247,11 +3309,11 @@ impl MetadataStore for PgMetadataStore {
         .bind(id.as_str())
         .bind(update.name.as_deref())
         .bind(update.visibility.map(Visibility::as_str))
-        .bind(update.settings.map(|s| s.lease_hours as i32))
+        .bind(update.settings.map(|s| column_i32(s.lease_hours, "lease hours")).transpose()?)
         .bind(update.settings.is_some())
-        .bind(update.settings.and_then(|s| s.max_locks).map(|n| n as i32))
+        .bind(update.settings.and_then(|s| s.max_locks).map(|n| column_i32(n, "max locks")).transpose()?)
         .bind(update.storage_cap.is_some())
-        .bind(update.storage_cap.flatten().map(|n| n as i64))
+        .bind(update.storage_cap.flatten().map(|n| column(n, "storage cap")).transpose()?)
         .bind(update.description.is_some())
         .bind(update.description.clone().flatten())
         .bind(update.website.is_some())
@@ -3262,7 +3324,7 @@ impl MetadataStore for PgMetadataStore {
         .bind(update.icon.is_some())
         .bind(icon.map(|i| i.content.to_hex()))
         .bind(icon.map(|i| i.kind.media_type()))
-        .bind(icon.map(|i| i.size as i64))
+        .bind(icon.map(|i| column(i.size, "icon size")).transpose()?)
         .fetch_optional(&mut *tx)
         .await;
         match updated {
@@ -3309,10 +3371,10 @@ impl MetadataStore for PgMetadataStore {
         let stored_bytes = owner_stored(&mut tx, owner).await?;
         let lfs_bytes = owner_lfs(&mut tx, owner).await?;
         Ok(Usage {
-            repositories: repositories as u64,
+            repositories: stored(repositories, "repositories")?,
             members: None,
-            stored_bytes: stored_bytes as u64,
-            lfs_bytes: lfs_bytes as u64,
+            stored_bytes,
+            lfs_bytes,
         })
     }
 
@@ -3328,10 +3390,10 @@ impl MetadataStore for PgMetadataStore {
         .await
         .map_err(db)?;
         Ok(RepoUsage {
-            stored_bytes: row.get::<i64, _>("bytes") as u64,
-            lfs_bytes: repo_lfs(&self.pool, repo).await? as u64,
-            files: row.get::<i64, _>("files") as u64,
-            revisions: row.get::<i64, _>("revisions") as u64,
+            stored_bytes: stored(row.get::<i64, _>("bytes"), "bytes")?,
+            lfs_bytes: repo_lfs(&self.pool, repo).await?,
+            files: stored(row.get::<i64, _>("files"), "files")?,
+            revisions: stored(row.get::<i64, _>("revisions"), "revisions")?,
         })
     }
 
@@ -3360,27 +3422,31 @@ impl MetadataStore for PgMetadataStore {
              ORDER BY bytes DESC, p.path COLLATE \"C\" LIMIT $2",
         )
         .bind(repo.as_str())
-        .bind(BREAKDOWN_PATHS as i64)
+        .bind(row_limit(BREAKDOWN_PATHS))
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
         Ok(RepoBreakdown::new(
             folders
                 .iter()
-                .map(|r| FolderUsage {
-                    folder: r.get("folder"),
-                    stored_bytes: r.get::<i64, _>("bytes") as u64,
-                    files: r.get::<i64, _>("files") as u64,
+                .map(|r| {
+                    Ok(FolderUsage {
+                        folder: r.get("folder"),
+                        stored_bytes: stored(r.get::<i64, _>("bytes"), "bytes")?,
+                        files: stored(r.get::<i64, _>("files"), "files")?,
+                    })
                 })
-                .collect(),
+                .collect::<Result<_>>()?,
             paths
                 .iter()
-                .map(|r| PathUsage {
-                    path: r.get("path"),
-                    stored_bytes: r.get::<i64, _>("bytes") as u64,
-                    revisions: r.get::<i64, _>("revs") as u64,
+                .map(|r| {
+                    Ok(PathUsage {
+                        path: r.get("path"),
+                        stored_bytes: stored(r.get::<i64, _>("bytes"), "bytes")?,
+                        revisions: stored(r.get::<i64, _>("revs"), "revs")?,
+                    })
                 })
-                .collect(),
+                .collect::<Result<_>>()?,
         ))
     }
 
@@ -3728,7 +3794,7 @@ mod tests {
                                       committer_name, committer_email, committer_offset, created_at, authored_at, message, signature, parents)
                  VALUES ('r', $1, $2, $3, $4, 'alice', 'alice@pyn.invalid', $5, 'alice', 'alice@pyn.invalid', $5, to_timestamp(1700000000), to_timestamp(1700000000), $6, $7, $8)",
             )
-            .bind(seq as i64 + 1)
+            .bind(i64::try_from(seq).unwrap() + 1)
             .bind(id.to_hex())
             .bind(parents.first().map(ObjectId::to_hex))
             .bind(hex('a').to_hex())
@@ -4230,7 +4296,10 @@ mod tests {
             .fetch_one(&store.pool)
             .await
             .unwrap();
-        assert_eq!(counts::backfill(&store.pool).await.unwrap(), total as u64);
+        assert_eq!(
+            counts::backfill(&store.pool).await.unwrap(),
+            u64::try_from(total).unwrap()
+        );
         assert_eq!((uncounted().await, read().await), (0, stored.clone()));
         assert_eq!(
             counts::backfill(&store.pool).await.unwrap(),

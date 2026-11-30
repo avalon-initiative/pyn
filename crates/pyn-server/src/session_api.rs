@@ -52,7 +52,7 @@ pub(crate) fn set_cookie(value: &str, max_age_secs: i64, secure: bool) -> Header
         "{}={value}; Path=/; Max-Age={max_age_secs}; HttpOnly; SameSite=Lax{secure}",
         api::SESSION_COOKIE
     );
-    HeaderValue::from_str(&cookie).expect("cookie is ASCII")
+    crate::content_type::ascii_header(&cookie)
 }
 
 fn info(session: &SessionRecord, password_change_required: bool) -> api::SessionInfo {

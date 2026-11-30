@@ -219,7 +219,7 @@ fn parse<T: DeserializeOwned + Default>(body: &Bytes) -> Result<T, LfsError> {
 /// A stable id: the same path always has the same id.
 fn lock_id(path: &RepoPath) -> String {
     let digest = Sha256::digest([b"pyn-lfs-lock\0", path.as_str().as_bytes()].concat());
-    hex::encode(&digest[..16])
+    hex::encode(digest.iter().take(16).copied().collect::<Vec<u8>>())
 }
 
 fn lfs_lock(l: &Lock) -> LfsLock {
@@ -260,8 +260,12 @@ fn page(
         .filter(|&n| n > 0)
         .unwrap_or(DEFAULT_LIMIT)
         .min(MAX_LIMIT);
-    let next = (locks.len() > limit).then(|| encode_cursor(&locks[limit - 1].path));
+    let more = locks.len() > limit;
     locks.truncate(limit);
+    let next = locks
+        .last()
+        .filter(|_| more)
+        .map(|l| encode_cursor(&l.path));
     Ok((locks, next))
 }
 
@@ -724,7 +728,7 @@ pub(crate) async fn download(
     );
     h.insert(
         axum::http::header::CONTENT_LENGTH,
-        HeaderValue::from(found.range.end - found.range.start),
+        HeaderValue::from(found.range.end.saturating_sub(found.range.start)),
     );
     if range.is_some() {
         *res.status_mut() = StatusCode::PARTIAL_CONTENT;
@@ -736,7 +740,7 @@ pub(crate) async fn download(
         );
         res.headers_mut().insert(
             axum::http::header::CONTENT_RANGE,
-            HeaderValue::from_str(&content_range).expect("ASCII"),
+            crate::content_type::ascii_header(&content_range),
         );
     }
     Ok(res)

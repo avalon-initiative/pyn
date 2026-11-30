@@ -80,6 +80,29 @@ fn every_problem_is_reported_not_only_the_first() {
 }
 
 #[test]
+fn day_settings_outside_their_range_are_problems_not_a_panic() {
+    let output = check(&[
+        ("PYN_ORG_INVITATION_DAYS", "200000000000"),
+        ("PYN_SESSION_DAYS", "-1"),
+        ("PYN_SESSION_REMEMBER_DAYS", "36501"),
+        ("PYN_ACCOUNT_DELETION_WINDOW_DAYS", "9223372036854775807"),
+        ("PYN_DISABLED_ACCOUNT_RETENTION_DAYS", "-5"),
+    ]);
+    assert_eq!(output.status.code(), Some(1), "{}", out(&output));
+    let found = problems(&output);
+    assert_eq!(found.len(), 5, "{found:?}");
+    assert!(found.iter().all(|l| l.contains("from ")), "{found:?}");
+
+    let longest = [
+        ("PYN_ORG_INVITATION_DAYS", "36500"),
+        ("PYN_SESSION_DAYS", "36500"),
+        ("PYN_ACCOUNT_DELETION_WINDOW_DAYS", "0"),
+    ];
+    let output = check(&longest);
+    assert!(output.status.success(), "{}", out(&output));
+}
+
+#[test]
 fn the_messages_match_the_real_start() {
     let env = [("PYN_TRUSTED_PROXIES", "3")];
     let output = check(&env);

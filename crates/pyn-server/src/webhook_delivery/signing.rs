@@ -3,6 +3,7 @@ use sha2::Sha256;
 
 type HmacSha256 = Hmac<Sha256>;
 
+#[allow(clippy::expect_used, reason = "HMAC accepts a key of any length")]
 fn tag(key: &[u8], timestamp: i64, body: &[u8]) -> String {
     let mut mac = <HmacSha256 as KeyInit>::new_from_slice(key).expect("HMAC takes any key length");
     mac.update(timestamp.to_string().as_bytes());

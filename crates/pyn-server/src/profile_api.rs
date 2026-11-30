@@ -52,9 +52,12 @@ pub(crate) fn profile_dto(user: &UserId, profile: Profile, own: bool) -> api::Pr
         location: f.location,
         company: f.company,
         links: f.links,
-        avatar_url: profile
-            .avatar
-            .map(|a| format!("/v1/users/{user}/avatar?v={}", &a.content.to_hex()[..16])),
+        avatar_url: profile.avatar.map(|a| {
+            format!(
+                "/v1/users/{user}/avatar?v={}",
+                crate::content_type::short_hex(&a.content)
+            )
+        }),
         visibility,
     }
 }
@@ -310,7 +313,7 @@ pub(crate) fn avatar_response(headers: &HeaderMap, avatar: &Avatar, bytes: Vec<u
     };
     let h = res.headers_mut();
     h.insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    h.insert(ETAG, HeaderValue::from_str(&etag).expect("hex"));
+    h.insert(ETAG, crate::content_type::ascii_header(&etag));
     h.insert(
         "x-content-type-options",
         HeaderValue::from_static("nosniff"),
@@ -334,7 +337,12 @@ fn org_profile_dto(org: &UserId, p: OrgProfile) -> api::OrgProfile {
 
 /// The avatar address of an organization, carrying the start of the image's hash.
 pub(crate) fn org_avatar_url(org: &UserId, avatar: Option<&Avatar>) -> Option<String> {
-    avatar.map(|a| format!("/v1/orgs/{org}/avatar?v={}", &a.content.to_hex()[..16]))
+    avatar.map(|a| {
+        format!(
+            "/v1/orgs/{org}/avatar?v={}",
+            crate::content_type::short_hex(&a.content)
+        )
+    })
 }
 
 #[utoipa::path(get, path = "/v1/orgs/{org}/profile",

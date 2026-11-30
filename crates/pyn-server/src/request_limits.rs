@@ -124,8 +124,10 @@ async fn limit(State(shared): State<Arc<Shared>>, request: Request, next: Next) 
                     None => Some(wait.await),
                 };
                 match permit {
-                    Some(permit) => Some(permit.expect("the semaphore is never closed")),
-                    None => return refusal("server_busy", "the server is busy; retry shortly"),
+                    Some(Ok(permit)) => Some(permit),
+                    Some(Err(_)) | None => {
+                        return refusal("server_busy", "the server is busy; retry shortly");
+                    }
                 }
             } else {
                 None

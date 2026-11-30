@@ -389,7 +389,13 @@ impl PgMetadataStore {
         let mut out = vec![None; authors.len()];
         for r in rows {
             let ord: i64 = r.get("ord");
-            out[(ord - 1) as usize] = r.get::<Option<String>, _>("current").map(UserId::new);
+            let slot = usize::try_from(ord - 1)
+                .ok()
+                .and_then(|i| out.get_mut(i))
+                .ok_or_else(|| {
+                    pyn_core::PynError::Storage(format!("rename lookup ordinal {ord}"))
+                })?;
+            *slot = r.get::<Option<String>, _>("current").map(UserId::new);
         }
         Ok(out)
     }

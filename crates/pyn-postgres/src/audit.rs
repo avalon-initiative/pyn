@@ -9,6 +9,7 @@ use pyn_core::{
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
+use crate::num::row_limit;
 use crate::{PgMetadataStore, db};
 
 #[async_trait]
@@ -76,7 +77,7 @@ impl AuditStore for PgMetadataStore {
         .bind(query.actor.as_ref().map(UserId::as_str))
         .bind(query.action.map(AuditAction::as_str))
         .bind(query.before)
-        .bind(query.limit as i64)
+        .bind(row_limit(query.limit))
         .bind(query.actions.iter().map(|a| a.as_str()).collect::<Vec<_>>())
         .fetch_all(&self.pool)
         .await
@@ -108,7 +109,7 @@ impl AuditStore for PgMetadataStore {
         .bind(query.actor.as_ref().map(UserId::as_str))
         .bind(query.action.map(AuditAction::as_str))
         .bind(query.before)
-        .bind(query.limit as i64)
+        .bind(row_limit(query.limit))
         .bind(query.actions.iter().map(|a| a.as_str()).collect::<Vec<_>>())
         .fetch_all(&self.pool)
         .await

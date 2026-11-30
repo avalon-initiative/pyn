@@ -7,6 +7,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use pyn_core::Clock;
+use pyn_core::sync::Locked;
 use pyn_proto as api;
 use semver::Version;
 use serde::Deserialize;
@@ -139,7 +140,7 @@ impl UpdateChecker {
 
     /// The cached answer; never touches the network.
     pub fn status(&self) -> api::UpdateStatus {
-        let cache = self.cache.lock().unwrap();
+        let cache = self.cache.locked();
         let latest = cache.latest.as_ref();
         api::UpdateStatus {
             enabled: true,
@@ -158,14 +159,17 @@ impl UpdateChecker {
         let _one_at_a_time = self.refreshing.lock().await;
         let now = self.clock.now();
         {
-            let cache = self.cache.lock().unwrap();
+            let cache = self.cache.locked();
             let wait = if cache.failed { RETRY_AFTER } else { TTL };
-            if cache.attempted_at.is_some_and(|at| now < at + wait) {
+            if cache
+                .attempted_at
+                .is_some_and(|at| now < pyn_core::clock::saturating_add(at, wait))
+            {
                 return false;
             }
         }
         let found = self.source.releases().await;
-        let mut cache = self.cache.lock().unwrap();
+        let mut cache = self.cache.locked();
         cache.attempted_at = Some(now);
         match found {
             Ok(releases) => {
@@ -220,7 +224,7 @@ impl FakeReleaseSource {
     }
 
     pub fn set(&self, answer: Result<Vec<Release>, String>) {
-        *self.answer.lock().unwrap() = answer;
+        *self.answer.locked() = answer;
     }
 
     pub fn calls(&self) -> usize {
@@ -232,6 +236,6 @@ impl FakeReleaseSource {
 impl ReleaseSource for FakeReleaseSource {
     async fn releases(&self) -> Result<Vec<Release>, String> {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        self.answer.lock().unwrap().clone()
+        self.answer.locked().clone()
     }
 }

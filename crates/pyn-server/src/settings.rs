@@ -111,14 +111,21 @@ pub fn number<T: std::str::FromStr>(name: &str, default: T) -> Result<T, String>
     }
 }
 
-/// A whole number of days, 0 or more.
-fn day_count(name: &str, default: i64) -> Result<i64, String> {
-    match var(name) {
-        Some(v) => {
-            i64::try_from(whole_number(name, &v)?).map_err(|_| format!("{name} is too large"))
-        }
-        None => Ok(default),
-    }
+/// The most days a lifetime or retention setting takes: 100 years.
+const MAX_DAYS: u64 = 36_500;
+
+/// A whole number of days from `min` to `MAX_DAYS`.
+fn day_count(name: &str, default: i64, min: u64) -> Result<i64, String> {
+    var(name).map_or(Ok(default), |v| day_value(name, &v, min))
+}
+
+fn day_value(name: &str, value: &str, min: u64) -> Result<i64, String> {
+    let days = value
+        .parse::<u64>()
+        .ok()
+        .filter(|d| (min..=MAX_DAYS).contains(d));
+    days.and_then(|d| i64::try_from(d).ok())
+        .ok_or_else(|| format!("{name} must be a whole number of days from {min} to {MAX_DAYS}"))
 }
 
 /// A limit that stays unset, meaning unlimited, unless the variable is present.
@@ -145,7 +152,9 @@ fn seconds(name: &str, default: Option<Duration>) -> Result<Option<Duration>, St
 
 fn max_expensive(default: usize) -> Result<usize, String> {
     let value = match var("PYN_MAX_CONCURRENT_EXPENSIVE") {
-        Some(v) => whole_number("PYN_MAX_CONCURRENT_EXPENSIVE", &v)? as usize,
+        Some(v) => {
+            usize::try_from(whole_number("PYN_MAX_CONCURRENT_EXPENSIVE", &v)?).unwrap_or(usize::MAX)
+        }
         None => default,
     };
     if value < 1 {
@@ -225,7 +234,7 @@ pub fn trusted_proxies_value(trust_forwarded: bool, value: Option<&str>) -> Resu
     if !(1..=16).contains(&hops) {
         return Err(format!("{NAME} must be a whole number from 1 to 16"));
     }
-    Ok(hops as usize)
+    usize::try_from(hops).map_err(|_| format!("{NAME} must be a whole number from 1 to 16"))
 }
 
 /// A listen address needs a host and a port number; whether it can be bound is only known at bind time.
@@ -437,8 +446,10 @@ impl Settings {
                 "PYN_MAX_UPLOADS_PER_USER and PYN_MAX_UPLOADS must be at least 1",
             );
         }
-        let branch_stale_days = match optional_number("PYN_BRANCH_STALE_DAYS") {
-            Ok(Some(days)) if days >= 1 && days <= u64::from(u32::MAX) => days as u32,
+        let stale = optional_number("PYN_BRANCH_STALE_DAYS")
+            .map(|d| d.map(|d| u32::try_from(d).ok().filter(|&d| d >= 1)));
+        let branch_stale_days = match stale {
+            Ok(Some(Some(days))) => days,
             Ok(None) => DEFAULT_BRANCH_STALE_DAYS,
             Ok(Some(_)) => {
                 c.fail(
@@ -728,12 +739,16 @@ impl Settings {
         let org_member_add = parsed!("PYN_ORG_MEMBER_ADD", defaults.org_member_add);
         let session_days = c.or_default(
             "PYN_SESSION_DAYS",
-            number("PYN_SESSION_DAYS", defaults.session_days),
+            day_count("PYN_SESSION_DAYS", defaults.session_days, 1),
             defaults.session_days,
         );
         let session_remember_days = c.or_default(
             "PYN_SESSION_REMEMBER_DAYS",
-            number("PYN_SESSION_REMEMBER_DAYS", defaults.session_remember_days),
+            day_count(
+                "PYN_SESSION_REMEMBER_DAYS",
+                defaults.session_remember_days,
+                1,
+            ),
             defaults.session_remember_days,
         );
         let mut rate =
@@ -766,29 +781,14 @@ impl Settings {
                 .unwrap_or_default(),
             None => Vec::new(),
         };
-        let invitation = match optional_number("PYN_ORG_INVITATION_DAYS") {
-            Ok(Some(0)) => {
-                c.fail(
+        let invitation = match var("PYN_ORG_INVITATION_DAYS") {
+            Some(v) => c
+                .take(
                     "PYN_ORG_INVITATION_DAYS",
-                    "PYN_ORG_INVITATION_DAYS must be at least 1",
-                );
-                defaults.org_invitation_ttl
-            }
-            Ok(Some(days)) => match i64::try_from(days) {
-                Ok(days) => chrono::Duration::days(days),
-                Err(_) => {
-                    c.fail(
-                        "PYN_ORG_INVITATION_DAYS",
-                        "PYN_ORG_INVITATION_DAYS is too large",
-                    );
-                    defaults.org_invitation_ttl
-                }
-            },
-            Ok(None) => defaults.org_invitation_ttl,
-            Err(e) => {
-                c.fail("PYN_ORG_INVITATION_DAYS", e);
-                defaults.org_invitation_ttl
-            }
+                    day_value("PYN_ORG_INVITATION_DAYS", &v, 1),
+                )
+                .map_or(defaults.org_invitation_ttl, pyn_core::clock::days),
+            None => defaults.org_invitation_ttl,
         };
         let default_limits = Limits {
             repositories: c.or(
@@ -833,6 +833,7 @@ impl Settings {
                 day_count(
                     "PYN_ACCOUNT_DELETION_WINDOW_DAYS",
                     defaults.deletion_window_days,
+                    0,
                 ),
                 defaults.deletion_window_days,
             ),
@@ -841,6 +842,7 @@ impl Settings {
                 day_count(
                     "PYN_DISABLED_ACCOUNT_RETENTION_DAYS",
                     defaults.disabled_retention_days,
+                    0,
                 ),
                 defaults.disabled_retention_days,
             ),
@@ -869,6 +871,16 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_day_count_is_bounded_and_never_negative() {
+        assert_eq!(day_value("X", "0", 0), Ok(0));
+        assert_eq!(day_value("X", "36500", 1), Ok(36_500));
+        for bad in ["0", "-1", "36501", "200000000000", "1.5", ""] {
+            let err = day_value("PYN_SESSION_DAYS", bad, 1).unwrap_err();
+            assert!(err.starts_with("PYN_SESSION_DAYS must be"), "{bad}: {err}");
+        }
+    }
 
     #[test]
     fn a_whole_number_parses_including_zero() {

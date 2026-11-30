@@ -9,6 +9,7 @@ use pyn_core::{NewSecret, PynError, Result, UserId};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
+use crate::num::{column_i32, stored};
 use crate::{PgMetadataStore, db};
 
 const FACTOR: &str =
@@ -33,21 +34,21 @@ fn factor_from(row: &PgRow) -> Result<FactorRecord> {
 
 const PASSKEY: &str = "id, user_id, name, credential_id, public_key, user_handle, sign_count, transports, backup_eligible, backup_state, created_at, last_used_at";
 
-fn passkey_from(row: &PgRow) -> PasskeyRecord {
-    PasskeyRecord {
+fn passkey_from(row: &PgRow) -> Result<PasskeyRecord> {
+    Ok(PasskeyRecord {
         id: row.get("id"),
         user: UserId::new(row.get::<String, _>("user_id")),
         name: row.get("name"),
         credential_id: row.get("credential_id"),
         public_key: row.get("public_key"),
         user_handle: row.get("user_handle"),
-        sign_count: row.get::<i64, _>("sign_count") as u32,
+        sign_count: stored(row.get::<i64, _>("sign_count"), "sign_count")?,
         transports: row.get("transports"),
         backup_eligible: row.get("backup_eligible"),
         backup_state: row.get("backup_state"),
         created_at: row.get("created_at"),
         last_used_at: row.get("last_used_at"),
-    }
+    })
 }
 
 /// Whether the account still holds a confirmed factor or a passkey.
@@ -68,7 +69,7 @@ async fn second_factor_left(
 fn policy_from(since: DateTime<Utc>, grace_days: i32) -> TwoFactorPolicy {
     TwoFactorPolicy {
         since,
-        grace_days: grace_days.max(0) as u32,
+        grace_days: grace_days.max(0).unsigned_abs(),
     }
 }
 
@@ -88,7 +89,11 @@ impl PgMetadataStore {
             "UPDATE server_settings SET two_factor_since = $1, two_factor_grace_days = $2",
         )
         .bind(policy.map(|p| p.since))
-        .bind(policy.map(|p| p.grace_days as i32))
+        .bind(
+            policy
+                .map(|p| column_i32(p.grace_days, "grace days"))
+                .transpose()?,
+        )
         .execute(&self.pool)
         .await
         .map_err(db)?;
@@ -124,7 +129,7 @@ impl PgMetadataStore {
             )
             .bind(org.as_str())
             .bind(p.since)
-            .bind(p.grace_days as i32)
+            .bind(column_i32(p.grace_days, "grace days")?)
             .execute(&mut *tx)
             .await
             .map_err(db)?,
@@ -292,7 +297,7 @@ impl PgMetadataStore {
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
-        Ok(rows.iter().map(passkey_from).collect())
+        rows.iter().map(passkey_from).collect()
     }
 
     pub(crate) async fn passkey_by_credential_row(
@@ -306,7 +311,7 @@ impl PgMetadataStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(db)?;
-        Ok(row.as_ref().map(passkey_from))
+        row.as_ref().map(passkey_from).transpose()
     }
 
     pub(crate) async fn create_passkey_row(&self, p: &PasskeyRecord) -> Result<bool> {
@@ -528,7 +533,7 @@ impl PgMetadataStore {
         .fetch_one(&self.pool)
         .await
         .map_err(db)?;
-        Ok(n as usize)
+        stored(n, "recovery codes")
     }
 
     pub(crate) async fn count_attempt_row(
@@ -552,7 +557,7 @@ impl PgMetadataStore {
         .await
         .map_err(db)?;
         let state = AttemptState {
-            attempts: row.get::<i32, _>("attempts") as u32,
+            attempts: stored(row.get::<i32, _>("attempts"), "attempts")?,
             locked_until: row.get("locked_until"),
             last_at: row.get("last_at"),
         };
@@ -561,7 +566,7 @@ impl PgMetadataStore {
             "UPDATE factor_attempts SET attempts = $2, locked_until = $3, last_at = $4 WHERE user_id = $1",
         )
         .bind(user.as_str())
-        .bind(next.attempts as i32)
+        .bind(column_i32(next.attempts, "attempts")?)
         .bind(next.locked_until)
         .bind(next.last_at)
         .execute(&mut *tx)
@@ -625,7 +630,7 @@ impl PgMetadataStore {
         .map_err(db)?;
         forget(&mut tx, user).await?;
         tx.commit().await.map_err(db)?;
-        Ok(confirmed as usize)
+        stored(confirmed, "second factors")
     }
 
     pub(crate) async fn reseal_seed_rows(

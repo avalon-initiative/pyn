@@ -6,6 +6,7 @@ use pyn_core::{
 use sqlx::{PgPool, Row};
 use std::str::FromStr;
 
+use crate::num::key;
 use crate::{REVISION_COLUMNS, db, revision_from};
 
 // Arbitrary constant: concurrent starts take turns instead of hashing the same rows twice.
@@ -47,7 +48,7 @@ pub(crate) async fn backfill(pool: &PgPool) -> Result<()> {
                 )
                 .bind(&repo)
                 .bind(&path)
-                .bind(rev.id.0 as i64)
+                .bind(key(rev.id.0))
                 .bind(rev.hash.as_str())
                 .bind(rev.previous.as_ref().map(RevisionHash::as_str))
                 .execute(&mut *tx)

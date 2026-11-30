@@ -5,7 +5,7 @@ use pyn_core::pull::PullRequest;
 use pyn_core::repositories::OpenRepo;
 use pyn_core::review::{Review, ReviewRequest, ReviewRule, ReviewState, Side, ThreadComment};
 use pyn_core::service::{LineComment, ReviewBlock, SubmitReview, ThreadView};
-use pyn_core::{RepoPath, UserId};
+use pyn_core::{PynError, RepoPath, UserId};
 use pyn_proto as api;
 
 use crate::caller::{RepoCaller, RepoReader};
@@ -252,7 +252,9 @@ pub(crate) async fn submit_review(
     };
     let review = repo.service.submit_review(&who_, number, request).await?;
     let mut out = reviews_dto(&s, &repo, number, std::slice::from_ref(&review)).await?;
-    Ok(Json(out.remove(0)))
+    out.pop()
+        .map(Json)
+        .ok_or_else(|| PynError::ReviewNotFound(review.id).into())
 }
 
 #[utoipa::path(post, path = "/v1/repos/{owner}/{name}/pulls/{number}/reviews/{review}/dismiss",
@@ -279,7 +281,9 @@ pub(crate) async fn dismiss_review(
         .dismiss_review(&who_, number, id, &req.message)
         .await?;
     let mut out = reviews_dto(&s, &repo, number, std::slice::from_ref(&review)).await?;
-    Ok(Json(out.remove(0)))
+    out.pop()
+        .map(Json)
+        .ok_or_else(|| PynError::ReviewNotFound(review.id).into())
 }
 
 #[utoipa::path(get, path = "/v1/repos/{owner}/{name}/pulls/{number}/threads",
@@ -325,7 +329,9 @@ pub(crate) async fn create_thread(
         .comment_line(&who_, number, line_comment(req.comment)?, commit)
         .await?;
     let mut out = threads_dto(&s, std::slice::from_ref(&view)).await?;
-    Ok(Json(out.remove(0)))
+    out.pop()
+        .map(Json)
+        .ok_or_else(|| PynError::ReviewThreadNotFound(view.thread.id).into())
 }
 
 #[utoipa::path(post, path = "/v1/repos/{owner}/{name}/pulls/{number}/threads/{thread}/replies",
@@ -368,7 +374,9 @@ async fn set_resolved(
         .resolve_thread(&caller.principal, number, thread, resolved)
         .await?;
     let mut out = threads_dto(s, std::slice::from_ref(&view)).await?;
-    Ok(Json(out.remove(0)))
+    out.pop()
+        .map(Json)
+        .ok_or_else(|| PynError::ReviewThreadNotFound(view.thread.id).into())
 }
 
 #[utoipa::path(post, path = "/v1/repos/{owner}/{name}/pulls/{number}/threads/{thread}/resolve",

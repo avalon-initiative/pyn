@@ -51,10 +51,12 @@ pub(crate) async fn my_activity(
         limit: limit + 1,
     };
     let mut found = s.repos.activity(&who, &query).await?;
-    let next_before = (found.len() > limit).then(|| {
+    let next_before = if found.len() > limit {
         found.truncate(limit);
-        found[limit - 1].event.id
-    });
+        found.last().map(|e| e.event.id)
+    } else {
+        None
+    };
     let mut entries: Vec<_> = found
         .into_iter()
         .map(|a| {

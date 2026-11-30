@@ -15,7 +15,7 @@ pub fn normalize(url: &str, bare: bool) -> Option<String> {
         _ => return None,
     };
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let (authority, tail) = rest.split_at(end);
+    let (authority, tail) = rest.split_at_checked(end)?;
     if bare && !(tail.is_empty() || tail == "/") {
         return None;
     }
@@ -23,8 +23,8 @@ pub fn normalize(url: &str, bare: bool) -> Option<String> {
     if authority.is_empty() || authority.contains(['@', ' ']) {
         return None;
     }
-    let (host, port) = match authority.rfind(':') {
-        Some(i) if !authority[i..].contains(']') => (&authority[..i], &authority[i + 1..]),
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) if !port.contains(']') => (host, port),
         _ => (authority.as_str(), ""),
     };
     if host.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {

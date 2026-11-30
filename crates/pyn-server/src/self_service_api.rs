@@ -287,7 +287,10 @@ pub(crate) async fn identities(
             })
         }))
         .collect();
-    Ok(users.iter().map(|u| known[u].clone()).collect())
+    Ok(users
+        .iter()
+        .map(|u| known.get(u).cloned().flatten())
+        .collect())
 }
 
 /// Fills the public identity of every item's account.

@@ -135,19 +135,17 @@ fn owned_elsewhere(name: &str) -> bool {
 /// Edit distance between two names, counting insertions, deletions and substitutions.
 pub fn distance(a: &str, b: &str) -> usize {
     let (a, b) = (a.as_bytes(), b.as_bytes());
-    let mut row: Vec<usize> = (0..=b.len()).collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
     for (i, &x) in a.iter().enumerate() {
-        let mut diagonal = row[0];
-        row[0] = i + 1;
-        for (j, &y) in b.iter().enumerate() {
-            let above = row[j + 1];
-            row[j + 1] = (diagonal + usize::from(x != y))
-                .min(above + 1)
-                .min(row[j] + 1);
-            diagonal = above;
+        let mut next = Vec::with_capacity(prev.len());
+        next.push(i + 1);
+        for (&y, (&diagonal, &above)) in b.iter().zip(prev.iter().zip(prev.iter().skip(1))) {
+            let left = next.last().map_or(usize::MAX, |l| l + 1);
+            next.push((diagonal + usize::from(x != y)).min(above + 1).min(left));
         }
+        prev = next;
     }
-    row[b.len()]
+    prev.last().copied().unwrap_or_default()
 }
 
 /// The nearest setting within an edit distance of 2.

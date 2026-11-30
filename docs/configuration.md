@@ -25,7 +25,7 @@ keep needs at least `PYN_DATABASE_URL` and either `PYN_DATA_DIR` or an S3 bucket
 | `PYN_REGISTRATION` | `invite` (default), `open` or `closed`: how people create accounts; the choice made in first-run setup replaces it |
 | `PYN_ORG_CREATION` | `anyone` (default) or `admins`: who may create organizations; `admins` limits it to server administrators |
 | `PYN_ORG_MEMBER_ADD` | `invite` (default) or `direct`: how adding an organization member works. `invite` creates a pending [invitation](concepts/repositories.md#invitations) the user accepts or declines; `direct` lets a server administrator who owns the organization add without consent (everyone else still invites) |
-| `PYN_ORG_INVITATION_DAYS` | Days an organization invitation stays open, default 30; at least 1 |
+| `PYN_ORG_INVITATION_DAYS` | Days an organization invitation stays open, default 30; 1 to 36500 |
 | `PYN_MAX_LOCKS_ALLOWED_PER_USER` | How many locks one user may hold in a repository, default 5; a repository setting or its `pyn.toml` can override it |
 | `PYN_DEFAULT_MAX_REPOSITORIES`, `PYN_DEFAULT_MAX_ORG_MEMBERS`, `PYN_DEFAULT_MAX_STORAGE_BYTES` | Optional defaults for per-owner [limits](concepts/limits.md); unset (the norm for a self-hosted server) means unlimited |
 | `PYN_MAX_UNREFERENCED_UPLOAD_BYTES` | Most bytes one repository may hold in uploads no revision names yet, a whole number of bytes, default 34359738368 (32 GiB); `0` refuses every non-empty upload; an invalid value stops the server at start, and the effective value is logged. See [limits](concepts/limits.md#unreferenced-uploads) |
@@ -67,10 +67,10 @@ keep needs at least `PYN_DATABASE_URL` and either `PYN_DATA_DIR` or an S3 bucket
 | `PYN_TRUST_FORWARDED_FOR` | `true` takes the client address from `X-Forwarded-For` (the last entry, or the one `PYN_TRUSTED_PROXIES` positions from the right), for rate limits and service credential source restrictions; only behind a proxy that sets it; also trusts `X-Forwarded-Host` and `X-Forwarded-Proto` for the [LFS](concepts/lfs.md) URLs |
 | `PYN_TRUSTED_PROXIES` | How many proxies append to `X-Forwarded-For` in front of the server, a whole number from 1 to 16, default 1. The client is the entry that many positions from the right (1 is the last entry); when the header has fewer entries, or that entry is empty, the connection's peer is used. Several header lines count as one list in order. Only with `PYN_TRUST_FORWARDED_FOR=true`: set without it, the server stops at start. See [deployment](deployment.md#public-address-and-client-addresses-per-layout) |
 | `PYN_PASSWORD_HASHES` | Most password hashes at once, default the number of CPUs |
-| `PYN_SESSION_DAYS` | How long a `pyn login` lasts, default 30 |
-| `PYN_SESSION_REMEMBER_DAYS` | How long a web session lasts when the person chose "stay signed in", default 90; never shorter than `PYN_SESSION_DAYS` (a smaller value is raised to it). See [access](concepts/access.md#web-sessions) |
-| `PYN_ACCOUNT_DELETION_WINDOW_DAYS` | Days a self-service (or scheduled) [account deletion](concepts/access.md#deleting-an-account) can be undone, default 30; `0` purges at the next pass; administrators read the effective value at `GET /v1/admin/settings` |
-| `PYN_DISABLED_ACCOUNT_RETENTION_DAYS` | Days a disabled account is kept before the server deletes it, default 90; `0` turns automatic deletion off; administrators read the effective value at `GET /v1/admin/settings` |
+| `PYN_SESSION_DAYS` | Days a `pyn login` lasts, default 30; 1 to 36500 |
+| `PYN_SESSION_REMEMBER_DAYS` | Days a web session lasts when the person chose "stay signed in", default 90, 1 to 36500; never shorter than `PYN_SESSION_DAYS` (a smaller value is raised to it). See [access](concepts/access.md#web-sessions) |
+| `PYN_ACCOUNT_DELETION_WINDOW_DAYS` | Days a self-service (or scheduled) [account deletion](concepts/access.md#deleting-an-account) can be undone, default 30, 0 to 36500; `0` purges at the next pass; administrators read the effective value at `GET /v1/admin/settings` |
+| `PYN_DISABLED_ACCOUNT_RETENTION_DAYS` | Days a disabled account is kept before the server deletes it, default 90, 0 to 36500; `0` turns automatic deletion off; administrators read the effective value at `GET /v1/admin/settings` |
 | `PYN_CONFIG_DIR` | Where the CLI keeps `credentials.toml`, default `~/.config/pyn`; the directory is made `0700` and the file `0600`, and a file that cannot be parsed is an error, never replaced |
 | `PYN_CLI_CONFIG` | The CLI's user settings file, default `~/.config/pyn/config.toml` (not the server's `PYN_CONFIG`); `pyn config init` creates it, and the first command in a terminal offers to |
 | `PYN_REPO` | The repository (`owner/name`) the CLI acts on, unless a workspace or `--repo` says otherwise |

@@ -7,6 +7,7 @@ use axum::body::{Body, Bytes};
 use axum::extract::{Query, State};
 use axum::http::{HeaderName, HeaderValue, header};
 use axum::response::Response;
+use pyn_core::sync::Locked;
 use pyn_core::{ARCHIVE_PAGE, FileMode, ReadAt, RepoPath, RepoService, Revision};
 use pyn_proto as api;
 use serde::Deserialize;
@@ -87,7 +88,7 @@ pub(crate) async fn download_archive(
     if let Some(commit) = at.commit {
         h.insert(
             HeaderName::from_static(api::REF_COMMIT_HEADER),
-            HeaderValue::from_str(&commit.to_hex()).expect("hex is ASCII"),
+            content_type::ascii_header(&commit.to_hex()),
         );
     }
     Ok(res)
@@ -157,11 +158,11 @@ fn dos_time(at: chrono::DateTime<chrono::Utc>) -> Option<zip::DateTime> {
     use chrono::{Datelike, Timelike};
     zip::DateTime::from_date_and_time(
         u16::try_from(at.year()).ok()?,
-        at.month() as u8,
-        at.day() as u8,
-        at.hour() as u8,
-        at.minute() as u8,
-        at.second() as u8,
+        u8::try_from(at.month()).ok()?,
+        u8::try_from(at.day()).ok()?,
+        u8::try_from(at.hour()).ok()?,
+        u8::try_from(at.minute()).ok()?,
+        u8::try_from(at.second()).ok()?,
     )
     .ok()
 }
@@ -172,13 +173,13 @@ struct Spool(Arc<Mutex<Vec<u8>>>);
 
 impl Spool {
     fn take(&self) -> Vec<u8> {
-        std::mem::take(&mut *self.0.lock().unwrap())
+        std::mem::take(&mut *self.0.locked())
     }
 }
 
 impl Write for Spool {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
+        self.0.locked().extend_from_slice(buf);
         Ok(buf.len())
     }
 
@@ -235,7 +236,10 @@ async fn build(
                 if n == 0 {
                     break;
                 }
-                zip.write_all(&buf[..n])?;
+                let chunk = buf
+                    .get(..n)
+                    .ok_or_else(|| io::Error::other("a read past its buffer"))?;
+                zip.write_all(chunk)?;
                 send(&spool, tx).await?;
             }
         }

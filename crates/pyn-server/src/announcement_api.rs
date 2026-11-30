@@ -37,10 +37,12 @@ pub(crate) async fn list_announcements(
 ) -> ApiResult<Json<api::AnnouncementPage>> {
     let limit = q.limit.unwrap_or(20).clamp(1, 100);
     let mut found = s.access.list_announcements(q.before, limit + 1).await?;
-    let next_before = (found.len() > limit).then(|| {
+    let next_before = if found.len() > limit {
         found.truncate(limit);
-        found[limit - 1].id
-    });
+        found.last().map(|e| e.id)
+    } else {
+        None
+    };
     Ok(Json(api::AnnouncementPage {
         announcements: found.into_iter().map(dto).collect(),
         next_before,

@@ -50,10 +50,9 @@ pub(crate) fn canonical_path(path: &str) -> Option<String> {
     let mut names = Vec::new();
     for shape in SHAPES {
         let want: Vec<&str> = shape.split('/').collect();
-        let rest = &parts[2..];
-        if rest.len() < want.len() {
+        let Some(rest) = parts.get(2..).filter(|r| r.len() >= want.len()) else {
             continue;
-        }
+        };
         let fits = want
             .iter()
             .zip(rest)
@@ -69,13 +68,15 @@ pub(crate) fn canonical_path(path: &str) -> Option<String> {
     }
     let renamed: Vec<(usize, String)> = names
         .into_iter()
-        .filter_map(|(i, dots)| canonical_segment(parts[i], dots).map(|n| (i, n)))
+        .filter_map(|(i, dots)| canonical_segment(parts.get(i)?, dots).map(|n| (i, n)))
         .collect();
     if renamed.is_empty() {
         return None;
     }
     for (i, n) in &renamed {
-        parts[*i] = n;
+        if let Some(part) = parts.get_mut(*i) {
+            *part = n;
+        }
     }
     Some(parts.join("/"))
 }
