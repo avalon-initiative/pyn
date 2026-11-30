@@ -534,12 +534,14 @@ pub fn commit(
     commit_to_server(backend, ws, &index, message, flags)
 }
 
-/// Stages the changed tracked files (`all`) and the untracked ones before a commit.
+/// Stages the changed tracked files (`all`) and the untracked ones before a commit, once no exclusive copy among them
+/// or the staged ones builds on an older revision than the local branch has.
 fn stage_for_commit(
     backend: &dyn Backend,
     ws: &Workspace,
     (all, untracked): (bool, bool),
 ) -> Result<()> {
+    crate::edit_base::refuse_commit(backend, ws, all)?;
     if all || untracked {
         let args = AddArgs {
             paths: if untracked {

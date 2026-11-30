@@ -39,6 +39,7 @@ mod e2e;
 mod e2e_day_one;
 mod e2e_second;
 mod editor_setting;
+mod exclusive_behind;
 mod exclusive_refusals;
 mod filemodes;
 mod freeze;
