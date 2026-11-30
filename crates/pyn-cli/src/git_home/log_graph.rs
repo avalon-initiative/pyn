@@ -37,6 +37,25 @@ fn at(map: &[i32], i: usize) -> i32 {
     map.get(i).copied().unwrap_or(-1)
 }
 
+/// `i` back by `k`, or -1 before the start.
+fn at_back(map: &[i32], i: usize, k: usize) -> i32 {
+    i.checked_sub(k).map_or(-1, |j| at(map, j))
+}
+
+fn set(map: &mut [i32], i: usize, value: i32) {
+    if let Some(slot) = map.get_mut(i) {
+        *slot = value;
+    }
+}
+
+fn signed(n: usize) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
+}
+
+fn column(n: usize) -> i32 {
+    i32::try_from(n).unwrap_or(i32::MAX)
+}
+
 impl Graph {
     pub fn new() -> Self {
         Self {
@@ -85,13 +104,13 @@ impl Graph {
     }
 
     fn dashed_parents(&self) -> i64 {
-        self.parents.len() as i64 + i64::from(self.merge_layout) - 3
+        signed(self.parents.len()) + i64::from(self.merge_layout) - 3
     }
 
     fn needs_pre_commit_line(&self) -> bool {
         self.parents.len() >= 3
             && self.commit_index + 1 < self.columns.len()
-            && (self.expansion_row as i64) < self.dashed_parents() * 2
+            && signed(self.expansion_row) < self.dashed_parents() * 2
     }
 
     fn find_new_column(&self, commit: &ObjectId) -> Option<usize> {
@@ -105,27 +124,33 @@ impl Graph {
         });
         let mapping_idx;
         if self.parents.len() > 1 && idx.is_some() && self.merge_layout == -1 {
-            let dist = idx.map_or(0, |x| x as i64 - i as i64);
+            let dist = idx.map_or(0, |x| signed(x) - signed(i));
             let shift = if dist > 1 { 2 * dist - 3 } else { 1 };
             self.merge_layout = i32::from(dist <= 0);
-            self.edges_added = self.parents.len() as i32 + self.merge_layout - 2;
-            mapping_idx = self.width as i64 + (i64::from(self.merge_layout) - 1) * shift;
-            self.width += 2 * self.merge_layout as usize;
+            self.edges_added = column(self.parents.len()).saturating_add(self.merge_layout - 2);
+            mapping_idx = signed(self.width) + (i64::from(self.merge_layout) - 1) * shift;
+            if self.merge_layout == 1 {
+                self.width += 2;
+            }
         } else if self.edges_added > 0
             && self.width >= 2
-            && at(&self.mapping, self.width - 2) == i as i32
+            && at_back(&self.mapping, self.width, 2) == column(i)
         {
-            mapping_idx = self.width as i64 - 2;
+            mapping_idx = signed(self.width) - 2;
             self.edges_added = -1;
         } else {
-            mapping_idx = self.width as i64;
+            mapping_idx = signed(self.width);
             self.width += 2;
         }
-        self.mapping[mapping_idx as usize] = i as i32;
+        if let Ok(m) = usize::try_from(mapping_idx) {
+            set(&mut self.mapping, m, column(i));
+        }
     }
 
     fn update_columns(&mut self) {
-        let commit = self.commit.expect("update sets the commit");
+        let Some(commit) = self.commit else {
+            return;
+        };
         std::mem::swap(&mut self.columns, &mut self.new_columns);
         self.new_columns.clear();
         let max_new = self.columns.len() + self.parents.len();
@@ -136,13 +161,10 @@ impl Graph {
         self.edges_added = 0;
         let mut seen_this = false;
         for i in 0..=self.columns.len() {
-            let col_commit = if i == self.columns.len() {
-                if seen_this {
-                    break;
-                }
-                commit
-            } else {
-                self.columns[i]
+            let col_commit = match self.columns.get(i) {
+                Some(c) => *c,
+                None if seen_this => break,
+                None => commit,
             };
             if col_commit == commit {
                 seen_this = true;
@@ -158,7 +180,7 @@ impl Graph {
                 self.insert_into_new_columns(col_commit, None);
             }
         }
-        while self.mapping_size > 1 && at(&self.mapping, self.mapping_size - 1) < 0 {
+        while self.mapping_size > 1 && at_back(&self.mapping, self.mapping_size, 1) < 0 {
             self.mapping_size -= 1;
         }
     }
@@ -169,10 +191,16 @@ impl Graph {
         }
     }
 
+    /// Ends the graph when no commit is current, so callers looping to the commit row stop.
+    fn finish(&mut self, sb: &mut String) {
+        self.pad(sb);
+        self.set_state(State::Padding);
+    }
+
     fn mapping_correct(&self) -> bool {
         (0..self.mapping_size).all(|i| {
             let t = at(&self.mapping, i);
-            t < 0 || t as usize == i / 2
+            usize::try_from(t).ok().is_none_or(|t| t == i / 2)
         })
     }
 
@@ -212,7 +240,9 @@ impl Graph {
     }
 
     fn pre_commit_row(&mut self, sb: &mut String) {
-        let commit = self.commit.expect("a commit is current");
+        let Some(commit) = self.commit else {
+            return self.finish(sb);
+        };
         let mut seen_this = false;
         for (i, col) in self.columns.iter().enumerate() {
             if *col == commit {
@@ -245,16 +275,15 @@ impl Graph {
     }
 
     fn commit_row(&mut self, sb: &mut String) {
-        let commit = self.commit.expect("a commit is current");
+        let Some(commit) = self.commit else {
+            return self.finish(sb);
+        };
         let mut seen_this = false;
         for i in 0..=self.columns.len() {
-            let col_commit = if i == self.columns.len() {
-                if seen_this {
-                    break;
-                }
-                commit
-            } else {
-                self.columns[i]
+            let col_commit = match self.columns.get(i) {
+                Some(c) => *c,
+                None if seen_this => break,
+                None => commit,
             };
             if col_commit == commit {
                 seen_this = true;
@@ -270,8 +299,8 @@ impl Graph {
                     && self.prev_commit_index < i;
                 sb.push(if slash { '\\' } else { '|' });
             } else if self.prev_state == State::Collapsing
-                && at(&self.old_mapping, 2 * i + 1) == i as i32
-                && at(&self.mapping, 2 * i) < i as i32
+                && at(&self.old_mapping, 2 * i + 1) == column(i)
+                && at(&self.mapping, 2 * i) < column(i)
             {
                 sb.push('/');
             } else {
@@ -291,24 +320,23 @@ impl Graph {
 
     fn post_merge_row(&mut self, sb: &mut String) {
         const MERGE_CHARS: [char; 3] = ['/', '|', '\\'];
-        let commit = self.commit.expect("a commit is current");
+        let Some(commit) = self.commit else {
+            return self.finish(sb);
+        };
         let mut seen_this = false;
         let mut parent_col = false;
         for i in 0..=self.columns.len() {
-            let col_commit = if i == self.columns.len() {
-                if seen_this {
-                    break;
-                }
-                commit
-            } else {
-                self.columns[i]
+            let col_commit = match self.columns.get(i) {
+                Some(c) => *c,
+                None if seen_this => break,
+                None => commit,
             };
             if col_commit == commit {
                 seen_this = true;
-                let mut idx = self.merge_layout as usize;
-                let last = self.parents.len() - 1;
+                let mut idx = usize::try_from(self.merge_layout).unwrap_or(0);
+                let last = self.parents.len().saturating_sub(1);
                 for (n, _) in self.parents.iter().enumerate() {
-                    sb.push(MERGE_CHARS[idx]);
+                    sb.push(MERGE_CHARS.get(idx).copied().unwrap_or('\\'));
                     if idx == 2 {
                         if self.edges_added > 0 || n != last {
                             sb.push(' ');
@@ -349,56 +377,60 @@ impl Graph {
             (false, -1i64, -1i64);
         for i in 0..size {
             let target = at(&self.old_mapping, i);
-            if target < 0 {
+            let Ok(t) = usize::try_from(target) else {
                 continue;
-            }
-            let t = target as usize;
-            if t * 2 == i {
-                self.mapping[i] = target;
-            } else if at(&self.mapping, i - 1) < 0 {
-                self.mapping[i - 1] = target;
-                if horizontal_edge == -1 {
-                    horizontal_edge = i as i64;
-                    horizontal_target = i64::from(target);
-                    let mut j = t * 2 + 3;
-                    while j + 2 < i {
-                        self.mapping[j] = target;
-                        j += 2;
-                    }
+            };
+            let edge = |mapping: &mut [i32]| {
+                let mut j = t * 2 + 3;
+                while j + 2 < i {
+                    set(mapping, j, target);
+                    j += 2;
                 }
-            } else if at(&self.mapping, i - 1) == target {
+            };
+            if t * 2 == i {
+                set(&mut self.mapping, i, target);
+            } else if at_back(&self.mapping, i, 1) < 0 {
+                if let Some(j) = i.checked_sub(1) {
+                    set(&mut self.mapping, j, target);
+                }
+                if horizontal_edge == -1 {
+                    horizontal_edge = signed(i);
+                    horizontal_target = i64::from(target);
+                    edge(&mut self.mapping);
+                }
+            } else if at_back(&self.mapping, i, 1) == target {
             } else {
-                self.mapping[i - 2] = target;
+                if let Some(j) = i.checked_sub(2) {
+                    set(&mut self.mapping, j, target);
+                }
                 if horizontal_edge == -1 {
                     horizontal_target = i64::from(target);
-                    horizontal_edge = i as i64 - 1;
-                    let mut j = t * 2 + 3;
-                    while j + 2 < i {
-                        self.mapping[j] = target;
-                        j += 2;
-                    }
+                    horizontal_edge = signed(i) - 1;
+                    edge(&mut self.mapping);
                 }
             }
         }
         self.old_mapping = self.mapping.clone();
-        if size > 0 && at(&self.mapping, size - 1) < 0 {
-            self.mapping_size -= 1;
+        if size > 0 && at_back(&self.mapping, size, 1) < 0 {
+            self.mapping_size = self.mapping_size.saturating_sub(1);
         }
         for i in 0..self.mapping_size {
             let target = at(&self.mapping, i);
-            if target < 0 {
+            let Ok(t) = usize::try_from(target) else {
                 sb.push(' ');
-            } else if target as usize * 2 == i {
+                continue;
+            };
+            if t * 2 == i {
                 sb.push('|');
-            } else if i64::from(target) == horizontal_target && i as i64 != horizontal_edge - 1 {
-                if i != target as usize * 2 + 3 {
-                    self.mapping[i] = -1;
+            } else if i64::from(target) == horizontal_target && signed(i) != horizontal_edge - 1 {
+                if i != t * 2 + 3 {
+                    set(&mut self.mapping, i, -1);
                 }
                 used_horizontal = true;
                 sb.push('_');
             } else {
-                if used_horizontal && (i as i64) < horizontal_edge {
-                    self.mapping[i] = -1;
+                if used_horizontal && signed(i) < horizontal_edge {
+                    set(&mut self.mapping, i, -1);
                 }
                 sb.push('/');
             }
@@ -414,8 +446,11 @@ impl Graph {
         if self.state != State::Commit {
             return self.next_line().0;
         }
-        let commit = self.commit.expect("a commit is current");
         let mut sb = String::new();
+        let Some(commit) = self.commit else {
+            self.finish(&mut sb);
+            return sb;
+        };
         for col in &self.columns {
             sb.push('|');
             if *col == commit && self.parents.len() > 2 {
@@ -479,7 +514,7 @@ pub(super) fn topo_order(
 ) -> Vec<ObjectId> {
     let mut indegree: HashMap<ObjectId, u32> = list.iter().map(|id| (*id, 1)).collect();
     for id in list {
-        for p in &parents[id] {
+        for p in parents.get(id).into_iter().flatten() {
             if let Some(n) = indegree.get_mut(p).filter(|n| **n > 0) {
                 *n += 1;
             }
@@ -487,13 +522,13 @@ pub(super) fn topo_order(
     }
     let mut stack: Vec<ObjectId> = list
         .iter()
-        .filter(|id| indegree[*id] == 1)
+        .filter(|id| indegree.get(*id) == Some(&1))
         .copied()
         .collect();
     stack.reverse();
     let mut out = Vec::with_capacity(list.len());
     while let Some(id) = stack.pop() {
-        for p in &parents[&id] {
+        for p in parents.get(&id).into_iter().flatten() {
             let Some(n) = indegree.get_mut(p).filter(|n| **n > 0) else {
                 continue;
             };

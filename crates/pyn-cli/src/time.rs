@@ -1,6 +1,6 @@
 //! The one date and time format every command prints: `Jun 09 2026 14:05` in the operating system's timezone.
 
-use chrono::{DateTime, Local, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, Local, NaiveDateTime, Offset, TimeZone, Utc};
 
 const FORMAT: &str = "%b %d %Y %H:%M";
 const EMBEDDED: &str = "%Y-%m-%d %H:%M:%S%.f UTC";
@@ -12,8 +12,10 @@ pub fn local(t: DateTime<Utc>) -> String {
 
 /// A commit time as git prints it, in the offset recorded with it: `Mon Nov 20 00:13:20 2023 +0200`.
 pub fn git_date(seconds: i64, offset_minutes: i32) -> String {
-    let offset = chrono::FixedOffset::east_opt(offset_minutes * 60)
-        .unwrap_or_else(|| chrono::FixedOffset::east_opt(0).expect("zero is a valid offset"));
+    let offset = offset_minutes
+        .checked_mul(60)
+        .and_then(chrono::FixedOffset::east_opt)
+        .unwrap_or_else(|| Utc.fix());
     DateTime::from_timestamp(seconds, 0)
         .unwrap_or_default()
         .with_timezone(&offset)

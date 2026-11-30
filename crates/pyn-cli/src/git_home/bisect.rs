@@ -153,10 +153,10 @@ fn sq_dequote(text: &str) -> (Vec<String>, bool) {
                 Some(b'\'') => {
                     at += 1;
                     if b.get(at) == Some(&b'\\')
-                        && matches!(b.get(at + 1), Some(b'\'' | b'!'))
+                        && let Some(&c @ (b'\'' | b'!')) = b.get(at + 1)
                         && b.get(at + 2) == Some(&b'\'')
                     {
-                        word.push(b[at + 1]);
+                        word.push(c);
                         at += 2;
                         continue;
                     }
@@ -179,7 +179,7 @@ fn sq_dequote(text: &str) -> (Vec<String>, bool) {
 }
 
 fn log2(n: i32) -> i32 {
-    31 - n.leading_zeros() as i32
+    31 - n.leading_zeros().cast_signed()
 }
 
 fn estimate_steps(all: i32) -> i32 {
@@ -192,6 +192,10 @@ fn estimate_steps(all: i32) -> i32 {
     if e < 3 * x { n } else { n - 1 }
 }
 
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "git's integer square root truncates a float below 182"
+)]
 fn sqrti(val: i32) -> i32 {
     if val == 0 {
         return 0;
@@ -208,17 +212,18 @@ fn sqrti(val: i32) -> i32 {
 }
 
 fn prn(count: i32) -> i32 {
-    let c = (count as u32)
+    let c = count
+        .cast_unsigned()
         .wrapping_mul(1_103_515_245)
         .wrapping_add(12345);
-    ((c / 65536) % 32768) as i32
+    ((c / 65536) % 32768).cast_signed()
 }
 
 /// Where `skip_away` lands in `count` commits that are not skipped.
 fn skip_index(count: i32) -> usize {
     let p = prn(count);
     let at = count.wrapping_mul(p) / 32768 * sqrti(p) / sqrti(32768);
-    at.max(0) as usize
+    usize::try_from(at).unwrap_or(0)
 }
 
 impl<'a> Bisect<'a> {
@@ -398,7 +403,7 @@ impl<'a> Bisect<'a> {
             eprintln!("{USAGE}");
             std::process::exit(129);
         }
-        let rest = &argv[1..];
+        let rest = argv.get(1..).unwrap_or_default();
         match first.as_str() {
             "reset" => {
                 if rest.len() > 1 {
@@ -421,12 +426,10 @@ impl<'a> Bisect<'a> {
                 self.next(known)
             }
             "log" => self.log(),
-            "replay" => {
-                if rest.len() != 1 {
-                    return error("no logfile given");
-                }
-                self.replay(&rest[0])
-            }
+            "replay" => match rest {
+                [file] => self.replay(file),
+                _ => error("no logfile given"),
+            },
             "skip" => {
                 self.get_terms();
                 self.skip(rest)
@@ -966,13 +969,13 @@ impl<'a> Bisect<'a> {
         if kept.is_empty() {
             return (None, tried);
         }
-        let at = skip_index(kept.len() as i32);
+        let at = skip_index(i32::try_from(kept.len()).unwrap_or(i32::MAX));
         let pick = match kept.get(at) {
-            Some(c) if c != bad => *c,
-            Some(_) if at > 0 => kept[at - 1],
-            _ => kept[0],
+            Some(c) if c != bad => Some(c),
+            Some(_) if at > 0 => kept.get(at - 1),
+            _ => kept.first(),
         };
-        (Some(pick), tried)
+        (pick.copied(), tried)
     }
 
     fn next_all(&mut self) -> i32 {
@@ -1008,7 +1011,9 @@ impl<'a> Bisect<'a> {
         if res != OK {
             return res;
         }
-        let bad = bad.expect("checked above");
+        let Some(bad) = bad else {
+            return error(&format!("no '{}' commit", self.terms.bad));
+        };
         let spec = self.pathspec();
         self.walk.configure(spec, first_parent);
         let mut args = vec![(bad, false)];
@@ -1113,8 +1118,7 @@ impl<'a> Bisect<'a> {
             (self.git.is_bare(), false, false);
         let mut revs: Vec<ObjectId> = Vec::new();
         let mut i = 0;
-        while i < argv.len() {
-            let arg = argv[i].as_str();
+        while let Some(arg) = argv.get(i).map(String::as_str) {
             if arg == "--" {
                 break;
             } else if arg == "--no-checkout" {
@@ -1207,7 +1211,7 @@ impl<'a> Bisect<'a> {
             }
         }
         let names = if pathspec_pos + 1 < argv.len() {
-            sq_quote_argv(&argv[pathspec_pos..])
+            sq_quote_argv(argv.get(pathspec_pos..).unwrap_or_default())
         } else {
             String::new()
         };
@@ -1238,8 +1242,10 @@ impl<'a> Bisect<'a> {
         if self.autostart() != OK {
             return FAILED;
         }
-        let state = argv[0].clone();
-        let words = &argv[1..];
+        let Some((state, words)) = argv.split_first() else {
+            return error("a state is required");
+        };
+        let state = state.clone();
         if self.check_and_set_terms(&state) != OK
             || !(state == self.terms.good || state == self.terms.bad || state == "skip")
         {
@@ -1377,10 +1383,9 @@ impl<'a> Bisect<'a> {
         }
         if word == "terms" {
             let (args, _) = sq_dequote(rev);
-            return self.terms_command(if args.len() == 1 {
-                Some(args[0].as_str())
-            } else {
-                None
+            return self.terms_command(match args.as_slice() {
+                [one] => Some(one.as_str()),
+                _ => None,
             });
         }
         error(&format!("'{word}'?? what are you talking about?"))

@@ -1,7 +1,7 @@
 //! Git's `--date=<mode>` for the commands that take every mode: `human`, the `-local` forms, `format:` and `auto:`.
 
 use anyhow::{Result, bail};
-use chrono::{DateTime, Datelike, FixedOffset, Local, TimeZone, Timelike};
+use chrono::{DateTime, Datelike, FixedOffset, Local, Offset, TimeZone, Timelike, Utc};
 use pyn_object::Signature;
 
 use crate::commit_format::{DateStyle, relative};
@@ -19,11 +19,6 @@ pub struct DateMode {
     local: bool,
 }
 
-const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
-
 /// Offset in the `[-+]HHMM` decimal form git passes around.
 fn hhmm(offset_minutes: i32) -> i32 {
     let abs = offset_minutes.abs();
@@ -31,19 +26,21 @@ fn hhmm(offset_minutes: i32) -> i32 {
 }
 
 fn at(secs: i64, offset_minutes: i32) -> DateTime<FixedOffset> {
-    let zone = FixedOffset::east_opt(offset_minutes * 60)
-        .unwrap_or_else(|| FixedOffset::east_opt(0).expect("zero is a valid offset"));
+    let zone = offset_minutes
+        .checked_mul(60)
+        .and_then(FixedOffset::east_opt)
+        .unwrap_or_else(|| Utc.fix());
     DateTime::from_timestamp(secs, 0)
         .unwrap_or_default()
         .with_timezone(&zone)
 }
 
 fn local_offset(secs: i64) -> i32 {
-    let t = Local
+    Local
         .timestamp_opt(secs, 0)
         .single()
-        .unwrap_or_else(|| Local.timestamp_opt(0, 0).unwrap());
-    t.offset().local_minus_utc() / 60
+        .or_else(|| Local.timestamp_opt(0, 0).single())
+        .map_or(0, |t| t.offset().local_minus_utc() / 60)
 }
 
 /// The current day as `human` compares against: the year since 1900, month and day of month, and offset.
@@ -80,25 +77,24 @@ impl DateMode {
         if format == "local" {
             format = "default-local";
         }
-        const NAMES: [(&str, Option<DateStyle>); 11] = [
-            ("relative", Some(DateStyle::Relative)),
-            ("iso8601-strict", Some(DateStyle::IsoStrict)),
-            ("iso-strict", Some(DateStyle::IsoStrict)),
-            ("iso8601", Some(DateStyle::Iso)),
-            ("iso", Some(DateStyle::Iso)),
-            ("rfc2822", Some(DateStyle::Rfc)),
-            ("rfc", Some(DateStyle::Rfc)),
-            ("short", Some(DateStyle::Short)),
-            ("default", Some(DateStyle::Default)),
-            ("raw", Some(DateStyle::Raw)),
-            ("unix", Some(DateStyle::Unix)),
+        const NAMES: [(&str, DateStyle); 11] = [
+            ("relative", DateStyle::Relative),
+            ("iso8601-strict", DateStyle::IsoStrict),
+            ("iso-strict", DateStyle::IsoStrict),
+            ("iso8601", DateStyle::Iso),
+            ("iso", DateStyle::Iso),
+            ("rfc2822", DateStyle::Rfc),
+            ("rfc", DateStyle::Rfc),
+            ("short", DateStyle::Short),
+            ("default", DateStyle::Default),
+            ("raw", DateStyle::Raw),
+            ("unix", DateStyle::Unix),
         ];
-        let (kind, rest) = if let Some((n, s)) = NAMES
+        let (kind, rest) = if let Some((s, rest)) = NAMES
             .iter()
-            .find(|(n, _)| format.starts_with(n))
-            .map(|(n, s)| (n, s.expect("every listed name has a style")))
+            .find_map(|(n, s)| format.strip_prefix(n).map(|rest| (*s, rest)))
         {
-            (Kind::Plain(s), &format[n.len()..])
+            (Kind::Plain(s), rest)
         } else if let Some(rest) = format.strip_prefix("human") {
             (Kind::Human, rest)
         } else if let Some(rest) = format.strip_prefix("format") {
@@ -192,7 +188,7 @@ impl DateMode {
             }
         }
         if wday {
-            return relative(now - secs);
+            return relative(now.saturating_sub(secs));
         }
         if today.year != 0 {
             seconds = true;
@@ -202,13 +198,10 @@ impl DateMode {
         }
         let mut out = String::new();
         if !wday {
-            out.push_str(&format!(
-                "{} ",
-                WEEKDAYS[tm.weekday().num_days_from_sunday() as usize]
-            ));
+            out.push_str(&format!("{} ", tm.format("%a")));
         }
         if !date {
-            out.push_str(&format!("{} {} ", MONTHS[tm.month0() as usize], tm.day()));
+            out.push_str(&format!("{} {} ", tm.format("%b"), tm.day()));
         }
         if !time {
             out.push_str(&format!("{:02}:{:02}", tm.hour(), tm.minute()));

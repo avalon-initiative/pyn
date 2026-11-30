@@ -176,9 +176,11 @@ fn name_all(git: &GitHome, tips: &[Tip]) -> Result<HashMap<ObjectId, RevName>> {
         );
         let mut stack = vec![tip.commit];
         while let Some(commit) = stack.pop() {
-            let (base, generation, distance) = {
-                let n = &names[&commit];
-                (n.tip.clone(), n.generation, n.distance)
+            let Some((base, generation, distance)) = names
+                .get(&commit)
+                .map(|n| (n.tip.clone(), n.generation, n.distance))
+            else {
+                continue;
             };
             let mut next = Vec::new();
             for (i, parent) in git.repo.commit(&commit)?.parents.into_iter().enumerate() {

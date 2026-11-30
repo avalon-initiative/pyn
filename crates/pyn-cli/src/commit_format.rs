@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::io::IsTerminal;
 
 use anyhow::{Result, bail};
-use chrono::{DateTime, FixedOffset};
+use chrono::{DateTime, FixedOffset, Offset, Utc};
 use pyn_gitwork::Mailmap;
 use pyn_object::{Commit, ObjectId, Signature};
 use pyn_proto as api;
@@ -25,7 +25,7 @@ pub enum IdFormat {
 impl IdFormat {
     pub fn short(&self, id: &ObjectId) -> String {
         match self {
-            Self::Server => id.to_hex()[..ABBREV].to_string(),
+            Self::Server => id.to_hex().chars().take(ABBREV).collect(),
             Self::Git(a) => a.short(id),
         }
     }
@@ -69,13 +69,13 @@ impl AbbrevArgs {
                 .and_then(|value| value.as_deref())
                 .map(|value| {
                     let value = value.trim_start();
-                    let (negative, value) = match value.as_bytes().first() {
-                        Some(b'-') => (true, &value[1..]),
-                        Some(b'+') => (false, &value[1..]),
-                        _ => (false, value),
+                    let (negative, value) = if let Some(rest) = value.strip_prefix('-') {
+                        (true, rest)
+                    } else {
+                        (false, value.strip_prefix('+').unwrap_or(value))
                     };
                     let end = value.bytes().take_while(u8::is_ascii_digit).count();
-                    let n = match value[..end].parse::<u64>() {
+                    let n = match value.get(..end).unwrap_or_default().parse::<u64>() {
                         Ok(n) if negative => n.wrapping_neg(),
                         Ok(n) => n,
                         Err(error) if *error.kind() == std::num::IntErrorKind::PosOverflow => {
@@ -83,7 +83,9 @@ impl AbbrevArgs {
                         }
                         Err(_) => 0,
                     };
-                    (n as u32 as usize).max(4)
+                    usize::try_from(n & u64::from(u32::MAX))
+                        .unwrap_or(usize::MAX)
+                        .max(4)
                 })
         }
     }
@@ -395,7 +397,7 @@ impl DateStyle {
                 .format("%a, %-d %b %Y %H:%M:%S %z")
                 .to_string(),
             Self::Short => at(secs, off).format("%Y-%m-%d").to_string(),
-            Self::Relative => relative(now - secs),
+            Self::Relative => relative(now.saturating_sub(secs)),
             Self::Unix => secs.to_string(),
             Self::Raw => format!("{secs} {}", at(secs, off).format("%z")),
         }
@@ -403,8 +405,10 @@ impl DateStyle {
 }
 
 fn at(secs: i64, offset_minutes: i32) -> DateTime<FixedOffset> {
-    let zone = FixedOffset::east_opt(offset_minutes * 60)
-        .unwrap_or_else(|| FixedOffset::east_opt(0).expect("zero is a valid offset"));
+    let zone = offset_minutes
+        .checked_mul(60)
+        .and_then(FixedOffset::east_opt)
+        .unwrap_or_else(|| Utc.fix());
     DateTime::from_timestamp(secs, 0)
         .unwrap_or_default()
         .with_timezone(&zone)
@@ -422,7 +426,7 @@ pub fn relative(diff: i64) -> String {
     if diff < 90 {
         return format!("{} ago", plural(diff, "second", "seconds"));
     }
-    let minutes = (diff + 30) / 60;
+    let minutes = diff.saturating_add(30) / 60;
     if minutes < 90 {
         return format!("{} ago", plural(minutes, "minute", "minutes"));
     }
@@ -692,7 +696,7 @@ fn indented(message: &[u8], first_paragraph: bool, tabs: usize) -> String {
     }
     let skip = lines.iter().take_while(|l| is_blank(l)).count();
     let mut out = String::new();
-    for line in &lines[skip..] {
+    for line in lines.iter().skip(skip) {
         if first_paragraph && is_blank(line) {
             break;
         }
@@ -792,13 +796,13 @@ fn expand(template: &str, ctx: &Context<'_>, id: &ObjectId, c: &Commit) -> Strin
     let chars: Vec<char> = template.chars().collect();
     let mut out = String::new();
     let mut i = 0;
-    while i < chars.len() {
-        if chars[i] != '%' {
-            out.push(chars[i]);
+    while let Some(&ch) = chars.get(i) {
+        if ch != '%' {
+            out.push(ch);
             i += 1;
             continue;
         }
-        match placeholder(&chars[i + 1..], ctx, id, c) {
+        match placeholder(chars.get(i + 1..).unwrap_or_default(), ctx, id, c) {
             Some((text, used)) => {
                 out.push_str(&text);
                 i += 1 + used;
@@ -848,10 +852,7 @@ fn placeholder(
                 }
                 _ => (who.name.clone(), who.email.clone()),
             };
-            let local = |email: &[u8]| {
-                let end = email.iter().position(|b| *b == b'@').unwrap_or(email.len());
-                lossy(&email[..end])
-            };
+            let local = |email: &[u8]| lossy(email.split(|b| *b == b'@').next().unwrap_or(email));
             let text = match *rest.get(1)? {
                 'n' | 'N' => lossy(&name),
                 'e' | 'E' => lossy(&email),
@@ -881,6 +882,25 @@ fn join(items: impl Iterator<Item = String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extreme_commit_times_format_without_overflow() {
+        assert_eq!(relative(i64::MAX), "292471208678 years ago");
+        let who = |time| Signature {
+            name: b"a".to_vec(),
+            email: b"a@b".to_vec(),
+            time,
+            offset_minutes: 0,
+        };
+        assert_eq!(
+            DateStyle::Relative.format(&who(i64::MIN), 0),
+            "292471208678 years ago"
+        );
+        assert_eq!(
+            DateStyle::Relative.format(&who(i64::MAX), -1),
+            "in the future"
+        );
+    }
 
     #[test]
     fn a_signed_commit_is_marked_and_explained() {

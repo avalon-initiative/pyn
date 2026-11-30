@@ -312,7 +312,7 @@ impl<'a> Walk<'a> {
                 start.push(*id);
             }
         }
-        start.sort_by_key(|id| Reverse(self.nodes[id].date));
+        start.sort_by_key(|id| Reverse(self.nodes.get(id).map_or(i64::MIN, |n| n.date)));
         for id in start {
             self.put(id);
         }
@@ -378,7 +378,8 @@ impl<'a> Walk<'a> {
     pub fn find_bisection(&self, popped: &[ObjectId], all: bool) -> Found {
         let list: Vec<ObjectId> = self.interesting(popped).into_iter().rev().collect();
         let treesame = |id: &ObjectId| self.flag(id, |n| n.treesame);
-        let nr = list.iter().filter(|id| !treesame(id)).count() as i32;
+        let nr_count = list.iter().filter(|id| !treesame(id)).count();
+        let nr = i32::try_from(nr_count).unwrap_or(i32::MAX);
         let found = |list: Vec<ObjectId>, reaches: i32| Found {
             list,
             reaches,
@@ -389,41 +390,36 @@ impl<'a> Walk<'a> {
         }
         let index: HashMap<ObjectId, usize> =
             list.iter().enumerate().map(|(i, id)| (*id, i)).collect();
-        let mut weights = vec![0i32; list.len()];
-        let mut counted = 0;
-        for (i, id) in list.iter().enumerate() {
-            match self.interesting_parents(id) {
-                0 => {
-                    if !treesame(id) {
-                        weights[i] = 1;
-                        counted += 1;
-                    }
-                }
-                1 => weights[i] = -1,
-                _ => weights[i] = -2,
-            }
-        }
+        let mut weights: Vec<i32> = list
+            .iter()
+            .map(|id| match self.interesting_parents(id) {
+                0 => i32::from(!treesame(id)),
+                1 => -1,
+                _ => -2,
+            })
+            .collect();
+        let mut counted = weights.iter().filter(|w| **w == 1).count();
         let halfway = |w: i32, id: &ObjectId| {
             if treesame(id) {
                 return false;
             }
-            let diff = 2 * w - nr;
-            matches!(diff, -1..=1) || diff.abs() < nr / 1024
+            let diff = 2 * i64::from(w) - i64::from(nr);
+            matches!(diff, -1..=1) || diff.abs() < i64::from(nr / 1024)
         };
-        for (i, id) in list.iter().enumerate() {
-            if weights[i] != -2 {
+        for (id, w) in list.iter().zip(weights.iter_mut()) {
+            if *w != -2 {
                 continue;
             }
-            weights[i] = self.count_distance(id);
-            if !all && halfway(weights[i], id) {
-                return found(vec![*id], weights[i]);
+            *w = self.count_distance(id);
+            if !all && halfway(*w, id) {
+                return found(vec![*id], *w);
             }
             counted += 1;
         }
-        while counted < nr {
+        while counted < nr_count {
             let mut progress = false;
             for (i, id) in list.iter().enumerate() {
-                if weights[i] >= 0 {
+                if weights.get(i).is_none_or(|w| *w >= 0) {
                     continue;
                 }
                 let parents = self.parents(id);
@@ -432,51 +428,56 @@ impl<'a> Walk<'a> {
                     if self.uninteresting(q) {
                         return None;
                     }
-                    index.get(q).map(|j| weights[*j]).filter(|w| *w >= 0)
+                    index
+                        .get(q)
+                        .and_then(|j| weights.get(*j))
+                        .copied()
+                        .filter(|w| *w >= 0)
                 });
                 let Some(w) = known else { continue };
                 progress = true;
-                if treesame(id) {
-                    weights[i] = w;
+                let weight = if treesame(id) {
+                    w
                 } else {
-                    weights[i] = w + 1;
                     counted += 1;
+                    w + 1
+                };
+                if let Some(slot) = weights.get_mut(i) {
+                    *slot = weight;
                 }
-                if !all && halfway(weights[i], id) {
-                    return found(vec![*id], weights[i]);
+                if !all && halfway(weight, id) {
+                    return found(vec![*id], weight);
                 }
             }
             if !progress {
                 break;
             }
         }
-        let distance = |i: usize| weights[i].min(nr - weights[i]);
+        let distance = |w: i32| w.min(nr - w);
+        let weighed = || list.iter().copied().zip(weights.iter().copied());
+        let first = weighed()
+            .next()
+            .map_or_else(|| found(Vec::new(), 0), |(id, w)| found(vec![id], w));
         if !all {
-            let mut best = 0;
+            let mut best = None;
             let mut best_distance = -1;
-            for (i, id) in list.iter().enumerate() {
-                if treesame(id) {
-                    continue;
-                }
-                if distance(i) > best_distance {
-                    best = i;
-                    best_distance = distance(i);
+            for (id, w) in weighed() {
+                if !treesame(&id) && distance(w) > best_distance {
+                    best = Some((id, w));
+                    best_distance = distance(w);
                 }
             }
-            return found(vec![list[best]], weights[best]);
+            return best.map_or(first, |(id, w)| found(vec![id], w));
         }
-        let mut ranked: Vec<usize> = (0..list.len()).filter(|i| !treesame(&list[*i])).collect();
+        let mut ranked: Vec<(ObjectId, i32)> = weighed().filter(|(id, _)| !treesame(id)).collect();
         ranked.sort_by(|a, b| {
-            distance(*b)
-                .cmp(&distance(*a))
-                .then_with(|| list[*a].to_hex().cmp(&list[*b].to_hex()))
+            distance(b.1)
+                .cmp(&distance(a.1))
+                .then_with(|| a.0.to_hex().cmp(&b.0.to_hex()))
         });
         match ranked.first() {
-            Some(first) => {
-                let reaches = weights[*first];
-                found(ranked.iter().map(|i| list[*i]).collect(), reaches)
-            }
-            None => found(vec![list[0]], weights[0]),
+            Some(&(_, reaches)) => found(ranked.iter().map(|(id, _)| *id).collect(), reaches),
+            None => first,
         }
     }
 }

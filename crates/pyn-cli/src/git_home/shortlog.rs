@@ -158,14 +158,18 @@ fn from_stdin(groups: &mut Groups, args: &ShortlogArgs, map: &Mailmap) -> Result
                 break;
             }
         }
-        let (name, email) = match who.iter().rposition(|b| *b == b'<') {
-            Some(at) => (
-                who[..at].trim_ascii_end().to_vec(),
-                who[at + 1..]
-                    .strip_suffix(b">")
-                    .unwrap_or(&who[at + 1..])
-                    .to_vec(),
-            ),
+        let split = who
+            .iter()
+            .rposition(|b| *b == b'<')
+            .and_then(|at| who.split_at_checked(at));
+        let (name, email) = match split {
+            Some((name, rest)) => {
+                let rest = rest.get(1..).unwrap_or_default();
+                (
+                    name.trim_ascii_end().to_vec(),
+                    rest.strip_suffix(b">").unwrap_or(rest).to_vec(),
+                )
+            }
             None => (who.to_vec(), Vec::new()),
         };
         let (name, email) = map.map(&name, &email);
@@ -191,9 +195,9 @@ fn subject(message: &[u8]) -> String {
         .collect::<Vec<_>>()
         .join(" ");
     if line.starts_with("[PATCH")
-        && let Some(end) = line.find(']')
+        && let Some((_, rest)) = line.split_once(']')
     {
-        line = line[end + 1..].trim_start().to_string();
+        line = rest.trim_start().to_string();
     }
     if line.is_empty() {
         "<none>".to_string()
