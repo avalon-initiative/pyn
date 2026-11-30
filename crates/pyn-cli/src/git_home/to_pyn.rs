@@ -306,16 +306,16 @@ fn api_for(
     user: &Option<String>,
     repo: &str,
     branch: Option<String>,
-) -> Api {
-    Api {
-        transport: Box::new(http_transport::HttpTransport::new(base.to_string())),
+) -> Result<Api> {
+    Ok(Api {
+        transport: Box::new(http_transport::HttpTransport::new(base.to_string())?),
         base: base.to_string(),
         token: token.clone(),
         user: user.clone(),
         repo: Some(repo.to_string()),
         branch,
         on_git: false,
-    }
+    })
 }
 
 fn server_branches(api: &Api) -> Result<Option<Vec<api::Branch>>> {
@@ -623,7 +623,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     let base = server.trim_end_matches('/').to_string();
     let token = credentials::token_for(remote.token, &base)?;
     let user = remote.user.or(yours.user);
-    let api = api_for(&base, &token, &user, &repo, None);
+    let api = api_for(&base, &token, &user, &repo, None)?;
 
     let current = match git.repo.head()? {
         pyn_gitwork::Head::Branch { name, id: Some(_) } => name,
@@ -720,7 +720,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             .json()?;
     }
 
-    let backend = PynServer::new(api_for(&base, &token, &user, &repo, None));
+    let backend = PynServer::new(api_for(&base, &token, &user, &repo, None)?);
     let api = backend.pyn_server("convert")?;
     let ws = Workspace {
         root: root.clone(),
@@ -930,7 +930,7 @@ fn finish(
 fn api_for_branch(backend: &PynServer, branch: &str) -> Result<Api> {
     let api = backend.pyn_server("convert")?;
     Ok(Api {
-        transport: Box::new(http_transport::HttpTransport::new(api.base.clone())),
+        transport: Box::new(http_transport::HttpTransport::new(api.base.clone())?),
         base: api.base.clone(),
         token: api.token.clone(),
         user: api.user.clone(),

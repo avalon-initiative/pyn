@@ -230,7 +230,7 @@ fn create_on_server(
 ) -> Result<()> {
     let base = server.trim_end_matches('/').to_string();
     let api = Api {
-        transport: Box::new(http_transport::HttpTransport::new(base.clone())),
+        transport: Box::new(http_transport::HttpTransport::new(base.clone())?),
         token: credentials::token_for(token, &base)?,
         base,
         user,

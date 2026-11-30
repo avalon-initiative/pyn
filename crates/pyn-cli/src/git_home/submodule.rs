@@ -196,11 +196,6 @@ pub(super) fn try_parsed<T: Args + FromArgMatches>(argv: &[String]) -> Result<T>
     Ok(T::from_arg_matches(&matches)?)
 }
 
-#[allow(clippy::expect_used, reason = "callers pass a fixed argument list")]
-pub(super) fn parsed<T: Args + FromArgMatches>(argv: &[String]) -> T {
-    try_parsed(argv).expect("a fixed argument list parses")
-}
-
 /// `to` written relative to the folder `from`; both are absolute and share their root.
 pub(super) fn relative(from: &Path, to: &Path) -> PathBuf {
     let (from, to) = (lexical(from), lexical(to));

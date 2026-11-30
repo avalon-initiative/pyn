@@ -2146,7 +2146,7 @@ fn run(cli: Cli) -> Result<()> {
     let server_url = base.clone();
     let store = ws.as_ref().and_then(local_store::LocalStore::open);
     let backend = PynServer::new(Api {
-        transport: Box::new(http_transport::HttpTransport::new(base.clone())),
+        transport: Box::new(http_transport::HttpTransport::new(base.clone())?),
         base,
         token,
         user: resolve(cli.user, mine.user.as_ref(), yours.user.as_ref(), None),

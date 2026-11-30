@@ -598,7 +598,7 @@ pub(super) fn clone_nested(n: &Nested) -> Result<()> {
     if let Some(d) = n.depth {
         argv.extend(["--depth".into(), d.to_string()]);
     }
-    let opts: CloneOptions = super::submodule::parsed(&argv);
+    let opts: CloneOptions = super::submodule::try_parsed(&argv)?;
     let deepen = opts.shallow.request()?;
     let user = user_config(&Env::process())?;
     let prefer = default_branch(&user);
