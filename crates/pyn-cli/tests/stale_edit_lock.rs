@@ -141,6 +141,65 @@ fn taking_theirs_sets_the_edit_aside_and_json_reports_each_step() {
 }
 
 #[test]
+fn taking_theirs_on_the_policy_file_sets_the_edit_aside_under_local_only() {
+    const POLICY: &str = ".pyn/pyn.toml";
+    let one = "[meta]\ndefault = \"exclusive\"\n";
+    let two = "[meta]\ndefault = \"exclusive\"\n[shared]\npaths = [\"Notes/\"]\n";
+    let env = start();
+    let seed = |user: &str, text: &str, base: &[&str]| {
+        let dir = env.dir("seed");
+        let file = dir.join("upload");
+        std::fs::write(&file, text).unwrap();
+        let mut lock = vec!["lock", POLICY];
+        lock.extend(base);
+        env.ok(&dir, user, &lock);
+        let mut commit = vec![
+            "commit",
+            POLICY,
+            "--file",
+            file.to_str().unwrap(),
+            "-m",
+            "policy",
+        ];
+        commit.extend(base);
+        env.ok(&dir, user, &commit);
+        env.run(&dir, user, &["unlock", POLICY]);
+    };
+    seed("alice", one, &[]);
+    let ws = env.dir("ws");
+    env.ok(
+        &env.dir("home"),
+        "alice",
+        &["clone", &env.source(REPO), ws.to_str().unwrap()],
+    );
+    let ws = ws.canonicalize().unwrap();
+    let files = json(&env.ok(&ws, "alice", &["files", "--json"]));
+    let base = files["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["path"] == POLICY)
+        .expect("the policy is tracked")["revision"]
+        .to_string();
+    seed("bob", two, &["--base", &base]);
+    env.ok(&ws, "alice", &["edit", POLICY]);
+    std::fs::write(ws.join(POLICY), "# mine\n").unwrap();
+    env.ok(&ws, "alice", &["lock", POLICY]);
+
+    let doc = json(&env.ok(&ws, "alice", &["lock", "--take-theirs", POLICY, "--json"]));
+    assert_eq!(doc["kept"], "theirs");
+    assert_eq!(doc["set_aside"], ".pyn/local_only/pyn.toml.mine");
+    assert_eq!(read(&ws, POLICY), two);
+    assert_eq!(read(&ws, ".pyn/local_only/pyn.toml.mine"), "# mine\n");
+    let (_, counts) = status_of(&env, &ws, POLICY);
+    assert_eq!(counts["needs_resolve"], 0);
+
+    std::fs::write(ws.join(POLICY), "# mine again\n").unwrap();
+    let (code, err) = exit_code(&env, &ws, &["lock", "--take-theirs", POLICY]);
+    assert_eq!(code, 0, "an up-to-date copy is just locked: {err}");
+}
+
+#[test]
 fn without_the_store_the_kept_edit_is_committed_as_the_next_revision() {
     let (env, ws) = edited_behind(&["--no-local-store"]);
     env.ok(&ws, "alice", &["lock", MAP]);
