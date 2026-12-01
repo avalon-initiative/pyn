@@ -8,7 +8,7 @@ audience: user
 
 List or change who has which role.
 
-See also: [Permissions and roles](../concepts/access.md#permissions-and-roles).
+See also: [Permissions and roles](../concepts/access/roles.md#permissions-and-roles).
 
 ## Usage
 

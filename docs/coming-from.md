@@ -27,7 +27,9 @@ not need to be installed), and the commands that only a server provides say so.
 | Leave | `pyn convert --home git` turns a server workspace into a git home and keeps the history; the command lists what is lost first. |
 
 Locks on a path that git-lfs marks `lockable` are advisory unless the path is `exclusive` in `.pyn/pyn.toml`; `pyn policy lint` lists
-the paths where the two disagree.
+the paths where the two disagree. Exclusive is a collaboration rule, not large-file storage: an LFS-tracked file is not
+exclusive by being tracked, though the binary assets a team tracks with LFS are usually the ones to make exclusive. See
+[exclusive is not large-file storage](concepts/shared-and-exclusive.md#exclusive-is-not-large-file-storage).
 
 ## From Perforce (Helix Core)
 

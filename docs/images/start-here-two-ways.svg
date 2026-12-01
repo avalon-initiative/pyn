@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 300" width="680" height="300" role="img" aria-labelledby="t d">
+  <title id="t">Two ways to share files</title>
+  <desc id="d">Left, merging: Ana and Ben both change the same story document at once, and the two changes are combined into one. Right, taking turns: Ana holds the key to a 3D model and edits it while Ben waits; when Ana hands the key back, Ben takes it.</desc>
+  <rect width="680" height="300" fill="#ffffff"/>
+  <g font-family="system-ui, sans-serif" font-size="15" fill="#1a1a1a">
+    <text x="170" y="32" text-anchor="middle" font-weight="700" font-size="17">Merging</text>
+    <rect x="30" y="60" width="110" height="50" rx="8" fill="#e8f0fe" stroke="#1a4fa3" stroke-width="2"/>
+    <text x="85" y="82" text-anchor="middle">Ana edits</text>
+    <text x="85" y="100" text-anchor="middle">chapter 1</text>
+    <rect x="200" y="60" width="110" height="50" rx="8" fill="#e8f0fe" stroke="#1a4fa3" stroke-width="2"/>
+    <text x="255" y="82" text-anchor="middle">Ben edits</text>
+    <text x="255" y="100" text-anchor="middle">chapter 2</text>
+    <line x1="85" y1="112" x2="160" y2="178" stroke="#4a4a4a" stroke-width="2.5"/>
+    <line x1="255" y1="112" x2="180" y2="178" stroke="#4a4a4a" stroke-width="2.5"/>
+    <rect x="95" y="180" width="150" height="56" rx="8" fill="#e6f4ea" stroke="#1e6b34" stroke-width="2"/>
+    <text x="170" y="204" text-anchor="middle">one story with</text>
+    <text x="170" y="223" text-anchor="middle">both changes</text>
+    <text x="170" y="275" text-anchor="middle">Works for text: code, scripts, notes</text>
+
+    <line x1="340" y1="20" x2="340" y2="285" stroke="#6b6b6b" stroke-width="1.5" stroke-dasharray="6 6"/>
+
+    <text x="510" y="32" text-anchor="middle" font-weight="700" font-size="17">Taking turns</text>
+    <rect x="380" y="60" width="120" height="50" rx="8" fill="#fef7e0" stroke="#7a5200" stroke-width="2"/>
+    <text x="440" y="82" text-anchor="middle">Ana holds the</text>
+    <text x="440" y="100" text-anchor="middle">lock and edits</text>
+    <rect x="530" y="60" width="120" height="50" rx="8" fill="#f1f3f4" stroke="#4a4a4a" stroke-width="2"/>
+    <text x="590" y="82" text-anchor="middle">Ben waits,</text>
+    <text x="590" y="100" text-anchor="middle">can still look</text>
+    <line x1="440" y1="112" x2="440" y2="178" stroke="#4a4a4a" stroke-width="2.5"/>
+    <rect x="380" y="180" width="270" height="56" rx="8" fill="#fef7e0" stroke="#7a5200" stroke-width="2"/>
+    <text x="515" y="204" text-anchor="middle">Ana hands the lock back,</text>
+    <text x="515" y="223" text-anchor="middle">then Ben takes it</text>
+    <text x="515" y="275" text-anchor="middle">Works for art, audio, levels, models</text>
+  </g>
+</svg>

@@ -231,7 +231,7 @@ pub fn warn_cleartext(server: &str, again: bool) {
     eprintln!(
         "warning: {server} is NOT using TLS.\n\
          \x20 Passwords, tokens and everything this CLI sends to it can be read by anyone on the network path.\n\
-         \x20 Put TLS in front of the server and use an https:// address (see docs/deployment.md, \"Reverse proxy and TLS\").\n\
+         \x20 Put TLS in front of the server and use an https:// address (see docs/deployment/https.md).\n\
          \x20 This is shown once per address; `pyn login` and `pyn config set server` show it again."
     );
     let _ = dir().and_then(|dir| mark_warned_in(&dir, server));

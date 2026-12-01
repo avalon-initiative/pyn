@@ -31,7 +31,7 @@ It asks:
    command.
 2. **How to run it**: Docker (default; the release images and the Compose files of the chosen release) or native (the
    release `pyn-server` binary as a hardened systemd service with PostgreSQL, see
-   [native install](deployment.md#native-install-systemd)). The web app is Docker-only for now, because its proxy
+   [native install](deployment/native.md#native-install-systemd)). The web app is Docker-only for now, because its proxy
    configuration ships in the image.
 3. **Which release**: the latest release (the default), or a specific
    version you type: a full tag such as `v0.1.2-alpha`, or a bare `0.1.2`, which maps to the matching release tag. The entry is checked against the published releases, and the resolved tag is shown before anything starts.
@@ -50,7 +50,7 @@ It asks:
    With yes it asks only for the domain name or address people use, and picks the certificate kind and says why in one sentence: a public name gets Let's Encrypt certificates (ports 80 and 443 must be
    reachable from the internet, and it says so), an IP address or a private name gets Caddy's own local authority (each device trusts its root once, and it copies the root to `pyn-root.crt` and prints how). It checks that ports 80 and 443 are free on this host,
    refuses a Compose file without the persistent `caddy-data` volume, writes `./Caddyfile`, and sets only `COMPOSE_PROFILES=caddy`, `PYN_SITE` and `PYN_TRUSTED_PROXIES=2` in `.env`: the Compose file derives `PYN_PUBLIC_URL` (`https://<name>`) from `PYN_SITE`, and trusts forwarded headers by default.
-   With an IP address it says that passkeys need a host name over https. Details and the other layouts (your own proxy, a managed balancer, a tunnel): [HTTPS](deployment.md#https).
+   With an IP address it says that passkeys need a host name over https. Details and the other layouts (your own proxy, a managed balancer, a tunnel): [HTTPS](deployment/https.md#https).
 6. **The address people will use** (`PYN_PUBLIC_URL`), asked only when Caddy was not chosen (with Caddy it is `https://<name>`). The browser's address must match it exactly.
 
 It first prints a checklist of the tools the choice needs (`curl`, `tar`, `sha256sum`, `openssl`, Docker with the Compose
@@ -85,7 +85,7 @@ sudo bash install.sh --yes --shape full --caddy --site 192.168.1.20      # addre
 | `--site NAME` | With Caddy: the domain name or address people use, without scheme or port (implies `--caddy`). The certificate kind follows from it |
 | `--api-url URL` | Web only: `PYN_API_URL`. CLI: the server to print the config step for |
 | `--database-url URL` | Native: an existing PostgreSQL (`postgres://...`) instead of a local one |
-| `--check` | Only check the `.env` and Compose file in `--dir` (the current folder) and exit: the command to run before an upgrade ([what it checks](deployment.md#checking-your-env-before-an-upgrade)) |
+| `--check` | Only check the `.env` and Compose file in `--dir` (the current folder) and exit: the command to run before an upgrade ([what it checks](deployment/compose.md#checking-your-env-before-an-upgrade)) |
 | `--no-check` | Skip the check of the written `.env` that otherwise runs before the stack starts |
 | `--yes`, `--no-install`, `--help` | Never ask; never install; usage |
 | `--color`, `--no-color` | Force colour on or off. By default colour is used only on a terminal, and not with `NO_COLOR` set or `TERM=dumb` |
@@ -170,7 +170,7 @@ curl -fsSL https://raw.githubusercontent.com/avalon-initiative/pyn/$TAG/deploy/.
 
 Fill in the generated secrets and the two versions (a version is the tag without its suffix, as in step 1). The server and the
 web app are versioned separately, so `PYN_WEB_VERSION` is a release of [pyn-web](https://github.com/avalon-initiative/pyn-web/releases) (the installer picks the newest one that works with the server),
-which need not equal the server's (see [compatibility](deployment.md#compatibility)):
+which need not equal the server's (see [compatibility](deployment/compose.md#compatibility)):
 
 ```bash
 sed -i "s/^PYN_SERVER_VERSION=.*/PYN_SERVER_VERSION=v0.2.2/" .env
@@ -184,17 +184,17 @@ On macOS use `sed -i ''` instead of `sed -i`. Then edit `.env` for your network:
 | Setting | What to put |
 | --- | --- |
 | `PYN_PUBLIC_URL` | The address you will type in the browser, for example `http://192.168.1.20:8080` or `https://pyn.example.com`. Keep `http://localhost:8080` if you only use this computer. |
-| `POSTGRES_VERSION` | Optional. The PostgreSQL major version, `16` unless set. A database created on one major version cannot be opened by another, so change it only with a [dump and restore](deployment.md#backups). |
-| `COMPOSE_PROFILES`, `PYN_SITE` | Optional, to put Caddy in front for https: `COMPOSE_PROFILES=caddy`, with `PYN_SITE` the host name or address people use (no scheme or port), a `./Caddyfile` and `PYN_TRUSTED_PROXIES=2`; delete the `PYN_PUBLIC_URL` line then, because Compose uses `https://<PYN_SITE>`. The installer does all of it ([HTTPS](deployment.md#https)). Ports 80 and 443 must be free on this computer. Leave them unset for plain HTTP. |
+| `POSTGRES_VERSION` | Optional. The PostgreSQL major version, `16` unless set. A database created on one major version cannot be opened by another, so change it only with a [dump and restore](deployment/backups.md#backups). |
+| `COMPOSE_PROFILES`, `PYN_SITE` | Optional, to put Caddy in front for https: `COMPOSE_PROFILES=caddy`, with `PYN_SITE` the host name or address people use (no scheme or port), a `./Caddyfile` and `PYN_TRUSTED_PROXIES=2`; delete the `PYN_PUBLIC_URL` line then, because Compose uses `https://<PYN_SITE>`. The installer does all of it ([HTTPS](deployment/https.md#https)). Ports 80 and 443 must be free on this computer. Leave them unset for plain HTTP. |
 | `PYN_WEB_PUBLISH` | Remove the `#` and set `0.0.0.0:8080` so other computers can reach it. Leave it commented to keep the server on this computer only. |
 
 `.env` holds secrets and must not be committed or shared. Copy `PYN_SECRET_KEY` somewhere safe: webhook secrets stored in
 the database cannot be read without it. Also keep a copy of `.env` itself, and add a second administrator after setup;
-if the only one is lost, [recovery](deployment.md#recovery) explains the way back.
+if the only one is lost, [recovery](deployment/recovery.md#recovery) explains the way back.
 
 ## 4. Start it
 
-Optionally check what you wrote first (it needs only `bash` and, for the server's own check on a release that has one, Docker): `scripts/check-env.sh .` from a checkout, or download [`scripts/check-env.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/check-env.sh) next to the files ([what it checks](deployment.md#checking-your-env-before-an-upgrade)).
+Optionally check what you wrote first (it needs only `bash` and, for the server's own check on a release that has one, Docker): `scripts/check-env.sh .` from a checkout, or download [`scripts/check-env.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/check-env.sh) next to the files ([what it checks](deployment/compose.md#checking-your-env-before-an-upgrade)).
 
 ```bash
 docker compose up --detach --wait
@@ -232,7 +232,7 @@ app, on `127.0.0.1:8080` unless `PYN_WEB_PUBLISH` says otherwise. Signing in che
 from, so the server must be told this web app's address: set `PYN_ALLOWED_ORIGINS` on the remote server to it, with the
 scheme and port and no path (`http://localhost:8080` for a web app on your own computer; several are comma-separated), and
 restart that server. Without it sign-in fails with `403 origin_not_allowed`. See
-[access](concepts/access.md#web-sessions) and [configuration](configuration.md).
+[access](concepts/access/sign-in.md#web-sessions) and [configuration](configuration.md).
 
 ## 5. Set up the server (first administrator)
 
@@ -291,7 +291,7 @@ pyn login <your user name>
 An `http://` address for a host other than this computer sends passwords and tokens in clear text, so `pyn login` and
 `pyn config set server` print a warning about it. It is shown once for each address (and again at the next login),
 never for `localhost`, `127.*` or `[::1]`, and later commands stay quiet. Put TLS in front of the server before
-using it beyond a trusted network (see [HTTPS](deployment.md#https)). The address is
+using it beyond a trusted network (see [HTTPS](deployment/https.md#https)). The address is
 stored in its normal form (`http:192.168.1.20:8080` becomes `http://192.168.1.20:8080`) and one that is not an
 `http://` or `https://` address is refused.
 
@@ -324,7 +324,7 @@ the code. They install `pyn`, point it at the same server and run `pyn register 
 `pyn login <name>` and `pyn clone <you>/demo`. Two people locking the same exclusive file is the quickest way to see
 pyn work: the second gets `lock_held` until the first pushes or runs `pyn unlock`.
 
-With registration set to **open** and no [mailer](deployment.md#email), the second person just runs `pyn register <name>` (no email, no verification). Once you configure a mailer, sign-up asks for an address and mails a link to confirm it.
+With registration set to **open** and no [mailer](deployment/compose.md#email), the second person just runs `pyn register <name>` (no email, no verification). Once you configure a mailer, sign-up asks for an address and mails a link to confirm it.
 
 ## Next
 

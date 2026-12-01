@@ -103,6 +103,7 @@ fn path_entries(
                     "published": false,
                     "deleted": r.deleted,
                     "restored_from": null,
+                    "mode": null,
                 })
             })
             .collect(),
@@ -127,6 +128,7 @@ fn path_entries(
                 "published": true,
                 "deleted": r.deleted,
                 "restored_from": r.restored_from,
+                "mode": r.mode,
             })
         }));
     }

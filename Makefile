@@ -7,7 +7,7 @@ LOG_DIR := $(RUN_DIR)/logs
 PID_FILE := $(PID_DIR)/pyn.pid
 LOG_FILE := $(LOG_DIR)/pyn.log
 
-.PHONY: dev demo docs-check boundary-check oracle-text-check test-modules-check openapi cli-docs help build run start stop restart status test test-live e2e docker-build docker-build-cli fmt fmt-check clippy lint check check-fast release release-skip-tests release-publish release-all release-test install-test release-smoke bench-transfer clean
+.PHONY: dev demo docs-check boundary-check oracle-text-check test-modules-check openapi cli-docs help build run start stop restart status test test-live e2e docker-build docker-build-cli fmt fmt-check clippy lint check check-fast release release-skip-tests release-publish release-all release-test install-test release-smoke quickstart-smoke bench-transfer clean
 
 help:
 	@echo "pyn — local dev commands"
@@ -41,7 +41,8 @@ help:
 	@echo "  make release-all VER=x.y.z WEB_VER=x.y.z  release pyn (VER) and/or the sibling pyn-web (WEB_VER), each on its own version (publishes tags)"
 	@echo "  make release-test  test the release scripts against a throwaway repository"
 	@echo "  make install-test  test scripts/install.sh, check-env.sh and the bucket backup scripts against stubbed tools and the Compose files (offline)"
-	@echo "  make release-smoke VER=x.y.z [WEB_VER=x.y.z]  run the published images through deploy/docker-compose.yml (needs docker)"
+	@echo "  make release-smoke VER=x.y.z [WEB_VER=x.y.z]  run the published images through deploy/docker-compose.yml (needs docker; SMOKE_PYN=path/to/pyn adds the quickstart)"
+	@echo "  make quickstart-smoke  run docs/quickstart.md's commands as two users against a pyn-server built from this tree"
 	@echo "  make bench-transfer  clone and push of many small files and of large binaries, pyn against git (SMALL, LARGE, LARGE_MB)"
 	@echo "  make clean         remove build artifacts and PID/log files"
 
@@ -187,6 +188,10 @@ install-test:
 
 release-smoke:
 	@scripts/smoke-release.sh "$(VER)" $(WEB_VER)
+
+quickstart-smoke:
+	cargo build -p pyn-server -p pyn-cli
+	@scripts/smoke-release.sh --quickstart
 
 # Not part of check: builds release binaries and moves gigabytes through a local server (issue #1546).
 bench-transfer:

@@ -165,7 +165,8 @@ pub fn revisions(store: &LocalStore, branch: &str, scope: &LogScope) -> Result<V
 }
 
 /// The rows of the revisions view for the unpublished commits, one per changed path, newest first.
-/// Each row carries the message body. The `REV` column says `local`; the repository view adds the path last.
+/// Each row carries the message body. Rows start with the short commit id and `local` in the `REV` column; the
+/// repository view adds the path last.
 pub fn revision_rows(
     store: &LocalStore,
     branch: &str,
@@ -177,6 +178,7 @@ pub fn revision_rows(
             let (first, body) = subject_and_body(&r.commit.message);
             let deleted = if r.deleted { " (deleted)" } else { "" };
             let mut row = vec![
+                short(&r.commit.id).to_string(),
                 "local".to_string(),
                 r.commit.author.name.clone(),
                 time::local(r.commit.created_at),

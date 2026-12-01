@@ -8,7 +8,7 @@ audience: user
 
 Manage your own account: email addresses, username and deletion.
 
-See also: [Accounts and signing in](../concepts/access.md#accounts-and-signing-in), [Deleting an account](../concepts/access.md#deleting-an-account).
+See also: [Accounts and signing in](../concepts/access/accounts.md#accounts-and-signing-in), [Deleting an account](../concepts/access/accounts.md#deleting-an-account).
 
 ## Usage
 

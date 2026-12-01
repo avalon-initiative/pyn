@@ -8,7 +8,7 @@ audience: user
 
 Forget the saved sign-in for this server and end that session.
 
-See also: [Accounts and signing in](../concepts/access.md#accounts-and-signing-in).
+See also: [Accounts and signing in](../concepts/access/accounts.md#accounts-and-signing-in).
 
 ## Usage
 

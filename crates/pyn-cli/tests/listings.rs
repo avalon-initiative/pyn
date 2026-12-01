@@ -30,8 +30,16 @@ fn locks_files_and_history_have_stable_columns() {
     );
 
     let history = cell_rows(&env.ok(&home, "alice", &["log", "Source/a.cpp"]));
-    assert_eq!(history[0], ["REV", "AUTHOR", "WHEN", "MESSAGE"]);
-    assert_eq!(history[1], ["r1", "alice", history[1][2].as_str(), "seed"]);
+    assert_eq!(history[0], ["COMMIT", "REV", "AUTHOR", "WHEN", "MESSAGE"]);
+    assert!(is_short_hash(&history[1][0]), "{history:?}");
+    assert_eq!(
+        history[1][1..],
+        ["-", "alice", history[1][3].as_str(), "seed"]
+    );
+}
+
+fn is_short_hash(cell: &str) -> bool {
+    cell.len() == 10 && cell.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 #[test]
@@ -83,29 +91,35 @@ fn repository_history_lists_newest_first_with_the_path_last() {
     env.seed("alice", "Source/a.ts", "a", None);
     env.seed("alice", "Source/b.cpp", "b", None);
     env.seed("alice", "Source/a.ts", "a2", Some(1));
+    env.seed("alice", "Content/m.umap", "m", None);
     let home = env.dir("home");
 
     let all = cell_rows(&env.ok(&home, "alice", &["log"]));
-    assert_eq!(all[0], ["REV", "AUTHOR", "WHEN", "MESSAGE", "PATH"]);
+    assert_eq!(
+        all[0],
+        ["COMMIT", "REV", "AUTHOR", "WHEN", "MESSAGE", "PATH"]
+    );
     let tail: Vec<_> = all[1..]
         .iter()
-        .map(|r| (r[0].as_str(), r[4].as_str()))
+        .map(|r| (r[1].as_str(), r[5].as_str()))
         .collect();
     assert_eq!(
         tail,
         [
-            ("r2", "Source/a.ts"),
-            ("r1", "Source/b.cpp"),
-            ("r1", "Source/a.ts")
+            ("r1", "Content/m.umap"),
+            ("-", "Source/a.ts"),
+            ("-", "Source/b.cpp"),
+            ("-", "Source/a.ts")
         ]
     );
+    let commits: std::collections::HashSet<_> = all[1..].iter().map(|r| r[0].as_str()).collect();
+    assert_eq!(commits.len(), 4, "{all:?}");
+    assert!(commits.iter().all(|c| is_short_hash(c)), "{all:?}");
 
     let ts = cell_rows(&env.ok(&home, "alice", &["log", "--filter", "*.ts", "--limit", "1"]));
     assert_eq!(ts.len(), 2, "{ts:?}");
-    assert_eq!(
-        (ts[1][0].as_str(), ts[1][4].as_str()),
-        ("r2", "Source/a.ts")
-    );
+    assert_eq!(ts[1][0], all[2][0]);
+    assert_eq!((ts[1][1].as_str(), ts[1][5].as_str()), ("-", "Source/a.ts"));
 }
 
 #[test]

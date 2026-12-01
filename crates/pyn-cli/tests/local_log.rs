@@ -31,6 +31,11 @@ fn commit(env: &Env, ws: &std::path::Path, path: &str, text: &str, message: &str
     env.ok(ws, "alice", &["commit", "-m", message]);
 }
 
+/// The `REV` cell of a `pyn log` row.
+fn rev(line: &str) -> &str {
+    line.split_whitespace().nth(1).unwrap_or_default()
+}
+
 fn line_of(out: &str, needle: &str) -> usize {
     out.lines()
         .position(|l| l.contains(needle))
@@ -45,19 +50,14 @@ fn log_lists_local_commits_newest_first_above_the_server_revisions() {
     let log = env.ok(&ws, "alice", &["log"]);
     let (second, first) = (line_of(&log, "second local"), line_of(&log, "first local"));
     assert!(second < first, "{log}");
-    assert!(
-        log.lines().nth(second).unwrap().starts_with("local"),
-        "{log}"
-    );
+    assert_eq!(rev(log.lines().nth(second).unwrap()), "local", "{log}");
     assert!(
         log.lines().nth(second).unwrap().ends_with("Source/b.cpp"),
         "{log}"
     );
-    assert!(log.lines().any(|l| l.starts_with("r1")), "{log}");
-    assert!(
-        first < log.lines().position(|l| l.starts_with("r1")).unwrap(),
-        "{log}"
-    );
+    let map = line_of(&log, "Content/m.umap");
+    assert_eq!(rev(log.lines().nth(map).unwrap()), "r1", "{log}");
+    assert!(first < map, "{log}");
 }
 
 #[test]
@@ -71,7 +71,7 @@ fn log_honours_limit_filter_and_path() {
         one.contains("second local") && !one.contains("first local"),
         "{one}"
     );
-    assert!(!one.lines().any(|l| l.starts_with('r')), "{one}");
+    assert!(one.lines().skip(1).all(|l| rev(l) == "local"), "{one}");
 
     let filtered = env.ok(&ws, "alice", &["log", "--filter", "b.cpp"]);
     assert!(
@@ -81,7 +81,7 @@ fn log_honours_limit_filter_and_path() {
 
     let path = env.ok(&ws, "alice", &["log", "Source/a.cpp"]);
     let local = line_of(&path, "first local");
-    let server = path.lines().position(|l| l.starts_with("r1")).unwrap();
+    let server = path.lines().position(|l| rev(l) == "-").unwrap();
     assert!(local < server && !path.contains("second local"), "{path}");
 }
 
@@ -94,7 +94,7 @@ fn a_local_deletion_is_marked_and_published_commits_are_not_local() {
     assert!(log.contains("drop it (deleted)"), "{log}");
     env.ok(&ws, "alice", &["push"]);
     let after = env.ok(&ws, "alice", &["log"]);
-    assert!(!after.lines().any(|l| l.starts_with("local")), "{after}");
+    assert!(!after.lines().any(|l| rev(l) == "local"), "{after}");
     assert!(after.contains("drop it"), "{after}");
 }
 

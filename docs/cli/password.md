@@ -8,7 +8,7 @@ audience: user
 
 Change your own password.
 
-See also: [Accounts and signing in](../concepts/access.md#accounts-and-signing-in).
+See also: [Accounts and signing in](../concepts/access/accounts.md#accounts-and-signing-in).
 
 ## Usage
 

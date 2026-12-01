@@ -39,7 +39,7 @@ repository with a stub `gh`; it is part of `make check`.
 ### Both repositories at once
 
 The server (`pyn`) and the web app (`pyn-web`) have independent versions: either is released alone, and no release needs the
-other to be at any version (see [compatibility](deployment.md#compatibility)). Maintainers with a sibling `pyn-web` checkout can
+other to be at any version (see [compatibility](deployment/compose.md#compatibility)). Maintainers with a sibling `pyn-web` checkout can
 release one or both in one go as a convenience: `make release-all VER=0.2.0 WEB_VER=0.1.4 TITLE="First stable"`
 ([`scripts/release-all.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/release-all.sh); the checkout is `../pyn-web` unless `PYN_WEB_DIR` says otherwise).
 `VER` is the pyn version and `WEB_VER` the pyn-web version; give either or both, and `TITLE` (`WEB_TITLE` for pyn-web, defaulting
@@ -128,10 +128,21 @@ Outcomes of the tag workflow, with `gate` and `live` as one column (a gate that 
 from the checkout, writes a throwaway `.env` (`PYN_SERVER_VERSION=v<version>`, `PYN_WEB_VERSION`, random secrets, a free web port) in a temporary
 directory and starts the stack under its own compose project, so it does not touch a real deployment (it still needs host
 port 7878 for the server). It then checks `/healthz` and the web app, completes first-run setup with the token from the
-server log through `POST /v1/setup`, and confirms `GET /v1/setup` reports `initialised`. It always removes the stack and its
+server log through `POST /v1/setup` (as `ana` with open registration, the administrator the [quickstart](quickstart.md) creates), and confirms `GET /v1/setup` reports `initialised`. With
+`SMOKE_PYN` set to a `pyn` binary it then runs the quickstart pass against the web app's address (below). It always removes the stack and its
 volumes (`docker compose down --volumes`), and on failure prints `compose ps` and the logs first.
 
-The release workflow runs it as the `smoke` job once the images are published ([`smoke.yml`](https://github.com/avalon-initiative/pyn/blob/main/.github/workflows/smoke.yml)).
+The quickstart pass runs the commands of [`quickstart.md`](quickstart.md) as two users, `ana` and `ben`: every `bash` block
+preceded by a `<!-- smoke: <user> -->` line, in page order, each in a clean environment that keeps that user's folder and
+exported `PYN_` variables. `http://localhost:8080` in a block is replaced by the server under test, and `pyn login` and
+`pyn register` get the password on standard input. A block marked `<!-- smoke: <user> fails <code> -->` must be refused with
+that error code (the second user's `lock_held`); every other block must succeed. At the end both workspaces must hold the
+same sample files and no lock may be left. Any difference fails the run. `make quickstart-smoke` (`scripts/smoke-release.sh
+--quickstart`) runs the same pass without Docker against `pyn-server` and `pyn` built from the tree, and the `quickstart` job of
+pull request CI runs it on every change, so a change to the page or to the commands it uses must keep the two in step.
+
+The release workflow runs it as the `smoke` job once the images are published ([`smoke.yml`](https://github.com/avalon-initiative/pyn/blob/main/.github/workflows/smoke.yml)),
+with `SMOKE_PYN` pointing at the CLI built from the tagged tree.
 The web version is an optional second argument and defaults to the latest pyn-web release (the two are versioned independently).
 The web image is built by pyn-web's own tag workflow, which can finish after this one, so the script retries the pull for
 about ten minutes (`SMOKE_PULL_ATTEMPTS`, `SMOKE_PULL_WAIT`).
@@ -144,6 +155,8 @@ Run it by hand on a machine with Docker (`docker compose`, `curl`, `openssl`), o
 
 ```bash
 scripts/smoke-release.sh 0.1.0 [0.1.3]   # server version, then optionally the web version; or: make release-smoke VER=0.1.0 WEB_VER=0.1.3
+SMOKE_PYN=target/debug/pyn scripts/smoke-release.sh 0.1.0   # adds the quickstart pass
+make quickstart-smoke                    # the quickstart pass only, no Docker
 gh workflow run smoke.yml -f version=0.1.0
 ```
 

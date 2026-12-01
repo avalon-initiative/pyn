@@ -145,14 +145,17 @@ With a path they are its revisions, newest first like the table:
 
 ```json
 {"version": 1, "entries": [{"revision": 2, "commit": "3f9c...", "author": "alice", "at": "2030-01-01T12:00:00Z",
- "summary": "Fix the door", "published": true, "deleted": false, "restored_from": null}]}
+ "summary": "Fix the door", "published": true, "deleted": false, "restored_from": null, "mode": "exclusive"}]}
 ```
 
 `commit` is the full commit id. `published` is false for an unpublished local commit (a workspace with a local store),
 which comes first; such a path entry has `revision` null, as its revision number is given on push. `author` is the
 author's account name now (after a rename, not the name as written). `at` is the commit's time. `summary` is the
 message's subject, its first paragraph on one line. `deleted` marks a revision that removes the path, and
-`restored_from` the revision a restore brought back, else null.
+`restored_from` the revision a restore brought back, else null. `mode` is the path's mode (`shared` or `exclusive`)
+when the revision was made, null for an unpublished commit and for revisions that predate recording it; the table
+shows `revision` only for a path whose newest revision is exclusive ([hashes and revision
+numbers](concepts/commits.md#commit-hashes-and-revision-numbers)).
 
 Like the other documents, `branch --json` and `log --json` need a pyn server: a git repository refuses them (exit 129).
 
@@ -168,7 +171,7 @@ never an enclosing array:
 ```
 
 `type` is `lock.acquired`, `lock.released`, `lock.expiring`, `lock.expired` or `lock.forced`, the event types of
-[lock events](concepts/events.md#lock-events); a type a later version adds is skipped by this version. `expires_at` is when
+[lock events](concepts/events/locks.md#lock-events); a type a later version adds is skipped by this version. `expires_at` is when
 the lease ends (`lock.acquired`, and `lock.expiring`, the warning that it ends soon unless renewed) or ended (`lock.expired`),
 and null otherwise. `renewable_until` is set only on `lock.expiring`: the latest a renewal can move the lease to under the
 policy's [lease cap](concepts/pyn-toml.md#lease-cap), equal to `expires_at` when renewing can no longer help; it is null when

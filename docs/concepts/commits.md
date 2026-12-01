@@ -16,7 +16,7 @@ branch's head as its parent; a [merge commit](merging.md) has two, the target's 
 A commit carries what a git commit carries:
 
 - the **author** and **committer**: name, email, time and timezone offset. The server records the signed-in account's
-  name and its [commit email](access.md#your-commit-email): the private commit address
+  name and its [commit email](access/accounts.md#your-commit-email): the private commit address
   `<account id>+<name>@users.noreply.<host>` unless the account chose one of its verified addresses (a caller with no
   account at all gets `<name>@pyn.invalid`), the time of the write, and offset `+0000`;
   the author and committer are the same person. The author's time and offset and the committer's are separate in the
@@ -41,6 +41,20 @@ A server-created commit's bytes are the encoding of its fields, so every id is u
 commit built elsewhere keep its id (a pushed commit keeps its id). Commits that predate the stored
 bytes were re-encoded from their fields by a migration.
 Existing history was migrated once into a single mainline, now the default branch; see [integrity](integrity.md#existing-data).
+
+## Commit hashes and revision numbers
+
+Every write has two names: the **commit hash** of the commit it made, and for each path it changed, that path's
+**revision number** (`r1`, `r2`, ...). The hash is the primary one: it names a point in the whole repository, works on
+every path and in a git repository too, and is what history surfaces show first. Use it to look at or go back to a
+point in history: `pyn show <hash>`, `pyn checkout --detach <hash>`, `pyn checkout <hash> -- <path>`, `pyn get <path> --commit <hash>`,
+`pyn diff <hash> <hash>`. An abbreviation of at least 4 hex digits is enough while it is unique.
+
+Revision numbers count one path's line of versions. They matter for [exclusive](shared-and-exclusive.md) paths, which
+have a single line: a [restore](README.md#looking-at-and-restoring-older-versions) or a fetch of an older version of a locked file (`pyn get <path> --rev N`,
+`pyn restore <path> rN`) names one. A shared path is worked on like a file in git, so name its versions by commit.
+Revision numbers stay stored for every path and every revision in the API carries both (`id` and `commit`), but the
+CLI's revision listing shows `rN` only for a path whose newest revision is exclusive, and `-` otherwise.
 
 ## Commit messages
 
@@ -284,7 +298,7 @@ repository is readable without credentials). A client that keeps commits and tre
   email and message fields in the API are those bytes decoded lossily (invalid bytes and NUL become U+FFFD).
 - The pusher needs the `checkin` permission. A commit's author need not match the pusher, as in git; the authenticated pusher is
   the account on the revisions and the actor in the audit log. A pushed commit keeps the author and committer the client
-  wrote, email included: the [commit email](access.md#your-commit-email) setting applies only to commits the server writes,
+  wrote, email included: the [commit email](access/accounts.md#your-commit-email) setting applies only to commits the server writes,
   and the CLI's [local commits](workspace.md#local-commits) take it as their default. Readers of the repository see whatever
   email the commits carry.
 

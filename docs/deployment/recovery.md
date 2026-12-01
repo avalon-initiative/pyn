@@ -1,0 +1,81 @@
+---
+title: "Recovering a server"
+description: "Recover a lost administrator, secret key, database password or .env file."
+audience: operator
+---
+
+# Recovering a server
+
+Part of [Deployment](../deployment.md). The way back when an administrator, the secret key, the database password or `.env` is lost.
+
+## Recovery
+
+Recovery needs control of the host, the same trust level as the one-time setup token. No HTTP route does any of it, so
+there is no remote back door; whoever can run commands on the server host (or in its container) can recover it.
+
+### Lost administrator
+
+Locked out by two-step verification (lost authenticator app, passkey and recovery codes) is the same case: `recover-admin`
+removes the administrator's factors, so the password signs in again. Save the ten recovery codes when the first factor is
+enrolled; they are shown once.
+
+The server never removes or disables its last active administrator, so if that person leaves or loses their credentials,
+nobody can administer it through the API. On the host, run `recover-admin` with the same database settings the server
+uses (`PYN_DATABASE_URL`; with Compose the container already has them):
+
+```bash
+docker compose exec server pyn-server recover-admin alice
+echo 'a long new password' | docker compose exec -T server pyn-server recover-admin alice --password-stdin
+```
+
+Natively, run `pyn-server recover-admin alice` as the `pyn` user with the variables from `/etc/pyn/pyn.env` loaded. The
+container has `pyn-server` but no `pyn` command; sign in afterwards from any computer that has it, or on the web.
+
+The command creates `alice` as an administrator, or, if the account exists, enables it, completes its sign-up, grants the
+administrator flag and sets a new password. Without `--password-stdin` it generates a strong password and prints it once on
+standard output (messages go to standard error). The account's sessions and tokens end, and so do its [two-factor](../concepts/access/sign-in.md#two-factor-authentication) factors and recovery codes, so a lost authenticator cannot keep the administrator out (another account's factors are reset through the API by an administrator, see [requiring two-factor authentication](../concepts/access/sign-in.md#requiring-two-factor-authentication)); its SSH keys and linked external
+identities are left as they are. Other accounts are not touched. When the administrator who left may still hold credentials, recover into a new account name instead of reusing theirs, then disable the old account once you can sign in: recovery does not touch an account's SSH keys or linked identities. It refuses an organization name, the in-memory store (no
+`PYN_DATABASE_URL`), and a server that has not run [first-run setup](../concepts/access/joining.md#first-run-setup) yet.
+
+Each recovery is written to the server audit log (`GET /v1/admin/audit`) as `admin_granted`, plus `account_enabled` when
+it lifted a disable, with the actor `@host-recovery`, and to the server log as a `host recovery` warning.
+
+The server warns once at start when exactly one active administrator exists. Add a second one (`pyn admin grant <user>`) so a single lost account does
+not need this; the installer and `pyn setup` suggest it, and `GET /v1/admin/settings` reports `administrators.single` for a client to warn.
+
+### Lost secret key
+
+`PYN_SECRET_KEY` encrypts two things at rest in the database: the signing secrets of [webhooks](../concepts/webhooks.md#encryption-at-rest) and the seeds of [two-factor](../concepts/access/sign-in.md#two-factor-authentication) authenticator apps. Losing it loses only those; accounts, passwords, tokens, history and files do not depend on it. Without
+the key the server still starts, but deliveries to webhooks whose secrets were encrypted fail until they are replaced, and an account whose authenticator seed was encrypted cannot sign in with an app code (its recovery codes still work, and `recover-admin` clears an administrator's factors). To
+recover the webhooks: set a new `PYN_SECRET_KEY` (`openssl rand -hex 32`), then for each webhook run `pyn admin webhook rotate <id>`
+(or use the web app), which stores a new secret under the new key; hand it to the receiver and retire the unreadable one
+(`pyn admin webhook retire`). Deleting and re-creating the webhook works too.
+
+To change the key while you still have it, stop the server and run, with the current key in `PYN_SECRET_KEY` and the new
+one in `PYN_NEW_SECRET_KEY`:
+
+```bash
+docker compose stop server
+new=$(openssl rand -hex 32)
+docker compose run --rm -e PYN_NEW_SECRET_KEY="$new" server rotate-secret-key
+sed -i "s/^PYN_SECRET_KEY=.*/PYN_SECRET_KEY=$new/" .env && docker compose up --detach --wait
+```
+
+Store the new key in your secret store as well. The command
+re-encrypts every stored webhook secret and two-factor seed, retired ones and plaintext ones included, (the seeds first, then the webhook secrets, each kind in one database transaction): either all of a kind are
+rewritten or, if any cannot be decrypted with the current key, none, and it says so; a wrong current key therefore changes nothing. Run it once; afterwards the old key no
+longer opens anything.
+
+### Lost database password
+
+The password is in the host's `.env` (`POSTGRES_PASSWORD`, and inside `PYN_DATABASE_URL` for a native install) and in the
+running container's environment: `docker compose exec server printenv PYN_DATABASE_URL`. If you only need to set a new one,
+`docker compose exec db psql --username pyn -c "ALTER USER pyn PASSWORD '...'"` (the Compose database trusts local
+connections inside its container) and update `.env`, then restart the server.
+
+### Lost `.env`
+
+Rebuildable: `PYN_PUBLIC_URL`, `PYN_IMAGE` and every tuning setting (see [configuration](../configuration.md)), and the database
+password, which can be reset as above while the database volume survives. Not rebuildable: `PYN_SECRET_KEY`. Recover it from
+your secret store; if it is gone, follow [Lost secret key](#lost-secret-key). Accounts and history live in the database and
+the object store, so a lost `.env` alone loses neither.

@@ -1,12 +1,12 @@
 ---
 title: "pyn log"
-description: "Show a path's revisions, or without a path the repository's, newest first."
+description: "Show a path's revisions, or without a path the repository's, newest first: each row's commit, and `rN` for an exclusive path."
 audience: user
 ---
 
 # pyn log
 
-Show a path's revisions, or without a path the repository's, newest first.
+Show a path's revisions, or without a path the repository's, newest first: each row's commit, and `rN` for an exclusive path.
 
 Also available as `history`.
 
