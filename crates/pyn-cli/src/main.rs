@@ -4804,32 +4804,20 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
     Ok(())
 }
 
-/// The server's delete rule, checked before asking to confirm: a user's repository only by its owner, and the
-/// caller's permissions there (the role as a token narrows it) must include manage_roles.
+/// The server's own delete rule, checked before asking to confirm.
 fn may_delete_repo(api: &Api, route: &str, name: &str) -> Result<()> {
-    let info: api::RepoInfo = api.send(api.get(route))?.json()?;
     let me: api::Me = api.send(api.get(&format!("{route}/me")))?.json()?;
-    if me.user != info.owner && owned_by_user(api, &info.owner) {
-        bail!("only {} can delete {name}", info.owner);
-    }
-    if !me.permissions.iter().any(|p| p == "manage_roles") {
-        bail!("{}", delete_needs(name));
+    if !me.can_delete {
+        bail!("{} may not delete {name}: {}", me.user, delete_needs(name));
     }
     Ok(())
 }
 
-/// A name the organization lookup does not know is a user's; any other failure leaves the decision to the server.
-fn owned_by_user(api: &Api, owner: &str) -> bool {
-    match api.send(api.get(&format!("/v1/orgs/{owner}"))) {
-        Ok(_) => false,
-        Err(e) => e
-            .downcast_ref::<client::ApiError>()
-            .is_some_and(|e| e.code == "org_not_found"),
-    }
-}
-
 fn delete_needs(name: &str) -> String {
-    format!("deleting {name} needs the admin role on it, and a token needs administration:write")
+    format!(
+        "deleting {name} takes its owner, or an owner of the organization that owns it, holding the admin role there and \
+         not frozen; a token also needs administration:write"
+    )
 }
 
 fn org_command(api: &Api, cmd: OrgCommand) -> Result<()> {

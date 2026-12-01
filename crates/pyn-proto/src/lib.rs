@@ -1398,6 +1398,8 @@ pub struct Me {
     pub user_id: String,
     pub user: String,
     pub permissions: Vec<String>,
+    /// Whether the server's delete rule lets this caller, with this credential, delete the repository.
+    pub can_delete: bool,
 }
 
 /// Public: anyone, signed in or not, may read the repository. Private: members only, and everyone else gets 404.

@@ -20678,9 +20678,14 @@
         "required": [
           "user_id",
           "user",
-          "permissions"
+          "permissions",
+          "can_delete"
         ],
         "properties": {
+          "can_delete": {
+            "type": "boolean",
+            "description": "Whether the server's delete rule lets this caller, with this credential, delete the repository."
+          },
           "permissions": {
             "type": "array",
             "items": {
