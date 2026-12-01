@@ -791,7 +791,7 @@ fn repo_delete_checks_the_role_before_asking() {
     );
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "{err}");
-    assert!(err.contains("only alice can delete"), "{err}");
+    assert!(err.contains("bob may not delete alice/game"), "{err}");
     assert!(!err.contains("Type the repository name"), "{err}");
 
     env.ok(
@@ -806,7 +806,7 @@ fn repo_delete_checks_the_role_before_asking() {
         "alice/game\n",
     );
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("only alice can delete"), "{err}");
+    assert!(err.contains("bob may not delete alice/game"), "{err}");
     assert!(!err.contains("Type the repository name"), "{err}");
 
     let out = env.run_stdin(
@@ -841,6 +841,6 @@ fn repo_delete_checks_the_role_before_asking() {
     let narrow = env.run_with_token(&home, token.trim(), &["repo", "delete", "alice/notes"]);
     let err = String::from_utf8_lossy(&narrow.stderr);
     assert!(!narrow.status.success(), "{err}");
-    assert!(err.contains("needs the admin role"), "{err}");
+    assert!(err.contains("may not delete alice/notes"), "{err}");
     assert!(!err.contains("Type the repository name"), "{err}");
 }
