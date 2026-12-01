@@ -9,9 +9,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use chrono::Duration;
 use pyn_core::{
-    AccountStatus, InviteId, InviteRecord, LockLimit, MAX_INVITE_HOURS, OwnerProfile, Permission,
-    PynError, ReadOnlySource, RepoAbout, RepoRecord, RepoSettings, RepoUpdate, Role, UserId,
-    WatchLevel,
+    AccountStatus, GrantLevel, GrantNeed, InviteId, InviteRecord, LockLimit, MAX_INVITE_HOURS,
+    OwnerProfile, Permission, PynError, ReadOnlySource, RepoAbout, RepoRecord, RepoSettings,
+    RepoUpdate, Role, TokenResource, UserId, WatchLevel,
 };
 use pyn_proto as api;
 use serde::Deserialize;
@@ -223,20 +223,34 @@ fn watch_level_from(l: api::WatchLevel) -> WatchLevel {
 #[derive(Deserialize)]
 pub(crate) struct ListReposQuery {
     owner: Option<String>,
+    after: Option<String>,
+    limit: Option<usize>,
 }
 
 #[utoipa::path(get, path = "/v1/repos",
-    params(("owner" = Option<String>, Query, description = "only this owner's repositories")),
-    responses((status = 200, body = Vec<api::RepoInfo>, description = "the repositories the caller has a role in; public repositories without a role are read by address"),
+    params(("owner" = Option<String>, Query, description = "only this owner's repositories"),
+           ("after" = Option<String>, Query, description = "return repositories after this `owner/name`"),
+           ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
+    responses((status = 200, body = api::RepoPage, description = "the repositories the caller has a role in; public repositories without a role are read by address"),
+              (status = 400, body = api::ErrorBody, description = "invalid_request: a malformed `after`"),
               (status = 401, body = api::ErrorBody)))]
 pub(crate) async fn list_repos(
     State(s): State<AppState>,
     AnyCaller(who): AnyCaller,
     Query(q): Query<ListReposQuery>,
-) -> ApiResult<Json<Vec<api::RepoInfo>>> {
+) -> ApiResult<Json<api::RepoPage>> {
     let owner = q.owner.map(crate::owner_path::typed_owner);
-    let repos = s.repos.list(&who, owner.as_ref()).await?;
-    Ok(Json(repo_infos(&s, repos, Some(&who.user)).await?))
+    let (found, next_after) = s
+        .repos
+        .list(
+            &who,
+            owner.as_ref(),
+            q.after.as_deref(),
+            crate::page_size(q.limit),
+        )
+        .await?;
+    let repos = repo_infos(&s, found, Some(&who.user)).await?;
+    Ok(Json(api::RepoPage { repos, next_after }))
 }
 
 #[derive(Deserialize)]
@@ -267,26 +281,38 @@ pub(crate) async fn explore_repos(
     Ok(Json(api::RepoPage { repos, next_after }))
 }
 
+#[derive(Deserialize)]
+pub(crate) struct PageQuery {
+    after: Option<String>,
+    limit: Option<usize>,
+}
+
 #[utoipa::path(get, path = "/v1/me/locks",
-    responses((status = 200, body = Vec<api::MyLock>, description = "live locks in repositories the caller can read (a scoped token: only its repositories), ordered by repository then path"),
+    params(("after" = Option<String>, Query, description = "return locks after this `owner/name/path`"),
+           ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
+    responses((status = 200, body = api::MyLockPage, description = "live locks in repositories the caller can read (a scoped token: only its repositories), ordered by repository then path"),
+              (status = 400, body = api::ErrorBody, description = "invalid_request: a malformed `after`"),
               (status = 401, body = api::ErrorBody)))]
 pub(crate) async fn my_locks(
     State(s): State<AppState>,
     AnyCaller(who): AnyCaller,
-) -> ApiResult<Json<Vec<api::MyLock>>> {
-    let locks = s.repos.locks_of(&who).await?;
-    Ok(Json(
-        locks
-            .into_iter()
-            .map(|(r, l)| api::MyLock {
-                owner: r.owner.to_string(),
-                name: r.name,
-                path: l.path.to_string(),
-                acquired_at: l.acquired_at,
-                expires_at: l.expires_at,
-            })
-            .collect(),
-    ))
+    Query(q): Query<PageQuery>,
+) -> ApiResult<Json<api::MyLockPage>> {
+    let (found, next_after) = s
+        .repos
+        .locks_of(&who, q.after.as_deref(), crate::page_size(q.limit))
+        .await?;
+    let locks = found
+        .into_iter()
+        .map(|(r, l)| api::MyLock {
+            owner: r.owner.to_string(),
+            name: r.name,
+            path: l.path.to_string(),
+            acquired_at: l.acquired_at,
+            expires_at: l.expires_at,
+        })
+        .collect();
+    Ok(Json(api::MyLockPage { locks, next_after }))
 }
 
 #[utoipa::path(post, path = "/v1/repos", request_body = api::CreateRepoRequest, responses(
@@ -530,8 +556,13 @@ pub(crate) async fn fork_repo(
     ))
 }
 
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/forks", params(RepoAddress), responses(
-    (status = 200, body = Vec<api::RepoInfo>, description = "the forks of the repository the caller may see, ordered by owner then name"),
+#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/forks",
+    params(RepoAddress,
+           ("after" = Option<String>, Query, description = "return forks after this `owner/name`"),
+           ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
+    responses(
+    (status = 200, body = api::RepoPage, description = "the forks of the repository the caller may see, ordered by owner then name"),
+    (status = 400, body = api::ErrorBody, description = "invalid_request: a malformed `after`"),
     (status = 404, body = api::ErrorBody, description = "repo_not_found"),
 ))]
 pub(crate) async fn list_forks(
@@ -541,10 +572,20 @@ pub(crate) async fn list_forks(
         repo: open,
         ..
     }: RepoReader,
-) -> ApiResult<Json<Vec<api::RepoInfo>>> {
+    Query(q): Query<PageQuery>,
+) -> ApiResult<Json<api::RepoPage>> {
     let viewer = who.as_ref().map(|w| &w.user);
-    let found = s.repos.forks_visible(&open.record, who.as_ref()).await?;
-    Ok(Json(repo_infos(&s, found, viewer).await?))
+    let (found, next_after) = s
+        .repos
+        .forks_visible(
+            &open.record,
+            who.as_ref(),
+            q.after.as_deref(),
+            crate::page_size(q.limit),
+        )
+        .await?;
+    let repos = repo_infos(&s, found, viewer).await?;
+    Ok(Json(api::RepoPage { repos, next_after }))
 }
 
 fn star_dto(s: pyn_core::StarState) -> api::StarState {
@@ -647,32 +688,42 @@ pub(crate) async fn delete_watch(
     Ok(Json(watch_dto(state)))
 }
 
+#[derive(Deserialize)]
+pub(crate) struct NewestFirstQuery {
+    pub(crate) before: Option<String>,
+    pub(crate) limit: Option<usize>,
+}
+
 #[utoipa::path(get, path = "/v1/me/watching",
-    responses((status = 200, body = Vec<api::WatchedRepo>, description = "the repositories the caller watches (an ignored one included) that they can still read, most recently changed first; one they lost access to is left out until access returns"),
+    params(("before" = Option<String>, Query, description = "the previous page's `next_before`; omit for the first page"),
+           ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
+    responses((status = 200, body = api::WatchedRepoPage, description = "the repositories the caller watches (an ignored one included) that they can still read, most recently changed first; one they lost access to is left out until access returns"),
+              (status = 400, body = api::ErrorBody, description = "invalid_request: a malformed `before`"),
               (status = 401, body = api::ErrorBody)))]
 pub(crate) async fn list_watching(
     State(s): State<AppState>,
     FullScopeCaller(who): FullScopeCaller,
-) -> ApiResult<Json<Vec<api::WatchedRepo>>> {
-    let (found, watches): (Vec<_>, Vec<_>) = s
+    Query(q): Query<NewestFirstQuery>,
+) -> ApiResult<Json<api::WatchedRepoPage>> {
+    let (found, next_before) = s
         .repos
-        .watched_by(&who)
-        .await?
+        .watched_by(&who, q.before.as_deref(), crate::page_size(q.limit))
+        .await?;
+    let (found, watches): (Vec<_>, Vec<_>) = found
         .into_iter()
         .map(|(record, role, level, updated_at)| ((record, role), (level, updated_at)))
         .unzip();
     let infos = repo_infos(&s, found, Some(&who.user)).await?;
-    Ok(Json(
-        infos
-            .into_iter()
-            .zip(watches)
-            .map(|(repo, (level, updated_at))| api::WatchedRepo {
-                level: watch_level_dto(level),
-                updated_at,
-                repo,
-            })
-            .collect(),
-    ))
+    let repos = infos
+        .into_iter()
+        .zip(watches)
+        .map(|(repo, (level, updated_at))| api::WatchedRepo {
+            level: watch_level_dto(level),
+            updated_at,
+            repo,
+        })
+        .collect();
+    Ok(Json(api::WatchedRepoPage { repos, next_before }))
 }
 
 #[utoipa::path(get, path = "/v1/repos/{owner}/{name}/me", params(RepoAddress), responses(
@@ -681,12 +732,19 @@ pub(crate) async fn list_watching(
 ))]
 pub(crate) async fn repo_me(
     State(s): State<AppState>,
-    RepoCaller { principal: who, .. }: RepoCaller,
+    caller: RepoCaller,
 ) -> ApiResult<Json<api::Me>> {
+    let delete_reach = GrantNeed::new(TokenResource::Administration, GrantLevel::Write);
+    let can_delete = caller.require(delete_reach).is_ok()
+        && s.repos
+            .may_delete(&caller.identity, &caller.repo.record)
+            .await?;
+    let who = caller.principal;
     Ok(Json(api::Me {
         user_id: s.access.account_id(&who.user).await?.to_string(),
         user: who.user.to_string(),
         permissions: names(&who.permissions),
+        can_delete,
     }))
 }
 

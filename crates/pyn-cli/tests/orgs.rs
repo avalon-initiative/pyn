@@ -176,6 +176,48 @@ fn an_organization_owner_creates_and_lists_its_repositories() {
 }
 
 #[test]
+fn an_organization_repository_admin_who_is_not_an_owner_is_refused_before_the_prompt() {
+    let env = start_with_accounts(&["alice", "bob"]);
+    let home = env.dir("home");
+    env.ok(&home, "alice", &["org", "create", "acme"]);
+    env.join_org(&home, "alice", "acme", "bob");
+    env.ok(&home, "alice", &["repo", "create", "acme/game"]);
+    env.ok(
+        &home,
+        "alice",
+        &["member", "set", "bob", "admin", "--repo", "acme/game"],
+    );
+
+    let out = env.run_stdin(
+        &home,
+        "bob",
+        &["repo", "delete", "acme/game"],
+        "acme/game\n",
+    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{err}");
+    assert!(err.contains("bob may not delete acme/game"), "{err}");
+    assert!(!err.contains("Type the repository name"), "{err}");
+
+    env.ok(
+        &home,
+        "alice",
+        &["org", "member", "set", "acme", "bob", "owner"],
+    );
+    let out = env.run_stdin(
+        &home,
+        "bob",
+        &["repo", "delete", "acme/game"],
+        "acme/game\n",
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
 fn the_audit_log_is_for_owners() {
     let env = start_with_accounts(&["alice", "bob"]);
     let home = env.dir("home");

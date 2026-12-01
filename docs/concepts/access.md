@@ -312,12 +312,16 @@ last one turns two-factor authentication off and drops the recovery codes.
 **Signing in.** `POST /v1/login` and `POST /v1/session` take an optional `code`: the app's six digits, or a recovery code
 (`xxxxx-xxxxx`, case and the dash do not matter). For an account with a factor, a right password without a code answers `401
 second_factor_required` (a wrong password still gets the one generic `401`, so this reveals nothing to someone without the
-password), and a wrong code `401 second_factor_invalid`. A client asks for the code and sends the request again. An app code
+password), and a wrong code `401 second_factor_invalid`. The `second_factor_required` body lists what the account can pass
+the step with in `methods`, and nothing else about it: `totp` with an authenticator app, `passkey` with a passkey while the
+server can run passkey ceremonies (the client then [signs in with the passkey](#passkeys-and-security-keys), which stands for
+both steps), and `recovery` while unused recovery codes remain. The list is empty when none of them is usable on this server.
+A client asks for the code, or offers the passkey, and sends the request again. An app code
 works once: the server remembers the latest time step it accepted and accepts one step of clock drift either way. Signing in
 with a recovery code is recorded in the server audit log. [External sign-in](external-sign-in.md) brings its own second
 factor and is not challenged, and neither are tokens or SSH keys: they are credentials for automation, except that a sign-in token (what `pyn login` makes) counts as a sign-in and is held to a [requirement](#requiring-two-factor-authentication) like a session.
 
-`pyn login` asks for the code after the password when the server answers `second_factor_required`, and asks again (up to three codes) after `second_factor_invalid`. The prompt takes one line from standard input, so a script that already pipes the password with `--password-stdin` sends the code as the next line; there is no code flag or environment variable, as a code would show in the process list, and unattended use should sign in with a token instead. A `429 too_many_attempts` is reported with its `Retry-After` wait. Passkeys are a browser ceremony and the CLI does not run one: an account whose only second factor is a passkey signs in on the CLI with a recovery code.
+`pyn login` asks for the code after the password when the server answers `second_factor_required` (an authenticator code, a recovery code or either, from `methods`), and asks again (up to three codes) after `second_factor_invalid`. The prompt takes one line from standard input, so a script that already pipes the password with `--password-stdin` sends the code as the next line; there is no code flag or environment variable, as a code would show in the process list, and unattended use should sign in with a token instead. A `429 too_many_attempts` is reported with its `Retry-After` wait. Passkeys are a browser ceremony and the CLI does not run one: an account whose only second factor is a passkey signs in on the CLI with a recovery code, and is told to sign in on the web once none is left.
 
 **Fresh check (sudo mode).** An account that has a factor must pass it again, recently, before a sensitive action:
 changing the password or the factors (adding, removing, new recovery codes), creating or revoking a token, adding or removing
@@ -405,7 +409,7 @@ that keep no counter (always zero, typical of synced passkeys) are accepted.
 two-factor authentication off and drops the recovery codes; an account under a requirement is then held to it again once its
 grace period is over. An account that has only passkeys passes the fresh check with a passkey (`verify`), with a recovery code,
 or by signing in with a passkey, which opens the window. Password sign-in with only a passkey as the second factor answers
-`second_factor_required` and accepts a recovery code; sign in with the passkey instead.
+`second_factor_required` with `methods` `["passkey", "recovery"]` and accepts a recovery code; sign in with the passkey instead.
 
 | Route | Notes |
 | --- | --- |
@@ -689,7 +693,7 @@ is off, or on but nothing is delivered (the `log` sender).
 | `POST /v1/admin/users` | `{username, password}`: [add an account](#server-invitations-and-adding-an-account) with a one-time password |
 | `GET`/`POST /v1/admin/invitations`, `DELETE /v1/admin/invitations/{id}` | [server invitations](#server-invitations-and-adding-an-account) |
 | `GET /v1/announcements`, `GET /v1/announcements/{id}`, `GET`/`POST /v1/admin/announcements`, `PATCH`/`DELETE /v1/admin/announcements/{id}` | [instance announcements](#instance-announcements): any signed-in user reads the ones that have not expired, administrators publish, edit and remove and see expired ones |
-| `POST /v1/login`, `POST /v1/session` | `{username, password, code?}`; `403` `email_not_verified`, `approval_pending` or `account_disabled` after a right password; `401` `second_factor_required` or `second_factor_invalid` for an account with a [second factor](#two-factor-authentication); an account scheduled for deletion by its owner signs in, with a credential that reaches only the deletion routes |
+| `POST /v1/login`, `POST /v1/session` | `{username, password, code?}`; `403` `email_not_verified`, `approval_pending` or `account_disabled` after a right password; `401` `second_factor_required` (with `methods`) or `second_factor_invalid` for an account with a [second factor](#two-factor-authentication); an account scheduled for deletion by its owner signs in, with a credential that reaches only the deletion routes |
 | `GET /v1/me/emails`, `POST /v1/me/emails {address}`, `POST /v1/me/emails/{address}/resend`, `PUT /v1/me/emails/{address}/primary`, `DELETE /v1/me/emails/{address}` | [your addresses](#your-email-addresses); `POST` gives `201` with the pending address |
 | `GET /v1/me/commit-email`, `PUT /v1/me/commit-email {keep_private, address?}` | `{keep_private, private_address, chosen?, address}`; see [your commit email](#your-commit-email) |
 | `PUT /v1/me/username` | `{username, password}` gives `200 {old_name, new_name, repositories}`; see [changing your username](#changing-your-username) |

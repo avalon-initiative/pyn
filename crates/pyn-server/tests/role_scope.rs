@@ -276,7 +276,8 @@ async fn lock_repos(w: &World, cred: &Cred, label: &str) -> Vec<String> {
         "{label}: {}",
         String::from_utf8_lossy(&r.body)
     );
-    r.json::<Vec<api::MyLock>>()
+    r.json::<api::MyLockPage>()
+        .locks
         .into_iter()
         .map(|l| format!("{}/{}", l.owner, l.name))
         .collect()

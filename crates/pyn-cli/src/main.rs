@@ -2506,7 +2506,10 @@ fn run(cli: Cli) -> Result<()> {
         Command::Accounts(Accounts::Team(cmd)) => team_command(backend.pyn_server("team")?, cmd)?,
         Command::Locking(Locking::Locks { mine: true, .. }) => {
             let api = backend.pyn_server("locks")?;
-            let locks: Vec<api::MyLock> = api.send(api.get("/v1/me/locks"))?.json()?;
+            let locks =
+                api.all_pages(&api.get("/v1/me/locks"), "after", |p: api::MyLockPage| {
+                    (p.locks, p.next_after)
+                })?;
             if json_out::on() {
                 json_out::print_as("locks", &locks);
                 return Ok(());
@@ -2539,7 +2542,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Locking(Locking::Locks { mine: false, .. }) => {
             let api = backend.pyn_server("locks")?;
-            let locks: Vec<api::Lock> = api.send(api.get(&api.repo_route("/locks")?))?.json()?;
+            let locks = api.list_locks()?;
             if json_out::on() {
                 json_out::print_as("locks", &locks);
                 return Ok(());
@@ -3782,11 +3785,8 @@ fn held_by(api: &client::Api, path: &str, e: anyhow::Error) -> anyhow::Error {
     {
         return e;
     }
-    let locks: Result<Vec<api::Lock>> = api
-        .repo_route("/locks")
-        .and_then(|r| api.send(api.get(&r)))
-        .and_then(|r| r.json());
-    match locks
+    match api
+        .list_locks()
         .ok()
         .and_then(|l| l.into_iter().find(|l| l.path == path))
     {
@@ -4602,9 +4602,8 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
         }
         RepoCommand::Forks { name } => {
             let (owner, short) = address::split_repo(&name)?;
-            let forks: Vec<api::RepoInfo> = api
-                .send(api.get(&format!("/v1/repos/{owner}/{short}/forks")))?
-                .json()?;
+            let req = api.get(&format!("/v1/repos/{owner}/{short}/forks"));
+            let forks = api.all_pages(&req, "after", |p: api::RepoPage| (p.repos, p.next_after))?;
             let rows: Vec<Vec<String>> = forks
                 .into_iter()
                 .map(|r| {
@@ -4626,7 +4625,7 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
             if let Some(owner) = &owner {
                 req = req.query(&[("owner", owner)]);
             }
-            let repos: Vec<api::RepoInfo> = api.send(req)?.json()?;
+            let repos = api.all_pages(&req, "after", |p: api::RepoPage| (p.repos, p.next_after))?;
             let rows: Vec<Vec<String>> = repos
                 .into_iter()
                 .map(|r| {
@@ -4680,9 +4679,10 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
                 Some(user) => user,
                 None => api.send(api.get("/v1/me"))?.json::<api::Account>()?.user,
             };
-            let starred: Vec<api::StarredRepo> = api
-                .send(api.get(&format!("/v1/users/{user}/starred")))?
-                .json()?;
+            let req = api.get(&format!("/v1/users/{user}/starred"));
+            let starred = api.all_pages(&req, "before", |p: api::StarredRepoPage| {
+                (p.repos, p.next_before)
+            })?;
             let rows: Vec<Vec<String>> = starred
                 .into_iter()
                 .map(|s| {
@@ -4765,32 +4765,20 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
     Ok(())
 }
 
-/// The server's delete rule, checked before asking to confirm: a user's repository only by its owner, and the
-/// caller's permissions there (the role as a token narrows it) must include manage_roles.
+/// The server's own delete rule, checked before asking to confirm.
 fn may_delete_repo(api: &Api, route: &str, name: &str) -> Result<()> {
-    let info: api::RepoInfo = api.send(api.get(route))?.json()?;
     let me: api::Me = api.send(api.get(&format!("{route}/me")))?.json()?;
-    if me.user != info.owner && owned_by_user(api, &info.owner) {
-        bail!("only {} can delete {name}", info.owner);
-    }
-    if !me.permissions.iter().any(|p| p == "manage_roles") {
-        bail!("{}", delete_needs(name));
+    if !me.can_delete {
+        bail!("{} may not delete {name}: {}", me.user, delete_needs(name));
     }
     Ok(())
 }
 
-/// A name the organization lookup does not know is a user's; any other failure leaves the decision to the server.
-fn owned_by_user(api: &Api, owner: &str) -> bool {
-    match api.send(api.get(&format!("/v1/orgs/{owner}"))) {
-        Ok(_) => false,
-        Err(e) => e
-            .downcast_ref::<client::ApiError>()
-            .is_some_and(|e| e.code == "org_not_found"),
-    }
-}
-
 fn delete_needs(name: &str) -> String {
-    format!("deleting {name} needs the admin role on it, and a token needs administration:write")
+    format!(
+        "deleting {name} takes its owner, or an owner of the organization that owns it, holding the admin role there and \
+         not frozen; a token also needs administration:write"
+    )
 }
 
 fn org_command(api: &Api, cmd: OrgCommand) -> Result<()> {

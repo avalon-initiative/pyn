@@ -721,7 +721,7 @@ fn adopt(
     snap: &[api::SnapshotEntry],
     touched: &BTreeSet<&str>,
 ) -> Result<()> {
-    let locks: Vec<api::Lock> = api.send(api.get(&api.repo_route("/locks")?))?.json()?;
+    let locks = api.list_locks()?;
     let me = backend.whoami()?;
     let mut state = ws.load_state()?;
     let moved = |e: &api::SnapshotEntry| {
@@ -775,7 +775,7 @@ fn begin(
     message: String,
     no_ff: bool,
 ) -> Result<()> {
-    let locks: Vec<api::Lock> = api.send(api.get(&api.repo_route("/locks")?))?.json()?;
+    let locks = api.list_locks()?;
     let me = backend.whoami()?;
     let mut state = ws.load_state()?;
     let mut paths = BTreeMap::new();
@@ -1053,7 +1053,7 @@ pub fn take_side(
     if state.local.is_some() {
         return crate::local_merge::take_side(backend, ws, theirs, paths);
     }
-    let locks: Vec<api::Lock> = api.send(api.get(&api.repo_route("/locks")?))?.json()?;
+    let locks = api.list_locks()?;
     let me = backend.whoami()?;
     for path in paths {
         let Some(touched) = state.paths.get(path).filter(|t| t.conflict.is_some()) else {
@@ -1094,7 +1094,7 @@ fn abort(backend: &dyn Backend, api: &Api, ws: &Workspace) -> Result<()> {
     let (_, snap) = backend.snapshot(Some(&state.target_commit))?;
     let wanted: BTreeMap<&str, &api::SnapshotEntry> =
         snap.iter().map(|e| (e.path.as_str(), e)).collect();
-    let locks: Vec<api::Lock> = api.send(api.get(&api.repo_route("/locks")?))?.json()?;
+    let locks = api.list_locks()?;
     let me = backend.whoami()?;
     let mut files = ws.load_state()?;
     ws.check_paths(state.paths.keys())?;

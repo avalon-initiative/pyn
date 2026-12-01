@@ -4,6 +4,7 @@ use super::*;
 use crate::totp;
 use crate::two_factor::{
     self, FRESH_MINUTES, FactorKind, FactorRecord, FactorRemoval, MAX_FACTORS, PasskeyRecord,
+    SecondFactorMethod,
 };
 
 /// What an authenticator-app enrolment hands back: the seed to show once.
@@ -126,12 +127,31 @@ impl AccessService {
             .await
     }
 
-    /// Passes a sign-in's second step. `Ok(false)` when the account has no factor, so nothing was asked.
+    /// What `user` can pass a sign-in's second step with. A passkey counts only while the server can run ceremonies.
+    async fn second_factor_methods(&self, user: &UserId) -> Result<Vec<SecondFactorMethod>> {
+        let mut methods = Vec::new();
+        if !self.confirmed_factors(user).await?.is_empty() {
+            methods.push(SecondFactorMethod::Totp);
+        }
+        if self.passkeys_available() && !self.passkeys(user).await?.is_empty() {
+            methods.push(SecondFactorMethod::Passkey);
+        }
+        if self.store.unused_recovery_codes(user).await? > 0 {
+            methods.push(SecondFactorMethod::Recovery);
+        }
+        Ok(methods)
+    }
+
+    /// Passes a sign-in's second step, whose password the caller has verified. `Ok(false)` when the account has no
+    /// factor, so nothing was asked.
     async fn sign_in_second_factor(&self, user: &UserId, code: Option<&str>) -> Result<bool> {
         if !self.has_second_factor(user).await? {
             return Ok(false);
         }
-        let code = code.ok_or(PynError::SecondFactorRequired)?;
+        let Some(code) = code else {
+            let methods = self.second_factor_methods(user).await?;
+            return Err(PynError::SecondFactorRequired { methods });
+        };
         self.check_second_factor(user, code).await?;
         Ok(true)
     }
