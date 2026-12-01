@@ -3487,7 +3487,9 @@ fn run(cli: Cli) -> Result<()> {
                 };
             rows.truncate(limit);
             let mut pager = paging::Pager::new("commit");
-            while rows.len() < limit {
+            while rows.len() < limit
+                && !(branch::is_detached(ws.as_ref()) && !selected && at.is_none())
+            {
                 let page = backend.commit_page_filtered(
                     pager.cursor(),
                     (limit - rows.len()).min(200),
@@ -3541,7 +3543,11 @@ fn run(cli: Cli) -> Result<()> {
             };
             let max = limit.unwrap_or(if path.is_some() { usize::MAX } else { 50 });
             local_rows.truncate(max);
-            let rest = max - local_rows.len();
+            let rest = if branch::is_detached(ws.as_ref()) && at.is_none() && store.is_some() {
+                0
+            } else {
+                max - local_rows.len()
+            };
             let repo_wide = path.is_none();
             let server = match &at {
                 Some(_) => Some(backend.pyn_server("log --ref")?),
@@ -4068,13 +4074,19 @@ fn log_formatted(
     let mut commits = match &store {
         Some(store) if *narrow == log_filter::CommitFilter::default() => {
             local_view::log_commits(store, &branch::name(ws))?
+                .into_iter()
+                .map(|(c, _)| c)
+                .collect()
         }
         _ => Vec::new(),
     };
     commits.truncate(limit);
     let local = commits.len();
     let mut pager = paging::Pager::new("commit");
-    while commits.len() < limit {
+    let whole = branch::is_detached(ws)
+        && store.is_some()
+        && *narrow == log_filter::CommitFilter::default();
+    while commits.len() < limit && !whole {
         let page = backend.commit_page_filtered(
             pager.cursor(),
             (limit - commits.len()).min(200),
