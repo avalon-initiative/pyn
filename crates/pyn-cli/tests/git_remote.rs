@@ -37,7 +37,7 @@ impl Pair {
     /// A repository with one commit, then `setup` (git commands) run in it, then copied for pyn.
     fn new(config: &str, setup: &[&[&str]]) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         let (git, pyn, home) = (root.join("git"), root.join("pyn"), root.join("home"));
         fs::create_dir_all(&git).unwrap();
         fs::create_dir_all(&home).unwrap();

@@ -67,7 +67,7 @@ pub fn commit(dir: &Path, tick: &mut i64, author: &str, message: &str) {
 impl Twin {
     pub fn new(format: &'static str, build: impl Fn(&Path)) -> Self {
         let tmp = tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         fs::create_dir_all(root.join("home")).unwrap();
         let (g, p) = (root.join("git"), root.join("pyn"));
         for dir in [&g, &p] {

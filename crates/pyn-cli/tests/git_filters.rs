@@ -76,7 +76,7 @@ impl Pair {
     /// `files` written but not added.
     fn new(format: &str, config: &str, files: &[(&str, &[u8])]) -> Self {
         let tmp = tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         fs::write(root.join("proc.py"), PROCESS).unwrap();
         let (oracle, ours) = (root.join("oracle"), root.join("ours"));
         for (name, repo) in [("oracle", &oracle), ("ours", &ours)] {

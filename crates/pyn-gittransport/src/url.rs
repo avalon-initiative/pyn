@@ -374,9 +374,14 @@ mod tests {
         };
         assert_eq!(local("/srv/r").0, PathBuf::from("/srv/r"));
         assert_eq!(local("../r").0, PathBuf::from("../r"));
-        let (path, shown) = local("file://localhost/srv/my%20repo");
-        assert_eq!(path, PathBuf::from("/srv/my repo"));
-        assert_eq!(shown, "file://localhost/srv/my%20repo");
+        let (url, want) = if cfg!(windows) {
+            ("file://localhost/C:/srv/my%20repo", r"C:\srv\my repo")
+        } else {
+            ("file://localhost/srv/my%20repo", "/srv/my repo")
+        };
+        let (path, shown) = local(url);
+        assert_eq!(path, PathBuf::from(want));
+        assert_eq!(shown, url);
         assert!(RemoteUrl::parse("file://example.com/srv/r").is_err());
     }
 
@@ -435,7 +440,11 @@ mod tests {
             "./repo",
             "../repo",
             "repo",
-            "file:///srv/repo",
+            if cfg!(windows) {
+                "file:///C:/srv/repo"
+            } else {
+                "file:///srv/repo"
+            },
             "a/b:c",
         ] {
             assert!(

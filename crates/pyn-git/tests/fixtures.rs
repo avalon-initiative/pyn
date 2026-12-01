@@ -191,9 +191,9 @@ fn linked_worktree_through_a_git_file() {
     let repo = Repository::open(&wt).unwrap();
     assert_eq!(
         repo.git_dir(),
-        main.join("worktrees/wt1").canonicalize().unwrap()
+        pyn_git::canonicalize(main.join("worktrees/wt1")).unwrap()
     );
-    assert_eq!(repo.common_dir(), main.canonicalize().unwrap());
+    assert_eq!(repo.common_dir(), pyn_git::canonicalize(&main).unwrap());
     assert_eq!(repo.work_tree(), Some(wt.as_path()));
     assert_eq!(
         repo.refs().head().unwrap(),
@@ -228,8 +228,8 @@ fn submodule_style_git_file_with_absolute_path() {
     std::fs::create_dir_all(&sub).unwrap();
     std::fs::write(sub.join(".git"), format!("gitdir: {}\n", modules.display())).unwrap();
     let repo = Repository::open(&sub).unwrap();
-    assert_eq!(repo.git_dir(), modules.canonicalize().unwrap());
-    assert_eq!(repo.common_dir(), modules.canonicalize().unwrap());
+    assert_eq!(repo.git_dir(), pyn_git::canonicalize(&modules).unwrap());
+    assert_eq!(repo.common_dir(), pyn_git::canonicalize(&modules).unwrap());
     assert_eq!(repo.algorithm(), Algorithm::Sha256);
     assert_eq!(repo.work_tree(), Some(sub.as_path()));
     assert!(repo.refs().resolve("HEAD").unwrap().is_some());

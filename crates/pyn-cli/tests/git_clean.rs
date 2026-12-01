@@ -126,7 +126,7 @@ struct Pair {
 /// A committed repository, then untracked, ignored and nested-repository content of every kind.
 fn repo(format: &str, ignore: &str) -> Pair {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
+    let root = pyn_git::canonicalize(tmp.path()).unwrap();
     let env = Env {
         home: root.join("home"),
     };
@@ -560,7 +560,7 @@ fn a_literal_name_that_looks_like_a_glob_still_matches_itself() {
 
 fn small_repo() -> (tempfile::TempDir, Env, PathBuf) {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
+    let root = pyn_git::canonicalize(tmp.path()).unwrap();
     let env = Env {
         home: root.join("home"),
     };

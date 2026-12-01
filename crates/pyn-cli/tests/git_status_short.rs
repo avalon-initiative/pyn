@@ -20,7 +20,7 @@ struct Fixture {
 impl Fixture {
     fn new(format: &str) -> Self {
         let tmp = tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         let repo = root.join("repo");
         init(&repo, format, false);
         Self {

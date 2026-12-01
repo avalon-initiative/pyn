@@ -203,7 +203,10 @@ fn the_store_helper_remembers_prompts_and_erases_rejections() {
     );
     let url = format!("{}/served.git", server.url);
     let file = r.tmp.path().join("creds");
-    let config = format!("[credential]\n\thelper = store --file {}\n", file.display());
+    let config = format!(
+        "[credential]\n\thelper = store --file {}\n",
+        file.display().to_string().replace('\\', "/")
+    );
 
     let (prompt, asked) = Scripted::new(&["alice", "right"]);
     assert_eq!(

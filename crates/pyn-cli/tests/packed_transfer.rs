@@ -29,7 +29,7 @@ fn clone(env: &Env, name: &str) -> PathBuf {
         "alice",
         &["clone", &env.source(REPO), ws.to_str().unwrap()],
     );
-    ws.canonicalize().unwrap()
+    pyn_git::canonicalize(&ws).unwrap()
 }
 
 fn commit(env: &Env, ws: &Path, files: &[(&str, &str)], message: &str) {

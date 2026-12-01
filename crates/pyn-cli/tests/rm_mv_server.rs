@@ -16,7 +16,7 @@ fn clone_as(env: &common::Env, name: &str, extra: &[&str]) -> PathBuf {
     args.extend(extra);
     args.extend([source.as_str(), ws.to_str().unwrap()]);
     env.ok(&env.dir("home"), "alice", &args);
-    ws.canonicalize().unwrap()
+    pyn_git::canonicalize(&ws).unwrap()
 }
 
 fn clone(env: &common::Env) -> PathBuf {

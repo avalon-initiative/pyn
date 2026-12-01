@@ -428,7 +428,7 @@ fn a_workspace_remembers_its_repository() {
         &["clone", &env.source("alice/one"), ws.to_str().unwrap()],
     );
     assert!(out.contains("cloned 1 files from alice/one"), "{out}");
-    let ws = ws.canonicalize().unwrap();
+    let ws = pyn_git::canonicalize(&ws).unwrap();
     let config = std::fs::read_to_string(ws.join(".pyn/local_only/config.toml")).unwrap();
     assert!(config.contains("repo = \"alice/one\""), "{config}");
     assert!(ws.join("one.txt").is_file() && !ws.join("two.txt").exists());

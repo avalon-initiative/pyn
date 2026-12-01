@@ -16,7 +16,7 @@ struct Rig {
 impl Rig {
     fn new() -> Self {
         let tmp = tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         fs::create_dir_all(root.join("home")).unwrap();
         Rig { _tmp: tmp, root }
     }
@@ -57,7 +57,12 @@ fn files(dir: &Path) -> Vec<String> {
     while let Some(d) = stack.pop() {
         for e in fs::read_dir(&d).unwrap() {
             let p = e.unwrap().path();
-            out.push(p.strip_prefix(dir).unwrap().to_string_lossy().into_owned());
+            out.push(
+                p.strip_prefix(dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
             if p.is_dir() {
                 stack.push(p);
             }

@@ -23,7 +23,7 @@ fn clone(env: &common::Env, name: &str) -> std::path::PathBuf {
         "alice",
         &["clone", &env.source(REPO), ws.to_str().unwrap()],
     );
-    ws.canonicalize().unwrap()
+    pyn_git::canonicalize(&ws).unwrap()
 }
 
 #[test]

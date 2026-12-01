@@ -29,7 +29,7 @@ fn ok(cwd: &Path, home: &Path, args: &[&str]) -> String {
 
 fn repo() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
     let tmp = tempfile::tempdir().unwrap();
-    let base = tmp.path().canonicalize().unwrap();
+    let base = pyn_git::canonicalize(tmp.path()).unwrap();
     let (repo, home) = (base.join("repo"), base.join("home"));
     fs::create_dir_all(repo.join("sub")).unwrap();
     fs::create_dir_all(&home).unwrap();
@@ -80,7 +80,7 @@ fn local_flag_is_accepted_and_global_stays_user_wide() {
 #[test]
 fn outside_any_repository_set_still_asks_for_global() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = tmp.path().canonicalize().unwrap();
+    let base = pyn_git::canonicalize(tmp.path()).unwrap();
     let out = pyn(&base, &base, &["config", "set", "editor", "x"]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("--global"));

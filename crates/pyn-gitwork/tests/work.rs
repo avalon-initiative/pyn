@@ -35,7 +35,7 @@ struct Fx {
 impl Fx {
     fn new(algorithm: Algorithm) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         let git = root.join(".git");
         for d in ["objects", "refs/heads", "refs/tags"] {
             fs::create_dir_all(git.join(d)).unwrap();

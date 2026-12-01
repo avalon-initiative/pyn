@@ -32,7 +32,7 @@ fn text(bytes: &[u8]) -> String {
 impl Pair {
     fn new(format: &str, script: &str) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         let home = root.join("home");
         fs::create_dir_all(&home).unwrap();
         let git = root.join("git");

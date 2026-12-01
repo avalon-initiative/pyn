@@ -110,7 +110,7 @@ fn write(dir: &Path, name: &str, bytes: &[u8]) {
 
 fn pair() -> Pair {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
+    let root = pyn_git::canonicalize(tmp.path()).unwrap();
     let p = Pair {
         home: root.join("home"),
         git: root.join("git"),
@@ -576,7 +576,7 @@ fn list_drop_and_pop_name_stashes_as_git_does() {
 #[test]
 fn a_sha256_repository_round_trips_through_the_new_options() {
     let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().canonicalize().unwrap();
+    let dir = pyn_git::canonicalize(tmp.path()).unwrap();
     let home = dir.join("home");
     fs::create_dir_all(&home).unwrap();
     fs::write(

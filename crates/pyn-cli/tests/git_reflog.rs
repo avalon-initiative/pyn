@@ -147,7 +147,7 @@ struct Pair {
 impl Pair {
     fn build(format: &str, make: impl FnOnce(&Env, &Path)) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         let env = Env {
             home: root.join("home"),
             ssh: gitsrv::ssh_shim(&root, false),

@@ -18,7 +18,7 @@ fn clone(env: &Env, name: &str) -> PathBuf {
             ws.to_str().unwrap(),
         ],
     );
-    ws.canonicalize().unwrap()
+    pyn_git::canonicalize(&ws).unwrap()
 }
 
 fn read(ws: &Path, path: &str) -> String {

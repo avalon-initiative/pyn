@@ -445,7 +445,7 @@ fn add(scope: &Scope, cwd: &Path, args: AddArgs) -> Result<()> {
     let (recorded, clone_url) = if cfg::is_relative(&repo_arg) {
         (repo_arg.clone(), cfg::resolve_url(git, &repo_arg, false)?)
     } else if cwd.join(&repo_arg).is_dir() {
-        let abs = pyn_git::canonicalize(&cwd.join(&repo_arg))?
+        let abs = pyn_git::canonicalize(cwd.join(&repo_arg))?
             .display()
             .to_string();
         (abs.clone(), abs)

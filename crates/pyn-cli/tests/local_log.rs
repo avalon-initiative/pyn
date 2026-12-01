@@ -22,7 +22,7 @@ fn seeded() -> (Env, PathBuf) {
             ws.to_str().unwrap(),
         ],
     );
-    (env, ws.canonicalize().unwrap())
+    (env, pyn_git::canonicalize(&ws).unwrap())
 }
 
 fn commit(env: &Env, ws: &std::path::Path, path: &str, text: &str, message: &str) {

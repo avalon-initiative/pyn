@@ -208,7 +208,7 @@ impl Pair {
     /// Two identical repositories with a bare remote each, a history of two commits, branch `side`, and hooks installed.
     fn new(format: &str, hooks: &[&str]) -> Self {
         let tmp = tempdir().unwrap();
-        let base = tmp.path().canonicalize().unwrap();
+        let base = pyn_git::canonicalize(tmp.path()).unwrap();
         let mk = |name: &str, pyn: bool| {
             let root = base.join(name);
             let repo = root.join("repo");

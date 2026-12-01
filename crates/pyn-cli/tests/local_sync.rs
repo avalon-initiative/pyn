@@ -19,7 +19,7 @@ fn clone_with(env: &Env, name: &str, extra: &[&str]) -> PathBuf {
     args.extend(extra);
     args.extend([source.as_str(), ws.to_str().unwrap()]);
     env.ok(&env.dir("home"), "alice", &args);
-    ws.canonicalize().unwrap()
+    pyn_git::canonicalize(&ws).unwrap()
 }
 
 fn store(ws: &Path) -> PathBuf {
@@ -580,7 +580,7 @@ fn a_policy_commit_from_someone_without_the_policy_permission_is_refused() {
         ],
     );
     assert!(cloned.status.success(), "{cloned:?}");
-    let ws = ws.canonicalize().unwrap();
+    let ws = pyn_git::canonicalize(&ws).unwrap();
     let out = run(&ws, &["lock", ".pyn/pyn.toml"]);
     assert!(out.status.success(), "{out:?}");
     let target = ws.join(".pyn/pyn.toml");

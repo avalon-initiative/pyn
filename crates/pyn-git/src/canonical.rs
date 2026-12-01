@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 /// `std::fs::canonicalize`, without the `\\?\` prefix Windows adds when the plain form means the same path, so the
 /// result compares with the current directory and joins `/`-separated paths. The standard library re-adds the
 /// prefix itself for a path too long for the plain form.
-pub fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
+pub fn canonicalize(path: impl AsRef<Path>) -> std::io::Result<PathBuf> {
     std::fs::canonicalize(path).map(plain)
 }
 

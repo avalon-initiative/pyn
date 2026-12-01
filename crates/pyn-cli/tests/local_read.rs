@@ -18,7 +18,7 @@ fn seeded() -> (Env, PathBuf) {
         "alice",
         &["clone", source.as_str(), ws.to_str().unwrap()],
     );
-    (env, ws.canonicalize().unwrap())
+    (env, pyn_git::canonicalize(&ws).unwrap())
 }
 
 fn commit(env: &Env, ws: &Path, path: &str, text: &str, message: &str) {

@@ -15,7 +15,7 @@ fn setup() -> (Env, PathBuf) {
         "alice",
         &["clone", &env.source(REPO), ws.to_str().unwrap()],
     );
-    let ws = ws.canonicalize().unwrap();
+    let ws = pyn_git::canonicalize(&ws).unwrap();
     std::fs::write(ws.join("Source/a.txt"), "two\n").unwrap();
     env.ok(
         &ws,

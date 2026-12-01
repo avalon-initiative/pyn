@@ -104,7 +104,7 @@ fn history(rng: &mut Rng, n: usize, shape: Shape) -> Vec<(Vec<usize>, i64)> {
 impl Pair {
     fn new(format: &'static str, seed: u64, n: usize, shape: Shape) -> Self {
         let tmp = tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         let git_dir = root.join("git");
         init(&git_dir, format, false);
         let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);

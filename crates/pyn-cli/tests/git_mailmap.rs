@@ -87,7 +87,7 @@ impl Fx {
 
     fn with_people(format: &'static str, people: &[(Who, Who)]) -> Self {
         let tmp = tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         let (dir, home) = (root.join("repo"), root.join("home"));
         fs::create_dir_all(&home).unwrap();
         init(&dir, format, false);
@@ -398,7 +398,7 @@ fn a_bare_repository_reads_head_mailmap() {
 #[test]
 fn shortlog_outside_a_repository_reads_the_mailmap_in_the_folder() {
     let tmp = tempdir().unwrap();
-    let dir = tmp.path().canonicalize().unwrap();
+    let dir = pyn_git::canonicalize(tmp.path()).unwrap();
     fs::write(dir.join(".mailmap"), MAPS[0].to_owned() + MAPS[1]).unwrap();
     let fx = Fx {
         _tmp: tempdir().unwrap(),

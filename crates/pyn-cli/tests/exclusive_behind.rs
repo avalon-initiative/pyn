@@ -29,7 +29,7 @@ fn edited_behind() -> (Env, PathBuf) {
             ws.to_str().unwrap(),
         ],
     );
-    let ws = ws.canonicalize().unwrap();
+    let ws = pyn_git::canonicalize(&ws).unwrap();
     env.seed("bob", MAP, "map two", Some(1));
     env.ok(&ws, "alice", &["edit", MAP]);
     std::fs::write(ws.join(MAP), "map mine").unwrap();
@@ -170,7 +170,7 @@ fn a_deletion_staged_on_an_older_revision_is_refused() {
             ws.to_str().unwrap(),
         ],
     );
-    let ws = ws.canonicalize().unwrap();
+    let ws = pyn_git::canonicalize(&ws).unwrap();
     env.ok(&ws, "alice", &["lock", MAP]);
     env.ok(&ws, "alice", &["rm", MAP]);
     env.ok(&ws, "alice", &["unlock", MAP]);

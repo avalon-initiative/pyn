@@ -89,7 +89,7 @@ impl Repo {
     /// The clean merge repository (`fixtures/git/merge`): branches that merge cleanly, conflict and fast-forward.
     pub fn merge(format: &'static str) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         let (main, home) = (root.join("main"), root.join("home"));
         fs::create_dir_all(&home).unwrap();
         fs::write(
@@ -113,7 +113,7 @@ impl Repo {
 
     pub fn new(format: &'static str) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         let (main, linked, home) = (root.join("main"), root.join("linked"), root.join("home"));
         fs::create_dir_all(&home).unwrap();
         fs::write(
@@ -219,7 +219,12 @@ pub fn snapshot(dir: &Path) -> BTreeMap<String, String> {
     fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, String>) {
         for entry in fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
-            let rel = path.strip_prefix(root).unwrap().display().to_string();
+            let rel = path
+                .strip_prefix(root)
+                .unwrap()
+                .display()
+                .to_string()
+                .replace('\\', "/");
             let meta = fs::symlink_metadata(&path).unwrap();
             let mode = mode_bits(&meta);
             if meta.file_type().is_symlink() {
@@ -332,7 +337,8 @@ pub fn tree_dump(root: &Path) -> String {
     fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
         for entry in fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
-            let rel = format!("./{}", path.strip_prefix(root).unwrap().display());
+            let rel =
+                format!("./{}", path.strip_prefix(root).unwrap().display()).replace('\\', "/");
             let meta = fs::symlink_metadata(&path).unwrap();
             if rel == "./.git" {
                 continue;

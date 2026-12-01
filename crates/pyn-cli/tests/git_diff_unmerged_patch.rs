@@ -20,7 +20,7 @@ struct Pair {
 /// Two repositories left in the middle of the same conflicted merge: `f` (both sides), `g` (deleted by theirs).
 fn conflicted(format: &str) -> Pair {
     let tmp = tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
+    let root = pyn_git::canonicalize(tmp.path()).unwrap();
     let (oracle, ours) = (root.join("oracle"), root.join("ours"));
     for repo in [&oracle, &ours] {
         init(repo, format, false);

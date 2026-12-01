@@ -23,7 +23,7 @@ fn status_prints_an_aligned_table_with_a_summary() {
         "alice",
         &["clone", &env.source(REPO), ws.to_str().unwrap()],
     );
-    let ws = ws.canonicalize().unwrap();
+    let ws = pyn_git::canonicalize(&ws).unwrap();
 
     std::fs::write(ws.join("Source/a.cpp"), "edited").unwrap();
     std::fs::write(ws.join("notes.txt"), "x").unwrap();
@@ -88,7 +88,7 @@ fn a_clean_workspace_says_so() {
         "alice",
         &["clone", &env.source(REPO), ws.to_str().unwrap()],
     );
-    let out = env.ok(&ws.canonicalize().unwrap(), "alice", &["status"]);
+    let out = env.ok(&pyn_git::canonicalize(&ws).unwrap(), "alice", &["status"]);
     assert_eq!(out.trim(), "On branch main\neverything is up to date");
 }
 
@@ -106,7 +106,7 @@ fn a_locked_path_without_a_revision_is_not_reported_as_new() {
         &["clone", &env.source(REPO), ws.to_str().unwrap()],
     );
     assert!(out.contains("cloned 1 files"), "{out}");
-    let ws = ws.canonicalize().unwrap();
+    let ws = pyn_git::canonicalize(&ws).unwrap();
 
     let out = env.ok(&ws, "alice", &["status"]);
     assert!(

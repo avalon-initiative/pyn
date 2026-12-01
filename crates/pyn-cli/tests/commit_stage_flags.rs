@@ -18,7 +18,7 @@ fn clone_with(env: &Env, extra: &[&str]) -> PathBuf {
     args.extend(extra);
     args.extend([source.as_str(), ws.to_str().unwrap()]);
     env.ok(&env.dir("home"), "alice", &args);
-    ws.canonicalize().unwrap()
+    pyn_git::canonicalize(&ws).unwrap()
 }
 
 fn seeded(extra: &[&str]) -> (Env, PathBuf) {
@@ -326,7 +326,7 @@ struct Rig {
 impl Rig {
     fn new() -> Self {
         let tmp = tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         let home = root.join("home");
         fs::create_dir_all(&home).unwrap();
         fs::write(

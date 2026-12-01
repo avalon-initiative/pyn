@@ -37,7 +37,7 @@ impl Fixture {
 
     fn empty(format: &'static str) -> Self {
         let tmp = tempdir().unwrap();
-        let repo = tmp.path().canonicalize().unwrap().join("repo");
+        let repo = pyn_git::canonicalize(tmp.path()).unwrap().join("repo");
         init(&repo, format, false);
         Self {
             _tmp: tmp,

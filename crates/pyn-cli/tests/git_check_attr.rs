@@ -36,7 +36,7 @@ fn envs(c: &mut Command, root: &Path) {
 impl Rig {
     fn new() -> Self {
         let tmp = tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         fs::create_dir_all(root.join("home")).unwrap();
         Self {
             _tmp: tmp,

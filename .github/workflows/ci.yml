@@ -116,6 +116,10 @@ jobs:
       # aws-lc-sys uses its prebuilt NASM objects; the runner has no NASM.
       AWS_LC_SYS_PREBUILT_NASM: 1
     steps:
+      # Checked out with LF endings, as the tests (generated docs, fixtures) expect.
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+
       - name: Checkout
         uses: actions/checkout@v7
 

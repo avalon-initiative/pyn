@@ -471,7 +471,7 @@ fn commit_needs_an_identity_and_staged_changes() {
 #[test]
 fn the_first_commit_of_a_new_repository_has_no_parent() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
+    let root = pyn_git::canonicalize(tmp.path()).unwrap();
     for format in FORMATS {
         let dir = root.join(format);
         fs::create_dir_all(dir.join(".git/objects")).unwrap();

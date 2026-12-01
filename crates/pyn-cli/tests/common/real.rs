@@ -91,7 +91,7 @@ impl Server {
     pub fn dir(&self, name: &str) -> PathBuf {
         let p = self.tmp.path().join(name);
         std::fs::create_dir_all(&p).unwrap();
-        p.canonicalize().unwrap()
+        pyn_git::canonicalize(&p).unwrap()
     }
 
     pub fn run_with(&self, cwd: &Path, user: &str, args: &[&str], input: Option<&str>) -> Output {

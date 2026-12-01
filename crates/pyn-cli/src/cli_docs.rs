@@ -1056,8 +1056,11 @@ fn cli_reference_is_current() {
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            name.ends_with(".md")
-                .then(|| (name, std::fs::read_to_string(e.path()).unwrap_or_default()))
+            name.ends_with(".md").then(|| {
+                // A Windows checkout may have turned the line endings into CRLF.
+                let text = std::fs::read_to_string(e.path()).unwrap_or_default();
+                (name, text.replace("\r\n", "\n"))
+            })
         })
         .collect();
     if std::env::var_os("PYN_UPDATE_CLI_DOCS").is_some() {

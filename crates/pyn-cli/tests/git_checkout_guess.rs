@@ -61,7 +61,7 @@ struct World {
 impl World {
     fn new(topic_on: &[&str]) -> Self {
         let tmp = tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         let home = root.join("home");
         fs::create_dir_all(&home).unwrap();
         let seed = root.join("seed");

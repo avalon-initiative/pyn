@@ -16,7 +16,7 @@ struct Side {
 }
 
 fn side(tmp: &TempDir, name: &str) -> Side {
-    let root = tmp.path().canonicalize().unwrap().join(name);
+    let root = pyn_git::canonicalize(tmp.path()).unwrap().join(name);
     let repo = root.join("repo");
     let home = root.join("home");
     fs::create_dir_all(&repo).unwrap();

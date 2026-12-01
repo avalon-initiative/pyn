@@ -37,7 +37,7 @@ fn have(program: &str, flag: &str) -> bool {
 impl Rig {
     fn new(format: &str) -> Self {
         let tmp = tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         fs::create_dir_all(root.join("home")).unwrap();
         let repo = root.join("repo");
         init(&repo, format, false);

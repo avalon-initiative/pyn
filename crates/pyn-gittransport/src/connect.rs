@@ -116,7 +116,12 @@ mod tests {
 
     #[test]
     fn local_paths_and_file_urls_connect_after_rewriting() {
-        for url in ["/srv/repo", "./repo", "file:///srv/repo"] {
+        let file_url = if cfg!(windows) {
+            "file:///C:/srv/repo"
+        } else {
+            "file:///srv/repo"
+        };
+        for url in ["/srv/repo", "./repo", file_url] {
             assert_eq!(connect("", url, false).unwrap().display, url);
         }
         let rewritten = connect("[url \"/srv/\"]\n\tinsteadOf = srv:\n", "srv:r", false);

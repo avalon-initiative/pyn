@@ -207,6 +207,7 @@ fn config_list_is_a_table() {
     assert!(rows.iter().any(|r| r == &["user", "user", "alice"]));
 }
 
+#[cfg(unix)]
 fn expires(env: &common::Env, home: &std::path::Path, tz: &str) -> chrono::NaiveDateTime {
     let out = env.run_in_tz(home, "alice", &["locks"], tz);
     let out = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -215,6 +216,8 @@ fn expires(env: &common::Env, home: &std::path::Path, tz: &str) -> chrono::Naive
         .unwrap_or_else(|e| panic!("{cell:?} is not `Mon DD YYYY HH:MM`: {e}"))
 }
 
+// Windows takes the system timezone and ignores `TZ`.
+#[cfg(unix)]
 #[test]
 fn times_print_in_the_timezone_of_the_environment() {
     let env = start();

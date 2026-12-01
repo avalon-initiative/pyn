@@ -121,7 +121,7 @@ fn clone_to(env: &Env, name: &str) -> PathBuf {
         "alice",
         &["clone", &env.source(REPO), ws.to_str().unwrap()],
     );
-    ws.canonicalize().unwrap()
+    pyn_git::canonicalize(&ws).unwrap()
 }
 
 fn try_clone(env: &Env, name: &str) -> (PathBuf, String) {

@@ -74,7 +74,7 @@ fn with_seeded(extra: &[(&str, &str)]) -> (Env, PathBuf) {
             ws.to_str().unwrap(),
         ],
     );
-    let ws = ws.canonicalize().unwrap();
+    let ws = pyn_git::canonicalize(&ws).unwrap();
     commit_local(&env, &ws, "Source/a.cpp", "a1\n", "one");
     commit_local(&env, &ws, "Source/b.cpp", "b1\n", "two");
     commit_local(&env, &ws, "Source/c.cpp", "c1\n", "three");
