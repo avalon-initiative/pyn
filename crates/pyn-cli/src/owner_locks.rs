@@ -9,6 +9,7 @@ use pyn_proto as api;
 use crate::client::Api;
 use crate::json_out;
 use crate::lock_view::LockView;
+use crate::paging::Pager;
 use crate::table;
 use crate::time;
 use crate::transport::Method;
@@ -93,20 +94,20 @@ fn query(f: &Filters, name: Option<&str>) -> Vec<(&'static str, String)> {
 
 fn fetch(api: &Api, owner: &str, q: &[(&'static str, String)]) -> Result<Vec<api::OwnerLock>> {
     let mut out = Vec::new();
-    let mut after: Option<String> = None;
+    let mut pager = Pager::new("lock");
     loop {
         let mut params = q.to_vec();
         params.push(("limit", "200".into()));
-        if let Some(a) = &after {
-            params.push(("after", a.clone()));
+        if let Some(a) = pager.cursor() {
+            params.push(("after", a.to_string()));
         }
         let page: api::OwnerLockPage = api
             .send(api.get(&format!("/v1/owners/{owner}/locks")).query(&params))?
             .json()?;
+        let more = pager.advance(page.locks.len(), page.next_after)?;
         out.extend(page.locks);
-        match page.next_after {
-            Some(next) => after = Some(next),
-            None => return Ok(out),
+        if !more {
+            return Ok(out);
         }
     }
 }

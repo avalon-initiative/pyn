@@ -19,6 +19,7 @@ use crate::branch;
 use crate::local_store::{ALGORITHM, LocalStore, parse_id};
 use crate::local_sync::verified;
 use crate::merging;
+use crate::paging::Pager;
 use crate::workspace::Workspace;
 
 const TEMP: &str = ".git.pyn-convert";
@@ -110,12 +111,12 @@ fn read_commit(body: &[u8], id: &ObjectId) -> Result<Commit> {
 fn fetch_all(backend: &dyn Backend, target: &Repo) -> Result<BTreeMap<String, ObjectId>> {
     let objects = target.objects();
     let mut heads: BTreeMap<String, ObjectId> = BTreeMap::new();
-    let mut cursor: Option<String> = None;
+    let mut pager = Pager::new("fetch");
     for _ in 0..MAX_PAGES {
         let page = backend.fetch_page(&api::FetchRequest {
             branches: Vec::new(),
             haves: Vec::new(),
-            cursor: cursor.take(),
+            cursor: pager.cursor().map(str::to_string),
             limit: None,
         })?;
         for r in &page.refs {
@@ -150,18 +151,15 @@ fn fetch_all(backend: &dyn Backend, target: &Repo) -> Result<BTreeMap<String, Ob
             }
             objects.write(Kind::Commit, &body)?;
         }
-        match page.next {
-            Some(next) => cursor = Some(next),
-            None => {
-                for (branch, head) in &heads {
-                    if !objects.contains(head)? {
-                        bail!(
-                            "the server's head {head} of '{branch}' was not among the commits it sent"
-                        );
-                    }
+        if !pager.advance(page.commits.len(), page.next)? {
+            for (branch, head) in &heads {
+                if !objects.contains(head)? {
+                    bail!(
+                        "the server's head {head} of '{branch}' was not among the commits it sent"
+                    );
                 }
-                return Ok(heads);
             }
+            return Ok(heads);
         }
     }
     bail!("the server sent more than {MAX_PAGES} pages in one fetch; refusing to continue")

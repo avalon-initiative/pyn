@@ -10,6 +10,7 @@ use crate::commit_format::subject_and_body;
 use crate::local_store::LocalStore;
 use crate::local_view::{self, LogScope};
 use crate::log_filter::CommitFilter;
+use crate::paging::Pager;
 use crate::pyn_server;
 use crate::workspace::Workspace;
 
@@ -68,16 +69,12 @@ fn commit_entries(
         };
         narrow.from = Some(commit);
     }
-    let mut before: Option<String> = None;
+    let mut pager = Pager::new("commit");
     while out.len() < limit {
-        let page = backend.commit_page_filtered(
-            before.as_deref(),
-            (limit - out.len()).min(200),
-            &narrow,
-        )?;
+        let page =
+            backend.commit_page_filtered(pager.cursor(), (limit - out.len()).min(200), &narrow)?;
         out.extend(page.commits.iter().map(|c| commit_entry(c, true)));
-        before = page.next_before;
-        if before.is_none() {
+        if !pager.advance(page.commits.len(), page.next_before)? {
             break;
         }
     }
