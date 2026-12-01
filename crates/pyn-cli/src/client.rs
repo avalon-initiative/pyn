@@ -16,6 +16,8 @@ pub struct Api {
     pub branch: Option<String>,
     /// The working directory is a git repository, so no workspace can name the repository.
     pub on_git: bool,
+    /// The most bytes a packed push sends in one request (`upload_part_size`).
+    pub part_size: usize,
 }
 
 impl Api {
@@ -181,6 +183,26 @@ impl std::fmt::Display for ApiError {
 
 impl std::error::Error for ApiError {}
 
+/// A non-2xx answer without the server's error body, such as one from a proxy in front of it.
+#[derive(Debug)]
+pub struct HttpError {
+    pub status: u16,
+    /// The first line of a plain-text body, when there was one.
+    pub line: Option<String>,
+}
+
+impl std::fmt::Display for HttpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "server returned {}", status_line(self.status))?;
+        match &self.line {
+            Some(line) => write!(f, ": {line}"),
+            None => Ok(()),
+        }
+    }
+}
+
+impl std::error::Error for HttpError {}
+
 /// Turn a non-2xx response into an error with the server's code and message.
 pub fn ok(resp: Reply) -> Result<Reply> {
     if resp.is_success() {
@@ -194,14 +216,13 @@ pub fn ok(resp: Reply) -> Result<Reply> {
     {
         // An older server or a proxy: its first line still says what was wrong.
         let text = resp.text_prefix(1024)?;
-        match text.lines().next().map(str::trim) {
-            Some(line) if !line.is_empty() => bail!(
-                "server returned {}: {}",
-                status_line(status),
-                crate::sanitize::text(line)
-            ),
-            _ => bail!("server returned {}", status_line(status)),
-        }
+        let line = text
+            .lines()
+            .next()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(|l| crate::sanitize::text(l).into_owned());
+        return Err(HttpError { status, line }.into());
     }
     match resp.json::<api::ErrorBody>() {
         Ok(e) => {
@@ -223,7 +244,7 @@ pub fn ok(resp: Reply) -> Result<Reply> {
             }
             .into())
         }
-        Err(_) => bail!("server returned {}", status_line(status)),
+        Err(_) => Err(HttpError { status, line: None }.into()),
     }
 }
 

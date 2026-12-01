@@ -252,6 +252,7 @@ pub mod canned {
             repo: Some("o/r".into()),
             branch: None,
             on_git: false,
+            part_size: crate::transfer::DEFAULT_PART_SIZE,
         };
         (api, canned)
     }

@@ -153,6 +153,7 @@ pub fn clone_into(
         local_store: local_store.then(|| "true".to_string()),
         editor: None,
         email: None,
+        upload_part_size: None,
     }
     .save(&ws.config_path())?;
 
