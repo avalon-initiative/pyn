@@ -87,6 +87,10 @@ fn json_watch_prints_one_document_per_change_and_resumes_from_a_cursor() {
     assert_eq!(docs[3]["actor"], "alice");
     assert_eq!(docs[3]["reason"], "stuck");
     assert!(docs[1]["expires_at"].is_null());
+    assert!(
+        docs.iter()
+            .all(|d| d.as_object().unwrap()["renewable_until"].is_null())
+    );
 
     let after = docs[1]["cursor"].as_str().unwrap();
     let mut resumed = env.spawn(

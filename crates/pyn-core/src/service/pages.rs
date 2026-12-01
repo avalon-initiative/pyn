@@ -1,0 +1,130 @@
+//! Pages of a repository's branches and locks, filtered before the cut so a page is a page of the filtered list.
+
+use chrono::Duration;
+
+use super::RepoService;
+use super::branch_status::BranchStatus;
+use crate::branch::{Branch, DEFAULT_BRANCH};
+use crate::error::Result;
+use crate::paging::cut;
+use crate::types::{Lock, RepoPath, UserId};
+
+/// Which branches a branch list keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchView {
+    All,
+    /// Made by the caller or last updated by them.
+    Yours,
+    Active,
+    Stale,
+}
+
+impl BranchView {
+    /// `caller` is the signed-in account, if any; without one no branch is `Yours`.
+    pub fn keeps(self, branch: &Branch, status: &BranchStatus, caller: Option<&str>) -> bool {
+        match self {
+            Self::All => true,
+            Self::Yours => caller.is_some_and(|me| {
+                branch.created_by.as_str() == me || status.updated_by.as_deref() == Some(me)
+            }),
+            Self::Active => !status.stale,
+            Self::Stale => status.stale,
+        }
+    }
+}
+
+/// Which live locks a lock list keeps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LockView {
+    All,
+    HeldBy(UserId),
+    /// Leases that end within this long.
+    ExpiringWithin(Duration),
+}
+
+impl RepoService {
+    /// One page of the branches `view` keeps, in `branches` order, after the branch named `after`, each with its status
+    /// against `stale_after`, and the name to pass back for the next page.
+    pub async fn branch_page(
+        &self,
+        view: BranchView,
+        caller: Option<&str>,
+        stale_after: Duration,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<(Branch, BranchStatus)>, Option<String>)> {
+        let limit = limit.max(1);
+        let mut from = match after {
+            None => None,
+            Some(a) => Some(match self.meta.get_branch(&self.repo, a).await? {
+                Some(b) if b.default => String::new(),
+                None if a == DEFAULT_BRANCH => String::new(),
+                _ => a.to_string(),
+            }),
+        };
+        let mut first = after.is_none();
+        let mut out = Vec::new();
+        while out.len() <= limit {
+            let mut batch = self
+                .meta
+                .list_branches_page(&self.repo, from.as_deref(), limit + 1)
+                .await?;
+            let done = batch.len() <= limit;
+            if std::mem::take(&mut first) && !batch.first().is_some_and(|b| b.default) {
+                batch.insert(0, self.empty_default());
+            }
+            from = batch.last().map(|b| {
+                if b.default {
+                    String::new()
+                } else {
+                    b.name.clone()
+                }
+            });
+            for b in batch {
+                let status = self.branch_status(&b, stale_after).await?;
+                if view.keeps(&b, &status, caller) {
+                    out.push((b, status));
+                    if out.len() > limit {
+                        break;
+                    }
+                }
+            }
+            if done {
+                break;
+            }
+        }
+        Ok(cut(out, limit, |(b, _)| b.name.clone()))
+    }
+
+    /// One page of the live locks `view` keeps, ordered by path, after `after`, and the path to pass back for the next
+    /// page.
+    pub async fn lock_page(
+        &self,
+        view: &LockView,
+        after: Option<&RepoPath>,
+        limit: usize,
+    ) -> Result<(Vec<Lock>, Option<String>)> {
+        let limit = limit.max(1);
+        let now = self.clock.now();
+        let keeps = |l: &Lock| match view {
+            LockView::All => true,
+            LockView::HeldBy(user) => &l.owner == user,
+            LockView::ExpiringWithin(lead) => l.expires_at - now < *lead,
+        };
+        let mut from = after.cloned();
+        let mut out = Vec::new();
+        while out.len() <= limit {
+            let batch = self
+                .meta
+                .list_locks_page(&self.repo, now, from.as_ref(), limit + 1)
+                .await?;
+            let done = batch.len() <= limit;
+            from = batch.last().map(|l| l.path.clone());
+            out.extend(batch.into_iter().filter(|l| keeps(l)));
+            if done {
+                break;
+            }
+        }
+        Ok(cut(out, limit, |l| l.path.to_string()))
+    }
+}

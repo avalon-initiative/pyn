@@ -171,7 +171,7 @@ schemas only.
 
 | Request | Returns |
 | --- | --- |
-| `GET /v1/repos/{owner}/{name}/branches?filter=` | the branches, the default one first, then by name; each has `name`, `commit`, `default`, `created_at`, `created_by`, `updated_at` (the committed time of its head commit, absent for a branch with no commits) and the [list metadata](#the-branch-list); `filter` is `yours`, `active` or `stale` (anything else is `400 invalid_request`) |
+| `GET /v1/repos/{owner}/{name}/branches?filter=&after=&limit=` | `{branches, next_after}`: the branches, the default one first, then by name (bytewise); each has `name`, `commit`, `default`, `created_at`, `created_by`, `updated_at` (the committed time of its head commit, absent for a branch with no commits) and the [list metadata](#the-branch-list); `filter` is `yours`, `active` or `stale` (anything else is `400 invalid_request`) and applies before the page is cut; [paged](repositories.md#paged-lists) by branch name, 50 per page by default, at most 200 |
 | `GET .../compare?base=&head=` | how far `head` is from `base` ([below](#comparing-branches)) |
 | `GET .../diff?base=&head=` | the line hunks of those changes, with each path's mode and lock ([diffs](diff.md)) |
 | `POST .../branches` `{name, start?}` | the new branch; `start` is a branch name, or a commit id or abbreviation, the default branch's head if omitted |

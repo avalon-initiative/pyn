@@ -199,7 +199,7 @@ async fn an_icon_is_uploaded_served_on_every_payload_replaced_and_cleared() {
     );
     let r = call(&app, &alice, "GET", "/v1/repos", None).await;
     assert_eq!(
-        r.json::<Vec<api::RepoInfo>>()[0].icon_url.as_ref(),
+        r.json::<api::RepoPage>().repos[0].icon_url.as_ref(),
         Some(&url)
     );
     let r = call(&app, "", "GET", "/v1/explore/repos", None).await;

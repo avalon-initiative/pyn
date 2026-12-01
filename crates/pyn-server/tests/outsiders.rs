@@ -612,6 +612,8 @@ async fn an_account_with_no_role_fetches_a_public_repository_but_cannot_write_or
     .await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.text());
     let r = call(&w.app, &w.hank, Method::GET, &format!("{REPO}/locks"), None).await;
-    let locks: Vec<api::Lock> = serde_json::from_slice(&r.body).unwrap();
+    let locks = serde_json::from_slice::<api::LockPage>(&r.body)
+        .unwrap()
+        .locks;
     assert_eq!(locks.len(), 1, "no write by carol left a lock behind");
 }
