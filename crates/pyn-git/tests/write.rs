@@ -112,6 +112,27 @@ fn writing_is_idempotent_and_read_only_on_disk() {
 }
 
 #[test]
+fn many_objects_written_at_once_keep_their_order_and_may_repeat() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = empty_repo(tmp.path(), Algorithm::Sha256);
+    let db = repo.objects().unwrap();
+    let texts: Vec<Vec<u8>> = (0..100)
+        .map(|i| format!("file {}\n", i % 40).into_bytes())
+        .collect();
+    let bodies: Vec<&[u8]> = texts.iter().map(Vec::as_slice).collect();
+    let ids = db.write_all(Kind::Blob, &bodies).unwrap();
+    assert_eq!(ids.len(), texts.len());
+    for (id, text) in ids.iter().zip(&texts) {
+        assert_eq!(
+            *id,
+            hash_object(Algorithm::Sha256, Kind::Blob, text).unwrap()
+        );
+        assert_eq!(db.read(id).unwrap().data, *text);
+    }
+    assert!(db.write_all(Kind::Blob, &[]).unwrap().is_empty());
+}
+
+#[test]
 fn empty_blob_and_large_blob() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = empty_repo(tmp.path(), Algorithm::Sha1);

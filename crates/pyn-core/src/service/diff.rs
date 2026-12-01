@@ -97,6 +97,17 @@ pub struct Diff {
     pub truncated: bool,
 }
 
+/// One commit's changes against its first parent, or against nothing for a root commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitDiff {
+    pub commit: ObjectId,
+    /// The first parent; `None` for a root commit, whose paths are all added.
+    pub parent: Option<ObjectId>,
+    pub files: Vec<FileDiff>,
+    /// More paths changed than listed.
+    pub truncated: bool,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct DiffOptions {
     /// Measure from the merge base (what a pull request shows) instead of from `base` itself.
@@ -127,6 +138,15 @@ pub struct FileLines {
 
 fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+fn check_context(context: usize) -> Result<()> {
+    if context > DIFF_MAX_CONTEXT {
+        return Err(PynError::InvalidRequest(format!(
+            "context is at most {DIFF_MAX_CONTEXT} lines"
+        )));
+    }
+    Ok(())
 }
 
 fn text_of(line: &[u8]) -> (String, bool) {
@@ -195,11 +215,7 @@ impl RepoService {
     /// The line diff of `head` against `base` (the default branch when `None`), per changed path. With
     /// `merge_base` the base side is the two commits' merge base, as for a pull request.
     pub async fn diff(&self, base: Option<&str>, head: &str, options: DiffOptions) -> Result<Diff> {
-        if options.context > DIFF_MAX_CONTEXT {
-            return Err(PynError::InvalidRequest(format!(
-                "context is at most {DIFF_MAX_CONTEXT} lines"
-            )));
-        }
+        check_context(options.context)?;
         let (base_commit, base_name) = match base {
             Some(spec) => self.resolve_ref(spec).await?,
             None => self.resolve_ref(crate::branch::DEFAULT_BRANCH).await?,
@@ -219,9 +235,50 @@ impl RepoService {
             commits.extend(self.commits_between(base_commit, head_commit).await?);
             (Some(base_commit), commits)
         };
-        let (changed, truncated) = self
-            .changed_paths(&commits, &head_commit, from.as_ref())
+        let (files, truncated) = self
+            .file_diffs(&commits, &head_commit, from.as_ref(), options.context)
             .await?;
+        Ok(Diff {
+            base: base_name,
+            base_commit,
+            head: head_name,
+            head_commit,
+            from_commit: from,
+            files,
+            truncated,
+        })
+    }
+
+    /// The changes of `commit` against its first parent, or of every path it holds for a root commit; a merge
+    /// shows everything it brought in from its other parents.
+    pub async fn commit_diff(&self, commit: &ObjectId, context: usize) -> Result<CommitDiff> {
+        check_context(context)?;
+        let found = self.get_commit(commit).await?;
+        let parent = found.parents.first().copied();
+        let commits = match parent {
+            Some(p) => self.commits_between(*commit, p).await?,
+            None => vec![found],
+        };
+        let (files, truncated) = self
+            .file_diffs(&commits, commit, parent.as_ref(), context)
+            .await?;
+        Ok(CommitDiff {
+            commit: *commit,
+            parent,
+            files,
+            truncated,
+        })
+    }
+
+    /// The file diffs of the paths `commits` touched, `head` against `from` (nothing when `None`), by path.
+    async fn file_diffs(
+        &self,
+        commits: &[crate::types::Commit],
+        head: &ObjectId,
+        from: Option<&ObjectId>,
+        context: usize,
+    ) -> Result<(Vec<FileDiff>, bool)> {
+        let (changed, truncated) = self.changed_paths(commits, head, from).await?;
         let locks: BTreeMap<RepoPath, Lock> = self
             .locks()
             .await?
@@ -233,20 +290,12 @@ impl RepoService {
         for (path, old_path, c) in pair_renames(changed) {
             let lock = locks.get(&path).cloned();
             files.push(
-                self.file_diff(path, old_path, c, lock, options.context, &mut budget)
+                self.file_diff(path, old_path, c, lock, context, &mut budget)
                     .await?,
             );
         }
         files.sort_by(|a, b| a.path.cmp(&b.path));
-        Ok(Diff {
-            base: base_name,
-            base_commit,
-            head: head_name,
-            head_commit,
-            from_commit: from,
-            files,
-            truncated,
-        })
+        Ok((files, truncated))
     }
 
     async fn file_diff(

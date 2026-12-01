@@ -239,6 +239,69 @@ pub async fn a_direct_diff_measures_from_the_base_and_a_merge_base_diff_from_the
     assert!(matches!(err, PynError::CommitNotFound(_)), "{err}");
 }
 
+pub async fn a_commit_diff_measures_from_the_first_parent_and_a_root_from_nothing(store: Store) {
+    let h = harness(store);
+    let (a, b, c) = (
+        path("Source/a.txt"),
+        path("Source/b.txt"),
+        path("Source/c.txt"),
+    );
+    let root = put_on(&h, "main", "alice", &a, "a0\n", None).await.commit;
+    branch_at(&h, "f", "main").await;
+    let second = put_on(&h, "main", "alice", &a, "a1\n", Some(1))
+        .await
+        .commit;
+    put_on(&h, "f", "alice", &b, "b\n", None).await;
+    put_on(&h, "f", "alice", &c, "c\n", None).await;
+    let names = |d: &crate::service::CommitDiff| {
+        d.files
+            .iter()
+            .map(|f| (f.path.to_string(), f.status))
+            .collect::<Vec<_>>()
+    };
+
+    let first = h.svc.commit_diff(&root, 3).await.unwrap();
+    assert_eq!(first.parent, None);
+    assert_eq!(names(&first), [("Source/a.txt".into(), DiffStatus::Added)]);
+    assert_eq!(first.files[0].hunks[0].header, "@@ -0,0 +1 @@");
+    let edit = h.svc.commit_diff(&second, 3).await.unwrap();
+    assert_eq!(edit.parent, Some(root));
+    assert_eq!(
+        names(&edit),
+        [("Source/a.txt".into(), DiffStatus::Modified)]
+    );
+    assert_eq!((edit.files[0].additions, edit.files[0].deletions), (1, 1));
+
+    let merged = h
+        .svc
+        .merge(
+            &who("alice"),
+            crate::merge::MergeRequest {
+                source: "f".into(),
+                target: Some("main".into()),
+                fast_forward: crate::merge::FastForward::Never,
+                message: None,
+                expect_target: None,
+                resolutions: Vec::new(),
+            },
+        )
+        .await
+        .unwrap()
+        .commit
+        .unwrap();
+    let m = h.svc.commit_diff(&merged, 3).await.unwrap();
+    assert_eq!(m.parent, Some(second));
+    assert_eq!(
+        names(&m),
+        [
+            ("Source/b.txt".into(), DiffStatus::Added),
+            ("Source/c.txt".into(), DiffStatus::Added)
+        ]
+    );
+    let err = h.svc.commit_diff(&second, 101).await.unwrap_err();
+    assert!(matches!(err, PynError::InvalidRequest(_)), "{err}");
+}
+
 pub async fn a_file_too_large_to_diff_is_listed_without_hunks(store: Store) {
     let h = harness(store);
     let a = path("Source/big.txt");

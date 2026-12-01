@@ -266,7 +266,8 @@ Check the server any time with `curl http://localhost:8080/healthz`.
 
 ## 6. Install the `pyn` command
 
-On the release page, download the CLI archive for your computer (`pyn-cli-<tag>-linux-x86_64.tar.gz`,
+[Install the `pyn` command](install-cli.md) has every way to do it, updates and removal; in short:
+on the release page, download the CLI archive for your computer (`pyn-cli-<tag>-linux-x86_64.tar.gz`,
 `pyn-cli-<tag>-linux-arm64.tar.gz`, for macOS on Apple silicon `pyn-cli-<tag>-macos-arm64.tar.gz`, or for Windows
 `pyn-cli-<tag>-windows-x86_64.zip`), check it and
 put `pyn` on your `PATH`. (The `pyn-server-` archives are only for running the server without Docker.)
@@ -279,7 +280,8 @@ pyn --version
 ```
 
 On Windows (x86_64), compare `Get-FileHash pyn-cli-<tag>-windows-x86_64.zip` in PowerShell with the file's line in
-`SHA256SUMS`, unzip it and add the folder holding `pyn.exe` to your `PATH`. The server itself does not run on Windows.
+`SHA256SUMS`, unzip it and add the folder holding `pyn.exe` to your `PATH` ([details](install-cli.md#windows)). The server
+itself does not run on Windows. Every file a release publishes is on [Downloads](downloads.md).
 
 ## 7. Connect and try it
 

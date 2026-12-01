@@ -1228,6 +1228,11 @@ fn table() -> Vec<Entry> {
             crate::get_commit,
         ),
         get(
+            "/v1/repos/{owner}/{name}/commits/{commit}/diff",
+            Reach::PublicRepoRead(need(Contents, Read)),
+            diff_api::commit_diff,
+        ),
+        get(
             "/v1/repos/{owner}/{name}/snapshot",
             Reach::PublicRepoRead(need(Contents, Read)),
             crate::snapshot,
@@ -1386,6 +1391,11 @@ fn table() -> Vec<Entry> {
             "/v1/repos/{owner}/{name}/push/packed",
             Reach::RepoScoped(need(Contents, Write)),
             pack_api::push_packed,
+        ),
+        post(
+            "/v1/repos/{owner}/{name}/objects/packed",
+            Reach::RepoScoped(need(Contents, Write)),
+            pack_api::store_packed,
         ),
         post(
             "/v1/repos/{owner}/{name}/fetch/packed",
