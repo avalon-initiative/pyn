@@ -6226,6 +6226,25 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "return members after this user name",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size, default 50, max 200",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
@@ -6234,10 +6253,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/OrgMember"
-                  }
+                  "$ref": "#/components/schemas/OrgMemberPage"
                 }
               }
             }
@@ -11433,6 +11449,25 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "return members after this user name",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size, default 50, max 200",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
@@ -11441,10 +11476,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/Member"
-                  }
+                  "$ref": "#/components/schemas/MemberPage"
                 }
               }
             }
@@ -20947,6 +20979,29 @@
           "both"
         ]
       },
+      "MemberPage": {
+        "type": "object",
+        "required": [
+          "members",
+          "next_after"
+        ],
+        "properties": {
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Member"
+            },
+            "description": "Ordered by user name."
+          },
+          "next_after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `after` to fetch the next page; null on the last page."
+          }
+        }
+      },
       "MemberSource": {
         "type": "string",
         "description": "What decides a member's effective role.",
@@ -21601,6 +21656,29 @@
           },
           "user": {
             "type": "string"
+          }
+        }
+      },
+      "OrgMemberPage": {
+        "type": "object",
+        "required": [
+          "members",
+          "next_after"
+        ],
+        "properties": {
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OrgMember"
+            },
+            "description": "Ordered by user name."
+          },
+          "next_after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `after` to fetch the next page; null on the last page."
           }
         }
       },
@@ -22983,6 +23061,12 @@
             "type": "integer",
             "format": "int64",
             "description": "How many repositories are listed.",
+            "minimum": 0
+          },
+          "starred_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many repositories the user starred that the caller may see: what `GET /v1/users/{user}/starred` lists in\nall, 0 when the profile hides its stars from the caller.",
             "minimum": 0
           },
           "user": {

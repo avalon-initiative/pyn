@@ -85,6 +85,7 @@ pub(crate) async fn get_profile(
         user: found.user.to_string(),
         created_at: found.created_at,
         repository_count: repositories.len() as u64,
+        starred_count: found.starred_count,
         profile: profile_dto(&found.user, found.profile, found.own),
         repositories,
         organizations,

@@ -937,7 +937,7 @@ async fn admins_manage_members_and_roles_and_others_cannot() {
         .await,
         StatusCode::NO_CONTENT
     );
-    let members: Vec<api::Member> = body_json(
+    let members = body_json::<api::MemberPage>(
         app.clone()
             .oneshot(with_token(
                 "GET",
@@ -948,7 +948,8 @@ async fn admins_manage_members_and_roles_and_others_cannot() {
             .await
             .unwrap(),
     )
-    .await;
+    .await
+    .members;
     assert!(
         members
             .iter()
@@ -2408,7 +2409,7 @@ async fn repositories_keep_files_locks_roles_and_audit_apart() {
                 None,
             )
             .await;
-            body_json::<Vec<api::Member>>(r).await.len()
+            body_json::<api::MemberPage>(r).await.members.len()
         }
     };
     assert_eq!((members("one").await, members("two").await), (2, 1));
@@ -6738,6 +6739,18 @@ async fn paged_lists_follow_their_cursor_to_the_end_and_filter_before_the_cut() 
     assert_eq!(
         pages(&app, &alice, &format!("{base}/forks"), 1, "repos", address).await,
         [vec!["bob/fork-a"], vec!["bob/fork-b"]]
+    );
+    assert_eq!(
+        pages(
+            &app,
+            &alice,
+            &format!("{base}/members"),
+            1,
+            "members",
+            |v| v["user"].as_str().unwrap().to_string()
+        )
+        .await,
+        [vec!["alice"], vec!["bob"]]
     );
     assert_eq!(
         pages(&app, &alice, "/v1/users/alice/starred", 2, "repos", nested).await,

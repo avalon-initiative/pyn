@@ -302,6 +302,20 @@ impl AccessService {
         self.store.org_members(org).await
     }
 
+    /// One page of `org_members`, after the user named `after`, and the name to pass back for the next page.
+    pub async fn org_members_page(
+        &self,
+        actor: &Identity,
+        org: &UserId,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<(UserId, OrgRole)>, Option<String>)> {
+        let mut all = self.org_members(actor, org).await?;
+        all.retain(|(u, _)| after.is_none_or(|a| u.as_str() > a));
+        all.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+        Ok(crate::paging::cut(all, limit, |(u, _)| u.to_string()))
+    }
+
     /// Changes a member's role. Owners only; the last owner cannot be demoted.
     pub async fn set_org_member_role(
         &self,

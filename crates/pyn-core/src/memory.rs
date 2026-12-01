@@ -2359,6 +2359,14 @@ impl MetadataStore for MemoryMetadataStore {
         Ok(self.state.locked().repos.get(id).cloned())
     }
 
+    async fn repos_by_id(&self, ids: &[RepoId]) -> Result<Vec<RepoRecord>> {
+        let st = self.state.locked();
+        Ok(ids
+            .iter()
+            .filter_map(|id| st.repos.get(id).cloned())
+            .collect())
+    }
+
     async fn find_repo_redirect(&self, owner: &UserId, name: &str) -> Result<Option<RepoRecord>> {
         let st = self.state.locked();
         Ok(st

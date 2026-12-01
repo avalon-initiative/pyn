@@ -3542,6 +3542,16 @@ impl MetadataStore for PgMetadataStore {
         row.as_ref().map(repo_from).transpose()
     }
 
+    async fn repos_by_id(&self, ids: &[RepoId]) -> Result<Vec<RepoRecord>> {
+        let ids: Vec<&str> = ids.iter().map(RepoId::as_str).collect();
+        let rows = sqlx::query("SELECT * FROM repositories WHERE id = ANY($1)")
+            .bind(&ids)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db)?;
+        rows.iter().map(repo_from).collect()
+    }
+
     async fn list_repos(&self, owner: Option<&UserId>) -> Result<Vec<RepoRecord>> {
         let rows = sqlx::query(
             "SELECT * FROM repositories
