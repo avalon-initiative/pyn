@@ -22,6 +22,7 @@ use crate::local_merge::{self, Control};
 use crate::local_store::{ALGORITHM, Files, LocalStore, Trees, build_trees, parse_id};
 use crate::lock_view::LockView;
 use crate::lockcheck::{Gap, Locks};
+use crate::paging::Pager;
 use crate::snapshot::{self, short};
 use crate::staging::Index;
 use crate::stranded;
@@ -247,21 +248,20 @@ impl LocalStore {
         branches: &[String],
         haves: Vec<String>,
     ) -> Result<Heads> {
-        let (mut cursor, mut heads) = (None, BTreeMap::new());
+        let (mut pager, mut heads) = (Pager::new("fetch"), BTreeMap::new());
         loop {
             let page = remote.fetch_page(&api::FetchRequest {
                 branches: branches.to_vec(),
                 haves: haves.clone(),
-                cursor: cursor.take(),
+                cursor: pager.cursor().map(str::to_string),
                 limit: None,
             })?;
             for r in &page.refs {
                 heads.insert(r.branch.clone(), r.head.clone());
             }
             self.store_page(&page.commits)?;
-            match page.next {
-                Some(next) => cursor = Some(next),
-                None => return Ok(heads),
+            if !pager.advance(page.commits.len(), page.next)? {
+                return Ok(heads);
             }
         }
     }

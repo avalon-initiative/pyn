@@ -158,6 +158,7 @@ mod orgs;
 mod outsider_clone;
 mod owner_locks;
 mod packed_transfer;
+mod paging_guard;
 mod policy_lint;
 mod profile;
 mod pull_requests;

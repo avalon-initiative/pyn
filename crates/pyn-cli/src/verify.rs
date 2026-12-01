@@ -11,6 +11,7 @@ use pyn_object::{ObjectId, Signature};
 use pyn_proto as api;
 
 use crate::client::{Api, ApiError};
+use crate::paging::Pager;
 use crate::table;
 
 /// One break: its kind, the revision or event, and where.
@@ -69,7 +70,7 @@ fn served_report(api: &Api, path: Option<&str>) -> Result<api::VerifyReport> {
         problems: Vec::new(),
         next_cursor: None,
     };
-    let mut cursor: Option<String> = None;
+    let mut pager = Pager::scan("verify");
     loop {
         let mut req = api
             .get(&api.repo_route("/verify")?)
@@ -77,7 +78,7 @@ fn served_report(api: &Api, path: Option<&str>) -> Result<api::VerifyReport> {
         if let Some(p) = path {
             req = req.query(&[("path", p)]);
         }
-        if let Some(c) = &cursor {
+        if let Some(c) = pager.cursor() {
             req = req.query(&[("cursor", c)]);
         }
         let step: api::VerifyReport = api.send(req)?.json()?;
@@ -89,10 +90,8 @@ fn served_report(api: &Api, path: Option<&str>) -> Result<api::VerifyReport> {
             (a, b) => Some(a.unwrap_or(0).saturating_add(b.unwrap_or(0))),
         };
         total.problems.extend(step.problems);
-        match step.next_cursor {
-            Some(next) if cursor.as_deref() != Some(next.as_str()) => cursor = Some(next),
-            Some(_) => anyhow::bail!("the server repeated a verify cursor without progress"),
-            None => return Ok(total),
+        if !pager.advance(0, step.next_cursor)? {
+            return Ok(total);
         }
     }
 }
@@ -113,20 +112,20 @@ fn finding(p: &api::VerifyProblem) -> Finding {
 
 fn served_revisions(api: &Api, path: Option<&str>) -> Result<Vec<api::Revision>> {
     let mut all: Vec<api::Revision> = Vec::new();
-    let mut before: Option<String> = None;
+    let mut pager = Pager::new("history");
     loop {
         let mut req = api.get(&api.repo_route("/history")?);
         req = req.query(&[("limit", "200")]);
         if let Some(p) = path {
             req = req.query(&[("path", p)]);
         }
-        if let Some(b) = &before {
+        if let Some(b) = pager.cursor() {
             req = req.query(&[("before", b)]);
         }
         let page: api::HistoryPage = api.send(req)?.json()?;
+        let more = pager.advance(page.revisions.len(), page.next_cursor)?;
         all.extend(page.revisions);
-        before = page.next_cursor;
-        if before.is_none() {
+        if !more {
             return Ok(all);
         }
     }
@@ -178,18 +177,18 @@ fn expected(r: &api::Revision) -> String {
 
 fn served_commits(api: &Api) -> Result<Vec<api::Commit>> {
     let mut all: Vec<api::Commit> = Vec::new();
-    let mut before: Option<String> = None;
+    let mut pager = Pager::new("commit");
     loop {
         let mut req = api
             .get(&api.repo_route("/commits")?)
             .query(&[("limit", "200")]);
-        if let Some(b) = &before {
+        if let Some(b) = pager.cursor() {
             req = req.query(&[("before", b)]);
         }
         let page: api::CommitPage = api.send(req)?.json()?;
+        let more = pager.advance(page.commits.len(), page.next_before)?;
         all.extend(page.commits);
-        before = page.next_before;
-        if before.is_none() {
+        if !more {
             return Ok(all);
         }
     }
