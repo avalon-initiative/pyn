@@ -143,14 +143,59 @@ fn invitation_from(row: &PgRow) -> Result<OrgInvitation> {
     })
 }
 
-/// Inserts the member, counting against `max_members`; false if they already belong.
+/// Refuses with `OwnedOrgLimitReached` when `user` already owns `max_owned` organizations. The user's row is
+/// locked first so concurrent grants of ownership to one user cannot both pass the count.
+async fn check_owned_cap(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user: &UserId,
+    max_owned: Option<u64>,
+) -> Result<()> {
+    let Some(limit) = max_owned else {
+        return Ok(());
+    };
+    sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
+        .bind(user.as_str())
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(db)?;
+    let owned: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM org_members WHERE user_id = $1 AND role = 'owner'",
+    )
+    .bind(user.as_str())
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    if stored::<_, u64>(owned, "owned organizations")? >= limit {
+        return Err(PynError::OwnedOrgLimitReached {
+            user: user.to_string(),
+            limit,
+        });
+    }
+    Ok(())
+}
+
+/// Inserts the member, counting against `max_members` (and `max_owned` for an owner); false if they already belong.
 async fn insert_member(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     org: &UserId,
     user: &UserId,
     role: OrgRole,
     max_members: Option<u64>,
+    max_owned: Option<u64>,
 ) -> Result<bool> {
+    if role == OrgRole::Owner && max_owned.is_some() {
+        let taken: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM org_members WHERE org = $1 AND user_id = $2)",
+        )
+        .bind(org.as_str())
+        .bind(user.as_str())
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)?;
+        if !taken {
+            check_owned_cap(tx, user, max_owned).await?;
+        }
+    }
     if let Some(limit) = max_members {
         // The organization row serializes concurrent adds so the count cannot go stale.
         sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
@@ -199,6 +244,7 @@ fn limits_from(row: &PgRow) -> Result<Limits> {
     Ok(Limits {
         repositories: get("max_repositories")?,
         members: get("max_members")?,
+        owned_orgs: get("max_owned_orgs")?,
         storage_bytes: get("max_storage_bytes")?,
     })
 }
@@ -387,13 +433,14 @@ impl PgMetadataStore {
         let big = |v: Option<Option<u64>>| v.flatten().map(|n| column(n, "limit")).transpose();
         let mut tx = self.pool.begin().await.map_err(db)?;
         let row = sqlx::query(
-            "INSERT INTO owner_limits (owner, max_repositories, max_members, max_storage_bytes)
-             VALUES ($1, CASE WHEN $2::boolean THEN $3::bigint END, CASE WHEN $4::boolean THEN $5::bigint END, CASE WHEN $6::boolean THEN $7::bigint END)
+            "INSERT INTO owner_limits (owner, max_repositories, max_members, max_storage_bytes, max_owned_orgs)
+             VALUES ($1, CASE WHEN $2::boolean THEN $3::bigint END, CASE WHEN $4::boolean THEN $5::bigint END, CASE WHEN $6::boolean THEN $7::bigint END, CASE WHEN $8::boolean THEN $9::bigint END)
              ON CONFLICT (owner) DO UPDATE SET
                  max_repositories = CASE WHEN $2::boolean THEN $3::bigint ELSE owner_limits.max_repositories END,
                  max_members = CASE WHEN $4::boolean THEN $5::bigint ELSE owner_limits.max_members END,
-                 max_storage_bytes = CASE WHEN $6::boolean THEN $7::bigint ELSE owner_limits.max_storage_bytes END
-             RETURNING max_repositories, max_members, max_storage_bytes",
+                 max_storage_bytes = CASE WHEN $6::boolean THEN $7::bigint ELSE owner_limits.max_storage_bytes END,
+                 max_owned_orgs = CASE WHEN $8::boolean THEN $9::bigint ELSE owner_limits.max_owned_orgs END
+             RETURNING max_repositories, max_members, max_storage_bytes, max_owned_orgs",
         )
         .bind(owner.as_str())
         .bind(change.repositories.is_some())
@@ -402,6 +449,8 @@ impl PgMetadataStore {
         .bind(big(change.members)?)
         .bind(change.storage_bytes.is_some())
         .bind(big(change.storage_bytes)?)
+        .bind(change.owned_orgs.is_some())
+        .bind(big(change.owned_orgs)?)
         .fetch_one(&mut *tx)
         .await
         .map_err(db)?;
@@ -734,6 +783,7 @@ impl AccessStore for PgMetadataStore {
         id: &AccountId,
         owner: &UserId,
         now: DateTime<Utc>,
+        max_owned: Option<u64>,
         events: &[EventDraft],
     ) -> Result<bool> {
         let mut tx = self.pool.begin().await.map_err(db)?;
@@ -759,6 +809,7 @@ impl AccessStore for PgMetadataStore {
         .execute(&mut *tx)
         .await
         .map_err(db)?;
+        check_owned_cap(&mut tx, owner, max_owned).await?;
         sqlx::query("INSERT INTO org_members (org, user_id, role) VALUES ($1, $2, 'owner')")
             .bind(org.as_str())
             .bind(owner.as_str())
@@ -1996,9 +2047,10 @@ impl AccessStore for PgMetadataStore {
         user: &UserId,
         role: OrgRole,
         max_members: Option<u64>,
+        max_owned: Option<u64>,
     ) -> Result<bool> {
         let mut tx = self.pool.begin().await.map_err(db)?;
-        let added = insert_member(&mut tx, org, user, role, max_members).await?;
+        let added = insert_member(&mut tx, org, user, role, max_members, max_owned).await?;
         tx.commit().await.map_err(db)?;
         Ok(added)
     }
@@ -2100,6 +2152,7 @@ impl AccessStore for PgMetadataStore {
         user: &UserId,
         now: DateTime<Utc>,
         max_members: Option<u64>,
+        max_owned: Option<u64>,
     ) -> Result<InvitationAccept> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let row = sqlx::query(
@@ -2118,7 +2171,7 @@ impl AccessStore for PgMetadataStore {
             tx.commit().await.map_err(db)?;
             return Ok(InvitationAccept::Missing);
         }
-        let joined = insert_member(&mut tx, org, user, role, max_members).await?;
+        let joined = insert_member(&mut tx, org, user, role, max_members, max_owned).await?;
         tx.commit().await.map_err(db)?;
         Ok(if joined {
             InvitationAccept::Joined(role)
@@ -2129,7 +2182,7 @@ impl AccessStore for PgMetadataStore {
 
     async fn owner_limits(&self, owner: &UserId) -> Result<Limits> {
         let row = sqlx::query(
-            "SELECT max_repositories, max_members, max_storage_bytes FROM owner_limits WHERE owner = $1",
+            "SELECT max_repositories, max_members, max_storage_bytes, max_owned_orgs FROM owner_limits WHERE owner = $1",
         )
         .bind(owner.as_str())
         .fetch_optional(&self.pool)
@@ -2157,8 +2210,8 @@ impl AccessStore for PgMetadataStore {
 
     async fn list_owner_limits(&self) -> Result<Vec<(UserId, Limits)>> {
         let rows = sqlx::query(
-            "SELECT owner, max_repositories, max_members, max_storage_bytes FROM owner_limits
-             WHERE max_repositories IS NOT NULL OR max_members IS NOT NULL OR max_storage_bytes IS NOT NULL
+            "SELECT owner, max_repositories, max_members, max_storage_bytes, max_owned_orgs FROM owner_limits
+             WHERE max_repositories IS NOT NULL OR max_members IS NOT NULL OR max_storage_bytes IS NOT NULL OR max_owned_orgs IS NOT NULL
              ORDER BY owner COLLATE \"C\"",
         )
         .fetch_all(&self.pool)
@@ -2174,6 +2227,7 @@ impl AccessStore for PgMetadataStore {
         org: &UserId,
         user: &UserId,
         role: OrgRole,
+        max_owned: Option<u64>,
     ) -> Result<OrgMemberChange> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let Some((old, owners)) = locked_member(&mut tx, org, user).await? else {
@@ -2181,6 +2235,9 @@ impl AccessStore for PgMetadataStore {
         };
         if old == OrgRole::Owner && role != OrgRole::Owner && owners == 1 {
             return Ok(OrgMemberChange::LastOwner);
+        }
+        if role == OrgRole::Owner && old != OrgRole::Owner {
+            check_owned_cap(&mut tx, user, max_owned).await?;
         }
         sqlx::query("UPDATE org_members SET role = $3 WHERE org = $1 AND user_id = $2")
             .bind(org.as_str())

@@ -16,15 +16,22 @@ pub struct Limits {
     pub repositories: Option<u64>,
     /// Organization members; users have no member limit.
     pub members: Option<u64>,
+    /// Organizations a user may own; organizations have no such limit.
+    pub owned_orgs: Option<u64>,
     /// Bytes of distinct content across the owner's repositories.
     pub storage_bytes: Option<u64>,
 }
 
 impl Limits {
     pub fn validate(self) -> Result<Self> {
-        for value in [self.repositories, self.members, self.storage_bytes]
-            .into_iter()
-            .flatten()
+        for value in [
+            self.repositories,
+            self.members,
+            self.owned_orgs,
+            self.storage_bytes,
+        ]
+        .into_iter()
+        .flatten()
         {
             if value > MAX_LIMIT_VALUE {
                 return Err(PynError::InvalidRequest(format!(
@@ -40,6 +47,7 @@ impl Limits {
         Limits {
             repositories: self.repositories.or(fallback.repositories),
             members: self.members.or(fallback.members),
+            owned_orgs: self.owned_orgs.or(fallback.owned_orgs),
             storage_bytes: self.storage_bytes.or(fallback.storage_bytes),
         }
     }
@@ -54,6 +62,7 @@ impl Limits {
 pub struct LimitsChange {
     pub repositories: Option<Option<u64>>,
     pub members: Option<Option<u64>>,
+    pub owned_orgs: Option<Option<u64>>,
     pub storage_bytes: Option<Option<u64>>,
 }
 
@@ -62,6 +71,7 @@ impl LimitsChange {
         Limits {
             repositories: self.repositories.flatten(),
             members: self.members.flatten(),
+            owned_orgs: self.owned_orgs.flatten(),
             storage_bytes: self.storage_bytes.flatten(),
         }
         .validate()?;
@@ -72,16 +82,19 @@ impl LimitsChange {
         Limits {
             repositories: self.repositories.unwrap_or(current.repositories),
             members: self.members.unwrap_or(current.members),
+            owned_orgs: self.owned_orgs.unwrap_or(current.owned_orgs),
             storage_bytes: self.storage_bytes.unwrap_or(current.storage_bytes),
         }
     }
 }
 
-/// What an owner uses now. `members` is `None` for a user.
+/// What an owner uses now. `members` is `None` for a user, `owned_orgs` for an organization.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Usage {
     pub repositories: u64,
     pub members: Option<u64>,
+    /// Organizations the user owns; `None` for an organization.
+    pub owned_orgs: Option<u64>,
     /// Bytes of distinct revision content.
     pub stored_bytes: u64,
     /// Bytes of LFS objects; counted with `stored_bytes` against the storage cap.

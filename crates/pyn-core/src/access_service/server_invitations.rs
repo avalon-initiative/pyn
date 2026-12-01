@@ -81,9 +81,10 @@ impl AccessService {
             }
             Some(InvitationGrant::Organization { org, role }) => {
                 let max_members = self.effective_limits(org).await?.members;
+                let max_owned = self.owned_org_cap(user).await?;
                 let result = self
                     .store
-                    .add_org_member_capped(org, user, *role, max_members)
+                    .add_org_member_capped(org, user, *role, max_members, max_owned)
                     .await;
                 self.limit_result(org, result, self.clock.now()).await?;
                 self.record(

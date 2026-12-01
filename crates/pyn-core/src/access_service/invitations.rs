@@ -82,9 +82,10 @@ impl AccessService {
         role: OrgRole,
     ) -> Result<()> {
         let max_members = self.effective_limits(org).await?.members;
+        let max_owned = self.owned_org_cap(user).await?;
         let result = self
             .store
-            .add_org_member_capped(org, user, role, max_members)
+            .add_org_member_capped(org, user, role, max_members, max_owned)
             .await;
         if !self.limit_result(org, result, self.clock.now()).await? {
             return Err(PynError::AlreadyOrgMember {
@@ -159,10 +160,11 @@ impl AccessService {
         self.expire_org_invitations(Some(org), Some(&actor.user))
             .await?;
         let max_members = self.effective_limits(org).await?.members;
+        let max_owned = self.owned_org_cap(&actor.user).await?;
         let now = self.clock.now();
         let result = self
             .store
-            .accept_org_invitation(org, &actor.user, now, max_members)
+            .accept_org_invitation(org, &actor.user, now, max_members, max_owned)
             .await;
         let role = match self.limit_result(org, result, now).await? {
             InvitationAccept::Joined(role) => role,

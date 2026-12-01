@@ -824,6 +824,10 @@ impl Settings {
                 "PYN_DEFAULT_MAX_ORG_MEMBERS",
                 optional_number("PYN_DEFAULT_MAX_ORG_MEMBERS"),
             ),
+            owned_orgs: c.or(
+                "PYN_DEFAULT_MAX_OWNED_ORGS",
+                optional_number("PYN_DEFAULT_MAX_OWNED_ORGS"),
+            ),
             storage_bytes: c.or(
                 "PYN_DEFAULT_MAX_STORAGE_BYTES",
                 optional_number("PYN_DEFAULT_MAX_STORAGE_BYTES"),
@@ -848,6 +852,7 @@ impl Settings {
             org_member_add,
             org_invitation_ttl: invitation,
             default_limits,
+            owned_orgs_cap_admins: flag("PYN_OWNED_ORGS_CAP_ADMINS"),
             external: ExternalPolicy {
                 create_accounts: flag("PYN_OIDC_CREATE_ACCOUNTS"),
                 password_sign_in: flag_or("PYN_PASSWORD_SIGN_IN", true),

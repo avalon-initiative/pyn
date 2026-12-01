@@ -579,6 +579,8 @@ impl Repositories {
         let mut usage = self.meta.owner_usage(owner).await?;
         if limits.kind == AccountKind::Org {
             usage.members = Some(self.access.member_count(owner).await?);
+        } else {
+            usage.owned_orgs = Some(self.access.owned_org_count(owner).await?);
         }
         let mut repositories = Vec::new();
         for record in self.meta.list_repos(Some(owner)).await? {

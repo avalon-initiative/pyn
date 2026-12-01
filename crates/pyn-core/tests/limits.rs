@@ -20,6 +20,13 @@ struct World {
 }
 
 fn world_with(default_limits: Limits) -> World {
+    world_configured(AccessConfig {
+        default_limits,
+        ..AccessConfig::default()
+    })
+}
+
+fn world_configured(config: AccessConfig) -> World {
     let clock = Arc::new(ManualClock::new(
         Utc.with_ymd_and_hms(2026, 10, 8, 9, 0, 0).unwrap(),
     ));
@@ -33,10 +40,9 @@ fn world_with(default_limits: Limits) -> World {
             Arc::new(pyn_core::MemoryLimitEvents::new()),
         )
         .with_config(AccessConfig {
-            default_limits,
             registration: RegistrationMode::Open,
             require_email_verification: false,
-            ..AccessConfig::default()
+            ..config
         })
         .with_registry(meta.clone())
         .with_audit(audit.clone()),
@@ -105,6 +111,7 @@ fn change(
     LimitsChange {
         repositories: repos,
         members,
+        owned_orgs: None,
         storage_bytes: bytes,
     }
 }
@@ -258,6 +265,7 @@ async fn the_server_default_applies_until_an_owner_has_its_own() {
     let w = world_with(Limits {
         repositories: Some(1),
         members: None,
+        owned_orgs: None,
         storage_bytes: Some(10),
     });
     let root = admin(&w).await;
@@ -586,11 +594,11 @@ async fn changes_are_recorded_in_the_server_and_organization_logs() {
         [
             (
                 "root".into(),
-                "alice: repositories 2, members default, storage bytes default".into()
+                "alice: repositories 2, members default, owned organizations default, storage bytes default".into()
             ),
             (
                 "root".into(),
-                "acme: repositories 4, members default, storage bytes 1000".into()
+                "acme: repositories 4, members default, owned organizations default, storage bytes 1000".into()
             ),
         ]
     );
@@ -753,4 +761,242 @@ fn sign_in_of(name: &str) -> Identity {
             Utc::now(),
         )),
     }
+}
+
+fn owned_orgs(n: u64) -> LimitsChange {
+    LimitsChange {
+        owned_orgs: Some(Some(n)),
+        ..LimitsChange::default()
+    }
+}
+
+async fn set_owned_orgs(w: &World, owner: &str, n: u64) {
+    let root = admin(w).await;
+    w.access
+        .set_owner_limits(&root, &user(owner), owned_orgs(n))
+        .await
+        .unwrap();
+}
+
+fn is_owned_cap(err: &PynError, limit: u64) -> bool {
+    matches!(err, PynError::OwnedOrgLimitReached { limit: l, .. } if *l == limit)
+}
+
+#[tokio::test]
+async fn creating_an_organization_stops_at_the_owned_organization_limit() {
+    let w = world();
+    signup(&w, "alice").await;
+    set_owned_orgs(&w, "alice", 1).await;
+    w.access
+        .create_org(&session("alice"), "first")
+        .await
+        .unwrap();
+    let err = w
+        .access
+        .create_org(&session("alice"), "second")
+        .await
+        .unwrap_err();
+    assert!(is_owned_cap(&err, 1), "{err}");
+    assert_eq!(err.code(), "owned_org_limit_reached");
+    assert!(
+        err.to_string()
+            .contains("alice may own at most 1 organization"),
+        "{err}"
+    );
+    assert!(
+        w.access.org(&user("second")).await.is_err(),
+        "nothing left behind"
+    );
+
+    let root = admin(&w).await;
+    let err = w
+        .access
+        .admin_create_org(&root, "third", &user("alice"))
+        .await
+        .unwrap_err();
+    assert!(
+        is_owned_cap(&err, 1),
+        "an administrator creating for the user counts: {err}"
+    );
+
+    let view = w
+        .repos
+        .owner_report(&session("alice"), &user("alice"))
+        .await
+        .unwrap();
+    assert_eq!(view.usage.owned_orgs, Some(1));
+    assert_eq!(view.limits.effective.owned_orgs, Some(1));
+}
+
+#[tokio::test]
+async fn becoming_an_owner_counts_and_membership_alone_does_not() {
+    let w = world();
+    for name in ["alice", "bob"] {
+        signup(&w, name).await;
+    }
+    set_owned_orgs(&w, "bob", 1).await;
+    w.access.create_org(&session("bob"), "mine").await.unwrap();
+    w.access
+        .create_org(&session("alice"), "acme")
+        .await
+        .unwrap();
+
+    w.access
+        .add_org_member(
+            &session("alice"),
+            &user("acme"),
+            &user("bob"),
+            OrgRole::Member,
+        )
+        .await
+        .unwrap();
+    w.access
+        .accept_org_invitation(&session("bob"), &user("acme"))
+        .await
+        .unwrap();
+    let err = w
+        .access
+        .set_org_member_role(
+            &session("alice"),
+            &user("acme"),
+            &user("bob"),
+            OrgRole::Owner,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        is_owned_cap(&err, 1),
+        "a promotion is a transfer of ownership: {err}"
+    );
+
+    w.access
+        .create_org(&session("alice"), "other")
+        .await
+        .unwrap();
+    w.access
+        .add_org_member(
+            &session("alice"),
+            &user("other"),
+            &user("bob"),
+            OrgRole::Owner,
+        )
+        .await
+        .unwrap();
+    let err = w
+        .access
+        .accept_org_invitation(&session("bob"), &user("other"))
+        .await
+        .unwrap_err();
+    assert!(is_owned_cap(&err, 1), "{err}");
+    assert_eq!(
+        w.access
+            .my_org_invitations(&session("bob"))
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "the invitation stays"
+    );
+
+    set_owned_orgs(&w, "bob", 2).await;
+    w.access
+        .accept_org_invitation(&session("bob"), &user("other"))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn lowering_the_owned_organization_limit_deletes_nothing() {
+    let w = world();
+    signup(&w, "alice").await;
+    for name in ["org-a", "org-b", "org-c"] {
+        w.access.create_org(&session("alice"), name).await.unwrap();
+    }
+    set_owned_orgs(&w, "alice", 1).await;
+    assert_eq!(w.access.orgs_of(&user("alice")).await.unwrap().len(), 3);
+    let err = w
+        .access
+        .create_org(&session("alice"), "org-d")
+        .await
+        .unwrap_err();
+    assert!(is_owned_cap(&err, 1), "{err}");
+}
+
+#[tokio::test]
+async fn the_server_default_applies_to_owned_organizations_and_administrators_are_exempt() {
+    let defaults = Limits {
+        owned_orgs: Some(1),
+        ..Limits::default()
+    };
+    let w = world_with(defaults);
+    signup(&w, "alice").await;
+    w.access
+        .create_org(&session("alice"), "first")
+        .await
+        .unwrap();
+    assert!(
+        w.access
+            .create_org(&session("alice"), "second")
+            .await
+            .is_err()
+    );
+    let root = admin(&w).await;
+    for name in ["r1", "r2", "r3"] {
+        w.access.create_org(&root, name).await.unwrap();
+    }
+
+    let capped = world_configured(AccessConfig {
+        default_limits: defaults,
+        owned_orgs_cap_admins: true,
+        ..AccessConfig::default()
+    });
+    let root = admin(&capped).await;
+    capped.access.create_org(&root, "r1").await.unwrap();
+    let err = capped.access.create_org(&root, "r2").await.unwrap_err();
+    assert!(
+        is_owned_cap(&err, 1),
+        "the setting applies it to administrators: {err}"
+    );
+}
+
+#[tokio::test]
+async fn an_owned_organization_limit_applies_to_users_only() {
+    let w = world();
+    let root = admin(&w).await;
+    signup(&w, "alice").await;
+    w.access
+        .create_org(&session("alice"), "acme")
+        .await
+        .unwrap();
+    let err = w
+        .access
+        .set_owner_limits(&root, &user("acme"), owned_orgs(1))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::InvalidRequest(_)), "{err}");
+    let set = w
+        .access
+        .set_owner_limits(&root, &user("alice"), owned_orgs(2))
+        .await
+        .unwrap();
+    assert_eq!(set.own.owned_orgs, Some(2));
+    let org_view = w
+        .access
+        .owner_limits(&session("alice"), &user("acme"))
+        .await
+        .unwrap();
+    assert_eq!(org_view.effective.owned_orgs, None);
+    let cleared = w
+        .access
+        .set_owner_limits(
+            &root,
+            &user("alice"),
+            LimitsChange {
+                owned_orgs: Some(None),
+                ..LimitsChange::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(cleared.own.owned_orgs, None);
 }

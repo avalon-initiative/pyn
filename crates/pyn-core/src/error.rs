@@ -68,6 +68,11 @@ pub enum PynError {
     #[error("member limit reached: {org} may have at most {limit} members on this server")]
     MemberLimitReached { org: String, limit: u64 },
     #[error(
+        "owned organization limit reached: {user} may own at most {limit} {} on this server",
+        if *limit == 1 { "organization" } else { "organizations" }
+    )]
+    OwnedOrgLimitReached { user: String, limit: u64 },
+    #[error(
         "storage limit reached: {owner} may store at most {limit} bytes on this server and uses {used}"
     )]
     StorageLimitReached {
@@ -505,6 +510,7 @@ impl PynError {
             Self::LeaseLimitReached { .. } => "lease_limit_reached",
             Self::RepoLimitReached { .. } => "repo_limit_reached",
             Self::MemberLimitReached { .. } => "member_limit_reached",
+            Self::OwnedOrgLimitReached { .. } => "owned_org_limit_reached",
             Self::StorageLimitReached { .. } | Self::ForkStorageLimitReached { .. } => {
                 "storage_limit_reached"
             }

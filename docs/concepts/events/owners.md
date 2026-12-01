@@ -28,6 +28,7 @@ An administrator or service credential set an owner's own [limits](../limits.md)
     "limits": {
       "repositories": 10,
       "members": null,
+      "owned_orgs": null,
       "storage_bytes": 1073741824
     },
     "actor": "root"

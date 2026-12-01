@@ -3048,6 +3048,10 @@ pub struct Limits {
     /// Members an organization may have; always null for a user.
     #[schema(required = true)]
     pub members: Option<u64>,
+    /// Organizations a user may own; always null for an organization.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub owned_orgs: Option<u64>,
     /// Bytes of distinct content across the owner's repositories.
     #[schema(required = true)]
     pub storage_bytes: Option<u64>,
@@ -3157,6 +3161,14 @@ pub struct SetLimitsRequest {
     )]
     #[schema(value_type = Option<u64>)]
     pub members: Option<Option<u64>>,
+    /// Users only; an organization has no owned-organization limit.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<u64>)]
+    pub owned_orgs: Option<Option<u64>>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -3172,6 +3184,10 @@ pub struct Usage {
     /// Organization members; null for a user.
     #[schema(required = true)]
     pub members: Option<u64>,
+    /// Organizations the user owns; null for an organization.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub owned_orgs: Option<u64>,
     /// Bytes of distinct revision content, counted once per repository.
     pub stored_bytes: u64,
     /// Bytes of LFS objects. The storage limit applies to `stored_bytes` plus this.

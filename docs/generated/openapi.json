@@ -1249,7 +1249,7 @@
             }
           },
           "400": {
-            "description": "invalid_request: a value out of range, or a member limit on a user",
+            "description": "invalid_request: a value out of range, or a member limit on a user or an owned-organization limit on an organization",
             "content": {
               "application/json": {
                 "schema": {
@@ -20773,6 +20773,7 @@
         "required": [
           "repositories",
           "members",
+          "owned_orgs",
           "storage_bytes"
         ],
         "properties": {
@@ -20783,6 +20784,15 @@
             ],
             "format": "int64",
             "description": "Members an organization may have; always null for a user.",
+            "minimum": 0
+          },
+          "owned_orgs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Organizations a user may own; always null for an organization.",
             "minimum": 0
           },
           "repositories": {
@@ -26224,6 +26234,15 @@
             "description": "Organizations only; a user has no member limit.",
             "minimum": 0
           },
+          "owned_orgs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Users only; an organization has no owned-organization limit.",
+            "minimum": 0
+          },
           "repositories": {
             "type": [
               "integer",
@@ -27711,6 +27730,7 @@
         "required": [
           "repositories",
           "members",
+          "owned_orgs",
           "stored_bytes",
           "lfs_bytes"
         ],
@@ -27728,6 +27748,15 @@
             ],
             "format": "int64",
             "description": "Organization members; null for a user.",
+            "minimum": 0
+          },
+          "owned_orgs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Organizations the user owns; null for an organization.",
             "minimum": 0
           },
           "repositories": {

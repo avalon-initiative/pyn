@@ -25,6 +25,9 @@ pub enum LimitsCommand {
         /// Members an organization may have; organizations only.
         #[arg(long)]
         members: Option<LimitValue>,
+        /// Organizations a user may own; users only.
+        #[arg(long)]
+        owned_orgs: Option<LimitValue>,
         /// Stored content: bytes, or a number with a K, M, G or T suffix (1024-based).
         #[arg(long)]
         storage: Option<LimitValue>,
@@ -111,9 +114,10 @@ pub fn run(api: &Api, cmd: LimitsCommand) -> Result<()> {
             let d = listing.defaults;
             if d != api::Limits::default() {
                 println!(
-                    "server default: repositories {}, members {}, storage {}",
+                    "server default: repositories {}, members {}, owned organizations {}, storage {}",
                     cell(d.repositories),
                     cell(d.members),
+                    cell(d.owned_orgs),
                     size_cell(d.storage_bytes)
                 );
             }
@@ -124,6 +128,7 @@ pub fn run(api: &Api, cmd: LimitsCommand) -> Result<()> {
                     vec![
                         cell(o.limits.own.repositories),
                         cell(o.limits.own.members),
+                        cell(o.limits.own.owned_orgs),
                         size_cell(o.limits.own.storage_bytes),
                         kind(o.limits.kind).into(),
                         o.owner,
@@ -131,7 +136,14 @@ pub fn run(api: &Api, cmd: LimitsCommand) -> Result<()> {
                 })
                 .collect();
             table::show(
-                &["REPOSITORIES", "MEMBERS", "STORAGE", "KIND", "OWNER"],
+                &[
+                    "REPOSITORIES",
+                    "MEMBERS",
+                    "OWNED ORGS",
+                    "STORAGE",
+                    "KIND",
+                    "OWNER",
+                ],
                 &rows,
                 "no owner has limits of its own",
             );
@@ -148,14 +160,16 @@ pub fn run(api: &Api, cmd: LimitsCommand) -> Result<()> {
             owner,
             repos,
             members,
+            owned_orgs,
             storage,
         } => {
-            if repos.is_none() && members.is_none() && storage.is_none() {
-                bail!("nothing to change: pass --repos, --members or --storage");
+            if repos.is_none() && members.is_none() && owned_orgs.is_none() && storage.is_none() {
+                bail!("nothing to change: pass --repos, --members, --owned-orgs or --storage");
             }
             let body = api::SetLimitsRequest {
                 repositories: repos.map(|v| v.0),
                 members: members.map(|v| v.0),
+                owned_orgs: owned_orgs.map(|v| v.0),
                 storage_bytes: storage.map(|v| v.0),
             };
             let limits: api::OwnerLimits = api
@@ -185,6 +199,13 @@ fn print_limits(limits: &api::OwnerLimits) {
             "members".to_string(),
         ]);
     }
+    if limits.kind == api::OwnerKind::User && e.owned_orgs.is_some() {
+        rows.push(vec![
+            cell(e.owned_orgs),
+            source(o.owned_orgs, e.owned_orgs).into(),
+            "owned organizations".to_string(),
+        ]);
+    }
     rows.push(vec![
         size_cell(e.storage_bytes),
         source(o.storage_bytes, e.storage_bytes).into(),
@@ -212,6 +233,13 @@ pub fn usage(api: &Api, owner: Option<String>) -> Result<()> {
     ]];
     if let Some(members) = u.members {
         rows.push(vec![members.to_string(), cell(l.members), "members".into()]);
+    }
+    if let Some(owned) = u.owned_orgs.filter(|_| l.owned_orgs.is_some()) {
+        rows.push(vec![
+            owned.to_string(),
+            cell(l.owned_orgs),
+            "owned organizations".into(),
+        ]);
     }
     rows.push(vec![
         bytes(u.stored_bytes.saturating_add(u.lfs_bytes)),

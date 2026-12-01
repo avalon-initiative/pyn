@@ -18,6 +18,7 @@ An **owner** is a user or an organization: the namespace in `owner/name`.
 | --- | --- | --- |
 | `repositories` | repositories the owner has | users and organizations |
 | `members` | members of the organization (owners included) | organizations only; a user has no member limit |
+| `owned_orgs` | organizations the user owns (has the owner role in) | users only; an organization has none |
 | `storage_bytes` | bytes of distinct content across the owner's repositories | users and organizations |
 
 Unset means unlimited. `0` is a valid limit and blocks growth entirely. Bandwidth is not limited: nothing measures it yet.
@@ -64,6 +65,7 @@ default is itself unset unless the operator provides it:
 | --- | --- |
 | `PYN_DEFAULT_MAX_REPOSITORIES` | repositories |
 | `PYN_DEFAULT_MAX_ORG_MEMBERS` | members of an organization |
+| `PYN_DEFAULT_MAX_OWNED_ORGS` | organizations a user may own |
 | `PYN_DEFAULT_MAX_STORAGE_BYTES` | stored bytes |
 
 There is no way to exempt one owner from a default except a number large enough not to matter.
@@ -77,6 +79,7 @@ overshoot. Each limit has its own error code and answers `409`:
 | --- | --- |
 | `repo_limit_reached` | creating or forking a repository when the owner already has the limit |
 | `member_limit_reached` | adding a member to an organization at its limit |
+| `owned_org_limit_reached` | creating an organization, or becoming an owner of one, when the user already owns the limit; the message names the user and the cap |
 | `repo_storage_limit_reached` | a check-in, restore, push or merge that would add content past the repository's own [storage cap](#per-repository-storage-cap) |
 | `storage_limit_reached` | a check-in, changeset, restore, push or merge that would add content past the owner's limit, or an upload past the repository's unreferenced-upload ceiling (LFS objects are exempt), or a [fork](repositories.md#forks) whose copied bytes would take the forking owner past its limit |
 | `fork_limit_reached` | a fork past the server's cap on forks of one repository or forks one owner owns ([forks](repositories.md#forks)) |
@@ -84,6 +87,23 @@ overshoot. Each limit has its own error code and answers `409`:
 A frozen owner (below) is refused every write with `403 owner_frozen`, whatever its limits are.
 
 `uploads_busy` is `429`, not `409`: it is not a limit on what is stored but on uploads at the same time.
+
+## Owned organizations
+
+`owned_orgs` bounds how many organizations one user owns, so a host can keep one account from collecting them
+(`PYN_ORG_CREATION` only chooses between anyone and administrators). It is counted when an organization is created
+and whenever a user becomes an owner of an existing one: an invitation accepted with the owner role, a member added
+as an owner, a member promoted to owner, or an administrator creating an organization for the user. Past the cap the
+request is refused with `409 owned_org_limit_reached`, and an invitation stays pending. Becoming an owner of an
+organization the user already belongs to as owner changes nothing and is never refused.
+
+The count and the write are one atomic step, so concurrent requests cannot pass the cap together. Organizations the
+user already owns are never touched: lowering the cap, or setting it below the current count, deletes nothing and
+only refuses new ownership. Being a member without the owner role does not count.
+
+Server administrators are exempt unless the host sets `PYN_OWNED_ORGS_CAP_ADMINS=true`. The limit is read for the user
+who would gain ownership, not for whoever asked. `GET /v1/owners/{owner}/usage` shows the count as `usage.owned_orgs`
+next to the limit in force.
 
 ## Request size bounds
 
@@ -149,7 +169,7 @@ out of a change stays as it is; a number sets it and `null` returns the field to
 
 | Route | Notes |
 | --- | --- |
-| `PATCH /v1/admin/owners/{owner}/limits` | `{repositories?, members?, storage_bytes?}`; `400 invalid_request` for a value out of range or a member limit on a user; `404 user_not_found`; `403 server_admin_required` or `service_scope_required` |
+| `PATCH /v1/admin/owners/{owner}/limits` | `{repositories?, members?, owned_orgs?, storage_bytes?}`; `400 invalid_request` for a value out of range, a member limit on a user or an owned-organization limit on an organization; `404 user_not_found`; `403 server_admin_required` or `service_scope_required` |
 | `GET /v1/admin/limits` | the server default and every owner with limits of its own |
 
 Each change is recorded as `owner_limits_changed` in the server audit log, and in the organization's log for an
@@ -158,6 +178,7 @@ organization.
 ```bash
 pyn admin limits set alice --repos 20 --storage 5G
 pyn admin limits set acme --members 50 --repos default    # `default` drops the owner's own value
+pyn admin limits set alice --owned-orgs 3
 pyn admin limits show alice
 pyn admin limits list
 ```
@@ -176,7 +197,7 @@ not an owner gets `403 not_org_owner`. Only an administrator or a `manage_limits
 | Route | Returns |
 | --- | --- |
 | `GET /v1/owners/{owner}/limits` | `{owner_id, kind, effective, own}`: the limits in force, and the owner's own; a null field is unlimited |
-| `GET /v1/owners/{owner}/usage` | `{owner, owner_id, limits, usage: {repositories, members, stored_bytes, lfs_bytes}, repositories: [...]}` with each repository's usage, largest first, then by address |
+| `GET /v1/owners/{owner}/usage` | `{owner, owner_id, limits, usage: {repositories, members, owned_orgs, stored_bytes, lfs_bytes}, repositories: [...]}` with each repository's usage, largest first, then by address |
 | `GET /v1/repos/{owner}/{name}/usage` | `{repository, stored_bytes, lfs_bytes, files, revisions, storage_cap}` |
 
 ```bash

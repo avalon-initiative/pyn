@@ -258,6 +258,7 @@ impl LimitEvents for WebhookLimitEvents {
                 limits: Limits {
                     repositories: limits.repositories,
                     members: limits.members,
+                    owned_orgs: limits.owned_orgs,
                     storage_bytes: limits.storage_bytes,
                 },
                 actor: name(actor),
