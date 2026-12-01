@@ -537,6 +537,9 @@ async fn tree_and_summary_describe_the_landing_page() {
             ("Source", api::TreeEntryKind::Folder, api::TreeMode::Shared),
         ]
     );
+    let wire: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(wire["entries"][0]["locked_count"], 1);
+    assert_eq!(wire["entries"][1]["locked_count"], 0);
     let source = root.entries[1].last_change.as_ref().unwrap();
     assert_eq!(
         (
@@ -555,6 +558,7 @@ async fn tree_and_summary_describe_the_landing_page() {
         content.entries[0].lock.as_ref().unwrap().owner.as_deref(),
         Some("alice")
     );
+    assert_eq!(content.entries[0].locked_count, None, "files carry `lock`");
 
     let (status, bytes) = get_as(&app, "/v1/repos/owner/game/tree?path=Nope", "alice").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
