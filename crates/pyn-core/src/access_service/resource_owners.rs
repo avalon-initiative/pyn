@@ -196,11 +196,12 @@ impl AccessService {
             .await?;
         let record = self.resource_owner_named(name).await?;
         let account = self.limits_account(owner).await?;
-        match self.store.resource_owner_of(owner).await? {
-            Some(current) if current.id == record.id => {}
-            _ => return Ok(false),
-        }
-        if self.store.leave_resource_owner(owner).await?.is_none() {
+        if self
+            .store
+            .leave_resource_owner(owner, &record.id)
+            .await?
+            .is_none()
+        {
             return Ok(false);
         }
         self.record_resource_owner(

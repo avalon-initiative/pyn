@@ -121,7 +121,8 @@ pub struct GroupCap {
     /// The resource owner's name, for the refusal message.
     pub name: String,
     pub max_bytes: u64,
-    /// The member owners when the cap was read.
+    /// The member owners when the cap was read. A store that can read the membership itself does so under its
+    /// lock and ignores this; the memory store cannot, and counts exactly these.
     pub owners: Vec<UserId>,
 }
 

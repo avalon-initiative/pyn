@@ -18,6 +18,7 @@ mod audit;
 mod contract;
 mod database_time;
 mod ratelimit;
+mod resource_owner_moves;
 mod scratch;
 mod starter_policy;
 mod webhook;

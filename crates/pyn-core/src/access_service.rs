@@ -389,8 +389,9 @@ pub trait AccessStore: Send + Sync {
     async fn move_into_resource_owner(&self, owner: &UserId, id: &str)
     -> Result<ResourceOwnerMove>;
 
-    /// Takes `owner` out of its resource owner and returns that one; `None` if it was in none.
-    async fn leave_resource_owner(&self, owner: &UserId) -> Result<Option<ResourceOwner>>;
+    /// Takes `owner` out of the resource owner with `id` and returns it; `None` if it was not a member of that one.
+    async fn leave_resource_owner(&self, owner: &UserId, id: &str)
+    -> Result<Option<ResourceOwner>>;
 
     /// Deletes the resource owner unless it has members.
     async fn delete_resource_owner(&self, id: &str) -> Result<ResourceOwnerDelete>;
@@ -2846,6 +2847,9 @@ impl AccessService {
             (true, None) => return Err(email_required()),
             (false, email) => email,
         };
+        if let Some(Invitation::Server(r)) = &invite {
+            self.check_server_grant_fits(r)?;
+        }
         let used = match &invite {
             Some(Invitation::Repo(r)) => Some(self.store.use_invite(&r.id, &user, now).await?),
             Some(Invitation::Server(r)) => {

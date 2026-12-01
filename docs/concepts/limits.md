@@ -99,7 +99,7 @@ organization the user already belongs to as owner changes nothing and is never r
 
 The count and the write are one atomic step, so concurrent requests cannot pass the cap together. Organizations the
 user already owns are never touched: lowering the cap, or setting it below the current count, deletes nothing and
-only refuses new ownership. Being a member without the owner role does not count.
+only refuses new ownership. Being a member without the owner role does not count. When both the member limit and this one are exceeded, the member limit is reported. A [server invitation](access/joining.md) that grants the owner role is refused with the same error, before the account is created or the code is used, when the server default is 0.
 
 Server administrators are exempt unless the host sets `PYN_OWNED_ORGS_CAP_ADMINS=true`. The limit is read for the user
 who would gain ownership, not for whoever asked. `GET /v1/owners/{owner}/usage` shows the count as `usage.owned_orgs`
@@ -264,11 +264,14 @@ owner's own, and `resource owner studio may store at most N bytes ...` for the g
 bytes are refused; reading, cloning, locking, releasing, deleting and anything that frees space keep working. A
 repository's own [storage cap](#per-repository-storage-cap) still applies on top.
 
-**Atomic across copies.** A write that adds bytes takes a lock named for the resource owner in the database, before
-the lock of its own owner, and reads the group's usage under it; concurrent writes by different members, on this server
-copy or another, queue behind it and cannot pass the limit together. A write is checked against the membership as it
-stood when the write began; a move of an owner takes the same locks, so it waits for writes in flight in the groups
-involved.
+**Atomic across copies.** A write that adds bytes to a grouped owner first holds the membership still, then reads the
+owner's resource owner and its members inside its own transaction and takes a lock named for the group, before the lock
+of its own owner. Concurrent writes by different members, on this server copy or another, queue behind it and cannot
+pass the limit together. Moving an owner in or out, or deleting a resource owner, waits for those writes in flight and
+holds new ones off while the membership changes, so a write always counts the membership it locked. One narrow case
+remains: a write by an owner that was in no group and had no other limit when it started is not checked against a group
+it is moved into while that write is running; the next write counts its bytes. An owner's upload that cannot fit is also
+refused up front (`lfs_admit`), counting the open resumable uploads of every member.
 
 | Route | Notes |
 | --- | --- |

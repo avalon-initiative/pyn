@@ -1241,3 +1241,19 @@ async fn an_owner_keeps_its_resource_owner_when_the_user_renames() {
     let (_, members) = w.access.resource_owner(&root, "studio").await.unwrap();
     assert_eq!(members[0].0.as_str(), "alicia");
 }
+
+#[tokio::test]
+async fn an_upload_that_cannot_fit_the_resource_owner_is_refused_before_it_streams() {
+    let w = world();
+    for name in ["alice", "bob"] {
+        signup(&w, name).await;
+        create(&w, name, "game").await.unwrap();
+    }
+    grouped(&w, "studio", &["alice", "bob"], Some(10)).await;
+    checkin(&w, "alice", "game", "a", "123456").await.unwrap();
+    let open = w.repos.open("bob", "game").await.unwrap();
+    let err = open.service.lfs_admit(5).await.unwrap_err();
+    assert_eq!(err.code(), "storage_limit_reached");
+    assert!(err.to_string().contains("resource owner studio"), "{err}");
+    open.service.lfs_admit(4).await.unwrap();
+}

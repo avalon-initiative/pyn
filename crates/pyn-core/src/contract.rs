@@ -9080,6 +9080,42 @@ pub async fn organization_ownership_stops_at_the_owned_cap(store: Access) {
     assert_eq!(owned(&one).await, Some(OrgRole::Owner));
 }
 
+pub async fn the_member_cap_is_reported_before_the_owned_organization_cap(store: Access) {
+    org_with_members(&store, "acme", "alice", &[]).await;
+    let (acme, bob) = (user("acme"), user("bob"));
+    store.create_user(&bob, at(0)).await.unwrap();
+    let err = store
+        .add_org_member_capped(&acme, &bob, OrgRole::Owner, Some(1), Some(0))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::MemberLimitReached { .. }), "{err}");
+    store
+        .create_org_invitation(&OrgInvitation {
+            org: acme.clone(),
+            user: bob.clone(),
+            role: OrgRole::Owner,
+            invited_by: user("alice"),
+            created_at: at(1),
+            expires_at: at(100),
+        })
+        .await
+        .unwrap();
+    let err = store
+        .accept_org_invitation(&acme, &bob, at(2), Some(1), Some(0))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::MemberLimitReached { .. }), "{err}");
+    assert_eq!(store.org_invitations(&acme).await.unwrap().len(), 1);
+    let err = store
+        .add_org_member_capped(&acme, &bob, OrgRole::Owner, None, Some(0))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, PynError::OwnedOrgLimitReached { .. }),
+        "{err}"
+    );
+}
+
 pub async fn racing_ownership_grants_cannot_exceed_the_owned_cap(store: Access) {
     store.create_user(&user("alice"), at(0)).await.unwrap();
     let mut tasks = Vec::new();
@@ -9218,14 +9254,17 @@ pub async fn resource_owners_hold_members_limits_and_leave_with_their_owner(stor
     );
     assert_eq!(
         store
-            .leave_resource_owner(&alice)
+            .leave_resource_owner(&alice, "r2")
             .await
             .unwrap()
             .unwrap()
             .name,
         "beta"
     );
-    assert_eq!(store.leave_resource_owner(&alice).await.unwrap(), None);
+    assert_eq!(
+        store.leave_resource_owner(&alice, "r2").await.unwrap(),
+        None
+    );
     assert_eq!(
         store.delete_resource_owner("r2").await.unwrap(),
         ResourceOwnerDelete::Deleted
@@ -10734,6 +10773,7 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; racing_member_adds_cannot_exceed_the_cap);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_ownership_stops_at_the_owned_cap);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; racing_ownership_grants_cannot_exceed_the_owned_cap);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; the_member_cap_is_reported_before_the_owned_organization_cap);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; owner_limits_are_patched_listed_and_dropped_with_an_organization);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; resource_owners_hold_members_limits_and_leave_with_their_owner);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; external_accounts_are_created_with_their_link_and_no_password);

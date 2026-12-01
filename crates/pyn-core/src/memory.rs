@@ -3619,10 +3619,17 @@ impl AccessStore for MemoryAccessStore {
         ))
     }
 
-    async fn leave_resource_owner(&self, owner: &UserId) -> Result<Option<ResourceOwner>> {
+    async fn leave_resource_owner(
+        &self,
+        owner: &UserId,
+        id: &str,
+    ) -> Result<Option<ResourceOwner>> {
         let mut st = self.state.locked();
-        let left = st.resource_members.remove(owner);
-        Ok(left.and_then(|id| st.resource_owners.get(&id).cloned()))
+        if st.resource_members.get(owner).map(String::as_str) != Some(id) {
+            return Ok(None);
+        }
+        st.resource_members.remove(owner);
+        Ok(st.resource_owners.get(id).cloned())
     }
 
     async fn delete_resource_owner(&self, id: &str) -> Result<ResourceOwnerDelete> {
