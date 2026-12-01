@@ -16,6 +16,7 @@ struct World {
     repos: Repositories,
     access: Arc<AccessService>,
     audit: Arc<MemoryAuditStore>,
+    clock: Arc<ManualClock>,
 }
 
 fn world() -> World {
@@ -41,13 +42,14 @@ fn world() -> World {
         Arc::new(MemoryObjectStore::new()),
         audit.clone(),
         access.clone(),
-        clock,
+        clock.clone(),
         Rules::empty(),
     );
     World {
         repos,
         access,
         audit,
+        clock,
     }
 }
 
@@ -644,6 +646,48 @@ async fn my_locks_follow_visibility_for_someone_without_a_role() {
         .await
         .unwrap();
     assert_eq!(w.repos.locks_of(&bob, None, 200).await.unwrap().0.len(), 1);
+}
+
+#[tokio::test]
+async fn my_lock_counts_match_the_list_and_count_leases_ending_within_the_window() {
+    let w = world();
+    let alice = session("alice");
+    w.repos
+        .create(&alice, &user("alice"), "game", None, None)
+        .await
+        .unwrap();
+    let open = w.repos.open("alice", "game").await.unwrap();
+    let first = open
+        .service
+        .checkout(
+            &RepoPath::new("Content/a.umap").unwrap(),
+            &user("alice"),
+            None,
+        )
+        .await
+        .unwrap();
+    w.clock.advance(Duration::hours(2));
+    open.service
+        .checkout(
+            &RepoPath::new("Content/b.umap").unwrap(),
+            &user("alice"),
+            None,
+        )
+        .await
+        .unwrap();
+    let hour = Duration::hours(1);
+    assert_eq!(w.repos.lock_counts_of(&alice, hour).await.unwrap(), (2, 0));
+    w.clock
+        .advance(first.expires_at - first.acquired_at - Duration::hours(2) - Duration::minutes(30));
+    assert_eq!(
+        w.repos.lock_counts_of(&alice, hour).await.unwrap(),
+        (2, 1),
+        "only the first lease ends within the hour"
+    );
+    assert_eq!(
+        w.repos.lock_counts_of(&session("bob"), hour).await.unwrap(),
+        (0, 0)
+    );
 }
 
 #[tokio::test]

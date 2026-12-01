@@ -754,6 +754,11 @@ fn table() -> Vec<Entry> {
         ),
         get("/v1/me/locks", Reach::AnyCredential, repo_api::my_locks),
         get(
+            "/v1/me/locks/summary",
+            Reach::AnyCredential,
+            repo_api::my_lock_summary,
+        ),
+        get(
             "/v1/me/activity",
             Reach::AnyCredential,
             crate::activity_api::my_activity,
@@ -1041,6 +1046,11 @@ fn table() -> Vec<Entry> {
             "/v1/repos/{owner}/{name}/locks",
             Reach::PublicRepoRead(need(Locks, Read)),
             crate::list_locks,
+        ),
+        get(
+            "/v1/repos/{owner}/{name}/locks/summary",
+            Reach::PublicRepoRead(need(Locks, Read)),
+            crate::lock_summary,
         ),
         get(
             "/v1/repos/{owner}/{name}/locks/events",

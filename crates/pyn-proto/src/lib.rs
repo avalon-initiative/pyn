@@ -68,6 +68,22 @@ pub struct LockPage {
     pub next_after: Option<String>,
 }
 
+/// A repository's lock count, without the list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RepoLockSummary {
+    /// Live locks in the repository.
+    pub live: u64,
+}
+
+/// The caller's lock counts, without the list: what `GET /v1/me/locks` lists in all.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct MyLockSummary {
+    /// The caller's live locks.
+    pub held: u64,
+    /// Of `held`, the leases that end within the hour.
+    pub expiring_within_hour: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct MyLockPage {
     /// Ordered by repository (`owner/name`), then path.

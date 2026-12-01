@@ -4358,6 +4358,36 @@
         "x-pyn-reach": "any_credential"
       }
     },
+    "/v1/me/locks/summary": {
+      "get": {
+        "tags": [
+          "repo_api"
+        ],
+        "operationId": "my_lock_summary",
+        "responses": {
+          "200": {
+            "description": "how many locks `GET /v1/me/locks` lists in all, and how many of those leases end within the hour",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyLockSummary"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "any_credential"
+      }
+    },
     "/v1/me/notices": {
       "get": {
         "tags": [
@@ -11226,7 +11256,16 @@
           {
             "name": "filter",
             "in": "query",
-            "description": "`mine`: only the caller's locks (none without a sign-in); `expiring`: only leases ending within the server's `lock.expiring` lead (30 minutes by default); every live lock if omitted",
+            "description": "`mine`: only the caller's locks (none without a sign-in); `expiring`: only leases ending within the server's `lock.expiring` lead (30 minutes by default); `stale`: leases that ran out and are not yet swept, instead of live locks; every live lock if omitted",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "description": "only the lock on this path: a page of at most one lock",
             "required": false,
             "schema": {
               "type": "string"
@@ -11264,7 +11303,7 @@
             }
           },
           "400": {
-            "description": "invalid_request for an unknown filter, or invalid_path for a malformed `after`",
+            "description": "invalid_request for an unknown filter, or invalid_path for a malformed `path` or `after`",
             "content": {
               "application/json": {
                 "schema": {
@@ -11351,6 +11390,46 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "public_repo_read:locks:read"
+      }
+    },
+    "/v1/repos/{owner}/{name}/locks/summary": {
+      "get": {
+        "tags": [],
+        "summary": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
+        "operationId": "lock_summary",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the repository's live lock count, without the list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepoLockSummary"
                 }
               }
             }
@@ -21470,6 +21549,28 @@
           }
         }
       },
+      "MyLockSummary": {
+        "type": "object",
+        "description": "The caller's lock counts, without the list: what `GET /v1/me/locks` lists in all.",
+        "required": [
+          "held",
+          "expiring_within_hour"
+        ],
+        "properties": {
+          "expiring_within_hour": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Of `held`, the leases that end within the hour.",
+            "minimum": 0
+          },
+          "held": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The caller's live locks.",
+            "minimum": 0
+          }
+        }
+      },
       "Notice": {
         "type": "object",
         "description": "A message for the account, shown by the web app until dismissed.",
@@ -24560,6 +24661,21 @@
           "url": {
             "type": "string",
             "description": "An http or https link of at most 200 bytes, without credentials."
+          }
+        }
+      },
+      "RepoLockSummary": {
+        "type": "object",
+        "description": "A repository's lock count, without the list.",
+        "required": [
+          "live"
+        ],
+        "properties": {
+          "live": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Live locks in the repository.",
+            "minimum": 0
           }
         }
       },

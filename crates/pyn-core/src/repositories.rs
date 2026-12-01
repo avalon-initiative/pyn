@@ -920,6 +920,31 @@ impl Repositories {
         limit: usize,
     ) -> Result<(Vec<(RepoRecord, Lock)>, Option<String>)> {
         let after = after.map(repo_path_cursor).transpose()?;
+        let mut out = self.readable_locks_of(who).await?;
+        out.retain(|(r, l)| {
+            after
+                .as_ref()
+                .is_none_or(|(a, p)| (r.address().as_str(), l.path.as_str()) > (a.as_str(), *p))
+        });
+        out.sort_by_cached_key(|(r, l)| (r.address(), l.path.clone()));
+        Ok(cut(out, limit, |(r, l)| {
+            format!("{}/{}", r.address(), l.path)
+        }))
+    }
+
+    /// How many live locks `locks_of` lists in all, and how many of those leases end within `within`.
+    pub async fn lock_counts_of(&self, who: &Identity, within: Duration) -> Result<(u64, u64)> {
+        let now = self.clock.now();
+        let all = self.readable_locks_of(who).await?;
+        let ending = all
+            .iter()
+            .filter(|(_, l)| l.expires_at - now < within)
+            .count();
+        Ok((all.len() as u64, ending as u64))
+    }
+
+    /// The caller's live locks in the repositories they can read and the credential covers, in no order.
+    async fn readable_locks_of(&self, who: &Identity) -> Result<Vec<(RepoRecord, Lock)>> {
         let creator = Identity {
             user: who.user.clone(),
             credential: Credential::Session,
@@ -949,15 +974,7 @@ impl Repositories {
                 out.push((record.clone(), lock));
             }
         }
-        out.retain(|(r, l)| {
-            after
-                .as_ref()
-                .is_none_or(|(a, p)| (r.address().as_str(), l.path.as_str()) > (a.as_str(), *p))
-        });
-        out.sort_by_cached_key(|(r, l)| (r.address(), l.path.clone()));
-        Ok(cut(out, limit, |(r, l)| {
-            format!("{}/{}", r.address(), l.path)
-        }))
+        Ok(out)
     }
 
     /// Only the owner (or an owner of the owning organization), holding admin rights in the repository, may

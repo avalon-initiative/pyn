@@ -145,7 +145,11 @@ pub async fn lock_pages_follow_paths_bytewise_and_keep_only_what_the_view_asks_f
         let h = &h;
         async move {
             let after = after.map(|a| path(&a));
-            let (found, next) = h.svc.lock_page(&view, after.as_ref(), 1).await.unwrap();
+            let (found, next) = h
+                .svc
+                .lock_page(&view, None, after.as_ref(), 1)
+                .await
+                .unwrap();
             (paths(found), next)
         }
     };
@@ -176,6 +180,65 @@ pub async fn lock_pages_follow_paths_bytewise_and_keep_only_what_the_view_asks_f
         ["Content/A.umap", "Content/c.umap"],
         "an expired lease is not listed"
     );
+}
+
+pub async fn a_lock_list_narrows_to_one_path_lists_stale_leases_and_counts_live_ones(store: Store) {
+    let h = harness(store.clone());
+    let first = h
+        .svc
+        .checkout(&path("Content/b.umap"), &user("bob"), None)
+        .await
+        .unwrap();
+    h.clock.advance(Duration::hours(2));
+    for p in ["Content/c.umap", "Content/A.umap"] {
+        h.svc
+            .checkout(&path(p), &user("alice"), None)
+            .await
+            .unwrap();
+    }
+    let repo = RepoId::new("game");
+    assert_eq!(store.count_locks(&repo, h.clock.now()).await.unwrap(), 3);
+    let one = |view: LockView, p: &str| {
+        let (h, p) = (&h, path(p));
+        async move {
+            let (found, next) = h.svc.lock_page(&view, Some(&p), None, 50).await.unwrap();
+            assert_eq!(next, None);
+            found
+                .into_iter()
+                .map(|l| (l.path.to_string(), l.owner.to_string()))
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(
+        one(LockView::All, "Content/c.umap").await,
+        [("Content/c.umap".to_string(), "alice".to_string())]
+    );
+    assert!(one(LockView::All, "Content/none.umap").await.is_empty());
+    assert!(
+        one(LockView::HeldBy(user("bob")), "Content/c.umap")
+            .await
+            .is_empty(),
+        "the view still applies to the one path"
+    );
+    assert!(one(LockView::Stale, "Content/b.umap").await.is_empty());
+
+    h.clock
+        .advance(first.expires_at - first.acquired_at - Duration::hours(1));
+    assert_eq!(store.count_locks(&repo, h.clock.now()).await.unwrap(), 2);
+    let (stale, next) = h
+        .svc
+        .lock_page(&LockView::Stale, None, None, 50)
+        .await
+        .unwrap();
+    assert_eq!(
+        stale.iter().map(|l| l.path.to_string()).collect::<Vec<_>>(),
+        ["Content/b.umap"],
+        "a lapsed lease not yet swept is stale"
+    );
+    assert_eq!(next, None);
+    assert!(one(LockView::All, "Content/b.umap").await.is_empty());
+    assert_eq!(one(LockView::Stale, "Content/b.umap").await.len(), 1);
+    assert_eq!(h.svc.lock_count().await.unwrap(), 2);
 }
 
 pub async fn fork_pages_follow_owner_then_name_bytewise(store: Store) {

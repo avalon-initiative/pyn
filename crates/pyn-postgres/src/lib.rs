@@ -1559,6 +1559,32 @@ impl MetadataStore for PgMetadataStore {
         rows.iter().map(lock_from).collect()
     }
 
+    async fn count_locks(&self, repo: &RepoId, now: DateTime<Utc>) -> Result<u64> {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM locks WHERE repo = $1 AND expires_at > COALESCE($2, now())",
+        )
+        .bind(repo.as_str())
+        .bind(self.bound_now(now))
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db)?;
+        stored(n, "locks")
+    }
+
+    async fn list_lapsed_locks(&self, repo: &RepoId, now: DateTime<Utc>) -> Result<Vec<Lock>> {
+        let rows = sqlx::query(
+            "SELECT path, owner, acquired_at, expires_at FROM locks
+             WHERE repo = $1 AND expires_at <= COALESCE($2, now())
+             ORDER BY path COLLATE \"C\"",
+        )
+        .bind(repo.as_str())
+        .bind(self.bound_now(now))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.iter().map(lock_from).collect()
+    }
+
     async fn list_locks_of(
         &self,
         owner: &UserId,

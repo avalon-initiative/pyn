@@ -1018,6 +1018,7 @@ const REPOSITORY_ROUTES: &[(&str, &str, &str)] = &[
     ("PUT", "/base-role", "repo_scoped:members:write"),
     ("GET", "/locks", "public_repo_read:locks:read"),
     ("GET", "/locks/events", "public_repo_read:locks:read"),
+    ("GET", "/locks/summary", "public_repo_read:locks:read"),
     ("GET", "/info/lfs/locks", "repo_scoped:locks:read"),
     ("POST", "/info/lfs/locks", "repo_scoped:locks:write"),
     ("POST", "/info/lfs/locks/verify", "repo_scoped:locks:read"),
