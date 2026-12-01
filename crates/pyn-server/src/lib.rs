@@ -1626,8 +1626,7 @@ async fn assemble_object(
     RepoCaller { repo: open, .. }: RepoCaller,
     Json(req): Json<api::AssembleObjectRequest>,
 ) -> ApiResult<Json<api::PutObjectResponse>> {
-    let most = MAX_OBJECT_BYTES / u64::try_from(pyn_chunk::MIN_CHUNK).unwrap_or(1) + 1;
-    if u64::try_from(req.chunks.len()).unwrap_or(u64::MAX) > most {
+    if u64::try_from(req.chunks.len()).unwrap_or(u64::MAX) > MAX_ASSEMBLY_CHUNKS {
         return Err(PynError::InvalidRequest("too many chunks".into()).into());
     }
     let chunks = req
@@ -2066,6 +2065,9 @@ struct FilesQuery {
     after: Option<String>,
     limit: Option<usize>,
 }
+
+/// The most chunks one assembly may name: a largest object cut into smallest chunks.
+pub(crate) const MAX_ASSEMBLY_CHUNKS: u64 = MAX_OBJECT_BYTES / pyn_chunk::MIN_CHUNK as u64 + 1;
 
 pub(crate) fn file_entry_dto(f: pyn_core::FileEntry) -> api::FileEntry {
     api::FileEntry {

@@ -1816,6 +1816,22 @@ async fn a_pack_of_objects_stores_its_blobs_for_a_later_push() {
         (r.status, r.code().as_str()),
         (StatusCode::BAD_REQUEST, "invalid_request")
     );
+    let r = send_bytes(&w, &w.bob, uri, packed(&["delta", "delta", "delta"], &[])).await;
+    assert_eq!(
+        r.status,
+        StatusCode::NO_CONTENT,
+        "a repeated blob is stored once"
+    );
+    // One more than a 16 GiB object cut into the smallest chunks.
+    let many = vec![blob_id(b"x"); (16usize << 30) / pyn_chunk::MIN_CHUNK + 2];
+    let r = send_bytes(
+        &w,
+        &w.bob,
+        uri,
+        pack(|p| p.assemble(&blob_id(b"big"), &many).unwrap()),
+    )
+    .await;
+    assert_eq!(r.code(), "invalid_request", "too many chunks");
     let r = send_bytes(&w, &w.rita, uri, packed(&["gamma"], &[])).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
     let whole = pack(|p| {
@@ -1825,6 +1841,53 @@ async fn a_pack_of_objects_stores_its_blobs_for_a_later_push() {
     cut.truncate(whole.len() - 1);
     let r = send_bytes(&w, &w.bob, uri, cut).await;
     assert_eq!(r.code(), "invalid_request", "a pack cut short is refused");
+}
+
+#[tokio::test]
+async fn a_pack_refused_part_way_is_read_to_its_end_before_the_answer() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let w = world().await;
+    let mut seed = 1u64;
+    let mut noise = || -> Vec<u8> {
+        (0..(900 << 10))
+            .map(|_| {
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                (seed >> 56) as u8
+            })
+            .collect()
+    };
+    let blobs: Vec<Vec<u8>> = (0..8).map(|_| noise()).collect();
+    let whole = pack(|p| {
+        p.object(pyn_pack::FrameKind::Commit, b"not a commit")
+            .unwrap();
+        for body in &blobs {
+            p.object(pyn_pack::FrameKind::Blob, body).unwrap();
+        }
+    });
+    let total = whole.len();
+    let read = Arc::new(AtomicUsize::new(0));
+    let counted = read.clone();
+    let pieces: Vec<Result<Vec<u8>, std::io::Error>> =
+        whole.chunks(64 << 10).map(|c| Ok(c.to_vec())).collect();
+    let body = Body::from_stream(futures_util::stream::iter(pieces).inspect(move |p| {
+        if let Ok(p) = p {
+            counted.fetch_add(p.len(), Ordering::SeqCst);
+        }
+    }));
+    let req = Request::post("/v1/repos/alice/game/objects/packed")
+        .cred(&Cred::bearer(&w.bob))
+        .header("content-type", pyn_pack::CONTENT_TYPE)
+        .body(body)
+        .unwrap();
+    let r = w.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        read.load(Ordering::SeqCst),
+        total,
+        "the rest of the body is read before the answer"
+    );
 }
 
 /// The file entries of the meta frames after the first.
@@ -1862,8 +1925,18 @@ async fn a_packed_fetch_lists_the_files_of_blobs_at_when_asked() {
     let (meta, all) =
         frames(&fetch_packed(&w, &w.rita, json!({"blobs_at": "main", "files": true})).await);
     assert_eq!(meta.blobs_at, Some(second.id.to_hex()));
-    assert_eq!(meta.files, Some(page.entries.len() as u64));
+    assert!(meta.files);
     assert_eq!(listed(&all), page.entries);
+    let pages: Vec<api::PackedFetchFiles> = all
+        .iter()
+        .filter(|f| f.kind == pyn_pack::FrameKind::Meta)
+        .map(|f| serde_json::from_slice(&f.body).unwrap())
+        .collect();
+    assert_eq!(
+        pages.iter().map(|p| p.more).collect::<Vec<_>>(),
+        [false],
+        "one page, the last"
+    );
     let first_other = all.iter().position(|f| f.kind != pyn_pack::FrameKind::Meta);
     assert!(
         all[..first_other.unwrap()]
@@ -1880,7 +1953,8 @@ async fn a_packed_fetch_lists_the_files_of_blobs_at_when_asked() {
         .await,
     );
     let files = listed(&all);
-    assert_eq!(meta.files, Some(2));
+    assert!(meta.files);
+    assert_eq!(files.len(), 2);
     let a = files.iter().find(|e| e.path == "Source/a.txt").unwrap();
     assert_eq!(a.revision, Some(1), "the revision as of the commit");
     assert!(
@@ -1889,10 +1963,31 @@ async fn a_packed_fetch_lists_the_files_of_blobs_at_when_asked() {
     );
 
     let (meta, all) = frames(&fetch_packed(&w, &w.rita, json!({"blobs_at": "main"})).await);
-    assert_eq!(meta.files, None);
+    assert!(!meta.files);
     assert!(listed(&all).is_empty());
     let (meta, _) = frames(&fetch_packed(&w, &w.rita, json!({"files": true})).await);
-    assert_eq!(meta.files, None, "files go with blobs_at");
+    assert!(!meta.files, "files go with blobs_at");
+
+    let (meta, _) = frames(
+        &fetch_packed(
+            &w,
+            &w.rita,
+            json!({"blobs_at": "refs/heads/main", "files": true}),
+        )
+        .await,
+    );
+    assert_eq!(meta.blobs_at, Some(second.id.to_hex()));
+    let r = fetch_packed(
+        &w,
+        &w.rita,
+        json!({"blobs_at": format!("refs/heads/{}", second.id.to_hex())}),
+    )
+    .await;
+    assert_eq!(
+        r.code(),
+        "branch_not_found",
+        "refs/heads/ never names a commit"
+    );
 }
 
 #[tokio::test]

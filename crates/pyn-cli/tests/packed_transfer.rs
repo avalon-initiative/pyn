@@ -5,7 +5,9 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Env, REPO, start, start_without_packed, start_without_packed_objects};
+use common::{
+    Env, REPO, start, start_with_upload_cap, start_without_packed, start_without_packed_objects,
+};
 
 /// Text that content-defined chunking cuts into several chunks.
 fn large_text(len: usize, seed: u64) -> String {
@@ -211,4 +213,22 @@ fn against_a_server_without_packed_transfer_the_json_routes_are_used() {
         "one download per file"
     );
     assert_eq!(count(&pulled, &format!("POST {}", route("/fetch"))), 1);
+}
+
+#[test]
+fn a_refusal_part_way_through_a_streamed_push_reaches_the_person() {
+    let env = start_with_upload_cap(1 << 20);
+    env.seed("alice", "Docs/readme.txt", "hello\n", None);
+    let ws = clone(&env, "first");
+    let texts: Vec<(String, String)> = (0..4u64)
+        .map(|i| (format!("Source/part{i}.txt"), large_text(600 << 10, i)))
+        .collect();
+    let files: Vec<(&str, &str)> = texts
+        .iter()
+        .map(|(p, t)| (p.as_str(), t.as_str()))
+        .collect();
+    commit(&env, &ws, &files, "over the upload cap");
+    let err = env.fails(&ws, "alice", &["push"]);
+    assert!(err.contains("(storage limit)"), "{err}");
+    assert!(!err.contains("error sending request"), "{err}");
 }

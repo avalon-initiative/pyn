@@ -237,18 +237,22 @@ over 64 MiB in all.
 `POST /v1/repos/{owner}/{name}/objects/packed` stores the blob, chunk and assemble frames of a pack as `PUT .../objects`
 stores each (the same permission, upload slots and limits, frames checked against their ids) and answers `204`; any other
 frame is `invalid_request`. It holds the small files of a push that do not fit the push's own pack. The server stores the
-blobs and chunks of either route several at a time, so the writes of a pack of many small files overlap. A server that
+blobs and chunks of either route several at a time (at most 16 and 64 MiB of them), so the writes of a pack of many small
+files overlap, and stores a frame repeated in a pack once; an assembly names at most as many chunks as the largest object
+holds. When either route refuses a pack part way, it reads and discards the rest of the body (up to 256 MiB) before it
+answers, so a client still sending gets the error rather than a broken connection. A server that
 predates the route answers `404` or `405`, and the CLI then uploads those files one request each.
 
 `POST /v1/repos/{owner}/{name}/fetch/packed` follows the fetch route's read access and takes JSON
 `{branches?, haves?, blobs_at?, blobs_since?, files?}`. `branches` and `haves` work as in a fetch. The answer is one pack: a
 `meta` frame first, `{refs, blobs_at, files?}`, with each wanted branch's head; with `files: true` and a `blobs_at` commit,
-`files` is the number of file entries that follow in further `meta` frames, `{files: [...]}`, up to 1000 each, by path: every
-path of that commit as `GET .../files` lists it (revision, mode, file mode and live lock; the modes of a commit that is not
+`files` is true and further `meta` frames follow, `{files: [...], more}`, up to 1000 entries each, by path, the last with
+`more: false`, read from the store as they are sent: every path of that commit as `GET .../files` lists it (revision, mode, file mode and live lock; the modes of a commit that is not
 a branch head are the commit's own, and a lock is listed only for a path the commit has). Then every missing commit,
 parents first, each after the trees it adds; then, when `blobs_at` names a wanted branch or a commit, the blobs of its
 files at or under 1 MiB that the commit `blobs_since` (one the client has checked out; ignored when unknown) does not hold
-at the same path. Larger files
+at the same path. `blobs_at` as `refs/heads/<name>` names only a branch, never a commit: `branch_not_found` (404) when it
+is not a wanted one. Larger files
 are left to `GET .../objects/{id}` and `.../content`. Pointers are not in the pack. The whole walk is one response,
 pinned to the heads of the first page, and streamed; an error after the answer has started cuts the body short, so the
 client sees a truncated pack rather than a complete one. Errors before it starts are the fetch route's, and
@@ -343,8 +347,9 @@ says there is nothing to push).
   otherwise; what they store and print is the same. `pyn clone` with a local store then takes one packed fetch of every
   commit and tree with the blobs of the files at or under 1 MiB at the commit it checks out and the listing of its files,
   so it needs no `GET .../files` pages, writes those files from the store, and downloads the larger ones four at a time.
-  `pyn pull` asks its packed fetch for the blobs and the listing of the upstream head that the previous remote-tracking
-  tip lacks, and writes the files it updates from the store, downloading only the larger ones.
+  `pyn pull` asks its packed fetch for the blobs and the listing of the upstream head (`refs/heads/<upstream>`) that the
+  previous remote-tracking tip lacks, and writes the files it updates from the store, downloading only the larger ones; when
+  the upstream branch is gone from the server it fetches without them.
 - `pyn fetch` sends the remote-tracking tips as the haves and stores the commits and trees of each page, for every branch of the server. Every commit and
   tree body is hashed and must equal the id it came with, and a commit's tree and parents must already be stored: on any
   mismatch the whole answer is refused (`... does not match its content`) and the remote-tracking ref does not move. It then

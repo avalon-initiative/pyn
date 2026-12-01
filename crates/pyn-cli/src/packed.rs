@@ -64,6 +64,8 @@ pub fn streamed<T>(
         };
         match (sent, built) {
             (Ok(sent), Ok(())) => Ok(sent),
+            // The request ended first and closed the pipe: its outcome is the one to report.
+            (Ok(sent), Err(b)) if closed(&b) => Ok(sent),
             (Err(e), Err(b)) if closed(&b) => Err(e),
             (_, Err(e)) | (Err(e), _) => Err(e),
         }

@@ -22219,7 +22219,8 @@
         "type": "object",
         "description": "A meta frame after the first of a packed fetch: the next files of `blobs_at`, by path.",
         "required": [
-          "files"
+          "files",
+          "more"
         ],
         "properties": {
           "files": {
@@ -22228,6 +22229,10 @@
               "$ref": "#/components/schemas/FileEntry"
             },
             "description": "Each path with its revision, mode and file mode at `blobs_at`, and its live lock."
+          },
+          "more": {
+            "type": "boolean",
+            "description": "Another page of files follows."
           }
         }
       },
@@ -22246,13 +22251,8 @@
             "description": "The commit `blobs_at` named; null without one."
           },
           "files": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "description": "With `files`: how many file entries the `PackedFetchFiles` frames after this one hold; absent when the\nserver does not list them.",
-            "minimum": 0
+            "type": "boolean",
+            "description": "With `files`: `PackedFetchFiles` frames follow this one, the last with `more` false; false when the server does\nnot list them."
           },
           "refs": {
             "type": "array",
@@ -22272,7 +22272,7 @@
               "string",
               "null"
             ],
-            "description": "A wanted branch, or a commit id, whose files at or under 1 MiB are sent as blobs; none when omitted."
+            "description": "A wanted branch, or a commit id, whose files at or under 1 MiB are sent as blobs; none when omitted.\n`refs/heads/<name>` names only a branch: `branch_not_found` when it is not a wanted one."
           },
           "blobs_since": {
             "type": [

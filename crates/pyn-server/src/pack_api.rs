@@ -1,7 +1,8 @@
 //! Packed transfer (decision #1545): a push and a fetch as one streamed, compressed body of objects (`pyn-pack`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
+use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Query, State};
@@ -10,13 +11,13 @@ use axum::response::Response;
 use futures_util::TryStreamExt;
 use pyn_core::repositories::OpenRepo;
 use pyn_core::{
-    FETCH_MAX_LIMIT, FetchQuery, Keying, ObjectId, Permission, PushObjects, PynError, ReadAt,
-    RefKind,
+    FETCH_MAX_LIMIT, FetchQuery, Keying, ObjectId, Permission, Principal, PushObjects, PynError,
+    ReadAt, RefKind, RepoPath,
 };
 use pyn_pack::{Frame, FrameKind, PackReader, PackWriter};
 use pyn_proto as api;
 use tokio::io::AsyncReadExt;
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinSet;
 
 use crate::caller::{RepoCaller, RepoReader};
@@ -32,8 +33,11 @@ const MAX_FRAME: u64 = 16 << 20;
 /// Frames in flight between the decoder or encoder thread and the handler.
 const IN_FLIGHT: usize = 4;
 const WRITE_BUFFER: usize = 64 << 10;
-/// Blobs and chunks of a pack stored at once.
+/// Blobs and chunks of a pack stored at once, and the most bytes of them held while they are.
 const STORING: usize = 16;
+const STORING_BYTES: usize = 64 << 20;
+/// The most of a refused body read and discarded before the error answer, so the client sees it.
+const MAX_DRAIN: u64 = 256 << 20;
 /// Paths read per page while listing the files of a packed fetch, and sent per meta frame.
 const FILES_PAGE: usize = 1000;
 
@@ -51,26 +55,48 @@ fn reader_of(body: Body) -> pyn_core::ObjectReader {
     ))
 }
 
-/// Decodes the body on a blocking thread, handing verified frames over a bounded channel.
-fn decode(body: Body) -> mpsc::Receiver<Result<Frame, pyn_pack::Error>> {
-    let (tx, rx) = mpsc::channel(IN_FLIGHT);
-    let bridge = tokio_util::io::SyncIoBridge::new(reader_of(body));
-    tokio::task::spawn_blocking(move || {
-        let pack = match PackReader::new(bridge, MAX_FRAME) {
-            Ok(pack) => pack,
+/// A body being decoded: its verified frames, and the thread that reads it.
+struct Decoded {
+    frames: mpsc::Receiver<Result<Frame, pyn_pack::Error>>,
+    reading: tokio::task::JoinHandle<()>,
+}
+
+impl Decoded {
+    /// Stops taking frames and waits until the rest of the body is read and discarded (up to `MAX_DRAIN`), so a
+    /// client still sending gets the error answer rather than a broken connection.
+    async fn drain(self) {
+        drop(self.frames);
+        let _ = self.reading.await;
+    }
+}
+
+/// Decodes the body on a blocking thread, handing verified frames over a bounded channel; once the frames end or
+/// nobody takes them, the rest of the body is discarded.
+fn decode(body: Body) -> Decoded {
+    let (tx, frames) = mpsc::channel(IN_FLIGHT);
+    let mut bridge = tokio_util::io::SyncIoBridge::new(reader_of(body));
+    let reading = tokio::task::spawn_blocking(move || {
+        match PackReader::new(&mut bridge, MAX_FRAME) {
+            Ok(mut pack) => loop {
+                let frame = pack.next_frame().transpose();
+                let stop = frame.as_ref().is_none_or(Result::is_err);
+                if let Some(frame) = frame
+                    && tx.blocking_send(frame).is_err()
+                {
+                    break;
+                }
+                if stop {
+                    break;
+                }
+            },
             Err(e) => {
                 let _ = tx.blocking_send(Err(e));
-                return;
-            }
-        };
-        for frame in pack {
-            let stop = frame.is_err();
-            if tx.blocking_send(frame).is_err() || stop {
-                return;
             }
         }
+        drop(tx);
+        let _ = io::copy(&mut io::Read::take(&mut bridge, MAX_DRAIN), &mut io::sink());
     });
-    rx
+    Decoded { frames, reading }
 }
 
 fn same(stored: ObjectId, frame: &Frame) -> Result<(), PynError> {
@@ -113,13 +139,33 @@ pub(crate) async fn push_packed(
     repo.service.ensure_writable().await?;
     let _permit = s.repos.upload_permit(&who.user)?;
     let branch = branch_of(query.branch.as_deref());
-    let mut frames = decode(body);
+    let mut decoded = decode(body);
+    let objects = match receive_push(&repo, &mut decoded.frames).await {
+        Ok(objects) => objects,
+        Err(e) => {
+            decoded.drain().await;
+            return Err(e.into());
+        }
+    };
+    let pushed = repo
+        .service
+        .push_commits_recorded(&who, branch, objects)
+        .await?;
+    let listed = query.revisions.unwrap_or_default();
+    push_response(&s, &repo, branch, pushed, listed).await
+}
+
+/// Stores the content frames of a push as they arrive and keeps its commits and trees.
+async fn receive_push(
+    repo: &OpenRepo,
+    frames: &mut mpsc::Receiver<Result<Frame, pyn_pack::Error>>,
+) -> Result<PushObjects, PynError> {
     let mut objects = PushObjects {
         commits: Vec::new(),
         trees: Vec::new(),
     };
     let mut held = 0usize;
-    let mut storing = Storing::new(&repo);
+    let mut storing = Storing::new(repo);
     while let Some(frame) = frames.recv().await {
         let frame = frame.map_err(pack_error)?;
         match frame.kind {
@@ -129,8 +175,7 @@ pub(crate) async fn push_packed(
                 if held > MAX_PUSH_BYTES {
                     return Err(PynError::ObjectTooLarge {
                         limit: MAX_PUSH_BYTES as u64,
-                    }
-                    .into());
+                    });
                 }
                 let id = frame.object_id();
                 match frame.kind {
@@ -139,17 +184,14 @@ pub(crate) async fn push_packed(
                 }
             }
             FrameKind::Meta => {
-                return Err(PynError::InvalidRequest("a push carries no meta frame".into()).into());
+                return Err(PynError::InvalidRequest(
+                    "a push carries no meta frame".into(),
+                ));
             }
         }
     }
     storing.finish().await?;
-    let pushed = repo
-        .service
-        .push_commits_recorded(&who, branch, objects)
-        .await?;
-    let listed = query.revisions.unwrap_or_default();
-    push_response(&s, &repo, branch, pushed, listed).await
+    Ok(objects)
 }
 
 /// The content frames of a pack being stored, several blobs and chunks at once so their writes overlap; an assembly
@@ -157,6 +199,10 @@ pub(crate) async fn push_packed(
 struct Storing {
     repo: OpenRepo,
     tasks: JoinSet<Result<(), PynError>>,
+    /// Bytes of the frames being stored, at most `STORING_BYTES` at once.
+    budget: Arc<Semaphore>,
+    /// Blobs and chunks already taken, so a repeated frame is stored once.
+    seen: HashSet<ObjectId>,
 }
 
 impl Storing {
@@ -164,6 +210,8 @@ impl Storing {
         Self {
             repo: repo.clone(),
             tasks: JoinSet::new(),
+            budget: Arc::new(Semaphore::new(STORING_BYTES)),
+            seen: HashSet::new(),
         }
     }
 
@@ -172,12 +220,25 @@ impl Storing {
             self.finish().await?;
             return store_content(&self.repo, &frame).await;
         }
+        if !self.seen.insert(frame.object_id()) {
+            return Ok(());
+        }
         while self.tasks.len() >= STORING {
             self.next().await?;
         }
+        let bytes = u32::try_from(frame.body.len().min(STORING_BYTES)).unwrap_or(u32::MAX);
+        let held = self
+            .budget
+            .clone()
+            .acquire_many_owned(bytes)
+            .await
+            .map_err(|e| PynError::Storage(e.to_string()))?;
         let repo = self.repo.clone();
-        self.tasks
-            .spawn(async move { store_content(&repo, &frame).await });
+        self.tasks.spawn(async move {
+            let stored = store_content(&repo, &frame).await;
+            drop(held);
+            stored
+        });
         Ok(())
     }
 
@@ -202,6 +263,9 @@ async fn store_content(repo: &OpenRepo, frame: &Frame) -> Result<(), PynError> {
     let stored = match frame.kind {
         FrameKind::Assemble => {
             let chunks: Vec<ObjectId> = frame.chunks().collect();
+            if u64::try_from(chunks.len()).unwrap_or(u64::MAX) > crate::MAX_ASSEMBLY_CHUNKS {
+                return Err(PynError::InvalidRequest("too many chunks".into()));
+            }
             repo.service
                 .assemble(&chunks, Some(MAX_OBJECT_BYTES))
                 .await?
@@ -242,8 +306,19 @@ pub(crate) async fn store_packed(
     who.require(Permission::Checkin)?;
     repo.service.ensure_writable().await?;
     let _permit = s.repos.upload_permit(&who.user)?;
-    let mut frames = decode(body);
-    let mut storing = Storing::new(&repo);
+    let mut decoded = decode(body);
+    if let Err(e) = receive_objects(&repo, &mut decoded.frames).await {
+        decoded.drain().await;
+        return Err(e.into());
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn receive_objects(
+    repo: &OpenRepo,
+    frames: &mut mpsc::Receiver<Result<Frame, pyn_pack::Error>>,
+) -> Result<(), PynError> {
+    let mut storing = Storing::new(repo);
     while let Some(frame) = frames.recv().await {
         let frame = frame.map_err(pack_error)?;
         match frame.kind {
@@ -252,13 +327,11 @@ pub(crate) async fn store_packed(
                 return Err(PynError::InvalidRequest(format!(
                     "a pack of objects carries no {} frame",
                     kind.name()
-                ))
-                .into());
+                )));
             }
         }
     }
-    storing.finish().await?;
-    Ok(StatusCode::NO_CONTENT)
+    storing.finish().await
 }
 
 /// A `Write` that hands its bytes to the response body in pieces; a closed body is a broken pipe.
@@ -316,48 +389,80 @@ fn encode(mut frames: mpsc::Receiver<Outgoing>, tx: mpsc::Sender<Result<Bytes, i
     }
 }
 
-/// Every file of `commit` as `/files` lists it, with the repository's live locks; its modes are those of `branch`
-/// when `commit` is that branch's head, else the commit's own.
-async fn files_at(
-    repo: &OpenRepo,
-    branch: Option<String>,
-    commit: ObjectId,
-) -> Result<Vec<api::FileEntry>, PynError> {
-    let at = ReadAt {
-        kind: if branch.is_some() {
-            RefKind::Branch
-        } else {
-            RefKind::Commit
-        },
-        name: branch.unwrap_or_else(|| commit.to_hex()),
-        commit: Some(commit),
-    };
-    let mut files = Vec::new();
-    loop {
-        let after = files.last().map(|f: &pyn_core::FileEntry| f.path.clone());
-        let page = repo
+/// Lists the files of `commit` as `/files` does, a page at a time, with the repository's live locks; its modes are
+/// those of `branch` when `commit` is that branch's head, else the commit's own.
+struct Listing {
+    at: ReadAt,
+    /// The live locks by path, for a commit that is not a branch head (`files_at` lists them at a branch only).
+    locks: Option<HashMap<RepoPath, pyn_core::Lock>>,
+    after: Option<RepoPath>,
+    done: bool,
+}
+
+impl Listing {
+    async fn new(
+        repo: &OpenRepo,
+        branch: Option<String>,
+        commit: ObjectId,
+    ) -> Result<Self, PynError> {
+        let at = ReadAt {
+            kind: if branch.is_some() {
+                RefKind::Branch
+            } else {
+                RefKind::Commit
+            },
+            name: branch.unwrap_or_else(|| commit.to_hex()),
+            commit: Some(commit),
+        };
+        let locks = match at.is_branch() {
+            true => None,
+            false => Some(
+                repo.service
+                    .locks()
+                    .await?
+                    .into_iter()
+                    .map(|l| (l.path.clone(), l))
+                    .collect(),
+            ),
+        };
+        Ok(Self {
+            at,
+            locks,
+            after: None,
+            done: false,
+        })
+    }
+
+    /// The next page, as the body of a meta frame; `None` after the last.
+    async fn next(
+        &mut self,
+        (s, repo, viewer): (&AppState, &OpenRepo, &Principal),
+    ) -> Result<Option<Vec<u8>>, PynError> {
+        if self.done {
+            return Ok(None);
+        }
+        let mut page = repo
             .service
-            .files_at(&at, after.as_ref(), FILES_PAGE)
+            .files_at(&self.at, self.after.as_ref(), FILES_PAGE)
             .await?;
-        let done = page.len() < FILES_PAGE;
-        files.extend(page);
-        if done {
-            break;
+        self.done = page.len() < FILES_PAGE;
+        self.after = page.last().map(|f| f.path.clone());
+        if let Some(locks) = &self.locks {
+            for f in &mut page {
+                f.lock = locks.get(&f.path).cloned();
+            }
         }
+        let mut files: Vec<_> = page.into_iter().map(file_entry_dto).collect();
+        annotate_held(s, viewer, files.iter_mut().filter_map(|e| e.lock.as_mut()))
+            .await
+            .map_err(|e| e.0)?;
+        let body = serde_json::to_vec(&api::PackedFetchFiles {
+            files,
+            more: !self.done,
+        })
+        .map_err(|e| PynError::Storage(e.to_string()))?;
+        Ok(Some(body))
     }
-    if !at.is_branch() {
-        let locks: HashMap<_, _> = repo
-            .service
-            .locks()
-            .await?
-            .into_iter()
-            .map(|l| (l.path.clone(), l))
-            .collect();
-        for f in &mut files {
-            f.lock = locks.get(&f.path).cloned();
-        }
-    }
-    Ok(files.into_iter().map(file_entry_dto).collect())
 }
 
 /// The negotiation of `/fetch` answered with one pack: the branch heads (and with `files` the files of `blobs_at`), then
@@ -386,11 +491,16 @@ pub(crate) async fn fetch_packed(
         limit: Some(FETCH_MAX_LIMIT),
     };
     let first = repo.service.fetch(&query).await?;
+    let wanted = |name: &str| first.refs.iter().find(|(b, _)| b == name);
     let (blobs_at, on_branch) = match req.blobs_at.as_deref() {
         None => (None, None),
-        Some(spec) => match first.refs.iter().find(|(b, _)| b == spec) {
-            Some((branch, head)) => (*head, Some(branch.clone())),
-            None => (Some(repo.service.resolve_commit(spec).await?), None),
+        Some(spec) => match (spec.strip_prefix("refs/heads/"), wanted(spec)) {
+            (Some(name), _) => match wanted(name) {
+                Some((branch, head)) => (*head, Some(branch.clone())),
+                None => return Err(PynError::BranchNotFound(name.to_string()).into()),
+            },
+            (None, Some((branch, head))) => (*head, Some(branch.clone())),
+            (None, None) => (Some(repo.service.resolve_commit(spec).await?), None),
         },
     };
     let since = req
@@ -402,17 +512,8 @@ pub(crate) async fn fetch_packed(
         Some(at) => repo.service.blobs_between(at, since.as_ref()).await?,
         None => Vec::new(),
     };
-    let files = match (&blobs_at, req.files) {
-        (Some(at), true) => {
-            let mut files = files_at(&repo, on_branch, *at).await?;
-            annotate_held(
-                &s,
-                &principal,
-                files.iter_mut().filter_map(|e| e.lock.as_mut()),
-            )
-            .await?;
-            Some(files)
-        }
+    let mut listing = match (&blobs_at, req.files) {
+        (Some(at), true) => Some(Listing::new(&repo, on_branch, *at).await?),
         _ => None,
     };
     let meta = serde_json::to_vec(&api::PackedFetchMeta {
@@ -425,19 +526,9 @@ pub(crate) async fn fetch_packed(
             })
             .collect(),
         blobs_at: blobs_at.map(|c| c.to_hex()),
-        files: files.as_ref().map(|f| f.len() as u64),
+        files: listing.is_some(),
     })
     .map_err(|e| PynError::Storage(e.to_string()))?;
-    let listing = files
-        .unwrap_or_default()
-        .chunks(FILES_PAGE)
-        .map(|files| {
-            serde_json::to_vec(&api::PackedFetchFiles {
-                files: files.to_vec(),
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| PynError::Storage(e.to_string()))?;
 
     let (frames_tx, frames_rx) = mpsc::channel::<Outgoing>(IN_FLIGHT);
     let (body_tx, body_rx) = mpsc::channel(IN_FLIGHT);
@@ -451,9 +542,11 @@ pub(crate) async fn fetch_packed(
             if !send(Ok((FrameKind::Meta, meta))).await {
                 return Ok(());
             }
-            for frame in listing {
-                if !send(Ok((FrameKind::Meta, frame))).await {
-                    return Ok(());
+            if let Some(listing) = listing.as_mut() {
+                while let Some(frame) = listing.next((&s, &repo, &principal)).await? {
+                    if !send(Ok((FrameKind::Meta, frame))).await {
+                        return Ok(());
+                    }
                 }
             }
             let mut page = first;

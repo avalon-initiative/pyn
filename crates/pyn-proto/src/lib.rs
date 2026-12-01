@@ -828,6 +828,7 @@ pub struct PackedFetchRequest {
     #[serde(default)]
     pub haves: Vec<String>,
     /// A wanted branch, or a commit id, whose files at or under 1 MiB are sent as blobs; none when omitted.
+    /// `refs/heads/<name>` names only a branch: `branch_not_found` when it is not a wanted one.
     #[serde(default)]
     pub blobs_at: Option<String>,
     /// A commit whose files the client already has, so their blobs are left out; ignored when the repository lacks it.
@@ -846,10 +847,10 @@ pub struct PackedFetchMeta {
     /// The commit `blobs_at` named; null without one.
     #[serde(default)]
     pub blobs_at: Option<String>,
-    /// With `files`: how many file entries the `PackedFetchFiles` frames after this one hold; absent when the
-    /// server does not list them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub files: Option<u64>,
+    /// With `files`: `PackedFetchFiles` frames follow this one, the last with `more` false; false when the server does
+    /// not list them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub files: bool,
 }
 
 /// A meta frame after the first of a packed fetch: the next files of `blobs_at`, by path.
@@ -857,6 +858,8 @@ pub struct PackedFetchMeta {
 pub struct PackedFetchFiles {
     /// Each path with its revision, mode and file mode at `blobs_at`, and its live lock.
     pub files: Vec<FileEntry>,
+    /// Another page of files follows.
+    pub more: bool,
 }
 
 /// The query of a packed push.

@@ -87,7 +87,7 @@ pub fn start_uninitialised_with_updates(token: &str, updates: Option<Arc<UpdateC
         Arc::new(SystemClock),
         false,
         updates,
-        Packed::All,
+        Flavor::All,
     )
 }
 
@@ -101,7 +101,7 @@ pub fn start_without_packed() -> Env {
         Arc::new(SystemClock),
         false,
         None,
-        Packed::None,
+        Flavor::None,
     )
 }
 
@@ -114,16 +114,31 @@ pub fn start_without_packed_objects() -> Env {
         Arc::new(SystemClock),
         false,
         None,
-        Packed::NoObjects,
+        Flavor::NoObjects,
     )
 }
 
-/// How much of packed transfer a test server has.
+/// How a test server differs from the current one: how much of packed transfer it has, or a cap on unreferenced
+/// uploads per repository.
 #[derive(Clone, Copy, PartialEq)]
-enum Packed {
+enum Flavor {
     All,
     NoObjects,
     None,
+    UploadCap(u64),
+}
+
+/// A server with `alice/game` registered that holds at most `bytes` of unreferenced uploads per repository.
+pub fn start_with_upload_cap(bytes: u64) -> Env {
+    build_full(
+        true,
+        &[],
+        None,
+        Arc::new(SystemClock),
+        false,
+        None,
+        Flavor::UploadCap(bytes),
+    )
 }
 
 fn start_with(with_repo: bool) -> Env {
@@ -143,7 +158,7 @@ pub fn start_default_server() -> Env {
         Arc::new(SystemClock),
         true,
         None,
-        Packed::All,
+        Flavor::All,
     )
 }
 
@@ -160,7 +175,7 @@ fn build_with(
         clock,
         false,
         None,
-        Packed::All,
+        Flavor::All,
     )
 }
 
@@ -171,7 +186,7 @@ fn build_full(
     clock: Arc<dyn Clock>,
     default_server: bool,
     updates: Option<Arc<UpdateChecker>>,
-    packed: Packed,
+    flavor: Flavor,
 ) -> Env {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let objects = Arc::new(pyn_core::ChunkedStore::new(Arc::new(
@@ -249,7 +264,10 @@ fn build_full(
             Rules::from_toml(rules).unwrap(),
         )
     };
-    let repos = Arc::new(repos);
+    let repos = Arc::new(match flavor {
+        Flavor::UploadCap(bytes) => repos.with_unreferenced_upload_cap(bytes),
+        _ => repos,
+    });
     let app = router(AppState {
         repos,
         objects,
@@ -272,7 +290,7 @@ fn build_full(
         let front = front.clone();
         move |req: axum::extract::Request, next: axum::middleware::Next| {
             let (log, front) = (log.clone(), front.clone());
-            async move { recorded(&log, &front, packed, req, next).await }
+            async move { recorded(&log, &front, flavor, req, next).await }
         }
     }));
     let url = format!(
@@ -297,22 +315,22 @@ fn build_full(
 async fn recorded(
     log: &Mutex<Vec<String>>,
     front: &pyn_testkit::front::Front,
-    packed: Packed,
+    flavor: Flavor,
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
     let path = req.uri().path().to_string();
     log.lock().unwrap().push(format!("{} {path}", req.method()));
-    let gone = match packed {
-        Packed::All => false,
-        Packed::NoObjects => path.ends_with("/objects/packed"),
-        Packed::None => path.ends_with("/packed"),
+    let gone = match flavor {
+        Flavor::All | Flavor::UploadCap(_) => false,
+        Flavor::NoObjects => path.ends_with("/objects/packed"),
+        Flavor::None => path.ends_with("/packed"),
     };
     if gone {
         return axum::http::StatusCode::NOT_FOUND.into_response();
     }
-    if packed == Packed::None && path == "/v1/capabilities" {
+    if flavor == Flavor::None && path == "/v1/capabilities" {
         let old = serde_json::json!({"local_commits": true, "version": "0.3.0"});
         return axum::Json(old).into_response();
     }

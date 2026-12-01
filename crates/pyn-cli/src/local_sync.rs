@@ -58,8 +58,9 @@ impl std::error::Error for LockRejected {}
 /// The fetched branches, and the commit whose files a fetch for a pull listed.
 type FetchedPinned = (Vec<(String, Fetched)>, Option<Pinned>);
 
-/// Blobs of a packed fetch written to the store together.
+/// Blobs of a packed fetch written to the store together, and the most bytes of them held before they are.
 const BLOB_BATCH: usize = 256;
+const BLOB_BATCH_BYTES: usize = 32 << 20;
 
 /// Each fetched branch and its head on the server.
 pub(crate) type Heads = BTreeMap<String, Option<String>>;
@@ -316,8 +317,9 @@ impl LocalStore {
     ) -> Result<PackedFetch> {
         let (meta, pack) = packed::fetch(api, request)?;
         let objects = self.repo().objects();
-        let mut files = meta.files.map(|_| Vec::new());
-        let mut blobs = Vec::new();
+        let mut files = meta.files.then(Vec::new);
+        let mut listed = !meta.files;
+        let (mut blobs, mut held) = (Vec::new(), 0usize);
         let flush = |blobs: &mut Vec<Vec<u8>>| -> Result<()> {
             let bodies: Vec<&[u8]> = blobs.iter().map(Vec::as_slice).collect();
             objects.write_all(Kind::Blob, &bodies)?;
@@ -329,17 +331,20 @@ impl LocalStore {
                 anyhow::anyhow!("{e}; the server's answer is refused and no branch moved")
             })?;
             match frame.kind {
-                FrameKind::Meta if let Some(files) = files.as_mut() => {
+                FrameKind::Meta if !listed && let Some(files) = files.as_mut() => {
                     let page: api::PackedFetchFiles = serde_json::from_slice(&frame.body)
                         .context("the server's list of files")?;
                     files.extend(page.files);
+                    listed = !page.more;
                     continue;
                 }
                 FrameKind::Tree => objects.write(Kind::Tree, &frame.body)?,
                 FrameKind::Blob => {
+                    held += frame.body.len();
                     blobs.push(frame.body);
-                    if blobs.len() >= BLOB_BATCH {
+                    if blobs.len() >= BLOB_BATCH || held >= BLOB_BATCH_BYTES {
                         flush(&mut blobs)?;
+                        held = 0;
                     }
                     continue;
                 }
@@ -367,12 +372,9 @@ impl LocalStore {
             };
         }
         flush(&mut blobs)?;
-        if let (Some(files), Some(count)) = (&files, meta.files)
-            && files.len() as u64 != count
-        {
+        if !listed {
             bail!(
-                "the server listed {} files of the {count} it announced",
-                files.len()
+                "the server's list of files ended early; the answer is refused and no branch moved"
             );
         }
         Ok(PackedFetch {
@@ -826,14 +828,19 @@ fn fetch_for(backend: &dyn Backend, ws: &Workspace, files: bool) -> Result<Fetch
         false => None,
     };
     let blobs = match &up {
-        Some(up) => Some((up.as_str(), store.remote_tip(up)?)),
+        Some(up) => Some((format!("refs/heads/{up}"), store.remote_tip(up)?)),
         None => None,
     };
-    let (fetched, pinned) = match store.fetch_pinned(backend, &[], &current, blobs) {
-        // The upstream branch is gone from the server: fetch without its blobs.
-        Err(e) if blobs.is_some() && is_code(&e, "commit_not_found") => {
-            (store.fetch(backend, &[], &current)?, None)
-        }
+    let asked = blobs.as_ref().map(|(at, since)| (at.as_str(), *since));
+    let gone = |e: &anyhow::Error| {
+        ["branch_not_found", "commit_not_found", "ambiguous_commit"]
+            .iter()
+            .any(|code| is_code(e, code))
+    };
+    let (fetched, pinned) = match store.fetch_pinned(backend, &[], &current, asked) {
+        // The upstream branch is gone from the server (an older server reads `refs/heads/` as a commit): fetch
+        // without its blobs.
+        Err(e) if asked.is_some() && gone(&e) => (store.fetch(backend, &[], &current)?, None),
         other => other?,
     };
     let mut shown = false;
