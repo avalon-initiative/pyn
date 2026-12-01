@@ -411,10 +411,55 @@ async fn a_configured_unreferenced_upload_cap_refuses_uploads_past_it() {
 }
 
 #[tokio::test]
+async fn the_owned_organization_limit_is_set_enforced_and_shown() {
+    let app = server(Limits::default()).await;
+    let alice = token_for(&app, "alice").await;
+    let create = |name: &'static str| json!({ "name": name });
+    let r = send(
+        &app,
+        "root",
+        "PATCH",
+        "/v1/admin/owners/alice/limits",
+        Some(json!({"owned_orgs": 1})),
+    )
+    .await;
+    assert_eq!(r.json::<api::OwnerLimits>().own.owned_orgs, Some(1));
+    let r = send(&app, &alice, "POST", "/v1/orgs", Some(create("one"))).await;
+    assert_eq!(r.status, StatusCode::CREATED);
+    let r = send(&app, &alice, "POST", "/v1/orgs", Some(create("two"))).await;
+    assert!(r.is(StatusCode::CONFLICT, "owned_org_limit_reached"));
+    let r = send(&app, &alice, "GET", "/v1/owners/alice/usage", None).await;
+    let report = r.json::<api::OwnerUsage>();
+    assert_eq!(report.usage.owned_orgs, Some(1));
+    assert_eq!(report.limits.effective.owned_orgs, Some(1));
+    let r = send(
+        &app,
+        "root",
+        "PATCH",
+        "/v1/admin/owners/one/limits",
+        Some(json!({"owned_orgs": 1})),
+    )
+    .await;
+    assert!(r.is(StatusCode::BAD_REQUEST, "invalid_request"));
+    let r = send(
+        &app,
+        "root",
+        "PATCH",
+        "/v1/admin/owners/alice/limits",
+        Some(json!({"owned_orgs": null})),
+    )
+    .await;
+    assert_eq!(r.json::<api::OwnerLimits>().own.owned_orgs, None);
+    let r = send(&app, &alice, "POST", "/v1/orgs", Some(create("two"))).await;
+    assert_eq!(r.status, StatusCode::CREATED);
+}
+
+#[tokio::test]
 async fn the_server_default_shows_in_every_owners_effective_limits() {
     let app = server(Limits {
         repositories: Some(2),
         members: Some(10),
+        owned_orgs: Some(3),
         storage_bytes: None,
     })
     .await;
@@ -423,6 +468,7 @@ async fn the_server_default_shows_in_every_owners_effective_limits() {
     let limits = r.json::<api::OwnerLimits>();
     assert_eq!(limits.effective.repositories, Some(2));
     assert_eq!(limits.effective.members, None, "a user has no member limit");
+    assert_eq!(limits.effective.owned_orgs, Some(3));
     assert_eq!(limits.own, api::Limits::default());
     let r = send(&app, "root", "GET", "/v1/admin/limits", None).await;
     assert_eq!(r.json::<api::LimitsListing>().defaults.members, Some(10));
@@ -506,7 +552,7 @@ async fn limit_changes_reach_the_server_audit_log() {
         .expect("an audit entry");
     assert_eq!(
         entry.detail,
-        "alice: repositories 4, members default, storage bytes default"
+        "alice: repositories 4, members default, owned organizations default, storage bytes default"
     );
 }
 

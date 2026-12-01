@@ -332,7 +332,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`admin limits`](admin.md#pyn-admin-limits) | `pyn admin limits <COMMAND>` | Optional per-owner limits on repositories, members and stored content. |
 | [`admin limits list`](admin.md#pyn-admin-limits-list) | `pyn admin limits list` | List the owners that have limits of their own, and the server default when one is set. |
 | [`admin limits show`](admin.md#pyn-admin-limits-show) | `pyn admin limits show <OWNER>` | Show one owner's limits and where each comes from. |
-| [`admin limits set`](admin.md#pyn-admin-limits-set) | `pyn admin limits set [--repos <REPOS>] [--members <MEMBERS>] [--storage <STORAGE>] <OWNER>` | Change an owner's own limits; fields you leave out stay as they are. |
+| [`admin limits set`](admin.md#pyn-admin-limits-set) | `pyn admin limits set [--repos <REPOS>] [--members <MEMBERS>] [--owned-orgs <OWNED_ORGS>] [OPTIONS] <OWNER>` | Change an owner's own limits; fields you leave out stay as they are. |
 | [`admin webhook`](admin.md#pyn-admin-webhook) | `pyn admin webhook <COMMAND>` | Webhook subscriptions for lifecycle events, and their signing secrets. |
 | [`admin webhook create`](admin.md#pyn-admin-webhook-create) | `pyn admin webhook create --url <URL> [--event <EVENTS>...] [--disabled] <NAME>` | Create a subscription. Its signing secret is printed once on stdout. |
 | [`admin webhook list`](admin.md#pyn-admin-webhook-list) | `pyn admin webhook list` | List subscriptions. |

@@ -12,6 +12,7 @@ fn limits_dto(l: pyn_core::Limits) -> api::Limits {
     api::Limits {
         repositories: l.repositories,
         members: l.members,
+        owned_orgs: l.owned_orgs,
         storage_bytes: l.storage_bytes,
     }
 }
@@ -70,7 +71,7 @@ pub(crate) async fn owner_limits(
     params(("owner" = String, Path, description = "a user or organization name")),
     request_body = api::SetLimitsRequest, responses(
     (status = 200, body = api::OwnerLimits, description = "lowering a limit below current use deletes nothing; it only stops growth"),
-    (status = 400, body = api::ErrorBody, description = "invalid_request: a value out of range, or a member limit on a user"),
+    (status = 400, body = api::ErrorBody, description = "invalid_request: a value out of range, or a member limit on a user or an owned-organization limit on an organization"),
     (status = 403, body = api::ErrorBody, description = "server_admin_required, or service_scope_required for a service credential without manage_limits"),
     (status = 404, body = api::ErrorBody, description = "user_not_found"),
 ))]
@@ -83,6 +84,7 @@ pub(crate) async fn set_owner_limits(
     let change = LimitsChange {
         repositories: req.repositories,
         members: req.members,
+        owned_orgs: req.owned_orgs,
         storage_bytes: req.storage_bytes,
     };
     let limits = s
@@ -113,6 +115,7 @@ pub(crate) async fn owner_usage(
         usage: api::Usage {
             repositories: report.usage.repositories,
             members: report.usage.members,
+            owned_orgs: report.usage.owned_orgs,
             stored_bytes: report.usage.stored_bytes,
             lfs_bytes: report.usage.lfs_bytes,
         },

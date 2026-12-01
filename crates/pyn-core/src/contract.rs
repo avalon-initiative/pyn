@@ -5681,14 +5681,14 @@ pub async fn organization_invitations_are_recorded_accepted_expired_and_removed_
     );
     assert_eq!(
         store
-            .accept_org_invitation(&acme, &user("carol"), at(30), None)
+            .accept_org_invitation(&acme, &user("carol"), at(30), None, None)
             .await
             .unwrap(),
         InvitationAccept::Missing
     );
 
     let capped = store
-        .accept_org_invitation(&acme, &user("bob"), at(30), Some(1))
+        .accept_org_invitation(&acme, &user("bob"), at(30), Some(1), None)
         .await
         .unwrap_err();
     assert!(matches!(
@@ -5701,7 +5701,7 @@ pub async fn organization_invitations_are_recorded_accepted_expired_and_removed_
     );
     assert_eq!(
         store
-            .accept_org_invitation(&acme, &user("bob"), at(61), None)
+            .accept_org_invitation(&acme, &user("bob"), at(61), None, None)
             .await
             .unwrap(),
         InvitationAccept::Missing,
@@ -5712,7 +5712,7 @@ pub async fn organization_invitations_are_recorded_accepted_expired_and_removed_
     store.create_org_invitation(&bob).await.unwrap();
     assert_eq!(
         store
-            .accept_org_invitation(&acme, &user("bob"), at(30), None)
+            .accept_org_invitation(&acme, &user("bob"), at(30), None, None)
             .await
             .unwrap(),
         InvitationAccept::Joined(OrgRole::Owner)
@@ -5801,7 +5801,7 @@ pub async fn organization_members_are_added_changed_and_never_left_without_an_ow
 
     assert_eq!(
         store
-            .set_org_role(&acme, &user("alice"), OrgRole::Member)
+            .set_org_role(&acme, &user("alice"), OrgRole::Member, None)
             .await
             .unwrap(),
         OrgMemberChange::LastOwner
@@ -5820,7 +5820,7 @@ pub async fn organization_members_are_added_changed_and_never_left_without_an_ow
     );
     assert_eq!(
         store
-            .set_org_role(&acme, &user("nobody"), OrgRole::Owner)
+            .set_org_role(&acme, &user("nobody"), OrgRole::Owner, None)
             .await
             .unwrap(),
         OrgMemberChange::NotMember
@@ -5835,14 +5835,14 @@ pub async fn organization_members_are_added_changed_and_never_left_without_an_ow
 
     assert_eq!(
         store
-            .set_org_role(&acme, &user("bob"), OrgRole::Owner)
+            .set_org_role(&acme, &user("bob"), OrgRole::Owner, None)
             .await
             .unwrap(),
         OrgMemberChange::Done(OrgRole::Member)
     );
     assert_eq!(
         store
-            .set_org_role(&acme, &user("alice"), OrgRole::Member)
+            .set_org_role(&acme, &user("alice"), OrgRole::Member, None)
             .await
             .unwrap(),
         OrgMemberChange::Done(OrgRole::Owner),
@@ -8794,19 +8794,19 @@ pub async fn organization_members_stop_at_the_cap(store: Access) {
     }
     assert!(
         store
-            .add_org_member_capped(&acme, &bob, OrgRole::Member, Some(2))
+            .add_org_member_capped(&acme, &bob, OrgRole::Member, Some(2), None)
             .await
             .unwrap()
     );
     assert!(
         !store
-            .add_org_member_capped(&acme, &bob, OrgRole::Member, Some(2))
+            .add_org_member_capped(&acme, &bob, OrgRole::Member, Some(2), None)
             .await
             .unwrap(),
         "a member already there is not counted again"
     );
     let err = store
-        .add_org_member_capped(&acme, &carol, OrgRole::Member, Some(2))
+        .add_org_member_capped(&acme, &carol, OrgRole::Member, Some(2), None)
         .await
         .unwrap_err();
     assert!(
@@ -8816,7 +8816,7 @@ pub async fn organization_members_stop_at_the_cap(store: Access) {
     assert_eq!(store.org_role(&acme, &carol).await.unwrap(), None);
     assert!(
         store
-            .add_org_member_capped(&acme, &carol, OrgRole::Member, None)
+            .add_org_member_capped(&acme, &carol, OrgRole::Member, None, None)
             .await
             .unwrap()
     );
@@ -8831,7 +8831,7 @@ pub async fn racing_member_adds_cannot_exceed_the_cap(store: Access) {
             let who = user(&format!("u{i}"));
             store.create_user(&who, at(0)).await.unwrap();
             store
-                .add_org_member_capped(&user("acme"), &who, OrgRole::Member, Some(4))
+                .add_org_member_capped(&user("acme"), &who, OrgRole::Member, Some(4), None)
                 .await
         }));
     }
@@ -8845,6 +8845,156 @@ pub async fn racing_member_adds_cannot_exceed_the_cap(store: Access) {
     }
     assert_eq!(won, 3);
     assert_eq!(store.org_members(&user("acme")).await.unwrap().len(), 4);
+}
+
+pub async fn organization_ownership_stops_at_the_owned_cap(store: Access) {
+    org_with_members(&store, "one", "alice", &[]).await;
+    org_with_members(&store, "two", "bob", &["alice"]).await;
+    let (alice, bob) = (user("alice"), user("bob"));
+    let (one, two, three) = (user("one"), user("two"), user("three"));
+    let owned = |org: &UserId| {
+        let store = store.clone();
+        let (org, alice) = (org.clone(), alice.clone());
+        async move { store.org_role(&org, &alice).await.unwrap() }
+    };
+
+    let err = store
+        .add_org_member_capped(&one, &bob, OrgRole::Owner, None, Some(1))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, PynError::OwnedOrgLimitReached { ref user, limit: 1 } if user == "bob"),
+        "{err}"
+    );
+    assert_eq!(store.org_role(&one, &bob).await.unwrap(), None);
+    assert_eq!(owned(&two).await, Some(OrgRole::Member));
+    let err = store
+        .set_org_role(&two, &alice, OrgRole::Owner, Some(1))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, PynError::OwnedOrgLimitReached { limit: 1, .. }),
+        "{err}"
+    );
+    assert_eq!(owned(&two).await, Some(OrgRole::Member));
+    let err = store
+        .create_org_with_events(
+            &three,
+            &AccountId::generate(AccountKind::Org).unwrap(),
+            &alice,
+            at(2),
+            Some(1),
+            &[],
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, PynError::OwnedOrgLimitReached { .. }),
+        "{err}"
+    );
+    assert_eq!(store.org_role(&three, &alice).await.unwrap(), None);
+    assert!(
+        !store.account(&three).await.unwrap().is_some(),
+        "a refused creation leaves no organization"
+    );
+
+    let invite = OrgInvitation {
+        org: one.clone(),
+        user: bob.clone(),
+        role: OrgRole::Owner,
+        invited_by: alice.clone(),
+        created_at: at(3),
+        expires_at: at(100),
+    };
+    store.create_org_invitation(&invite).await.unwrap();
+    let err = store
+        .accept_org_invitation(&one, &bob, at(4), None, Some(1))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, PynError::OwnedOrgLimitReached { .. }),
+        "{err}"
+    );
+    assert_eq!(
+        store.org_invitations(&one).await.unwrap().len(),
+        1,
+        "the invitation stays"
+    );
+
+    assert_eq!(
+        store
+            .set_org_role(&two, &alice, OrgRole::Owner, Some(2))
+            .await
+            .unwrap(),
+        OrgMemberChange::Done(OrgRole::Member),
+        "under the cap"
+    );
+    assert!(
+        matches!(
+            store
+                .set_org_role(&two, &alice, OrgRole::Owner, Some(0))
+                .await
+                .unwrap(),
+            OrgMemberChange::Done(OrgRole::Owner)
+        ),
+        "already an owner is not counted again"
+    );
+    assert!(
+        store
+            .create_org_with_events(
+                &three,
+                &AccountId::generate(AccountKind::Org).unwrap(),
+                &alice,
+                at(5),
+                None,
+                &[]
+            )
+            .await
+            .unwrap(),
+        "no cap, no refusal"
+    );
+    assert_eq!(
+        store
+            .orgs_of(&alice)
+            .await
+            .unwrap()
+            .iter()
+            .filter(|(_, r)| *r == OrgRole::Owner)
+            .count(),
+        3
+    );
+    assert_eq!(owned(&one).await, Some(OrgRole::Owner));
+}
+
+pub async fn racing_ownership_grants_cannot_exceed_the_owned_cap(store: Access) {
+    store.create_user(&user("alice"), at(0)).await.unwrap();
+    let mut tasks = Vec::new();
+    for i in 0..10 {
+        let store = store.clone();
+        tasks.push(tokio::spawn(async move {
+            store
+                .create_org_with_events(
+                    &user(&format!("org{i}")),
+                    &AccountId::generate(AccountKind::Org).unwrap(),
+                    &user("alice"),
+                    at(1),
+                    Some(3),
+                    &[],
+                )
+                .await
+        }));
+    }
+    let mut won = 0;
+    for task in tasks {
+        match task.await.unwrap() {
+            Ok(true) => won += 1,
+            Ok(false) => unreachable!(),
+            Err(e) => assert!(matches!(e, PynError::OwnedOrgLimitReached { .. }), "{e}"),
+        }
+    }
+    assert_eq!(won, 3);
+    let owned = store.orgs_of(&user("alice")).await.unwrap();
+    assert_eq!(owned.len(), 3);
 }
 
 pub async fn owner_limits_are_patched_listed_and_dropped_with_an_organization(store: Access) {
@@ -8872,6 +9022,7 @@ pub async fn owner_limits_are_patched_listed_and_dropped_with_an_organization(st
         Limits {
             repositories: Some(3),
             members: None,
+            owned_orgs: None,
             storage_bytes: Some(1000)
         }
     );
@@ -8891,6 +9042,7 @@ pub async fn owner_limits_are_patched_listed_and_dropped_with_an_organization(st
         Limits {
             repositories: None,
             members: Some(0),
+            owned_orgs: None,
             storage_bytes: Some(1000)
         },
         "an absent field is untouched and null clears"
@@ -10345,6 +10497,8 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_settings_are_owner_only_audited_and_dropped_with_the_organization);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_members_stop_at_the_cap);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; racing_member_adds_cannot_exceed_the_cap);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_ownership_stops_at_the_owned_cap);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; racing_ownership_grants_cannot_exceed_the_owned_cap);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; owner_limits_are_patched_listed_and_dropped_with_an_organization);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; external_accounts_are_created_with_their_link_and_no_password);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; identities_link_once_list_oldest_first_and_record_sign_ins);

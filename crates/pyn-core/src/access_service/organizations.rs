@@ -122,6 +122,7 @@ impl AccessService {
         self.ensure_name_free(&org).await?;
         let now = self.clock.now();
         let owner_id = self.account_id(&actor.user).await?;
+        let max_owned = self.owned_org_cap(&actor.user).await?;
         let id = AccountId::generate(AccountKind::Org)?;
         let created = self.draft(DomainEvent::OrganizationCreated {
             name: org.clone(),
@@ -132,7 +133,7 @@ impl AccessService {
         })?;
         if !self
             .store
-            .create_org_with_events(&org, &id, &actor.user, now, &[created])
+            .create_org_with_events(&org, &id, &actor.user, now, max_owned, &[created])
             .await?
         {
             return Err(PynError::UserExists(org));
@@ -164,6 +165,7 @@ impl AccessService {
         self.existing_account(owner).await?;
         self.require_active(owner).await?;
         let owner_id = self.account_id(owner).await?;
+        let max_owned = self.owned_org_cap(owner).await?;
         let id = AccountId::generate(AccountKind::Org)?;
         let created = self.draft(DomainEvent::OrganizationCreated {
             name: org.clone(),
@@ -174,7 +176,7 @@ impl AccessService {
         })?;
         if !self
             .store
-            .create_org_with_events(&org, &id, owner, self.clock.now(), &[created])
+            .create_org_with_events(&org, &id, owner, self.clock.now(), max_owned, &[created])
             .await?
         {
             return Err(PynError::UserExists(org));
@@ -328,7 +330,9 @@ impl AccessService {
         self.org(org).await?;
         self.require_org_owner(org, &actor.user).await?;
         self.ensure_owner_writable(org).await?;
-        let old = self.member_change(org, user, self.store.set_org_role(org, user, role).await?)?;
+        let max_owned = self.owned_org_cap(user).await?;
+        let change = self.store.set_org_role(org, user, role, max_owned).await?;
+        let old = self.member_change(org, user, change)?;
         if old != role {
             let detail = format!("{user}: {old} -> {role}");
             self.record(

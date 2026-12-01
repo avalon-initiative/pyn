@@ -29,6 +29,29 @@ impl AccessService {
             .or(self.config.default_limits))
     }
 
+    /// The most organizations `user` may own: their limit, else the server default. Server administrators
+    /// are exempt unless the server applies the limit to them; organizations have none.
+    pub(super) async fn owned_org_cap(&self, user: &UserId) -> Result<Option<u64>> {
+        if let Some(account) = self.store.account(user).await?
+            && (account.kind == AccountKind::Org
+                || (account.is_admin && !self.config.owned_orgs_cap_admins))
+        {
+            return Ok(None);
+        }
+        Ok(self.effective_limits(user).await?.owned_orgs)
+    }
+
+    /// The number of organizations `user` owns.
+    pub async fn owned_org_count(&self, user: &UserId) -> Result<u64> {
+        Ok(self
+            .store
+            .orgs_of(user)
+            .await?
+            .iter()
+            .filter(|(_, role)| *role == OrgRole::Owner)
+            .count() as u64)
+    }
+
     /// The number of members of an organization.
     pub async fn member_count(&self, org: &UserId) -> Result<u64> {
         Ok(self.store.org_members(org).await?.len() as u64)
@@ -37,8 +60,9 @@ impl AccessService {
     async fn limits_of(&self, account: &AccountRecord) -> Result<OwnerLimits> {
         let own = self.store.owner_limits(&account.user).await?;
         let mut effective = own.or(self.config.default_limits);
-        if account.kind == AccountKind::User {
-            effective.members = None;
+        match account.kind {
+            AccountKind::User => effective.members = None,
+            AccountKind::Org => effective.owned_orgs = None,
         }
         Ok(OwnerLimits {
             id: account.id.clone(),
@@ -136,6 +160,11 @@ impl AccessService {
                 "only an organization has a member limit".into(),
             ));
         }
+        if account.kind == AccountKind::Org && change.owned_orgs.is_some_and(|m| m.is_some()) {
+            return Err(PynError::InvalidRequest(
+                "only a user has an owned-organization limit".into(),
+            ));
+        }
         let change = change.validate()?;
         let own = self
             .store
@@ -150,9 +179,10 @@ impl AccessService {
             })
             .await?;
         let detail = format!(
-            "{owner}: repositories {}, members {}, storage bytes {}",
+            "{owner}: repositories {}, members {}, owned organizations {}, storage bytes {}",
             show(own.repositories),
             show(own.members),
+            show(own.owned_orgs),
             show(own.storage_bytes)
         );
         if account.kind == AccountKind::Org {

@@ -503,6 +503,7 @@ async fn merge_storage_refusal_records_the_owner_limit_event() {
             LimitsChange {
                 repositories: None,
                 members: None,
+                owned_orgs: None,
                 storage_bytes: Some(Some(18)),
             },
         )
@@ -562,6 +563,7 @@ async fn an_upload_refused_at_reservation_queues_nothing_and_leaves_the_storage_
             LimitsChange {
                 repositories: None,
                 members: None,
+                owned_orgs: None,
                 storage_bytes: Some(Some(1)),
             },
         )
@@ -633,6 +635,7 @@ async fn an_upload_refused_at_recording_queues_nothing_and_leaves_the_storage_by
             LimitsChange {
                 repositories: None,
                 members: None,
+                owned_orgs: None,
                 storage_bytes: Some(Some(1)),
             },
         )
@@ -699,6 +702,7 @@ async fn an_assembly_refused_at_recording_queues_nothing_and_leaves_the_storage_
             LimitsChange {
                 repositories: None,
                 members: None,
+                owned_orgs: None,
                 storage_bytes: Some(Some(1)),
             },
         )

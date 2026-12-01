@@ -238,16 +238,19 @@ pub trait AccessStore: Send + Sync {
     /// needed; false if the name is already taken by any account.
     async fn create_org(&self, org: &UserId, owner: &UserId, now: DateTime<Utc>) -> Result<bool> {
         let id = AccountId::generate(AccountKind::Org)?;
-        self.create_org_with_events(org, &id, owner, now, &[]).await
+        self.create_org_with_events(org, &id, owner, now, None, &[])
+            .await
     }
 
     /// Like `create_org`, with the id the organization keeps, queueing `events` in the same transaction when it was created.
+    /// With `max_owned` organizations already owned by `owner` it is `OwnedOrgLimitReached`; the count and the insert are one atomic step.
     async fn create_org_with_events(
         &self,
         org: &UserId,
         id: &AccountId,
         owner: &UserId,
         now: DateTime<Utc>,
+        max_owned: Option<u64>,
         events: &[EventDraft],
     ) -> Result<bool>;
 
@@ -289,17 +292,20 @@ pub trait AccessStore: Send + Sync {
 
     /// Adds `user` to the organization; false if they already belong to it.
     async fn add_org_member(&self, org: &UserId, user: &UserId, role: OrgRole) -> Result<bool> {
-        self.add_org_member_capped(org, user, role, None).await
+        self.add_org_member_capped(org, user, role, None, None)
+            .await
     }
 
     /// Like `add_org_member`, but with `max_members` already in the organization the add is
-    /// `MemberLimitReached`; the count and the insert are one atomic step.
+    /// `MemberLimitReached`, and an owner added with `max_owned` organizations already owned is `OwnedOrgLimitReached`;
+    /// the counts and the insert are one atomic step.
     async fn add_org_member_capped(
         &self,
         org: &UserId,
         user: &UserId,
         role: OrgRole,
         max_members: Option<u64>,
+        max_owned: Option<u64>,
     ) -> Result<bool>;
 
     /// Records the invitation unless the user already belongs to the organization or has one pending.
@@ -327,13 +333,14 @@ pub trait AccessStore: Send + Sync {
     ) -> Result<Vec<OrgInvitation>>;
 
     /// Removes the invitation if it is still open at `now` and adds the member with the offered role, as one
-    /// step; `MemberLimitReached` (as in `add_org_member_capped`) leaves the invitation in place.
+    /// step; `MemberLimitReached` and `OwnedOrgLimitReached` (as in `add_org_member_capped`) leave the invitation in place.
     async fn accept_org_invitation(
         &self,
         org: &UserId,
         user: &UserId,
         now: DateTime<Utc>,
         max_members: Option<u64>,
+        max_owned: Option<u64>,
     ) -> Result<InvitationAccept>;
 
     /// The owner's own limits; all unset when none were stored.
@@ -354,11 +361,13 @@ pub trait AccessStore: Send + Sync {
     async fn list_owner_limits(&self) -> Result<Vec<(UserId, Limits)>>;
 
     /// Sets a member's role, refusing to leave the organization without an owner. Returns the previous role.
+    /// Making a member an owner with `max_owned` organizations already owned is `OwnedOrgLimitReached`.
     async fn set_org_role(
         &self,
         org: &UserId,
         user: &UserId,
         role: OrgRole,
+        max_owned: Option<u64>,
     ) -> Result<OrgMemberChange>;
 
     /// Removes a member, their team memberships, creation rules and their direct roles in `repos` (the organization's
@@ -1235,6 +1244,8 @@ pub struct AccessConfig {
     pub org_invitation_ttl: Duration,
     /// Limits for owners that have none of their own; all unset (unlimited) unless the operator sets them.
     pub default_limits: Limits,
+    /// Whether the owned-organization limit also applies to server administrators.
+    pub owned_orgs_cap_admins: bool,
     /// How external sign-in behaves; applies only when a provider is configured.
     pub external: ExternalPolicy,
     /// How long a self-service deletion can be undone, in days.
@@ -1284,6 +1295,7 @@ impl Default for AccessConfig {
             org_member_add: OrgMemberAdd::Invite,
             org_invitation_ttl: Duration::days(30),
             default_limits: Limits::default(),
+            owned_orgs_cap_admins: false,
             external: ExternalPolicy::default(),
             deletion_window_days: 30,
             disabled_retention_days: 90,

@@ -555,6 +555,7 @@ pyn admin limits set [OPTIONS] <OWNER>
 
 - `--repos <REPOS>`: Repositories the owner may have: a number, or `default` to follow the server default.
 - `--members <MEMBERS>`: Members an organization may have; organizations only.
+- `--owned-orgs <OWNED_ORGS>`: Organizations a user may own; users only.
 - `--storage <STORAGE>`: Stored content: bytes, or a number with a K, M, G or T suffix (1024-based).
 
 ## pyn admin webhook

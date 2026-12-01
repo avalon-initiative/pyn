@@ -2613,6 +2613,7 @@ impl MetadataStore for MemoryMetadataStore {
         Ok(Usage {
             repositories: st.repos.values().filter(|r| &r.owner == owner).count() as u64,
             members: None,
+            owned_orgs: None,
             stored_bytes: st.stored_by(owner),
             lfs_bytes: st.lfs_by(owner),
         })
@@ -2828,6 +2829,21 @@ impl AccessState {
             .iter()
             .filter(|((o, _), r)| o == org && **r == OrgRole::Owner)
             .count()
+    }
+
+    fn check_owned_cap(&self, user: &UserId, max_owned: Option<u64>) -> Result<()> {
+        let owned = self
+            .org_roles
+            .iter()
+            .filter(|((_, u), r)| u == user && **r == OrgRole::Owner)
+            .count() as u64;
+        match max_owned {
+            Some(limit) if owned >= limit => Err(PynError::OwnedOrgLimitReached {
+                user: user.to_string(),
+                limit,
+            }),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -3179,12 +3195,14 @@ impl AccessStore for MemoryAccessStore {
         id: &AccountId,
         owner: &UserId,
         now: DateTime<Utc>,
+        max_owned: Option<u64>,
         events: &[EventDraft],
     ) -> Result<bool> {
         let mut st = self.state.locked();
         if st.accounts.contains_key(org) {
             return Ok(false);
         }
+        st.check_owned_cap(owner, max_owned)?;
         let owner_id = match st.accounts.contains_key(owner) {
             true => None,
             false => Some(AccountId::generate(AccountKind::User)?),
@@ -3315,6 +3333,7 @@ impl AccessStore for MemoryAccessStore {
         user: &UserId,
         role: OrgRole,
         max_members: Option<u64>,
+        max_owned: Option<u64>,
     ) -> Result<bool> {
         let mut st = self.state.locked();
         let key = (org.clone(), user.clone());
@@ -3328,6 +3347,9 @@ impl AccessStore for MemoryAccessStore {
                 org: org.to_string(),
                 limit,
             });
+        }
+        if role == OrgRole::Owner {
+            st.check_owned_cap(user, max_owned)?;
         }
         st.org_roles.insert(key, role);
         Ok(true)
@@ -3406,6 +3428,7 @@ impl AccessStore for MemoryAccessStore {
         user: &UserId,
         now: DateTime<Utc>,
         max_members: Option<u64>,
+        max_owned: Option<u64>,
     ) -> Result<InvitationAccept> {
         let mut st = self.state.locked();
         let key = (org.clone(), user.clone());
@@ -3423,6 +3446,9 @@ impl AccessStore for MemoryAccessStore {
                 org: org.to_string(),
                 limit,
             });
+        }
+        if invitation.role == OrgRole::Owner {
+            st.check_owned_cap(user, max_owned)?;
         }
         st.org_invitations.remove(&key);
         st.org_roles.insert(key, invitation.role);
@@ -3469,6 +3495,7 @@ impl AccessStore for MemoryAccessStore {
         org: &UserId,
         user: &UserId,
         role: OrgRole,
+        max_owned: Option<u64>,
     ) -> Result<OrgMemberChange> {
         let mut st = self.state.locked();
         let key = (org.clone(), user.clone());
@@ -3477,6 +3504,9 @@ impl AccessStore for MemoryAccessStore {
         };
         if old == OrgRole::Owner && role != OrgRole::Owner && st.owner_count(org) == 1 {
             return Ok(OrgMemberChange::LastOwner);
+        }
+        if role == OrgRole::Owner && old != OrgRole::Owner {
+            st.check_owned_cap(user, max_owned)?;
         }
         st.org_roles.insert(key, role);
         Ok(OrgMemberChange::Done(old))

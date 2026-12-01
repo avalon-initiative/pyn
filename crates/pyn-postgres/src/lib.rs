@@ -3970,6 +3970,7 @@ impl MetadataStore for PgMetadataStore {
         Ok(Usage {
             repositories: stored(repositories, "repositories")?,
             members: None,
+            owned_orgs: None,
             stored_bytes,
             lfs_bytes,
         })

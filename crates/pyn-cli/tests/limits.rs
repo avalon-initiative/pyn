@@ -110,9 +110,16 @@ fn an_administrator_sets_limits_and_creation_is_refused_past_them() {
     let listed = cell_rows(&env.ok(&home, "root", &["admin", "limits", "list"]));
     assert_eq!(
         listed[0],
-        ["REPOSITORIES", "MEMBERS", "STORAGE", "KIND", "OWNER"]
+        [
+            "REPOSITORIES",
+            "MEMBERS",
+            "OWNED ORGS",
+            "STORAGE",
+            "KIND",
+            "OWNER"
+        ]
     );
-    assert_eq!(listed[1], ["1", "-", "2.0 KiB", "user", "alice"]);
+    assert_eq!(listed[1], ["1", "-", "-", "2.0 KiB", "user", "alice"]);
 
     env.ok(
         &home,
@@ -184,4 +191,22 @@ fn a_repository_cap_is_set_shown_and_removed_and_the_breakdown_is_listed() {
     sign_in(&env, &home, "bob");
     let other = env.fails(&home, "-", &["repo", "storage-cap", "alice/game", "1K"]);
     assert!(other.contains("not_namespace_owner"), "{other}");
+}
+
+#[test]
+fn an_owned_organization_limit_is_set_shown_and_enforced() {
+    let (env, home) = set_up();
+    let out = env.ok(
+        &home,
+        "root",
+        &["admin", "limits", "set", "alice", "--owned-orgs", "1"],
+    );
+    let rows = cell_rows(&out);
+    assert_eq!(rows[3], ["1", "owner", "owned organizations"]);
+    sign_in(&env, &home, "alice");
+    env.ok(&home, "-", &["org", "create", "first"]);
+    let refused = env.fails(&home, "-", &["org", "create", "second"]);
+    assert!(refused.contains("owned_org_limit_reached"), "{refused}");
+    let usage = cell_rows(&env.ok(&home, "-", &["usage"]));
+    assert_eq!(usage[3], ["1", "1", "owned organizations"]);
 }
