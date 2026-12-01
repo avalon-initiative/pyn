@@ -187,15 +187,15 @@ pub use repositories::{
 pub use rules::{Mode, PathFilter, PathMatch, RuleEntry, Rules};
 pub use service::{
     ARCHIVE_PAGE, ActivePolicy, ArchiveLimits, ArchiveSize, BranchStatus, BranchView,
-    COMPARE_MAX_COMMITS, COMPARE_MAX_PATHS, ChangeEntry, ChangeKind, CommitPage, Comparison,
-    DEFAULT_ARCHIVE_MAX_BYTES, DEFAULT_ARCHIVE_MAX_FILES, DIFF_DEFAULT_CONTEXT, DIFF_MAX_CONTEXT,
-    DIFF_MAX_FILE_BYTES, Deletion, Diff, DiffHunk, DiffLine, DiffLineKind, DiffOptions, DiffStatus,
-    FETCH_DEFAULT_LIMIT, FETCH_MAX_EXAMINED, FETCH_MAX_HAVES, FETCH_MAX_LIMIT, FetchPage,
-    FetchQuery, FetchedCommit, FileDiff, FileEntry, FileLines, LINES_MAX, LockLimit, LockView,
-    PathChange, PolicyPreview, PushObjects, Pushed, Recorded, RepoService, RepoServiceContext,
-    ServiceConfig, Snapshot, SnapshotEntry, TUS_APPEND_LEASE_MINUTES, TUS_MAX_SESSIONS_PER_USER,
-    TUS_SESSION_TTL_HOURS, TusAppended, TusError, TusStatus, VERIFY_BUDGET, is_lfs_oid,
-    sweep_tus_sessions,
+    COMPARE_MAX_COMMITS, COMPARE_MAX_PATHS, ChangeEntry, ChangeKind, CommitDiff, CommitPage,
+    Comparison, DEFAULT_ARCHIVE_MAX_BYTES, DEFAULT_ARCHIVE_MAX_FILES, DIFF_DEFAULT_CONTEXT,
+    DIFF_MAX_CONTEXT, DIFF_MAX_FILE_BYTES, Deletion, Diff, DiffHunk, DiffLine, DiffLineKind,
+    DiffOptions, DiffStatus, FETCH_DEFAULT_LIMIT, FETCH_MAX_EXAMINED, FETCH_MAX_HAVES,
+    FETCH_MAX_LIMIT, FetchPage, FetchQuery, FetchedCommit, FileDiff, FileEntry, FileLines,
+    LINES_MAX, LockLimit, LockView, PathChange, PolicyPreview, PushObjects, Pushed, Recorded,
+    RepoService, RepoServiceContext, ServiceConfig, Snapshot, SnapshotEntry,
+    TUS_APPEND_LEASE_MINUTES, TUS_MAX_SESSIONS_PER_USER, TUS_SESSION_TTL_HOURS, TusAppended,
+    TusError, TusStatus, VERIFY_BUDGET, is_lfs_oid, sweep_tus_sessions,
 };
 pub use signing::{SignatureCheck, UnverifiedReason, Verification};
 pub use store::{

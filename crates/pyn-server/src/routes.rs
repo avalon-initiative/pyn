@@ -1228,6 +1228,11 @@ fn table() -> Vec<Entry> {
             crate::get_commit,
         ),
         get(
+            "/v1/repos/{owner}/{name}/commits/{commit}/diff",
+            Reach::PublicRepoRead(need(Contents, Read)),
+            diff_api::commit_diff,
+        ),
+        get(
             "/v1/repos/{owner}/{name}/snapshot",
             Reach::PublicRepoRead(need(Contents, Read)),
             crate::snapshot,

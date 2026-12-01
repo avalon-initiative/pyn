@@ -1089,6 +1089,11 @@ const REPOSITORY_ROUTES: &[(&str, &str, &str)] = &[
     ("GET", "/verify", "public_repo_read:contents:read"),
     ("GET", "/commits", "public_repo_read:contents:read"),
     ("GET", "/commits/{commit}", "public_repo_read:contents:read"),
+    (
+        "GET",
+        "/commits/{commit}/diff",
+        "public_repo_read:contents:read",
+    ),
     ("GET", "/snapshot", "public_repo_read:contents:read"),
     ("GET", "/branches", "public_repo_read:contents:read"),
     ("GET", "/compare", "public_repo_read:contents:read"),

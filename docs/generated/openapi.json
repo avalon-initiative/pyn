@@ -9685,6 +9685,86 @@
         "x-pyn-reach": "public_repo_read:contents:read"
       }
     },
+    "/v1/repos/{owner}/{name}/commits/{commit}/diff": {
+      "get": {
+        "tags": [
+          "diff_api"
+        ],
+        "summary": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.\nA commit's changes against its first parent (a root commit's paths all added), shaped and capped as `/diff`.",
+        "operationId": "commit_diff",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "commit",
+            "in": "path",
+            "description": "commit id, or a unique abbreviation of at least 4 hex digits",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "context",
+            "in": "query",
+            "description": "unchanged lines around each change, 0 to 100, default 3",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommitDiff"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request for a context over 100, ambiguous_commit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "commit_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "public_repo_read:contents:read"
+      }
+    },
     "/v1/repos/{owner}/{name}/compare": {
       "get": {
         "tags": [
@@ -18909,6 +18989,39 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "CommitDiff": {
+        "type": "object",
+        "description": "One commit's changes against its first parent, with line hunks.",
+        "required": [
+          "commit",
+          "parent",
+          "files",
+          "truncated"
+        ],
+        "properties": {
+          "commit": {
+            "type": "string"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DiffFile"
+            },
+            "description": "Ordered by path."
+          },
+          "parent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The first parent the changes are measured from; null for a root commit, whose paths are all added."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "More paths changed than listed."
           }
         }
       },
