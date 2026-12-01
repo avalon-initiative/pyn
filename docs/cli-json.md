@@ -62,6 +62,8 @@ and `lock` null when unlocked. `TreeEntry` is `{name, path, kind, mode, last_cha
 {
   "version": 1,
   "branch": "main",
+  "head": "3f9c...",
+  "detached": false,
   "files": [
     {
       "path": "Content/m.umap",
@@ -78,7 +80,8 @@ and `lock` null when unlocked. `TreeEntry` is `{name, path, kind, mode, last_cha
 }
 ```
 
-`branch` is the workspace's current branch, null when its HEAD is detached. Like the table, `files` lists only paths that differ, are staged or are locked. `revision` is null for a file the
+`branch` is the workspace's current branch, null when its HEAD is detached. `head` is the full id of the commit HEAD is at (null
+without a [local store](concepts/workspace.md#the-local-store) or before the first commit) and `detached` is true when HEAD is on a commit rather than a branch. Like the table, `files` lists only paths that differ, are staged or are locked. `revision` is null for a file the
 workspace has not synced. `staged` is `-`, `added`, `modified` or `deleted`. `states` holds stable tokens: `modified`,
 `behind`, `ahead`, `deleted_locally`, `untracked`, `new`, `locked_unpublished`, `local_commit`, `unmerged`, `merged`,
 `needs_lock`, `blocked_by_lock` and `needs_resolve`. `needs_lock` and `blocked_by_lock` are for an exclusive file that is modified, deleted, staged or in a local
@@ -118,14 +121,16 @@ up to date and gets none of these fields.
 ### `branch`
 
 ```json
-{"version": 1, "current": "main", "branches": [{"name": "main", "head": "3f9c...", "ahead": 1}, {"name": "topic", "head": "3f9c..."}]}
+{"version": 1, "current": "main", "head": "3f9c...", "detached": false, "branches": [{"name": "main", "head": "3f9c...", "ahead": 1}, {"name": "topic", "head": "3f9c..."}]}
 ```
 
 `branches` lists the workspace's branches by name: the local store's branches in a workspace with a
 [local store](concepts/workspace.md#the-local-store), else the server's. `head` is the full id of the commit the branch
 points at (null for the default branch of a repository with no commits). `ahead` counts the local commits the server does
 not have yet; it is there only for a local-store branch that follows a server branch, and absent otherwise. No `behind` is
-given. `current` is the workspace's branch, null when its HEAD is detached or outside a workspace. Only the list form takes
+given. `current` is the workspace's branch, null when its HEAD is detached or outside a workspace. `head` is the full id of the
+commit HEAD is at (null without a local store, outside a workspace or before the first commit) and `detached` is true when HEAD is on a
+commit rather than a branch; the detached HEAD is not listed in `branches`. Only the list form takes
 `--json` (plain or `--list`); any other flag or a branch name with `--json` is a usage error (exit 129).
 
 ### `log`
@@ -133,7 +138,9 @@ given. `current` is the workspace's branch, null when its HEAD is detached or ou
 `pyn log --json [<path>] [-n <n>] [--ref <ref>]`, newest first in both forms. `-n` (also `--max-count`, `--limit`)
 defaults to 50 without a path and to all revisions with one. `--ref` reads the history a branch, tag or commit contains
 and then lists no unpublished commits. Any other option with `--json` (`--filter`, formats, diff output, revisions,
-`--author` and the other commit filters) is a usage error (exit 129).
+`--author` and the other commit filters) is a usage error (exit 129). While HEAD is detached, the entries are the history
+reachable from the detached commit along first parents, with `published` true for the commits the server has, and no
+server pages follow.
 
 Without a path the entries are the branch's commits, not the per-path revisions of the table (like `log --commits`):
 

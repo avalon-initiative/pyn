@@ -56,11 +56,14 @@ fn commit_entries(
     let mut out: Vec<Value> = match store {
         Some(store) => local_view::log_commits(store, here)?
             .iter()
-            .map(|c| commit_entry(c, false))
+            .map(|(c, published)| commit_entry(c, *published))
             .collect(),
         None => Vec::new(),
     };
     out.truncate(limit);
+    if here == crate::local_branches::DETACHED && store.is_some() {
+        return Ok(out);
+    }
     let mut narrow = CommitFilter::default();
     if let Some(at) = at {
         let target = pyn_server::resolve_ref(backend.pyn_server("log --ref")?, at)?;
@@ -100,7 +103,7 @@ fn path_entries(
                     "author": r.commit.author.name,
                     "at": r.commit.created_at,
                     "summary": subject_and_body(&r.commit.message).0,
-                    "published": false,
+                    "published": r.published,
                     "deleted": r.deleted,
                     "restored_from": null,
                     "mode": null,
@@ -110,7 +113,8 @@ fn path_entries(
         None => Vec::new(),
     };
     out.truncate(max);
-    if out.len() < max {
+    let detached = here == crate::local_branches::DETACHED && store.is_some();
+    if out.len() < max && !detached {
         let revs = match at {
             Some(at) => {
                 pyn_server::path_history_at(backend.pyn_server("log --ref")?, path, Some(at))?
