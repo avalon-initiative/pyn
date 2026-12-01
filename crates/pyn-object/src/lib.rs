@@ -6,6 +6,7 @@ mod commit;
 mod hasher;
 mod id;
 mod name;
+pub mod safepath;
 mod tree;
 
 pub use commit::{Commit, Raw, Signature, Tag, signed_payload};

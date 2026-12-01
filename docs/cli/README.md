@@ -117,7 +117,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`pr create`](pr.md#pyn-pr-create) | `pyn pr create -t <TITLE> [-b <BODY> \| -F <BODY_FILE>] [--draft] [--base <BASE>] [--head <HEAD>]` | Propose merging a branch into another; the current branch into the default branch unless told otherwise. |
 | [`pr list`](pr.md#pyn-pr-list) | `pyn pr list [--state <STATE>] [--author <AUTHOR>] [--base <BASE>] [--head <HEAD>] [--limit <LIMIT>]` | List pull requests, newest first. |
 | [`pr show`](pr.md#pyn-pr-show) | `pyn pr show [--commits] <NUMBER>` | Show a pull request: its state, mergeability, changes, locks, description and discussion. |
-| [`pr merge`](pr.md#pyn-pr-merge) | `pyn pr merge [--no-ff \| --ff-only] [-m <MESSAGE>] [--over-locks] <NUMBER>` | Merge a pull request into its base branch. |
+| [`pr merge`](pr.md#pyn-pr-merge) | `pyn pr merge [--no-ff \| --ff-only] [-m <MESSAGE>] <NUMBER>` | Merge a pull request into its base branch. |
 | [`pr ready`](pr.md#pyn-pr-ready) | `pyn pr ready [--undo] <NUMBER>` | Mark a draft ready for review, or turn a pull request back into a draft with `--undo`. |
 | [`pr edit`](pr.md#pyn-pr-edit) | `pyn pr edit [-t <TITLE>] [-b <BODY> \| -F <BODY_FILE>] <NUMBER>` | Change a pull request's title or description. |
 | [`pr close`](pr.md#pyn-pr-close) | `pyn pr close <NUMBER>` | Close a pull request without merging. |

@@ -14,7 +14,6 @@ mod pathspec;
 mod repo;
 mod rev;
 mod revmark;
-mod safepath;
 mod status;
 mod submodule;
 mod tree;
@@ -36,11 +35,11 @@ pub use pyn_gitattr::attributes::{
     AttrValue, Attributes, Loader, PathAttributes, unquote as unquote_c, valid_attribute_name,
 };
 pub use pyn_gitattr::wildmatch::{matches as wildmatch, matches_fold as wildmatch_fold};
-pub use repo::{AttrSource, Head, Repo, global_attributes};
-pub use safepath::{
+pub use pyn_object::safepath::{
     MAX_DEPTH, MAX_PATH_BYTES, Reason, UnsafePath, check_link_target, check_path, check_path_as,
     check_paths,
 };
+pub use repo::{AttrSource, Head, Repo, global_attributes};
 pub use status::{Conflict, Kind, Status, StatusEntry, fs_path, hash_worktree_file, worktree_mode};
 pub use submodule::{SubmoduleIgnore, SubmoduleStatus, Submodules};
 pub use tree::{Change, Entry, MAX_TREE_DEPTH};

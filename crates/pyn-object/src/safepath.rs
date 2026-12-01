@@ -1,9 +1,10 @@
 //! The one check every path from a repository or a server passes before it is written, removed or renamed in a work
-//! tree. It follows git's `verify_path` and is stricter: the folding rules apply on every platform.
+//! tree, and that a pyn server applies to every path a write brings to a branch. It follows git's `verify_path` and is
+//! stricter: the folding rules apply on every platform.
 
 use std::fmt;
 
-use pyn_object::{fold_name, names_dir};
+use crate::name::{fold_name, names_dir};
 
 /// Most `/`-separated components a path may have.
 pub const MAX_DEPTH: usize = 1024;

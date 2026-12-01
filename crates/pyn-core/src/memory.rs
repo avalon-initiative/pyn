@@ -28,6 +28,7 @@ use crate::audit::{AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent
 use crate::branch::{Branch, DEFAULT_BRANCH, conflicts};
 use crate::commit_record::{CommitDraft, TreeChange, TreeEdit, draft_commit};
 use crate::deletion::{AccountDeletion, AccountPurge, DeletionSchedule, NameReservation};
+use crate::enforce::{PolicyStamp, WriteGuard};
 use crate::error::{PynError, Result};
 use crate::history::{HistoryBy, HistoryCursor, HistoryScan};
 use crate::limit_events::{LimitsEvent, LockChange, LockEventBuilder};
@@ -48,7 +49,7 @@ use crate::repo::{ForkCopy, ForkLimits, RepoRecord, RepoUpdate, Visibility, subt
 use crate::repo_policy::{
     CreationEffect, CreationRule, CreationScope, CreationSubject, MemberCreation, RepoPolicy,
 };
-use crate::rules::{Mode, PathFilter};
+use crate::rules::{Mode, POLICY_PATH, PathFilter};
 use crate::store::{LeaseRenewal, LockBase, MetadataStore, UploadReservation};
 use crate::sync::Locked;
 use crate::tag::Tag;
@@ -401,6 +402,60 @@ impl State {
             .or_default()
             .push(draft.record);
         self.set_head(repo, branch, id);
+    }
+
+    /// `PolicyChanged` or `LockHeld` when the guard no longer holds; checked once a write's own preconditions hold and
+    /// before it changes anything.
+    fn guard_holds(
+        &self,
+        repo: &RepoId,
+        branch: &str,
+        guard: &WriteGuard,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        if guard.stamp().is_some() {
+            let policy = RepoPath::from_stored(POLICY_PATH)?;
+            let at = |name: &str| {
+                let head = self
+                    .branches
+                    .get(repo)
+                    .and_then(|v| v.iter().find(|b| b.name == name))
+                    .and_then(|b| b.head)?;
+                self.pointers_at(repo, &head).get(&policy).copied()
+            };
+            let default = at(DEFAULT_BRANCH);
+            let branch = if branch == DEFAULT_BRANCH {
+                default
+            } else {
+                at(branch)
+            };
+            guard.check_stamp(PolicyStamp { default, branch })?;
+        }
+        if let Some(expected) = guard.review() {
+            let number = expected.pull.map(|p| p.number);
+            let actual = self.pulls.get(repo).map_or_else(
+                || crate::enforce::ReviewStamp {
+                    rule: crate::review::ReviewRule::default(),
+                    pull: number.map(|n| crate::enforce::PullReviews::of(n, &[])),
+                },
+                |d| d.reviews.stamp(number),
+            );
+            guard.check_review(actual)?;
+        }
+        for path in guard.lock_checked() {
+            if let Some(l) = self
+                .locks
+                .get(&(repo.clone(), path.clone()))
+                .filter(|l| live(l, now) && &l.owner != guard.writer())
+            {
+                return Err(PynError::LockHeld {
+                    path: path.clone(),
+                    owner: l.owner.clone(),
+                    expires_at: l.expires_at,
+                });
+            }
+        }
+        Ok(())
     }
 
     fn repo_locks(&self, repo: &RepoId) -> Vec<(Key, Lock)> {
@@ -1134,6 +1189,7 @@ impl MetadataStore for MemoryMetadataStore {
         now: DateTime<Utc>,
         cap: Option<StorageCap>,
         events: Option<LockEventBuilder<'_>>,
+        guard: &WriteGuard,
     ) -> Result<Vec<Revision>> {
         let Some(author) = items.first().map(|i| &i.revision.author) else {
             return Ok(Vec::new());
@@ -1142,6 +1198,7 @@ impl MetadataStore for MemoryMetadataStore {
         let held = st.repo_locks(repo);
         st.ensure_default_branch(repo, author, now);
         let head = st.branch(repo, branch)?.head;
+        st.guard_holds(repo, branch, guard, now)?;
         let parent = head.and_then(|h| st.commit_record(repo, &h).cloned());
         let at_branch = head.map_or_else(BTreeMap::new, |h| st.pointers_at(repo, &h));
         let draft = st.draft(repo, parent.as_ref(), &items)?;
@@ -1162,14 +1219,17 @@ impl MetadataStore for MemoryMetadataStore {
         now: DateTime<Utc>,
         cap: Option<StorageCap>,
         events: Option<LockEventBuilder<'_>>,
+        guard: &WriteGuard,
     ) -> Result<Vec<Revision>> {
         if commits.is_empty() {
             return Ok(Vec::new());
         }
         let mut st = self.state.locked();
+        let guarded = st.guard_holds(repo, branch, guard, now);
         let held = st.repo_locks(repo);
         let mut work = st.clone();
         let out = work.push(repo, branch, commits, pusher, now, cap.as_ref())?;
+        guarded?;
         if let Some(build) = events {
             self.outbox.queue(&work.consumed_drafts(held, build)?)?;
         }
@@ -1184,6 +1244,7 @@ impl MetadataStore for MemoryMetadataStore {
         merge: MergeWrite,
         now: DateTime<Utc>,
         cap: Option<StorageCap>,
+        guard: &WriteGuard,
     ) -> Result<MergeWritten> {
         let mut st = self.state.locked();
         let head = st.branch(repo, branch)?.head;
@@ -1193,6 +1254,7 @@ impl MetadataStore for MemoryMetadataStore {
         if st.commit_record(repo, &merge.other).is_none() {
             return Err(PynError::CommitNotFound(merge.other.to_string()));
         }
+        st.guard_holds(repo, branch, guard, now)?;
         let parent = st
             .commit_record(repo, &merge.expected_head)
             .cloned()
@@ -1244,6 +1306,8 @@ impl MetadataStore for MemoryMetadataStore {
         branch: &str,
         from: Option<&ObjectId>,
         to: &ObjectId,
+        now: DateTime<Utc>,
+        guard: &WriteGuard,
     ) -> Result<()> {
         let mut st = self.state.locked();
         if st.commit_record(repo, to).is_none() {
@@ -1252,6 +1316,7 @@ impl MetadataStore for MemoryMetadataStore {
         if st.branch(repo, branch)?.head.as_ref() != from {
             return Err(PynError::MergeStale(branch.to_string()));
         }
+        st.guard_holds(repo, branch, guard, now)?;
         if let Some(b) = st
             .branches
             .get_mut(repo)
