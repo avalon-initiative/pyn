@@ -32,7 +32,7 @@ The command-line client. You need it on every computer that works with a **PYN**
 | Linux, arm64 | `pyn-cli-<tag>-linux-arm64.tar.gz` |
 | macOS, Apple silicon | `pyn-cli-<tag>-macos-arm64.tar.gz` |
 | macOS, Intel | No build yet |
-| Windows | Coming ([#1440](https://github.com/avalon-initiative/pyn/issues/1440)); today, use WSL2 with Ubuntu and the Linux x86_64 build |
+| Windows | Coming ([#1440](https://github.com/avalon-initiative/pyn/issues/1440)) as a zip with a checksum: unzip it and add the folder to `PATH`. Today, use WSL2 with Ubuntu and the Linux x86_64 build |
 
 Each archive holds one folder, `pyn-cli-<tag>-<os>-<arch>/`, with the `pyn` binary and the `LICENSE`.
 [Install the `pyn` command](install-cli.md) covers installing, updating and removing it and pointing it at a server.

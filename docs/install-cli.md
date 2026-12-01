@@ -8,8 +8,8 @@ audience: user
 
 The `pyn` command is how you work with a **PYN** server from a terminal: clone, lock, commit and push. It runs on Linux
 (x86_64 and arm64) and on macOS with Apple silicon. Windows is coming
-([#1440](https://github.com/avalon-initiative/pyn/issues/1440)); until then, install the Linux build inside WSL2 with
-Ubuntu and follow the Linux steps there. There is no build for Intel Macs yet. The files themselves are listed on
+([#1440](https://github.com/avalon-initiative/pyn/issues/1440)) as a zip with a checksum that you unzip and add to your
+`PATH`; until then, install the Linux build inside WSL2 with Ubuntu and follow the Linux steps there. There is no build for Intel Macs yet. The files themselves are listed on
 [Downloads](downloads.md#the-pyn-command).
 
 ## With the installer
