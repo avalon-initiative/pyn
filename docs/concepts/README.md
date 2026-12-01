@@ -14,7 +14,8 @@ server hosts many, addressed as `owner/name`.
 1. **File content history.** Every path has immutable, numbered revisions (1, 2, 3, ...). A restore appends a new
    revision with old content; nothing is ever rewritten.
    Commits are named by hash. Numbered revisions remain for exclusive paths and for per-path history on a
-   pyn server home; a shared path is identified by its content.
+   pyn server home; a shared path is identified by its content (see [commit hashes and revision
+   numbers](commits.md#commit-hashes-and-revision-numbers)).
 2. **Collaboration policy.** Each path is `shared` (git-style: concurrent edits are allowed; merged by [`pyn merge`](merging.md), see [git compatibility](git-compatibility.md)) or
    `exclusive` (one editor at a time, enforced by the server). Policy is decided by [`pyn.toml`](pyn-toml.md) and is
    not a file-type classification: a text file can be exclusive and a binary can be shared.
