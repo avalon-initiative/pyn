@@ -4447,6 +4447,9 @@ fn show_repo(r: &api::RepoInfo) {
     let updated = r.updated_at.map_or_else(|| "-".to_string(), time::local);
     println!("updated      {updated}");
     println!("visibility   {visibility}");
+    if let Some(restriction) = &r.restriction {
+        println!("restricted   {}", freeze::restriction_line(restriction));
+    }
     if let Some(src) = &r.fork_of {
         println!("forked from  {}/{}", src.owner, src.name);
     }

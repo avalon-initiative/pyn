@@ -25,7 +25,7 @@ use tower::ServiceExt;
 
 const PASSWORD: &str = "correct horse battery";
 
-async fn server() -> Router {
+pub(crate) async fn server() -> Router {
     let clock = Arc::new(SystemClock);
     let objects = Arc::new(MemoryObjectStore::new());
     let audit = Arc::new(MemoryAuditStore::new());
@@ -69,30 +69,36 @@ async fn server() -> Router {
     })
 }
 
-struct Reply {
-    status: StatusCode,
-    body: Vec<u8>,
+pub(crate) struct Reply {
+    pub(crate) status: StatusCode,
+    pub(crate) body: Vec<u8>,
 }
 
 impl Reply {
-    fn json<T: serde::de::DeserializeOwned>(&self) -> T {
+    pub(crate) fn json<T: serde::de::DeserializeOwned>(&self) -> T {
         serde_json::from_slice(&self.body)
             .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&self.body)))
     }
 
-    fn code(&self) -> String {
+    pub(crate) fn code(&self) -> String {
         serde_json::from_slice::<api::ErrorBody>(&self.body)
             .map(|e| e.code)
             .unwrap_or_default()
     }
 
-    fn is(&self, status: StatusCode, code: &str) -> bool {
+    pub(crate) fn is(&self, status: StatusCode, code: &str) -> bool {
         self.status == status && self.code() == code
     }
 }
 
 /// `who` is a dev-header user name, or a bearer secret (`pyn_...` token or `pyns_...` service credential).
-async fn send(app: &Router, who: &str, method: &str, uri: &str, body: Option<Value>) -> Reply {
+pub(crate) async fn send(
+    app: &Router,
+    who: &str,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+) -> Reply {
     let builder = Request::builder()
         .method(method)
         .uri(uri)
@@ -108,7 +114,7 @@ async fn send(app: &Router, who: &str, method: &str, uri: &str, body: Option<Val
     }
 }
 
-async fn put(app: &Router, who: &str, uri: &str, bytes: &str) -> Reply {
+pub(crate) async fn put(app: &Router, who: &str, uri: &str, bytes: &str) -> Reply {
     let builder = Request::builder().method("PUT").uri(uri);
     let builder = builder.cred(&Cred::who(who));
     let r = app
@@ -130,7 +136,7 @@ async fn token_for(app: &Router, name: &str) -> String {
     r.json::<api::CreatedToken>().token
 }
 
-async fn service(app: &Router, name: &str, scopes: &[&str]) -> String {
+pub(crate) async fn service(app: &Router, name: &str, scopes: &[&str]) -> String {
     let r = send(
         app,
         "root",
@@ -165,11 +171,11 @@ async fn unfreeze(app: &Router, who: &str, owner: &str) -> Reply {
     .await
 }
 
-struct Case {
-    operation: &'static str,
-    method: &'static str,
-    uri: String,
-    body: Option<Value>,
+pub(crate) struct Case {
+    pub(crate) operation: &'static str,
+    pub(crate) method: &'static str,
+    pub(crate) uri: String,
+    pub(crate) body: Option<Value>,
 }
 
 fn case(operation: &'static str, method: &'static str, uri: String, body: Option<Value>) -> Case {
@@ -182,7 +188,7 @@ fn case(operation: &'static str, method: &'static str, uri: String, body: Option
 }
 
 /// Every write route that works on `owner`, with a body valid enough to reach the freeze check.
-fn write_cases(owner: &str, org: bool, content: &str) -> Vec<Case> {
+pub(crate) fn write_cases(owner: &str, org: bool, content: &str) -> Vec<Case> {
     let repo = format!("/v1/repos/{owner}/game");
     let mut cases = vec![
         case(
@@ -532,7 +538,7 @@ fn write_cases(owner: &str, org: bool, content: &str) -> Vec<Case> {
     cases
 }
 
-const UPLOADS: [&str; 2] = ["put_object", "put_chunk"];
+pub(crate) const UPLOADS: [&str; 2] = ["put_object", "put_chunk"];
 
 /// Operations that stay open under a freeze, and why.
 const EXEMPT: &[(&str, &str)] = &[
@@ -595,6 +601,8 @@ const EXEMPT: &[(&str, &str)] = &[
     ("end_access_session", "an operator action"),
     ("freeze_owner", "an operator action"),
     ("unfreeze_owner", "an operator action"),
+    ("restrict_repo", "an operator action"),
+    ("lift_repo_restriction", "an operator action"),
     ("create_webhook", "server-wide, not under an owner"),
     ("update_webhook", "server-wide, not under an owner"),
     ("delete_webhook", "server-wide, not under an owner"),
@@ -697,14 +705,14 @@ async fn every_write_operation_is_either_refused_under_a_freeze_or_listed_as_exe
     assert!(stale.is_empty(), "no such operation: {stale:?}");
 }
 
-struct Fixture {
-    app: Router,
-    alice: String,
-    bob: String,
-    content: String,
+pub(crate) struct Fixture {
+    pub(crate) app: Router,
+    pub(crate) alice: String,
+    pub(crate) bob: String,
+    pub(crate) content: String,
 }
 
-async fn fixture() -> Fixture {
+pub(crate) async fn fixture() -> Fixture {
     let app = server().await;
     let alice = token_for(&app, "alice").await;
     let bob = token_for(&app, "bob").await;
@@ -800,7 +808,7 @@ async fn fixture() -> Fixture {
     }
 }
 
-async fn repo_state(app: &Router, who: &str, owner: &str) -> Vec<Value> {
+pub(crate) async fn repo_state(app: &Router, who: &str, owner: &str) -> Vec<Value> {
     let mut seen = Vec::new();
     for uri in [
         format!("/v1/repos/{owner}/game"),

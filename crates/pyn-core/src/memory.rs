@@ -2428,6 +2428,9 @@ impl MetadataStore for MemoryMetadataStore {
         if let Some(icon) = update.icon {
             repo.about.icon = icon;
         }
+        if let Some(restriction) = update.restriction {
+            repo.restriction = restriction;
+        }
         if st.repos.values().any(|r| {
             &r.id != id && r.owner == repo.owner && r.name.eq_ignore_ascii_case(&repo.name)
         }) {

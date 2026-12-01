@@ -324,6 +324,11 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`admin freeze`](admin.md#pyn-admin-freeze) | `pyn admin freeze --reason <REASON> <OWNER>` | Freeze a user or organization: it keeps every byte and stays readable, but every write under it is refused. |
 | [`admin unfreeze`](admin.md#pyn-admin-unfreeze) | `pyn admin unfreeze <OWNER>` | Lift a freeze. |
 | [`admin frozen`](admin.md#pyn-admin-frozen) | `pyn admin frozen <OWNER>` | Show whether a user or organization is frozen. |
+| [`admin repo`](admin.md#pyn-admin-repo) | `pyn admin repo <COMMAND>` | Disable one repository or make it read-only, with a reason its readers see; undo it the same way. |
+| [`admin repo disable`](admin.md#pyn-admin-repo-disable) | `pyn admin repo disable --reason <REASON> <REPO>` | Refuse every read and write of the repository; it keeps every byte. |
+| [`admin repo read-only`](admin.md#pyn-admin-repo-read-only) | `pyn admin repo read-only --reason <REASON> <REPO>` | Refuse every write of the repository; reads and releasing locks continue. |
+| [`admin repo enable`](admin.md#pyn-admin-repo-enable) | `pyn admin repo enable <REPO>` | Lift a restriction. |
+| [`admin repo restriction`](admin.md#pyn-admin-repo-restriction) | `pyn admin repo restriction <REPO>` | Show whether the repository is restricted. |
 | [`admin limits`](admin.md#pyn-admin-limits) | `pyn admin limits <COMMAND>` | Optional per-owner limits on repositories, members and stored content. |
 | [`admin limits list`](admin.md#pyn-admin-limits-list) | `pyn admin limits list` | List the owners that have limits of their own, and the server default when one is set. |
 | [`admin limits show`](admin.md#pyn-admin-limits-show) | `pyn admin limits show <OWNER>` | Show one owner's limits and where each comes from. |

@@ -98,3 +98,66 @@ fn a_freeze_needs_a_reason() {
     );
     assert!(blank.contains("invalid_request"), "{blank}");
 }
+
+#[test]
+fn an_administrator_makes_one_repository_read_only_then_disables_and_enables_it() {
+    let (env, home) = set_up();
+    sign_in(&env, &home, "alice");
+    env.ok(&home, "-", &["repo", "create", "game", "--no-policy"]);
+    env.ok(&home, "-", &["repo", "create", "tools", "--no-policy"]);
+    env.ok(&home, "-", &["logout"]);
+
+    let out = env.ok(
+        &home,
+        "root",
+        &[
+            "admin",
+            "repo",
+            "read-only",
+            "alice/game",
+            "--reason",
+            "copyright notice",
+        ],
+    );
+    assert!(out.contains("alice/game is read-only since"), "{out}");
+    sign_in(&env, &home, "alice");
+    let refused = env.fails(&home, "-", &["repo", "visibility", "alice/game", "public"]);
+    assert!(refused.contains("repo_read_only"), "{refused}");
+    assert!(refused.contains("copyright notice"), "{refused}");
+    let shown = env.ok(&home, "-", &["repo", "show", "alice/game"]);
+    assert!(shown.contains("read-only since"), "{shown}");
+    env.ok(&home, "-", &["repo", "visibility", "alice/tools", "public"]);
+    let denied = env.fails(&home, "-", &["admin", "repo", "enable", "alice/game"]);
+    assert!(denied.contains("server_admin_required"), "{denied}");
+    env.ok(&home, "-", &["logout"]);
+
+    let out = env.ok(
+        &home,
+        "root",
+        &[
+            "admin",
+            "repo",
+            "disable",
+            "alice/game",
+            "--reason",
+            "policy report",
+        ],
+    );
+    assert!(out.contains("alice/game is disabled since"), "{out}");
+    sign_in(&env, &home, "alice");
+    let refused = env.fails(&home, "-", &["repo", "show", "alice/game"]);
+    assert!(refused.contains("repo_disabled"), "{refused}");
+    assert!(refused.contains("policy report"), "{refused}");
+    env.ok(&home, "-", &["logout"]);
+
+    let shown = env.ok(
+        &home,
+        "root",
+        &["admin", "repo", "restriction", "alice/game"],
+    );
+    assert!(shown.contains("policy report"), "{shown}");
+    let out = env.ok(&home, "root", &["admin", "repo", "enable", "alice/game"]);
+    assert!(out.contains("alice/game is not restricted"), "{out}");
+    sign_in(&env, &home, "alice");
+    env.ok(&home, "-", &["repo", "visibility", "alice/game", "public"]);
+}

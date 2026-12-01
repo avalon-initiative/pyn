@@ -16,9 +16,10 @@ use pyn_core::{
     FolderUsage, ForkCopy, ForkLimits, HeadCounts, HistoryBy, HistoryCursor, HistoryScan,
     LeaseRenewal, LfsObject, Lock, LockBase, LockChange, LockEventBuilder, MetadataStore, Mode,
     ObjectId, PathFilter, PathUsage, Person, PushedCommit, PynError, REPO_ALGORITHM, RepoAbout,
-    RepoBreakdown, RepoId, RepoLink, RepoPath, RepoRecord, RepoSettings, RepoUpdate, RepoUsage,
-    Result, Revision, RevisionHash, RevisionId, StorageCap, Tag, TusCancel, TusClaim, TusSession,
-    UploadReservation, Usage, UserId, Visibility, subtree_ids,
+    RepoBreakdown, RepoId, RepoLink, RepoPath, RepoRecord, RepoRestriction, RepoSettings,
+    RepoUpdate, RepoUsage, RestrictionMode, Result, Revision, RevisionHash, RevisionId, StorageCap,
+    Tag, TusCancel, TusClaim, TusSession, UploadReservation, Usage, UserId, Visibility,
+    subtree_ids,
 };
 use sqlx::migrate::MigrateDatabase;
 use sqlx::postgres::{PgPoolOptions, PgRow};
@@ -309,6 +310,14 @@ fn repo_from(row: &PgRow) -> Result<RepoRecord> {
             icon: profile::image_of(row, "icon")?,
         },
         fork_of: row.get::<Option<String>, _>("fork_of").map(RepoId::new),
+        restriction: match row.get::<Option<String>, _>("restriction") {
+            Some(mode) => Some(RepoRestriction {
+                mode: RestrictionMode::from_str(&mode)?,
+                reason: row.get("restriction_reason"),
+                at: row.get("restricted_at"),
+            }),
+            None => None,
+        },
     })
 }
 
@@ -3562,6 +3571,7 @@ impl MetadataStore for PgMetadataStore {
             .await?
             .ok_or_else(|| PynError::RepoNotFound(id.to_string()))?;
         let icon = update.icon.as_ref().and_then(Option::as_ref);
+        let restriction = update.restriction.as_ref().and_then(Option::as_ref);
         let mut tx = self.pool.begin().await.map_err(db)?;
         let updated = sqlx::query(
             "UPDATE repositories SET name = COALESCE($2, name), visibility = COALESCE($3, visibility),
@@ -3575,7 +3585,10 @@ impl MetadataStore for PgMetadataStore {
                  topics = CASE WHEN $13 THEN $14::text[] ELSE topics END,
                  icon_content = CASE WHEN $16 THEN $17 ELSE icon_content END,
                  icon_type = CASE WHEN $16 THEN $18 ELSE icon_type END,
-                 icon_size = CASE WHEN $16 THEN $19 ELSE icon_size END
+                 icon_size = CASE WHEN $16 THEN $19 ELSE icon_size END,
+                 restriction = CASE WHEN $21 THEN $22 ELSE restriction END,
+                 restriction_reason = CASE WHEN $21 THEN $23 ELSE restriction_reason END,
+                 restricted_at = CASE WHEN $21 THEN $24 ELSE restricted_at END
              WHERE id = $1
              RETURNING *",
         )
@@ -3599,6 +3612,10 @@ impl MetadataStore for PgMetadataStore {
         .bind(icon.map(|i| i.kind.media_type()))
         .bind(icon.map(|i| column(i.size, "icon size")).transpose()?)
         .bind(link_urls(update.links.as_deref().unwrap_or_default()))
+        .bind(update.restriction.is_some())
+        .bind(restriction.map(|r| r.mode.as_str()))
+        .bind(restriction.map(|r| r.reason.as_str()))
+        .bind(restriction.map(|r| r.at))
         .fetch_optional(&mut *tx)
         .await;
         match updated {
@@ -3786,7 +3803,7 @@ mod tests {
             .await
             .unwrap();
         sqlx::query(
-            "DELETE FROM _sqlx_migrations WHERE version IN (8, 11, 42, 46, 72, 73, 74, 75, 82)",
+            "DELETE FROM _sqlx_migrations WHERE version IN (8, 11, 42, 46, 72, 73, 74, 75, 82, 85)",
         )
         .execute(&store.pool)
         .await

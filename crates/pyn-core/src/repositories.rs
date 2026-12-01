@@ -116,6 +116,7 @@ fn absent_record(owner: &str, name: &str) -> RepoRecord {
         created_at: chrono::DateTime::<chrono::Utc>::default(),
         about: Default::default(),
         fork_of: None,
+        restriction: None,
     }
 }
 
@@ -427,6 +428,7 @@ impl Repositories {
         };
         match (record, principal) {
             (Some(record), Some(principal)) => {
+                record.ensure_readable()?;
                 let service = self.service_for(&record).await?;
                 Ok((OpenRepo { record, service }, principal))
             }
@@ -644,6 +646,7 @@ impl Repositories {
             created_at: self.clock.now(),
             about: about.validated()?,
             fork_of: None,
+            restriction: None,
         };
         let max_repos = self.access.effective_limits(owner).await?.repositories;
         let owner_id = self.access.account_id(owner).await?;
@@ -971,6 +974,7 @@ impl Repositories {
         mut update: RepoUpdate,
     ) -> Result<RepoRecord> {
         self.require_owner_admin(actor, record).await?;
+        record.ensure_writable()?;
         self.access.ensure_owner_writable(&record.owner).await?;
         if let Some(name) = &update.name {
             update.name = Some(repo::validate_name(name)?);
@@ -1052,7 +1056,8 @@ impl Repositories {
                 PynError::NotNamespaceOwner(_)
                 | PynError::NotOrgOwner(_)
                 | PynError::Forbidden(_)
-                | PynError::OwnerFrozen { .. },
+                | PynError::OwnerFrozen { .. }
+                | PynError::RepoReadOnly { .. },
             ) => Ok(false),
             Err(e) => Err(e),
         }
@@ -1060,6 +1065,7 @@ impl Repositories {
 
     async fn require_deletable(&self, actor: &Identity, record: &RepoRecord) -> Result<()> {
         self.require_owner_admin(actor, record).await?;
+        record.ensure_writable()?;
         self.access.ensure_owner_writable(&record.owner).await
     }
 

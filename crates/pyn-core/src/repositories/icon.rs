@@ -14,6 +14,7 @@ impl Repositories {
         bytes: Option<Vec<u8>>,
     ) -> Result<RepoRecord> {
         self.require_owner_admin(actor, record).await?;
+        record.ensure_writable()?;
         self.access.ensure_owner_writable(&record.owner).await?;
         let icon = match bytes {
             Some(bytes) => Some(store_image(self.objects.as_ref(), bytes, "icon").await?),

@@ -24,7 +24,7 @@ impl AccessService {
     ) -> Result<Option<Role>> {
         actor.require(Permission::ManageUsers)?;
         let (org, _) = self.repo_org(repo).await?;
-        self.ensure_owner_writable(&org).await?;
+        self.ensure_repo_writable(repo).await?;
         if let Some(role) = role {
             self.require_can_grant(actor, repo, role).await?;
         }

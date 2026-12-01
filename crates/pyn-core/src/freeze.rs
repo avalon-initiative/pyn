@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 
 use crate::sync::Locked;
-use crate::{PynError, Result, UserId};
+use crate::{PynError, RepoId, Result, UserId};
 
 /// The longest reason a freeze records, in bytes.
 pub const FREEZE_REASON_BYTES: usize = 512;
@@ -16,6 +16,11 @@ pub const FREEZE_REASON_BYTES: usize = 512;
 pub trait OwnerWrites: Send + Sync {
     /// `OwnerFrozen` when `owner` is frozen.
     async fn ensure_writable(&self, owner: &UserId) -> Result<()>;
+
+    /// `RepoDisabled` or `RepoReadOnly` while an administrator restricts `repo`.
+    async fn ensure_repo_unrestricted(&self, _repo: &RepoId) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Keeps frozen owners in memory, for tests.

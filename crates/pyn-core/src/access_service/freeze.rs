@@ -46,13 +46,16 @@ impl AccessService {
         }
     }
 
-    /// Like `ensure_owner_writable`, for the owner of `repo`.
+    /// Like `ensure_owner_writable`, for the owner of `repo`, and refused while an administrator restricts `repo`.
     pub(crate) async fn ensure_repo_writable(&self, repo: &RepoId) -> Result<()> {
         let Some(registry) = &self.registry else {
             return Ok(());
         };
         match registry.get_repo(repo).await? {
-            Some(record) => self.ensure_owner_writable(&record.owner).await,
+            Some(record) => {
+                record.ensure_writable()?;
+                self.ensure_owner_writable(&record.owner).await
+            }
             None => Ok(()),
         }
     }
@@ -178,5 +181,15 @@ impl AccessService {
 impl OwnerWrites for AccessService {
     async fn ensure_writable(&self, owner: &UserId) -> Result<()> {
         self.ensure_owner_writable(owner).await
+    }
+
+    async fn ensure_repo_unrestricted(&self, repo: &RepoId) -> Result<()> {
+        let Some(registry) = &self.registry else {
+            return Ok(());
+        };
+        match registry.get_repo(repo).await? {
+            Some(record) => record.ensure_writable(),
+            None => Ok(()),
+        }
     }
 }
