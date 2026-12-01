@@ -19,6 +19,14 @@ pub(super) struct ReviewData {
 }
 
 impl ReviewData {
+    /// The review state a write's guard compares: the rule, and pull request `pull`'s review counts.
+    pub(super) fn stamp(&self, pull: Option<u64>) -> crate::enforce::ReviewStamp {
+        crate::enforce::ReviewStamp {
+            rule: self.rule,
+            pull: pull.map(|n| crate::enforce::PullReviews::of(n, &self.reviews)),
+        }
+    }
+
     fn next(&mut self) -> u64 {
         self.next_id += 1;
         self.next_id

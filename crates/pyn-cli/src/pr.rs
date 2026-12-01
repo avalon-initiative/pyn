@@ -67,9 +67,6 @@ pub enum PrCommand {
         /// The merge commit's message.
         #[arg(short, long)]
         message: Option<String>,
-        /// Merge over locks other people hold on the changed paths (needs `force_unlock`) without asking; the locks stay.
-        #[arg(long)]
-        over_locks: bool,
     },
     /// Mark a draft ready for review, or turn a pull request back into a draft with `--undo`.
     Ready {
@@ -375,7 +372,7 @@ fn caller(api: &Api) -> Option<api::Me> {
     api.send(api.get(&route)).ok()?.json().ok()
 }
 
-fn may_merge_over_locks(me: Option<&api::Me>) -> bool {
+fn may_force_unlock(me: Option<&api::Me>) -> bool {
     me.is_some_and(|m| m.permissions.iter().any(|p| p == "force_unlock"))
 }
 
@@ -397,9 +394,9 @@ fn lock_section<'a>(
             "locked by you on changed paths (does not block the merge):",
             locks.iter().collect(),
         )
-    } else if may_merge_over_locks(me) {
+    } else if may_force_unlock(me) {
         (
-            "locked by others on changed paths (you may merge over them; the locks stay):",
+            "locked by others on changed paths blocks the merge (you may remove them first with `pyn unlock --force`):",
             others,
         )
     } else {
@@ -416,32 +413,6 @@ fn lock_table(locks: &[&api::Lock]) -> String {
         .map(|l| vec![l.holder().to_string(), l.until(), l.path.clone()])
         .collect();
     table::render(&["HOLDER", "EXPIRES", "PATH"], &rows)
-}
-
-/// Before merging over other people's locks: asks in a terminal, and needs `--over-locks` otherwise.
-fn confirm_over_locks(api: &Api, number: u64, over_locks: bool) -> Result<()> {
-    let p: api::PullRequest = api.send(api.get(&pull_route(api, number, "")?))?.json()?;
-    let me = caller(api);
-    let others = held_by_others(&p.locks, me.as_ref());
-    if over_locks || others.is_empty() || !may_merge_over_locks(me.as_ref()) {
-        return Ok(());
-    }
-    let mut err = std::io::stderr();
-    writeln!(
-        err,
-        "others hold locks on paths #{number} changes; merging lands it under them and the locks stay:\n{}",
-        lock_table(&others)
-    )?;
-    if crate::interactive()
-        && ask(
-            "Merge over these locks? [y/N] ",
-            &mut std::io::stdin().lock(),
-            &mut err,
-        )?
-    {
-        return Ok(());
-    }
-    bail!("not merged; to merge over the locks, run `pyn pr merge {number} --over-locks`")
 }
 
 pub(crate) fn ask(question: &str, input: &mut impl BufRead, out: &mut impl Write) -> Result<bool> {
@@ -643,9 +614,7 @@ pub fn pr_command(backend: &dyn Backend, cmd: PrCommand) -> Result<()> {
             no_ff,
             ff_only,
             message,
-            over_locks,
         } => {
-            confirm_over_locks(api, number, over_locks)?;
             let req = api::MergePullRequest {
                 fast_forward: if no_ff {
                     Some(api::MergeFastForward::Never)
@@ -919,14 +888,14 @@ mod tests {
     }
 
     #[test]
-    fn others_locks_block_the_merge_unless_the_caller_may_force_unlocks() {
+    fn others_locks_block_the_merge_and_a_force_unlock_holder_is_told_how_to_remove_them() {
         let theirs = [lock("bob"), lock("alice")];
         let (header, rows) = lock_section(&theirs, Some(&me(&["read", "checkin"])));
         assert!(header.contains("blocks the merge"), "{header}");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].owner.as_deref(), Some("bob"));
         let (header, _) = lock_section(&theirs, Some(&me(&["checkin", "force_unlock"])));
-        assert!(header.contains("you may merge over them"), "{header}");
+        assert!(header.contains("pyn unlock --force"), "{header}");
         let (header, _) = lock_section(&theirs, None);
         assert!(header.contains("blocks the merge"), "signed out: {header}");
         let (header, rows) = lock_section(&theirs[1..], Some(&me(&["checkin"])));
@@ -935,7 +904,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_yes_confirms_a_merge_over_locks() {
+    fn only_a_yes_confirms() {
         for (answer, yes) in [
             ("y\n", true),
             ("YES\n", true),

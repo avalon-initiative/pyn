@@ -4,6 +4,7 @@ mod archive;
 mod branch_status;
 mod compare;
 mod diff;
+mod enforce;
 mod fetch;
 mod lfs;
 mod lfs_tus;
@@ -43,6 +44,8 @@ pub use push::{PushObjects, Pushed};
 pub use reviews::{LineComment, ReviewBlock, ReviewStatus, SubmitReview, ThreadView, Verdict};
 pub use verify::VERIFY_BUDGET;
 
+use enforce::Admission;
+
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -55,6 +58,7 @@ use crate::audit::{
 };
 use crate::branch::{Branch, DEFAULT_BRANCH, conflicts, validate_branch_name};
 use crate::clock::Clock;
+use crate::enforce::WritePath;
 use crate::error::{PynError, Result};
 use crate::freeze::OwnerWrites;
 use crate::history::{
@@ -100,6 +104,15 @@ fn check_file_mode(mode: FileMode) -> Result<()> {
             other.as_str()
         ))),
     }
+}
+
+/// The exclusive paths among `paths`, which the lock rule checks.
+fn exclusive_of<'a>(paths: impl IntoIterator<Item = (&'a RepoPath, Mode)>) -> Vec<RepoPath> {
+    paths
+        .into_iter()
+        .filter(|(_, m)| *m == Mode::Exclusive)
+        .map(|(p, _)| p.clone())
+        .collect()
 }
 
 fn changeset_id() -> Result<String> {
@@ -273,6 +286,8 @@ pub struct RepoService {
     limit_events: (UserId, AccountId, Arc<dyn crate::LimitEvents>),
     unreferenced_cap: u64,
     merge_slots: Arc<tokio::sync::Semaphore>,
+    #[cfg(any(feature = "test-support", feature = "contract"))]
+    interleave: enforce::Interleave,
 }
 
 impl RepoService {
@@ -310,6 +325,8 @@ impl RepoService {
             merge_slots: Arc::new(tokio::sync::Semaphore::new(
                 crate::merge::default_concurrent_merges(),
             )),
+            #[cfg(any(feature = "test-support", feature = "contract"))]
+            interleave: std::sync::Mutex::new(None),
         }
     }
 
@@ -414,6 +431,10 @@ impl RepoService {
 
     fn rules(&self) -> Arc<Rules> {
         self.applied.read_locked().rules.clone()
+    }
+
+    fn applied_revision(&self) -> Option<RevisionId> {
+        self.applied.read_locked().revision
     }
 
     pub fn mode_for(&self, path: &RepoPath) -> Mode {
@@ -747,20 +768,39 @@ impl RepoService {
                 size,
                 changeset: None,
             };
+            let guard = self
+                .admit(
+                    who,
+                    Admission {
+                        path: WritePath::Conversion,
+                        branch: DEFAULT_BRANCH,
+                        stamp: None,
+                        present: Vec::new(),
+                        exclusive: Vec::new(),
+                        pull: None,
+                    },
+                )
+                .await?;
+            let item = ChangesetItem {
+                revision,
+                expected_head: Some(current.id),
+                lock_holder: None,
+            };
             match self
                 .meta
-                .commit_revision_capped(
+                .commit_changeset_on_with_events(
                     &self.repo,
-                    revision,
-                    Some(current.id),
-                    None,
+                    DEFAULT_BRANCH,
+                    vec![item],
                     self.clock.now(),
                     None,
+                    None,
+                    &guard,
                 )
                 .await
             {
                 Err(PynError::StaleBase { .. }) => continue,
-                other => return other.map(Some),
+                other => return other.map(|mut revs| Some(revs.remove(0))),
             }
         }
         Err(PynError::InvalidRequest(format!(
@@ -1195,8 +1235,10 @@ impl RepoService {
     /// Appends the revision on `branch` under the rules in force; a policy revision is validated first and, on the
     /// default branch, applied once recorded. The first policy revision is the owner's bootstrap: no lock, and the mode
     /// it declares for itself applies.
+    #[allow(clippy::too_many_arguments)]
     async fn commit(
         &self,
+        via: WritePath,
         branch: &str,
         who: &Principal,
         path: &RepoPath,
@@ -1220,9 +1262,10 @@ impl RepoService {
         let bootstrap = policy && on_default && base.is_none();
         self.head(path).await?;
         let base = self.effective_base(branch, path, base).await?;
+        let (rules, stamp) = self.judge(branch).await?;
         let mode = match &parsed {
             Some(new) if bootstrap => new.mode_for(path),
-            _ => self.rules_on(branch).await?.mode_for(path),
+            _ => rules.mode_for(path),
         };
         let lock_holder = (mode == Mode::Exclusive && !bootstrap).then_some(&who.user);
         let now = self.clock.now();
@@ -1251,6 +1294,19 @@ impl RepoService {
             expected_head: base,
             lock_holder: lock_holder.cloned(),
         };
+        let guard = self
+            .admit(
+                who,
+                Admission {
+                    path: via,
+                    branch,
+                    stamp: Some(stamp),
+                    present: vec![path.clone()],
+                    exclusive: exclusive_of([(path, mode)]),
+                    pull: None,
+                },
+            )
+            .await?;
         let events = self.lock_events(Some(who.into()), None).await;
         let mut revs = self
             .limit_result(
@@ -1262,6 +1318,7 @@ impl RepoService {
                         now,
                         cap,
                         events.as_deref(),
+                        &guard,
                     )
                     .await,
             )
@@ -1343,6 +1400,7 @@ impl RepoService {
         self.referenced_size(&content).await?;
         let recorded = self
             .commit(
+                WritePath::Checkin,
                 branch,
                 who,
                 path,
@@ -1436,7 +1494,7 @@ impl RepoService {
         let now = self.clock.now();
         let changeset = changeset_id()?;
         let cap = self.storage_cap().await?;
-        let rules = self.rules_on(branch).await?;
+        let (rules, stamp) = self.judge(branch).await?;
         let mut items = Vec::with_capacity(entries.len() + deletions.len());
         for e in entries {
             let size = self.referenced_size(&e.content).await?;
@@ -1499,6 +1557,25 @@ impl RepoService {
                 lock_holder: (mode == Mode::Exclusive).then(|| who.user.clone()),
             });
         }
+        let guard = self
+            .admit(
+                who,
+                Admission {
+                    path: WritePath::Changeset,
+                    branch,
+                    stamp: Some(stamp),
+                    present: items
+                        .iter()
+                        .filter(|i| !i.revision.deleted)
+                        .map(|i| i.revision.path.clone())
+                        .collect(),
+                    exclusive: exclusive_of(
+                        items.iter().map(|i| (&i.revision.path, i.revision.mode)),
+                    ),
+                    pull: None,
+                },
+            )
+            .await?;
         let events = self.lock_events(Some(who.into()), None).await;
         let revs = self
             .limit_result(
@@ -1510,6 +1587,7 @@ impl RepoService {
                         now,
                         cap,
                         events.as_deref(),
+                        &guard,
                     )
                     .await,
             )
@@ -1633,6 +1711,7 @@ impl RepoService {
         let message = message.unwrap_or_else(|| format!("Restore r{source}"));
         let recorded = self
             .commit(
+                WritePath::Restore,
                 branch,
                 who,
                 path,
