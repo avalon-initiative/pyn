@@ -442,6 +442,16 @@ pub fn refresh<R: Remote + ?Sized>(remote: &R, ws: &Workspace) -> Result<()> {
     store.store_checked_out(ws, &ws.load_state()?)
 }
 
+/// `refresh` right after a fetch that brought the server branch's head and moved its refs: only the checked-out
+/// content is stored, without listing the server's commits again.
+pub fn refresh_fetched(ws: &Workspace) -> Result<()> {
+    if !ws.settings().local_store_on() {
+        return Ok(());
+    }
+    let branch = branch::name(Some(ws));
+    LocalStore::open_or_create(ws, &branch)?.store_checked_out(ws, &ws.load_state()?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

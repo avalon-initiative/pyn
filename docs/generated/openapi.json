@@ -10060,7 +10060,7 @@
         "tags": [
           "pack_api"
         ],
-        "summary": "The negotiation of `/fetch` answered with one pack: the branch heads, then every missing commit after its trees,\nthen the blobs at or under 1 MiB of `blobs_at` that `blobs_since` lacks.",
+        "summary": "The negotiation of `/fetch` answered with one pack: the branch heads (and with `files` the files of `blobs_at`), then\nevery missing commit after its trees, then the blobs at or under 1 MiB of `blobs_at` that `blobs_since` lacks.",
         "operationId": "fetch_packed",
         "parameters": [
           {
@@ -10094,7 +10094,7 @@
         },
         "responses": {
           "200": {
-            "description": "a pack (docs/concepts/commits.md#packed-transfer): a meta frame holding a PackedFetchMeta, tree and commit frames parents first, then blob frames",
+            "description": "a pack (docs/concepts/commits.md#packed-transfer): a meta frame holding a PackedFetchMeta, with `files` meta frames holding PackedFetchFiles, tree and commit frames parents first, then blob frames",
             "content": {
               "application/x-pyn-pack": {
                 "schema": {
@@ -11984,6 +11984,107 @@
           },
           "400": {
             "description": "invalid_request for a malformed hash or more than 10000 hashes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "repo_scoped:contents:write"
+      }
+    },
+    "/v1/repos/{owner}/{name}/objects/packed": {
+      "post": {
+        "tags": [
+          "pack_api"
+        ],
+        "summary": "Stores the blobs, chunks and assemblies of a pack as they arrive, as `PUT .../objects` would: the part of a\npush that does not fit the request size a client keeps to.",
+        "operationId": "store_packed",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "a pack (docs/concepts/commits.md#packed-transfer) of blob, chunk and assemble frames",
+          "content": {
+            "application/x-pyn-pack": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "every object of the pack is stored"
+          },
+          "400": {
+            "description": "invalid_request for a body that is not a pack, a cut-short or malformed one, or a frame other than blob, chunk or assemble; push_invalid for a frame that does not hash to its id or an assembly that does not give its id; object_missing for a chunk an assembly lacks",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden without the checkin permission",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "storage_limit_reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "object_too_large for a frame over 16 MiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "uploads_busy: too many uploads by this user or on the server; Retry-After says how many seconds to wait",
             "content": {
               "application/json": {
                 "schema": {
@@ -14202,6 +14303,15 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "revisions",
+            "in": "query",
+            "description": "`all` (the default) lists every revision made in `revisions`; `paths` lists each changed path at its last revision in `paths`, with `counts`",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PushRevisions"
             }
           }
         ],
@@ -22105,6 +22215,22 @@
           }
         }
       },
+      "PackedFetchFiles": {
+        "type": "object",
+        "description": "A meta frame after the first of a packed fetch: the next files of `blobs_at`, by path.",
+        "required": [
+          "files"
+        ],
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileEntry"
+            },
+            "description": "Each path with its revision, mode and file mode at `blobs_at`, and its live lock."
+          }
+        }
+      },
       "PackedFetchMeta": {
         "type": "object",
         "description": "The JSON of the first frame of a packed fetch.",
@@ -22118,6 +22244,15 @@
               "null"
             ],
             "description": "The commit `blobs_at` named; null without one."
+          },
+          "files": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "With `files`: how many file entries the `PackedFetchFiles` frames after this one hold; absent when the\nserver does not list them.",
+            "minimum": 0
           },
           "refs": {
             "type": "array",
@@ -22152,6 +22287,10 @@
               "type": "string"
             },
             "description": "The branches to fetch; every branch if empty."
+          },
+          "files": {
+            "type": "boolean",
+            "description": "With `blobs_at`: also list every file of that commit, as `/files` would, in meta frames after the first."
           },
           "haves": {
             "type": "array",
@@ -23708,6 +23847,27 @@
           }
         }
       },
+      "PushCounts": {
+        "type": "object",
+        "required": [
+          "commits",
+          "revisions"
+        ],
+        "properties": {
+          "commits": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Commits the push added to the branch.",
+            "minimum": 0
+          },
+          "revisions": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Revisions the commits made, deletions included.",
+            "minimum": 0
+          }
+        }
+      },
       "PushObject": {
         "type": "object",
         "description": "One git object of a push: its id and its body (the bytes after git's `<kind> <length>` header), base64.",
@@ -23766,6 +23926,17 @@
           "branch": {
             "type": "string"
           },
+          "counts": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PushCounts",
+                "description": "With `revisions=paths`: what the push made. Omitted otherwise."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "created": {
             "type": "boolean",
             "description": "The push created the branch; omitted when it already existed."
@@ -23773,6 +23944,13 @@
           "head": {
             "type": "string",
             "description": "The branch's head commit after the push."
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PushedPath"
+            },
+            "description": "With `revisions=paths`: each path the push changed, at its last revision in the push, by path; `revisions` is\nthen empty. Omitted otherwise."
           },
           "released_locks": {
             "type": "array",
@@ -23794,6 +23972,41 @@
               "$ref": "#/components/schemas/StrandedVersion"
             },
             "description": "Shared versions on other branches that a policy file in the push stranded; omitted when there are none."
+          }
+        }
+      },
+      "PushRevisions": {
+        "type": "string",
+        "description": "What a push answer lists of the revisions it made.",
+        "enum": [
+          "all",
+          "paths"
+        ]
+      },
+      "PushedPath": {
+        "type": "object",
+        "description": "A path a push changed, at the last revision the push made of it.",
+        "required": [
+          "path",
+          "revision",
+          "mode"
+        ],
+        "properties": {
+          "deleted": {
+            "type": "boolean",
+            "description": "The revision removes the path from the branch."
+          },
+          "mode": {
+            "$ref": "#/components/schemas/Mode",
+            "description": "The mode the path's last revision was made under."
+          },
+          "path": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },

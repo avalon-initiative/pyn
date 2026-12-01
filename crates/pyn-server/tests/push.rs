@@ -1783,6 +1783,179 @@ async fn a_packed_fetch_sends_trees_before_commits_and_the_blobs_a_client_lacks(
 }
 
 #[tokio::test]
+async fn a_pack_of_objects_stores_its_blobs_for_a_later_push() {
+    let w = world().await;
+    let uri = "/v1/repos/alice/game/objects/packed";
+    let r = send_bytes(&w, &w.bob, uri, packed(&["alpha", "beta"], &[])).await;
+    assert_eq!(
+        r.status,
+        StatusCode::NO_CONTENT,
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    let first = build(
+        &BTreeMap::from([
+            ("Source/a.txt", blob_id(b"alpha")),
+            ("Docs/b.txt", blob_id(b"beta")),
+        ]),
+        None,
+        "first",
+        1,
+    );
+    let r = push(&w, &w.bob, push_body(&[&first])).await;
+    assert_eq!(r.status, StatusCode::OK, "the blobs need no other upload");
+
+    let second = build(
+        &BTreeMap::from([("Source/a.txt", blob_id(b"gamma"))]),
+        Some(first.id),
+        "second",
+        2,
+    );
+    let r = send_bytes(&w, &w.bob, uri, packed(&["gamma"], &[&second])).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::BAD_REQUEST, "invalid_request")
+    );
+    let r = send_bytes(&w, &w.rita, uri, packed(&["gamma"], &[])).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let whole = pack(|p| {
+        p.object(pyn_pack::FrameKind::Blob, b"delta").unwrap();
+    });
+    let mut cut = whole.clone();
+    cut.truncate(whole.len() - 1);
+    let r = send_bytes(&w, &w.bob, uri, cut).await;
+    assert_eq!(r.code(), "invalid_request", "a pack cut short is refused");
+}
+
+/// The file entries of the meta frames after the first.
+fn listed(all: &[pyn_pack::Frame]) -> Vec<api::FileEntry> {
+    all.iter()
+        .filter(|f| f.kind == pyn_pack::FrameKind::Meta)
+        .flat_map(|f| {
+            serde_json::from_slice::<api::PackedFetchFiles>(&f.body)
+                .unwrap()
+                .files
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_packed_fetch_lists_the_files_of_blobs_at_when_asked() {
+    let w = world().await;
+    let (first, second) = two_commits(&w).await;
+    assert_eq!(
+        lock(&w, &w.bob, "Content/x.umap", json!(null)).await,
+        StatusCode::OK
+    );
+    let r = send(
+        &w.app,
+        "GET",
+        "/v1/repos/alice/game/files",
+        &w.rita,
+        None,
+        None,
+    )
+    .await;
+    let page: api::FilePage = r.json();
+    assert!(page.entries.iter().any(|e| e.lock.is_some()));
+
+    let (meta, all) =
+        frames(&fetch_packed(&w, &w.rita, json!({"blobs_at": "main", "files": true})).await);
+    assert_eq!(meta.blobs_at, Some(second.id.to_hex()));
+    assert_eq!(meta.files, Some(page.entries.len() as u64));
+    assert_eq!(listed(&all), page.entries);
+    let first_other = all.iter().position(|f| f.kind != pyn_pack::FrameKind::Meta);
+    assert!(
+        all[..first_other.unwrap()]
+            .iter()
+            .all(|f| f.kind == pyn_pack::FrameKind::Meta)
+    );
+
+    let (meta, all) = frames(
+        &fetch_packed(
+            &w,
+            &w.rita,
+            json!({"blobs_at": first.id.to_hex(), "files": true}),
+        )
+        .await,
+    );
+    let files = listed(&all);
+    assert_eq!(meta.files, Some(2));
+    let a = files.iter().find(|e| e.path == "Source/a.txt").unwrap();
+    assert_eq!(a.revision, Some(1), "the revision as of the commit");
+    assert!(
+        files.iter().all(|e| e.path != "Content/x.umap"),
+        "a path the commit lacks is not listed for its lock"
+    );
+
+    let (meta, all) = frames(&fetch_packed(&w, &w.rita, json!({"blobs_at": "main"})).await);
+    assert_eq!(meta.files, None);
+    assert!(listed(&all).is_empty());
+    let (meta, _) = frames(&fetch_packed(&w, &w.rita, json!({"files": true})).await);
+    assert_eq!(meta.files, None, "files go with blobs_at");
+}
+
+#[tokio::test]
+async fn a_packed_push_asked_for_paths_answers_each_changed_path_once() {
+    let w = world().await;
+    let first = build(
+        &BTreeMap::from([
+            ("Source/a.txt", blob_id(b"alpha")),
+            ("Docs/b.txt", blob_id(b"beta")),
+        ]),
+        None,
+        "first",
+        1,
+    );
+    let second = build(
+        &BTreeMap::from([("Source/a.txt", blob_id(b"gamma"))]),
+        Some(first.id),
+        "second",
+        2,
+    );
+    let r = send_bytes(
+        &w,
+        &w.bob,
+        "/v1/repos/alice/game/push/packed?revisions=paths",
+        packed(&["alpha", "beta", "gamma"], &[&first, &second]),
+    )
+    .await;
+    assert_eq!(
+        r.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    let done: api::PushResponse = r.json();
+    assert_eq!(done.head, second.id.to_hex());
+    assert!(done.revisions.is_empty());
+    assert_eq!(
+        done.counts,
+        Some(api::PushCounts {
+            commits: 2,
+            revisions: 4
+        })
+    );
+    let paths: Vec<_> = done
+        .paths
+        .iter()
+        .map(|p| (p.path.as_str(), p.revision, p.deleted))
+        .collect();
+    assert_eq!(paths, [("Docs/b.txt", 2, true), ("Source/a.txt", 2, false)]);
+    let body: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+    assert!(body["revisions"].as_array().unwrap().is_empty());
+
+    let r = send_bytes(
+        &w,
+        &w.bob,
+        "/v1/repos/alice/game/push/packed?revisions=some",
+        packed(&[], &[]),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn a_packed_fetch_follows_the_repositorys_read_access() {
     let w = world().await;
     two_commits(&w).await;

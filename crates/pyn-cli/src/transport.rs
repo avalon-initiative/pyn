@@ -1,6 +1,7 @@
 //! The wire a pyn server is reached over: a request in, a status, headers and a streamed body out.
 
 use std::io::{Read, Write};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Serialize;
@@ -21,6 +22,20 @@ pub enum Auth {
     DevUser(String),
 }
 
+/// A request body read while it is sent, so it is never held whole; the first send of a call takes it.
+#[derive(Clone)]
+pub struct Stream(Arc<Mutex<Option<Box<dyn Read + Send>>>>);
+
+impl Stream {
+    pub fn take(&self) -> Result<Box<dyn Read + Send>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .context("a streamed request body can be sent only once")
+    }
+}
+
 /// One request to the server's API, independent of how it travels.
 #[derive(Clone)]
 pub struct Call {
@@ -29,6 +44,8 @@ pub struct Call {
     pub query: Vec<(String, String)>,
     pub headers: Vec<(String, String)>,
     pub body: Option<Vec<u8>>,
+    /// Sent instead of `body` when set.
+    pub stream: Option<Stream>,
     pub auth: Auth,
     encode_error: Option<String>,
 }
@@ -41,6 +58,7 @@ impl Call {
             query: Vec::new(),
             headers: Vec::new(),
             body: None,
+            stream: None,
             auth: Auth::Anonymous,
             encode_error: None,
         }
@@ -72,6 +90,11 @@ impl Call {
 
     pub fn body(mut self, bytes: Vec<u8>) -> Self {
         self.body = Some(bytes);
+        self
+    }
+
+    pub fn stream(mut self, body: impl Read + Send + 'static) -> Self {
+        self.stream = Some(Stream(Arc::new(Mutex::new(Some(Box::new(body))))));
         self
     }
 

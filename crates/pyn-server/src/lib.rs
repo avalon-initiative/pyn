@@ -391,6 +391,7 @@ struct RepoAddress {
         push_api::push,
         push_api::fetch,
         pack_api::push_packed,
+        pack_api::store_packed,
         pack_api::fetch_packed,
         push_api::get_object
     ),
@@ -457,12 +458,16 @@ struct RepoAddress {
         api::PushObject,
         api::PushRequest,
         api::PushResponse,
+        api::PushedPath,
+        api::PushCounts,
+        api::PushRevisions,
         api::FetchRequest,
         api::FetchRef,
         api::FetchCommit,
         api::FetchResponse,
         api::PackedFetchRequest,
         api::PackedFetchMeta,
+        api::PackedFetchFiles,
         api::MergeRequest,
         api::MergeResolution,
         api::MergeOutcome,
@@ -2062,7 +2067,17 @@ struct FilesQuery {
     limit: Option<usize>,
 }
 
-fn mode_dto(mode: pyn_core::Mode) -> api::Mode {
+pub(crate) fn file_entry_dto(f: pyn_core::FileEntry) -> api::FileEntry {
+    api::FileEntry {
+        path: f.path.to_string(),
+        mode: mode_dto(f.mode),
+        revision: f.revision.map(|r| r.0),
+        file_mode: file_mode_dto(f.file_mode),
+        lock: f.lock.map(lock_dto),
+    }
+}
+
+pub(crate) fn mode_dto(mode: pyn_core::Mode) -> api::Mode {
     match mode {
         pyn_core::Mode::Shared => api::Mode::Shared,
         pyn_core::Mode::Exclusive => api::Mode::Exclusive,
@@ -2101,16 +2116,7 @@ async fn list_files(
     } else {
         None
     };
-    let mut entries: Vec<_> = files
-        .into_iter()
-        .map(|f| api::FileEntry {
-            path: f.path.to_string(),
-            mode: mode_dto(f.mode),
-            revision: f.revision.map(|r| r.0),
-            file_mode: file_mode_dto(f.file_mode),
-            lock: f.lock.map(lock_dto),
-        })
-        .collect();
+    let mut entries: Vec<_> = files.into_iter().map(file_entry_dto).collect();
     self_service_api::annotate_held(
         &s,
         &principal,

@@ -74,7 +74,7 @@ fn classify(method: &Method, path: &str) -> Class {
     match (first, second) {
         (Some("objects"), None) if method == Method::PUT => Class::Streaming,
         (Some("objects"), Some("chunk")) if method == Method::PUT => Class::Streaming,
-        (Some("objects"), Some("assemble")) if post => Class::Streaming,
+        (Some("objects"), Some("assemble" | "packed")) if post => Class::Streaming,
         (Some("objects"), Some(_)) if get => Class::Streaming,
         (Some("push"), None | Some("packed")) if post => Class::Streaming,
         (Some("fetch"), None | Some("packed")) if post => Class::Expensive,
@@ -219,6 +219,7 @@ mod tests {
         assert!(at(Method::PUT, "objects") == Class::Streaming);
         assert!(at(Method::PUT, "objects/chunk") == Class::Streaming);
         assert!(at(Method::POST, "objects/assemble") == Class::Streaming);
+        assert!(at(Method::POST, "objects/packed") == Class::Streaming);
         assert!(at(Method::GET, "objects/abc") == Class::Streaming);
         assert!(at(Method::POST, "push") == Class::Streaming);
         assert!(at(Method::PUT, "info/lfs/objects/abc") == Class::Streaming);

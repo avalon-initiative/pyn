@@ -29,7 +29,7 @@ use crate::stranded;
 use crate::transport::Method;
 use crate::workspace::{Workspace, hash_of, set_read_only};
 use crate::{localfile, merging, packed, sync, transfer};
-use pyn_pack::{FrameKind, PackWriter};
+use pyn_pack::FrameKind;
 
 /// A refusal reported the way git reports one: the message, then exit status 1.
 #[derive(Debug)]
@@ -55,8 +55,28 @@ impl std::fmt::Display for LockRejected {
 
 impl std::error::Error for LockRejected {}
 
+/// The fetched branches, and the commit whose files a fetch for a pull listed.
+type FetchedPinned = (Vec<(String, Fetched)>, Option<Pinned>);
+
+/// Blobs of a packed fetch written to the store together.
+const BLOB_BATCH: usize = 256;
+
 /// Each fetched branch and its head on the server.
 pub(crate) type Heads = BTreeMap<String, Option<String>>;
+
+/// What a packed fetch told besides its objects: the branch heads, the commit whose blobs it sent, and that commit's
+/// files when they were asked for.
+pub(crate) struct PackedFetch {
+    pub heads: Heads,
+    pub blobs_at: Option<String>,
+    pub files: Option<Vec<api::FileEntry>>,
+}
+
+/// A commit whose small blobs are in the store, with its files as the server lists them.
+pub(crate) struct Pinned {
+    pub commit: ObjectId,
+    pub files: Vec<api::FileEntry>,
+}
 
 pub struct Fetched {
     pub previous: Option<ObjectId>,
@@ -216,6 +236,18 @@ impl LocalStore {
         branches: &[String],
         current: &str,
     ) -> Result<Vec<(String, Fetched)>> {
+        Ok(self.fetch_pinned(remote, branches, current, None)?.0)
+    }
+
+    /// Like `fetch`; with `blobs` (a server branch and the commit whose files the workspace holds) and packed transfer
+    /// it also brings the blobs that branch's head changed since that commit, and its files.
+    pub(crate) fn fetch_pinned(
+        &self,
+        remote: &dyn Backend,
+        branches: &[String],
+        current: &str,
+        blobs: Option<(&str, Option<ObjectId>)>,
+    ) -> Result<FetchedPinned> {
         let haves: Vec<String> = self
             .repo()
             .refs()
@@ -227,19 +259,28 @@ impl LocalStore {
             .pyn_server("fetch")
             .ok()
             .filter(|api| packed::offered(api));
-        let heads = match packed {
+        let (heads, pinned) = match packed {
             Some(api) => {
                 let request = api::PackedFetchRequest {
                     branches: branches.to_vec(),
                     haves,
-                    blobs_at: None,
-                    blobs_since: None,
+                    blobs_at: blobs.map(|(b, _)| b.to_string()),
+                    blobs_since: blobs.and_then(|(_, since)| since).map(|c| c.to_hex()),
+                    files: blobs.is_some(),
                 };
-                self.fetch_packed(api, &request)?.0
+                let got = self.fetch_packed(api, &request)?;
+                let pinned = match (got.blobs_at, got.files) {
+                    (Some(at), Some(files)) => Some(Pinned {
+                        commit: parse_id(&at)?,
+                        files,
+                    }),
+                    _ => None,
+                };
+                (got.heads, pinned)
             }
-            None => self.fetch_pages(remote, branches, haves)?,
+            None => (self.fetch_pages(remote, branches, haves)?, None),
         };
-        self.move_fetched(heads, current)
+        Ok((self.move_fetched(heads, current)?, pinned))
     }
 
     fn fetch_pages(
@@ -267,21 +308,41 @@ impl LocalStore {
     }
 
     /// Stores the objects of a packed fetch as they arrive, each verified against its id; a commit needs its tree
-    /// and parents stored before it. Returns the branch heads and the commit whose blobs were asked for.
+    /// and parents stored before it.
     pub(crate) fn fetch_packed(
         &self,
         api: &Api,
         request: &api::PackedFetchRequest,
-    ) -> Result<(Heads, Option<String>)> {
+    ) -> Result<PackedFetch> {
         let (meta, pack) = packed::fetch(api, request)?;
         let objects = self.repo().objects();
+        let mut files = meta.files.map(|_| Vec::new());
+        let mut blobs = Vec::new();
+        let flush = |blobs: &mut Vec<Vec<u8>>| -> Result<()> {
+            let bodies: Vec<&[u8]> = blobs.iter().map(Vec::as_slice).collect();
+            objects.write_all(Kind::Blob, &bodies)?;
+            blobs.clear();
+            Ok(())
+        };
         for frame in pack {
             let frame = frame.map_err(|e| {
                 anyhow::anyhow!("{e}; the server's answer is refused and no branch moved")
             })?;
             match frame.kind {
+                FrameKind::Meta if let Some(files) = files.as_mut() => {
+                    let page: api::PackedFetchFiles = serde_json::from_slice(&frame.body)
+                        .context("the server's list of files")?;
+                    files.extend(page.files);
+                    continue;
+                }
                 FrameKind::Tree => objects.write(Kind::Tree, &frame.body)?,
-                FrameKind::Blob => objects.write(Kind::Blob, &frame.body)?,
+                FrameKind::Blob => {
+                    blobs.push(frame.body);
+                    if blobs.len() >= BLOB_BATCH {
+                        flush(&mut blobs)?;
+                    }
+                    continue;
+                }
                 FrameKind::Commit => {
                     let id = frame.object_id();
                     let record = Commit::parse_lenient(ALGORITHM, &frame.body)
@@ -305,8 +366,20 @@ impl LocalStore {
                 ),
             };
         }
-        let heads = meta.refs.into_iter().map(|r| (r.branch, r.head)).collect();
-        Ok((heads, meta.blobs_at))
+        flush(&mut blobs)?;
+        if let (Some(files), Some(count)) = (&files, meta.files)
+            && files.len() as u64 != count
+        {
+            bail!(
+                "the server listed {} files of the {count} it announced",
+                files.len()
+            );
+        }
+        Ok(PackedFetch {
+            heads: meta.refs.into_iter().map(|r| (r.branch, r.head)).collect(),
+            blobs_at: meta.blobs_at,
+            files,
+        })
     }
 
     /// Moves the remote-tracking ref of each fetched branch, and creates the `current` local branch if it is missing.
@@ -740,10 +813,29 @@ fn arrow(previous: Option<ObjectId>, head: ObjectId, branch: &str) -> String {
 
 /// `pyn fetch` with `local_store` on: stores what the server has that the store lacks, and touches no file.
 pub fn fetch(backend: &dyn Backend, ws: &Workspace) -> Result<Vec<(String, Fetched)>> {
+    Ok(fetch_for(backend, ws, false)?.0)
+}
+
+/// `fetch`; with `files` (a pull) also the blobs and files of the upstream head that the workspace lacks.
+fn fetch_for(backend: &dyn Backend, ws: &Workspace, files: bool) -> Result<FetchedPinned> {
     merging::refuse_during_merge(ws, "fetch")?;
     let current = branch::name(Some(ws));
     let store = LocalStore::open_or_create(ws, &current)?;
-    let fetched = store.fetch(backend, &[], &current)?;
+    let up = match files && !branch::is_detached(Some(ws)) {
+        true => store.upstream(&current)?,
+        false => None,
+    };
+    let blobs = match &up {
+        Some(up) => Some((up.as_str(), store.remote_tip(up)?)),
+        None => None,
+    };
+    let (fetched, pinned) = match store.fetch_pinned(backend, &[], &current, blobs) {
+        // The upstream branch is gone from the server: fetch without its blobs.
+        Err(e) if blobs.is_some() && is_code(&e, "commit_not_found") => {
+            (store.fetch(backend, &[], &current)?, None)
+        }
+        other => other?,
+    };
     let mut shown = false;
     for (branch, f) in &fetched {
         let Some(head) = f.head else { continue };
@@ -761,7 +853,11 @@ pub fn fetch(backend: &dyn Backend, ws: &Workspace) -> Result<Vec<(String, Fetch
         }
         println!("{}", arrow(f.previous, head, branch));
     }
-    Ok(fetched)
+    Ok((fetched, pinned))
+}
+
+fn is_code(e: &anyhow::Error, code: &str) -> bool {
+    e.downcast_ref::<ApiError>().is_some_and(|e| e.code == code)
 }
 
 /// Paths changed in the workspace and not yet committed.
@@ -828,9 +924,12 @@ pub fn pull(
             "you have staged changes; commit them or take them out with `pyn restore --staged` before you pull"
         );
     }
-    fetch(backend, ws)?;
+    let (_, pinned) = fetch_for(backend, ws, true)?;
     let branch = branch::name(Some(ws));
     let store = LocalStore::open_or_create(ws, &branch)?;
+    // The listed files are those of the head just fetched only while it is still the fetched tip.
+    let pinned = pinned.filter(|p| store.published(&branch).ok().flatten() == Some(p.commit));
+    let update = || sync::update_pinned(backend, ws, &[], None, pinned.as_ref());
     if branch::is_detached(Some(ws)) {
         bail!("You are not currently on a branch; switch to one to pull into it");
     }
@@ -841,7 +940,7 @@ pub fn pull(
         );
     };
     let (Some(local), Some(theirs)) = (store.tip(&branch)?, store.published(&branch)?) else {
-        return sync::update(backend, ws, &[], None);
+        return update();
     };
     let reachable = store.ancestors(Some(local))?;
     if reachable.contains(&theirs) {
@@ -862,7 +961,7 @@ pub fn pull(
             short(&local.to_hex()),
             short(&theirs.to_hex())
         );
-        return sync::update(backend, ws, &[], None);
+        return update();
     }
     let who = signature(backend, Some(ws))?;
     if rebase {
@@ -932,7 +1031,7 @@ pub fn pull(
     }
     println!("Merge made by the 'ort' strategy.");
     write_merged(&store, ws, &merged)?;
-    sync::update(backend, ws, &[], None)
+    update()
 }
 
 /// The files whose content the replay merged: the new tip differs from the local one and from the fetched one.
@@ -1264,8 +1363,9 @@ fn push_branch(
     }
     .map_err(|e| explain_push(e, branch))?;
     let mut head = parse_id(&response.head)?;
+    let changed = pushed_paths(&response);
     // A policy commit can make the server add conversion commits on top; `fetch` brings them in.
-    let policy_pushed = response.revisions.iter().any(|r| r.path == ".pyn/pyn.toml");
+    let policy_pushed = changed.iter().any(|p| p.path == crate::policy::POLICY_PATH);
     let merged = outgoing
         .commits
         .iter()
@@ -1278,34 +1378,71 @@ fn push_branch(
     if local != crate::branch::name(Some(ws)) {
         return print_pushed(backend, (published, head), (local, branch), &response);
     }
-    let mut last: Vec<&api::Revision> = Vec::new();
-    for rev in &response.revisions {
-        last.retain(|r| r.path != rev.path);
-        last.push(rev);
-    }
-    let (gone, kept): (Vec<_>, Vec<_>) = last.into_iter().partition(|r| r.deleted);
-    let kept: Vec<_> = kept
+    let (gone, kept): (Vec<_>, Vec<_>) = changed.iter().partition(|p| p.deleted);
+    let files = store
+        .repo()
+        .flatten(store.tree_of(Some(tip))?.as_ref(), &Pathspec::default())?;
+    let contents = kept
         .iter()
-        .map(|r| (r.path.as_str(), r.id, r.content.as_str(), r.file_mode))
+        .map(|p| {
+            let file = files.get(p.path.as_bytes()).with_context(|| {
+                format!(
+                    "the server made a revision of {}, which the pushed commit lacks",
+                    p.path
+                )
+            })?;
+            Ok((p, file.id.to_hex(), api_mode(file.mode)?))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let made: Vec<_> = contents
+        .iter()
+        .map(|(p, hash, file_mode)| (p.path.as_str(), p.revision, hash.as_str(), *file_mode))
         .collect();
-    sync::after_commits(backend, ws, &kept)?;
+    sync::after_commits(backend, ws, &made)?;
     if !gone.is_empty() {
         let mut state = ws.load_state()?;
-        for rev in gone {
-            state.remove(&rev.path);
+        for p in gone {
+            state.remove(&p.path);
         }
         ws.save_state(&state)?;
     }
     if policy_pushed {
         sync::refresh_read_only(backend, ws)?;
     }
-    let pushed = kept.iter().map(|&(path, ..)| path).collect();
-    sync::after_push(backend, ws, &pushed)?;
+    if policy_pushed || kept.iter().any(|p| p.mode == api::Mode::Exclusive) {
+        let pushed = kept.iter().map(|p| p.path.as_str()).collect();
+        sync::after_push(backend, ws, &pushed)?;
+    } else {
+        sync::after_shared_push(ws, kept.iter().map(|p| p.path.as_str()))?;
+    }
     print_pushed(backend, (published, head), (local, branch), &response)
 }
 
-/// One packed push: small blobs, the assemblies of large ones (their chunks go up first, in parallel), trees and
-/// commits. Small blobs that would take the pack past `api.part_size` go up on their own first.
+/// Each path the push changed at its last revision: the server's list, or one made from the full revisions of a server
+/// that does not send it.
+fn pushed_paths(response: &api::PushResponse) -> Vec<api::PushedPath> {
+    if response.counts.is_some() {
+        return response.paths.clone();
+    }
+    let mut last = BTreeMap::new();
+    for rev in &response.revisions {
+        last.insert(
+            rev.path.as_str(),
+            api::PushedPath {
+                path: rev.path.clone(),
+                revision: rev.id,
+                // Unrecorded is treated as exclusive, which asks the server for the path's mode and lock.
+                mode: rev.mode.unwrap_or(api::Mode::Exclusive),
+                deleted: rev.deleted,
+            },
+        );
+    }
+    last.into_values().collect()
+}
+
+/// One packed push, streamed as it is built: small blobs, the assemblies of large ones (their chunks go up first, in
+/// parallel), trees and commits. Small blobs that would take the pack past `api.part_size` go up first in packs of
+/// their own, each within that size.
 fn push_packed(
     api: &Api,
     store: &LocalStore,
@@ -1313,17 +1450,20 @@ fn push_packed(
     blobs: &[(ObjectId, String)],
     (commits, trees): (&Trees, &Trees),
 ) -> Result<api::PushResponse> {
-    let mut pack = PackWriter::new(Vec::new())?;
     let mut small = Vec::new();
+    let mut assemblies = Vec::new();
     let mut held = pyn_pack::MAGIC.len() + 1;
     let framed = |body: usize| body.saturating_add(pyn_pack::FRAME_HEAD);
-    for (id, path) in blobs {
-        let bytes = store
+    let read = |id: &ObjectId| {
+        store
             .repo()
             .blob(id)
-            .with_context(|| format!("blob {id} is not in the local store"))?;
+            .with_context(|| format!("blob {id} is not in the local store"))
+    };
+    for (id, path) in blobs {
+        let bytes = read(id)?;
         if bytes.len() <= pyn_chunk::SMALL_OBJECT {
-            small.push((*id, path, bytes));
+            small.push((*id, path, bytes.len()));
             continue;
         }
         let size = bytes.len() as u64;
@@ -1337,7 +1477,7 @@ fn push_packed(
             .map(|c| parse_id(c))
             .collect::<Result<Vec<_>>>()?;
         held += framed(chunks.len() * 32);
-        pack.assemble(id, &chunks)?;
+        assemblies.push((*id, chunks));
     }
     held += trees
         .iter()
@@ -1345,32 +1485,80 @@ fn push_packed(
         .map(|(_, body)| framed(body.len()))
         .sum::<usize>();
     // Uncompressed sizes with a margin over zstd's worst-case growth bound the compressed pack.
-    let mut room = (api.part_size - api.part_size / 64).saturating_sub(held);
-    let mut aside = Vec::new();
-    for (id, path, bytes) in small {
-        match room.checked_sub(framed(bytes.len())) {
+    let budget = api.part_size - api.part_size / 64;
+    let mut room = budget.saturating_sub(held);
+    let (mut packed, mut aside) = (Vec::new(), Vec::new());
+    for (id, path, len) in small {
+        match room.checked_sub(framed(len)) {
             Some(left) => {
                 room = left;
-                pack.object(FrameKind::Blob, &bytes)?;
+                packed.push(id);
             }
-            None => aside.push((id, path, bytes)),
+            None => aside.push((id, path, len)),
         }
     }
-    packed::in_parallel(&aside, |(id, path, bytes)| {
-        let sent = transfer::upload_bytes(api, bytes.clone())
-            .map_err(|e| transfer::naming(e, path, bytes.len() as u64))?;
-        if sent != id.to_hex() {
-            bail!("the server stored {path} as {sent}, not {id}");
+    store_aside(api, &aside, budget, read)?;
+    packed::push(api, branch, |pack| {
+        for (id, chunks) in &assemblies {
+            pack.assemble(id, chunks)?;
+        }
+        for id in &packed {
+            pack.object(FrameKind::Blob, &read(id)?)?;
+        }
+        for (_, body) in trees {
+            pack.object(FrameKind::Tree, body)?;
+        }
+        for (_, body) in commits {
+            pack.object(FrameKind::Commit, body)?;
         }
         Ok(())
-    })?;
-    for (_, body) in trees {
-        pack.object(FrameKind::Tree, body)?;
+    })
+}
+
+/// Stores the small blobs a push pack has no room for, in packs of at most `budget` bytes before compression; a
+/// server without the route takes them one request each.
+fn store_aside(
+    api: &Api,
+    aside: &[(ObjectId, &String, usize)],
+    budget: usize,
+    read: impl Fn(&ObjectId) -> Result<Vec<u8>> + Sync,
+) -> Result<()> {
+    let mut groups: Vec<Vec<&(ObjectId, &String, usize)>> = Vec::new();
+    let mut size = 0;
+    for blob in aside {
+        let framed = blob.2 + pyn_pack::FRAME_HEAD;
+        match groups.last_mut() {
+            Some(group) if size + framed <= budget => {
+                group.push(blob);
+                size += framed;
+            }
+            _ => {
+                groups.push(vec![blob]);
+                size = pyn_pack::MAGIC.len() + 1 + framed;
+            }
+        }
     }
-    for (_, body) in commits {
-        pack.object(FrameKind::Commit, body)?;
+    for (n, group) in groups.iter().enumerate() {
+        let stored = packed::store(api, |pack| {
+            for (id, ..) in group {
+                pack.object(FrameKind::Blob, &read(id)?)?;
+            }
+            Ok(())
+        })?;
+        if stored {
+            continue;
+        }
+        let rest: Vec<_> = groups.iter().skip(n).flatten().copied().collect();
+        return packed::in_parallel(&rest, |(id, path, len)| {
+            let sent = transfer::upload_bytes(api, read(id)?)
+                .map_err(|e| transfer::naming(e, path, *len as u64))?;
+            if sent != id.to_hex() {
+                bail!("the server stored {path} as {sent}, not {id}");
+            }
+            Ok(())
+        });
     }
-    packed::push(api, branch, pack.finish()?)
+    Ok(())
 }
 
 /// Refuses an exclusive path the outgoing commits change while the workspace records its copy at an older revision than

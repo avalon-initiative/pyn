@@ -5,7 +5,7 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Env, REPO, start, start_without_packed};
+use common::{Env, REPO, start, start_without_packed, start_without_packed_objects};
 
 /// Text that content-defined chunking cuts into several chunks.
 fn large_text(len: usize, seed: u64) -> String {
@@ -120,12 +120,80 @@ fn clone_push_and_pull_use_one_pack_each_and_chunks_for_large_files() {
         1,
         "only the large file is downloaded on its own: {cloned:?}"
     );
+    assert_eq!(
+        count(&cloned, &format!("GET {}", route("/files"))),
+        0,
+        "the pack lists the files: {cloned:?}"
+    );
+    assert_eq!(count(&cloned, &format!("GET {}", route("/commits"))), 0);
 
     assert_eq!(
         count(&pulled, &format!("POST {}", route("/fetch/packed"))),
         1
     );
     assert_eq!(count(&pulled, &format!("POST {}", route("/fetch"))), 0);
+    let downloads = pulled
+        .iter()
+        .filter(|r| r.contains("/content") || r.contains("/objects/") || r.ends_with("/files"))
+        .count();
+    assert_eq!(
+        downloads, 0,
+        "the pull writes the file from the pack: {pulled:?}"
+    );
+}
+
+/// Small files over `upload_part_size` in all: those that do not fit the push pack go up in packs of their own.
+fn push_over_the_part_size(env: &Env) -> Vec<String> {
+    env.seed("alice", "Docs/readme.txt", "hello\n", None);
+    let ws = clone(env, "first");
+    env.ok(&ws, "alice", &["config", "set", "upload_part_size", "4MiB"]);
+    let texts: Vec<(String, String)> = (0..6u64)
+        .map(|i| (format!("Source/part{i}.txt"), large_text(900 << 10, i)))
+        .collect();
+    let files: Vec<(&str, &str)> = texts
+        .iter()
+        .map(|(p, t)| (p.as_str(), t.as_str()))
+        .collect();
+    commit(env, &ws, &files, "over the part size");
+    env.take_requests();
+    env.ok(&ws, "alice", &["push"]);
+    let pushed = env.take_requests();
+    let other = clone(env, "second");
+    for (path, text) in &texts {
+        assert!(
+            std::fs::read_to_string(other.join(path)).unwrap() == *text,
+            "{path}"
+        );
+    }
+    pushed
+}
+
+#[test]
+fn small_files_over_the_part_size_go_up_in_packs_of_their_own() {
+    let env = start();
+    let pushed = push_over_the_part_size(&env);
+    assert_eq!(
+        count(&pushed, &format!("POST {}", route("/objects/packed"))),
+        1,
+        "{pushed:?}"
+    );
+    assert_eq!(
+        count(&pushed, &format!("POST {}", route("/push/packed"))),
+        1
+    );
+    assert_eq!(count(&pushed, &format!("PUT {}", route("/objects"))), 0);
+
+    let env = start_without_packed_objects();
+    let pushed = push_over_the_part_size(&env);
+    assert!(count(&pushed, &format!("POST {}", route("/objects/packed"))) >= 1);
+    assert!(
+        count(&pushed, &format!("PUT {}", route("/objects"))) >= 1,
+        "{pushed:?}"
+    );
+    assert_eq!(
+        count(&pushed, &format!("POST {}", route("/push/packed"))),
+        1
+    );
 }
 
 #[test]

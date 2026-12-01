@@ -217,11 +217,16 @@ impl LocalStore {
         let mut files: Files = repo.flatten(base.as_ref(), &Pathspec::default())?;
         let objects = repo.objects();
         check_policy(staged)?;
+        let bodies: Vec<&[u8]> = staged
+            .iter()
+            .filter_map(|s| s.content.as_ref().map(|(_, bytes)| bytes.as_slice()))
+            .collect();
+        let mut ids = objects.write_all(Kind::Blob, &bodies)?.into_iter();
         for s in staged {
             let path = s.path.clone().into_bytes();
             match &s.content {
-                Some((mode, bytes)) => {
-                    let id = objects.write(Kind::Blob, bytes)?;
+                Some((mode, _)) => {
+                    let id = ids.next().context("a staged file was not written")?;
                     files.insert(
                         path,
                         Entry {

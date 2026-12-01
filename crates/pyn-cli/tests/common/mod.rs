@@ -87,14 +87,43 @@ pub fn start_uninitialised_with_updates(token: &str, updates: Option<Arc<UpdateC
         Arc::new(SystemClock),
         false,
         updates,
-        true,
+        Packed::All,
     )
 }
 
 /// A server with `alice/game` registered that answers like one from before packed transfer: its capabilities do
 /// not offer it and its packed routes are not found.
 pub fn start_without_packed() -> Env {
-    build_full(true, &[], None, Arc::new(SystemClock), false, None, false)
+    build_full(
+        true,
+        &[],
+        None,
+        Arc::new(SystemClock),
+        false,
+        None,
+        Packed::None,
+    )
+}
+
+/// A server with `alice/game` registered that offers packed transfer but predates `POST .../objects/packed`.
+pub fn start_without_packed_objects() -> Env {
+    build_full(
+        true,
+        &[],
+        None,
+        Arc::new(SystemClock),
+        false,
+        None,
+        Packed::NoObjects,
+    )
+}
+
+/// How much of packed transfer a test server has.
+#[derive(Clone, Copy, PartialEq)]
+enum Packed {
+    All,
+    NoObjects,
+    None,
 }
 
 fn start_with(with_repo: bool) -> Env {
@@ -107,7 +136,15 @@ fn build(with_repo: bool, accounts: &[&str], setup_token: Option<&str>) -> Env {
 
 /// A server with no repositories and no `PYN_CONFIG`: the all-exclusive fallback and the starter policy for new repositories.
 pub fn start_default_server() -> Env {
-    build_full(false, &[], None, Arc::new(SystemClock), true, None, true)
+    build_full(
+        false,
+        &[],
+        None,
+        Arc::new(SystemClock),
+        true,
+        None,
+        Packed::All,
+    )
 }
 
 fn build_with(
@@ -116,7 +153,15 @@ fn build_with(
     setup_token: Option<&str>,
     clock: Arc<dyn Clock>,
 ) -> Env {
-    build_full(with_repo, accounts, setup_token, clock, false, None, true)
+    build_full(
+        with_repo,
+        accounts,
+        setup_token,
+        clock,
+        false,
+        None,
+        Packed::All,
+    )
 }
 
 fn build_full(
@@ -126,7 +171,7 @@ fn build_full(
     clock: Arc<dyn Clock>,
     default_server: bool,
     updates: Option<Arc<UpdateChecker>>,
-    packed: bool,
+    packed: Packed,
 ) -> Env {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let objects = Arc::new(pyn_core::ChunkedStore::new(Arc::new(
@@ -248,21 +293,26 @@ fn build_full(
     }
 }
 
-/// Logs a request and, for a server without packed transfer, answers as an older server would.
+/// Logs a request and, for a server without (all of) packed transfer, answers as an older server would.
 async fn recorded(
     log: &Mutex<Vec<String>>,
     front: &pyn_testkit::front::Front,
-    packed: bool,
+    packed: Packed,
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
     let path = req.uri().path().to_string();
     log.lock().unwrap().push(format!("{} {path}", req.method()));
-    if !packed && path.ends_with("/packed") {
+    let gone = match packed {
+        Packed::All => false,
+        Packed::NoObjects => path.ends_with("/objects/packed"),
+        Packed::None => path.ends_with("/packed"),
+    };
+    if gone {
         return axum::http::StatusCode::NOT_FOUND.into_response();
     }
-    if !packed && path == "/v1/capabilities" {
+    if packed == Packed::None && path == "/v1/capabilities" {
         let old = serde_json::json!({"local_commits": true, "version": "0.3.0"});
         return axum::Json(old).into_response();
     }
