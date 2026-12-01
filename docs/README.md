@@ -18,6 +18,8 @@ for (`audience`), and `_nav.yml` orders the pages for the documentation site.
 ## Using pyn
 
 - [Quickstart: time to first lock, two people and a sample project in about ten minutes](quickstart.md)
+- [Downloads: the `pyn` command, the server and the web app for each platform](downloads.md)
+- [Install the `pyn` command: install, check, update and remove it, and point it at a server](install-cli.md)
 - [Shared and exclusive paths: the idea on one page](concepts/shared-and-exclusive.md)
 - [Concepts](concepts/README.md): the model, in the order to read it
 - [Coming from git, Perforce or Unity Version Control](coming-from.md)
