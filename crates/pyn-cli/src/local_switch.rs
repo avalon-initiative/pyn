@@ -417,7 +417,7 @@ pub(crate) fn go(
     }
     let locks: Vec<api::Lock> = backend
         .pyn_server("switch")
-        .and_then(|api| api.send(api.get(&api.repo_route("/locks")?))?.json())
+        .and_then(|api| api.list_locks())
         .unwrap_or_default();
     let me = backend.whoami().unwrap_or_default();
     branch::carry_staged(&mut index, &steps);

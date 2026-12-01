@@ -2306,7 +2306,7 @@ async fn listing_shows_only_repositories_you_belong_to() {
         let app = app.clone();
         async move {
             let r = send(&app, "GET", &format!("/v1/repos{query}"), &token, None).await;
-            let repos: Vec<api::RepoInfo> = body_json(r).await;
+            let repos: Vec<api::RepoInfo> = body_json::<api::RepoPage>(r).await.repos;
             repos
                 .into_iter()
                 .map(|r| format!("{}/{}", r.owner, r.name))
@@ -2349,7 +2349,7 @@ async fn repositories_keep_files_locks_roles_and_audit_apart() {
                 None,
             )
             .await;
-            body_json::<Vec<api::Lock>>(r).await.len()
+            body_json::<api::LockPage>(r).await.locks.len()
         }
     };
     assert_eq!((locks("one").await, locks("two").await), (1, 0));
@@ -2461,7 +2461,7 @@ async fn my_locks_span_the_repositories_the_caller_can_read() {
         async move {
             let r = send(&app, "GET", "/v1/me/locks", &token, None).await;
             assert_eq!(r.status(), StatusCode::OK);
-            body_json::<Vec<api::MyLock>>(r).await
+            body_json::<api::MyLockPage>(r).await.locks
         }
     };
     let listed: Vec<_> = mine(bob.clone())
@@ -2670,8 +2670,11 @@ async fn the_owner_renames_reconfigures_and_deletes_a_repository() {
             .status(),
         StatusCode::NOT_FOUND
     );
-    let locks: Vec<api::Lock> =
-        body_json(send(&app, "GET", "/v1/repos/alice/engine/locks", &alice, None).await).await;
+    let locks = body_json::<api::LockPage>(
+        send(&app, "GET", "/v1/repos/alice/engine/locks", &alice, None).await,
+    )
+    .await
+    .locks;
     assert_eq!(locks.len(), 1, "a rename keeps the repository's data");
 
     let weird = send(
@@ -2697,8 +2700,11 @@ async fn the_owner_renames_reconfigures_and_deletes_a_repository() {
         StatusCode::NOT_FOUND
     );
     let again = create_repo(&app, &alice, "engine").await;
-    let locks: Vec<api::Lock> =
-        body_json(send(&app, "GET", "/v1/repos/alice/engine/locks", &alice, None).await).await;
+    let locks = body_json::<api::LockPage>(
+        send(&app, "GET", "/v1/repos/alice/engine/locks", &alice, None).await,
+    )
+    .await
+    .locks;
     assert!(locks.is_empty() && again.role.as_deref() == Some("admin"));
 }
 
@@ -3077,8 +3083,9 @@ async fn the_lock_limit_is_set_at_creation_overridden_by_the_policy_file_and_enf
     let r = patch(serde_json::json!({"max_locks_per_user": 4})).await;
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
     assert_eq!(body_json::<api::ErrorBody>(r).await.code, "invalid_request");
-    let listed: Vec<api::RepoInfo> =
-        body_json(send(&app, "GET", "/v1/repos", &alice, None).await).await;
+    let listed = body_json::<api::RepoPage>(send(&app, "GET", "/v1/repos", &alice, None).await)
+        .await
+        .repos;
     let game = listed.iter().find(|r| r.name == "game").unwrap();
     assert!(game.max_locks_set_by_policy);
     assert!(
@@ -3538,7 +3545,7 @@ async fn listings_name_only_what_the_caller_belongs_to_and_never_a_private_repos
         let app = v.app.clone();
         async move {
             let r = send(&app, "GET", "/v1/repos", &token, None).await;
-            let repos: Vec<api::RepoInfo> = body_json(r).await;
+            let repos: Vec<api::RepoInfo> = body_json::<api::RepoPage>(r).await.repos;
             repos.into_iter().map(|r| r.name).collect::<Vec<_>>()
         }
     };
@@ -3552,7 +3559,7 @@ async fn listings_name_only_what_the_caller_belongs_to_and_never_a_private_repos
         .unwrap();
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
     let r = send(&v.app, "GET", "/v1/me/locks", &v.bob, None).await;
-    assert_eq!(body_json::<Vec<api::MyLock>>(r).await.len(), 0);
+    assert_eq!(body_json::<api::MyLockPage>(r).await.locks.len(), 0);
 }
 
 #[tokio::test]
@@ -3645,7 +3652,7 @@ async fn an_account_with_no_role_can_still_use_its_own_settings() {
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "sign-in tokens end");
     let bob = sign_in_token(&v.app, "bob", "another long passphrase").await;
     let r = send(&v.app, "GET", "/v1/repos", &bob, None).await;
-    assert!(body_json::<Vec<api::RepoInfo>>(r).await.is_empty());
+    assert!(body_json::<api::RepoPage>(r).await.repos.is_empty());
 }
 
 async fn sign_in_token(app: &axum::Router, name: &str, password: &str) -> String {
@@ -4238,7 +4245,7 @@ async fn branches_are_created_committed_on_read_and_deleted() {
     };
 
     let r = send(&app, "GET", &format!("{base}/branches"), &alice, None).await;
-    let branches: Vec<api::Branch> = body_json(r).await;
+    let branches: Vec<api::Branch> = body_json::<api::BranchPage>(r).await.branches;
     assert_eq!(
         branches
             .iter()
@@ -5209,7 +5216,7 @@ async fn a_branch_is_compared_summarised_and_dated() {
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
 
     let r = send(&app, "GET", &format!("{base}/branches"), &alice, None).await;
-    let listed: Vec<api::Branch> = body_json(r).await;
+    let listed: Vec<api::Branch> = body_json::<api::BranchPage>(r).await.branches;
     assert!(listed.iter().all(|b| b.updated_at.is_some()));
     let r = send(&app, "GET", &format!("{base}/branches/topic"), &alice, None).await;
     let one_branch: api::Branch = body_json(r).await;
@@ -5265,7 +5272,7 @@ async fn the_branch_list_reports_author_distance_and_age_and_filters() {
             )
             .await;
             assert_eq!(r.status(), StatusCode::OK, "{query}");
-            body_json::<Vec<api::Branch>>(r).await
+            body_json::<api::BranchPage>(r).await.branches
         }
     };
     let all = list("").await;
@@ -6484,4 +6491,236 @@ async fn staying_signed_in_lengthens_the_session_and_its_cookie() {
     let (set, info) = sign_in(serde_json::json!({"remember": true})).await;
     assert_eq!(max_age(&set), 90 * 86_400, "{set}");
     assert_eq!(left(&info), 90);
+}
+
+/// Follows `next_after` or `next_before` from `uri` in pages of `limit`, returning each page's `key` values.
+async fn pages(
+    app: &axum::Router,
+    token: &str,
+    uri: &str,
+    limit: usize,
+    items: &str,
+    key: impl Fn(&serde_json::Value) -> String,
+) -> Vec<Vec<String>> {
+    let mut out = Vec::new();
+    let mut cursor: Option<(String, String)> = None;
+    let sep = if uri.contains('?') { '&' } else { '?' };
+    loop {
+        let mut at = format!("{uri}{sep}limit={limit}");
+        if let Some((name, value)) = &cursor {
+            at.push_str(&format!("&{name}={value}"));
+        }
+        let r = send(app, "GET", &at, token, None).await;
+        assert_eq!(r.status(), StatusCode::OK, "{at}");
+        let page: serde_json::Value = body_json(r).await;
+        out.push(page[items].as_array().unwrap().iter().map(&key).collect());
+        cursor = ["next_after", "next_before"].into_iter().find_map(|k| {
+            let next = page.get(k)?.as_str()?;
+            Some((k.trim_start_matches("next_").to_string(), next.to_string()))
+        });
+        if cursor.is_none() {
+            return out;
+        }
+    }
+}
+
+#[tokio::test]
+async fn paged_lists_follow_their_cursor_to_the_end_and_filter_before_the_cut() {
+    let app = router(state_with(false, RegistrationMode::Open).await);
+    let alice = register_and_sign_in(&app, "alice").await;
+    let bob = register_and_sign_in(&app, "bob").await;
+    for name in ["game", "art", "tools"] {
+        let body =
+            serde_json::json!({"name": name, "visibility": "public", "starter_policy": false});
+        let r = send(&app, "POST", "/v1/repos", &alice, Some(body)).await;
+        assert_eq!(r.status(), StatusCode::CREATED);
+    }
+    let base = "/v1/repos/alice/game";
+    let one = put_blob(&app, "game", &alice, "one").await;
+    let body = serde_json::json!({"path": "a.txt", "content": one, "message": "m"});
+    assert_eq!(
+        send(&app, "POST", &format!("{base}/checkin"), &alice, Some(body))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    for name in ["topic", "Zed", "fix"] {
+        let r = send(
+            &app,
+            "POST",
+            &format!("{base}/branches"),
+            &alice,
+            Some(serde_json::json!({"name": name})),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+    send(
+        &app,
+        "PUT",
+        &format!("{base}/members/bob"),
+        &alice,
+        Some(serde_json::json!({"role": "writer"})),
+    )
+    .await;
+    for (who, path) in [
+        (&bob, "Content/b.bin"),
+        (&alice, "Content/a.bin"),
+        (&alice, "Content/c.bin"),
+    ] {
+        let r = send(
+            &app,
+            "POST",
+            &format!("{base}/checkout"),
+            who,
+            Some(serde_json::json!({"path": path})),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK, "{path}");
+    }
+    for repo in ["tools", "game", "art"] {
+        for (what, body) in [
+            ("star", None),
+            ("watch", Some(serde_json::json!({"level": "all"}))),
+        ] {
+            let r = send(
+                &app,
+                "PUT",
+                &format!("/v1/repos/alice/{repo}/{what}"),
+                &alice,
+                body,
+            )
+            .await;
+            assert_eq!(r.status(), StatusCode::OK, "{what} {repo}");
+        }
+    }
+    for name in ["fork-b", "fork-a"] {
+        let r = send(
+            &app,
+            "POST",
+            &format!("{base}/forks"),
+            &bob,
+            Some(serde_json::json!({"name": name})),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::CREATED, "{name}");
+    }
+
+    let name = |v: &serde_json::Value| v["name"].as_str().unwrap().to_string();
+    let path = |v: &serde_json::Value| v["path"].as_str().unwrap().to_string();
+    let address = |v: &serde_json::Value| format!("{}/{}", v["owner"].as_str().unwrap(), name(v));
+    let nested = |v: &serde_json::Value| address(&v["repo"]);
+    assert_eq!(
+        pages(
+            &app,
+            &alice,
+            &format!("{base}/branches"),
+            2,
+            "branches",
+            name
+        )
+        .await,
+        [vec!["main", "Zed"], vec!["fix", "topic"]]
+    );
+    assert_eq!(
+        pages(
+            &app,
+            &bob,
+            &format!("{base}/branches?filter=yours"),
+            1,
+            "branches",
+            name
+        )
+        .await,
+        [Vec::<String>::new()],
+        "a filter applies before the cut, so an empty view is one empty page"
+    );
+    assert_eq!(
+        pages(&app, &alice, &format!("{base}/locks"), 2, "locks", path).await,
+        [
+            vec!["Content/a.bin", "Content/b.bin"],
+            vec!["Content/c.bin"]
+        ]
+    );
+    assert_eq!(
+        pages(
+            &app,
+            &alice,
+            &format!("{base}/locks?filter=mine"),
+            1,
+            "locks",
+            path
+        )
+        .await,
+        [vec!["Content/a.bin"], vec!["Content/c.bin"]]
+    );
+    let r = app
+        .clone()
+        .oneshot(anonymous_get(&format!("{base}/locks?filter=mine")))
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert!(
+        body_json::<api::LockPage>(r).await.locks.is_empty(),
+        "nothing is mine without a sign-in"
+    );
+    assert_eq!(
+        pages(
+            &app,
+            &alice,
+            &format!("{base}/locks?filter=expiring"),
+            5,
+            "locks",
+            path
+        )
+        .await,
+        [Vec::<String>::new()],
+        "a fresh lease is not expiring"
+    );
+    assert_eq!(
+        pages(&app, &alice, "/v1/me/locks", 1, "locks", |v| format!(
+            "{}/{}",
+            address(v),
+            path(v)
+        ))
+        .await,
+        [
+            vec!["alice/game/Content/a.bin"],
+            vec!["alice/game/Content/c.bin"]
+        ]
+    );
+    assert_eq!(
+        pages(&app, &alice, "/v1/repos", 2, "repos", address).await,
+        [vec!["alice/art", "alice/game"], vec!["alice/tools"]]
+    );
+    assert_eq!(
+        pages(&app, &bob, "/v1/repos", 1, "repos", address).await,
+        [vec!["alice/game"], vec!["bob/fork-a"], vec!["bob/fork-b"]]
+    );
+    assert_eq!(
+        pages(&app, &alice, &format!("{base}/forks"), 1, "repos", address).await,
+        [vec!["bob/fork-a"], vec!["bob/fork-b"]]
+    );
+    assert_eq!(
+        pages(&app, &alice, "/v1/users/alice/starred", 2, "repos", nested).await,
+        [vec!["alice/art", "alice/game"], vec!["alice/tools"]],
+        "newest star first"
+    );
+    assert_eq!(
+        pages(&app, &alice, "/v1/me/watching", 2, "repos", nested).await,
+        [vec!["alice/art", "alice/game"], vec!["alice/tools"]],
+        "newest change first"
+    );
+
+    for bad in [
+        "/v1/repos?after=noslash",
+        "/v1/me/locks?after=alice/game",
+        "/v1/users/alice/starred?before=yesterday",
+        "/v1/me/watching?before=2026-11-30T00:00:00Z",
+        "/v1/repos/alice/game/forks?after=noslash",
+        "/v1/repos/alice/game/locks?filter=stale",
+    ] {
+        let r = send(&app, "GET", bad, &alice, None).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{bad}");
+    }
 }

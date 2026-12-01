@@ -196,8 +196,8 @@ async fn creating_a_lock_returns_the_lfs_shape_and_is_a_pyn_lock() {
         .unwrap();
     let locks: Value =
         serde_json::from_slice(&pyn.into_body().collect().await.unwrap().to_bytes()).unwrap();
-    assert_eq!(locks[0]["path"], "Content/a.umap");
-    assert_eq!(locks[0]["owner"], "wendy");
+    assert_eq!(locks["locks"][0]["path"], "Content/a.umap");
+    assert_eq!(locks["locks"][0]["owner"], "wendy");
 }
 
 #[tokio::test]

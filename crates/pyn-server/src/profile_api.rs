@@ -92,29 +92,39 @@ pub(crate) async fn get_profile(
 }
 
 #[utoipa::path(get, path = "/v1/users/{user}/starred",
-    params(("user" = String, Path, description = "the account's name")),
-    responses((status = 200, body = Vec<api::StarredRepo>, description = "the repositories the user starred that the caller may see, newest star first, with the caller's role in each; a private repository never appears to someone with no role in it, and a profile that hides its stars (`visibility.starred`) lists none to everyone but its owner, indistinguishable from no stars"),
+    params(("user" = String, Path, description = "the account's name"),
+           ("before" = Option<String>, Query, description = "the previous page's `next_before`; omit for the first page"),
+           ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
+    responses((status = 200, body = api::StarredRepoPage, description = "the repositories the user starred that the caller may see, newest star first, with the caller's role in each; a private repository never appears to someone with no role in it, and a profile that hides its stars (`visibility.starred`) lists none to everyone but its owner, indistinguishable from no stars"),
+              (status = 400, body = api::ErrorBody, description = "invalid_request: a malformed `before`"),
               (status = 401, body = api::ErrorBody, description = "credentials were sent but are not valid"),
               (status = 404, body = api::ErrorBody, description = "user_not_found: no such user, or an organization, or an account that is disabled or not yet approved")))]
 pub(crate) async fn list_starred(
     State(s): State<AppState>,
     OptionalCaller(who): OptionalCaller,
     Path(user): Path<String>,
-) -> ApiResult<Json<Vec<api::StarredRepo>>> {
-    let found = profiles(&s).starred(&user, who.as_ref()).await?;
+    Query(q): Query<crate::repo_api::NewestFirstQuery>,
+) -> ApiResult<Json<api::StarredRepoPage>> {
+    let (found, next_before) = profiles(&s)
+        .starred(
+            &user,
+            who.as_ref(),
+            q.before.as_deref(),
+            crate::page_size(q.limit),
+        )
+        .await?;
     let viewer = who.as_ref().map(|w| &w.user);
     let (found, starred): (Vec<_>, Vec<_>) = found
         .into_iter()
         .map(|(record, role, starred_at)| ((record, role), starred_at))
         .unzip();
-    let repos = crate::repo_api::repo_infos(&s, found, viewer).await?;
-    Ok(Json(
-        repos
-            .into_iter()
-            .zip(starred)
-            .map(|(repo, starred_at)| api::StarredRepo { starred_at, repo })
-            .collect(),
-    ))
+    let repos = crate::repo_api::repo_infos(&s, found, viewer)
+        .await?
+        .into_iter()
+        .zip(starred)
+        .map(|(repo, starred_at)| api::StarredRepo { starred_at, repo })
+        .collect();
+    Ok(Json(api::StarredRepoPage { repos, next_before }))
 }
 
 #[derive(Deserialize)]

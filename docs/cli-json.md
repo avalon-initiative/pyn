@@ -162,14 +162,16 @@ never an enclosing array:
 
 ```json
 {"version": 1, "cursor": "812", "type": "lock.acquired", "at": "2030-01-01T12:00:00Z", "path": "Content/m.umap",
- "holder": "alice", "expires_at": "2030-01-01T20:00:00Z", "actor": "alice", "reason": null}
+ "holder": "alice", "expires_at": "2030-01-01T20:00:00Z", "renewable_until": null, "actor": "alice", "reason": null}
 ```
 
 `type` is `lock.acquired`, `lock.released`, `lock.expiring`, `lock.expired` or `lock.forced`, the event types of
 [lock events](concepts/events.md#lock-events); a type a later version adds is skipped by this version. `expires_at` is when
 the lease ends (`lock.acquired`, and `lock.expiring`, the warning that it ends soon unless renewed) or ended (`lock.expired`),
-and null otherwise. `actor` is who did it: the holder for `lock.acquired` and `lock.released`, the one who removed it for
-`lock.forced`, null for `lock.expiring` and `lock.expired`. `holder` and `actor` are null in a public repository where the
+and null otherwise. `renewable_until` is set only on `lock.expiring`: the latest a renewal can move the lease to under the
+policy's [lease cap](concepts/pyn-toml.md#lease-cap), equal to `expires_at` when renewing can no longer help; it is null when
+the policy sets no cap, and null on every other type. `actor` is who did it: the holder for `lock.acquired` and
+`lock.released`, the one who removed it for `lock.forced`, null for `lock.expiring` and `lock.expired`. `holder` and `actor` are null in a public repository where the
 caller has no role. `reason` is `checkin`
 for a release by a check-in or push, the unlock reason for `lock.forced`, else null. Only changes after the watch started
 are printed.
