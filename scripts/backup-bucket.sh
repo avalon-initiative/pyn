@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Back up a deployment whose file content is in an S3 bucket (PYN_S3_*) and whose database is any PostgreSQL:
+# a pg_dump, then a copy of the bucket's objects into a directory every backup shares, or into a second bucket.
+# Reads PYN_DATABASE_URL and PYN_S3_* (and PYN_BACKUP_S3_* with --to-bucket) from the environment, never copies them.
+# Usage: scripts/backup-bucket.sh [--to-bucket] [backup-dir]   (BACKUP_DIR, RETENTION_DAYS=14, SERVER_BIN, PG_DUMP)
+set -euo pipefail
+
+to_bucket=0
+if [ "${1:-}" = "--to-bucket" ]; then
+	to_bucket=1
+	shift
+fi
+dir="${1:-${BACKUP_DIR:-./backups}}"
+keep="${RETENTION_DAYS:-14}"
+read -ra server <<<"${SERVER_BIN:-pyn-server}"
+read -ra pg_dump <<<"${PG_DUMP:-pg_dump}"
+: "${PYN_DATABASE_URL:?set PYN_DATABASE_URL to the database the server uses}"
+
+stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+out="$dir/pyn-$stamp"
+mkdir -p "$out"
+trap 'rm -rf "$out"' ERR
+
+# Database first: objects are written before the rows that name them and are never changed, so a copy taken after
+# the dump holds everything the dump refers to. The reverse order could leave a revision without its content.
+"${pg_dump[@]}" --format custom --dbname "$PYN_DATABASE_URL" >"$out/db.dump"
+if [ "$to_bucket" = 1 ]; then
+	"${server[@]}" backup-objects --to-backup-s3
+	echo "bucket ${PYN_BACKUP_S3_BUCKET:-}" >"$out/OBJECTS"
+else
+	"${server[@]}" backup-objects --to-dir "$dir/objects"
+	echo "directory ../objects" >"$out/OBJECTS"
+fi
+
+(cd "$out" && sha256sum db.dump OBJECTS >SHA256SUMS)
+trap - ERR
+echo "backup written to $out"
+echo "not included: the environment file and PYN_SECRET_KEY; without the key, webhook secrets in this dump cannot be read" >&2
+
+# Only dumps expire: the shared object copy holds content every kept dump may name.
+find "$dir" -maxdepth 1 -type d -name 'pyn-????????T??????Z' -mtime "+$keep" -exec rm -rf {} +

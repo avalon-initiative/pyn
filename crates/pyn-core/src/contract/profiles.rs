@@ -32,6 +32,45 @@ fn avatar(byte: u8) -> Avatar {
     }
 }
 
+pub async fn avatar_objects_list_every_account_and_organization_avatar_once(store: Access) {
+    use futures_util::TryStreamExt as _;
+    let (acme, alice, bob) = (user("acme"), user("alice"), user("bob"));
+    store.create_user(&alice, at(0)).await.unwrap();
+    store.create_user(&bob, at(0)).await.unwrap();
+    assert!(store.create_org(&acme, &alice, at(1)).await.unwrap());
+    let none: Vec<ObjectId> = store.avatar_objects().try_collect().await.unwrap();
+    assert!(none.is_empty());
+
+    store
+        .set_avatar(&alice, Some(&avatar(1)), at(2))
+        .await
+        .unwrap();
+    store
+        .set_avatar(&bob, Some(&avatar(1)), at(2))
+        .await
+        .unwrap();
+    store
+        .set_org_avatar(&acme, Some(&avatar(2)), at(3))
+        .await
+        .unwrap();
+    let mut listed: Vec<String> = store
+        .avatar_objects()
+        .map_ok(|id| id.to_hex())
+        .try_collect()
+        .await
+        .unwrap();
+    listed.sort();
+    assert_eq!(
+        listed,
+        [avatar(1).content.to_hex(), avatar(2).content.to_hex()]
+    );
+
+    store.set_avatar(&alice, None, at(4)).await.unwrap();
+    store.set_avatar(&bob, None, at(4)).await.unwrap();
+    let left: Vec<ObjectId> = store.avatar_objects().try_collect().await.unwrap();
+    assert_eq!(left, [avatar(2).content]);
+}
+
 pub async fn profiles_store_text_fields_and_an_avatar_apart(store: Access) {
     let alice = user("alice");
     store.create_user(&alice, at(0)).await.unwrap();

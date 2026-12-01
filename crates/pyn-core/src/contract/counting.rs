@@ -594,6 +594,11 @@ impl MetadataStore for CountingStore {
         self.inner.object_is_recorded(id).await
     }
 
+    fn referenced_objects(&self) -> futures_util::stream::BoxStream<'_, crate::Result<ObjectId>> {
+        self.count();
+        self.inner.referenced_objects()
+    }
+
     async fn unknown_objects(
         &self,
         repo: &RepoId,

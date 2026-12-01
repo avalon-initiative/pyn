@@ -757,7 +757,101 @@ It verifies `SHA256SUMS`, stops the server, recreates the database from `db.dump
 a repository to check history integrity ([integrity](concepts/integrity.md)).
 
 The scripts target the Compose deployment; for another setup the same two parts apply: `pg_dump --format custom` of the
-database and an archive of `PYN_DATA_DIR`, dump first.
+database and an archive of `PYN_DATA_DIR`, dump first. A deployment whose content is in a bucket has scripts of its own,
+below.
+
+### A deployment on a bucket
+
+A deployment that keeps file content in an S3 bucket (`PYN_S3_*`, see [several copies on a bucket](#several-copies-on-a-bucket))
+and its metadata in any PostgreSQL, Compose or external, is backed up with
+[`scripts/backup-bucket.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/backup-bucket.sh) and restored with
+[`scripts/restore-bucket.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/restore-bucket.sh). Provisional:
+the commands they run are tested against an in-process S3 server, not yet against RustFS or Spaces.
+
+A backup directory holds one dump per run and one copy of the objects that every dump shares:
+
+```text
+/srv/pyn-backups/
+  objects/                  the object copy, in the data directory layout (absent with --to-bucket)
+  pyn-20260101T040000Z/
+    db.dump                 pg_dump --format custom
+    OBJECTS                 where this dump's objects went: "directory ../objects" or "bucket <name>"
+    SHA256SUMS
+```
+
+```bash
+set -a; . /etc/pyn/pyn.env; set +a                     # PYN_DATABASE_URL and PYN_S3_*, as the server has them
+scripts/backup-bucket.sh /srv/pyn-backups              # objects into /srv/pyn-backups/objects
+scripts/backup-bucket.sh --to-bucket /srv/pyn-backups  # objects into the bucket named by PYN_BACKUP_S3_*
+```
+
+It runs on a live server. Each run dumps the database, then copies only the objects the copy lacks: an object already
+there at the same size is skipped without being read, since its key is the hash of its content. Dumps older than
+`RETENTION_DAYS` (default 14) are removed; the object copy is never pruned, because any kept dump may name what is in it
+(removing what no kept dump names needs the reachability walk of garbage collection, below). With `--to-bucket` the dumps
+still land in the backup directory: copy them off the host. The scripts need `pyn-server` from the server's release
+(`SERVER_BIN`, which may be a command such as `docker run --rm --env-file ... <image>` with the backup directory mounted) and
+the PostgreSQL client tools of the server's major version or newer (`PG_DUMP`, `PG_RESTORE`, `PSQL`). `pg_dump` and `psql`
+receive `PYN_DATABASE_URL` on their command line; on a host other users can inspect, keep the password in a `~/.pgpass`
+file instead of the URL.
+
+On the bucket side the commands use only listing, `GET`, `HEAD` and `PUT` (multipart above the multipart threshold, as the
+server writes), plus the start-up check the server also runs on a bucket it writes to (write, read back and delete a marker
+object). No versioning, replication, lifecycle or batch feature is involved, so RustFS, Spaces and other S3-compatible
+services behave the same.
+
+**Consistency rule: the dump first, then the objects.** Content reaches the store before the row that names it is
+committed, and an object is never changed once written (its key is its hash), so every object the dump names exists before
+the copy starts and the copy, taken after, includes it. The copy may also include objects written after the dump; nothing in
+that dump names them. An object that disappears from the bucket during the copy is counted as `vanished` and is not an
+error: today only an upload that nothing recorded is ever deleted (it is rolled back), and the dump does not name it.
+
+**Garbage collection must keep that true.** Once garbage collection (#207) deletes unreferenced objects, an object that a
+running backup's dump still names could become unreferenced after the dump and be collected before the copy reaches it,
+leaving that backup without it. The rule for collection: an object may be deleted only when it was already unreferenced
+before the dump of every backup still running started. In practice a grace period longer than the longest backup run (dump
+plus copy), counted from the moment the object stopped being referenced, or never collecting while a backup runs. The
+backup itself never deletes, so an object collected later stays in every copy that holds it.
+
+#### Restore a bucket backup
+
+Stop every copy of the server, then point `PYN_DATABASE_URL` at an empty database and `PYN_S3_*` at an empty bucket (or a
+new `PYN_S3_PREFIX`), with `PYN_BACKUP_S3_*` set if the objects went to a backup bucket:
+
+```bash
+scripts/restore-bucket.sh /srv/pyn-backups/pyn-20260101T040000Z
+```
+
+It checks `SHA256SUMS`, refuses a database that holds tables or a store that holds objects (`--replace` drops and recreates
+the database's `public` schema and adds to the store, removing nothing there), copies the objects first, restores the dump
+in one transaction, and runs `pyn-server check-objects`. Objects go first so that an interrupted restore leaves objects
+nothing names rather than rows without their content. Then start the server and run `pyn verify` on each repository
+([integrity](concepts/integrity.md)): `check-objects` proves the content is there, `pyn verify` that the history is intact. A
+restore drill is the same run into a throwaway database and bucket.
+
+#### The commands
+
+```text
+pyn-server backup-objects (--to-dir PATH | --to-backup-s3) [--verify] [--jobs N]
+pyn-server restore-objects (--from-dir PATH | --from-backup-s3) [--into-non-empty] [--verify] [--jobs N] [--force]
+pyn-server check-objects [--jobs N]
+```
+
+- The live store is the one the server uses: the bucket of `PYN_S3_*`, or `PYN_DATA_DIR`. The copy is a directory or the
+  bucket of `PYN_BACKUP_S3_*` ([configuration](configuration.md#s3-compatible-object-store)); the same bucket and prefix as
+  the live one, or a directory inside the data directory, is refused.
+- `backup-objects` runs beside a live server and never deletes. `--verify` re-reads each object it copied from the copy
+  and compares hashes; `--jobs N` (1 to 64, default 4) is the number of objects handled at once.
+- `restore-objects` refuses while a server answers on `PYN_ADDR` (`--force` runs anyway) and refuses a store that already
+  holds objects unless `--into-non-empty`. It compares an object already there by size and hash before skipping it, and
+  never overwrites one that differs.
+- `check-objects` reads `PYN_DATABASE_URL` (and applies pending migrations, as a server start would) and lists every object
+  the database names: revision content, recorded uploads, LFS objects, repository icons and account and organization
+  avatars. It checks that the store has each one and every chunk its manifest names, with `HEAD` and the manifest `GET`
+  only, without reading content. The summary on standard output is `checked: N objects, M chunks` and `missing: K`, followed
+  by the first 20 missing ids; the exit status is 1 when anything is missing.
+- The copy commands print progress on standard error and `copied`, `skipped`, `vanished` (when any), `verified` (with
+  `--verify`) and `failed` on standard output, exiting 1 when anything failed; a re-run continues where one stopped.
 
 ## Recovery
 

@@ -91,10 +91,15 @@ impl Args {
     }
 }
 
+#[derive(Default)]
 pub struct Options {
     pub dry_run: bool,
     pub verify: bool,
     pub jobs: usize,
+    /// A key that disappears from the source during the run is counted as `vanished` instead of failing it.
+    pub vanished_ok: bool,
+    /// An object the destination holds at the source's size is skipped unread: keys are content hashes.
+    pub skip_by_size: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -111,12 +116,14 @@ pub struct Report {
     pub skipped: u64,
     pub skipped_bytes: u64,
     pub verified: u64,
+    pub vanished: u64,
     pub failures: Vec<Failure>,
 }
 
 enum Outcome {
     Copied { bytes: u64, verified: bool },
     Skipped { bytes: u64 },
+    Vanished,
     Failed(String),
 }
 
@@ -132,6 +139,7 @@ impl Report {
                 self.skipped += 1;
                 self.skipped_bytes += bytes;
             }
+            Outcome::Vanished => self.vanished += 1,
             Outcome::Failed(reason) => self.failures.push(Failure {
                 key: key.name(),
                 reason,
@@ -161,6 +169,9 @@ impl Report {
         );
         if verify {
             text.push_str(&format!("verified: {}\n", self.verified));
+        }
+        if self.vanished > 0 {
+            text.push_str(&format!("vanished: {}\n", self.vanished));
         }
         text.push_str(&format!("failed: {}\n", self.failures.len()));
         for f in self.failures.iter().take(FAILURE_LIST_CAP) {
@@ -242,6 +253,12 @@ async fn copy_object(
     id: ObjectId,
     opts: &Options,
 ) -> Result<Outcome, String> {
+    if opts.skip_by_size
+        && let Some(there) = dst.size(&id).await.map_err(|e| e.to_string())?
+        && src.size(&id).await.map_err(|e| e.to_string())? == Some(there)
+    {
+        return Ok(Outcome::Skipped { bytes: there });
+    }
     let Some((keying, total)) = keying_of(src, &id).await? else {
         return Err(GONE.into());
     };
@@ -327,7 +344,11 @@ async fn process(
                     copy_manifest(src.as_ref(), dst.as_ref(), key.id, opts).await
                 }
             };
-            (key, outcome.unwrap_or_else(Outcome::Failed))
+            let outcome = match outcome {
+                Err(reason) if opts.vanished_ok && reason == GONE => Outcome::Vanished,
+                other => other.unwrap_or_else(Outcome::Failed),
+            };
+            (key, outcome)
         })
         .buffer_unordered(opts.jobs.max(1));
     while let Some((key, outcome)) = done.next().await {
@@ -421,7 +442,7 @@ pub fn check_distinct(from: &Path, to: &Path) -> anyhow::Result<()> {
 }
 
 /// Whether anything answers `/healthz` on `addr`, which is then taken to be a server writing to its store.
-async fn server_answers(addr: &str) -> bool {
+pub(crate) async fn server_answers(addr: &str) -> bool {
     let Ok(url) = crate::host_admin::healthz_url(addr) else {
         return false;
     };
@@ -460,6 +481,7 @@ pub async fn run(args: Args) -> anyhow::Result<()> {
         dry_run: args.dry_run,
         verify: args.verify,
         jobs: args.jobs,
+        ..Options::default()
     };
     let report = migrate(src, dst, &opts, &|line| eprintln!("{line}")).await?;
     print!("{}", report.summary(args.dry_run, args.verify));
@@ -551,9 +573,8 @@ mod tests {
 
     fn opts(jobs: usize) -> Options {
         Options {
-            dry_run: false,
-            verify: false,
             jobs,
+            ..Options::default()
         }
     }
 
@@ -684,6 +705,38 @@ mod tests {
         );
         assert_eq!(report.copied, 6);
         assert!(dst.size(&ids[3]).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_vanished_source_object_is_counted_apart_when_that_is_allowed() {
+        let (src, ids) = populated(5).await;
+        src.absent.lock().unwrap().insert(ids[3]);
+        let dst = Arc::new(Tamper::default());
+        let online = Options {
+            vanished_ok: true,
+            ..opts(3)
+        };
+        let report = run(&src, &dst, &online).await;
+        assert!(report.failures.is_empty(), "{:?}", report.failures);
+        assert_eq!((report.copied, report.vanished), (6, 1));
+        assert!(report.summary(false, false).contains("vanished: 1"));
+    }
+
+    #[tokio::test]
+    async fn skipping_by_size_reads_nothing_already_copied() {
+        let (src, ids) = populated(5).await;
+        let dst = Arc::new(Tamper::default());
+        run(&src, &dst, &opts(2)).await;
+        dst.flipped.lock().unwrap().insert(ids[1]);
+        let quick = Options {
+            skip_by_size: true,
+            ..opts(2)
+        };
+        let report = run(&src, &dst, &quick).await;
+        assert!(report.failures.is_empty(), "unread, so not compared");
+        assert_eq!((report.copied, report.skipped), (0, 7));
+        let thorough = run(&src, &dst, &opts(2)).await;
+        assert_eq!(thorough.failures.len(), 1);
     }
 
     #[tokio::test]

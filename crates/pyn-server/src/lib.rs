@@ -31,6 +31,7 @@ mod admin_api;
 mod announcement_api;
 mod archive_api;
 pub mod auth;
+pub mod backup_objects;
 mod branch_api;
 mod caller;
 pub mod certificate;

@@ -81,6 +81,9 @@ chmod +x scripts/backup.sh scripts/restore.sh
 A native (systemd) install has no Compose services for the scripts to use; the same two parts apply by hand:
 `pg_dump --format custom` of the database, then an archive of `PYN_DATA_DIR`, in that order.
 
+A deployment that keeps file content in an S3 bucket uses `scripts/backup-bucket.sh` and `scripts/restore-bucket.sh`
+instead, with the same order: the dump first, then the objects. See [a deployment on a bucket](../deployment.md#a-deployment-on-a-bucket).
+
 ## Related
 
 - [Deployment: backups](../deployment.md#backups) and [restore](../deployment.md#restore): what is in a backup and why the

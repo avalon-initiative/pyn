@@ -1827,6 +1827,24 @@ impl MetadataStore for MemoryMetadataStore {
         Ok(st.uploads.keys().any(|(_, o)| o == id) || st.lfs.values().any(|o| &o.object == id))
     }
 
+    fn referenced_objects(&self) -> futures_util::stream::BoxStream<'_, Result<ObjectId>> {
+        let st = self.state.locked();
+        let ids: HashSet<ObjectId> = st
+            .revisions
+            .values()
+            .flatten()
+            .map(|r| r.content)
+            .chain(st.uploads.keys().map(|(_, id)| *id))
+            .chain(st.lfs.values().map(|o| o.object))
+            .chain(
+                st.repos
+                    .values()
+                    .filter_map(|r| r.about.icon.as_ref().map(|i| i.content)),
+            )
+            .collect();
+        Box::pin(futures_util::stream::iter(ids.into_iter().map(Ok)))
+    }
+
     async fn record_assembled(
         &self,
         repo: &RepoId,
@@ -2887,6 +2905,18 @@ impl AccessStore for MemoryAccessStore {
         let mut st = self.state.locked();
         st.org_profiles.entry(org.clone()).or_default().avatar = avatar.cloned();
         Ok(())
+    }
+
+    fn avatar_objects(&self) -> futures_util::stream::BoxStream<'_, Result<ObjectId>> {
+        let st = self.state.locked();
+        let ids: HashSet<ObjectId> = st
+            .profiles
+            .values()
+            .filter_map(|p| p.avatar.as_ref())
+            .chain(st.org_profiles.values().filter_map(|p| p.avatar.as_ref()))
+            .map(|a| a.content)
+            .collect();
+        Box::pin(futures_util::stream::iter(ids.into_iter().map(Ok)))
     }
 
     async fn search_people(

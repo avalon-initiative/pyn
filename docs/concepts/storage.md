@@ -231,6 +231,8 @@ records in process.
 
 ## Planned (provisional)
 
-- Mark-and-sweep garbage collection with a retention window.
+- Mark-and-sweep garbage collection with a retention window. The window must outlast the longest backup run, so an object
+  a running backup's dump names is never collected before the object copy reaches it (the
+  [ordering rule](../deployment.md#a-deployment-on-a-bucket)).
 
 See epic #196.
