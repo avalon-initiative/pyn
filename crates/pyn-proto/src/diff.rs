@@ -103,6 +103,19 @@ pub struct RepoDiff {
     pub truncated: bool,
 }
 
+/// One commit's changes against its first parent, with line hunks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CommitDiff {
+    pub commit: String,
+    /// The first parent the changes are measured from; null for a root commit, whose paths are all added.
+    #[schema(required = true)]
+    pub parent: Option<String>,
+    /// Ordered by path.
+    pub files: Vec<DiffFile>,
+    /// More paths changed than listed.
+    pub truncated: bool,
+}
+
 /// A range of the lines of a file at a revision.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct FileLines {

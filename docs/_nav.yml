@@ -12,6 +12,8 @@
 - section: Get started
   pages:
     - quickstart.md
+    - downloads.md
+    - install-cli.md
     - getting-started.md
     - concepts/shared-and-exclusive.md
     - path: README.md

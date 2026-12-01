@@ -123,6 +123,7 @@ for an old commit reads old revisions and never changes any file's history.
 | --- | --- |
 | `GET /v1/repos/{owner}/{name}/commits?branch=&before=&limit=&author=&since=&until=&grep=&path=&from=&to=` | the commits a branch contains (the default branch's if omitted), newest first (default 50, max 200), each with its revisions; `next_before` pages back; the filters below narrow it |
 | `GET /v1/repos/{owner}/{name}/commits/{commit}` | one commit; `404 commit_not_found` for an id the repository does not have |
+| `GET /v1/repos/{owner}/{name}/commits/{commit}/diff?context=` | the commit's changes against its first parent, as [diffs](diff.md#a-commits-changes) show them |
 | `GET /v1/repos/{owner}/{name}/snapshot?commit=&branch=&after=&limit=` | the snapshot of a commit, or of a branch's head (the default branch's if neither is given), ordered by path, 200 per page (max 1000); `commit` is null for an empty repository |
 
 A commit is given as its full id or as an abbreviation of at least 4 lowercase hex digits; an abbreviation that matches
@@ -232,9 +233,13 @@ of its bytes), `assemble` (a large file's blob id, its body the ordered chunk di
 of its body). Every frame is checked against its id as it is read, as the JSON routes check theirs; a pack cut short,
 without its end marker or with anything after it, is refused. Readers hold one frame at a time.
 
-`POST /v1/repos/{owner}/{name}/push/packed?branch=` takes a pack of blobs (the CLI sends those at or under 1 MiB, as many as
-keep the pack within its `upload_part_size` setting, 32 MiB by default, and uploads the rest with `PUT .../objects` first),
-chunks, assemblies, trees and commits, and answers as `POST .../push` does. It needs the `checkin` permission, checked
+`POST /v1/repos/{owner}/{name}/push/packed?branch=&revisions=` takes a pack of blobs (the CLI sends those at or under 1 MiB,
+as many as keep the pack within its `upload_part_size` setting, 32 MiB by default, and sends the rest first in packs of
+their own, below), chunks, assemblies, trees and commits, and answers as `POST .../push` does. With `revisions=paths` the
+answer lists, instead of every revision in full, each path the push changed once, at its last revision, as
+`paths: [{path, revision, mode, deleted}]`, with `counts: {commits, revisions}`; `revisions` is then empty and the full
+revisions stay readable through the history routes. `revisions=all`, the default, answers as before. The CLI asks for
+`paths`, so the answer to a push of 20,000 files stays small, and streams the pack as it builds it, never holding it whole. It needs the `checkin` permission, checked
 before the body is read, and counts as an upload like `PUT .../objects` (the same upload slots, unreferenced-upload and
 storage limits). Blobs and chunks are stored as they arrive and an assembly is made when its frame arrives, its blob id
 compared with the frame's (`push_invalid` when they differ); then the commits and trees are applied as one push with
@@ -244,11 +249,25 @@ move behind (content already stored stays unreferenced, as after a refused JSON 
 (400) for a frame that does not hash to its id, and `object_too_large` (413) for a frame over 16 MiB or commits and trees
 over 64 MiB in all.
 
+`POST /v1/repos/{owner}/{name}/objects/packed` stores the blob, chunk and assemble frames of a pack as `PUT .../objects`
+stores each (the same permission, upload slots and limits, frames checked against their ids) and answers `204`; any other
+frame is `invalid_request`. It holds the small files of a push that do not fit the push's own pack. The server stores the
+blobs and chunks of either route several at a time (at most 16 and 64 MiB of them), so the writes of a pack of many small
+files overlap, and stores a frame repeated in a pack once; an assembly names at most as many chunks as the largest object
+holds. When either route refuses a pack part way, it reads and discards the rest of the body (up to 256 MiB) before it
+answers, so a client still sending gets the error rather than a broken connection. A server that
+predates the route answers `404` or `405`, and the CLI then uploads those files one request each.
+
 `POST /v1/repos/{owner}/{name}/fetch/packed` follows the fetch route's read access and takes JSON
-`{branches?, haves?, blobs_at?, blobs_since?}`. `branches` and `haves` work as in a fetch. The answer is one pack: a `meta`
-frame first, `{refs, blobs_at}`, with each wanted branch's head; then every missing commit, parents first, each after the
-trees it adds; then, when `blobs_at` names a wanted branch or a commit, the blobs of its files at or under 1 MiB that the
-commit `blobs_since` (one the client has checked out; ignored when unknown) does not hold at the same path. Larger files
+`{branches?, haves?, blobs_at?, blobs_since?, files?}`. `branches` and `haves` work as in a fetch. The answer is one pack: a
+`meta` frame first, `{refs, blobs_at, files?}`, with each wanted branch's head; with `files: true` and a `blobs_at` commit,
+`files` is true and further `meta` frames follow, `{files: [...], more}`, up to 1000 entries each, by path, the last with
+`more: false`, read from the store as they are sent: every path of that commit as `GET .../files` lists it (revision, mode, file mode and live lock; the modes of a commit that is not
+a branch head are the commit's own, and a lock is listed only for a path the commit has). Then every missing commit,
+parents first, each after the trees it adds; then, when `blobs_at` names a wanted branch or a commit, the blobs of its
+files at or under 1 MiB that the commit `blobs_since` (one the client has checked out; ignored when unknown) does not hold
+at the same path. `blobs_at` as `refs/heads/<name>` names only a branch, never a commit: `branch_not_found` (404) when it
+is not a wanted one. Larger files
 are left to `GET .../objects/{id}` and `.../content`. Pointers are not in the pack. The whole walk is one response,
 pinned to the heads of the first page, and streamed; an error after the answer has started cuts the body short, so the
 client sees a truncated pack rather than a complete one. Errors before it starts are the fetch route's, and
@@ -341,8 +360,11 @@ says there is nothing to push).
 
 - On a server that offers [packed transfer](#packed-transfer) the commands below use the packed routes, and the JSON routes
   otherwise; what they store and print is the same. `pyn clone` with a local store then takes one packed fetch of every
-  commit and tree with the blobs of the files at or under 1 MiB at the commit it checks out, writes those files from the
-  store, and downloads the larger ones four at a time.
+  commit and tree with the blobs of the files at or under 1 MiB at the commit it checks out and the listing of its files,
+  so it needs no `GET .../files` pages, writes those files from the store, and downloads the larger ones four at a time.
+  `pyn pull` asks its packed fetch for the blobs and the listing of the upstream head (`refs/heads/<upstream>`) that the
+  previous remote-tracking tip lacks, and writes the files it updates from the store, downloading only the larger ones; when
+  the upstream branch is gone from the server it fetches without them.
 - `pyn fetch` sends the remote-tracking tips as the haves and stores the commits and trees of each page, for every branch of the server. Every commit and
   tree body is hashed and must equal the id it came with, and a commit's tree and parents must already be stored: on any
   mismatch the whole answer is refused (`... does not match its content`) and the remote-tracking ref does not move. It then
@@ -366,8 +388,9 @@ says there is nothing to push).
   `--no-rebase` mean merge; `--abort`, `--continue` and `--skip` conclude a pull in progress; other options are usage errors.
 - `pyn push` first uploads every blob the unpublished commits added or changed through the chunked object routes (not the ones
   a merge took from the fetched side), then sends the commits and the trees they need in one `POST .../push`, merge commits
-  included. With packed transfer the blobs at or under 1 MiB, the trees and the commits go in one `POST .../push/packed`;
-  a larger file's missing chunks are uploaded first, four at a time, and the pack carries its assembly. The local history must contain the fetched tip, else `non-fast-forward`; a merge may only merge in commits the
+  included. With packed transfer the blobs at or under 1 MiB, the trees and the commits go in one `POST .../push/packed`,
+  streamed as it is built; a larger file's missing chunks are uploaded first, four at a time, and the pack carries its
+  assembly, and small files beyond `upload_part_size` go first in `POST .../objects/packed` packs. The local history must contain the fetched tip, else `non-fast-forward`; a merge may only merge in commits the
   server already has. It is accepted or refused whole. On success the
   remote-tracking ref moves to the new head, so the commits are no longer unpublished; the files take the revisions the server
   made, and exclusive files go read-only again (a deleted path leaves the workspace's state). A commit that deletes a path or

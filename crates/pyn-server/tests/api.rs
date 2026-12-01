@@ -4642,6 +4642,85 @@ async fn a_diff_returns_hunks_with_mode_lock_and_expandable_lines() {
 }
 
 #[tokio::test]
+async fn a_commit_diff_is_against_the_first_parent_and_a_root_is_all_added() {
+    let app = router(state_with(false, RegistrationMode::Open).await);
+    let alice = register_and_sign_in(&app, "alice").await;
+    create_repo(&app, &alice, "game").await;
+    let base = "/v1/repos/alice/game";
+    for (text, rev) in [("one\n", None), ("two\n", Some(1))] {
+        let content = put_blob(&app, "game", &alice, text).await;
+        let r = send(
+            &app,
+            "POST",
+            &format!("{base}/checkin"),
+            &alice,
+            Some(serde_json::json!({"path": "a.txt", "content": content, "base_revision": rev, "message": "m"})),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+    let r = send(&app, "GET", &format!("{base}/commits"), &alice, None).await;
+    let page: api::CommitPage = body_json(r).await;
+    let (head, root) = (&page.commits[0], page.commits.last().unwrap());
+    assert!(root.parents.is_empty());
+
+    let r = send(
+        &app,
+        "GET",
+        &format!("{base}/commits/{}/diff?context=0", &head.id[..12]),
+        &alice,
+        None,
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let d: api::CommitDiff = body_json(r).await;
+    assert_eq!(d.commit, head.id);
+    assert_eq!(d.parent.as_ref(), head.parents.first());
+    let f = d.files.iter().find(|f| f.path == "a.txt").unwrap();
+    assert_eq!(
+        (f.status, f.additions, f.deletions),
+        (api::DiffFileStatus::Modified, 1, 1)
+    );
+
+    let r = send(
+        &app,
+        "GET",
+        &format!("{base}/commits/{}/diff", root.id),
+        &alice,
+        None,
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let d: api::CommitDiff = body_json(r).await;
+    assert!(d.parent.is_none() && !d.files.is_empty());
+    assert!(
+        d.files
+            .iter()
+            .all(|f| f.status == api::DiffFileStatus::Added)
+    );
+
+    let r = send(
+        &app,
+        "GET",
+        &format!("{base}/commits/{}/diff?context=500", head.id),
+        &alice,
+        None,
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let r = send(
+        &app,
+        "GET",
+        &format!("{base}/commits/{}/diff", "f".repeat(64)),
+        &alice,
+        None,
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    assert_eq!(error_code(r).await, "commit_not_found");
+}
+
+#[tokio::test]
 async fn a_pull_request_is_opened_discussed_and_merged_through_the_api() {
     let app = router(state_with(false, RegistrationMode::Open).await);
     let alice = register_and_sign_in(&app, "alice").await;

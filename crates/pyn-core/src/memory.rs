@@ -95,6 +95,8 @@ struct State {
     pointers: HashMap<(RepoId, ObjectId), Vec<(RepoPath, RevisionId)>>,
     /// Uploads each repository may reference: size, and whether an assembled object already holds the chunk.
     uploads: HashMap<(RepoId, ObjectId), (u64, bool)>,
+    /// The bytes of every upload of each repository, referenced or not: a bound that spares counting the unreferenced.
+    upload_bytes: HashMap<RepoId, u64>,
     lfs: HashMap<(RepoId, String), LfsObject>,
     tus: HashMap<(RepoId, String), TusSession>,
     /// Holds on the unreferenced-upload budget of in-flight uploads: repository, bytes, expiry.
@@ -146,16 +148,9 @@ impl State {
             .sum()
     }
 
-    fn names_lfs_object(&self, repo: &RepoId, id: &ObjectId) -> bool {
-        self.lfs
-            .iter()
-            .any(|((r, _), o)| r == repo && &o.object == id)
-    }
-
+    /// Whether a revision of `repo` names `id`: every content a revision names has its length in `sizes`.
     fn names_content(&self, repo: &RepoId, id: &ObjectId) -> bool {
-        self.revisions
-            .iter()
-            .any(|((r, _), revs)| r == repo && revs.iter().any(|v| &v.content == id))
+        self.sizes.contains_key(&(repo.clone(), *id))
     }
 
     fn knows(&self, repo: &RepoId, id: &ObjectId) -> bool {
@@ -163,16 +158,33 @@ impl State {
     }
 
     fn unreferenced(&self, repo: &RepoId) -> u64 {
+        let lfs: HashSet<ObjectId> = self
+            .lfs
+            .iter()
+            .filter(|((r, _), _)| r == repo)
+            .map(|(_, o)| o.object)
+            .collect();
         self.uploads
             .iter()
             .filter(|((r, id), (_, assembled))| {
-                r == repo
-                    && !assembled
-                    && !self.names_content(repo, id)
-                    && !self.names_lfs_object(repo, id)
+                r == repo && !assembled && !self.names_content(repo, id) && !lfs.contains(id)
             })
             .map(|(_, (size, _))| size)
             .sum()
+    }
+
+    fn uploaded(&self, repo: &RepoId) -> u64 {
+        self.upload_bytes.get(repo).copied().unwrap_or(0)
+    }
+
+    fn count_uploads(&mut self, repo: &RepoId) {
+        let total = self
+            .uploads
+            .iter()
+            .filter(|((r, _), _)| r == repo)
+            .map(|(_, (size, _))| size)
+            .sum();
+        self.upload_bytes.insert(repo.clone(), total);
     }
 
     fn record(&mut self, repo: &RepoId, id: &ObjectId, size: u64, cap: u64) -> Result<()> {
@@ -181,9 +193,14 @@ impl State {
             return Ok(());
         }
         self.uploads.insert(key.clone(), (size, false));
+        *self.upload_bytes.entry(repo.clone()).or_default() += size;
+        if self.uploaded(repo) <= cap {
+            return Ok(());
+        }
         let used = self.unreferenced(repo);
         if used > cap {
             self.uploads.remove(&key);
+            self.count_uploads(repo);
             return Err(PynError::StorageLimitReached {
                 owner: repo.to_string(),
                 limit: cap,
@@ -1951,7 +1968,11 @@ impl MetadataStore for MemoryMetadataStore {
             .filter(|(r, _, _)| r == repo)
             .map(|(_, b, _)| b)
             .sum();
-        let used = st.unreferenced(repo).saturating_add(held);
+        let bound = st.uploaded(repo).saturating_add(held);
+        let used = match bound.saturating_add(bytes) > cap {
+            true => st.unreferenced(repo).saturating_add(held),
+            false => bound,
+        };
         if used.saturating_add(bytes) > cap {
             return Err(PynError::StorageLimitReached {
                 owner: repo.to_string(),
@@ -2347,6 +2368,7 @@ impl MetadataStore for MemoryMetadataStore {
         copy_rows(&mut st.uploads, |(r, c), v| {
             swap(r).filter(|_| object(c)).map(|r| ((r, *c), *v))
         });
+        st.count_uploads(to);
         copy_rows(&mut st.lfs, |(r, o), v| {
             swap(r)
                 .filter(|_| keep_lfs(o))
@@ -2572,6 +2594,7 @@ impl MetadataStore for MemoryMetadataStore {
         st.tags.remove(id);
         st.pointers.retain(|(r, _), _| r != id);
         st.uploads.retain(|(r, _), _| r != id);
+        st.upload_bytes.remove(id);
         st.lfs.retain(|(r, _), _| r != id);
         st.tus.retain(|(r, _), _| r != id);
         st.reservations.retain(|_, (r, _, _)| r != id);

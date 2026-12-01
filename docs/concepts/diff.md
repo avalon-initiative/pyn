@@ -7,7 +7,7 @@ audience: user
 # Diffs
 
 A diff shows what a commit or branch changes, line by line. The server builds it in house from the stored revisions (decision #30:
-no dependency on git); the web app and any client read the same two endpoints. The command line's `pyn diff` runs the same
+no dependency on git); the web app and any client read the same endpoints. The command line's `pyn diff` runs the same
 line-diff engine (the `pyn-diff` crate) on the client and prints git's formats; the endpoints here return structured hunks.
 
 ## `GET /v1/repos/{owner}/{name}/diff`
@@ -40,6 +40,15 @@ unrelated histories with `merge_base`), `truncated` and `files`, ordered by path
 At most 1000 changed paths are listed (`truncated` otherwise), found as [compare](branches.md#comparing-branches) finds them.
 Text diffs run off the request threads, at most `PYN_MAX_CONCURRENT_MERGES` at a time, and the request counts with the other
 expensive reads ([limits](limits.md)).
+
+## A commit's changes
+
+`GET /v1/repos/{owner}/{name}/commits/{commit}/diff` shows what one commit changed, without a second request for its parent.
+It is readable like [the commit itself](commits.md#api) and takes the full id or an abbreviation, and `context` as above. The
+answer has `commit`, `parent`, `truncated` and `files`, the files in the shape and under the limits described above:
+
+- Against the first parent: for a merge, that is the branch merged into, so the diff shows everything the merge brought in.
+- A root commit has no parent: `parent` is null and every path it holds is `added`.
 
 ## Hidden lines and `GET .../lines`
 

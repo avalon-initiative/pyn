@@ -11,6 +11,7 @@ use crate::client::Api;
 use crate::local_commit::{Change, Unpublished};
 use crate::local_store::LocalStore;
 use crate::local_store::parse_id;
+use crate::local_sync::Pinned;
 use crate::localfile;
 use crate::lock_view::LockView;
 use crate::short_status::{self, Format, Row};
@@ -139,13 +140,56 @@ pub fn clone_into(
     if local_store {
         backend.pyn_server("clone")?.require_local_commits()?;
     }
-    let entries = entries_at(backend, commit)?;
-    for entry in &entries {
+    let packed = match backend.pyn_server("clone") {
+        Ok(api) if local_store && packed::offered(api) => Some(api),
+        _ => None,
+    };
+    let entries = match packed {
+        Some(_) => None,
+        None => Some(entries_at(backend, commit)?),
+    };
+    for entry in entries.iter().flatten() {
         pyn_gitwork::check_path(entry.path.as_bytes())?;
     }
+    let created = !root.exists();
     std::fs::create_dir_all(root).with_context(|| format!("creating {}", root.display()))?;
     let root = root.canonicalize()?;
-    let ws = Workspace::create(&root)?;
+    let made = fill_clone(
+        backend,
+        &root,
+        (server, repo),
+        (commit, local_store),
+        (packed, entries),
+    );
+    if made.is_err() {
+        // Like git, a failed clone leaves nothing behind: the folder was missing or empty.
+        if created {
+            let _ = std::fs::remove_dir_all(&root);
+        } else if let Ok(children) = std::fs::read_dir(&root) {
+            for child in children.flatten() {
+                let _ = std::fs::remove_dir_all(child.path())
+                    .or_else(|_| std::fs::remove_file(child.path()));
+            }
+        }
+    }
+    let count = made?;
+    let at = commit.map_or(String::new(), |c| format!(" at {}", short(c)));
+    println!(
+        "cloned {count} files from {repo}{at} into {}",
+        root.display()
+    );
+    Ok(())
+}
+
+/// The workspace of `clone_into`, with its files; the listing comes from the packed fetch when `packed` is set.
+fn fill_clone(
+    backend: &dyn Backend,
+    root: &Path,
+    (server, repo): (&str, &str),
+    (commit, local_store): (Option<&str>, bool),
+    (packed, entries): (Option<&Api>, Option<Vec<api::FileEntry>>),
+) -> Result<usize> {
+    let ws = Workspace::create(root)?;
     Settings {
         server: Some(server.to_string()),
         user: None,
@@ -161,21 +205,14 @@ pub fn clone_into(
         ws.remember_exclusive_read_only(on)?;
     }
     let me = backend.whoami()?;
-    let packed = match backend.pyn_server("clone") {
-        Ok(api) if local_store && packed::offered(api) => Some(api),
-        _ => None,
-    };
     let state = match packed {
         Some(api) => {
-            let at = match commit {
-                Some(c) => Some(c.to_string()),
-                None => backend.head_commit()?,
-            };
-            clone_packed(api, &ws, &entries, at, &me)?
+            let at = commit.map_or_else(|| crate::branch::name(Some(&ws)), str::to_string);
+            clone_packed(backend, api, &ws, (at, commit), &me)?
         }
         None => {
             let mut state = BTreeMap::new();
-            for entry in entries {
+            for entry in entries.unwrap_or_default() {
                 let Some(revision) = entry.revision else {
                     continue;
                 };
@@ -188,65 +225,61 @@ pub fn clone_into(
         }
     };
     ws.save_state(&state)?;
-    crate::local_store::refresh(backend, &ws)?;
-    let at = commit.map_or(String::new(), |c| format!(" at {}", short(c)));
-    println!(
-        "cloned {} files from {repo}{at} into {}",
-        state.len(),
-        root.display()
-    );
-    Ok(())
+    match packed {
+        Some(_) => crate::local_store::refresh_fetched(&ws)?,
+        None => crate::local_store::refresh(backend, &ws)?,
+    }
+    Ok(state.len())
 }
 
-/// Clone with packed transfer: one pack brings every commit and tree and the small files at commit `at` into the
-/// store, and the larger files download in parallel.
+/// Clone with packed transfer: one pack brings every commit and tree, the small files at `at` (a branch or commit) and
+/// the listing of its files into the store, and the larger files download in parallel.
 fn clone_packed(
+    backend: &dyn Backend,
     api: &Api,
     ws: &Workspace,
-    entries: &[api::FileEntry],
-    at: Option<String>,
+    (at, commit): (String, Option<&str>),
     me: &str,
 ) -> Result<BTreeMap<String, FileState>> {
     let branch = crate::branch::name(Some(ws));
     let store = LocalStore::open_or_create(ws, &branch)?;
-    let (heads, at) = store.fetch_packed(
+    let fetched = store.fetch_packed(
         api,
         &api::PackedFetchRequest {
             branches: Vec::new(),
             haves: Vec::new(),
-            blobs_at: at,
+            blobs_at: Some(at),
             blobs_since: None,
+            files: true,
         },
     )?;
-    store.move_fetched(heads, &branch)?;
-    let at = at.map(|a| parse_id(&a)).transpose()?;
-    let files = store
-        .repo()
-        .flatten(store.tree_of(at)?.as_ref(), &Pathspec::default())?;
-    let objects = store.repo().objects();
+    store.move_fetched(fetched.heads, &branch)?;
+    let Some(at) = fetched.blobs_at else {
+        return Ok(BTreeMap::new());
+    };
+    let pinned = Pinned {
+        commit: parse_id(&at)?,
+        files: match fetched.files {
+            Some(files) => files,
+            None => entries_at(backend, commit)?,
+        },
+    };
+    for entry in &pinned.files {
+        pyn_gitwork::check_path(entry.path.as_bytes())?;
+    }
+    let stored = Stored::at(&store, &pinned)?;
     let mut state = BTreeMap::new();
     let mut large = Vec::new();
-    for entry in entries {
+    for entry in &pinned.files {
         let Some(revision) = entry.revision else {
             continue;
         };
-        let found = match files.get(entry.path.as_bytes()) {
-            Some(file) => objects.read_opt(&file.id)?,
-            None => None,
-        };
-        let Some(found) = found.filter(|f| f.kind == Kind::Blob) else {
-            large.push((entry, revision));
-            continue;
-        };
-        let target = ws.dest_with_parents(&entry.path)?;
-        set_read_only(&target, false)?;
-        std::fs::write(&target, &found.data)
-            .with_context(|| format!("writing {}", target.display()))?;
-        let hash = workspace::hash_of(&found.data);
-        state.insert(
-            entry.path.clone(),
-            placed(ws, entry, &target, (revision, hash), me)?,
-        );
+        match stored.place(ws, entry, revision, me)? {
+            Some(file) => {
+                state.insert(entry.path.clone(), file);
+            }
+            None => large.push((entry, revision)),
+        }
     }
     let done = std::sync::Mutex::new(Vec::new());
     packed::in_parallel(&large, |(entry, revision)| {
@@ -261,6 +294,43 @@ fn clone_packed(
     })?;
     state.extend(done.into_inner().unwrap_or_else(|e| e.into_inner()));
     Ok(state)
+}
+
+/// The files of a pinned commit whose blobs the local store holds.
+struct Stored<'a> {
+    store: &'a LocalStore,
+    files: crate::local_store::Files,
+}
+
+impl<'a> Stored<'a> {
+    fn at(store: &'a LocalStore, pinned: &Pinned) -> Result<Self> {
+        let tree = store.tree_of(Some(pinned.commit))?;
+        let files = store.repo().flatten(tree.as_ref(), &Pathspec::default())?;
+        Ok(Self { store, files })
+    }
+
+    /// Writes `entry` at `revision` from the store; `None` when the store lacks its blob.
+    fn place(
+        &self,
+        ws: &Workspace,
+        entry: &api::FileEntry,
+        revision: u64,
+        me: &str,
+    ) -> Result<Option<FileState>> {
+        let found = match self.files.get(entry.path.as_bytes()) {
+            Some(file) => self.store.repo().objects().read_local_opt(&file.id)?,
+            None => None,
+        };
+        let Some(found) = found.filter(|f| f.kind == Kind::Blob) else {
+            return Ok(None);
+        };
+        let target = ws.dest_with_parents(&entry.path)?;
+        set_read_only(&target, false)?;
+        std::fs::write(&target, &found.data)
+            .with_context(|| format!("writing {}", target.display()))?;
+        let hash = workspace::hash_of(&found.data);
+        placed(ws, entry, &target, (revision, hash), me).map(Some)
+    }
 }
 
 /// "7h 59m", "2d 3h" or "<1m" until `expires_at`; "expired" once past.
@@ -645,12 +715,33 @@ pub fn update(
     only: &[String],
     commit: Option<&str>,
 ) -> Result<()> {
+    update_pinned(backend, ws, only, commit, None)
+}
+
+/// `update`; with `pinned` (the server head a fetch just brought, for `commit` `None`) the files come from its
+/// listing and the blobs from the store where it holds them.
+pub(crate) fn update_pinned(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    only: &[String],
+    commit: Option<&str>,
+    pinned: Option<&Pinned>,
+) -> Result<()> {
     refresh_read_only(backend, ws)?;
     let me = backend.whoami()?;
     let mut state = ws.load_state()?;
     let index = staging::Index::load(ws)?;
     let (mut updated, mut removed, mut skipped) = (0, 0, Vec::new());
-    let entries = entries_at(backend, commit)?;
+    let pinned = pinned.filter(|_| commit.is_none());
+    let entries = match pinned {
+        Some(p) => p.files.clone(),
+        None => entries_at(backend, commit)?,
+    };
+    let opened = pinned.and_then(|_| LocalStore::open(ws));
+    let stored = match (&opened, pinned) {
+        (Some(store), Some(p)) => Some(Stored::at(store, p)?),
+        _ => None,
+    };
     ws.check_paths(
         entries
             .iter()
@@ -760,11 +851,22 @@ pub fn update(
             }
             _ => {}
         }
-        state.insert(entry.path.clone(), fetch(backend, ws, &entry, head, &me)?);
+        let from_store = match &stored {
+            Some(stored) => stored.place(ws, &entry, head, &me)?,
+            None => None,
+        };
+        let file = match from_store {
+            Some(file) => file,
+            None => fetch(backend, ws, &entry, head, &me)?,
+        };
+        state.insert(entry.path.clone(), file);
         updated += 1;
     }
     ws.save_state(&state)?;
-    crate::local_store::refresh(backend, ws)?;
+    match pinned {
+        Some(_) => crate::local_store::refresh_fetched(ws)?,
+        None => crate::local_store::refresh(backend, ws)?,
+    }
     if removed > 0 {
         println!("updated {updated} file(s), removed {removed}");
     } else {
@@ -917,14 +1019,36 @@ pub fn after_push(backend: &dyn Backend, ws: &Workspace, pushed: &BTreeSet<&str>
     ws.save_state(&state)
 }
 
+/// `after_push` for pushed paths that are all shared: they take that mode and stay writable, whatever the locks.
+pub fn after_shared_push<'a>(ws: &Workspace, pushed: impl Iterator<Item = &'a str>) -> Result<()> {
+    let mut state = ws.load_state()?;
+    for path in pushed {
+        let Some(known) = state.get_mut(path) else {
+            continue;
+        };
+        known.mode = mode_name(api::Mode::Shared).to_string();
+        set_read_only(&ws.dest(path)?, false)?;
+    }
+    ws.save_state(&state)
+}
+
 /// `after_commit` for many paths, reading and writing the workspace state once.
 pub fn after_commits(
     backend: &dyn Backend,
     ws: &Workspace,
     revisions: &[(&str, u64, &str, api::FileMode)],
 ) -> Result<()> {
+    after_commits_listed(backend, ws, revisions, None)
+}
+
+/// `after_commits` with the server's mode of each listed path, when they were already read.
+pub fn after_commits_listed(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    revisions: &[(&str, u64, &str, api::FileMode)],
+    mut listed: Option<BTreeMap<String, api::Mode>>,
+) -> Result<()> {
     let mut state = ws.load_state()?;
-    let mut listed: Option<BTreeMap<String, api::Mode>> = None;
     for &(path, revision, hash, file_mode) in revisions {
         let mode = match state.get(path) {
             Some(k) => k.mode.clone(),
