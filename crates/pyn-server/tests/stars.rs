@@ -159,7 +159,8 @@ async fn info(app: &Router, who: &str, repo: &str) -> api::RepoInfo {
 async fn starred(app: &Router, who: &str, user: &str) -> Vec<String> {
     let r = call(app, who, "GET", &format!("/v1/users/{user}/starred"), None).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
-    r.json::<Vec<api::StarredRepo>>()
+    r.json::<api::StarredRepoPage>()
+        .repos
         .into_iter()
         .map(|s| format!("{}/{}", s.repo.owner, s.repo.name))
         .collect()
@@ -198,7 +199,7 @@ async fn starring_marks_a_repository_once_and_counts_it() {
     let signed_out = info(&app, "", "alice/game").await;
     assert_eq!((signed_out.star_count, signed_out.starred), (2, false));
     let listed = call(&app, &alice, "GET", "/v1/repos", None).await;
-    assert_eq!(listed.json::<Vec<api::RepoInfo>>()[0].star_count, 2);
+    assert_eq!(listed.json::<api::RepoPage>().repos[0].star_count, 2);
     let explored = call(&app, "", "GET", "/v1/explore/repos", None).await;
     assert_eq!(explored.json::<api::RepoPage>().repos[0].star_count, 2);
 
@@ -278,7 +279,7 @@ async fn a_users_starred_list_is_newest_first_and_follows_the_profile_setting() 
     let expected = ["alice/c", "alice/a", "alice/b"];
     assert_eq!(starred(&app, "", "bob").await, expected);
     let r = call(&app, &alice, "GET", "/v1/users/bob/starred", None).await;
-    let first = &r.json::<Vec<api::StarredRepo>>()[0];
+    let first = &r.json::<api::StarredRepoPage>().repos[0];
     assert_eq!(first.repo.role.as_deref(), Some("admin"));
     assert_eq!(first.repo.star_count, 1);
 

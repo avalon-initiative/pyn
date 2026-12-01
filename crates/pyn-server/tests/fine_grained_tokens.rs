@@ -989,7 +989,7 @@ async fn account_locks_lists_the_creators_locks_across_repositories() {
         async move {
             let r = send(&app, &token, "GET", "/v1/me/locks", None).await;
             assert_eq!(r.status, StatusCode::OK);
-            r.json::<Vec<api::MyLock>>().len()
+            r.json::<api::MyLockPage>().locks.len()
         }
     };
     let lobby = create(

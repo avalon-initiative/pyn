@@ -1,6 +1,13 @@
 //! Stars as a viewer may see them: the count and the caller's own mark come with a repository the viewer can read.
 
 use super::*;
+use crate::paging::{cut, older_than, parse_time_cursor, time_cursor};
+
+/// Starred repositories with the viewer's role and when, and the cursor of the next page.
+pub type StarredPage = (
+    Vec<(RepoRecord, Option<Role>, chrono::DateTime<chrono::Utc>)>,
+    Option<String>,
+);
 
 /// A repository's star count and whether the viewer starred it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,23 +48,37 @@ impl Repositories {
         Ok((open.record, state))
     }
 
-    /// The repositories `user` starred that `viewer` may see, newest first, each with the viewer's role and when it was starred.
+    /// One page of the repositories `user` starred that `viewer` may see, newest first, after the `before` cursor, each
+    /// with the viewer's role and when it was starred, and the cursor of the next page.
     pub async fn starred_visible_to(
         &self,
         user: &UserId,
         viewer: Option<&Identity>,
-    ) -> Result<Vec<(RepoRecord, Option<Role>, chrono::DateTime<chrono::Utc>)>> {
-        let mut out = Vec::new();
+        before: Option<&str>,
+        limit: usize,
+    ) -> Result<StarredPage> {
+        let before = before.map(parse_time_cursor).transpose()?;
+        let mut seen = Vec::new();
         for (id, at) in self.access.starred_by(user).await? {
+            if before.as_ref().is_some_and(|c| !older_than(at, &id, c)) {
+                continue;
+            }
             let Some(record) = self.meta.get_repo(&id).await? else {
                 continue;
             };
-            if self.principal_for(&record, viewer).await?.is_none() {
-                continue;
+            if self.principal_for(&record, viewer).await?.is_some() {
+                seen.push((record, at));
+                if seen.len() > limit.max(1) {
+                    break;
+                }
             }
+        }
+        let (seen, next) = cut(seen, limit, |(r, at)| time_cursor(*at, &r.id));
+        let mut out = Vec::with_capacity(seen.len());
+        for (record, at) in seen {
             let role = self.access.role_for(&record.id, viewer).await?;
             out.push((record, role, at));
         }
-        Ok(out)
+        Ok((out, next))
     }
 }

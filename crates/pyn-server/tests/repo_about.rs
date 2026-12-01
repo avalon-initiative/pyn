@@ -177,7 +177,10 @@ async fn a_description_and_links_are_set_at_creation_and_returned_everywhere() {
 
     let anonymous = info(&app, "", "alice/game").await;
     assert_eq!(anonymous.description.as_deref(), Some("A small game"));
-    let listed: Vec<api::RepoInfo> = call(&app, &alice, "GET", "/v1/repos", None).await.json();
+    let listed = call(&app, &alice, "GET", "/v1/repos", None)
+        .await
+        .json::<api::RepoPage>()
+        .repos;
     assert_eq!(listed[0].links, [site]);
     let explored: api::RepoPage = call(&app, "", "GET", "/v1/explore/repos", None)
         .await
@@ -426,7 +429,10 @@ async fn languages_and_the_update_time_come_from_the_default_branch() {
     assert_eq!(shares, [("Rust", 26), ("TypeScript", 11)]);
     assert_eq!(got.language.as_deref(), Some("Rust"));
     assert!(got.updated_at.is_some());
-    let listed: Vec<api::RepoInfo> = call(&app, &alice, "GET", "/v1/repos", None).await.json();
+    let listed = call(&app, &alice, "GET", "/v1/repos", None)
+        .await
+        .json::<api::RepoPage>()
+        .repos;
     let game = listed.iter().find(|r| r.name == "game").unwrap();
     assert_eq!(game.languages, got.languages, "lists carry it too");
 }
