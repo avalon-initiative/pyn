@@ -69,10 +69,10 @@ team grant or a base role, leaving the organization or demoting an organization 
 `GET /v1/repos/{owner}/{name}/roles` lists what each role grants and is for members only: someone who can merely read a
 [public repository](../repositories.md#visibility) and holds no role gets `403 not_repo_member`.
 
-`GET /v1/repos/{owner}/{name}/members` (needs `manage_users`) lists everyone with access, one row per person:
-`{user, role, source}`, where `role` is the effective role and `source` is what decides it: `direct`, `team`, `org_owner`
-or `base` (on a tie, direct comes first, then team, then owner, then base). With a base role every member of the
-organization is listed. The teams that hold roles are listed at `GET /v1/repos/{owner}/{name}/teams`.
+`GET /v1/repos/{owner}/{name}/members` (needs `manage_users`) lists everyone with access, one row per person,
+[paged](../repositories.md#paged-lists) as `{members, next_after}` by user name. Each row is `{user, role, source}`, where
+`role` is the effective role and `source` is what decides it: `direct`, `team`, `org_owner` or `base` (on a tie, direct
+comes first, then team, then owner, then base). With a base role every member of the organization is listed. The teams that hold roles are listed at `GET /v1/repos/{owner}/{name}/teams`.
 
 On the command line, `pyn member list` prints these as `ROLE SOURCE USER`, `pyn repo base-role <owner>/<repo> [<role>|none]`
 shows or sets the base role, and `pyn team access [<owner>/<repo>]` lists the

@@ -81,4 +81,29 @@ impl Repositories {
         }
         Ok((out, next))
     }
+
+    /// How many repositories `user` starred that `viewer` may see: one read of the stars and one of their records, and
+    /// a role check only for a private one.
+    pub async fn starred_count_visible_to(
+        &self,
+        user: &UserId,
+        viewer: Option<&Identity>,
+    ) -> Result<u64> {
+        let ids: Vec<crate::RepoId> = self
+            .access
+            .starred_by(user)
+            .await?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        let mut count = 0;
+        for record in self.meta.repos_by_id(&ids).await? {
+            if record.visibility == Visibility::Public
+                || self.principal_for(&record, viewer).await?.is_some()
+            {
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
 }

@@ -809,6 +809,15 @@ pub trait MetadataStore: Send + Sync {
 
     async fn get_repo(&self, id: &RepoId) -> Result<Option<RepoRecord>>;
 
+    /// The repositories among `ids` that exist, in any order. A store may override this with one query.
+    async fn repos_by_id(&self, ids: &[RepoId]) -> Result<Vec<RepoRecord>> {
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            out.extend(self.get_repo(id).await?);
+        }
+        Ok(out)
+    }
+
     /// Ordered by owner, then name.
     async fn list_repos(&self, owner: Option<&UserId>) -> Result<Vec<RepoRecord>>;
 

@@ -502,7 +502,8 @@ async fn a_team_grant_gives_its_members_access_and_shows_everywhere() {
 
     let members = call(app, alice, "GET", "/v1/repos/acme/game/members", None)
         .await
-        .json::<Vec<api::Member>>();
+        .json::<api::MemberPage>()
+        .members;
     let rows: Vec<_> = members
         .iter()
         .map(|m| (m.user.as_str(), m.role.as_str(), m.source.as_str()))

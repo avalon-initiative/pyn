@@ -567,7 +567,7 @@ async fn lists_of_people_carry_their_public_identity() {
     call(&app, &bob, "POST", "/v1/me/invitations/acme/accept", None).await;
 
     let r = call(&app, &alice, "GET", "/v1/orgs/acme/members", None).await;
-    let members = r.json::<Vec<api::OrgMember>>();
+    let members = r.json::<api::OrgMemberPage>().members;
     let of = |n: &str| {
         members
             .iter()
@@ -588,7 +588,7 @@ async fn lists_of_people_carry_their_public_identity() {
 
     repo(&app, &alice, "r", "private").await;
     let r = call(&app, &alice, "GET", "/v1/repos/alice/r/members", None).await;
-    let members = r.json::<Vec<api::Member>>();
+    let members = r.json::<api::MemberPage>().members;
     assert_eq!(members[0].identity.as_ref().unwrap().user, "alice");
 
     let r = call(&app, &alice, "GET", "/v1/orgs/acme/audit", None).await;
@@ -678,7 +678,7 @@ async fn hidden_fields_are_absent_for_others_and_in_lists_but_the_owner_sees_the
     call(&app, &alice, "POST", "/v1/orgs/acme/members", Some(invite)).await;
     call(&app, &bob, "POST", "/v1/me/invitations/acme/accept", None).await;
     let r = call(&app, &bob, "GET", "/v1/orgs/acme/members", None).await;
-    let members = r.json::<Vec<api::OrgMember>>();
+    let members = r.json::<api::OrgMemberPage>().members;
     let a = members.iter().find(|m| m.user == "alice").unwrap();
     let a = a.identity.clone().expect("alice is still an account");
     assert_eq!((a.display_name, a.avatar_url), (None, None));
@@ -1075,7 +1075,7 @@ async fn org_audit_entries_and_members_carry_public_identities() {
         assert_eq!(who.display_name.as_deref(), Some("Alice A"));
     }
     let r = call(&app, &alice, "GET", "/v1/orgs/acme/members", None).await;
-    let members = r.json::<Vec<api::OrgMember>>();
+    let members = r.json::<api::OrgMemberPage>().members;
     assert!(members.iter().all(|m| m.identity.is_some()));
 }
 

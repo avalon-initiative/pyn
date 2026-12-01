@@ -1182,6 +1182,10 @@ pub struct PublicProfile {
     pub repositories: Vec<RepoInfo>,
     /// How many repositories are listed.
     pub repository_count: u64,
+    /// How many repositories the user starred that the caller may see: what `GET /v1/users/{user}/starred` lists in
+    /// all, 0 when the profile hides its stars from the caller.
+    #[serde(default)]
+    pub starred_count: u64,
     /// The organizations the user belongs to that the caller belongs to as well, with the caller's role; always
     /// empty when signed out.
     pub organizations: Vec<OrgInfo>,
@@ -1421,6 +1425,15 @@ pub struct OrgMember {
     pub identity: Option<PublicIdentity>,
     #[schema(value_type = OrgRole)]
     pub role: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct OrgMemberPage {
+    /// Ordered by user name.
+    pub members: Vec<OrgMember>,
+    /// Pass as `after` to fetch the next page; null on the last page.
+    #[schema(required = true)]
+    pub next_after: Option<String>,
 }
 
 /// A pending offer of organization membership. It becomes a membership with `role` when `user` accepts.
@@ -1932,6 +1945,15 @@ pub struct Member {
     pub role: String,
     #[schema(value_type = MemberSource)]
     pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct MemberPage {
+    /// Ordered by user name.
+    pub members: Vec<Member>,
+    /// Pass as `after` to fetch the next page; null on the last page.
+    #[schema(required = true)]
+    pub next_after: Option<String>,
 }
 
 /// A team of the owning organization and its role in a repository.

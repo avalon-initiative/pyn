@@ -100,7 +100,7 @@ people act on its behalf, and a request that names an organization as the signed
   (`POST /v1/orgs/{org}/members`, `{user, role?}`, role `owner` or `member`, default `member`; someone without an
   account signs up on the server first). Adding does not make the person a member: it creates a pending
   [invitation](#invitations) they accept or decline. Any member can list the members
-  (`GET /v1/orgs/{org}/members`); owners change a role (`PATCH /v1/orgs/{org}/members/{user}`) or remove a member
+  (`GET /v1/orgs/{org}/members`, [paged](#paged-lists)); owners change a role (`PATCH /v1/orgs/{org}/members/{user}`) or remove a member
   (`DELETE /v1/orgs/{org}/members/{user}`), and any member can remove themselves (leave). Changing members needs, for a
   token, `administration` write on all of its account's repositories. The member role does not by itself give access to any repository: access
   comes from a direct grant, a [team](#teams) or the repository's [base role](access/roles.md#base-role). An organization **always keeps an owner**: demoting or removing the last one
@@ -553,10 +553,13 @@ page is shorter than `limit` only when it is the last.
 | `GET /v1/me/locks` | `{locks, next_after}` | by repository `owner/name`, then path; `after=owner/name/path` | |
 | `GET /v1/owners/{owner}/locks` | `{locks, next_after}` | by repository `owner/name`, then path; `after=owner/name/path` | `holder`, `repo`, `older_than_minutes`, `expiring_within_minutes`, `expiring=true` ([across an owner's repositories](README.md#across-an-owners-repositories)) |
 | `GET /v1/users/{user}/starred` | `{repos, next_before}` | newest star first; `before` is opaque | |
+| `GET /v1/repos/{owner}/{name}/members` | `{members, next_after}` | by user name; `after=<user>` | |
+| `GET /v1/orgs/{org}/members` | `{members, next_after}` | by user name; `after=<user>` | |
 | `GET /v1/me/watching` | `{repos, next_before}` | most recently changed first; `before` is opaque | |
 
 Names and paths are ordered bytewise (`Zed` before `alpha`). The command line follows every page, so `pyn repo list`,
-`pyn repo forks`, `pyn repo starred`, `pyn watching`, `pyn locks` (with `--all` too) and `pyn branch` print the whole list as before.
+`pyn repo forks`, `pyn repo starred`, `pyn watching`, `pyn locks` (with `--all` too), `pyn branch`, `pyn member list` and
+`pyn org member list` print the whole list as before.
 
 ## API summary
 
@@ -579,7 +582,7 @@ Names and paths are ordered bytewise (`Zed` before `alpha`). The command line fo
 | `GET /v1/orgs/{org}` | one organization; `role` is null when you have none (`404 org_not_found` for a user name too) |
 | `DELETE /v1/orgs/{org}` | delete, when it owns no repositories |
 | `GET /v1/me/orgs` | the organizations you belong to, each `{id, name, created_at, role}` (same answer as `GET /v1/orgs`) |
-| `GET /v1/orgs/{org}/members` | members `[{user, role}]` (any member) |
+| `GET /v1/orgs/{org}/members` | members `{members: [{user, role}], next_after}` (any member), [paged](#paged-lists) |
 | `POST /v1/orgs/{org}/members` | invite an existing account `{user, role?}` (owners): `202` with the [invitation](#invitations); `201` with the member instead when the server's `PYN_ORG_MEMBER_ADD=direct` and you are a server administrator. `404 user_not_found`, `400` for an organization name, `409 already_org_member` or `already_invited`; anyone else gets `403 not_org_owner` whether or not the account exists. User names and organization names are already public (registration, `GET /v1/orgs/{org}`), so an owner learns nothing new |
 | `GET /v1/orgs/{org}/invitations` | pending invitations `[{org, user, role, invited_by, created_at, expires_at}]` (owners) |
 | `DELETE /v1/orgs/{org}/invitations/{user}` | cancel a pending invitation (owners; `404 org_invitation_not_found`) |

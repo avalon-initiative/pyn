@@ -284,8 +284,8 @@ pub(crate) async fn explore_repos(
 
 #[derive(Deserialize)]
 pub(crate) struct PageQuery {
-    after: Option<String>,
-    limit: Option<usize>,
+    pub(crate) after: Option<String>,
+    pub(crate) limit: Option<usize>,
 }
 
 #[utoipa::path(get, path = "/v1/me/locks",
@@ -803,8 +803,11 @@ pub(crate) async fn set_role(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/members", operation_id = "repo_list_members", params(RepoAddress),
-    responses((status = 200, body = Vec<api::Member>, description = "everyone with access, one row each: the effective role and its source (direct, team or org_owner); needs manage_users")))]
+#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/members", operation_id = "repo_list_members",
+    params(RepoAddress,
+           ("after" = Option<String>, Query, description = "return members after this user name"),
+           ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
+    responses((status = 200, body = api::MemberPage, description = "everyone with access, one row each: the effective role and its source (direct, team or org_owner); needs manage_users")))]
 pub(crate) async fn list_members(
     State(s): State<AppState>,
     RepoCaller {
@@ -812,8 +815,17 @@ pub(crate) async fn list_members(
         principal: who,
         ..
     }: RepoCaller,
-) -> ApiResult<Json<Vec<api::Member>>> {
-    let members = s.access.members(&who, &repo.record.id).await?;
+    Query(q): Query<PageQuery>,
+) -> ApiResult<Json<api::MemberPage>> {
+    let (members, next_after) = s
+        .access
+        .members_page(
+            &who,
+            &repo.record.id,
+            q.after.as_deref(),
+            crate::page_size(q.limit),
+        )
+        .await?;
     let mut members: Vec<_> = members
         .into_iter()
         .map(|m| api::Member {
@@ -824,7 +836,10 @@ pub(crate) async fn list_members(
         })
         .collect();
     crate::self_service_api::annotate_identities(&s, &mut members).await?;
-    Ok(Json(members))
+    Ok(Json(api::MemberPage {
+        members,
+        next_after,
+    }))
 }
 
 #[utoipa::path(put, path = "/v1/repos/{owner}/{name}/members/{user}",

@@ -818,6 +818,11 @@ impl MetadataStore for CountingStore {
         self.inner.get_repo(id).await
     }
 
+    async fn repos_by_id(&self, ids: &[RepoId]) -> crate::Result<Vec<RepoRecord>> {
+        self.count();
+        self.inner.repos_by_id(ids).await
+    }
+
     async fn list_repos(&self, owner: Option<&UserId>) -> crate::Result<Vec<RepoRecord>> {
         self.count();
         self.inner.list_repos(owner).await

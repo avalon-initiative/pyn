@@ -2437,6 +2437,19 @@ impl AccessService {
             .collect())
     }
 
+    /// One page of `members`, after the user named `after`, and the name to pass back for the next page.
+    pub async fn members_page(
+        &self,
+        actor: &Principal,
+        repo: &RepoId,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<RepoMember>, Option<String>)> {
+        let mut all = self.members(actor, repo).await?;
+        all.retain(|m| after.is_none_or(|a| m.user.as_str() > a));
+        Ok(crate::paging::cut(all, limit, |m| m.user.to_string()))
+    }
+
     /// What each role grants. Members only: reading a public repository is not membership.
     pub async fn role_definitions(
         &self,
