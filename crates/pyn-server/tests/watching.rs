@@ -160,7 +160,8 @@ async fn info(app: &Router, who: &str, repo: &str) -> api::RepoInfo {
 async fn watching(app: &Router, who: &str) -> Vec<(String, api::WatchLevel)> {
     let r = call(app, who, "GET", "/v1/me/watching", None).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
-    r.json::<Vec<api::WatchedRepo>>()
+    r.json::<api::WatchedRepoPage>()
+        .repos
         .into_iter()
         .map(|w| (format!("{}/{}", w.repo.owner, w.repo.name), w.level))
         .collect()
@@ -203,7 +204,7 @@ async fn a_level_is_set_replaced_cleared_and_counted() {
     assert_eq!((signed_out.watching, signed_out.watcher_count), (None, 2));
     let listed = call(&app, &alice, "GET", "/v1/repos", None).await;
     assert_eq!(
-        listed.json::<Vec<api::RepoInfo>>()[0].watching,
+        listed.json::<api::RepoPage>().repos[0].watching,
         Some(api::WatchLevel::All)
     );
     let explored = call(&app, "", "GET", "/v1/explore/repos", None).await;

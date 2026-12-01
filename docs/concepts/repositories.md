@@ -46,12 +46,12 @@ never derived from the name, unchanged by a rename and never issued again after 
 see [events](events.md#stable-ids) for the format and for how integrations should key their data.
 
 **Reserved names.** `_`, `-`, `about`, `admin`, `api`, `assets`, `contact`, `enterprise`, `explore`, `features`, `healthz`,
-`help`, `login`, `logout`, `new`, `notifications`, `openapi`, `orgs`, `pricing`, `privacy`, `readyz`, `register`, `search`,
-`security`, `settings`, `signup`, `static`, `status`, `terms`, `user`, `users` and `v1` cannot be a user name or an organization
-name, because the web app and the API use them as routes, and a build may add public pages (pricing, contact, status, legal
-pages) at them. Accounts that already hold one of the later additions keep it; only new names are refused. The answer is `400
-reserved_name`. (A repository name cannot be `-` either, since it must start with a letter or digit, which is what lets the web
-app keep `/:owner/-/...` for organization pages.)
+`help`, `login`, `logout`, `new`, `notifications`, `openapi`, `orgs`, `platform`, `pricing`, `privacy`, `readyz`, `register`,
+`search`, `security`, `settings`, `signup`, `static`, `status`, `terms`, `user`, `users` and `v1` cannot be a user name or an
+organization name, because the web app and the API use them as routes, and a build may add public pages (platform, pricing,
+contact, status, legal pages) at them. Accounts that already hold one of the later additions keep it; only new names are
+refused. The answer is `400 reserved_name`. (A repository name cannot be `-` either, since it must start with a letter or digit,
+which is what lets the web app keep `/:owner/-/...` for organization pages.)
 
 ### Renamed owners and address redirects
 
@@ -359,7 +359,8 @@ A fork is a copy of a repository under another owner, to work on without access 
 - **The link.** Every repository payload carries `fork_of` (`{owner, name}` of the source, or null) and `fork_count` (forks of this
   repository, whoever owns them). `fork_of` is null for an original, once the source is deleted (the fork keeps everything it copied and
   becomes an ordinary repository), and when the caller can see the fork but not a private source, so a fork never reveals a private
-  repository's address. `GET /v1/repos/{owner}/{name}/forks` lists the forks the caller may see, ordered by owner then name. Pull requests
+  repository's address. `GET /v1/repos/{owner}/{name}/forks` lists the forks the caller may see, ordered by owner then name,
+  [paged](#paged-lists) as `{repos, next_after}`. Pull requests
   between a fork and its source come later.
 - **Storage.** A fork counts in full against the forking owner's [storage limit](limits.md): the revision and LFS bytes it copies,
   as if uploaded, even where the server shares the stored objects; a default-branch fork counts only what it copied. A fork that would take the owner past the limit is refused with
@@ -383,7 +384,9 @@ On the command line: `pyn repo fork owner/name [--name NAME] [--owner ORG] [--al
   can create a repository only if it is not limited to specific repositories and carries `manage_roles`.
 - **Rename, change settings, delete.** The owner, who must also hold `manage_roles` in the repository (an `admin`): the
   user in their own namespace, an organization owner in an organization's. A member who is not the owner gets
-  `403 not_namespace_owner` (`not_org_owner` in an organization), even if they are an admin.
+  `403 not_namespace_owner` (`not_org_owner` in an organization), even if they are an admin. A token also needs
+  `administration:write`, and a frozen owner's repositories are not deleted. `GET /v1/repos/{owner}/{name}/me` answers
+  `can_delete` by this rule for the caller and the credential they call with, so a client can ask before confirming.
 - **Everything inside** is decided by the caller's role in that repository; see [access](access.md).
 
 ## Deleting a repository
@@ -435,7 +438,7 @@ tokens, password), create repositories in its own namespace and read public repo
   answers; a token limited to other repositories gets the same `404`, with the same body. A request that presents a credential that is wrong or expired is `401` either way.
 - A token limited to other repositories, or a role without `read`, still reads a public repository (`read` only); its writes there, rename and delete included, answer `403`, never `401`.
 - `GET /v1/repos` and `GET /v1/me/locks` list only repositories where the caller has a role (or, for locks, can read);
-  public repositories are reached by address or found through `GET /v1/explore/repos`.
+  public repositories are reached by address or found through `GET /v1/explore/repos`. Both are [paged](#paged-lists).
 - **Discovery.** `GET /v1/explore/repos` lists public repositories, with or without credentials (a wrong or expired
   credential is still `401`); a private repository never appears. It is paged like the file list: `?limit=` (default 50,
   maximum 200) and `?after=owner/name`, answering `{repos, next_after}` in `owner/name` order, where `next_after` is null on
@@ -464,7 +467,7 @@ An account can star a repository: a per-account mark with a public count, as on 
   by stars is left to a later issue.
 - **An account's stars.** `GET /v1/users/{user}/starred` lists the repositories the account starred that the caller may
   see (a private repository only to someone with a role in it), newest star first, each `{starred_at, repo}` with the
-  usual repository info. It works signed out on a `public` server. The account hides the whole list from everyone but
+  usual repository info, [paged](#paged-lists) as `{repos, next_before}`. It works signed out on a `public` server. The account hides the whole list from everyone but
   itself with the `starred` key of its [profile visibility](profiles.md#privacy); a hidden list reads as an empty one.
 - A star goes with its repository when it is deleted and with its account when that is deleted, and follows the account
   through a rename. A repository rename keeps its stars.
@@ -497,7 +500,7 @@ queues the events for the notification inbox; the inbox itself and email are sep
   longer read, so losing access (a removed member, a repository made private) stops notifications at once. The level is kept,
   so access that returns resumes it.
 - **Your watches.** `GET /v1/me/watching` lists the repositories the caller watches (an ignored one too) that they can still
-  read, most recently changed first.
+  read, most recently changed first, each `{level, updated_at, repo}`, [paged](#paged-lists) as `{repos, next_before}`.
 - A watch goes with its repository when it is deleted and with its account when that is deleted, and follows the account
   through a rename. A repository rename keeps its watches.
 
@@ -532,11 +535,33 @@ On the command line: `pyn activity [--owner OWNER | --repo owner/name] [--kind p
 [--limit N]` prints `ID`, `WHEN`, `REPOSITORY`, `ACTOR`, `ACTION`, `PATH` and `DETAIL`, and the next `--before` when there is
 more; `--json` prints the page.
 
+## Paged lists
+
+Every list that can grow pages the same way. `?limit=` sets the page size (default 50, maximum 200; a larger value is
+capped and 0 counts as 1). A list in ascending order takes `?after=` and answers `next_after`; a newest-first list takes
+`?before=` and answers `next_before`. Pass the value back unchanged for the next page; it is null on the last page. A cursor
+that does not parse is `400 invalid_request`. Filters apply before the cut, so a page is a page of the filtered list, and a
+page is shorter than `limit` only when it is the last.
+
+| Route | Answer | Order and cursor | Filters |
+| --- | --- | --- | --- |
+| `GET /v1/repos` | `{repos, next_after}` | by `owner/name`; `after=owner/name` | `owner` |
+| `GET /v1/explore/repos` | `{repos, next_after}` | by `owner/name`; `after=owner/name` | |
+| `GET /v1/repos/{owner}/{name}/forks` | `{repos, next_after}` | by `owner/name`; `after=owner/name` | |
+| `GET /v1/repos/{owner}/{name}/branches` | `{branches, next_after}` | the default branch first, then by name; `after=<branch name>` | `filter=yours\|active\|stale` ([branches](branches.md#api)) |
+| `GET /v1/repos/{owner}/{name}/locks` | `{locks, next_after}` | live locks by path; `after=<path>` | `filter=mine` (the caller's; none signed out), `filter=expiring` (leases ending within the `lock.expiring` lead, `PYN_LOCK_EXPIRING_MINUTES`, 30 minutes by default) |
+| `GET /v1/me/locks` | `{locks, next_after}` | by repository `owner/name`, then path; `after=owner/name/path` | |
+| `GET /v1/users/{user}/starred` | `{repos, next_before}` | newest star first; `before` is opaque | |
+| `GET /v1/me/watching` | `{repos, next_before}` | most recently changed first; `before` is opaque | |
+
+Names and paths are ordered bytewise (`Zed` before `alpha`). The command line follows every page, so `pyn repo list`,
+`pyn repo forks`, `pyn repo starred`, `pyn watching`, `pyn locks` and `pyn branch` print the whole list as before.
+
 ## API summary
 
 | Route | Purpose |
 | --- | --- |
-| `GET /v1/repos` | repositories you belong to, including every one of an organization you own (`?owner=` narrows it), each with your role |
+| `GET /v1/repos` | repositories you belong to, including every one of an organization you own (`?owner=` narrows it), each with your role, [paged](#paged-lists) (`?after=owner/name`, `?limit=`) |
 | `GET /v1/explore/repos` | public repositories, signed in or not (`?after=owner/name`, `?limit=`); see [Visibility](#visibility) |
 | `POST /v1/repos` | create `{name, owner?, visibility?, lease_hours?, max_locks_per_user?}` |
 | `GET /v1/repos/{owner}/{name}` | one repository (`role` is null for a reader of a public repository) |
@@ -544,7 +569,7 @@ more; `--json` prints the page.
 | `DELETE /v1/repos/{owner}/{name}` | delete |
 | `GET`, `PUT`, `DELETE /v1/repos/{owner}/{name}/icon` | the icon image, upload one (raw bytes), remove it; see [About](#about) |
 | `GET`, `PUT`, `DELETE /v1/repos/{owner}/{name}/star` | whether you starred it, star it, remove your star: each answers `{starred, count}` (full-scope credentials; see [Stars](#stars)) |
-| `GET /v1/users/{user}/starred` | the repositories an account starred that you may see `[{starred_at, repo}]`, newest first |
+| `GET /v1/users/{user}/starred` | the repositories an account starred that you may see `{repos: [{starred_at, repo}], next_before}`, newest first, [paged](#paged-lists) |
 | `GET`, `PUT`, `DELETE /v1/repos/{owner}/{name}/watch` | your watch level, set it `{level: all\|locks\|ignore}`, remove it: each answers `{level, watchers}` (full-scope credentials; see [Watching](#watching)) |
 | `GET /v1/me/watching` | the repositories you watch that you can read `[{level, updated_at, repo}]`, most recently changed first |
 | `GET /v1/me/activity` | recent events across your repositories `{entries, next_before}`, newest first (`?owner=`, `?name=`, `?kind=`, `?before=`, `?limit=`; see [Recent activity](#recent-activity)) |
@@ -563,7 +588,7 @@ more; `--json` prints the page.
 | `PATCH /v1/orgs/{org}/members/{user}` | change a role `{role}` (owners; `409 last_org_owner`) |
 | `DELETE /v1/orgs/{org}/members/{user}` | remove a member, or leave (owners, or the member; `409 last_org_owner`) |
 | `GET /v1/orgs/{org}/audit` | the organization's audit log (owners; `?before=`, `?limit=`) |
-| `GET /v1/repos/{owner}/{name}/me` | who you are and what you may do there |
+| `GET /v1/repos/{owner}/{name}/me` | who you are and what you may do there: your `permissions` (the role as the token narrows it) and `can_delete`, the delete rule's answer for this caller and credential |
 | `GET /v1/repos/{owner}/{name}/{tree,summary}` | [folder listing and summary](browsing.md) |
 | `/v1/repos/{owner}/{name}/{locks,files,content,checkout,release,checkin,changesets,restore,force-unlock,audit,objects,history}` | the file and lock operations |
 | `/v1/repos/{owner}/{name}/{commits,commits/{commit},snapshot}` | [commits and snapshots](commits.md) |
@@ -578,5 +603,5 @@ repositories and permissions it carries), ordered by `owner/name` then path. Eac
 the audit event as usual. A lock in a repository the caller can no longer read is not listed.
 
 On the command line: `pyn repo create [owner/]name [--visibility public|private] [--lease-hours N] [--max-locks N] [--policy FILE | --no-policy] [--description TEXT] [--link NAME=URL ...] [--topic T ...]`, `pyn repo show owner/name`, `pyn repo edit owner/name` (see [About](#about)), `pyn repo list`, `pyn repo explore`,
-`pyn repo visibility owner/name public|private`, `pyn repo base-role owner/name [<role>|none]` (shows or sets the [base role](access.md#base-role)), `pyn repo delete owner/name [--yes]` (checks that you may delete it, then asks you to type the name), `pyn locks --mine` (your locks in every repository: repository, acquired, expires, path), and `pyn clone <server>/owner/name [dir]`. A workspace records its repository in
+`pyn repo visibility owner/name public|private`, `pyn repo base-role owner/name [<role>|none]` (shows or sets the [base role](access.md#base-role)), `pyn repo delete owner/name [--yes]` (checks `can_delete`, then asks you to type the name), `pyn locks --mine` (your locks in every repository: repository, acquired, expires, path), and `pyn clone <server>/owner/name [dir]`. A workspace records its repository in
 `.pyn/local_only/config.toml`, so commands inside it need no flag; see [the `.pyn/` folder](workspace.md).

@@ -57,21 +57,86 @@ pub enum AdminCommand {
 
 #[derive(Subcommand)]
 pub enum AnnouncementCommand {
-    /// Publish an announcement.
+    /// Publish an announcement; it expires in 7 days unless told otherwise.
     Add {
         /// 1 to 200 characters.
         title: String,
         /// An http or https address to read more.
         #[arg(long)]
         link: Option<String>,
+        /// A Markdown body, shown on the announcement's own page.
+        #[arg(short, long, conflicts_with = "body_file")]
+        body: Option<String>,
+        /// Read the body from a file (`-` for standard input).
+        #[arg(short = 'F', long)]
+        body_file: Option<String>,
+        /// Expire this long from now: hours or days, such as `12h` or `3d`.
+        #[arg(long, value_parser = hours, conflicts_with = "no_expiry")]
+        expires_in: Option<u32>,
+        /// Keep it until it is removed.
+        #[arg(long)]
+        no_expiry: bool,
     },
-    /// List announcements, newest first.
+    /// Edit an announcement; options left out stay as they are.
+    Update {
+        id: i64,
+        #[arg(long)]
+        title: Option<String>,
+        /// An http or https address; blank removes it.
+        #[arg(long)]
+        link: Option<String>,
+        /// A Markdown body; blank removes it.
+        #[arg(short, long, conflicts_with = "body_file")]
+        body: Option<String>,
+        /// Read the body from a file (`-` for standard input).
+        #[arg(short = 'F', long)]
+        body_file: Option<String>,
+        /// Expire this long from now, which extends or revives it: hours or days, such as `12h` or `3d`.
+        #[arg(long, value_parser = hours, conflicts_with = "no_expiry")]
+        expires_in: Option<u32>,
+        /// Keep it until it is removed.
+        #[arg(long)]
+        no_expiry: bool,
+    },
+    /// Show one announcement with its whole body.
+    Show { id: i64 },
+    /// List announcements that have not expired, newest first.
     List {
         #[arg(long, default_value_t = 20)]
         limit: usize,
+        /// Include expired announcements (server administrators).
+        #[arg(long)]
+        all: bool,
     },
     /// Remove an announcement by its id.
     Remove { id: i64 },
+}
+
+/// `12h` or `3d` as hours.
+fn hours(text: &str) -> Result<u32, String> {
+    let bad = || format!("{text:?} is not a number of hours or days, such as 12h or 3d");
+    let t = text.trim();
+    let (n, per) = if let Some(n) = t.strip_suffix('h') {
+        (n, 1)
+    } else if let Some(n) = t.strip_suffix('d') {
+        (n, 24)
+    } else {
+        return Err(bad());
+    };
+    n.parse::<u32>()
+        .ok()
+        .and_then(|n| n.checked_mul(per))
+        .filter(|h| *h > 0)
+        .ok_or_else(bad)
+}
+
+/// The wire expiry: none when neither option was given.
+fn expiry(expires_in: Option<u32>, no_expiry: bool) -> Option<Option<u32>> {
+    if no_expiry {
+        Some(None)
+    } else {
+        expires_in.map(Some)
+    }
 }
 
 #[derive(Subcommand)]
@@ -292,19 +357,77 @@ pub fn run(api: &Api, cmd: AdminCommand) -> Result<()> {
 
 fn announcement(api: &Api, cmd: AnnouncementCommand) -> Result<()> {
     match cmd {
-        AnnouncementCommand::Add { title, link } => {
-            let body = api::CreateAnnouncementRequest { title, link };
+        AnnouncementCommand::Add {
+            title,
+            link,
+            body,
+            body_file,
+            expires_in,
+            no_expiry,
+        } => {
+            let req = api::CreateAnnouncementRequest {
+                title,
+                body: crate::pr::text(body, body_file)?,
+                link,
+                expires_in_hours: expiry(expires_in, no_expiry),
+            };
             let made: api::Announcement = api
                 .send(
                     api.request(Method::POST, "/v1/admin/announcements")
-                        .json(&body),
+                        .json(&req),
                 )?
                 .json()?;
-            println!("announcement {} published", made.id);
+            println!("announcement {} published, {}", made.id, expires(&made));
         }
-        AnnouncementCommand::List { limit } => {
+        AnnouncementCommand::Update {
+            id,
+            title,
+            link,
+            body,
+            body_file,
+            expires_in,
+            no_expiry,
+        } => {
+            let req = api::UpdateAnnouncementRequest {
+                title,
+                body: crate::pr::text(body, body_file)?.map(Some),
+                link: link.map(Some),
+                expires_in_hours: expiry(expires_in, no_expiry),
+            };
+            let updated: api::Announcement = api
+                .send(
+                    api.request(Method::PATCH, &format!("/v1/admin/announcements/{id}"))
+                        .json(&req),
+                )?
+                .json()?;
+            println!("announcement {id} updated, {}", expires(&updated));
+        }
+        AnnouncementCommand::Show { id } => {
+            let a: api::Announcement = api
+                .send(api.get(&format!("/v1/announcements/{id}")))?
+                .json()?;
+            println!("{}", a.title);
+            println!(
+                "posted {} by {}, {}",
+                time::local(a.created_at),
+                a.created_by,
+                expires(&a)
+            );
+            if let Some(link) = &a.link {
+                println!("{link}");
+            }
+            if let Some(body) = &a.body {
+                println!("\n{body}");
+            }
+        }
+        AnnouncementCommand::List { limit, all } => {
+            let route = if all {
+                "/v1/admin/announcements"
+            } else {
+                "/v1/announcements"
+            };
             let page: api::AnnouncementPage = api
-                .send(api.get("/v1/announcements").query(&[("limit", limit)]))?
+                .send(api.get(route).query(&[("limit", limit)]))?
                 .json()?;
             let rows: Vec<Vec<String>> = page
                 .announcements
@@ -313,6 +436,7 @@ fn announcement(api: &Api, cmd: AnnouncementCommand) -> Result<()> {
                     vec![
                         a.id.to_string(),
                         time::local(a.created_at),
+                        expiry_cell(&a),
                         a.created_by,
                         a.link.unwrap_or_else(|| "-".into()),
                         a.title,
@@ -320,7 +444,7 @@ fn announcement(api: &Api, cmd: AnnouncementCommand) -> Result<()> {
                 })
                 .collect();
             table::show(
-                &["ID", "POSTED", "BY", "LINK", "TITLE"],
+                &["ID", "POSTED", "EXPIRES", "BY", "LINK", "TITLE"],
                 &rows,
                 "no announcements",
             );
@@ -331,6 +455,22 @@ fn announcement(api: &Api, cmd: AnnouncementCommand) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn expiry_cell(a: &api::Announcement) -> String {
+    match a.expires_at {
+        _ if a.expired => "expired".into(),
+        Some(at) => time::local(at),
+        None => "never".into(),
+    }
+}
+
+fn expires(a: &api::Announcement) -> String {
+    match a.expires_at {
+        _ if a.expired => "expired".into(),
+        Some(at) => format!("expires {}", time::local(at)),
+        None => "never expires".into(),
+    }
 }
 
 fn invite(api: &Api, cmd: InviteCommand) -> Result<()> {
@@ -611,4 +751,21 @@ fn org(api: &Api, cmd: AdminOrgCommand) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_expiry_is_hours_or_days() {
+        assert_eq!(hours("12h"), Ok(12));
+        assert_eq!(hours("3d"), Ok(72));
+        for bad in ["", "3", "0h", "-1d", "1w", "h", "4294967295d"] {
+            assert!(hours(bad).is_err(), "{bad}");
+        }
+        assert_eq!(expiry(None, false), None);
+        assert_eq!(expiry(Some(5), false), Some(Some(5)));
+        assert_eq!(expiry(None, true), Some(None));
+    }
 }

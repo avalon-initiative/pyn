@@ -69,6 +69,8 @@ pyn admin [OPTIONS] <COMMAND>
 - [`pyn admin invite revoke`](#pyn-admin-invite-revoke)
 - [`pyn admin announcement`](#pyn-admin-announcement)
 - [`pyn admin announcement add`](#pyn-admin-announcement-add)
+- [`pyn admin announcement update`](#pyn-admin-announcement-update)
+- [`pyn admin announcement show`](#pyn-admin-announcement-show)
 - [`pyn admin announcement list`](#pyn-admin-announcement-list)
 - [`pyn admin announcement remove`](#pyn-admin-announcement-remove)
 
@@ -774,7 +776,7 @@ pyn admin announcement [OPTIONS] <COMMAND>
 
 ## pyn admin announcement add
 
-Publish an announcement.
+Publish an announcement; it expires in 7 days unless told otherwise.
 
 ### Usage
 
@@ -789,10 +791,51 @@ pyn admin announcement add [OPTIONS] <TITLE>
 ### Options
 
 - `--link <LINK>`: An http or https address to read more.
+- `-b, --body <BODY>`: A Markdown body, shown on the announcement's own page.
+- `-F, --body-file <BODY_FILE>`: Read the body from a file (`-` for standard input).
+- `--expires-in <EXPIRES_IN>`: Expire this long from now: hours or days, such as `12h` or `3d`.
+- `--no-expiry`: Keep it until it is removed.
+
+## pyn admin announcement update
+
+Edit an announcement; options left out stay as they are.
+
+### Usage
+
+```text
+pyn admin announcement update [OPTIONS] <ID>
+```
+
+### Arguments
+
+- `<ID>`
+
+### Options
+
+- `--title <TITLE>`
+- `--link <LINK>`: An http or https address; blank removes it.
+- `-b, --body <BODY>`: A Markdown body; blank removes it.
+- `-F, --body-file <BODY_FILE>`: Read the body from a file (`-` for standard input).
+- `--expires-in <EXPIRES_IN>`: Expire this long from now, which extends or revives it: hours or days, such as `12h` or `3d`.
+- `--no-expiry`: Keep it until it is removed.
+
+## pyn admin announcement show
+
+Show one announcement with its whole body.
+
+### Usage
+
+```text
+pyn admin announcement show [OPTIONS] <ID>
+```
+
+### Arguments
+
+- `<ID>`
 
 ## pyn admin announcement list
 
-List announcements, newest first.
+List announcements that have not expired, newest first.
 
 ### Usage
 
@@ -803,6 +846,7 @@ pyn admin announcement list [OPTIONS]
 ### Options
 
 - `--limit <LIMIT>`: Default: `20`.
+- `--all`: Include expired announcements (server administrators).
 
 ## pyn admin announcement remove
 

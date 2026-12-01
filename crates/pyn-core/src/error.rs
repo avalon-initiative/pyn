@@ -1,6 +1,7 @@
 use chrono::{DateTime, Utc};
 
 use crate::access::{AccountStatus, GrantNeed, Permission, ServiceScope};
+use crate::two_factor::SecondFactorMethod;
 use crate::types::{RepoPath, RevisionId, UserId};
 
 pub type Result<T, E = PynError> = std::result::Result<T, E>;
@@ -316,7 +317,10 @@ pub enum PynError {
     #[error(
         "this account needs a second factor: send the code from your authenticator app or a recovery code"
     )]
-    SecondFactorRequired,
+    SecondFactorRequired {
+        /// What the account can pass the step with; only ever built after a right password.
+        methods: Vec<SecondFactorMethod>,
+    },
     #[error("that code is not valid")]
     SecondFactorInvalid,
     #[error("confirm with a second factor first")]
@@ -592,7 +596,7 @@ impl PynError {
             Self::LastSignInMethod => "last_sign_in_method",
             Self::PasswordSignInDisabled => "password_sign_in_disabled",
             Self::Unauthenticated(_) => "unauthenticated",
-            Self::SecondFactorRequired => "second_factor_required",
+            Self::SecondFactorRequired { .. } => "second_factor_required",
             Self::SecondFactorInvalid => "second_factor_invalid",
             Self::FreshCheckRequired => "fresh_check_required",
             Self::TwoFactorEnrolmentRequired => "two_factor_enrolment_required",

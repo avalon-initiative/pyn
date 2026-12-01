@@ -418,6 +418,14 @@ async fn a_passkey_signs_in_without_a_password_and_skips_the_second_step() {
         (r.status.as_u16(), code_of(&r).as_str()),
         (401, "second_factor_required")
     );
+    assert_eq!(
+        json::<api::ErrorBody>(&r).methods,
+        Some(vec![
+            api::SecondFactorMethod::Passkey,
+            api::SecondFactorMethod::Recovery
+        ]),
+        "a passkey-only account is not offered an authenticator code"
+    );
 
     s.clock.advance(Duration::minutes(20));
     let r = s.sign_in_with(&mut device).await;

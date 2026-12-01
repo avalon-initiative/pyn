@@ -116,6 +116,8 @@ mod object_store;
 pub use object_store::*;
 mod announcements;
 pub use announcements::*;
+mod paging;
+pub use paging::*;
 
 struct Harness {
     store: Store,
@@ -3658,6 +3660,10 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; release_is_holder_only);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; checkin_of_unknown_content_is_refused);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; files_lists_heads_and_locks);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; branch_pages_put_the_default_first_and_follow_names_bytewise);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_empty_repository_pages_its_default_branch);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; lock_pages_follow_paths_bytewise_and_keep_only_what_the_view_asks_for);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; fork_pages_follow_owner_then_name_bytewise);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; tree_lists_a_directory_with_last_change_mode_and_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; tree_rejects_missing_directories_and_files);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; summary_counts_files_locks_and_file_activity);
@@ -10220,6 +10226,8 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; server_invitations_are_single_use_expire_and_can_be_revoked);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; announcements_list_newest_first_in_pages_and_are_deleted_once);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; an_announcement_follows_its_authors_rename);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; expired_announcements_drop_out_of_a_live_listing_only);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; an_announcement_edit_changes_only_the_fields_it_names);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_password_change_mark_is_set_cleared_and_defaults_off);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; ssh_keys_are_unique_across_accounts_and_can_be_found_and_deleted);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; sessions_are_found_deleted_and_swept_when_expired);

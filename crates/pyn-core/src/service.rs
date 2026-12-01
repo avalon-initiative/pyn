@@ -8,6 +8,7 @@ mod fetch;
 mod lfs;
 mod lfs_tus;
 mod merging;
+mod pages;
 mod pulls;
 mod push;
 mod push_merge;
@@ -35,6 +36,7 @@ pub use fetch::{
     FETCH_DEFAULT_LIMIT, FETCH_MAX_EXAMINED, FETCH_MAX_HAVES, FETCH_MAX_LIMIT, FetchPage,
     FetchQuery, FetchedCommit,
 };
+pub use pages::{BranchView, LockView};
 pub use pulls::{MergePull, OpenPull, PullDetail, PullMergeability};
 pub use push::{PushObjects, Pushed};
 pub use reviews::{LineComment, ReviewBlock, ReviewStatus, SubmitReview, ThreadView, Verdict};

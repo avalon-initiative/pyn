@@ -390,6 +390,57 @@
       }
     },
     "/v1/admin/announcements": {
+      "get": {
+        "tags": [
+          "announcement_api"
+        ],
+        "operationId": "list_all_announcements",
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "description": "announcements older than this id",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size, default 20, max 100",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "every announcement, expired ones included and marked, newest first, each with an excerpt and no body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnouncementPage"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "server_admin_required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "admin_only"
+      },
       "post": {
         "tags": [
           "announcement_api"
@@ -407,7 +458,7 @@
         },
         "responses": {
           "201": {
-            "description": "published to every signed-in user",
+            "description": "published to every signed-in user until it expires",
             "content": {
               "application/json": {
                 "schema": {
@@ -417,7 +468,7 @@
             }
           },
           "400": {
-            "description": "invalid_request: a title that is blank, over 200 characters or holds control characters, or a link that is not an http or https address",
+            "description": "invalid_request: a title that is blank, over 200 characters or holds control characters, a body over 65536 bytes or with control characters, a link that is not an http or https address, or an expiry outside 1 to 8760 hours",
             "content": {
               "application/json": {
                 "schema": {
@@ -461,6 +512,77 @@
         "responses": {
           "204": {
             "description": "removed for everyone"
+          },
+          "403": {
+            "description": "server_admin_required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "announcement_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "admin_only"
+      },
+      "patch": {
+        "tags": [
+          "announcement_api"
+        ],
+        "operationId": "update_announcement",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the announcement's id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateAnnouncementRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "the announcement as edited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Announcement"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a field outside the bounds of create",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "403": {
             "description": "server_admin_required",
@@ -3020,11 +3142,54 @@
         ],
         "responses": {
           "200": {
-            "description": "the server's announcements, newest first",
+            "description": "the server's announcements that have not expired, newest first, each with an excerpt and no body",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AnnouncementPage"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "any_credential"
+      }
+    },
+    "/v1/announcements/{id}": {
+      "get": {
+        "tags": [
+          "announcement_api"
+        ],
+        "operationId": "get_announcement",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the announcement's id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the announcement with its whole body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Announcement"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "announcement_not_found: also for an expired one, except to a server administrator",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -3286,7 +3451,7 @@
             }
           },
           "401": {
-            "description": "unauthenticated; or, after a right password, second_factor_required (the account has a second factor and no code was sent) or second_factor_invalid",
+            "description": "unauthenticated; or, after a right password, second_factor_required (the account has a second factor and no code was sent; `methods` lists what it can pass the step with) or second_factor_invalid",
             "content": {
               "application/json": {
                 "schema": {
@@ -4138,16 +4303,44 @@
           "repo_api"
         ],
         "operationId": "my_locks",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "description": "return locks after this `owner/name/path`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size, default 50, max 200",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "live locks in repositories the caller can read (a scoped token: only its repositories), ordered by repository then path",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/MyLock"
-                  }
+                  "$ref": "#/components/schemas/MyLockPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a malformed `after`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -5189,16 +5382,44 @@
           "repo_api"
         ],
         "operationId": "list_watching",
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "description": "the previous page's `next_before`; omit for the first page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size, default 50, max 200",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "the repositories the caller watches (an ignored one included) that they can still read, most recently changed first; one they lost access to is left out until access returns",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/WatchedRepo"
-                  }
+                  "$ref": "#/components/schemas/WatchedRepoPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a malformed `before`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -7754,6 +7975,25 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "return repositories after this `owner/name`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size, default 50, max 200",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
@@ -7762,10 +8002,17 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/RepoInfo"
-                  }
+                  "$ref": "#/components/schemas/RepoPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a malformed `after`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -8413,6 +8660,25 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "return branches after this branch name",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size, default 50, max 200",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
@@ -8421,10 +8687,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/Branch"
-                  }
+                  "$ref": "#/components/schemas/BranchPage"
                 }
               }
             }
@@ -9874,6 +10137,25 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "return forks after this `owner/name`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size, default 50, max 200",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
@@ -9882,10 +10164,17 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/RepoInfo"
-                  }
+                  "$ref": "#/components/schemas/RepoPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a malformed `after`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -10753,17 +11042,53 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "filter",
+            "in": "query",
+            "description": "`mine`: only the caller's locks (none without a sign-in); `expiring`: only leases ending within the server's `lock.expiring` lead (30 minutes by default); every live lock if omitted",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "return locks after this path",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size, default 50, max 200",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
           "200": {
+            "description": "live locks ordered by path",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/Lock"
-                  }
+                  "$ref": "#/components/schemas/LockPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request for an unknown filter, or invalid_path for a malformed `after`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -15737,7 +16062,7 @@
             }
           },
           "401": {
-            "description": "unauthenticated; or, after a right password, second_factor_required (the account has a second factor and no code was sent) or second_factor_invalid",
+            "description": "unauthenticated; or, after a right password, second_factor_required (the account has a second factor and no code was sent; `methods` lists what it can pass the step with) or second_factor_invalid",
             "content": {
               "application/json": {
                 "schema": {
@@ -16380,6 +16705,25 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "the previous page's `next_before`; omit for the first page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size, default 50, max 200",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
@@ -16388,10 +16732,17 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/StarredRepo"
-                  }
+                  "$ref": "#/components/schemas/StarredRepoPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a malformed `before`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -17383,15 +17734,26 @@
       },
       "Announcement": {
         "type": "object",
-        "description": "A short note a server administrator published to every signed-in user.",
+        "description": "A note a server administrator published to every signed-in user.",
         "required": [
           "id",
           "title",
+          "excerpt",
+          "body",
           "link",
           "created_by",
-          "created_at"
+          "created_at",
+          "expires_at",
+          "expired"
         ],
         "properties": {
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The whole Markdown body. Null in a list page (use `excerpt` and read the announcement by id) and when there is\nno body."
+          },
           "created_at": {
             "type": "string",
             "format": "date-time"
@@ -17399,6 +17761,25 @@
           "created_by": {
             "type": "string",
             "description": "The administrator who published it."
+          },
+          "excerpt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The start of the body as one line of plain text, at most 200 characters and an ellipsis, Markdown syntax as\nwritten; null when there is no body."
+          },
+          "expired": {
+            "type": "boolean",
+            "description": "Whether `expires_at` has passed by the server's clock; only an administrator sees an expired one."
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When it drops out of the list for everyone but administrators; null when it stays until deleted."
           },
           "id": {
             "type": "integer",
@@ -17765,6 +18146,29 @@
           "truncated": {
             "type": "boolean",
             "description": "`changes` is incomplete: more paths changed than listed, or more commits than `max_commits`."
+          }
+        }
+      },
+      "BranchPage": {
+        "type": "object",
+        "required": [
+          "branches",
+          "next_after"
+        ],
+        "properties": {
+          "branches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Branch"
+            },
+            "description": "The default branch first, then by name."
+          },
+          "next_after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `after` to fetch the next page; null on the last page."
           }
         }
       },
@@ -18290,6 +18694,22 @@
           "title"
         ],
         "properties": {
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Markdown, at most 65536 bytes without control characters other than newline and tab; blank or left out for\nnone."
+          },
+          "expires_in_hours": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Hours from now until it expires, 1 to 8760. Left out: 168 (7 days); `null`: it never expires.",
+            "minimum": 0
+          },
           "link": {
             "type": [
               "string",
@@ -19230,6 +19650,16 @@
           "message": {
             "type": "string"
           },
+          "methods": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/SecondFactorMethod"
+            },
+            "description": "What the account can pass the second step with; present only with `second_factor_required`, which comes only\nafter a right password. Empty when none is usable here (a passkey-only account on a server without passkeys)."
+          },
           "pull_request": {
             "type": [
               "integer",
@@ -20099,6 +20529,29 @@
           }
         }
       },
+      "LockPage": {
+        "type": "object",
+        "required": [
+          "locks",
+          "next_after"
+        ],
+        "properties": {
+          "locks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Lock"
+            },
+            "description": "Ordered by path."
+          },
+          "next_after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `after` to fetch the next page; null on the last page."
+          }
+        }
+      },
       "LockReleasedData": {
         "type": "object",
         "description": "`lock.released`: the holder released the lock, or a check-in consumed it.",
@@ -20251,9 +20704,14 @@
         "required": [
           "user_id",
           "user",
-          "permissions"
+          "permissions",
+          "can_delete"
         ],
         "properties": {
+          "can_delete": {
+            "type": "boolean",
+            "description": "Whether the server's delete rule lets this caller, with this credential, delete the repository."
+          },
           "permissions": {
             "type": "array",
             "items": {
@@ -20806,6 +21264,29 @@
           },
           "path": {
             "type": "string"
+          }
+        }
+      },
+      "MyLockPage": {
+        "type": "object",
+        "required": [
+          "locks",
+          "next_after"
+        ],
+        "properties": {
+          "locks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MyLock"
+            },
+            "description": "Ordered by repository (`owner/name`), then path."
+          },
+          "next_after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `after` to fetch the next page; null on the last page."
           }
         }
       },
@@ -24553,6 +25034,15 @@
           }
         }
       },
+      "SecondFactorMethod": {
+        "type": "string",
+        "description": "A way to pass a password sign-in's second step.",
+        "enum": [
+          "totp",
+          "passkey",
+          "recovery"
+        ]
+      },
       "ServerAccess": {
         "type": "object",
         "description": "The server's access mode, as read and as changed by an administrator.",
@@ -25313,6 +25803,29 @@
           }
         }
       },
+      "StarredRepoPage": {
+        "type": "object",
+        "required": [
+          "repos",
+          "next_before"
+        ],
+        "properties": {
+          "next_before": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `before` to fetch the next, older page; null on the last page."
+          },
+          "repos": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StarredRepo"
+            },
+            "description": "Newest star first."
+          }
+        }
+      },
       "StartAccessSessionRequest": {
         "type": "object",
         "description": "Starts an access session on the account named in the path.",
@@ -25988,6 +26501,42 @@
           "email_mismatch"
         ]
       },
+      "UpdateAnnouncementRequest": {
+        "type": "object",
+        "description": "Fields left out stay as they are.",
+        "properties": {
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Markdown as on create; `null` or blank removes it."
+          },
+          "expires_in_hours": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Hours from now until it expires, 1 to 8760, which extends or shortens it and revives an expired one; `null`\nremoves the expiry.",
+            "minimum": 0
+          },
+          "link": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An `http` or `https` address; `null` or blank removes it."
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Trimmed; 1 to 200 characters without control characters."
+          }
+        }
+      },
       "UpdateOrgProfileRequest": {
         "type": "object",
         "description": "The organization profile text; each field that is blank or left out is cleared.",
@@ -26485,6 +27034,29 @@
             "type": "string",
             "format": "date-time",
             "description": "When the level was last set."
+          }
+        }
+      },
+      "WatchedRepoPage": {
+        "type": "object",
+        "required": [
+          "repos",
+          "next_before"
+        ],
+        "properties": {
+          "next_before": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `before` to fetch the next, older page; null on the last page."
+          },
+          "repos": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WatchedRepo"
+            },
+            "description": "Most recently changed first."
           }
         }
       },

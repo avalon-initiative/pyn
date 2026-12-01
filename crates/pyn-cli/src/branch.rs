@@ -328,7 +328,7 @@ impl CheckoutArgs {
 }
 
 fn branches(api: &Api) -> Result<Vec<api::Branch>> {
-    api.send(api.get(&api.repo_route("/branches")?))?.json()
+    api.list_branches()
 }
 
 fn branch_route(api: &Api, name: &str) -> Result<String> {
@@ -963,7 +963,7 @@ fn go(backend: &dyn Backend, api: &Api, ws: &Workspace, target: &str, force: boo
         );
         bail!(message);
     }
-    let locks: Vec<api::Lock> = api.send(api.get(&api.repo_route("/locks")?))?.json()?;
+    let locks = api.list_locks()?;
     let me = backend.whoami()?;
     carry_staged(&mut index, &steps);
     let applied = apply(backend, ws, &mut state, steps, &locks, &me);
@@ -1088,7 +1088,7 @@ fn restore_paths(
         }
     }
     ws.check_paths(&chosen)?;
-    let locks: Vec<api::Lock> = api.send(api.get(&api.repo_route("/locks")?))?.json()?;
+    let locks = api.list_locks()?;
     let me = backend.whoami()?;
     let mut targets = Vec::new();
     for path in &chosen {

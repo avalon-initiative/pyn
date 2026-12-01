@@ -123,21 +123,46 @@ impl Repositories {
         })
     }
 
-    /// The forks of `source` the viewer may see, by the same rule as `open_visible`, with the viewer's role in each.
+    /// One page of the forks of `source` the viewer may see, by the same rule as `open_visible`, ordered by address after
+    /// `after` (`owner/name`), with the viewer's role in each.
     pub async fn forks_visible(
         &self,
         source: &RepoRecord,
         who: Option<&Identity>,
-    ) -> Result<Vec<(RepoRecord, Option<Role>)>> {
-        let mut out = Vec::new();
-        for record in self.meta.list_forks(&source.id).await? {
-            if self.principal_for(&record, who).await?.is_none() {
-                continue;
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<(RepoRecord, Option<Role>)>, Option<String>)> {
+        let limit = limit.max(1);
+        let after = after.map(crate::paging::repo_cursor).transpose()?;
+        let mut from = after.map(|(o, n)| (o, n.to_string()));
+        let mut seen = Vec::new();
+        while seen.len() <= limit {
+            let batch = self
+                .meta
+                .list_forks_page(
+                    &source.id,
+                    from.as_ref().map(|(o, n)| (o, n.as_str())),
+                    limit + 1,
+                )
+                .await?;
+            let done = batch.len() <= limit;
+            from = batch.last().map(|r| (r.owner.clone(), r.name.clone()));
+            for record in batch {
+                if self.principal_for(&record, who).await?.is_some() {
+                    seen.push(record);
+                }
             }
+            if done {
+                break;
+            }
+        }
+        let (seen, next) = crate::paging::cut(seen, limit, RepoRecord::address);
+        let mut out = Vec::with_capacity(seen.len());
+        for record in seen {
             let role = self.access.role_for(&record.id, who).await?;
             out.push((record, role));
         }
-        Ok(out)
+        Ok((out, next))
     }
 
     /// How many repositories were forked from this one, whoever owns them.

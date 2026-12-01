@@ -1536,6 +1536,29 @@ impl MetadataStore for PgMetadataStore {
         rows.iter().map(lock_from).collect()
     }
 
+    async fn list_locks_page(
+        &self,
+        repo: &RepoId,
+        now: DateTime<Utc>,
+        after: Option<&RepoPath>,
+        limit: usize,
+    ) -> Result<Vec<Lock>> {
+        let rows = sqlx::query(
+            "SELECT path, owner, acquired_at, expires_at FROM locks
+             WHERE repo = $1 AND expires_at > COALESCE($2, now())
+               AND ($3::text IS NULL OR path COLLATE \"C\" > $3)
+             ORDER BY path COLLATE \"C\" LIMIT $4",
+        )
+        .bind(repo.as_str())
+        .bind(self.bound_now(now))
+        .bind(after.map(RepoPath::as_str))
+        .bind(row_limit(limit))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.iter().map(lock_from).collect()
+    }
+
     async fn list_locks_of(
         &self,
         owner: &UserId,
@@ -2044,6 +2067,26 @@ impl MetadataStore for PgMetadataStore {
              WHERE repo = $1 ORDER BY is_default DESC, name COLLATE \"C\"",
         )
         .bind(repo.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.iter().map(branch_from).collect()
+    }
+
+    async fn list_branches_page(
+        &self,
+        repo: &RepoId,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<Branch>> {
+        let rows = sqlx::query(
+            "SELECT name, head, is_default, created_at, created_by FROM branches
+             WHERE repo = $1 AND ($2::text IS NULL OR (NOT is_default AND name COLLATE \"C\" > $2))
+             ORDER BY is_default DESC, name COLLATE \"C\" LIMIT $3",
+        )
+        .bind(repo.as_str())
+        .bind(after)
+        .bind(row_limit(limit))
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
@@ -3378,6 +3421,27 @@ impl MetadataStore for PgMetadataStore {
         rows.iter().map(repo_from).collect()
     }
 
+    async fn list_forks_page(
+        &self,
+        source: &RepoId,
+        after: Option<(&UserId, &str)>,
+        limit: usize,
+    ) -> Result<Vec<RepoRecord>> {
+        let rows = sqlx::query(
+            "SELECT * FROM repositories
+             WHERE fork_of = $1 AND ($2::text IS NULL OR (owner COLLATE \"C\", name COLLATE \"C\") > ($2, $3))
+             ORDER BY owner COLLATE \"C\", name COLLATE \"C\" LIMIT $4",
+        )
+        .bind(source.as_str())
+        .bind(after.map(|(o, _)| o.as_str()))
+        .bind(after.map(|(_, n)| n))
+        .bind(row_limit(limit))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.iter().map(repo_from).collect()
+    }
+
     async fn count_forks(&self, source: &RepoId) -> Result<u64> {
         let n: i64 = sqlx::query_scalar("SELECT count(*) FROM repositories WHERE fork_of = $1")
             .bind(source.as_str())
@@ -3739,7 +3803,7 @@ mod tests {
             .await
             .unwrap();
         sqlx::query(
-            "DELETE FROM _sqlx_migrations WHERE version IN (8, 11, 42, 46, 72, 73, 74, 75, 82)",
+            "DELETE FROM _sqlx_migrations WHERE version IN (8, 11, 42, 46, 72, 73, 74, 75, 82, 85)",
         )
         .execute(&store.pool)
         .await

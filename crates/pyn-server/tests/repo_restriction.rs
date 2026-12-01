@@ -87,10 +87,26 @@ async fn a_read_only_repository_refuses_every_write_and_keeps_reads_and_releasin
     )
     .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.code());
+    let can_delete = |app: axum::Router| {
+        let alice = f.alice.clone();
+        async move {
+            let r = send(&app, &alice, "GET", &format!("/v1/repos/{repo}/me"), None).await;
+            assert_eq!(r.status, StatusCode::OK, "{}", r.code());
+            r.json::<api::Me>().can_delete
+        }
+    };
+    assert!(
+        can_delete(f.app.clone()).await,
+        "the owner may delete before the restriction"
+    );
     let moderation = service(&f.app, "moderation", &["manage_freeze"]).await;
     assert_eq!(
         restrict(&f.app, &moderation, repo, "read_only", "copyright notice").await,
         200
+    );
+    assert!(
+        !can_delete(f.app.clone()).await,
+        "a read-only repository answers can_delete false, not an error"
     );
     let before = repo_state(&f.app, &f.alice, owner).await;
 
@@ -242,9 +258,10 @@ async fn a_disabled_repository_refuses_reads_writes_and_the_lock_stream_and_show
         "a private repository stays hidden from outsiders"
     );
 
-    let listed: Vec<api::RepoInfo> = send(&f.app, &f.alice, "GET", "/v1/repos?owner=alice", None)
+    let listed = send(&f.app, &f.alice, "GET", "/v1/repos?owner=alice", None)
         .await
-        .json();
+        .json::<api::RepoPage>()
+        .repos;
     let game = listed.iter().find(|r| r.name == "game").unwrap();
     let shown = game
         .restriction
@@ -274,7 +291,7 @@ async fn a_disabled_repository_refuses_reads_writes_and_the_lock_stream_and_show
         None,
     )
     .await;
-    assert_eq!(r.json::<Vec<api::Lock>>().len(), 1, "the lock is kept");
+    assert_eq!(r.json::<api::LockPage>().locks.len(), 1, "the lock is kept");
 }
 
 #[tokio::test]
