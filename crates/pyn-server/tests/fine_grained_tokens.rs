@@ -1084,3 +1084,63 @@ async fn a_personal_token_with_repository_administration_write_reaches_no_organi
         "creating an organization keeps its reach"
     );
 }
+
+#[tokio::test]
+async fn can_delete_follows_the_delete_rule_with_token_narrowing_and_organization_owners() {
+    let w = world().await;
+    let can_delete = |token: String, repo: &'static str| {
+        let app = w.app.clone();
+        async move {
+            let r = send(&app, &token, "GET", &format!("/v1/repos/{repo}/me"), None).await;
+            assert_eq!(r.status, StatusCode::OK, "{repo}");
+            r.json::<api::Me>().can_delete
+        }
+    };
+    assert!(can_delete(w.alice.clone(), "alice/game").await);
+    assert!(can_delete(w.alice.clone(), "acme/tools").await);
+
+    let mint = |grants: &'static [(&'static str, &'static str)]| {
+        let (app, alice) = (w.app.clone(), w.alice.clone());
+        async move {
+            let r = create(
+                &app,
+                &alice,
+                body("alice", "selected", &["alice/game"], grants),
+            )
+            .await;
+            r.json::<api::CreatedToken>().token
+        }
+    };
+    let narrow = mint(&[("contents", "read")]).await;
+    assert!(!can_delete(narrow.clone(), "alice/game").await);
+    let r = send(&w.app, &narrow, "DELETE", "/v1/repos/alice/game", None).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let admin = mint(&[("administration", "write")]).await;
+    assert!(can_delete(admin, "alice/game").await);
+
+    let r = send(
+        &w.app,
+        &w.alice,
+        "PUT",
+        "/v1/repos/acme/tools/members/bob",
+        Some(json!({"role": "admin"})),
+    )
+    .await;
+    assert!(r.status.is_success(), "{:?}", r.status);
+    assert!(!can_delete(w.bob.clone(), "acme/tools").await);
+    let r = send(&w.app, &w.bob, "DELETE", "/v1/repos/acme/tools", None).await;
+    assert!(r.is(StatusCode::FORBIDDEN, "not_org_owner"));
+
+    let r = send(
+        &w.app,
+        &w.alice,
+        "PATCH",
+        "/v1/orgs/acme/members/bob",
+        Some(json!({"role": "owner"})),
+    )
+    .await;
+    assert!(r.status.is_success(), "{:?}", r.status);
+    assert!(can_delete(w.bob.clone(), "acme/tools").await);
+    let r = send(&w.app, &w.bob, "DELETE", "/v1/repos/acme/tools", None).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+}
