@@ -29,6 +29,7 @@ mod admin_listings;
 mod announcements;
 mod api;
 mod archive;
+mod backup_objects;
 mod cert_check;
 mod check_config;
 mod credential_kinds;

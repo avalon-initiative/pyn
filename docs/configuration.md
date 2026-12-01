@@ -86,6 +86,8 @@ keep needs at least `PYN_DATABASE_URL` and either `PYN_DATA_DIR` or an S3 bucket
 
 `pyn-server migrate-objects` copies the object store between a data directory and the bucket named by the `PYN_S3_*` variables below (in either direction) and exits; it takes no new variables. It reads `PYN_S3_*` for the bucket side and the directory from its own `--from-data-dir` / `--to-data-dir` flag (it does not read `PYN_DATA_DIR`, so both can be set up for the move), and `PYN_ADDR` to notice a running server. See [moving the object store](deployment.md#moving-the-object-store).
 
+`pyn-server backup-objects`, `restore-objects` and `check-objects` copy the server's object store (the bucket named by `PYN_S3_*`, or `PYN_DATA_DIR`) to and from a backup copy and check it against the database in `PYN_DATABASE_URL`, then exit. A backup copy in a second bucket is named by the `PYN_BACKUP_S3_*` variables below, which nothing else reads. See [a deployment on a bucket](deployment.md#a-deployment-on-a-bucket).
+
 `pyn-server --help` and `pyn-server --version` print the usage and the version without starting anything, and an unknown argument is refused. `pyn-server recover-admin <username> [--password-stdin]` and `pyn-server rotate-secret-key` are host-level recovery commands that work on the database in `PYN_DATABASE_URL` and exit; see [recovery](deployment.md#recovery).
 
 `make test-live` runs the tests that need a database (`PYN_DATABASE_URL`); each uses its own temporary schema.
@@ -110,6 +112,14 @@ Setting `PYN_S3_BUCKET` keeps file content in a bucket of any S3-compatible serv
 | `PYN_S3_SPOOL_THRESHOLD` | Bytes held in memory per upload before spilling to the spool directory, default 8388608 (8 MiB) |
 | `PYN_S3_REQUEST_TIMEOUT_SECS` | Whole-request limit in seconds for calls without a large body, default 30; at least 1 |
 | `PYN_S3_MAX_RETRIES` | Times a throttled or failed request is tried again after the first, default 4; 0 to 20 |
+
+The backup commands name a second bucket with the same settings under `PYN_BACKUP_S3_`, read the same way and checked only when a command uses them; an error names the backup variable. Each one mirrors the setting above:
+
+| Variable | Mirrors |
+| --- | --- |
+| `PYN_BACKUP_S3_BUCKET`, `PYN_BACKUP_S3_ENDPOINT`, `PYN_BACKUP_S3_REGION`, `PYN_BACKUP_S3_PREFIX`, `PYN_BACKUP_S3_PATH_STYLE` | The bucket, address, region, key prefix and addressing of the backup bucket. Its bucket and prefix at the same endpoint as `PYN_S3_*` are refused: the copy must live elsewhere |
+| `PYN_BACKUP_S3_ACCESS_KEY_ID`, `PYN_BACKUP_S3_SECRET_ACCESS_KEY`, `PYN_BACKUP_S3_ACCESS_KEY_ID_FILE`, `PYN_BACKUP_S3_SECRET_ACCESS_KEY_FILE` | Its credentials, with the same `_FILE` variants |
+| `PYN_BACKUP_S3_SPOOL_DIR`, `PYN_BACKUP_S3_SPOOL_THRESHOLD`, `PYN_BACKUP_S3_REQUEST_TIMEOUT_SECS`, `PYN_BACKUP_S3_MAX_RETRIES` | Spooling and request limits while writing to it |
 
 At start the server also sweeps spool files left by a process that died and runs a check: it writes, reads back and deletes a small marker object under the prefix, and stops with a message naming the failed operation and its status if any step fails. While running, the check repeats every 30 seconds, and `GET /v1/admin/settings` reports `storage.status` as `degraded` while it fails; the server keeps running and `GET /healthz` is unchanged (it is a liveness check).
 

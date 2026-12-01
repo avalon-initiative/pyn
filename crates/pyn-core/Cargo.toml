@@ -16,6 +16,7 @@ argon2 = "0.6.0"
 async-trait = "0.1.92"
 base64 = "0.23.1"
 chrono = { version = "0.4.45", features = ["serde"] }
+futures-util = { version = "0.3.32", default-features = false, features = ["alloc"] }
 getrandom = "0.4.3"
 globset = "0.4.20"
 hex = "0.4.3"

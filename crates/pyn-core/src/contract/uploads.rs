@@ -468,6 +468,63 @@ pub async fn a_failed_upload_keeps_an_object_another_repository_recorded(store: 
     assert!(other.svc.read_blob(&id, None).await.is_ok());
 }
 
+pub async fn every_referenced_object_is_listed_once(store: Store) {
+    use futures_util::TryStreamExt as _;
+    use sha2::{Digest, Sha256};
+    let h = harness(store.clone());
+    let map = path("Content/Dungeon.umap");
+    h.svc
+        .checkout(&map, &super::user("alice"), None)
+        .await
+        .unwrap();
+    let checked_in = blob(&h, "v1").await;
+    h.svc
+        .checkin(&who("alice"), &map, checked_in, None, "first".into())
+        .await
+        .unwrap();
+    let pending = blob(&h, "uploaded, not checked in").await;
+    let bytes = b"large file content";
+    let (lfs, _) = h
+        .svc
+        .lfs_upload(
+            &super::user("alice"),
+            &hex::encode(Sha256::digest(bytes)),
+            Box::pin(std::io::Cursor::new(bytes.to_vec())),
+            bytes.len() as u64,
+            None,
+        )
+        .await
+        .unwrap();
+    let icon = crate::profile::Avatar {
+        content: ObjectId::from_bytes(pyn_object::Algorithm::Sha256, &[7; 32]).unwrap(),
+        kind: crate::profile::ImageKind::Png,
+        size: 10,
+    };
+    let art = store
+        .create_repo(super::repo_record("r-art", "alice", "art"))
+        .await
+        .unwrap();
+    store
+        .update_repo(
+            &art.id,
+            RepoUpdate {
+                icon: Some(Some(icon.clone())),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    let listed: Vec<ObjectId> = store.referenced_objects().try_collect().await.unwrap();
+    let unique: std::collections::HashSet<ObjectId> = listed.iter().copied().collect();
+    assert_eq!(unique.len(), listed.len(), "each id once: {listed:?}");
+    let expected: std::collections::HashSet<ObjectId> =
+        [checked_in, pending, lfs.object, icon.content]
+            .into_iter()
+            .collect();
+    assert_eq!(unique, expected);
+}
+
 pub async fn an_object_is_reported_referenced_once_any_repository_recorded_it(store: Store) {
     let id = ObjectId::from_hex(pyn_object::Algorithm::Sha256, &"11".repeat(32)).unwrap();
     assert!(!store.object_is_recorded(&id).await.unwrap());
@@ -1128,6 +1185,10 @@ impl MetadataStore for BudgetGateStore {
 
     async fn object_is_recorded(&self, id: &ObjectId) -> crate::Result<bool> {
         self.inner.object_is_recorded(id).await
+    }
+
+    fn referenced_objects(&self) -> futures_util::stream::BoxStream<'_, crate::Result<ObjectId>> {
+        self.inner.referenced_objects()
     }
 
     async fn unknown_objects(

@@ -3873,6 +3873,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_rejected_upload_removes_only_the_bytes_it_wrote);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_failed_upload_keeps_an_object_another_repository_recorded);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_object_is_reported_referenced_once_any_repository_recorded_it);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; every_referenced_object_is_listed_once);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_file_over_the_size_bound_is_refused);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; audit_details_carry_a_bounded_message);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_full_fetch_lists_every_commit_oldest_first_with_the_trees_each_adds);
@@ -5117,6 +5118,10 @@ impl MetadataStore for HookedMeta {
 
     async fn object_is_recorded(&self, id: &ObjectId) -> crate::Result<bool> {
         self.inner.object_is_recorded(id).await
+    }
+
+    fn referenced_objects(&self) -> futures_util::stream::BoxStream<'_, crate::Result<ObjectId>> {
+        self.inner.referenced_objects()
     }
 
     async fn unknown_objects(
@@ -10289,6 +10294,7 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; racing_unlinks_leave_one_way_to_sign_in);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; sign_in_flows_are_taken_once_and_swept_when_expired);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; profiles_store_text_fields_and_an_avatar_apart);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; avatar_objects_list_every_account_and_organization_avatar_once);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; profiles_belong_to_one_account_each);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; profile_visibility_defaults_public_and_is_stored_apart);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; save_profile_writes_text_and_visibility_together_or_not_at_all);

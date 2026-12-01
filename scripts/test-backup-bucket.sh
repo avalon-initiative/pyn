@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# Tests backup-bucket.sh and restore-bucket.sh against stub pyn-server, pg_dump, psql and pg_restore. No database,
+# no bucket, no network.
+set -euo pipefail
+
+src=$(cd "$(dirname "$0")/.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+fails=0
+pass() { echo "ok   $1"; }
+fail() { echo "FAIL $1" >&2; fails=$((fails + 1)); }
+expect() { # expect <name> <condition-command...>
+	local name=$1
+	shift
+	if "$@" >/dev/null 2>&1; then pass "$name"; else fail "$name"; fi
+}
+has() { grep -qF -- "$2" "$1"; }
+lacks() { ! grep -qF -- "$2" "$1"; }
+# before FILE A B: the first line holding A comes before the first holding B
+before() { [ "$(grep -nF -- "$2" "$1" | head -1 | cut -d: -f1)" -lt "$(grep -nF -- "$3" "$1" | head -1 | cut -d: -f1)" ]; }
+
+fake="$work/fake"
+mkdir -p "$fake"
+for tool in pyn-server pg_dump psql pg_restore; do
+	cat >"$fake/$tool" <<STUB
+#!/bin/bash
+echo "$tool \$*" >>"\$LOG"
+[ "\${FAIL_ON:-}" != "$tool \${1:-}" ] || exit 1
+case "$tool" in
+pg_dump) echo "dump bytes" ;;
+psql) case "\$*" in *"SELECT count(*)"*) echo "\${TABLES:-0}" ;; esac ;;
+pg_restore) cat >/dev/null ;;
+esac
+STUB
+	chmod +x "$fake/$tool"
+done
+export PATH="$fake:$PATH" LOG="$work/log"
+export PYN_DATABASE_URL=postgres://pyn@db.example/pyn
+
+backup() { : >"$LOG"; rc=0; "$src/scripts/backup-bucket.sh" "$@" >"$work/out" 2>"$work/err" || rc=$?; }
+restore() { : >"$LOG"; rc=0; "$src/scripts/restore-bucket.sh" "$@" >"$work/out" 2>"$work/err" || rc=$?; }
+ok_rc() { [ "$rc" -eq 0 ]; }
+bad_rc() { [ "$rc" -ne 0 ]; }
+one_backup() { find "$1" -maxdepth 1 -type d -name 'pyn-*' | head -1; }
+
+b="$work/b1"
+backup "$b"
+expect "backup: succeeds" ok_rc
+expect "backup: the dump is taken before the objects are copied" before "$LOG" "pg_dump" "pyn-server backup-objects"
+expect "backup: the dump is custom format from PYN_DATABASE_URL" has "$LOG" "pg_dump --format custom --dbname $PYN_DATABASE_URL"
+expect "backup: objects go to the shared directory" has "$LOG" "pyn-server backup-objects --to-dir $b/objects"
+dump=$(one_backup "$b")
+expect "backup: the dump is written" test -s "$dump/db.dump"
+expect "backup: the object copy is recorded" has "$dump/OBJECTS" "directory ../objects"
+expect "backup: checksums verify" bash -c 'cd "$0" && sha256sum --check --quiet SHA256SUMS' "$dump"
+expect "backup: prints where it went" has "$work/out" "backup written to $dump"
+expect "backup: warns the secret key is not included" has "$work/err" "PYN_SECRET_KEY"
+
+b="$work/b2"
+PYN_BACKUP_S3_BUCKET=copies backup --to-bucket "$b"
+expect "to bucket: succeeds" ok_rc
+expect "to bucket: objects go to the backup bucket" has "$LOG" "pyn-server backup-objects --to-backup-s3"
+expect "to bucket: the bucket is recorded" has "$(one_backup "$b")/OBJECTS" "bucket copies"
+
+b="$work/b3"
+FAIL_ON="pyn-server backup-objects" backup "$b"
+expect "failed copy: fails" bad_rc
+expect "failed copy: leaves no partial backup" test -z "$(one_backup "$b")"
+FAIL_ON="pg_dump --format" backup "$b"
+expect "failed dump: fails" bad_rc
+expect "failed dump: copies no objects" lacks "$LOG" "backup-objects"
+
+b="$work/b4"
+mkdir -p "$b/pyn-20200101T000000Z" "$b/objects/keep"
+touch -d '2020-01-02' "$b/pyn-20200101T000000Z" "$b/objects"
+RETENTION_DAYS=14 backup "$b"
+expect "retention: an old dump is removed" test ! -e "$b/pyn-20200101T000000Z"
+expect "retention: the shared object copy is kept" test -d "$b/objects/keep"
+
+rc=0
+env -u PYN_DATABASE_URL "$src/scripts/backup-bucket.sh" "$work/b5" >/dev/null 2>"$work/err" || rc=$?
+expect "no database url: refuses" bad_rc
+expect "no database url: says so" has "$work/err" "PYN_DATABASE_URL"
+
+backup "$work/r"
+from=$(one_backup "$work/r")
+
+restore "$from"
+expect "restore: succeeds into an empty database" ok_rc
+expect "restore: objects come from the shared directory" has "$LOG" "pyn-server restore-objects --from-dir $from/../objects"
+expect "restore: objects before the database" before "$LOG" "pyn-server restore-objects" "pg_restore"
+expect "restore: the database before the check" before "$LOG" "pg_restore" "pyn-server check-objects"
+expect "restore: refuses a non-empty store by default" lacks "$LOG" "--into-non-empty"
+expect "restore: leaves the schema alone" lacks "$LOG" "DROP SCHEMA"
+expect "restore: points at pyn verify" has "$work/out" "pyn verify"
+
+TABLES=42 restore "$from"
+expect "non-empty database: refuses" bad_rc
+expect "non-empty database: names --replace" has "$work/err" "--replace"
+expect "non-empty database: writes nothing" lacks "$LOG" "restore-objects"
+
+TABLES=42 restore --replace "$from"
+expect "replace: succeeds" ok_rc
+expect "replace: adds to a store in use" has "$LOG" "--into-non-empty"
+expect "replace: empties the schema before the restore" before "$LOG" "DROP SCHEMA public CASCADE" "pg_restore"
+
+FAIL_ON="pyn-server check-objects" restore "$from"
+expect "missing objects: the restore fails" bad_rc
+
+FAIL_ON="pyn-server restore-objects" restore "$from"
+expect "failed object restore: fails" bad_rc
+expect "failed object restore: leaves the database alone" lacks "$LOG" "pg_restore"
+
+cp -r "$from" "$work/damaged"
+echo tampered >>"$work/damaged/db.dump"
+restore "$work/damaged"
+expect "damaged dump: refuses" bad_rc
+expect "damaged dump: touches nothing" test ! -s "$LOG"
+
+bucket_from=$(one_backup "$work/b2")
+PYN_BACKUP_S3_BUCKET=elsewhere restore "$bucket_from"
+expect "bucket backup: refuses another backup bucket" bad_rc
+expect "bucket backup: names the bucket it needs" has "$work/err" "copies"
+PYN_BACKUP_S3_BUCKET=copies restore "$bucket_from"
+expect "bucket backup: restores from the backup bucket" has "$LOG" "pyn-server restore-objects --from-backup-s3"
+
+restore
+expect "no argument: usage" bash -c '[ "$0" -eq 2 ]' "$rc"
+
+if [ "$fails" -gt 0 ]; then
+	echo "$fails failed" >&2
+	exit 1
+fi
+echo "backup and restore scripts: all passed"

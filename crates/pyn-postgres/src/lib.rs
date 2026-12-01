@@ -93,7 +93,7 @@ const ANCESTORS: &str = "WITH RECURSIVE anc(id) AS (
         SELECT p FROM anc JOIN commits c ON c.repo = $2 AND c.id = anc.id CROSS JOIN LATERAL unnest(c.parents) AS p
     )";
 
-fn object_id(hex: &str, what: &str) -> Result<ObjectId> {
+pub(crate) fn object_id(hex: &str, what: &str) -> Result<ObjectId> {
     ObjectId::from_hex(REPO_ALGORITHM, hex).map_err(|e| PynError::Storage(format!("{what}: {e}")))
 }
 
@@ -2781,6 +2781,20 @@ impl MetadataStore for PgMetadataStore {
         .fetch_one(&self.pool)
         .await
         .map_err(db)
+    }
+
+    fn referenced_objects(&self) -> futures_util::stream::BoxStream<'_, Result<ObjectId>> {
+        Box::pin(
+            sqlx::query_scalar::<_, String>(
+                "SELECT content FROM revisions
+                 UNION SELECT id FROM repo_objects
+                 UNION SELECT object FROM lfs_objects
+                 UNION SELECT icon_content FROM repositories WHERE icon_content IS NOT NULL",
+            )
+            .fetch(&self.pool)
+            .map_err(db)
+            .and_then(|hex| futures_util::future::ready(object_id(&hex, "a referenced object"))),
+        )
     }
 
     async fn record_assembled(

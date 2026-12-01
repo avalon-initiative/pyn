@@ -13,6 +13,7 @@ use crate::repo::{ForkCopy, ForkLimits, RepoRecord, RepoUpdate};
 use crate::tag::Tag;
 use crate::tree::HeadCounts;
 use crate::webhook::EventDraft;
+use futures_util::stream::BoxStream;
 use pyn_object::ObjectId;
 
 use crate::types::{
@@ -595,6 +596,10 @@ pub trait MetadataStore: Send + Sync {
 
     /// Whether any repository, this one included, has recorded the object `id`.
     async fn object_is_recorded(&self, id: &ObjectId) -> Result<bool>;
+
+    /// Every object id repository metadata names (revision content, recorded uploads, LFS objects, repository
+    /// icons), each once and in no promised order.
+    fn referenced_objects(&self) -> BoxStream<'_, Result<ObjectId>>;
 
     /// Like `record_upload` for the object assembled from `chunks`, which must all be known to `repo` (else
     /// `ObjectMissing`); the chunks stop counting as unreferenced uploads.

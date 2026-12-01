@@ -640,9 +640,9 @@ async fn a_pushed_repository_with_a_chunked_file_is_intact_in_the_bucket_and_bac
     );
     let bucket = Arc::new(S3ObjectStore::open(s3.settings()).await.unwrap());
     let opts = Options {
-        dry_run: false,
         verify: true,
         jobs: 4,
+        ..Options::default()
     };
     let report = migrate(source.clone(), bucket.clone(), &opts, &|_| {})
         .await

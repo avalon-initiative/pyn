@@ -1,0 +1,755 @@
+//! `pyn-server backup-objects`, `restore-objects` and `check-objects`: the object half of a backup whose database is
+//! dumped apart (`scripts/backup-bucket.sh`), and the check that the store holds every object the database names.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use futures_util::stream::BoxStream;
+use futures_util::{StreamExt, TryStreamExt};
+use pyn_core::{AccessStore, ChunkedStore, MetadataStore, ObjectId, ObjectStore};
+use pyn_fs::FsObjectStore;
+use pyn_s3::{S3ObjectStore, S3Settings};
+
+use crate::host_admin::USAGE;
+use crate::migrate_objects::{Options, Report, check_distinct, migrate, server_answers};
+use crate::storage::ObjectStoreSetting;
+
+const MAX_JOBS: usize = 64;
+/// Problems printed in the summary; the rest are only counted.
+const PROBLEM_LIST_CAP: usize = 20;
+const PROGRESS_EVERY: u64 = 10_000;
+
+/// Each bucket setting and its twin naming the backup bucket.
+const BACKUP_S3: [(&str, &str); 13] = [
+    ("PYN_S3_ENDPOINT", "PYN_BACKUP_S3_ENDPOINT"),
+    ("PYN_S3_REGION", "PYN_BACKUP_S3_REGION"),
+    ("PYN_S3_BUCKET", "PYN_BACKUP_S3_BUCKET"),
+    ("PYN_S3_ACCESS_KEY_ID", "PYN_BACKUP_S3_ACCESS_KEY_ID"),
+    (
+        "PYN_S3_ACCESS_KEY_ID_FILE",
+        "PYN_BACKUP_S3_ACCESS_KEY_ID_FILE",
+    ),
+    (
+        "PYN_S3_SECRET_ACCESS_KEY",
+        "PYN_BACKUP_S3_SECRET_ACCESS_KEY",
+    ),
+    (
+        "PYN_S3_SECRET_ACCESS_KEY_FILE",
+        "PYN_BACKUP_S3_SECRET_ACCESS_KEY_FILE",
+    ),
+    ("PYN_S3_PREFIX", "PYN_BACKUP_S3_PREFIX"),
+    ("PYN_S3_PATH_STYLE", "PYN_BACKUP_S3_PATH_STYLE"),
+    ("PYN_S3_SPOOL_DIR", "PYN_BACKUP_S3_SPOOL_DIR"),
+    ("PYN_S3_SPOOL_THRESHOLD", "PYN_BACKUP_S3_SPOOL_THRESHOLD"),
+    (
+        "PYN_S3_REQUEST_TIMEOUT_SECS",
+        "PYN_BACKUP_S3_REQUEST_TIMEOUT_SECS",
+    ),
+    ("PYN_S3_MAX_RETRIES", "PYN_BACKUP_S3_MAX_RETRIES"),
+];
+
+/// Where the backup copy of the objects is kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Copy {
+    Dir(PathBuf),
+    /// The bucket named by the `PYN_BACKUP_S3_*` settings.
+    Bucket,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct BackupArgs {
+    pub to: Copy,
+    pub verify: bool,
+    pub jobs: usize,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct RestoreArgs {
+    pub from: Copy,
+    pub verify: bool,
+    pub jobs: usize,
+    pub into_non_empty: bool,
+    pub force: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct CheckArgs {
+    pub jobs: usize,
+}
+
+#[derive(Default)]
+struct Flags {
+    copy: Option<Copy>,
+    verify: bool,
+    jobs: Option<usize>,
+    into_non_empty: bool,
+    force: bool,
+}
+
+/// Parses `args`; `side` names the directory and bucket flags when the command takes one, `switches` the boolean flags.
+fn flags(args: &[String], side: Option<(&str, &str)>, switches: &[&str]) -> anyhow::Result<Flags> {
+    let mut out = Flags::default();
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        let (name, inline) = match arg.split_once('=') {
+            Some((n, v)) if n.starts_with("--") => (n, Some(v.to_string())),
+            _ => (arg.as_str(), None),
+        };
+        let mut value = |what: &str| -> anyhow::Result<String> {
+            inline
+                .clone()
+                .or_else(|| it.next().cloned())
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("{name} needs {what}\n{USAGE}"))
+        };
+        let switch = inline.is_none() && switches.contains(&name);
+        match name {
+            "--jobs" => {
+                out.jobs = Some(
+                    value("a number")?
+                        .parse()
+                        .ok()
+                        .filter(|n| (1..=MAX_JOBS).contains(n))
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("--jobs must be a number from 1 to {MAX_JOBS}")
+                        })?,
+                );
+            }
+            n if side.is_some_and(|(dir, _)| dir == n) => {
+                out.copy = Some(Copy::Dir(value("a directory")?.into()));
+            }
+            n if inline.is_none() && side.is_some_and(|(_, bucket)| bucket == n) => {
+                out.copy = Some(Copy::Bucket);
+            }
+            "--verify" if switch => out.verify = true,
+            "--into-non-empty" if switch => out.into_non_empty = true,
+            "--force" if switch => out.force = true,
+            other => anyhow::bail!("unknown option {other}\n{USAGE}"),
+        }
+    }
+    Ok(out)
+}
+
+impl BackupArgs {
+    pub fn parse(args: &[String]) -> anyhow::Result<Self> {
+        let f = flags(args, Some(("--to-dir", "--to-backup-s3")), &["--verify"])?;
+        Ok(Self {
+            to: f.copy.ok_or_else(|| {
+                anyhow::anyhow!("name the copy with --to-dir PATH or --to-backup-s3\n{USAGE}")
+            })?,
+            verify: f.verify,
+            jobs: f.jobs.unwrap_or(4),
+        })
+    }
+}
+
+impl RestoreArgs {
+    pub fn parse(args: &[String]) -> anyhow::Result<Self> {
+        let f = flags(
+            args,
+            Some(("--from-dir", "--from-backup-s3")),
+            &["--verify", "--into-non-empty", "--force"],
+        )?;
+        Ok(Self {
+            from: f.copy.ok_or_else(|| {
+                anyhow::anyhow!("name the copy with --from-dir PATH or --from-backup-s3\n{USAGE}")
+            })?,
+            verify: f.verify,
+            jobs: f.jobs.unwrap_or(4),
+            into_non_empty: f.into_non_empty,
+            force: f.force,
+        })
+    }
+}
+
+impl CheckArgs {
+    pub fn parse(args: &[String]) -> anyhow::Result<Self> {
+        let f = flags(args, None, &[])?;
+        Ok(Self {
+            jobs: f.jobs.unwrap_or(8),
+        })
+    }
+}
+
+/// The backup bucket from `PYN_BACKUP_S3_*`, read like `PYN_S3_*`; errors name the backup variables.
+pub fn backup_s3_from_env(
+    get: impl Fn(&str) -> Option<String>,
+    read: impl Fn(&str) -> std::io::Result<String>,
+) -> Result<S3Settings, String> {
+    let twin = |name: &str| {
+        BACKUP_S3
+            .iter()
+            .find(|(live, _)| *live == name)
+            .and_then(|(_, backup)| get(backup))
+    };
+    crate::storage::s3_from_env(twin, read).map_err(|e| {
+        BACKUP_S3
+            .iter()
+            .fold(e, |text, (live, backup)| text.replace(live, backup))
+            .replace("PYN_S3_*", "PYN_BACKUP_S3_*")
+    })
+}
+
+/// Whether two settings reach the same keys: one endpoint, bucket and prefix.
+pub fn same_bucket(a: &S3Settings, b: &S3Settings) -> bool {
+    a.endpoint.trim_end_matches('/') == b.endpoint.trim_end_matches('/')
+        && a.bucket == b.bucket
+        && a.prefix.trim_matches('/') == b.prefix.trim_matches('/')
+}
+
+/// The server's own store, as `PYN_S3_*` or `PYN_DATA_DIR` select it.
+enum Live {
+    Dir(PathBuf),
+    Bucket(Box<S3Settings>),
+}
+
+impl Live {
+    fn from_env() -> anyhow::Result<Self> {
+        match ObjectStoreSetting::from_env(
+            |n| std::env::var(n).ok(),
+            |p| std::fs::read_to_string(p),
+        )
+        .map_err(anyhow::Error::msg)?
+        {
+            ObjectStoreSetting::S3(settings) => Ok(Self::Bucket(settings)),
+            ObjectStoreSetting::Filesystem(dir) => Ok(Self::Dir(dir)),
+            ObjectStoreSetting::Memory => anyhow::bail!(
+                "no object store is configured: set PYN_S3_* (or PYN_DATA_DIR) as the server has them"
+            ),
+        }
+    }
+
+    fn name(&self) -> String {
+        match self {
+            Self::Dir(dir) => format!("data directory {}", dir.display()),
+            Self::Bucket(s) => format!("bucket {}", s.bucket),
+        }
+    }
+
+    /// `write` probes a bucket or creates a directory; otherwise nothing is changed.
+    async fn open(&self, write: bool) -> anyhow::Result<Arc<dyn ObjectStore>> {
+        match self {
+            Self::Dir(dir) => open_dir(dir, write).await,
+            Self::Bucket(settings) => {
+                open_bucket(settings.as_ref().clone(), write, "PYN_S3_*").await
+            }
+        }
+    }
+}
+
+async fn open_dir(dir: &std::path::Path, write: bool) -> anyhow::Result<Arc<dyn ObjectStore>> {
+    let store = if write {
+        FsObjectStore::open(dir).await
+    } else {
+        FsObjectStore::open_existing(dir).await
+    }
+    .map_err(|e| anyhow::anyhow!("directory {}: {e}", dir.display()))?;
+    Ok(Arc::new(store))
+}
+
+async fn open_bucket(
+    settings: S3Settings,
+    write: bool,
+    names: &str,
+) -> anyhow::Result<Arc<dyn ObjectStore>> {
+    if write {
+        let bucket = settings.bucket.clone();
+        let store = crate::storage::open_s3(settings)
+            .await
+            .map_err(|e| anyhow::anyhow!("{names} (bucket {bucket}): {e}"))?;
+        return Ok(store);
+    }
+    Ok(Arc::new(
+        S3ObjectStore::open(settings)
+            .await
+            .map_err(|e| anyhow::anyhow!("{names}: {e}"))?,
+    ))
+}
+
+/// Opens the backup copy, refusing one that is the live store itself.
+async fn open_copy(
+    copy: &Copy,
+    live: &Live,
+    write: bool,
+) -> anyhow::Result<(Arc<dyn ObjectStore>, String)> {
+    match copy {
+        Copy::Dir(dir) => {
+            if let Live::Dir(own) = live {
+                check_distinct(own, dir)?;
+            }
+            Ok((
+                open_dir(dir, write).await?,
+                format!("directory {}", dir.display()),
+            ))
+        }
+        Copy::Bucket => {
+            let settings =
+                backup_s3_from_env(|n| std::env::var(n).ok(), |p| std::fs::read_to_string(p))
+                    .map_err(anyhow::Error::msg)?;
+            if let Live::Bucket(own) = live {
+                anyhow::ensure!(
+                    !same_bucket(own, &settings),
+                    "PYN_BACKUP_S3_* names the same bucket and prefix as PYN_S3_*; the copy must live elsewhere"
+                );
+            }
+            let name = format!("backup bucket {}", settings.bucket);
+            Ok((open_bucket(settings, write, "PYN_BACKUP_S3_*").await?, name))
+        }
+    }
+}
+
+fn finish(report: &Report, verify: bool) -> anyhow::Result<()> {
+    print!("{}", report.summary(false, verify));
+    anyhow::ensure!(
+        report.failures.is_empty(),
+        "{} object(s) failed; fix the cause and run again (a re-run skips what is already copied)",
+        report.failures.len()
+    );
+    Ok(())
+}
+
+/// Copies the live store into the backup copy; meant to run after the database dump, with the server running.
+pub async fn backup(args: BackupArgs) -> anyhow::Result<()> {
+    let live = Live::from_env()?;
+    let (dst, to_name) = open_copy(&args.to, &live, true).await?;
+    let src = live.open(false).await?;
+    eprintln!("backing up objects from {} to {to_name}", live.name());
+    let opts = Options {
+        verify: args.verify,
+        jobs: args.jobs,
+        vanished_ok: true,
+        skip_by_size: true,
+        ..Options::default()
+    };
+    let report = migrate(src, dst, &opts, &|line| eprintln!("{line}")).await?;
+    finish(&report, args.verify)
+}
+
+/// Refuses a target that already holds a stored key.
+pub async fn ensure_empty(store: &dyn ObjectStore, name: &str) -> anyhow::Result<()> {
+    let page = store
+        .list_keys(None, 1)
+        .await
+        .map_err(|e| anyhow::anyhow!("listing the {name}: {e}"))?;
+    anyhow::ensure!(
+        page.keys.is_empty(),
+        "the {name} already holds objects; restore into an empty one, or pass --into-non-empty to add to it (nothing there is removed or overwritten)"
+    );
+    Ok(())
+}
+
+/// Copies the backup copy into the live store, which must be empty unless `into_non_empty`.
+pub async fn restore(args: RestoreArgs) -> anyhow::Result<()> {
+    let addr = std::env::var("PYN_ADDR").unwrap_or_else(|_| "127.0.0.1:7878".into());
+    if !args.force && server_answers(&addr).await {
+        anyhow::bail!("a server answers on {addr}; stop it before restoring (--force runs anyway)");
+    }
+    let live = Live::from_env()?;
+    let (src, from_name) = open_copy(&args.from, &live, false).await?;
+    let dst = live.open(true).await?;
+    if !args.into_non_empty {
+        ensure_empty(dst.as_ref(), &live.name()).await?;
+    }
+    eprintln!("restoring objects from {from_name} to {}", live.name());
+    let opts = Options {
+        verify: args.verify,
+        jobs: args.jobs,
+        ..Options::default()
+    };
+    let report = migrate(src, dst, &opts, &|line| eprintln!("{line}")).await?;
+    finish(&report, args.verify)
+}
+
+#[derive(Debug, Default)]
+pub struct CheckReport {
+    pub objects: u64,
+    pub chunks: u64,
+    /// Each missing or unreadable object, as `<id>` or `chunk <id> of <id>`, with the reason.
+    pub problems: Vec<String>,
+}
+
+impl CheckReport {
+    pub fn summary(&self) -> String {
+        let mut text = format!(
+            "checked: {} objects, {} chunks\nmissing: {}\n",
+            self.objects,
+            self.chunks,
+            self.problems.len()
+        );
+        for p in self.problems.iter().take(PROBLEM_LIST_CAP) {
+            text.push_str(&format!("  {p}\n"));
+        }
+        if self.problems.len() > PROBLEM_LIST_CAP {
+            text.push_str(&format!(
+                "  and {} more\n",
+                self.problems.len() - PROBLEM_LIST_CAP
+            ));
+        }
+        text
+    }
+}
+
+/// The problems with one referenced object: absent, or a chunk its manifest names is absent. Chunks in `seen` were
+/// checked already and are skipped.
+async fn check_one(
+    store: &ChunkedStore,
+    id: ObjectId,
+    seen: &Mutex<HashSet<ObjectId>>,
+) -> (u64, Vec<String>) {
+    match store.exists(&id).await {
+        Ok(true) => {}
+        Ok(false) => return (0, vec![format!("{id}: missing")]),
+        Err(e) => return (0, vec![format!("{id}: {e}")]),
+    }
+    let chunks = match store.chunks_of(&id).await {
+        Ok(chunks) => chunks,
+        Err(e) => return (0, vec![format!("{id}: reading its manifest: {e}")]),
+    };
+    let (mut checked, mut problems) = (0, Vec::new());
+    for chunk in chunks {
+        let fresh = seen.lock().map(|mut s| s.insert(chunk)).unwrap_or(true);
+        if !fresh {
+            continue;
+        }
+        checked += 1;
+        match store.exists(&chunk).await {
+            Ok(true) => {}
+            Ok(false) => problems.push(format!("chunk {chunk} of {id}: missing")),
+            Err(e) => problems.push(format!("chunk {chunk} of {id}: {e}")),
+        }
+    }
+    (checked, problems)
+}
+
+/// Checks that `store` holds every id in `ids` and every chunk their manifests name. An error reading `ids` stops
+/// the check; a problem with one object is recorded and the check goes on.
+pub async fn check(
+    ids: BoxStream<'_, pyn_core::Result<ObjectId>>,
+    store: &ChunkedStore,
+    jobs: usize,
+    progress: &(dyn Fn(&str) + Sync),
+) -> anyhow::Result<CheckReport> {
+    let seen = &Mutex::new(HashSet::new());
+    let mut report = CheckReport::default();
+    let mut done = ids
+        .map_err(|e| anyhow::anyhow!("reading the referenced objects: {e}"))
+        .map_ok(|id| async move { Ok(check_one(store, id, seen).await) })
+        .try_buffer_unordered(jobs.max(1));
+    while let Some((chunks, problems)) = done.try_next().await? {
+        report.objects += 1;
+        report.chunks += chunks;
+        report.problems.extend(problems);
+        if report.objects % PROGRESS_EVERY == 0 {
+            progress(&format!(
+                "progress: {} objects checked, {} missing",
+                report.objects,
+                report.problems.len()
+            ));
+        }
+    }
+    Ok(report)
+}
+
+/// Checks the live store against every object the database names: repository content, LFS objects, icons, avatars.
+pub async fn check_against(
+    meta: &dyn MetadataStore,
+    access: &dyn AccessStore,
+    store: &ChunkedStore,
+    jobs: usize,
+    progress: &(dyn Fn(&str) + Sync),
+) -> anyhow::Result<CheckReport> {
+    let ids = meta
+        .referenced_objects()
+        .chain(access.avatar_objects())
+        .boxed();
+    check(ids, store, jobs, progress).await
+}
+
+pub async fn run_check(args: CheckArgs) -> anyhow::Result<()> {
+    let meta = crate::host_admin::connect().await?;
+    let live = Live::from_env()?;
+    let store = ChunkedStore::new(live.open(false).await?);
+    eprintln!("checking {} against the database", live.name());
+    let report = check_against(meta.as_ref(), meta.as_ref(), &store, args.jobs, &|line| {
+        eprintln!("{line}")
+    })
+    .await?;
+    print!("{}", report.summary());
+    anyhow::ensure!(
+        report.problems.is_empty(),
+        "{} object(s) the database names are not in the {}",
+        report.problems.len(),
+        live.name()
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use pyn_core::memory::{MemoryAccessStore, MemoryMetadataStore, MemoryObjectStore};
+
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn backup_takes_one_copy_and_defaults_to_four_jobs() {
+        assert_eq!(
+            BackupArgs::parse(&args(&["--to-dir", "/b"])).unwrap(),
+            BackupArgs {
+                to: Copy::Dir("/b".into()),
+                verify: false,
+                jobs: 4
+            }
+        );
+        assert_eq!(
+            BackupArgs::parse(&args(&["--to-backup-s3", "--verify", "--jobs=9"])).unwrap(),
+            BackupArgs {
+                to: Copy::Bucket,
+                verify: true,
+                jobs: 9
+            }
+        );
+        for bad in [
+            &[][..],
+            &["--to-dir"],
+            &["--from-dir", "/b"],
+            &["--to-dir", "/b", "--force"],
+            &["--to-dir", "/b", "--into-non-empty"],
+            &["--to-backup-s3=yes"],
+            &["--to-dir", "/b", "--jobs", "0"],
+            &["--to-dir", "/b", "--jobs", "65"],
+            &["--to-dir", "/b", "--verify=yes"],
+        ] {
+            assert!(BackupArgs::parse(&args(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn restore_takes_one_copy_and_its_switches() {
+        assert_eq!(
+            RestoreArgs::parse(&args(&[
+                "--from-backup-s3",
+                "--into-non-empty",
+                "--force",
+                "--verify"
+            ]))
+            .unwrap(),
+            RestoreArgs {
+                from: Copy::Bucket,
+                verify: true,
+                jobs: 4,
+                into_non_empty: true,
+                force: true
+            }
+        );
+        assert_eq!(
+            RestoreArgs::parse(&args(&["--from-dir=/b"])).unwrap().from,
+            Copy::Dir("/b".into())
+        );
+        for bad in [
+            &[][..],
+            &["--to-dir", "/b"],
+            &["--from-dir", "/b", "--dry-run"],
+        ] {
+            assert!(RestoreArgs::parse(&args(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn check_takes_only_jobs() {
+        assert_eq!(CheckArgs::parse(&[]).unwrap(), CheckArgs { jobs: 8 });
+        assert_eq!(
+            CheckArgs::parse(&args(&["--jobs", "2"])).unwrap(),
+            CheckArgs { jobs: 2 }
+        );
+        assert!(CheckArgs::parse(&args(&["--to-dir", "/b"])).is_err());
+        assert!(CheckArgs::parse(&args(&["--verify"])).is_err());
+    }
+
+    fn env(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn the_backup_bucket_is_read_from_its_own_variables() {
+        let vars = env(&[
+            ("PYN_S3_BUCKET", "live"),
+            (
+                "PYN_BACKUP_S3_ENDPOINT",
+                "https://ams3.digitaloceanspaces.com",
+            ),
+            ("PYN_BACKUP_S3_BUCKET", "copy"),
+            ("PYN_BACKUP_S3_REGION", "ams3"),
+            ("PYN_BACKUP_S3_ACCESS_KEY_ID", "id"),
+            ("PYN_BACKUP_S3_SECRET_ACCESS_KEY_FILE", "/run/secret"),
+            ("PYN_BACKUP_S3_PREFIX", "pyn"),
+        ]);
+        let s = backup_s3_from_env(
+            |n| vars.get(n).cloned(),
+            |p| {
+                assert_eq!(p, "/run/secret");
+                Ok("hidden\n".into())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            (s.bucket.as_str(), s.region.as_str(), s.prefix.as_str()),
+            ("copy", "ams3", "pyn")
+        );
+        assert_eq!(s.secret_access_key, "hidden");
+    }
+
+    #[test]
+    fn backup_bucket_errors_name_the_backup_variables() {
+        let names_live =
+            |e: &str| e.contains("PYN_S3_*") || BACKUP_S3.iter().any(|(live, _)| e.contains(live));
+        let err =
+            backup_s3_from_env(|_| None, |_| Err(std::io::Error::other("unread"))).unwrap_err();
+        assert!(
+            err.contains("PYN_BACKUP_S3_BUCKET") && !names_live(&err),
+            "{err}"
+        );
+        let vars = env(&[("PYN_BACKUP_S3_BUCKET", "copy")]);
+        let err = backup_s3_from_env(
+            |n| vars.get(n).cloned(),
+            |_| Err(std::io::Error::other("unread")),
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("PYN_BACKUP_S3_ENDPOINT") && !names_live(&err),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn the_same_bucket_and_prefix_is_one_place() {
+        let s = |endpoint: &str, bucket: &str, prefix: &str| {
+            let mut s = S3Settings::new(endpoint, bucket, "a", "b");
+            s.prefix = prefix.into();
+            s
+        };
+        let live = s("https://h", "b", "pyn/");
+        assert!(same_bucket(&live, &s("https://h/", "b", "pyn")));
+        assert!(!same_bucket(&live, &s("https://h", "b", "copy")));
+        assert!(!same_bucket(&live, &s("https://h", "c", "pyn")));
+        assert!(!same_bucket(&live, &s("https://other", "b", "pyn")));
+    }
+
+    #[tokio::test]
+    async fn an_empty_store_passes_and_a_used_one_is_refused() {
+        let store = MemoryObjectStore::new();
+        ensure_empty(&store, "bucket b").await.unwrap();
+        store.put(b"x".to_vec()).await.unwrap();
+        let err = ensure_empty(&store, "bucket b").await.unwrap_err();
+        assert!(err.to_string().contains("--into-non-empty"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn the_database_side_names_repository_content_and_avatars() {
+        let (meta, access) = (MemoryMetadataStore::new(), MemoryAccessStore::new());
+        let store = ChunkedStore::new(Arc::new(MemoryObjectStore::new()));
+        let held = store.put(b"held".to_vec()).await.unwrap();
+        let lost = ObjectId::sha256([3; 32]);
+        meta.record_upload(
+            &pyn_core::RepoId::new("game"),
+            &held,
+            4,
+            1 << 20,
+            pyn_core::UploadReservation(0),
+        )
+        .await
+        .unwrap();
+        let alice = pyn_core::UserId::new("alice");
+        let now = chrono::Utc::now();
+        access.create_user(&alice, now).await.unwrap();
+        let avatar = pyn_core::profile::Avatar {
+            content: lost,
+            kind: pyn_core::profile::ImageKind::Png,
+            size: 1,
+        };
+        access.set_avatar(&alice, Some(&avatar), now).await.unwrap();
+        let report = check_against(&meta, &access, &store, 2, &|_| {})
+            .await
+            .unwrap();
+        assert_eq!(report.objects, 2);
+        assert_eq!(report.problems, [format!("{lost}: missing")]);
+    }
+
+    #[tokio::test]
+    async fn every_named_object_and_chunk_must_be_present() {
+        let inner = Arc::new(MemoryObjectStore::new());
+        let store = ChunkedStore::new(inner.clone());
+        let small = store.put(b"small".to_vec()).await.unwrap();
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let big: Vec<u8> = (0..(3 << 20))
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                u8::try_from((x >> 24) & 0xff).unwrap()
+            })
+            .collect();
+        let large = store.put(big).await.unwrap();
+        let chunks = store.chunks_of(&large).await.unwrap();
+        assert!(chunks.len() > 1);
+        let absent = ObjectId::sha256([9; 32]);
+
+        let ids =
+            |list: Vec<ObjectId>| futures_util::stream::iter(list.into_iter().map(Ok)).boxed();
+        let report = check(ids(vec![small, large]), &store, 2, &|_| {})
+            .await
+            .unwrap();
+        assert!(report.problems.is_empty(), "{:?}", report.problems);
+        assert_eq!((report.objects, report.chunks), (2, chunks.len() as u64));
+
+        let report = check(ids(vec![small, absent]), &store, 2, &|_| {})
+            .await
+            .unwrap();
+        assert_eq!(report.problems, [format!("{absent}: missing")]);
+
+        inner.delete(&chunks[1]).await.unwrap();
+        let report = check(ids(vec![large]), &store, 2, &|_| {}).await.unwrap();
+        assert_eq!(
+            report.problems,
+            [format!("chunk {} of {large}: missing", chunks[1])]
+        );
+        assert!(report.summary().contains("missing: 1"));
+    }
+
+    #[tokio::test]
+    async fn an_error_listing_the_references_stops_the_check() {
+        let store = ChunkedStore::new(Arc::new(MemoryObjectStore::new()));
+        let ids =
+            futures_util::stream::iter([Err(pyn_core::PynError::Storage("gone".into()))]).boxed();
+        let err = check(ids, &store, 1, &|_| {}).await.unwrap_err();
+        assert!(err.to_string().contains("gone"), "{err}");
+    }
+
+    #[test]
+    fn the_problem_list_is_capped() {
+        let report = CheckReport {
+            problems: (0..25).map(|n| format!("id{n}: missing")).collect(),
+            ..CheckReport::default()
+        };
+        let text = report.summary();
+        assert!(text.contains("missing: 25"));
+        assert!(text.contains("id19") && !text.contains("id20"));
+        assert!(text.contains("and 5 more"));
+    }
+
+    #[test]
+    fn every_backup_variable_mirrors_a_bucket_variable() {
+        for (live, backup) in BACKUP_S3 {
+            assert_eq!(backup, format!("PYN_BACKUP_{}", &live[4..]));
+        }
+    }
+}
