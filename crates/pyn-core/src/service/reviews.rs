@@ -12,6 +12,7 @@ use super::RepoService;
 use super::diff::{DIFF_MAX_FILE_BYTES, Diff};
 use crate::access::{Permission, Principal};
 use crate::audit::{AuditAction, brief};
+use crate::enforce::{PullReviews, ReviewStamp};
 use crate::error::{PynError, Result};
 use crate::pull::{PullRequest, PullState, validate_body};
 use crate::review::{
@@ -99,6 +100,8 @@ pub struct ReviewStatus {
     pub unresolved_threads: u32,
     /// Why the rule refuses the merge; `None` when it allows it.
     pub blocked: Option<ReviewBlock>,
+    /// The rule and review counts the status was worked out from, which a merge's store write checks again.
+    pub stamp: ReviewStamp,
 }
 
 /// Where line `line` (1-based) of `old` is in `new`; `None` when it changed or went.
@@ -638,7 +641,12 @@ impl RepoService {
         } else {
             None
         };
+        let stamp = ReviewStamp {
+            rule,
+            pull: Some(PullReviews::of(p.number, &reviews)),
+        };
         Ok(ReviewStatus {
+            stamp,
             rule,
             verdicts,
             approvals,

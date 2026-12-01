@@ -396,7 +396,7 @@ impl RepoService {
 
     /// Merges exactly the head branch's current commit into the base branch, the commit the review rule is judged at.
     /// Needs `checkin`; a draft, a closed pull request, an unmet review rule, a conflict and locks other people hold on
-    /// the changed paths (unless the merger holds `force_unlock`) refuse it.
+    /// the changed paths refuse it; `force_unlock` does not override a lock (release it first).
     pub async fn merge_pull(
         &self,
         who: &Principal,
@@ -423,27 +423,25 @@ impl RepoService {
         if let Some(block) = &status.blocked {
             return Err(block.error(number));
         }
-        if !who.has(Permission::ForceUnlock) {
-            let diff = self
-                .diff(
-                    Some(&p.base),
-                    &head.to_hex(),
-                    DiffOptions {
-                        context: 0,
-                        ..DiffOptions::default()
-                    },
-                )
-                .await?;
-            let blocking: Vec<(RepoPath, UserId)> = self
-                .locks_on_changes(&diff)
-                .await?
-                .into_iter()
-                .filter(|l| l.owner != who.user)
-                .map(|l| (l.path, l.owner))
-                .collect();
-            if !blocking.is_empty() {
-                return Err(PynError::PullLocksHeld(blocking));
-            }
+        let diff = self
+            .diff(
+                Some(&p.base),
+                &head.to_hex(),
+                DiffOptions {
+                    context: 0,
+                    ..DiffOptions::default()
+                },
+            )
+            .await?;
+        let blocking: Vec<(RepoPath, UserId)> = self
+            .locks_on_changes(&diff)
+            .await?
+            .into_iter()
+            .filter(|l| l.owner != who.user)
+            .map(|l| (l.path, l.owner))
+            .collect();
+        if !blocking.is_empty() {
+            return Err(PynError::PullLocksHeld(blocking));
         }
         let message = request
             .message

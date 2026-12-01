@@ -1369,7 +1369,7 @@ async fn renew(
 
 #[utoipa::path(post, path = "/v1/repos/{owner}/{name}/checkin", params(RepoAddress), request_body = api::CheckinRequest, responses(
     (status = 200, body = api::Revision),
-    (status = 409, body = api::ErrorBody, description = "lock_required, lock_held or stale_base; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit landed while the write was checked (send it again)"),
+    (status = 409, body = api::ErrorBody, description = "lock_required, lock_held or stale_base; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit or a review rule change landed while the write was checked (send it again)"),
     (status = 400, body = api::ErrorBody, description = "object_missing, invalid_path (also for a path no client can write), or invalid_rules for a malformed .pyn/pyn.toml"),
     (status = 403, body = api::ErrorBody, description = "checking in .pyn/pyn.toml needs the edit_policy permission"),
     (status = 404, body = api::ErrorBody, description = "branch_not_found"),
@@ -1403,7 +1403,7 @@ async fn checkin(
 
 #[utoipa::path(post, path = "/v1/repos/{owner}/{name}/changesets", params(RepoAddress), request_body = api::ChangesetRequest, responses(
     (status = 200, body = api::ChangesetResponse),
-    (status = 409, body = api::ErrorBody, description = "lock_required, lock_held or stale_base; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit landed while the write was checked (send it again); nothing was checked in"),
+    (status = 409, body = api::ErrorBody, description = "lock_required, lock_held or stale_base; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit or a review rule change landed while the write was checked (send it again); nothing was checked in"),
     (status = 400, body = api::ErrorBody, description = "object_missing, invalid_path (also for a path no client can write; removing one is allowed), or invalid_request for an empty changeset, a repeated path or .pyn/pyn.toml"),
     (status = 404, body = api::ErrorBody, description = "branch_not_found, or path_not_found for a deletion of a path the branch does not have"),
 ))]
@@ -1465,7 +1465,7 @@ async fn changeset(
     (status = 200, body = api::Revision),
     (status = 403, body = api::ErrorBody, description = "needs the restore permission"),
     (status = 404, body = api::ErrorBody, description = "branch_not_found"),
-    (status = 409, body = api::ErrorBody, description = "lock_required, lock_held, stale_base or confirmation_required; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit landed while the write was checked (send it again)"),
+    (status = 409, body = api::ErrorBody, description = "lock_required, lock_held, stale_base or confirmation_required; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit or a review rule change landed while the write was checked (send it again)"),
     (status = 400, body = api::ErrorBody, description = "invalid_path for a path no client can write"),
 ))]
 async fn restore(

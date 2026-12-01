@@ -2,6 +2,7 @@
 //! path rule every write applies, and what a store checks again inside the write's own transaction.
 
 use crate::error::{PynError, Result};
+use crate::review::{Review, ReviewRule};
 use crate::types::{RepoPath, RevisionId, UserId};
 
 /// Every way a branch moves. `ALL` lists each; the rule matrix (`contract::enforcement`) drives every one.
@@ -54,13 +55,42 @@ pub struct PolicyStamp {
     pub branch: Option<RevisionId>,
 }
 
-/// What a store checks again inside a branch write's transaction, before it writes anything: the policy file's
-/// pointers are still `stamp` (`PolicyChanged`), and no path of `lock_checked` carries a live lock of anyone but
-/// `writer` (`LockHeld`). Only the enforcement point makes one outside tests.
+/// The review state a write was judged under: the repository's rule and, for a pull request's merge, its reviews.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReviewStamp {
+    pub rule: ReviewRule,
+    pub pull: Option<PullReviews>,
+}
+
+/// How many reviews a pull request has and how many of them are dismissed: any new review or dismissal changes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PullReviews {
+    pub number: u64,
+    pub reviews: u64,
+    pub dismissed: u64,
+}
+
+impl PullReviews {
+    /// The counts of pull request `number`'s reviews, which `reviews` holds among others.
+    pub fn of(number: u64, reviews: &[Review]) -> Self {
+        let mine = || reviews.iter().filter(|r| r.number == number);
+        Self {
+            number,
+            reviews: mine().count() as u64,
+            dismissed: mine().filter(|r| r.dismissed.is_some()).count() as u64,
+        }
+    }
+}
+
+/// What a store checks again inside a branch write's transaction, once its own preconditions hold and before it writes
+/// anything: the policy file's pointers are still `stamp` and the review state still `review` (`PolicyChanged`), and
+/// no path of `lock_checked` carries a live lock of anyone but `writer` (`LockHeld`). Only the enforcement point makes
+/// one outside tests.
 #[derive(Debug, Clone)]
 pub struct WriteGuard {
     writer: UserId,
     stamp: Option<PolicyStamp>,
+    review: Option<ReviewStamp>,
     lock_checked: Vec<RepoPath>,
 }
 
@@ -68,6 +98,7 @@ impl WriteGuard {
     pub(crate) fn new(
         writer: UserId,
         stamp: Option<PolicyStamp>,
+        review: Option<ReviewStamp>,
         lock_checked: Vec<RepoPath>,
     ) -> Self {
         let mut lock_checked = lock_checked;
@@ -76,6 +107,7 @@ impl WriteGuard {
         Self {
             writer,
             stamp,
+            review,
             lock_checked,
         }
     }
@@ -83,17 +115,7 @@ impl WriteGuard {
     /// A guard that checks nothing, for tests that drive a store directly.
     #[cfg(any(feature = "test-support", feature = "contract"))]
     pub fn unchecked(writer: &UserId) -> Self {
-        Self::new(writer.clone(), None, Vec::new())
-    }
-
-    /// Any guard, for store contract tests.
-    #[cfg(any(feature = "test-support", feature = "contract"))]
-    pub fn for_tests(
-        writer: &UserId,
-        stamp: Option<PolicyStamp>,
-        lock_checked: Vec<RepoPath>,
-    ) -> Self {
-        Self::new(writer.clone(), stamp, lock_checked)
+        Self::new(writer.clone(), None, None, Vec::new())
     }
 
     pub fn writer(&self) -> &UserId {
@@ -104,7 +126,11 @@ impl WriteGuard {
         self.stamp
     }
 
-    /// The exclusive paths the write moves, sorted; empty when the writer may move paths others hold.
+    pub fn review(&self) -> Option<ReviewStamp> {
+        self.review
+    }
+
+    /// The exclusive paths the write moves, sorted.
     pub fn lock_checked(&self) -> &[RepoPath] {
         &self.lock_checked
     }
@@ -112,6 +138,14 @@ impl WriteGuard {
     /// `PolicyChanged` unless the pointers a store read inside the write are the stamped ones.
     pub fn check_stamp(&self, actual: PolicyStamp) -> Result<()> {
         match self.stamp {
+            Some(expected) if expected != actual => Err(PynError::PolicyChanged),
+            _ => Ok(()),
+        }
+    }
+
+    /// `PolicyChanged` unless the review state a store read inside the write is the stamped one.
+    pub fn check_review(&self, actual: ReviewStamp) -> Result<()> {
+        match self.review {
             Some(expected) if expected != actual => Err(PynError::PolicyChanged),
             _ => Ok(()),
         }
@@ -171,14 +205,14 @@ mod tests {
             default: Some(RevisionId(3)),
             branch: None,
         };
-        let g = WriteGuard::new(UserId::new("a"), Some(at), Vec::new());
+        let g = WriteGuard::new(UserId::new("a"), Some(at), None, Vec::new());
         g.check_stamp(at).unwrap();
         let moved = PolicyStamp {
             default: Some(RevisionId(4)),
             ..at
         };
         assert!(matches!(g.check_stamp(moved), Err(PynError::PolicyChanged)));
-        let none = WriteGuard::new(UserId::new("a"), None, Vec::new());
+        let none = WriteGuard::new(UserId::new("a"), None, None, Vec::new());
         none.check_stamp(moved).unwrap();
     }
 }

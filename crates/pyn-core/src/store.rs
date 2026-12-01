@@ -525,6 +525,13 @@ pub trait MetadataStore: Send + Sync {
         path: &RepoPath,
     ) -> Result<Option<Revision>>;
 
+    /// The policy file's revision at `commit`, as `revision_at` gives it. A store may keep it per commit so the read
+    /// does not walk the history.
+    async fn policy_pointer(&self, repo: &RepoId, commit: &ObjectId) -> Result<Option<RevisionId>> {
+        let policy = RepoPath::from_stored(crate::rules::POLICY_PATH)?;
+        Ok(self.revision_at(repo, commit, &policy).await?.map(|r| r.id))
+    }
+
     /// The revisions the commit's pointer cache records, ordered by path: the paths whose revision differs from its
     /// first parent's, including those a merge adopted from the other parent.
     async fn commit_pointers(&self, repo: &RepoId, commit: &ObjectId) -> Result<Vec<Revision>>;

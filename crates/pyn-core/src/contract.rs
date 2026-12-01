@@ -3640,6 +3640,8 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_conversion_is_not_stopped_by_a_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; every_write_path_refuses_a_path_no_client_can_write);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; every_write_path_is_judged_under_the_policy_it_writes_with);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; every_write_path_is_judged_under_the_review_state_it_writes_with);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_commit_refuses_writes_to_other_branches_in_flight);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_write_on_a_stale_process_is_judged_under_the_stored_policy);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; renames_into_and_out_of_exclusive_paths_respect_locks);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_change_in_the_same_push_applies_to_the_rest_of_it);
@@ -3780,7 +3782,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_head_already_in_the_base_merges_without_a_commit);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_conflicted_pull_request_reports_the_paths_and_refuses_to_merge);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; locks_others_hold_on_changed_paths_block_a_merge_unless_overridden);
-        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_force_unlock_holder_may_merge_over_locks);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_force_unlock_holder_unlocks_before_merging);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; renaming_a_branch_keeps_its_pull_requests);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; deleting_a_repository_removes_its_pull_requests);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_review_needs_the_right_permission_and_supersedes_the_reviewers_last);

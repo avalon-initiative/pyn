@@ -9277,7 +9277,7 @@
             }
           },
           "409": {
-            "description": "lock_required, lock_held or stale_base; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit landed while the write was checked (send it again); nothing was checked in",
+            "description": "lock_required, lock_held or stale_base; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit or a review rule change landed while the write was checked (send it again); nothing was checked in",
             "content": {
               "application/json": {
                 "schema": {
@@ -9365,7 +9365,7 @@
             }
           },
           "409": {
-            "description": "lock_required, lock_held or stale_base; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit landed while the write was checked (send it again)",
+            "description": "lock_required, lock_held or stale_base; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit or a review rule change landed while the write was checked (send it again)",
             "content": {
               "application/json": {
                 "schema": {
@@ -11603,7 +11603,7 @@
             }
           },
           "409": {
-            "description": "merge_conflict when a conflict has no resolution (nothing is written), merge_stale when the target moved, not_fast_forward, lock_required, lock_held or stale_base for a resolution on an exclusive path, lock_held when the merge moves an exclusive path someone else holds and the caller lacks force_unlock; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit landed while the write was checked (send it again)",
+            "description": "merge_conflict when a conflict has no resolution (nothing is written), merge_stale when the target moved, not_fast_forward, lock_required, lock_held or stale_base for a resolution on an exclusive path, lock_held when the merge moves an exclusive path someone else holds (force_unlock does not override it: remove the lock first); review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit or a review rule change landed while the write was checked (send it again)",
             "content": {
               "application/json": {
                 "schema": {
@@ -13068,7 +13068,7 @@
             }
           },
           "409": {
-            "description": "pull_request_not_open, pull_request_draft, pull_changes_requested or pull_approvals_required when the review rule is not met (`review.blocked_by` on the pull request says which), merge_conflict, merge_stale, not_fast_forward, or pull_locks_held when others hold locks on changed paths and the caller lacks force_unlock (lock_held when one is taken while the merge is written); policy_changed when a policy commit landed while the merge was checked. The merge takes the head the review rule was judged at, even if the branch moves meanwhile",
+            "description": "pull_request_not_open, pull_request_draft, pull_changes_requested or pull_approvals_required when the review rule is not met (`review.blocked_by` on the pull request says which), merge_conflict, merge_stale, not_fast_forward, or pull_locks_held when others hold locks on changed paths, whatever the caller's permissions (lock_held when one is taken while the merge is written); policy_changed when a policy commit, a review rule change or a review landed while the merge was checked. The merge takes the head the review rule was judged at, even if the branch moves meanwhile",
             "content": {
               "application/json": {
                 "schema": {
@@ -14146,7 +14146,7 @@
             }
           },
           "409": {
-            "description": "branch_exists when a new branch name clashes with an existing branch; not_fast_forward when the pushed history does not contain the branch's head, or its first commit is not on the branch (or a racing push won); merge_conflict when a merge commit leaves a diverged exclusive path unresolved; lock_required or lock_held for an exclusive path the pusher does not hold a live lock on, or that a merge commit or a move onto known commits takes while someone else holds it; stale_base; storage_limit_reached; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit landed while the write was checked (send it again)",
+            "description": "branch_exists when a new branch name clashes with an existing branch; not_fast_forward when the pushed history does not contain the branch's head, or its first commit is not on the branch (or a racing push won); merge_conflict when a merge commit leaves a diverged exclusive path unresolved; lock_required or lock_held for an exclusive path the pusher does not hold a live lock on, or that a merge commit or a move onto known commits takes while someone else holds it; stale_base; storage_limit_reached; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit or a review rule change landed while the write was checked (send it again)",
             "content": {
               "application/json": {
                 "schema": {
@@ -14520,7 +14520,7 @@
             }
           },
           "409": {
-            "description": "lock_required, lock_held, stale_base or confirmation_required; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit landed while the write was checked (send it again)",
+            "description": "lock_required, lock_held, stale_base or confirmation_required; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit or a review rule change landed while the write was checked (send it again)",
             "content": {
               "application/json": {
                 "schema": {

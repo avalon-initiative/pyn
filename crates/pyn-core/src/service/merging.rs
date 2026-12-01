@@ -122,6 +122,11 @@ enum Merged {
 
 type Tree = BTreeMap<RepoPath, Entry>;
 
+/// Commits a fast-forward's moved paths are read from one by one before it compares whole snapshots instead.
+const FAST_FORWARD_WALK: usize = 1_000;
+/// Paths a fast-forward looks up one by one before it compares whole snapshots instead.
+const FAST_FORWARD_PATHS: usize = 2_000;
+
 struct BaseTree {
     tree: Tree,
     bases: Vec<ObjectId>,
@@ -880,29 +885,79 @@ impl RepoService {
         Ok(Vec::new())
     }
 
-    /// The paths a fast-forward of the plan's target leaves present, and the exclusive ones it moves.
+    /// The paths a fast-forward of the plan's target leaves present, and the exclusive ones whose revision it moves.
     async fn fast_forward_paths(&self, plan: &Plan) -> Result<(Vec<RepoPath>, Vec<RepoPath>)> {
-        let ours = match &plan.target.head {
-            Some(head) => self.snapshot_tree(head).await?,
-            None => BTreeMap::new(),
-        };
-        let theirs = self.snapshot_tree(&plan.source).await?;
-        let live = |r: Option<&Revision>| r.filter(|r| !r.deleted).map(version_of);
+        let mut moved = Vec::new();
+        match self.fast_forward_candidates(plan).await? {
+            Some(candidates) => {
+                let head = plan.target.head;
+                for path in candidates {
+                    let ours = match &head {
+                        Some(h) => self.meta.revision_at(&self.repo, h, &path).await?,
+                        None => None,
+                    };
+                    let theirs = self
+                        .meta
+                        .revision_at(&self.repo, &plan.source, &path)
+                        .await?;
+                    moved.push((path, ours, theirs));
+                }
+            }
+            None => {
+                let mut ours = match &plan.target.head {
+                    Some(head) => self.snapshot_tree(head).await?,
+                    None => BTreeMap::new(),
+                };
+                let mut theirs = self.snapshot_tree(&plan.source).await?;
+                let paths: BTreeSet<RepoPath> = ours.keys().chain(theirs.keys()).cloned().collect();
+                for path in paths {
+                    let (o, t) = (ours.remove(&path), theirs.remove(&path));
+                    moved.push((path, o, t));
+                }
+            }
+        }
         let (mut present, mut exclusive) = (Vec::new(), Vec::new());
-        let paths: BTreeSet<&RepoPath> = ours.keys().chain(theirs.keys()).collect();
-        for path in paths {
-            let (o, t) = (ours.get(path), theirs.get(path));
-            if o.map(|r| r.id) == t.map(|r| r.id) || live(o) == live(t) {
+        for (path, o, t) in moved {
+            if o.as_ref().map(|r| r.id) == t.as_ref().map(|r| r.id) {
                 continue;
             }
-            if live(t).is_some() {
+            if t.as_ref().is_some_and(|r| !r.deleted) {
                 present.push(path.clone());
             }
-            if plan.rules.mode_for(path) == Mode::Exclusive {
-                exclusive.push(path.clone());
+            if plan.rules.mode_for(&path) == Mode::Exclusive {
+                exclusive.push(path);
             }
         }
         Ok((present, exclusive))
+    }
+
+    /// The paths the commits from the target's head to the source point anew, walking the source's first parents; `None`
+    /// when the head is not on that walk within `FAST_FORWARD_WALK` commits or they touch too many paths to look up.
+    async fn fast_forward_candidates(&self, plan: &Plan) -> Result<Option<BTreeSet<RepoPath>>> {
+        let Some(head) = plan.target.head else {
+            return Ok(None);
+        };
+        let mut candidates = BTreeSet::new();
+        let mut at = plan.source;
+        for _ in 0..FAST_FORWARD_WALK {
+            if at == head {
+                return Ok(Some(candidates));
+            }
+            for rev in self.meta.commit_pointers(&self.repo, &at).await? {
+                candidates.insert(rev.path);
+            }
+            if candidates.len() > FAST_FORWARD_PATHS {
+                return Ok(None);
+            }
+            match self.meta.get_commit(&self.repo, &at).await? {
+                Some(c) => match c.parents.first() {
+                    Some(parent) => at = *parent,
+                    None => return Ok(None),
+                },
+                None => return Ok(None),
+            }
+        }
+        Ok(None)
     }
 
     async fn write_fast_forward(

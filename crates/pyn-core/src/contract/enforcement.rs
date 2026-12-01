@@ -417,6 +417,12 @@ async fn run(
     }
 }
 
+/// Whether the store write names the branch head it builds on, so a commit landing on that branch in between is
+/// refused by that check before the guard's.
+fn moves_the_head_it_checks(shape: Shape) -> bool {
+    !matches!(shape, Shape::Checkin | Shape::Changeset | Shape::Restore)
+}
+
 /// A shared path, or an exclusive one for a restore, which only exclusive paths have.
 fn target_for(shape: Shape) -> RepoPath {
     if shape == Shape::Restore {
@@ -609,7 +615,7 @@ pub async fn a_conversion_follows_its_admitted_policy_commit(store: Store) {
 }
 
 /// pyn#1751: no write moves an exclusive path someone else holds a live lock on, whether the lock was there first or
-/// taken between the check and the write, unless the writer may force an unlock.
+/// taken between the check and the write; a `force_unlock` holder unlocks first, then writes.
 pub async fn every_write_path_holds_other_peoples_locks(store: Store) {
     let target = path("Content/t.umap");
     for (n, shape) in written_shapes().into_iter().enumerate() {
@@ -650,20 +656,31 @@ pub async fn every_write_path_holds_other_peoples_locks(store: Store) {
                 "lock_held",
             );
             assert_eq!(pointer(&h, "main", &target).await, base, "{shape:?}");
-
-            let h = fresh(&store, &format!("locks-forced-{n}"));
-            prepare(&h, shape, &target, "new", false).await;
-            let base = pointer(&h, "main", &target).await;
-            h.svc
-                .checkout_on("main", &target, &user("bob"), base)
-                .await
-                .unwrap();
-            allowed(
-                shape,
-                "force_unlock",
-                run(&h, shape, &forcer("fay"), &target, "new").await,
-            );
         }
+
+        let h = fresh(&store, &format!("locks-forced-{n}"));
+        prepare(&h, shape, &target, "new", false).await;
+        let base = pointer(&h, "main", &target).await;
+        h.svc
+            .checkout_on("main", &target, &user("bob"), base)
+            .await
+            .unwrap();
+        refused(
+            shape,
+            "force_unlock without unlocking",
+            run(&h, shape, &forcer("fay"), &target, "new").await,
+            code,
+        );
+        h.svc
+            .force_unlock(&target, &user("fay"), "taking over")
+            .await
+            .unwrap();
+        lock_for(&h, shape, &target, "fay").await;
+        allowed(
+            shape,
+            "force_unlock, then write",
+            run(&h, shape, &forcer("fay"), &target, "new").await,
+        );
 
         let h = fresh(&store, &format!("locks-free-{n}"));
         prepare(&h, shape, &target, "new", false).await;
@@ -771,8 +788,55 @@ pub async fn every_write_path_refuses_a_path_no_client_can_write(store: Store) {
     assert_eq!(pointer(&h, "main", &bad).await, None);
 }
 
+/// pyn#1747: the review state a write was let through under is checked again in its own transaction: a rule that
+/// starts requiring approvals, or a request for changes on the pull request, between the check and the write refuses it.
+pub async fn every_write_path_is_judged_under_the_review_state_it_writes_with(store: Store) {
+    for (n, shape) in written_shapes().into_iter().enumerate() {
+        let target = target_for(shape);
+        let h = fresh(&store, &format!("review-moved-{n}"));
+        prepare(&h, shape, &target, "new", false).await;
+        lock_for(&h, shape, &target, "mallory").await;
+        let svc = h.svc.clone();
+        if shape.pull() {
+            require_approvals(&h).await;
+            approve(&h, "bob").await;
+            h.svc.before_next_write(shape.path(), async move {
+                let changes = SubmitReview {
+                    state: ReviewState::RequestChanges,
+                    body: "not yet".into(),
+                    commit: None,
+                    comments: Vec::new(),
+                };
+                svc.submit_review(&writer("rita"), 1, changes)
+                    .await
+                    .unwrap();
+            });
+        } else {
+            h.svc.before_next_write(shape.path(), async move {
+                let rule = ReviewRule {
+                    required_approvals: 1,
+                    dismiss_stale_approvals: false,
+                    block_on_requested_changes: false,
+                };
+                svc.set_review_rule(&admin("ada"), rule).await.unwrap();
+            });
+        }
+        refused(
+            shape,
+            "review moved",
+            run(&h, shape, &writer("mallory"), &target, "new").await,
+            "policy_changed",
+        );
+        assert_ne!(
+            content_on(&h, "main", &target).await,
+            Some(blob(&h, "new").await)
+        );
+    }
+}
+
 /// pyn#1756: a write is judged under the policy inside its own transaction; a policy commit that lands between the
-/// check and the write refuses it with `policy_changed`, and sending it again is judged under the new policy.
+/// check and the write refuses it with `policy_changed` (or the stale-head code of a write that names its head), and
+/// sending it again is judged under the new policy.
 pub async fn every_write_path_is_judged_under_the_policy_it_writes_with(store: Store) {
     for (n, shape) in written_shapes().into_iter().enumerate() {
         let target = target_for(shape);
@@ -795,11 +859,21 @@ pub async fn every_write_path_is_judged_under_the_policy_it_writes_with(store: S
             .await
             .unwrap();
         });
+        let code = if moves_the_head_it_checks(shape) {
+            if shape.merges_in() && !matches!(shape, Shape::PushedMerge | Shape::PushedFastForward)
+            {
+                "merge_stale"
+            } else {
+                "not_fast_forward"
+            }
+        } else {
+            "policy_changed"
+        };
         refused(
             shape,
             "policy moved",
             run(&h, shape, &writer("mallory"), &target, "new").await,
-            "policy_changed",
+            code,
         );
         assert_ne!(
             content_on(&h, "main", &target).await,
@@ -845,6 +919,79 @@ pub async fn every_write_path_is_judged_under_the_policy_it_writes_with(store: S
         .await
         .unwrap_err();
     assert!(matches!(err, PynError::LockRequired(_)), "{err}");
+}
+
+/// pyn#1756 for the writes that name their branch head: a policy commit on the default branch while a push, a merge
+/// commit or a fast-forward into another branch is in flight leaves that head alone, and the guard refuses the write.
+pub async fn a_policy_commit_refuses_writes_to_other_branches_in_flight(store: Store) {
+    for (n, case) in ["push", "fast-forward", "merge commit"]
+        .into_iter()
+        .enumerate()
+    {
+        let h = fresh(&store, &format!("policy-branch-{n}"));
+        owner_put(&h, "main", &path("Source/base.txt"), "base").await;
+        for name in ["f", "g"] {
+            h.svc
+                .create_branch(&who("owner"), name, Some("main"))
+                .await
+                .unwrap();
+        }
+        owner_put(&h, "f", &path("Source/f.txt"), "f").await;
+        if case == "merge commit" {
+            owner_put(&h, "g", &path("Source/g.txt"), "g").await;
+        }
+        let svc = h.svc.clone();
+        let via = if case == "push" {
+            WritePath::Push
+        } else {
+            WritePath::Merge
+        };
+        h.svc.before_next_write(via, async move {
+            let p = path(POLICY_PATH);
+            let c = svc.upload_blob(ASSETS_EXCLUSIVE.into()).await.unwrap();
+            svc.checkin_on(
+                "main",
+                &who("owner"),
+                &p,
+                c,
+                FileMode::Regular,
+                None,
+                "policy".into(),
+            )
+            .await
+            .unwrap();
+        });
+        let before = head(&h, "g").await;
+        let result = if case == "push" {
+            let mut files = files_at(&h, &before).await;
+            set(&mut files, "Source/x.txt", blob(&h, "x").await);
+            let next = build(&files, Some(before), "push to g", 60);
+            h.svc
+                .push_commits(&writer("mallory"), "g", objects(&[&next]))
+                .await
+                .map(drop)
+        } else {
+            h.svc
+                .merge(
+                    &writer("mallory"),
+                    MergeRequest {
+                        source: "f".into(),
+                        target: Some("g".into()),
+                        fast_forward: FastForward::Allow,
+                        message: None,
+                        expect_target: None,
+                        resolutions: Vec::new(),
+                    },
+                )
+                .await
+                .map(drop)
+        };
+        match result {
+            Err(e) => assert_eq!(e.code(), "policy_changed", "{case}: {e}"),
+            Ok(()) => panic!("{case}: the write went through"),
+        }
+        assert_eq!(head(&h, "g").await, before, "{case}");
+    }
 }
 
 /// pyn#1756: another server process that has not seen a policy commit judges a write under it all the same.

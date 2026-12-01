@@ -109,7 +109,6 @@ pyn pr merge [OPTIONS] <NUMBER>
 - `--no-ff`: Always make a merge commit.
 - `--ff-only`: Refuse unless the base can fast-forward.
 - `-m, --message <MESSAGE>`: The merge commit's message.
-- `--over-locks`: Merge over locks other people hold on the changed paths (needs `force_unlock`) without asking; the locks stay.
 
 ## pyn pr ready
 

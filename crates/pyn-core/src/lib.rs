@@ -127,7 +127,9 @@ pub use email::{
     EmailMessage, EmailSender, MailerKind, MemoryEmailSender, NullEmailSender, invitation_message,
     welcome_message,
 };
-pub use enforce::{PolicyStamp, WriteGuard, WritePath, check_writable_path};
+pub use enforce::{
+    PolicyStamp, PullReviews, ReviewStamp, WriteGuard, WritePath, check_writable_path,
+};
 pub use error::{PasskeyReason, PynError, Result};
 pub use freeze::{FREEZE_REASON_BYTES, MemoryOwnerWrites, OwnerWrites};
 pub use history::{

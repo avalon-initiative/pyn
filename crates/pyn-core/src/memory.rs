@@ -404,7 +404,8 @@ impl State {
         self.set_head(repo, branch, id);
     }
 
-    /// `PolicyChanged` or `LockHeld` when the guard no longer holds; checked before a write changes anything.
+    /// `PolicyChanged` or `LockHeld` when the guard no longer holds; checked once a write's own preconditions hold and
+    /// before it changes anything.
     fn guard_holds(
         &self,
         repo: &RepoId,
@@ -429,6 +430,17 @@ impl State {
                 at(branch)
             };
             guard.check_stamp(PolicyStamp { default, branch })?;
+        }
+        if let Some(expected) = guard.review() {
+            let number = expected.pull.map(|p| p.number);
+            let actual = self.pulls.get(repo).map_or_else(
+                || crate::enforce::ReviewStamp {
+                    rule: crate::review::ReviewRule::default(),
+                    pull: number.map(|n| crate::enforce::PullReviews::of(n, &[])),
+                },
+                |d| d.reviews.stamp(number),
+            );
+            guard.check_review(actual)?;
         }
         for path in guard.lock_checked() {
             if let Some(l) = self
@@ -1183,10 +1195,10 @@ impl MetadataStore for MemoryMetadataStore {
             return Ok(Vec::new());
         };
         let mut st = self.state.locked();
-        st.guard_holds(repo, branch, guard, now)?;
         let held = st.repo_locks(repo);
         st.ensure_default_branch(repo, author, now);
         let head = st.branch(repo, branch)?.head;
+        st.guard_holds(repo, branch, guard, now)?;
         let parent = head.and_then(|h| st.commit_record(repo, &h).cloned());
         let at_branch = head.map_or_else(BTreeMap::new, |h| st.pointers_at(repo, &h));
         let draft = st.draft(repo, parent.as_ref(), &items)?;
@@ -1213,10 +1225,11 @@ impl MetadataStore for MemoryMetadataStore {
             return Ok(Vec::new());
         }
         let mut st = self.state.locked();
-        st.guard_holds(repo, branch, guard, now)?;
+        let guarded = st.guard_holds(repo, branch, guard, now);
         let held = st.repo_locks(repo);
         let mut work = st.clone();
         let out = work.push(repo, branch, commits, pusher, now, cap.as_ref())?;
+        guarded?;
         if let Some(build) = events {
             self.outbox.queue(&work.consumed_drafts(held, build)?)?;
         }
@@ -1234,7 +1247,6 @@ impl MetadataStore for MemoryMetadataStore {
         guard: &WriteGuard,
     ) -> Result<MergeWritten> {
         let mut st = self.state.locked();
-        st.guard_holds(repo, branch, guard, now)?;
         let head = st.branch(repo, branch)?.head;
         if head != Some(merge.expected_head) {
             return Err(PynError::MergeStale(branch.to_string()));
@@ -1242,6 +1254,7 @@ impl MetadataStore for MemoryMetadataStore {
         if st.commit_record(repo, &merge.other).is_none() {
             return Err(PynError::CommitNotFound(merge.other.to_string()));
         }
+        st.guard_holds(repo, branch, guard, now)?;
         let parent = st
             .commit_record(repo, &merge.expected_head)
             .cloned()
@@ -1297,13 +1310,13 @@ impl MetadataStore for MemoryMetadataStore {
         guard: &WriteGuard,
     ) -> Result<()> {
         let mut st = self.state.locked();
-        st.guard_holds(repo, branch, guard, now)?;
         if st.commit_record(repo, to).is_none() {
             return Err(PynError::CommitNotFound(to.to_string()));
         }
         if st.branch(repo, branch)?.head.as_ref() != from {
             return Err(PynError::MergeStale(branch.to_string()));
         }
+        st.guard_holds(repo, branch, guard, now)?;
         if let Some(b) = st
             .branches
             .get_mut(repo)

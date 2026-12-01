@@ -9,7 +9,7 @@ use super::RepoService;
 use super::reviews::ReviewStatus;
 use crate::access::{Permission, Principal};
 use crate::branch::{Branch, DEFAULT_BRANCH};
-use crate::enforce::{PolicyStamp, WriteGuard, WritePath, check_writable_path};
+use crate::enforce::{PolicyStamp, ReviewStamp, WriteGuard, WritePath, check_writable_path};
 use crate::error::{PynError, Result};
 use crate::rules::{POLICY_PATH, Rules};
 use crate::types::{RepoPath, RevisionId};
@@ -43,13 +43,15 @@ pub(super) type Interleave = std::sync::Mutex<Option<(WritePath, Step)>>;
 
 impl RepoService {
     /// The one check every branch write passes before its store write, which re-checks the returned guard inside its
-    /// transaction. Refuses an unmet review rule, a path no client can write, and nothing else.
+    /// transaction. Refuses an unmet review rule and a path no client can write; locks are the store's to check, and
+    /// no permission overrides them.
     pub(super) async fn admit(&self, who: &Principal, a: Admission<'_>) -> Result<WriteGuard> {
-        match (a.path, a.pull) {
+        let review = match (a.path, a.pull) {
             (WritePath::PullMerge, Some(pull)) => {
                 if let Some(block) = &pull.status.blocked {
                     return Err(block.error(pull.number));
                 }
+                Some(pull.status.stamp)
             }
             (WritePath::PullMerge, None) | (_, Some(_)) => {
                 return Err(PynError::Storage(format!(
@@ -57,9 +59,9 @@ impl RepoService {
                     a.path.as_str()
                 )));
             }
-            (WritePath::Conversion, None) => {}
+            (WritePath::Conversion, None) => None,
             (_, None) => self.require_direct_review(who, a.branch).await?,
-        }
+        };
         if a.path != WritePath::Conversion {
             if a.stamp.is_none() {
                 return Err(PynError::Storage(format!(
@@ -69,20 +71,29 @@ impl RepoService {
             }
             a.present.iter().try_for_each(check_writable_path)?;
         }
-        let exclusive = if a.path == WritePath::Conversion || who.has(Permission::ForceUnlock) {
+        let exclusive = if a.path == WritePath::Conversion {
             Vec::new()
         } else {
             a.exclusive
         };
         self.run_interleave(a.path).await;
-        Ok(WriteGuard::new(who.user.clone(), a.stamp, exclusive))
+        Ok(WriteGuard::new(
+            who.user.clone(),
+            a.stamp,
+            review,
+            exclusive,
+        ))
     }
 
     /// The default branch takes direct writes only from a repository administrator once the review rule requires
-    /// approvals; everyone else goes through a pull request.
-    async fn require_direct_review(&self, who: &Principal, branch: &str) -> Result<()> {
+    /// approvals; everyone else goes through a pull request. Returns the rule the write was let through under.
+    async fn require_direct_review(
+        &self,
+        who: &Principal,
+        branch: &str,
+    ) -> Result<Option<ReviewStamp>> {
         if branch != DEFAULT_BRANCH || who.has(Permission::ManageRoles) {
-            return Ok(());
+            return Ok(None);
         }
         let rule = self.review_rule().await?;
         if rule.required_approvals > 0 {
@@ -91,35 +102,33 @@ impl RepoService {
                 required: rule.required_approvals,
             });
         }
-        Ok(())
+        Ok(Some(ReviewStamp { rule, pull: None }))
     }
 
     /// The policy file's pointer at `commit`; `None` without a commit or the file.
     async fn policy_pointer_at(&self, commit: Option<&ObjectId>) -> Result<Option<RevisionId>> {
-        let Some(commit) = commit else {
-            return Ok(None);
-        };
-        let policy = RepoPath::new(POLICY_PATH)?;
-        Ok(self
-            .meta
-            .revision_at(&self.repo, commit, &policy)
-            .await?
-            .map(|r| r.id))
+        match commit {
+            Some(commit) => self.meta.policy_pointer(&self.repo, commit).await,
+            None => Ok(None),
+        }
     }
 
     /// The default branch's policy as stored now, whatever this process has applied, with the pointer it came from.
     pub(super) async fn current_policy(&self) -> Result<(Arc<Rules>, Option<RevisionId>)> {
-        let Some(tip) = self.default_head().await? else {
+        let tip = self.default_head().await?;
+        let Some(at) = self.policy_pointer_at(tip.as_ref()).await? else {
             return Ok((self.rules(), None));
         };
-        let policy = RepoPath::new(POLICY_PATH)?;
-        let Some(rev) = self.meta.revision_at(&self.repo, &tip, &policy).await? else {
-            return Ok((self.rules(), None));
-        };
-        if self.applied_revision() == Some(rev.id) {
-            return Ok((self.rules(), Some(rev.id)));
+        if self.applied_revision() == Some(at) {
+            return Ok((self.rules(), Some(at)));
         }
-        Ok((self.rules_of(&rev).await?, Some(rev.id)))
+        let policy = RepoPath::new(POLICY_PATH)?;
+        let rev = self
+            .meta
+            .get_revision(&self.repo, &policy, at)
+            .await?
+            .ok_or_else(|| PynError::Storage(format!("policy revision r{at} is missing")))?;
+        Ok((self.rules_of(&rev).await?, Some(at)))
     }
 
     /// The stamp of a write on `branch` at `head`, read before the rules the write is judged under.

@@ -190,7 +190,9 @@ pub enum PynError {
         "{branch} takes changes only through a pull request with {required} approval(s); open one, or ask a repository administrator"
     )]
     ReviewRequired { branch: String, required: u32 },
-    #[error("the repository's policy changed while this write was checked; send it again")]
+    #[error(
+        "the repository's policy or review state changed while this write was checked; send it again"
+    )]
     PolicyChanged,
     #[error("changes are requested on pull request #{number} by {}", users_list(.by))]
     PullChangesRequested { number: u64, by: Vec<UserId> },
