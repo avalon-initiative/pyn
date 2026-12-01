@@ -384,7 +384,9 @@ fn stage(
         .collect();
     match locks {
         Locks::Require => require_locks(backend, &puts)?,
-        Locks::Note if !args.dry_run => crate::lockcheck::note_offline(backend, &puts),
+        Locks::Note if !args.dry_run => {
+            crate::lockcheck::note_offline(backend, &puts);
+        }
         _ => {}
     }
     for (path, op) in plan.ops {
@@ -709,7 +711,7 @@ pub fn amend(
         }
     };
     let paths: Vec<&String> = index.entries.keys().collect();
-    crate::lockcheck::note_offline(backend, &paths);
+    let listed = crate::lockcheck::note_offline(backend, &paths);
     let changes = staged_changes(ws, &index)?;
     let who = local_commit::signature(backend, Some(ws))?;
     let author = flags.server_author(&old.author)?;
@@ -719,7 +721,7 @@ pub fn amend(
         );
         std::process::exit(1);
     };
-    after_local_commit(backend, ws, &index, &branch, message, &made)
+    after_local_commit(backend, ws, (&index, listed), &branch, message, &made)
 }
 
 /// `pyn commit` with `local_store` on: records the staged changes in the local store and publishes nothing.
@@ -732,7 +734,7 @@ fn commit_local(
     flags: &GitCommitArgs,
 ) -> Result<()> {
     let paths: Vec<&String> = index.entries.keys().collect();
-    crate::lockcheck::note_offline(backend, &paths);
+    let listed = crate::lockcheck::note_offline(backend, &paths);
     let changes = staged_changes(ws, index)?;
     let branch = branch::name(Some(ws));
     if store.tip(&branch)?.is_none() && backend.head_commit()?.is_some() {
@@ -746,7 +748,7 @@ fn commit_local(
         eprintln!("nothing to commit; the staged changes match the local branch");
         std::process::exit(1);
     };
-    after_local_commit(backend, ws, index, &branch, message, &made)
+    after_local_commit(backend, ws, (index, listed), &branch, message, &made)
 }
 
 /// The content of each staged change, as the local store takes it.
@@ -768,11 +770,12 @@ fn staged_changes(ws: &Workspace, index: &Index) -> Result<Vec<Staged>> {
     Ok(changes)
 }
 
-/// Records the committed files in the workspace state, clears the staged changes and prints the summary.
+/// Records the committed files in the workspace state, clears the staged changes and prints the summary; `listed` is
+/// the server's listing read before the commit, when there is one.
 fn after_local_commit(
     backend: &dyn Backend,
     ws: &Workspace,
-    index: &Index,
+    (index, listed): (&Index, Option<crate::lockcheck::Locks>),
     branch: &str,
     message: &str,
     made: &Made,
@@ -784,15 +787,43 @@ fn after_local_commit(
         }
     }
     ws.save_state(&state)?;
-    for (path, staged) in index.entries.iter().filter(|(_, s)| !s.deleted) {
-        let revision = state.get(path).map_or(0, |k| k.revision);
-        sync::after_commit(backend, ws, path, revision, &staged.hash, staged.file_mode)?;
+    let committed: Vec<_> = index
+        .entries
+        .iter()
+        .filter(|(_, s)| !s.deleted)
+        .map(|(path, staged)| {
+            let revision = state.get(path).map_or(0, |k| k.revision);
+            (
+                path.as_str(),
+                revision,
+                staged.hash.as_str(),
+                staged.file_mode,
+            )
+        })
+        .collect();
+    let modes = listed
+        .as_ref()
+        .map(|l| l.files.iter().map(|(p, e)| (p.clone(), e.mode)).collect());
+    sync::after_commits_listed(backend, ws, &committed, modes)?;
+    // A shared file stays writable whatever its lock; only an exclusive one needs the server's view of its lock.
+    let mut exclusive = false;
+    let state = ws.load_state()?;
+    for &(path, ..) in &committed {
+        match state.get(path) {
+            Some(k) if k.mode == "exclusive" => exclusive = true,
+            _ => set_read_only(&ws.dest(path)?, false)?,
+        }
     }
-    let me = backend.whoami()?;
-    for entry in backend.list_files()? {
-        let staged = index.entries.get(&entry.path).is_some_and(|s| !s.deleted);
-        if staged && !sync::wants_read_only(ws, &entry, &me) {
-            set_read_only(&ws.dest(&entry.path)?, false)?;
+    if exclusive {
+        let locks = match listed {
+            Some(locks) => locks,
+            None => crate::lockcheck::Locks::fetch(backend)?,
+        };
+        for entry in locks.files.values() {
+            let staged = index.entries.get(&entry.path).is_some_and(|s| !s.deleted);
+            if staged && !sync::wants_read_only(ws, entry, &locks.me) {
+                set_read_only(&ws.dest(&entry.path)?, false)?;
+            }
         }
     }
     Index::default().save(ws)?;

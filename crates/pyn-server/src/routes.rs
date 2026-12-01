@@ -1388,6 +1388,11 @@ fn table() -> Vec<Entry> {
             pack_api::push_packed,
         ),
         post(
+            "/v1/repos/{owner}/{name}/objects/packed",
+            Reach::RepoScoped(need(Contents, Write)),
+            pack_api::store_packed,
+        ),
+        post(
             "/v1/repos/{owner}/{name}/fetch/packed",
             Reach::PublicRepoRead(need(Contents, Read)),
             pack_api::fetch_packed,

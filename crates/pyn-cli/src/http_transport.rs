@@ -81,7 +81,9 @@ impl Transport for HttpTransport {
             Auth::DevUser(user) => req.header(api::DEV_USER_HEADER, sensitive(&user)?),
             Auth::Anonymous => req,
         };
-        if let Some(body) = call.body {
+        if let Some(stream) = call.stream {
+            req = req.body(reqwest::blocking::Body::new(stream.take()?));
+        } else if let Some(body) = call.body {
             req = req.body(body);
         }
         let resp = req.send()?;
