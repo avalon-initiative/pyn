@@ -1,4 +1,9 @@
-# pyn
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/pyn-logo-horizontal-dark.svg">
+    <img alt="PYN" src=".github/assets/pyn-logo-horizontal-light.svg" height="64">
+  </picture>
+</h1>
 
 Version control that merges what can be merged and locks what shouldn't be.
 
