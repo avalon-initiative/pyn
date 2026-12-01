@@ -107,6 +107,13 @@ pub async fn a_read_at_a_tag_sees_its_commit_and_no_locks(store: Store) {
         ["Source"],
         "a lock-only folder is not part of a tag"
     );
+    assert_eq!(root[0].locked_count, Some(0), "no live locks at a tag");
+    let on_main = h.svc.tree_at(&main, None).await.unwrap();
+    let counts: Vec<_> = on_main
+        .iter()
+        .map(|e| (e.name.as_str(), e.locked_count))
+        .collect();
+    assert_eq!(counts, [("Content", Some(1)), ("Source", Some(0))]);
     let source = h.svc.tree_at(&v1, Some(&path("Source"))).await.unwrap();
     assert_eq!(source.len(), 1);
     assert_eq!(source[0].last_change.as_ref().unwrap().id, RevisionId(1));

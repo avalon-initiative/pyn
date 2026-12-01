@@ -63,6 +63,8 @@ pub struct TreeEntry {
     pub last_change: Option<Revision>,
     /// Live lock on the file; always `None` for folders.
     pub lock: Option<Lock>,
+    /// Live locks at any depth under a folder (0 when read at a tag or commit); `None` for files.
+    pub locked_count: Option<u64>,
 }
 
 /// What a commit's snapshot holds, kept by the store as commits are written so reading it costs the same at any size.

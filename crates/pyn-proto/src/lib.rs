@@ -906,6 +906,9 @@ pub struct TreeEntry {
     pub last_change: Option<Revision>,
     /// The live lock on a file; always absent for folders.
     pub lock: Option<Lock>,
+    /// Live locks at any depth under a folder, 0 when read at a tag or commit; always absent for files.
+    #[serde(default)]
+    pub locked_count: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

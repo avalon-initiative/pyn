@@ -632,6 +632,7 @@ impl Backend for GitHome {
                 mode: api::TreeMode::Shared,
                 last_change: None,
                 lock: None,
+                locked_count: (kind == api::TreeEntryKind::Folder).then_some(0),
             });
         }
         entries.sort_by(|a, b| {

@@ -2187,6 +2187,7 @@ fn tree_entry_dto(e: pyn_core::TreeEntry) -> api::TreeEntry {
         },
         last_change: e.last_change.map(revision_dto),
         lock: e.lock.map(lock_dto),
+        locked_count: e.locked_count,
     }
 }
 
