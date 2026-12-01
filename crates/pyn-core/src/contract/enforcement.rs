@@ -1,0 +1,1268 @@
+//! The rule matrix of the enforcement point (pyn#1784): every rule against every way a branch moves, each refused when
+//! the rule says so and allowed when it is met, plus the edge cases of renames, policy changes and racing writes.
+
+use std::sync::Arc;
+
+use super::push::{Files, build, build_merge, objects, set};
+use super::{Harness, Store, harness_on, path, user, who};
+use crate::Clock;
+use crate::access::{Permission, Principal};
+use crate::memory::MemoryObjectStore;
+use crate::merge::{FastForward, MergeRequest};
+use crate::review::{ReviewRule, ReviewState};
+use crate::rules::{Mode, POLICY_PATH};
+use crate::service::{ChangeEntry, Deletion, MergePull, OpenPull, SubmitReview};
+use crate::types::{ChangesetItem, NewRevision, Person};
+use crate::{FileMode, ObjectId, PushObjects, PynError, RepoId, RepoPath, RevisionId, WritePath};
+
+const RULES: &str = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\"]\n";
+const ASSETS_EXCLUSIVE: &str =
+    "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\", \"Assets/\"]\n";
+
+/// One way to drive a write path; a path with several store writes (a push, a merge) has a shape for each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    Checkin,
+    Changeset,
+    Restore,
+    Push,
+    PushedMerge,
+    PushedFastForward,
+    MergeCommit,
+    FastForward,
+    PullMergeCommit,
+    PullFastForward,
+    Conversion,
+}
+
+/// The shapes of a write path; a new `WritePath` does not compile until it has its shapes here.
+fn shapes(path: WritePath) -> &'static [Shape] {
+    match path {
+        WritePath::Checkin => &[Shape::Checkin],
+        WritePath::Changeset => &[Shape::Changeset],
+        WritePath::Restore => &[Shape::Restore],
+        WritePath::Push => &[Shape::Push, Shape::PushedMerge, Shape::PushedFastForward],
+        WritePath::Merge => &[Shape::MergeCommit, Shape::FastForward],
+        WritePath::PullMerge => &[Shape::PullMergeCommit, Shape::PullFastForward],
+        WritePath::Conversion => &[Shape::Conversion],
+    }
+}
+
+/// The position of a write path in `WritePath::ALL`; exhaustive, so `ALL` cannot miss a path the matrix runs.
+fn ordinal(path: WritePath) -> usize {
+    match path {
+        WritePath::Checkin => 0,
+        WritePath::Changeset => 1,
+        WritePath::Restore => 2,
+        WritePath::Push => 3,
+        WritePath::Merge => 4,
+        WritePath::PullMerge => 5,
+        WritePath::Conversion => 6,
+    }
+}
+
+impl Shape {
+    fn path(self) -> WritePath {
+        match self {
+            Self::Checkin => WritePath::Checkin,
+            Self::Changeset => WritePath::Changeset,
+            Self::Restore => WritePath::Restore,
+            Self::Push | Self::PushedMerge | Self::PushedFastForward => WritePath::Push,
+            Self::MergeCommit | Self::FastForward => WritePath::Merge,
+            Self::PullMergeCommit | Self::PullFastForward => WritePath::PullMerge,
+            Self::Conversion => WritePath::Conversion,
+        }
+    }
+
+    /// Brings content onto the default branch from a branch `f` instead of writing it there.
+    fn merges_in(self) -> bool {
+        matches!(
+            self,
+            Self::PushedMerge
+                | Self::PushedFastForward
+                | Self::MergeCommit
+                | Self::FastForward
+                | Self::PullMergeCommit
+                | Self::PullFastForward
+        )
+    }
+
+    fn diverged(self) -> bool {
+        matches!(
+            self,
+            Self::PushedMerge | Self::MergeCommit | Self::PullMergeCommit
+        )
+    }
+
+    fn pull(self) -> bool {
+        matches!(self, Self::PullMergeCommit | Self::PullFastForward)
+    }
+}
+
+/// Every shape the matrix drives, Conversion apart: it follows a policy commit and has cells of its own.
+fn written_shapes() -> Vec<Shape> {
+    WritePath::ALL
+        .into_iter()
+        .flat_map(|p| shapes(p).iter().copied())
+        .filter(|s| *s != Shape::Conversion)
+        .collect()
+}
+
+fn limited(name: &str, permissions: &[Permission]) -> Principal {
+    Principal {
+        user: user(name),
+        permissions: permissions.iter().copied().collect(),
+        email: None,
+        acting_admin: None,
+        outsider: false,
+    }
+}
+
+/// Writes, takes locks and edits nothing else.
+fn writer(name: &str) -> Principal {
+    limited(
+        name,
+        &[Permission::Read, Permission::Lock, Permission::Checkin],
+    )
+}
+
+/// A repository administrator: the review rule lets them write the default branch directly.
+fn admin(name: &str) -> Principal {
+    limited(
+        name,
+        &[
+            Permission::Read,
+            Permission::Lock,
+            Permission::Checkin,
+            Permission::ManageRoles,
+        ],
+    )
+}
+
+fn forcer(name: &str) -> Principal {
+    limited(
+        name,
+        &[
+            Permission::Read,
+            Permission::Lock,
+            Permission::Checkin,
+            Permission::ForceUnlock,
+        ],
+    )
+}
+
+fn fresh(store: &Store, id: &str) -> Harness {
+    harness_on(
+        store.clone(),
+        Arc::new(MemoryObjectStore::new()),
+        RepoId::new(id),
+        RULES,
+    )
+}
+
+/// The same repository as another server process sees it: its own policy cache.
+fn replica(h: &Harness) -> Harness {
+    harness_on(
+        h.store.clone(),
+        h.objects.clone(),
+        h.svc.repo().clone(),
+        RULES,
+    )
+}
+
+async fn blob(h: &Harness, text: &str) -> ObjectId {
+    super::blob(h, text).await
+}
+
+async fn pointer(h: &Harness, branch: &str, p: &RepoPath) -> Option<RevisionId> {
+    h.svc.revision_on(branch, p).await.unwrap().map(|r| r.id)
+}
+
+async fn content_on(h: &Harness, branch: &str, p: &RepoPath) -> Option<ObjectId> {
+    h.svc
+        .revision_on(branch, p)
+        .await
+        .unwrap()
+        .map(|r| r.content)
+}
+
+/// `owner` writes `text` at `p` on `branch`, locking an exclusive path first.
+async fn owner_put(h: &Harness, branch: &str, p: &RepoPath, text: &str) {
+    let base = pointer(h, branch, p).await;
+    if h.svc.mode_for(p) == Mode::Exclusive {
+        h.svc
+            .checkout_on(branch, p, &user("owner"), base)
+            .await
+            .unwrap();
+    }
+    let c = blob(h, text).await;
+    h.svc
+        .checkin_on(
+            branch,
+            &who("owner"),
+            p,
+            c,
+            FileMode::Regular,
+            base,
+            format!("{text} on {branch}"),
+        )
+        .await
+        .unwrap();
+}
+
+/// A revision made before the server checked paths, written straight to the store.
+async fn legacy_put(h: &Harness, branch: &str, p: &RepoPath, text: &str) {
+    let mode = h.svc.mode_for(p);
+    let expected_head = match mode {
+        Mode::Exclusive => h.svc.head(p).await.unwrap().map(|r| r.id),
+        Mode::Shared => pointer(h, branch, p).await,
+    };
+    let content = blob(h, text).await;
+    let item = ChangesetItem {
+        revision: NewRevision {
+            path: p.clone(),
+            content,
+            file_mode: FileMode::Regular,
+            author: user("owner"),
+            person: Person::for_user(&user("owner"), None),
+            message: format!("{text} (legacy)"),
+            created_at: h.clock.now(),
+            restored_from: None,
+            mode,
+            deleted: false,
+            size: text.len() as u64,
+            changeset: None,
+        },
+        expected_head,
+        lock_holder: None,
+    };
+    h.store
+        .commit_changeset_on(h.svc.repo(), branch, vec![item], h.clock.now(), None)
+        .await
+        .unwrap();
+}
+
+async fn put(h: &Harness, branch: &str, p: &RepoPath, text: &str, legacy: bool) {
+    if legacy {
+        legacy_put(h, branch, p, text).await;
+    } else {
+        owner_put(h, branch, p, text).await;
+    }
+}
+
+/// The repository a shape starts from: `Source/base.txt` on main, `target` there already when the shape needs a
+/// version to replace, and for a shape that merges, `text` at `target` on branch `f` (main moved on as well when it
+/// diverges), with pull request #1 for a pull shape. `legacy` writes `target` the way an older server could.
+async fn prepare(h: &Harness, shape: Shape, target: &RepoPath, text: &str, legacy: bool) {
+    owner_put(h, "main", &path("Source/base.txt"), "base").await;
+    let exclusive = h.svc.mode_for(target) == Mode::Exclusive;
+    if shape == Shape::Restore {
+        put(h, "main", target, "r1", legacy).await;
+        put(h, "main", target, "r2", legacy).await;
+        return;
+    }
+    if exclusive {
+        owner_put(h, "main", target, "r1").await;
+    }
+    if !shape.merges_in() {
+        return;
+    }
+    h.svc
+        .create_branch(&who("owner"), "f", Some("main"))
+        .await
+        .unwrap();
+    put(h, "f", target, text, legacy).await;
+    if shape.diverged() {
+        owner_put(h, "main", &path("Source/main.txt"), "main moved").await;
+    }
+    if shape.pull() {
+        h.svc
+            .open_pull(
+                &who("owner"),
+                OpenPull {
+                    title: "bring f".into(),
+                    body: String::new(),
+                    draft: false,
+                    base: None,
+                    head: "f".into(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+}
+
+/// Every file at `commit`, as a client would hold it.
+async fn files_at(h: &Harness, commit: &ObjectId) -> Files {
+    let mut files = Files::new();
+    for e in h.svc.snapshot(Some(commit)).await.unwrap().entries {
+        if !e.revision.deleted {
+            files.insert(
+                e.path.to_string(),
+                (e.revision.file_mode, e.revision.content),
+            );
+        }
+    }
+    files
+}
+
+async fn head(h: &Harness, branch: &str) -> ObjectId {
+    h.svc.head_of(branch).await.unwrap().unwrap()
+}
+
+/// Brings `text` at `target` onto main as `shape` does, as `actor`.
+async fn run(
+    h: &Harness,
+    shape: Shape,
+    actor: &Principal,
+    target: &RepoPath,
+    text: &str,
+) -> Result<(), PynError> {
+    let base = pointer(h, "main", target).await;
+    match shape {
+        Shape::Checkin => {
+            let c = blob(h, text).await;
+            h.svc
+                .checkin_on(
+                    "main",
+                    actor,
+                    target,
+                    c,
+                    FileMode::Regular,
+                    base,
+                    "write".into(),
+                )
+                .await
+                .map(drop)
+        }
+        Shape::Changeset => {
+            let content = blob(h, text).await;
+            let entry = ChangeEntry {
+                path: target.clone(),
+                content,
+                file_mode: FileMode::Regular,
+                base,
+            };
+            h.svc
+                .checkin_changes_on("main", actor, vec![entry], Vec::new(), "write".into())
+                .await
+                .map(drop)
+        }
+        Shape::Restore => {
+            let history = h.svc.history_on("main", target).await.unwrap();
+            let (first, last) = (history[0].id, history[history.len() - 1].id);
+            h.svc
+                .restore_on(
+                    "main",
+                    actor,
+                    target,
+                    first,
+                    last,
+                    &format!("{target}@r{last}"),
+                    None,
+                )
+                .await
+                .map(drop)
+        }
+        Shape::Push => {
+            let tip = head(h, "main").await;
+            let mut files = files_at(h, &tip).await;
+            set(&mut files, target.as_str(), blob(h, text).await);
+            let next = build(&files, Some(tip), "push", 10);
+            h.svc
+                .push_commits(actor, "main", objects(&[&next]))
+                .await
+                .map(drop)
+        }
+        Shape::PushedMerge => {
+            let (ours, theirs) = (head(h, "main").await, head(h, "f").await);
+            let mut files = files_at(h, &ours).await;
+            files.extend(files_at(h, &theirs).await);
+            let merge = build_merge(&files, vec![ours, theirs], "merge f", 10);
+            h.svc
+                .push_commits(actor, "main", objects(&[&merge]))
+                .await
+                .map(drop)
+        }
+        Shape::PushedFastForward => {
+            let tip = head(h, "f").await;
+            let raw = h.svc.get_commit(&tip).await.unwrap().raw;
+            let known = PushObjects {
+                commits: vec![(tip, raw)],
+                trees: Vec::new(),
+            };
+            h.svc.push_commits(actor, "main", known).await.map(drop)
+        }
+        Shape::MergeCommit | Shape::FastForward => h
+            .svc
+            .merge(
+                actor,
+                MergeRequest {
+                    source: "f".into(),
+                    target: None,
+                    fast_forward: FastForward::Allow,
+                    message: None,
+                    expect_target: None,
+                    resolutions: Vec::new(),
+                },
+            )
+            .await
+            .map(drop),
+        Shape::PullMergeCommit | Shape::PullFastForward => h
+            .svc
+            .merge_pull(actor, 1, MergePull::default())
+            .await
+            .map(drop),
+        Shape::Conversion => unreachable!("a conversion follows a policy commit"),
+    }
+}
+
+/// Whether the store write names the branch head it builds on, so a commit landing on that branch in between is
+/// refused by that check before the guard's.
+fn moves_the_head_it_checks(shape: Shape) -> bool {
+    !matches!(shape, Shape::Checkin | Shape::Changeset | Shape::Restore)
+}
+
+/// A shared path, or an exclusive one for a restore, which only exclusive paths have.
+fn target_for(shape: Shape) -> RepoPath {
+    if shape == Shape::Restore {
+        path("Content/t.umap")
+    } else {
+        path("Source/t.txt")
+    }
+}
+
+fn refused(shape: Shape, cell: &str, result: Result<(), PynError>, code: &str) {
+    match result {
+        Err(e) => assert_eq!(e.code(), code, "{shape:?} {cell}: {e}"),
+        Ok(()) => panic!("{shape:?} {cell}: the write went through"),
+    }
+}
+
+fn allowed(shape: Shape, cell: &str, result: Result<(), PynError>) {
+    if let Err(e) = result {
+        panic!("{shape:?} {cell}: {e}");
+    }
+}
+
+async fn require_approvals(h: &Harness) {
+    h.svc
+        .set_review_rule(
+            &admin("ada"),
+            ReviewRule {
+                required_approvals: 1,
+                dismiss_stale_approvals: true,
+                block_on_requested_changes: true,
+            },
+        )
+        .await
+        .unwrap();
+}
+
+async fn approve(h: &Harness, reviewer: &str) {
+    h.svc
+        .submit_review(
+            &writer(reviewer),
+            1,
+            SubmitReview {
+                state: ReviewState::Approve,
+                body: String::new(),
+                commit: None,
+                comments: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+}
+
+/// Whether the shape writes the target itself, or carries revisions of it, so the writer needs its lock.
+fn needs_own_lock(shape: Shape) -> bool {
+    !shape.merges_in() || shape == Shape::PushedFastForward
+}
+
+/// Whether the shape moves the target's pointer to a revision someone else made, which needs no lock of the writer.
+fn moves_without_writing(shape: Shape) -> bool {
+    shape.merges_in() && !needs_own_lock(shape)
+}
+
+/// Gives `name` the lock on an exclusive target when the shape needs the writer's own lock.
+async fn lock_for(h: &Harness, shape: Shape, target: &RepoPath, name: &str) {
+    if needs_own_lock(shape) && h.svc.mode_for(target) == Mode::Exclusive {
+        let base = pointer(h, "main", target).await;
+        h.svc
+            .checkout_on("main", target, &user(name), base)
+            .await
+            .unwrap();
+    }
+}
+
+async fn policy_commit(h: &Harness, text: &str) {
+    let p = path(POLICY_PATH);
+    let base = pointer(h, "main", &p).await;
+    let c = blob(h, text).await;
+    h.svc
+        .checkin_on(
+            "main",
+            &who("owner"),
+            &p,
+            c,
+            FileMode::Regular,
+            base,
+            "policy".into(),
+        )
+        .await
+        .unwrap();
+}
+
+pub async fn the_rule_matrix_drives_every_write_path(_store: Store) {
+    for (i, p) in WritePath::ALL.into_iter().enumerate() {
+        assert_eq!(ordinal(p), i, "{p:?} is not where WritePath::ALL lists it");
+        assert!(!shapes(p).is_empty(), "{p:?} has no shape in the matrix");
+        for s in shapes(p) {
+            assert_eq!(s.path(), p, "{s:?}");
+        }
+    }
+    let mut names: Vec<&str> = WritePath::ALL.iter().map(|p| p.as_str()).collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), WritePath::ALL.len());
+}
+
+/// pyn#1747: once the rule requires approvals, the default branch takes direct writes only from an administrator,
+/// and a pull request merges only when approved.
+pub async fn every_write_path_holds_the_review_rule(store: Store) {
+    for (n, shape) in written_shapes().into_iter().enumerate() {
+        let target = target_for(shape);
+        let h = fresh(&store, &format!("review-no-{n}"));
+        prepare(&h, shape, &target, "new", false).await;
+        require_approvals(&h).await;
+        lock_for(&h, shape, &target, "mallory").await;
+        let code = if shape.pull() {
+            "pull_approvals_required"
+        } else {
+            "review_required"
+        };
+        refused(
+            shape,
+            "unreviewed",
+            run(&h, shape, &writer("mallory"), &target, "new").await,
+            code,
+        );
+        assert_ne!(
+            content_on(&h, "main", &target).await,
+            Some(blob(&h, "new").await)
+        );
+
+        let h = fresh(&store, &format!("review-yes-{n}"));
+        prepare(&h, shape, &target, "new", false).await;
+        require_approvals(&h).await;
+        let actor = if shape.pull() {
+            approve(&h, "bob").await;
+            writer("mallory")
+        } else {
+            admin("ada")
+        };
+        lock_for(&h, shape, &target, actor.user.as_str()).await;
+        let result = run(&h, shape, &actor, &target, "new").await;
+        allowed(shape, "reviewed", result);
+    }
+}
+
+/// A conversion follows the policy commit that was admitted; the review rule does not stop it halfway.
+pub async fn a_conversion_follows_its_admitted_policy_commit(store: Store) {
+    let h = fresh(&store, "review-conversion");
+    let asset = path("Assets/a.bin");
+    owner_put(&h, "main", &asset, "a").await;
+    require_approvals(&h).await;
+    h.svc
+        .create_branch(&who("owner"), "f", Some("main"))
+        .await
+        .unwrap();
+    owner_put(&h, "f", &path(POLICY_PATH), ASSETS_EXCLUSIVE).await;
+    h.svc
+        .open_pull(
+            &who("owner"),
+            OpenPull {
+                title: "assets exclusive".into(),
+                body: String::new(),
+                draft: false,
+                base: None,
+                head: "f".into(),
+            },
+        )
+        .await
+        .unwrap();
+    approve(&h, "bob").await;
+    let editor = limited(
+        "eve",
+        &[
+            Permission::Read,
+            Permission::Checkin,
+            Permission::EditPolicy,
+        ],
+    );
+    h.svc
+        .merge_pull(&editor, 1, MergePull::default())
+        .await
+        .unwrap();
+    let rev = h.svc.revision_on("main", &asset).await.unwrap().unwrap();
+    assert_eq!(rev.mode, Some(Mode::Exclusive));
+    assert!(
+        rev.message.starts_with("Convert to exclusive"),
+        "{}",
+        rev.message
+    );
+}
+
+/// pyn#1751: no write moves an exclusive path someone else holds a live lock on, whether the lock was there first or
+/// taken between the check and the write; a `force_unlock` holder unlocks first, then writes.
+pub async fn every_write_path_holds_other_peoples_locks(store: Store) {
+    let target = path("Content/t.umap");
+    for (n, shape) in written_shapes().into_iter().enumerate() {
+        let h = fresh(&store, &format!("locks-held-{n}"));
+        prepare(&h, shape, &target, "new", false).await;
+        let base = pointer(&h, "main", &target).await;
+        h.svc
+            .checkout_on("main", &target, &user("bob"), base)
+            .await
+            .unwrap();
+        let code = if shape.pull() {
+            "pull_locks_held"
+        } else {
+            "lock_held"
+        };
+        refused(
+            shape,
+            "locked first",
+            run(&h, shape, &writer("mallory"), &target, "new").await,
+            code,
+        );
+        assert_eq!(pointer(&h, "main", &target).await, base, "{shape:?}");
+
+        if moves_without_writing(shape) {
+            let h = fresh(&store, &format!("locks-between-{n}"));
+            prepare(&h, shape, &target, "new", false).await;
+            let base = pointer(&h, "main", &target).await;
+            let (svc, t) = (h.svc.clone(), target.clone());
+            h.svc.before_next_write(shape.path(), async move {
+                svc.checkout_on("main", &t, &user("bob"), base)
+                    .await
+                    .unwrap();
+            });
+            refused(
+                shape,
+                "locked in between",
+                run(&h, shape, &writer("mallory"), &target, "new").await,
+                "lock_held",
+            );
+            assert_eq!(pointer(&h, "main", &target).await, base, "{shape:?}");
+        }
+
+        let h = fresh(&store, &format!("locks-forced-{n}"));
+        prepare(&h, shape, &target, "new", false).await;
+        let base = pointer(&h, "main", &target).await;
+        h.svc
+            .checkout_on("main", &target, &user("bob"), base)
+            .await
+            .unwrap();
+        refused(
+            shape,
+            "force_unlock without unlocking",
+            run(&h, shape, &forcer("fay"), &target, "new").await,
+            code,
+        );
+        h.svc
+            .force_unlock(&target, &user("fay"), "taking over")
+            .await
+            .unwrap();
+        lock_for(&h, shape, &target, "fay").await;
+        allowed(
+            shape,
+            "force_unlock, then write",
+            run(&h, shape, &forcer("fay"), &target, "new").await,
+        );
+
+        let h = fresh(&store, &format!("locks-free-{n}"));
+        prepare(&h, shape, &target, "new", false).await;
+        lock_for(&h, shape, &target, "mallory").await;
+        let result = run(&h, shape, &writer("mallory"), &target, "new").await;
+        allowed(shape, "no one else's lock", result);
+        assert_eq!(
+            content_on(&h, "main", &target).await,
+            Some(blob(&h, if shape == Shape::Restore { "r1" } else { "new" }).await),
+            "{shape:?}"
+        );
+    }
+}
+
+/// A conversion keeps a path's content, so a lock taken on the newly exclusive path does not stop it.
+pub async fn a_conversion_is_not_stopped_by_a_lock(store: Store) {
+    let h = fresh(&store, "locks-conversion");
+    let asset = path("Assets/a.bin");
+    owner_put(&h, "main", &asset, "a").await;
+    let (svc, a) = (h.svc.clone(), asset.clone());
+    h.svc.before_next_write(WritePath::Conversion, async move {
+        let base = svc.revision_on("main", &a).await.unwrap().map(|r| r.id);
+        svc.checkout_on("main", &a, &user("bob"), base)
+            .await
+            .unwrap();
+    });
+    policy_commit(&h, ASSETS_EXCLUSIVE).await;
+    let rev = h.svc.revision_on("main", &asset).await.unwrap().unwrap();
+    assert_eq!(rev.mode, Some(Mode::Exclusive));
+    assert_eq!(
+        h.svc.lock_of(&asset).await.unwrap().unwrap().owner,
+        user("bob")
+    );
+}
+
+/// pyn#1752: no write brings a path every client refuses to materialize onto a branch, also when an older server
+/// let it onto another branch; such a path can still be removed.
+pub async fn every_write_path_refuses_a_path_no_client_can_write(store: Store) {
+    for (n, shape) in written_shapes().into_iter().enumerate() {
+        let (bad, good) = if shape == Shape::Restore {
+            (path("Content/aux.umap"), path("Content/ok.umap"))
+        } else {
+            (path("Source/aux.txt"), path("Source/ok.txt"))
+        };
+        let h = fresh(&store, &format!("paths-bad-{n}"));
+        prepare(&h, shape, &bad, "new", true).await;
+        lock_for(&h, shape, &bad, "mallory").await;
+        let before = h.svc.head_of("main").await.unwrap();
+        refused(
+            shape,
+            "bad path",
+            run(&h, shape, &writer("mallory"), &bad, "new").await,
+            "invalid_path",
+        );
+        assert_eq!(h.svc.head_of("main").await.unwrap(), before, "{shape:?}");
+
+        let h = fresh(&store, &format!("paths-good-{n}"));
+        prepare(&h, shape, &good, "new", false).await;
+        lock_for(&h, shape, &good, "mallory").await;
+        let result = run(&h, shape, &writer("mallory"), &good, "new").await;
+        allowed(shape, "good path", result);
+    }
+    for bad in [
+        ".pyn/hooks",
+        ".PYN/x",
+        ".pyn/PYN.toml",
+        "Content/CON.uasset",
+        "a:b",
+        "name.",
+    ] {
+        let h = fresh(&store, "paths-names");
+        let c = blob(&h, "x").await;
+        let err = h
+            .svc
+            .checkin(
+                &writer("mallory"),
+                &RepoPath::from_stored(bad).unwrap(),
+                c,
+                None,
+                "x".into(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "invalid_path", "{bad}: {err}");
+    }
+
+    let h = fresh(&store, "paths-cleanup");
+    owner_put(&h, "main", &path("Source/base.txt"), "base").await;
+    let bad = path("Source/aux.txt");
+    legacy_put(&h, "main", &bad, "legacy").await;
+    let base = pointer(&h, "main", &bad).await;
+    h.svc
+        .checkin_changes_on(
+            "main",
+            &writer("mallory"),
+            Vec::new(),
+            vec![Deletion {
+                path: bad.clone(),
+                base,
+            }],
+            "remove what no client can write".into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pointer(&h, "main", &bad).await, None);
+}
+
+/// pyn#1747: the review state a write was let through under is checked again in its own transaction: a rule that
+/// starts requiring approvals, or a request for changes on the pull request, between the check and the write refuses it.
+pub async fn every_write_path_is_judged_under_the_review_state_it_writes_with(store: Store) {
+    for (n, shape) in written_shapes().into_iter().enumerate() {
+        let target = target_for(shape);
+        let h = fresh(&store, &format!("review-moved-{n}"));
+        prepare(&h, shape, &target, "new", false).await;
+        lock_for(&h, shape, &target, "mallory").await;
+        let svc = h.svc.clone();
+        if shape.pull() {
+            require_approvals(&h).await;
+            approve(&h, "bob").await;
+            h.svc.before_next_write(shape.path(), async move {
+                let changes = SubmitReview {
+                    state: ReviewState::RequestChanges,
+                    body: "not yet".into(),
+                    commit: None,
+                    comments: Vec::new(),
+                };
+                svc.submit_review(&writer("rita"), 1, changes)
+                    .await
+                    .unwrap();
+            });
+        } else {
+            h.svc.before_next_write(shape.path(), async move {
+                let rule = ReviewRule {
+                    required_approvals: 1,
+                    dismiss_stale_approvals: false,
+                    block_on_requested_changes: false,
+                };
+                svc.set_review_rule(&admin("ada"), rule).await.unwrap();
+            });
+        }
+        refused(
+            shape,
+            "review moved",
+            run(&h, shape, &writer("mallory"), &target, "new").await,
+            "policy_changed",
+        );
+        assert_ne!(
+            content_on(&h, "main", &target).await,
+            Some(blob(&h, "new").await)
+        );
+    }
+}
+
+/// pyn#1756: a write is judged under the policy inside its own transaction; a policy commit that lands between the
+/// check and the write refuses it with `policy_changed` (or the stale-head code of a write that names its head), and
+/// sending it again is judged under the new policy.
+pub async fn every_write_path_is_judged_under_the_policy_it_writes_with(store: Store) {
+    for (n, shape) in written_shapes().into_iter().enumerate() {
+        let target = target_for(shape);
+        let h = fresh(&store, &format!("policy-moved-{n}"));
+        prepare(&h, shape, &target, "new", false).await;
+        lock_for(&h, shape, &target, "mallory").await;
+        let svc = h.svc.clone();
+        h.svc.before_next_write(shape.path(), async move {
+            let p = path(POLICY_PATH);
+            let c = svc.upload_blob(ASSETS_EXCLUSIVE.into()).await.unwrap();
+            svc.checkin_on(
+                "main",
+                &who("owner"),
+                &p,
+                c,
+                FileMode::Regular,
+                None,
+                "policy".into(),
+            )
+            .await
+            .unwrap();
+        });
+        let code = if moves_the_head_it_checks(shape) {
+            if shape.merges_in() && !matches!(shape, Shape::PushedMerge | Shape::PushedFastForward)
+            {
+                "merge_stale"
+            } else {
+                "not_fast_forward"
+            }
+        } else {
+            "policy_changed"
+        };
+        refused(
+            shape,
+            "policy moved",
+            run(&h, shape, &writer("mallory"), &target, "new").await,
+            code,
+        );
+        assert_ne!(
+            content_on(&h, "main", &target).await,
+            Some(blob(&h, "new").await)
+        );
+
+        let h = fresh(&store, &format!("policy-still-{n}"));
+        prepare(&h, shape, &target, "new", false).await;
+        lock_for(&h, shape, &target, "mallory").await;
+        let result = run(&h, shape, &writer("mallory"), &target, "new").await;
+        allowed(shape, "policy unchanged", result);
+    }
+
+    let h = fresh(&store, "policy-retry");
+    owner_put(&h, "main", &path("Source/base.txt"), "base").await;
+    let asset = path("Assets/a.bin");
+    let svc = h.svc.clone();
+    h.svc.before_next_write(WritePath::Checkin, async move {
+        let p = path(POLICY_PATH);
+        let c = svc.upload_blob(ASSETS_EXCLUSIVE.into()).await.unwrap();
+        svc.checkin_on(
+            "main",
+            &who("owner"),
+            &p,
+            c,
+            FileMode::Regular,
+            None,
+            "policy".into(),
+        )
+        .await
+        .unwrap();
+    });
+    let c = blob(&h, "a").await;
+    let err = h
+        .svc
+        .checkin(&writer("mallory"), &asset, c, None, "a".into())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::PolicyChanged), "{err}");
+    let err = h
+        .svc
+        .checkin(&writer("mallory"), &asset, c, None, "a".into())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::LockRequired(_)), "{err}");
+}
+
+/// pyn#1756 for the writes that name their branch head: a policy commit on the default branch while a push, a merge
+/// commit or a fast-forward into another branch is in flight leaves that head alone, and the guard refuses the write.
+pub async fn a_policy_commit_refuses_writes_to_other_branches_in_flight(store: Store) {
+    for (n, case) in ["push", "fast-forward", "merge commit"]
+        .into_iter()
+        .enumerate()
+    {
+        let h = fresh(&store, &format!("policy-branch-{n}"));
+        owner_put(&h, "main", &path("Source/base.txt"), "base").await;
+        for name in ["f", "g"] {
+            h.svc
+                .create_branch(&who("owner"), name, Some("main"))
+                .await
+                .unwrap();
+        }
+        owner_put(&h, "f", &path("Source/f.txt"), "f").await;
+        if case == "merge commit" {
+            owner_put(&h, "g", &path("Source/g.txt"), "g").await;
+        }
+        let svc = h.svc.clone();
+        let via = if case == "push" {
+            WritePath::Push
+        } else {
+            WritePath::Merge
+        };
+        h.svc.before_next_write(via, async move {
+            let p = path(POLICY_PATH);
+            let c = svc.upload_blob(ASSETS_EXCLUSIVE.into()).await.unwrap();
+            svc.checkin_on(
+                "main",
+                &who("owner"),
+                &p,
+                c,
+                FileMode::Regular,
+                None,
+                "policy".into(),
+            )
+            .await
+            .unwrap();
+        });
+        let before = head(&h, "g").await;
+        let result = if case == "push" {
+            let mut files = files_at(&h, &before).await;
+            set(&mut files, "Source/x.txt", blob(&h, "x").await);
+            let next = build(&files, Some(before), "push to g", 60);
+            h.svc
+                .push_commits(&writer("mallory"), "g", objects(&[&next]))
+                .await
+                .map(drop)
+        } else {
+            h.svc
+                .merge(
+                    &writer("mallory"),
+                    MergeRequest {
+                        source: "f".into(),
+                        target: Some("g".into()),
+                        fast_forward: FastForward::Allow,
+                        message: None,
+                        expect_target: None,
+                        resolutions: Vec::new(),
+                    },
+                )
+                .await
+                .map(drop)
+        };
+        match result {
+            Err(e) => assert_eq!(e.code(), "policy_changed", "{case}: {e}"),
+            Ok(()) => panic!("{case}: the write went through"),
+        }
+        assert_eq!(head(&h, "g").await, before, "{case}");
+    }
+}
+
+/// pyn#1756: another server process that has not seen a policy commit judges a write under it all the same.
+pub async fn a_write_on_a_stale_process_is_judged_under_the_stored_policy(store: Store) {
+    let h = fresh(&store, "policy-replica");
+    owner_put(&h, "main", &path("Source/base.txt"), "base").await;
+    let stale = replica(&h);
+    stale.svc.load_policy().await.unwrap();
+    policy_commit(&h, ASSETS_EXCLUSIVE).await;
+    let asset = path("Assets/a.bin");
+    assert_eq!(
+        stale.svc.mode_for(&asset),
+        Mode::Shared,
+        "the cache is stale"
+    );
+
+    let c = blob(&stale, "a").await;
+    let err = stale
+        .svc
+        .checkin(&writer("mallory"), &asset, c, None, "a".into())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::LockRequired(_)), "{err}");
+
+    let tip = head(&h, "main").await;
+    let mut files = files_at(&h, &tip).await;
+    set(&mut files, asset.as_str(), c);
+    let next = build(&files, Some(tip), "asset", 20);
+    let err = stale
+        .svc
+        .push_commits(&writer("mallory"), "main", objects(&[&next]))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::LockRequired(_)), "{err}");
+
+    h.svc
+        .checkout(&asset, &user("mallory"), None)
+        .await
+        .unwrap();
+    let revs = stale
+        .svc
+        .push_commits(&writer("mallory"), "main", objects(&[&next]))
+        .await
+        .unwrap();
+    assert_eq!(revs[0].mode, Some(Mode::Exclusive));
+}
+
+/// A push renaming a path into or out of an exclusive folder is refused while someone else holds the exclusive side,
+/// and so is a fast-forward that carries the rename; with the lock free both land.
+pub async fn renames_into_and_out_of_exclusive_paths_respect_locks(store: Store) {
+    let h = fresh(&store, "renames");
+    let (src, inside) = (path("Source/a.umap"), path("Content/a.umap"));
+    let (held, outside) = (path("Content/b.umap"), path("Source/b.umap"));
+    owner_put(&h, "main", &src, "a").await;
+    owner_put(&h, "main", &held, "b").await;
+    let tip = head(&h, "main").await;
+    let files = files_at(&h, &tip).await;
+    let renamed = |from: &RepoPath, to: &RepoPath, n: i64| {
+        let mut moved = files.clone();
+        let entry = moved.remove(from.as_str()).unwrap();
+        moved.insert(to.to_string(), entry);
+        build(&moved, Some(tip), "rename", n)
+    };
+    let (rename_in, rename_out) = (renamed(&src, &inside, 30), renamed(&held, &outside, 31));
+
+    h.svc
+        .create_branch(&who("owner"), "f", Some("main"))
+        .await
+        .unwrap();
+    let base = pointer(&h, "main", &held).await;
+    h.svc.checkout(&held, &user("owner"), base).await.unwrap();
+    h.svc
+        .push_commits(&who("owner"), "f", objects(&[&rename_out]))
+        .await
+        .unwrap();
+
+    h.svc.checkout(&inside, &user("bob"), None).await.unwrap();
+    h.svc.checkout(&held, &user("bob"), base).await.unwrap();
+    for (name, commit) in [("into", &rename_in), ("out of", &rename_out)] {
+        let err = h
+            .svc
+            .push_commits(&writer("mallory"), "main", objects(&[commit]))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "lock_held", "rename {name}: {err}");
+    }
+    let fast_forward = MergeRequest {
+        source: "f".into(),
+        target: None,
+        fast_forward: FastForward::Only,
+        message: None,
+        expect_target: None,
+        resolutions: Vec::new(),
+    };
+    let err = h
+        .svc
+        .merge(&writer("mallory"), fast_forward.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "lock_held", "{err}");
+    assert_eq!(head(&h, "main").await, tip);
+
+    h.svc.release(&held, &user("bob")).await.unwrap();
+    h.svc.release(&inside, &user("bob")).await.unwrap();
+    h.svc.merge(&writer("mallory"), fast_forward).await.unwrap();
+    assert_eq!(pointer(&h, "main", &held).await, None);
+    assert!(pointer(&h, "main", &outside).await.is_some());
+
+    h.svc
+        .checkout(&inside, &user("mallory"), None)
+        .await
+        .unwrap();
+    let tip = head(&h, "main").await;
+    let mut moved = files_at(&h, &tip).await;
+    let entry = moved.remove(src.as_str()).unwrap();
+    moved.insert(inside.to_string(), entry);
+    let rename_in = build(&moved, Some(tip), "rename into Content", 32);
+    h.svc
+        .push_commits(&writer("mallory"), "main", objects(&[&rename_in]))
+        .await
+        .unwrap();
+    let rev = h.svc.revision_on("main", &inside).await.unwrap().unwrap();
+    assert_eq!(rev.mode, Some(Mode::Exclusive));
+}
+
+/// A push that changes the policy judges its later commits under the new policy, and is a policy edit the review
+/// rule and the policy permission both govern.
+pub async fn a_policy_change_in_the_same_push_applies_to_the_rest_of_it(store: Store) {
+    let h = fresh(&store, "push-policy");
+    owner_put(&h, "main", &path("Source/base.txt"), "base").await;
+    let tip = head(&h, "main").await;
+    let mut files = files_at(&h, &tip).await;
+    set(&mut files, POLICY_PATH, blob(&h, ASSETS_EXCLUSIVE).await);
+    let policy = build(&files, Some(tip), "assets exclusive", 40);
+    set(&mut files, "Assets/a.bin", blob(&h, "a").await);
+    let asset = build(&files, Some(policy.id), "asset", 41);
+    let editor = limited(
+        "eve",
+        &[
+            Permission::Read,
+            Permission::Lock,
+            Permission::Checkin,
+            Permission::EditPolicy,
+        ],
+    );
+
+    let err = h
+        .svc
+        .push_commits(&writer("mallory"), "main", objects(&[&policy, &asset]))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, PynError::Forbidden(Permission::EditPolicy)),
+        "{err}"
+    );
+    let err = h
+        .svc
+        .push_commits(&editor, "main", objects(&[&policy, &asset]))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::LockRequired(_)), "{err}");
+
+    require_approvals(&h).await;
+    let err = h
+        .svc
+        .push_commits(&editor, "main", objects(&[&policy, &asset]))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::ReviewRequired { .. }), "{err}");
+    assert_eq!(head(&h, "main").await, tip);
+}
+
+/// Two pushes from the same base: one lands whole, the other is refused whole, whether they race or one lands
+/// between the other's check and write.
+pub async fn concurrent_pushes_land_one_at_a_time(store: Store) {
+    let h = fresh(&store, "push-race");
+    owner_put(&h, "main", &path("Source/base.txt"), "base").await;
+    let tip = head(&h, "main").await;
+    let files = files_at(&h, &tip).await;
+    let mut a = files.clone();
+    set(&mut a, "Source/a.txt", blob(&h, "a").await);
+    let a = build(&a, Some(tip), "a", 50);
+    let mut b = files.clone();
+    set(&mut b, "Source/b.txt", blob(&h, "b").await);
+    let b = build(&b, Some(tip), "b", 51);
+
+    let (one, two) = (h.svc.clone(), h.svc.clone());
+    let (oa, ob) = (objects(&[&a]), objects(&[&b]));
+    let ta = tokio::spawn(async move { one.push_commits(&who("alice"), "main", oa).await });
+    let tb = tokio::spawn(async move { two.push_commits(&who("bob"), "main", ob).await });
+    let (ra, rb) = (ta.await.unwrap(), tb.await.unwrap());
+    assert!(ra.is_ok() != rb.is_ok(), "{ra:?} {rb:?}");
+    let lost = ra.err().or(rb.err()).unwrap();
+    assert_eq!(lost.code(), "not_fast_forward", "{lost}");
+    let landed = head(&h, "main").await;
+    assert!(landed == a.id || landed == b.id);
+
+    let h = fresh(&store, "push-between");
+    owner_put(&h, "main", &path("Source/base.txt"), "base").await;
+    let tip = head(&h, "main").await;
+    let files = files_at(&h, &tip).await;
+    let mut a = files.clone();
+    set(&mut a, "Source/a.txt", blob(&h, "a").await);
+    let a = build(&a, Some(tip), "a", 52);
+    let mut b = files;
+    set(&mut b, "Source/b.txt", blob(&h, "b").await);
+    let b = build(&b, Some(tip), "b", 53);
+    let (svc, ob) = (h.svc.clone(), objects(&[&b]));
+    h.svc.before_next_write(WritePath::Push, async move {
+        svc.push_commits(&who("bob"), "main", ob).await.unwrap();
+    });
+    let err = h
+        .svc
+        .push_commits(&who("alice"), "main", objects(&[&a]))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "not_fast_forward", "{err}");
+    assert_eq!(head(&h, "main").await, b.id);
+    h.svc.get_commit(&a.id).await.unwrap_err();
+}
+
+/// pyn#1747: a pull request merges exactly the head its approvals were judged at, even when its branch moves on
+/// between the check and the merge.
+pub async fn a_pull_request_merges_the_head_it_was_approved_at(store: Store) {
+    for (n, shape) in [Shape::PullFastForward, Shape::PullMergeCommit]
+        .into_iter()
+        .enumerate()
+    {
+        let h = fresh(&store, &format!("pull-race-{n}"));
+        let target = path("Source/t.txt");
+        prepare(&h, shape, &target, "approved", false).await;
+        require_approvals(&h).await;
+        approve(&h, "bob").await;
+        let approved = head(&h, "f").await;
+        let svc = h.svc.clone();
+        h.svc.before_next_write(WritePath::PullMerge, async move {
+            let c = svc.upload_blob(b"sneaked in".to_vec()).await.unwrap();
+            let p = path("Source/t.txt");
+            let base = svc.revision_on("f", &p).await.unwrap().map(|r| r.id);
+            svc.checkin_on(
+                "f",
+                &who("owner"),
+                &p,
+                c,
+                FileMode::Regular,
+                base,
+                "late".into(),
+            )
+            .await
+            .unwrap();
+        });
+        h.svc
+            .merge_pull(&writer("mallory"), 1, MergePull::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            content_on(&h, "main", &target).await,
+            Some(blob(&h, "approved").await),
+            "{shape:?}"
+        );
+        let main = h.svc.get_commit(&head(&h, "main").await).await.unwrap();
+        assert!(
+            main.id == approved || main.parents.get(1) == Some(&approved),
+            "{shape:?}"
+        );
+        let pull = h.svc.get_pull(1).await.unwrap();
+        assert_eq!(
+            pull.frozen.map(|(_, head)| head),
+            Some(approved),
+            "{shape:?}"
+        );
+        assert_ne!(head(&h, "f").await, approved);
+    }
+}

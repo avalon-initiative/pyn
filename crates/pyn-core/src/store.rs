@@ -3,7 +3,10 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 
-use crate::branch::{Branch, DEFAULT_BRANCH};
+use crate::branch::Branch;
+#[cfg(any(feature = "test-support", feature = "contract"))]
+use crate::branch::DEFAULT_BRANCH;
+use crate::enforce::WriteGuard;
 use crate::error::Result;
 use crate::history::{HistoryBy, HistoryCursor, HistoryScan};
 use crate::limit_events::LockEventBuilder;
@@ -17,8 +20,8 @@ use futures_util::stream::BoxStream;
 use pyn_object::ObjectId;
 
 use crate::types::{
-    ChangesetItem, Commit, CommitFilter, LfsObject, Lock, NewRevision, PushedCommit, RepoId,
-    RepoPath, Revision, RevisionId, TusCancel, TusClaim, TusSession, UserId,
+    ChangesetItem, Commit, CommitFilter, LfsObject, Lock, PushedCommit, RepoId, RepoPath, Revision,
+    RevisionId, TusCancel, TusClaim, TusSession, UserId,
 };
 
 /// The revision a lock is granted on: the path's pointer at the head of `branch`, a deletion included; `None` for no
@@ -236,10 +239,11 @@ pub trait MetadataStore: Send + Sync {
     async fn head_revision(&self, repo: &RepoId, path: &RepoPath) -> Result<Option<Revision>>;
 
     /// Append a revision on the default branch; see `commit_changeset_on`.
+    #[cfg(any(feature = "test-support", feature = "contract"))]
     async fn commit_revision(
         &self,
         repo: &RepoId,
-        revision: NewRevision,
+        revision: crate::types::NewRevision,
         expected_head: Option<RevisionId>,
         lock_holder: Option<&UserId>,
         now: DateTime<Utc>,
@@ -250,10 +254,11 @@ pub trait MetadataStore: Send + Sync {
 
     /// Like `commit_revision`, but content new to the repository that would take the owner's stored bytes past
     /// `cap` is `StorageLimitReached`; the check and the append are one atomic step.
+    #[cfg(any(feature = "test-support", feature = "contract"))]
     async fn commit_revision_capped(
         &self,
         repo: &RepoId,
-        revision: NewRevision,
+        revision: crate::types::NewRevision,
         expected_head: Option<RevisionId>,
         lock_holder: Option<&UserId>,
         now: DateTime<Utc>,
@@ -271,6 +276,7 @@ pub trait MetadataStore: Send + Sync {
     }
 
     /// Appends every item's revision as one commit on the default branch, or none.
+    #[cfg(any(feature = "test-support", feature = "contract"))]
     async fn commit_changeset_capped(
         &self,
         repo: &RepoId,
@@ -282,11 +288,8 @@ pub trait MetadataStore: Send + Sync {
             .await
     }
 
-    /// Appends every item's revision as one commit on `branch` and moves the branch to it, or writes nothing: the
-    /// first item that fails its stale-base, lock or storage check is the error. Paths are distinct; each exclusive
-    /// item's lock is released with its append. A shared item's base is its revision at the branch head; an
-    /// exclusive item's is the path's newest revision on any branch, so its history stays one line. `BranchNotFound`
-    /// for an unknown branch.
+    /// `commit_changeset_on_with_events` with an unchecked guard, for tests that drive a store directly.
+    #[cfg(any(feature = "test-support", feature = "contract"))]
     async fn commit_changeset_on(
         &self,
         repo: &RepoId,
@@ -295,11 +298,21 @@ pub trait MetadataStore: Send + Sync {
         now: DateTime<Utc>,
         cap: Option<StorageCap>,
     ) -> Result<Vec<Revision>> {
-        self.commit_changeset_on_with_events(repo, branch, items, now, cap, None)
+        let writer = items
+            .first()
+            .map_or_else(|| UserId::new(""), |i| i.revision.author.clone());
+        let guard = WriteGuard::unchecked(&writer);
+        self.commit_changeset_on_with_events(repo, branch, items, now, cap, None, &guard)
             .await
     }
 
-    /// Like `commit_changeset_on`, queueing `CheckedIn` in the same transaction for each lock the commit consumes.
+    /// Appends every item's revision as one commit on `branch` and moves the branch to it, or writes nothing: the
+    /// guard (`WriteGuard`) holds first, then the first item that fails its stale-base, lock or storage check is the
+    /// error. Paths are distinct; each exclusive item's lock is released with its append. A shared item's base is its
+    /// revision at the branch head; an exclusive item's is the path's newest revision on any branch, so its history
+    /// stays one line. `BranchNotFound` for an unknown branch. Queues `CheckedIn` in the same transaction for each lock
+    /// the commit consumes.
+    #[allow(clippy::too_many_arguments)]
     async fn commit_changeset_on_with_events(
         &self,
         repo: &RepoId,
@@ -308,16 +321,11 @@ pub trait MetadataStore: Send + Sync {
         now: DateTime<Utc>,
         cap: Option<StorageCap>,
         events: Option<LockEventBuilder<'_>>,
+        guard: &WriteGuard,
     ) -> Result<Vec<Revision>>;
 
-    /// Appends the commits, oldest first, to `branch` and moves it to the last, or writes nothing. The first commit's
-    /// parent must be the branch head or an ancestor of it, each next one's the one before, and the last commit must
-    /// contain the head (`NotFastForward`); a second parent must exist (`PushInvalid`). No commit may already be in
-    /// the repository (`PushInvalid`), except a leading run of `known` ones from another branch: they only move the
-    /// branch and must not be in its history (`NotFastForward`). `pusher` must hold a live lock on each exclusive
-    /// path (`LockRequired`, `LockHeld`), consumed with the path's last revision. A commit's `unlocked` paths need no
-    /// lock; its `adopted` revisions become the paths' pointers. Each revision's base is the pointer at the commit's
-    /// first parent, as the commits before it leave it (decision #299).
+    /// `push_commits_on_with_events` with an unchecked guard, for tests that drive a store directly.
+    #[cfg(any(feature = "test-support", feature = "contract"))]
     async fn push_commits_on(
         &self,
         repo: &RepoId,
@@ -327,11 +335,20 @@ pub trait MetadataStore: Send + Sync {
         now: DateTime<Utc>,
         cap: Option<StorageCap>,
     ) -> Result<Vec<Revision>> {
-        self.push_commits_on_with_events(repo, branch, commits, pusher, now, cap, None)
+        let guard = WriteGuard::unchecked(pusher);
+        self.push_commits_on_with_events(repo, branch, commits, pusher, now, cap, None, &guard)
             .await
     }
 
-    /// Like `push_commits_on`, queueing `CheckedIn` in the same transaction for each lock the push consumes.
+    /// Appends the commits, oldest first, to `branch` and moves it to the last, or writes nothing. The guard holds
+    /// first. The first commit's parent must be the branch head or an ancestor of it, each next one's the one before,
+    /// and the last commit must contain the head (`NotFastForward`); a second parent must exist (`PushInvalid`). No
+    /// commit may already be in the repository (`PushInvalid`), except a leading run of `known` ones from another
+    /// branch: they only move the branch and must not be in its history (`NotFastForward`). `pusher` must hold a live
+    /// lock on each exclusive path (`LockRequired`, `LockHeld`), consumed with the path's last revision. A commit's
+    /// `unlocked` paths need no lock; its `adopted` revisions become the paths' pointers. Each revision's base is the
+    /// pointer at the commit's first parent, as the commits before it leave it (decision #299). Queues `CheckedIn` in
+    /// the same transaction for each lock the push consumes.
     #[allow(clippy::too_many_arguments)]
     async fn push_commits_on_with_events(
         &self,
@@ -342,10 +359,12 @@ pub trait MetadataStore: Send + Sync {
         now: DateTime<Utc>,
         cap: Option<StorageCap>,
         events: Option<LockEventBuilder<'_>>,
+        guard: &WriteGuard,
     ) -> Result<Vec<Revision>>;
 
-    /// Writes a merge commit on `branch` or nothing: its parents are the head, which must be `expected_head`
-    /// (`MergeStale` otherwise), and `other`. Adopted and new revisions go in its tree and become the paths' pointers.
+    /// Writes a merge commit on `branch` or nothing: the guard holds first, then its parents are the head, which must be
+    /// `expected_head` (`MergeStale` otherwise), and `other`. Adopted and new revisions go in its tree and become the
+    /// paths' pointers.
     async fn commit_merge_on(
         &self,
         repo: &RepoId,
@@ -353,16 +372,19 @@ pub trait MetadataStore: Send + Sync {
         merge: MergeWrite,
         now: DateTime<Utc>,
         cap: Option<StorageCap>,
+        guard: &WriteGuard,
     ) -> Result<MergeWritten>;
 
-    /// Moves `branch` from `from` to `to`, a descendant of it: no new commit. `MergeStale` if the branch is no
-    /// longer at `from`.
+    /// Moves `branch` from `from` to `to`, a descendant of it: no new commit. The guard holds first; `MergeStale` if
+    /// the branch is no longer at `from`.
     async fn fast_forward_branch(
         &self,
         repo: &RepoId,
         branch: &str,
         from: Option<&ObjectId>,
         to: &ObjectId,
+        now: DateTime<Utc>,
+        guard: &WriteGuard,
     ) -> Result<()>;
 
     /// The lowest common ancestors of `a` and `b` through every parent: their common ancestors (each commit counts
@@ -502,6 +524,13 @@ pub trait MetadataStore: Send + Sync {
         commit: &ObjectId,
         path: &RepoPath,
     ) -> Result<Option<Revision>>;
+
+    /// The policy file's revision at `commit`, as `revision_at` gives it. A store may keep it per commit so the read
+    /// does not walk the history.
+    async fn policy_pointer(&self, repo: &RepoId, commit: &ObjectId) -> Result<Option<RevisionId>> {
+        let policy = RepoPath::from_stored(crate::rules::POLICY_PATH)?;
+        Ok(self.revision_at(repo, commit, &policy).await?.map(|r| r.id))
+    }
 
     /// The revisions the commit's pointer cache records, ordered by path: the paths whose revision differs from its
     /// first parent's, including those a merge adopted from the other parent.

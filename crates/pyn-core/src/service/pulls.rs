@@ -7,6 +7,7 @@ use pyn_object::ObjectId;
 
 use super::RepoService;
 use super::diff::{Diff, DiffOptions};
+use super::enforce::PullReview;
 use crate::access::{Permission, Principal};
 use crate::branch::DEFAULT_BRANCH;
 use crate::error::{PynError, Result};
@@ -393,8 +394,9 @@ impl RepoService {
             .await
     }
 
-    /// Merges the head branch into the base branch. Needs `checkin`; a draft, a closed pull request, an unmet review rule,
-    /// a conflict and locks other people hold on the changed paths (unless the merger holds `force_unlock`) refuse it.
+    /// Merges exactly the head branch's current commit into the base branch, the commit the review rule is judged at.
+    /// Needs `checkin`; a draft, a closed pull request, an unmet review rule, a conflict and locks other people hold on
+    /// the changed paths refuse it; `force_unlock` does not override a lock (release it first).
     pub async fn merge_pull(
         &self,
         who: &Principal,
@@ -413,49 +415,56 @@ impl RepoService {
         if p.draft {
             return Err(PynError::PullRequestDraft(number));
         }
-        if let Some(block) = self.review_status(&p).await?.blocked {
-            return Err(block.error(number));
-        }
         let (base_before, head) = self.pull_ends(&p).await?;
         if request.expect_head.is_some_and(|h| h != head) {
             return Err(PynError::MergeStale(p.head));
         }
-        if !who.has(Permission::ForceUnlock) {
-            let diff = self
-                .diff(
-                    Some(&p.base),
-                    &p.head,
-                    DiffOptions {
-                        context: 0,
-                        ..DiffOptions::default()
-                    },
-                )
-                .await?;
-            let blocking: Vec<(RepoPath, UserId)> = self
-                .locks_on_changes(&diff)
-                .await?
-                .into_iter()
-                .filter(|l| l.owner != who.user)
-                .map(|l| (l.path, l.owner))
-                .collect();
-            if !blocking.is_empty() {
-                return Err(PynError::PullLocksHeld(blocking));
-            }
+        let status = self.review_status_at(&p, Some(head)).await?;
+        if let Some(block) = &status.blocked {
+            return Err(block.error(number));
+        }
+        let diff = self
+            .diff(
+                Some(&p.base),
+                &head.to_hex(),
+                DiffOptions {
+                    context: 0,
+                    ..DiffOptions::default()
+                },
+            )
+            .await?;
+        let blocking: Vec<(RepoPath, UserId)> = self
+            .locks_on_changes(&diff)
+            .await?
+            .into_iter()
+            .filter(|l| l.owner != who.user)
+            .map(|l| (l.path, l.owner))
+            .collect();
+        if !blocking.is_empty() {
+            return Err(PynError::PullLocksHeld(blocking));
         }
         let message = request
             .message
             .unwrap_or_else(|| format!("Merge pull request #{number} from {}", p.head));
+        let target = self.branch(&p.base).await?;
         let report = self
-            .merge(
+            .merge_into(
                 who,
+                target,
+                head,
+                &p.head,
                 MergeRequest {
-                    source: p.head.clone(),
+                    source: head.to_hex(),
                     target: Some(p.base.clone()),
                     fast_forward: request.fast_forward,
                     message: Some(message),
                     expect_target: request.expect_target,
                     resolutions: Vec::new(),
                 },
+                Some(PullReview {
+                    number,
+                    status: &status,
+                }),
             )
             .await?;
         self.meta

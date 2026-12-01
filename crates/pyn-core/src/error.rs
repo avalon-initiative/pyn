@@ -37,6 +37,8 @@ pub enum PynError {
         "invalid path {path:?}: the component {component:?} is reserved (git metadata or its Windows short name)"
     )]
     ReservedPathComponent { path: String, component: String },
+    #[error("invalid path {path:?}: no client can write it ({reason})")]
+    UnwritablePath { path: String, reason: String },
     #[error("invalid rules: {0}")]
     InvalidRules(String),
     #[error(
@@ -184,6 +186,14 @@ pub enum PynError {
         approvals: u32,
         required: u32,
     },
+    #[error(
+        "{branch} takes changes only through a pull request with {required} approval(s); open one, or ask a repository administrator"
+    )]
+    ReviewRequired { branch: String, required: u32 },
+    #[error(
+        "the repository's policy or review state changed while this write was checked; send it again"
+    )]
+    PolicyChanged,
     #[error("changes are requested on pull request #{number} by {}", users_list(.by))]
     PullChangesRequested { number: u64, by: Vec<UserId> },
     #[error("the head of pull request #{0} moved since that commit; reload it and try again")]
@@ -486,7 +496,9 @@ impl PynError {
     /// Stable machine-readable code sent to API clients.
     pub fn code(&self) -> &'static str {
         match self {
-            Self::InvalidPath(_) | Self::ReservedPathComponent { .. } => "invalid_path",
+            Self::InvalidPath(_)
+            | Self::ReservedPathComponent { .. }
+            | Self::UnwritablePath { .. } => "invalid_path",
             Self::InvalidRules(_) => "invalid_rules",
             Self::LockHeld { .. } => "lock_held",
             Self::LockLimitReached { .. } => "lock_limit_reached",
@@ -532,6 +544,8 @@ impl PynError {
             Self::PullLocksHeld(_) => "pull_locks_held",
             Self::PullApprovalsRequired { .. } => "pull_approvals_required",
             Self::PullChangesRequested { .. } => "pull_changes_requested",
+            Self::ReviewRequired { .. } => "review_required",
+            Self::PolicyChanged => "policy_changed",
             Self::PullHeadMoved(_) => "pull_head_moved",
             Self::ReviewNotFound(_) => "review_not_found",
             Self::ReviewThreadNotFound(_) => "review_thread_not_found",

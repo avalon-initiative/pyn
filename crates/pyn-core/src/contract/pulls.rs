@@ -644,7 +644,8 @@ pub async fn locks_others_hold_on_changed_paths_block_a_merge_unless_overridden(
     assert_eq!(own.state, PullState::Merged);
 }
 
-pub async fn a_force_unlock_holder_may_merge_over_locks(store: Store) {
+/// A maintainer unlocks first, which releases and audits the lock; `force_unlock` alone does not merge over it.
+pub async fn a_force_unlock_holder_unlocks_before_merging(store: Store) {
     let h = harness(store);
     let map = path("Content/a.umap");
     h.svc.checkout(&map, &user("alice"), None).await.unwrap();
@@ -669,21 +670,23 @@ pub async fn a_force_unlock_holder_may_merge_over_locks(store: Store) {
             Permission::ForceUnlock,
         ],
     );
+    let err = h
+        .svc
+        .merge_pull(&maintainer, 1, MergePull::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::PullLocksHeld(_)), "{err}");
+    h.svc
+        .force_unlock(&map, &user("maria"), "merging f")
+        .await
+        .unwrap();
     let merged = h
         .svc
         .merge_pull(&maintainer, 1, MergePull::default())
         .await
         .unwrap();
     assert_eq!(merged.state, PullState::Merged);
-    assert!(
-        h.svc
-            .locks()
-            .await
-            .unwrap()
-            .iter()
-            .any(|l| l.owner == user("bob")),
-        "the lock stays"
-    );
+    assert!(h.svc.locks().await.unwrap().is_empty());
 }
 
 pub async fn renaming_a_branch_keeps_its_pull_requests(store: Store) {

@@ -129,6 +129,16 @@ pub async fn a_branch_keeps_the_policy_it_has_until_it_picks_up_a_later_one(stor
         "no lock on a branch that sees the path as shared"
     );
 
+    let err = h
+        .svc
+        .merge(&who("alice"), merge_of("main", "old"))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, PynError::LockHeld { .. }),
+        "the update moves a path bob holds: {err}"
+    );
+    h.svc.release(&a, &user("bob")).await.unwrap();
     let update = h
         .svc
         .merge(&who("alice"), merge_of("main", "old"))
