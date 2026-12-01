@@ -29,8 +29,9 @@ pub use archive::{
 pub use branch_status::BranchStatus;
 pub use compare::{COMPARE_MAX_COMMITS, COMPARE_MAX_PATHS, ChangeKind, Comparison, PathChange};
 pub use diff::{
-    DIFF_DEFAULT_CONTEXT, DIFF_MAX_CONTEXT, DIFF_MAX_FILE_BYTES, DIFF_MAX_TOTAL_BYTES, Diff,
-    DiffHunk, DiffLine, DiffLineKind, DiffOptions, DiffStatus, FileDiff, FileLines, LINES_MAX,
+    CommitDiff, DIFF_DEFAULT_CONTEXT, DIFF_MAX_CONTEXT, DIFF_MAX_FILE_BYTES, DIFF_MAX_TOTAL_BYTES,
+    Diff, DiffHunk, DiffLine, DiffLineKind, DiffOptions, DiffStatus, FileDiff, FileLines,
+    LINES_MAX,
 };
 pub use fetch::{
     FETCH_DEFAULT_LIMIT, FETCH_MAX_EXAMINED, FETCH_MAX_HAVES, FETCH_MAX_LIMIT, FetchPage,

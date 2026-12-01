@@ -1,7 +1,7 @@
 //! Line diffs between two revisions, and the lines of a file for the context controls.
 
 use crate::json::Json;
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use pyn_core::{
     DIFF_DEFAULT_CONTEXT, Diff, DiffLineKind, DiffOptions, DiffStatus, FileDiff, FileLines,
     PynError, RepoPath,
@@ -63,19 +63,28 @@ fn file_dto(f: FileDiff) -> api::DiffFile {
     }
 }
 
-/// The wire form of a diff, with lock holders' identities filled in for a member.
-pub(crate) async fn diff_dto(
+/// The wire form of changed files, with lock holders' identities filled in for a member.
+async fn files_dto(
     s: &AppState,
     viewer: &pyn_core::Principal,
-    d: Diff,
-) -> ApiResult<api::RepoDiff> {
-    let mut files: Vec<api::DiffFile> = d.files.into_iter().map(file_dto).collect();
+    files: Vec<FileDiff>,
+) -> ApiResult<Vec<api::DiffFile>> {
+    let mut files: Vec<api::DiffFile> = files.into_iter().map(file_dto).collect();
     crate::self_service_api::annotate_held(
         s,
         viewer,
         files.iter_mut().filter_map(|f| f.lock.as_mut()),
     )
     .await?;
+    Ok(files)
+}
+
+pub(crate) async fn diff_dto(
+    s: &AppState,
+    viewer: &pyn_core::Principal,
+    d: Diff,
+) -> ApiResult<api::RepoDiff> {
+    let files = files_dto(s, viewer, d.files).await?;
     Ok(api::RepoDiff {
         base: d.base,
         base_commit: d.base_commit.to_hex(),
@@ -122,6 +131,41 @@ pub(crate) async fn diff(
         .diff(q.base.as_deref(), &q.head, options)
         .await?;
     Ok(Json(diff_dto(&s, &principal, d).await?))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct CommitDiffQuery {
+    context: Option<usize>,
+}
+
+/// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.
+#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/commits/{commit}/diff",
+    params(RepoAddress,
+           ("commit" = String, Path, description = "commit id, or a unique abbreviation of at least 4 hex digits"),
+           ("context" = Option<usize>, Query, description = "unchanged lines around each change, 0 to 100, default 3")),
+    responses((status = 200, body = api::CommitDiff),
+              (status = 400, body = api::ErrorBody, description = "invalid_request for a context over 100, ambiguous_commit"),
+              (status = 404, body = api::ErrorBody, description = "commit_not_found")))]
+/// A commit's changes against its first parent (a root commit's paths all added), shaped and capped as `/diff`.
+pub(crate) async fn commit_diff(
+    State(s): State<AppState>,
+    RepoReader {
+        repo, principal, ..
+    }: RepoReader,
+    Path((_, _, commit)): Path<(String, String, String)>,
+    Query(q): Query<CommitDiffQuery>,
+) -> ApiResult<Json<api::CommitDiff>> {
+    let id = repo.service.resolve_commit(&commit).await?;
+    let d = repo
+        .service
+        .commit_diff(&id, q.context.unwrap_or(DIFF_DEFAULT_CONTEXT))
+        .await?;
+    Ok(Json(api::CommitDiff {
+        commit: d.commit.to_hex(),
+        parent: d.parent.map(|p| p.to_hex()),
+        files: files_dto(&s, &principal, d.files).await?,
+        truncated: d.truncated,
+    }))
 }
 
 #[derive(Deserialize)]
