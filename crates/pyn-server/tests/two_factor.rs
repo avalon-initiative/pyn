@@ -310,6 +310,13 @@ async fn password_sign_in_asks_for_the_code_on_both_routes() {
             (r.status.as_u16(), code_of(&r).as_str()),
             (expect, "second_factor_required")
         );
+        assert_eq!(
+            json::<api::ErrorBody>(&r).methods,
+            Some(vec![
+                api::SecondFactorMethod::Totp,
+                api::SecondFactorMethod::Recovery
+            ])
+        );
     }
     let wrong = send(
         &s.app,
@@ -347,6 +354,70 @@ async fn password_sign_in_asks_for_the_code_on_both_routes() {
         .await;
     assert_eq!(whoami.status.as_u16(), 200);
     s.session("alice", Some(&s.next_code(&seed))).await;
+}
+
+#[tokio::test]
+async fn the_challenge_lists_methods_only_after_a_right_password() {
+    let s = server();
+    s.enrol("alice").await;
+    s.signup("bob").await;
+    let attempt = |name: &'static str, password: &'static str| {
+        let app = s.app.clone();
+        async move {
+            let r = send(
+                &app,
+                &Cred::SignedOut,
+                "POST",
+                "/v1/login",
+                Some(json!({"username": name, "password": password})),
+                &[],
+            )
+            .await;
+            let body: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+            (r.status.as_u16(), body)
+        }
+    };
+    let with_factor = attempt("alice", "wrong wrong wrong").await;
+    let without = attempt("bob", "wrong wrong wrong").await;
+    let unknown = attempt("nobody", "wrong wrong wrong").await;
+    assert_eq!(with_factor.0, 401);
+    assert_eq!(with_factor.1["code"], "unauthenticated");
+    assert!(with_factor.1.get("methods").is_none(), "{}", with_factor.1);
+    assert_eq!(
+        with_factor, without,
+        "a wrong password says nothing about the account's factors"
+    );
+    assert_eq!(with_factor, unknown);
+
+    let (status, body) = attempt("alice", PASSWORD).await;
+    assert_eq!(
+        (status, body["methods"].clone()),
+        (401, json!(["totp", "recovery"]))
+    );
+    let (status, body) = attempt("bob", PASSWORD).await;
+    assert_eq!(status, 200);
+    assert!(body.get("methods").is_none());
+}
+
+#[tokio::test]
+async fn a_recovery_code_leaves_the_list_once_the_last_is_used() {
+    let s = server();
+    let (_, seed, codes) = s.enrol("alice").await;
+    for code in &codes {
+        assert_eq!(s.sign_in("alice", Some(code)).await.status.as_u16(), 200);
+    }
+    let r = s.sign_in("alice", None).await;
+    assert_eq!(
+        json::<api::ErrorBody>(&r).methods,
+        Some(vec![api::SecondFactorMethod::Totp])
+    );
+    assert_eq!(
+        s.sign_in("alice", Some(&s.next_code(&seed)))
+            .await
+            .status
+            .as_u16(),
+        200
+    );
 }
 
 #[tokio::test]

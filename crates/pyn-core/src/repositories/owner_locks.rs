@@ -59,25 +59,9 @@ pub struct ForcedReleases {
 }
 
 /// An `owner/name/path` cursor as the repository address and the path.
-fn parse_cursor(cursor: &str) -> Result<(String, &str)> {
-    let invalid = || PynError::InvalidRequest(format!("invalid cursor {cursor:?}"));
-    let (owner, rest) = cursor.split_once('/').ok_or_else(invalid)?;
-    let (name, path) = rest.split_once('/').ok_or_else(invalid)?;
-    Ok((format!("{owner}/{name}"), path))
-}
-
 type Readers = HashMap<crate::RepoId, Option<(RepoRecord, Principal)>>;
 
 impl Repositories {
-    /// The window `ExpiringWithin::Lead` stands for: the `lock.expiring` lead, or its default when warnings are off.
-    pub fn lock_expiring_lead(&self) -> Duration {
-        if self.expiring_lead > Duration::zero() {
-            self.expiring_lead
-        } else {
-            Duration::minutes(i64::from(DEFAULT_LOCK_EXPIRING_MINUTES))
-        }
-    }
-
     /// One page of the live locks in `owner`'s repositories the caller may read, by address then path after `after`
     /// (`owner/name/path`), and the next cursor. A holder or time filter skips repositories where they are an outsider.
     pub async fn owner_locks(
@@ -88,23 +72,16 @@ impl Repositories {
         after: Option<&str>,
         limit: usize,
     ) -> Result<(Vec<OwnerLock>, Option<String>)> {
-        let limit = limit.max(1);
-        let after = after.map(parse_cursor).transpose()?;
+        let after = after.map(crate::paging::repo_path_cursor).transpose()?;
         let (mut found, _) = self.select_locks(who, owner, filter, false).await?;
         if let Some((address, path)) = &after {
             found.retain(|l| {
                 (l.repo.address().as_str(), l.lock.path.as_str()) > (address.as_str(), *path)
             });
         }
-        let next = (found.len() > limit)
-            .then(|| {
-                found.truncate(limit);
-                found
-                    .last()
-                    .map(|l| format!("{}/{}", l.repo.address(), l.lock.path))
-            })
-            .flatten();
-        Ok((found, next))
+        Ok(crate::paging::cut(found, limit, |l| {
+            format!("{}/{}", l.repo.address(), l.lock.path)
+        }))
     }
 
     /// Removes each lock the filter selects where the caller holds a role, on its own and audited there with `reason`.

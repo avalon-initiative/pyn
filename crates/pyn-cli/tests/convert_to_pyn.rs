@@ -113,8 +113,8 @@ fn get<T: serde::de::DeserializeOwned>(env: &Env, route: &str) -> T {
 }
 
 fn server_heads(env: &Env, repo: &str) -> BTreeMap<String, String> {
-    let branches: Vec<api::Branch> = get(env, &format!("/v1/repos/{repo}/branches"));
-    branches
+    let page: api::BranchPage = get(env, &format!("/v1/repos/{repo}/branches?limit=200"));
+    page.branches
         .into_iter()
         .filter_map(|b| b.commit.map(|c| (b.name, c)))
         .collect()

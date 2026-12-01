@@ -404,7 +404,7 @@ async fn a_session_reaches_what_the_account_reaches() {
         StatusCode::OK
     );
     assert_eq!(get("/v1/repos/acme/tools").await.status, StatusCode::OK);
-    let repos = get("/v1/repos").await.json::<Vec<api::RepoInfo>>();
+    let repos = get("/v1/repos").await.json::<api::RepoPage>().repos;
     let mut names: Vec<_> = repos
         .iter()
         .map(|r| format!("{}/{}", r.owner, r.name))

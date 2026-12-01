@@ -1631,7 +1631,7 @@ async fn a_scoped_token_sees_only_its_repositories_on_the_shared_routes() {
 
         let (status, repos) = json_of(&app, &cred, "/v1/repos").await;
         assert_eq!(status, StatusCode::OK, "{kind:?}");
-        let listed = names(&repos, "name");
+        let listed = names(&repos["repos"], "name");
         assert!(listed.contains("game"), "{kind:?}: {listed:?}");
         assert!(!listed.contains("other"), "{kind:?}: {listed:?}");
 
@@ -1665,7 +1665,7 @@ async fn a_scoped_token_sees_only_its_repositories_on_the_shared_routes() {
 
         let (_, locks) = json_of(&app, &cred, "/v1/me/locks").await;
         assert!(
-            locks
+            locks["locks"]
                 .as_array()
                 .unwrap()
                 .iter()

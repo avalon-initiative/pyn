@@ -2532,7 +2532,10 @@ fn run(cli: Cli) -> Result<()> {
         }) => owner_locks::list(backend.pyn_server("locks")?, &filters, repo_flag.as_deref())?,
         Command::Locking(Locking::Locks { mine: true, .. }) => {
             let api = backend.pyn_server("locks")?;
-            let locks: Vec<api::MyLock> = api.send(api.get("/v1/me/locks"))?.json()?;
+            let locks =
+                api.all_pages(&api.get("/v1/me/locks"), "after", |p: api::MyLockPage| {
+                    (p.locks, p.next_after)
+                })?;
             if json_out::on() {
                 json_out::print_as("locks", &locks);
                 return Ok(());
@@ -2565,7 +2568,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Locking(Locking::Locks { mine: false, .. }) => {
             let api = backend.pyn_server("locks")?;
-            let locks: Vec<api::Lock> = api.send(api.get(&api.repo_route("/locks")?))?.json()?;
+            let locks = api.list_locks()?;
             if json_out::on() {
                 json_out::print_as("locks", &locks);
                 return Ok(());
@@ -3821,11 +3824,8 @@ fn held_by(api: &client::Api, path: &str, e: anyhow::Error) -> anyhow::Error {
     {
         return e;
     }
-    let locks: Result<Vec<api::Lock>> = api
-        .repo_route("/locks")
-        .and_then(|r| api.send(api.get(&r)))
-        .and_then(|r| r.json());
-    match locks
+    match api
+        .list_locks()
         .ok()
         .and_then(|l| l.into_iter().find(|l| l.path == path))
     {
@@ -4641,9 +4641,8 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
         }
         RepoCommand::Forks { name } => {
             let (owner, short) = address::split_repo(&name)?;
-            let forks: Vec<api::RepoInfo> = api
-                .send(api.get(&format!("/v1/repos/{owner}/{short}/forks")))?
-                .json()?;
+            let req = api.get(&format!("/v1/repos/{owner}/{short}/forks"));
+            let forks = api.all_pages(&req, "after", |p: api::RepoPage| (p.repos, p.next_after))?;
             let rows: Vec<Vec<String>> = forks
                 .into_iter()
                 .map(|r| {
@@ -4665,7 +4664,7 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
             if let Some(owner) = &owner {
                 req = req.query(&[("owner", owner)]);
             }
-            let repos: Vec<api::RepoInfo> = api.send(req)?.json()?;
+            let repos = api.all_pages(&req, "after", |p: api::RepoPage| (p.repos, p.next_after))?;
             let rows: Vec<Vec<String>> = repos
                 .into_iter()
                 .map(|r| {
@@ -4719,9 +4718,10 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
                 Some(user) => user,
                 None => api.send(api.get("/v1/me"))?.json::<api::Account>()?.user,
             };
-            let starred: Vec<api::StarredRepo> = api
-                .send(api.get(&format!("/v1/users/{user}/starred")))?
-                .json()?;
+            let req = api.get(&format!("/v1/users/{user}/starred"));
+            let starred = api.all_pages(&req, "before", |p: api::StarredRepoPage| {
+                (p.repos, p.next_before)
+            })?;
             let rows: Vec<Vec<String>> = starred
                 .into_iter()
                 .map(|s| {

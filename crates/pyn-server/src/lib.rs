@@ -392,6 +392,7 @@ struct RepoAddress {
     ),
     components(schemas(
         api::Lock,
+        api::LockPage,
         api::Revision,
         api::HistoryPage,
         api::HistoryAuthors,
@@ -403,6 +404,7 @@ struct RepoAddress {
         api::UnverifiedReason,
         api::CommitPage,
         api::Branch,
+        api::BranchPage,
         api::BranchComparison,
         api::CompareChange,
         api::PullRequestState,
@@ -603,6 +605,7 @@ struct RepoAddress {
         api::OwnerForceUnlockRequest,
         api::OwnerLockRefusal,
         api::OwnerForceUnlockResult,
+        api::MyLockPage,
         api::Me,
         api::OrgInfo,
         api::OrgInvitation,
@@ -623,10 +626,12 @@ struct RepoAddress {
         api::ForkRepoRequest,
         api::StarState,
         api::StarredRepo,
+        api::StarredRepoPage,
         api::WatchLevel,
         api::WatchState,
         api::SetWatchRequest,
         api::WatchedRepo,
+        api::WatchedRepoPage,
         api::CreateRepoRequest,
         api::UpdateRepoRequest,
         api::CreateTokenRequest,
@@ -682,6 +687,7 @@ struct RepoAddress {
         api::AdminDeleteAccountRequest,
         api::AdminDeleteAccountResult,
         api::DeletionBlockers,
+        api::SecondFactorMethod,
         api::AccountDeletionSettings,
         api::AdminSettings,
         api::EmailSettings,
@@ -899,7 +905,7 @@ fn status_for(e: &PynError) -> StatusCode {
         PynError::PasskeysUnavailable => StatusCode::NOT_IMPLEMENTED,
         PynError::NotInitialised => StatusCode::SERVICE_UNAVAILABLE,
         PynError::Unauthenticated(_)
-        | PynError::SecondFactorRequired
+        | PynError::SecondFactorRequired { .. }
         | PynError::SecondFactorInvalid
         | PynError::PasskeyInvalid { .. }
         | PynError::ExternalSignInFailed(_) => StatusCode::UNAUTHORIZED,
@@ -961,6 +967,14 @@ fn status_for(e: &PynError) -> StatusCode {
     }
 }
 
+fn second_factor_method(m: pyn_core::SecondFactorMethod) -> api::SecondFactorMethod {
+    match m {
+        pyn_core::SecondFactorMethod::Totp => api::SecondFactorMethod::Totp,
+        pyn_core::SecondFactorMethod::Passkey => api::SecondFactorMethod::Passkey,
+        pyn_core::SecondFactorMethod::Recovery => api::SecondFactorMethod::Recovery,
+    }
+}
+
 /// The message a client sees; an internal error's detail stays in the log.
 fn public_message(e: &PynError) -> String {
     if is_internal(e) {
@@ -990,6 +1004,12 @@ impl IntoResponse for ApiError {
             },
             pull_request: match self.0 {
                 PynError::PullRequestExists(n) => Some(n),
+                _ => None,
+            },
+            methods: match &self.0 {
+                PynError::SecondFactorRequired { methods } => {
+                    Some(methods.iter().map(|m| second_factor_method(*m)).collect())
+                }
                 _ => None,
             },
         };
@@ -1184,25 +1204,61 @@ async fn capabilities(State(s): State<AppState>) -> Json<api::ServerCapabilities
     })
 }
 
+/// A page size from a `limit` parameter: 50 when omitted, at least 1 and at most 200.
+pub(crate) fn page_size(limit: Option<usize>) -> usize {
+    limit.unwrap_or(50).clamp(1, 200)
+}
+
+#[derive(Deserialize)]
+struct LockListQuery {
+    filter: Option<String>,
+    after: Option<String>,
+    limit: Option<usize>,
+}
+
 /// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role. A caller
 /// with no role sees only the locked paths.
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/locks", params(RepoAddress),
-    responses((status = 200, body = Vec<api::Lock>)))]
+#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/locks",
+    params(RepoAddress,
+           ("filter" = Option<String>, Query, description = "`mine`: only the caller's locks (none without a sign-in); `expiring`: only leases ending within the server's `lock.expiring` lead (30 minutes by default); every live lock if omitted"),
+           ("after" = Option<String>, Query, description = "return locks after this path"),
+           ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
+    responses((status = 200, body = api::LockPage, description = "live locks ordered by path"),
+              (status = 400, body = api::ErrorBody, description = "invalid_request for an unknown filter, or invalid_path for a malformed `after`")))]
 async fn list_locks(
     State(s): State<AppState>,
     RepoReader {
-        repo, principal, ..
+        repo,
+        principal,
+        identity,
     }: RepoReader,
-) -> ApiResult<Json<Vec<api::Lock>>> {
-    let mut locks: Vec<_> = repo
+    Query(q): Query<LockListQuery>,
+) -> ApiResult<Json<api::LockPage>> {
+    let view = match q.filter.as_deref() {
+        None => pyn_core::LockView::All,
+        Some("mine") if identity.is_some() => pyn_core::LockView::HeldBy(principal.user.clone()),
+        Some("mine") => {
+            return Ok(Json(api::LockPage {
+                locks: Vec::new(),
+                next_after: None,
+            }));
+        }
+        Some("expiring") => pyn_core::LockView::ExpiringWithin(s.repos.lock_expiring_lead()),
+        Some(other) => {
+            return Err(PynError::InvalidRequest(format!(
+                "filter is not mine or expiring: {other:?}"
+            ))
+            .into());
+        }
+    };
+    let after = q.after.map(RepoPath::new).transpose()?;
+    let (found, next_after) = repo
         .service
-        .locks()
-        .await?
-        .into_iter()
-        .map(lock_dto)
-        .collect();
+        .lock_page(&view, after.as_ref(), page_size(q.limit))
+        .await?;
+    let mut locks: Vec<_> = found.into_iter().map(lock_dto).collect();
     self_service_api::annotate_held(&s, &principal, locks.iter_mut()).await?;
-    Ok(Json(locks))
+    Ok(Json(api::LockPage { locks, next_after }))
 }
 
 #[utoipa::path(post, path = "/v1/repos/{owner}/{name}/checkout", params(RepoAddress), request_body = api::CheckoutRequest, responses(

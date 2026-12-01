@@ -4,7 +4,9 @@ use crate::json::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use pyn_core::repositories::OpenRepo;
-use pyn_core::{Branch, COMPARE_MAX_COMMITS, COMPARE_MAX_PATHS, ChangeKind, PynError};
+use pyn_core::{
+    Branch, BranchStatus, BranchView, COMPARE_MAX_COMMITS, COMPARE_MAX_PATHS, ChangeKind, PynError,
+};
 use pyn_proto as api;
 use serde::Deserialize;
 
@@ -19,13 +21,21 @@ async fn branch_dto(
     b: Branch,
     caller: Option<&str>,
 ) -> ApiResult<api::Branch> {
-    let updated_at = repo.service.branch_updated_at(&b).await?;
     let status = repo
         .service
         .branch_status(&b, s.repos.branch_stale_after())
         .await?;
-    let yours = caller
-        .is_some_and(|me| b.created_by.as_str() == me || status.updated_by.as_deref() == Some(me));
+    with_status(repo, b, status, caller).await
+}
+
+async fn with_status(
+    repo: &OpenRepo,
+    b: Branch,
+    status: BranchStatus,
+    caller: Option<&str>,
+) -> ApiResult<api::Branch> {
+    let updated_at = repo.service.branch_updated_at(&b).await?;
+    let yours = BranchView::Yours.keeps(&b, &status, caller);
     Ok(api::Branch {
         updated_by: status.updated_by,
         ahead: status.ahead,
@@ -46,8 +56,10 @@ async fn branch_dto(
 /// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.
 #[utoipa::path(get, path = "/v1/repos/{owner}/{name}/branches",
     params(RepoAddress,
-           ("filter" = Option<String>, Query, description = "`yours`, `active` or `stale`: keep only those branches; every branch if omitted")),
-    responses((status = 200, body = Vec<api::Branch>, description = "the default branch first, then by name"),
+           ("filter" = Option<String>, Query, description = "`yours`, `active` or `stale`: keep only those branches; every branch if omitted"),
+           ("after" = Option<String>, Query, description = "return branches after this branch name"),
+           ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
+    responses((status = 200, body = api::BranchPage, description = "the default branch first, then by name"),
               (status = 400, body = api::ErrorBody, description = "invalid_request for an unknown filter")))]
 pub(crate) async fn list_branches(
     State(s): State<AppState>,
@@ -58,12 +70,12 @@ pub(crate) async fn list_branches(
         ..
     }: RepoReader,
     Query(q): Query<ListQuery>,
-) -> ApiResult<Json<Vec<api::Branch>>> {
-    let keep: fn(&api::Branch) -> bool = match q.filter.as_deref() {
-        None => |_| true,
-        Some("yours") => |b| b.yours,
-        Some("active") => |b| b.active,
-        Some("stale") => |b| b.stale,
+) -> ApiResult<Json<api::BranchPage>> {
+    let view = match q.filter.as_deref() {
+        None => BranchView::All,
+        Some("yours") => BranchView::Yours,
+        Some("active") => BranchView::Active,
+        Some("stale") => BranchView::Stale,
         Some(other) => {
             return Err(PynError::InvalidRequest(format!(
                 "filter is not yours, active or stale: {other:?}"
@@ -74,19 +86,31 @@ pub(crate) async fn list_branches(
     let caller = identity
         .is_some()
         .then(|| principal.user.as_str().to_string());
-    let mut out = Vec::new();
-    for b in repo.service.branches().await? {
-        let dto = branch_dto(&s, &repo, b, caller.as_deref()).await?;
-        if keep(&dto) {
-            out.push(dto);
-        }
+    let (found, next_after) = repo
+        .service
+        .branch_page(
+            view,
+            caller.as_deref(),
+            s.repos.branch_stale_after(),
+            q.after.as_deref(),
+            crate::page_size(q.limit),
+        )
+        .await?;
+    let mut branches = Vec::with_capacity(found.len());
+    for (b, status) in found {
+        branches.push(with_status(&repo, b, status, caller.as_deref()).await?);
     }
-    Ok(Json(out))
+    Ok(Json(api::BranchPage {
+        branches,
+        next_after,
+    }))
 }
 
 #[derive(Deserialize)]
 pub(crate) struct ListQuery {
     filter: Option<String>,
+    after: Option<String>,
+    limit: Option<usize>,
 }
 
 #[utoipa::path(get, path = "/v1/repos/{owner}/{name}/branches/{branch}",

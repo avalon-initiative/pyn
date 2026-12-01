@@ -105,7 +105,7 @@ Abandoned locks (the holder is away, or left) are found across every repository 
 (provisional):
 
 - `GET /v1/owners/{owner}/locks` lists the live locks in the owner's repositories the caller can read and the credential
-  covers, each `{owner, name, lock}`, ordered by `owner/name` then path and paged
+  covers, each `{owner, name, lock}`, ordered by `owner/name` then path and [paged](repositories.md#paged-lists)
   (`?limit=`, default 50, maximum 200; `?after=owner/name/path`, answering `{locks, next_after}`, with `next_after` null on
   the last page and a malformed cursor `400 invalid_request`). Filters, all optional and combined: `holder`,
   `repo` (a repository name of the owner), `older_than_minutes` (held at least that long), `expiring_within_minutes` (the
