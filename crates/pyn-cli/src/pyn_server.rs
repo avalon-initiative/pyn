@@ -10,6 +10,7 @@ use crate::backend::Backend;
 use crate::client::Api;
 use crate::local_store::LocalStore;
 use crate::log_filter::CommitFilter;
+use crate::paging::Pager;
 use crate::transfer;
 
 pub struct PynServer {
@@ -30,19 +31,19 @@ impl PynServer {
     /// Revision `id` of `path` on the branch, paging the oldest-first history only until a page reaches it.
     pub fn path_revision(&self, path: &str, id: u64) -> Result<Option<api::Revision>> {
         let api = &self.api;
-        let mut before: Option<String> = None;
+        let mut pager = Pager::new("history");
         loop {
             let mut query = vec![("path", path.to_string()), ("limit", "200".to_string())];
-            query.extend(before.take().map(|b| ("before", b)));
+            query.extend(pager.cursor().map(|b| ("before", b.to_string())));
             let page: api::HistoryPage = api
                 .send(api.on_branch(api.get(&api.repo_route("/history")?).query(&query)))?
                 .json()?;
             let reached = page.revisions.last().is_some_and(|r| r.id >= id);
+            let more = pager.advance(page.revisions.len(), page.next_cursor)?;
             if let Some(found) = page.revisions.into_iter().find(|r| r.id == id) {
                 return Ok(Some(found));
             }
-            before = page.next_cursor;
-            if reached || before.is_none() {
+            if reached || !more {
                 return Ok(None);
             }
         }
@@ -121,21 +122,21 @@ impl Backend for PynServer {
     fn snapshot(&self, commit: Option<&str>) -> Result<(Option<String>, Vec<api::SnapshotEntry>)> {
         let api = &self.api;
         let mut all = Vec::new();
-        let mut after: Option<String> = None;
+        let mut pager = Pager::new("snapshot");
         loop {
             let mut req = api.get(&api.repo_route("/snapshot")?);
             req = match commit {
                 Some(c) => req.query(&[("commit", c)]),
                 None => api.on_branch(req),
             };
-            if let Some(a) = &after {
+            if let Some(a) = pager.cursor() {
                 req = req.query(&[("after", a)]);
             }
             let page: api::SnapshotPage = api.send(req)?.json()?;
+            let more = pager.advance(page.entries.len(), page.next_after)?;
             all.extend(page.entries);
-            match page.next_after {
-                Some(next) => after = Some(next),
-                None => return Ok((page.commit, all)),
+            if !more {
+                return Ok((page.commit, all));
             }
         }
     }
@@ -299,16 +300,16 @@ pub fn read_at(
 /// A path's revisions, oldest first, in the history `at` contains.
 pub fn path_history_at(api: &Api, path: &str, at: Option<&str>) -> Result<Vec<api::Revision>> {
     let mut revs: Vec<api::Revision> = Vec::new();
-    let mut before: Option<String> = None;
+    let mut pager = Pager::new("history");
     loop {
         let mut query = vec![("path", path.to_string()), ("limit", "200".to_string())];
-        query.extend(before.take().map(|b| ("before", b)));
+        query.extend(pager.cursor().map(|b| ("before", b.to_string())));
         let page: api::HistoryPage = api
             .send(api.at_ref(api.get(&api.repo_route("/history")?).query(&query), at))?
             .json()?;
+        let more = pager.advance(page.revisions.len(), page.next_cursor)?;
         revs.extend(page.revisions);
-        before = page.next_cursor;
-        if before.is_none() {
+        if !more {
             return Ok(revs);
         }
     }
@@ -322,17 +323,21 @@ pub fn repo_history_at(
     at: Option<&str>,
 ) -> Result<Vec<api::Revision>> {
     let mut revs: Vec<api::Revision> = Vec::new();
-    let mut before: Option<String> = None;
+    // A filtered history is a budgeted scan: its pages may be empty while the cursor moves on.
+    let mut pager = match filter {
+        Some(_) => Pager::scan("history"),
+        None => Pager::new("history"),
+    };
     while revs.len() < limit {
         let mut query = vec![("limit", (limit - revs.len()).min(200).to_string())];
         query.extend(filter.map(|f| ("filter", f.to_string())));
-        query.extend(before.take().map(|b| ("before", b)));
+        query.extend(pager.cursor().map(|b| ("before", b.to_string())));
         let page: api::HistoryPage = api
             .send(api.at_ref(api.get(&api.repo_route("/history")?).query(&query), at))?
             .json()?;
+        let more = pager.advance(page.revisions.len(), page.next_cursor)?;
         revs.extend(page.revisions);
-        before = page.next_cursor;
-        if before.is_none() {
+        if !more {
             break;
         }
     }
@@ -375,5 +380,41 @@ mod tests {
         assert!(seen[0].contains(&pair("limit", "200")) && seen[0].contains(&pair("path", "a")));
         assert!(!seen[0].iter().any(|(k, _)| k == "before"));
         assert!(seen[1].contains(&pair("before", "2")));
+    }
+
+    #[test]
+    fn a_stalled_history_cursor_stops_with_an_error() {
+        let (api, _) = api_with(vec![page(&[], Some("1"))]);
+        let err = PynServer::new(api).path_history("a").unwrap_err();
+        assert!(err.to_string().contains("empty history page"), "{err}");
+
+        let (api, canned) = api_with(vec![page(&[1], Some("1")), page(&[2], Some("1"))]);
+        let err = path_history_at(&api, "a", None).unwrap_err();
+        assert!(
+            err.to_string().contains("repeated a history cursor"),
+            "{err}"
+        );
+        assert_eq!(canned.seen.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_filtered_history_scan_may_page_through_empty_pages() {
+        let (api, _) = api_with(vec![page(&[], Some("s1")), page(&[4], None)]);
+        let revs = repo_history_at(&api, Some("*.c"), 10, None).unwrap();
+        assert_eq!(revs.iter().map(|r| r.id).collect::<Vec<_>>(), [4]);
+
+        let (api, _) = api_with(vec![page(&[], Some("s1")), page(&[], Some("s1"))]);
+        assert!(repo_history_at(&api, Some("*.c"), 10, None).is_err());
+        let (api, _) = api_with(vec![page(&[], Some("s1"))]);
+        assert!(repo_history_at(&api, None, 10, None).is_err());
+    }
+
+    #[test]
+    fn every_listing_through_all_pages_refuses_a_stalled_cursor() {
+        let locks = |next: &str| serde_json::json!({"locks": [], "next_after": next}).to_string();
+        let (api, canned) = api_with(vec![locks("p")]);
+        let err = api.list_locks().unwrap_err();
+        assert!(err.to_string().contains("empty list page"), "{err}");
+        assert_eq!(canned.seen.lock().unwrap().len(), 1);
     }
 }
