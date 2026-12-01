@@ -1784,18 +1784,25 @@ impl RepoService {
             match children.entry((kind, name.to_string())) {
                 std::collections::btree_map::Entry::Vacant(v) => {
                     let child = RepoPath::from_stored(format!("{prefix}{name}"))?;
+                    let folder = kind == EntryKind::Folder;
                     v.insert(TreeEntry {
                         name: name.to_string(),
                         path: child,
                         kind,
                         mode: mode.into(),
                         last_change: rev,
-                        lock: if kind == EntryKind::File { lock } else { None },
+                        locked_count: folder.then(|| u64::from(lock.is_some())),
+                        lock: if folder { None } else { lock },
                     });
                 }
                 std::collections::btree_map::Entry::Occupied(mut o) => {
                     let entry = o.get_mut();
                     entry.mode = entry.mode.merge(mode);
+                    if lock.is_some()
+                        && let Some(n) = entry.locked_count.as_mut()
+                    {
+                        *n += 1;
+                    }
                     if let Some(rev) = rev
                         && entry
                             .last_change

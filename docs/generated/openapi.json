@@ -26632,6 +26632,15 @@
               }
             ]
           },
+          "locked_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Live locks at any depth under a folder, 0 when read at a tag or commit; always absent for files.",
+            "minimum": 0
+          },
           "mode": {
             "$ref": "#/components/schemas/TreeMode"
           },

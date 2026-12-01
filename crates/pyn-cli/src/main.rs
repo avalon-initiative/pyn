@@ -60,6 +60,7 @@ mod no_index;
 mod org_settings;
 mod owner_locks;
 mod packed;
+mod paging;
 mod pathspec;
 mod policy;
 mod policy_lint;
@@ -3483,13 +3484,14 @@ fn run(cli: Cli) -> Result<()> {
                     _ => Vec::new(),
                 };
             rows.truncate(limit);
-            let mut before: Option<String> = None;
+            let mut pager = paging::Pager::new("commit");
             while rows.len() < limit {
                 let page = backend.commit_page_filtered(
-                    before.as_deref(),
+                    pager.cursor(),
                     (limit - rows.len()).min(200),
                     &narrow,
                 )?;
+                let more = pager.advance(page.commits.len(), page.next_before)?;
                 for c in page.commits {
                     rows.push(vec![
                         format!(
@@ -3503,8 +3505,7 @@ fn run(cli: Cli) -> Result<()> {
                         commit_format::subject_and_body(&c.message).0,
                     ]);
                 }
-                before = page.next_before;
-                if before.is_none() {
+                if !more {
                     break;
                 }
             }
@@ -4068,16 +4069,16 @@ fn log_formatted(
     };
     commits.truncate(limit);
     let local = commits.len();
-    let mut before: Option<String> = None;
+    let mut pager = paging::Pager::new("commit");
     while commits.len() < limit {
         let page = backend.commit_page_filtered(
-            before.as_deref(),
+            pager.cursor(),
             (limit - commits.len()).min(200),
             narrow,
         )?;
+        let more = pager.advance(page.commits.len(), page.next_before)?;
         commits.extend(page.commits);
-        before = page.next_before;
-        if before.is_none() {
+        if !more {
             break;
         }
     }
@@ -4725,16 +4726,16 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
         }
         RepoCommand::Explore { limit } => {
             let mut repos: Vec<api::RepoInfo> = Vec::new();
-            let mut after: Option<String> = None;
+            let mut pager = paging::Pager::new("repository");
             while repos.len() < limit {
                 let mut query = vec![("limit", (limit - repos.len()).min(200).to_string())];
-                query.extend(after.take().map(|a| ("after", a)));
+                query.extend(pager.cursor().map(|a| ("after", a.to_string())));
                 let page: api::RepoPage = api
                     .send(api.get("/v1/explore/repos").query(&query))?
                     .json()?;
+                let more = pager.advance(page.repos.len(), page.next_after)?;
                 repos.extend(page.repos);
-                after = page.next_after;
-                if after.is_none() {
+                if !more {
                     break;
                 }
             }

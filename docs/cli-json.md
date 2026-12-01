@@ -51,7 +51,7 @@ field here means what it means there. Shapes are provisional until the first rel
 `Lock` is `{path, owner, acquired_at, expires_at}`, only `{path}` in a public repository where the caller has no role
 (the server leaves the rest out; text output shows the holder as `someone`); `MyLock` adds `name` (the repository) next to `owner`. `OwnerLock` is `{owner, name, lock: Lock}`, `owner` and `name` naming the repository. `FileEntry` is
 `{path, mode, revision, file_mode, lock}` with `mode` `shared` or `exclusive`, `revision` null when the path has none yet
-and `lock` null when unlocked. `TreeEntry` is `{name, path, kind, mode, last_change, lock}`. `AccessSessionInfo` is `{id, admin, user, reason, notes, started_at, expires_at, ended_at, state, reached: [{method, route, target, refused, count, first_at, last_at}]}`. `RepoSummary` is
+and `lock` null when unlocked. `TreeEntry` is `{name, path, kind, mode, last_change, lock, locked_count}` (`locked_count` on folders only). `AccessSessionInfo` is `{id, admin, user, reason, notes, started_at, expires_at, ended_at, state, reached: [{method, route, target, refused, count, first_at, last_at}]}`. `RepoSummary` is
 `{default_branch, branch_count, files, exclusive_files, shared_files, updated_at, locks, activity}`. `RecentActivity` is
 `{id, at, owner, name, kind, action, actor?, actor_current?, actor_public?, acting_admin?, path, detail, times?}` (see
 [Recent activity](concepts/repositories.md#recent-activity)).

@@ -2,6 +2,7 @@ use anyhow::{Context, Result, bail};
 use pyn_proto as api;
 use serde::de::DeserializeOwned;
 
+use crate::paging::Pager;
 use crate::transport::{Auth, Call, Method, Reply, Transport};
 
 /// A session with a pyn server: the transport it travels over and who and what it acts on.
@@ -108,17 +109,17 @@ impl Api {
     /// Every file the server lists, following pages.
     pub fn list_files(&self) -> Result<Vec<api::FileEntry>> {
         let mut all = Vec::new();
-        let mut after: Option<String> = None;
+        let mut pager = Pager::new("file");
         loop {
             let mut req = self.on_branch(self.get(&self.repo_route("/files")?));
-            if let Some(a) = &after {
+            if let Some(a) = pager.cursor() {
                 req = req.query(&[("after", a)]);
             }
             let page: api::FilePage = self.send(req)?.json()?;
+            let more = pager.advance(page.entries.len(), page.next_after)?;
             all.extend(page.entries);
-            match page.next_after {
-                Some(next) => after = Some(next),
-                None => return Ok(all),
+            if !more {
+                return Ok(all);
             }
         }
     }
@@ -132,17 +133,17 @@ impl Api {
         split: impl Fn(P) -> (Vec<T>, Option<String>),
     ) -> Result<Vec<T>> {
         let mut all = Vec::new();
-        let mut next: Option<String> = None;
+        let mut pager = Pager::new("list");
         loop {
             let mut call = req.clone().query(&[("limit", PAGE_MAX)]);
-            if let Some(n) = &next {
+            if let Some(n) = pager.cursor() {
                 call = call.query(&[(cursor, n)]);
             }
-            let (items, more) = split(self.send(call)?.json()?);
+            let (items, next) = split(self.send(call)?.json()?);
+            let more = pager.advance(items.len(), next)?;
             all.extend(items);
-            match more {
-                Some(n) => next = Some(n),
-                None => return Ok(all),
+            if !more {
+                return Ok(all);
             }
         }
     }

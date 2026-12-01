@@ -10,6 +10,7 @@ use pyn_proto as api;
 use serde_json::{Value, json};
 
 use crate::client::{Api, ok};
+use crate::paging::Pager;
 use crate::transport::Reply;
 
 const HOLD_SECS: &str = "25";
@@ -218,12 +219,12 @@ pub fn run(
 /// Every live lock, following pages; `None` when a page failed in a way worth retrying.
 fn list(api: &Api) -> Result<Option<BTreeMap<String, api::Lock>>> {
     let mut all = BTreeMap::new();
-    let mut after: Option<String> = None;
+    let mut pager = Pager::new("lock");
     loop {
         let mut req = api
             .get(&api.repo_route("/locks")?)
             .query(&[("limit", crate::client::PAGE_MAX)]);
-        if let Some(a) = &after {
+        if let Some(a) = pager.cursor() {
             req = req.query(&[("after", a)]);
         }
         let reply = match api.transport.send(req) {
@@ -234,10 +235,10 @@ fn list(api: &Api) -> Result<Option<BTreeMap<String, api::Lock>>> {
             return Ok(None);
         }
         let page: api::LockPage = ok(reply)?.json()?;
+        let more = pager.advance(page.locks.len(), page.next_after)?;
         all.extend(page.locks.into_iter().map(|l| (l.path.clone(), l)));
-        match page.next_after {
-            Some(next) => after = Some(next),
-            None => return Ok(Some(all)),
+        if !more {
+            return Ok(Some(all));
         }
     }
 }

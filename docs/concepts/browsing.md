@@ -48,6 +48,7 @@ is `400 invalid_request` (list a folder below it, or page through the file list 
 | `mode` | `shared` or `exclusive` from the [rules](pyn-toml.md); a folder is `mixed` unless every file under it has the same mode |
 | `last_change` | the newest revision at or under the entry (its `path` names the file); absent for a file that is locked but has no revision yet |
 | `lock` | the live lock and its holder, on files only |
+| `locked_count` | on folders only: how many live locks are held at any depth under the folder, so a client can badge it without reading the lock list; `0` when read at a tag or commit, where no locks are shown. Absent (null) on files, which carry `lock` |
 
 "Last change" is a revision: numbered per path, with author, message, time and the id of its [commit](commits.md). A folder's mode is computed from the files that exist, not from the rules alone, so an exclusive glob that matches
 nothing yet does not make a folder `mixed`.

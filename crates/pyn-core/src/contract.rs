@@ -511,9 +511,13 @@ pub async fn tree_lists_a_directory_with_last_change_mode_and_lock(store: Store)
             .unwrap();
         h.clock.advance(Duration::minutes(1));
     }
-    svc.checkout(&path("Content/m.umap"), &user("carol"), None)
-        .await
-        .unwrap();
+    for (p, by, base) in [
+        ("Content/m.umap", "carol", None),
+        ("Content/deep/n.umap", "carol", None),
+        ("Mixed/lock.bin", "bob", Some(RevisionId(1))),
+    ] {
+        svc.checkout(&path(p), &user(by), base).await.unwrap();
+    }
 
     let root = svc.tree(None).await.unwrap();
     let summary: Vec<_> = root
@@ -525,6 +529,7 @@ pub async fn tree_lists_a_directory_with_last_change_mode_and_lock(store: Store)
                 e.mode,
                 e.last_change.as_ref().map(|r| r.message.as_str()),
                 e.lock.as_ref().map(|l| l.owner.as_str()),
+                e.locked_count,
             )
         })
         .collect();
@@ -532,10 +537,10 @@ pub async fn tree_lists_a_directory_with_last_change_mode_and_lock(store: Store)
     assert_eq!(
         summary,
         [
-            ("Content", Folder, Exclusive, None, None),
-            ("Mixed", Folder, Mixed, Some("add f"), None),
-            ("Source", Folder, Shared, Some("add b"), None),
-            ("README.md", File, Shared, Some("add r"), None),
+            ("Content", Folder, Exclusive, None, None, Some(2)),
+            ("Mixed", Folder, Mixed, Some("add f"), None, Some(1)),
+            ("Source", Folder, Shared, Some("add b"), None, Some(0)),
+            ("README.md", File, Shared, Some("add r"), None, None),
         ]
     );
 
@@ -544,9 +549,13 @@ pub async fn tree_lists_a_directory_with_last_change_mode_and_lock(store: Store)
     assert_eq!(names, [("Source/deep", Folder), ("Source/a.cpp", File)]);
 
     let content = svc.tree(Some(&path("Content"))).await.unwrap();
-    assert_eq!(content.len(), 1);
-    assert_eq!(content[0].lock.as_ref().unwrap().owner, user("carol"));
-    assert!(content[0].last_change.is_none());
+    let counts: Vec<_> = content
+        .iter()
+        .map(|e| (e.name.as_str(), e.locked_count, e.lock.is_some()))
+        .collect();
+    assert_eq!(counts, [("deep", Some(1), false), ("m.umap", None, true)]);
+    assert_eq!(content[1].lock.as_ref().unwrap().owner, user("carol"));
+    assert!(content[1].last_change.is_none());
 
     let mixed = svc.tree(Some(&path("Mixed"))).await.unwrap();
     let modes: Vec<_> = mixed.iter().map(|e| (e.name.as_str(), e.mode)).collect();
