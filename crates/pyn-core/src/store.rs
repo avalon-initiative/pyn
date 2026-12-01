@@ -224,6 +224,13 @@ pub trait MetadataStore: Send + Sync {
         now: DateTime<Utc>,
     ) -> Result<Vec<(RepoId, Lock)>>;
 
+    /// The live locks in every repository `namespace` (a user or organization) owns, ordered by repository id then path.
+    async fn list_locks_in_namespace(
+        &self,
+        namespace: &UserId,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<(RepoId, Lock)>>;
+
     /// The path's newest revision on any branch: the end of its single line of history.
     async fn head_revision(&self, repo: &RepoId, path: &RepoPath) -> Result<Option<Revision>>;
 

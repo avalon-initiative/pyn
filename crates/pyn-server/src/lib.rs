@@ -55,6 +55,7 @@ mod org_api;
 mod org_settings_api;
 pub mod origin;
 mod outsiders;
+mod owner_locks_api;
 mod owner_path;
 mod pack_api;
 mod passkeys_api;
@@ -201,6 +202,8 @@ struct RepoAddress {
         profile_api::delete_org_avatar,
         profile_api::get_org_avatar,
         repo_api::my_locks,
+        owner_locks_api::owner_locks,
+        owner_locks_api::owner_force_unlock,
         activity_api::my_activity,
         admin_api::list_accounts,
         server_invitation_api::add_account,
@@ -600,6 +603,11 @@ struct RepoAddress {
         api::ProfileVisibility,
         api::PublicProfile,
         api::MyLock,
+        api::OwnerLock,
+        api::OwnerLockPage,
+        api::OwnerForceUnlockRequest,
+        api::OwnerLockRefusal,
+        api::OwnerForceUnlockResult,
         api::MyLockPage,
         api::Me,
         api::OrgInfo,

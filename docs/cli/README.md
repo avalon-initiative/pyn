@@ -274,12 +274,12 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`invite revoke`](invite.md#pyn-invite-revoke) | `pyn invite revoke <ID>` |  |
 | [`user`](user.md) | `pyn user <COMMAND>` | Add accounts to the current repository (needs manage_users). |
 | [`user add`](user.md#pyn-user-add) | `pyn user add [--role <ROLE>] [--password-stdin] <USERNAME>` | Add an account with an initial password and a role. |
-| [`locks`](locks.md) | `pyn locks [--mine \| --watch] [--after <CURSOR>] [--interval <SECONDS>]` | List live locks in the repository, or with --mine yours in every repository. |
+| [`locks`](locks.md) | `pyn locks [--mine \| --all \| --watch] [--owner <OWNER>] [--holder <HOLDER>] [--expiring[ <WITHIN>]] [OPTIONS]` | List live locks in the repository, with --mine yours in every repository, or with --all those across an owner's repositories (--repo then takes a repository name to narrow to). |
 | [`files`](files.md) | `pyn files` | List files with their mode, head revision and lock. |
 | [`ls`](ls.md) | `pyn ls [--ref <REF>] [PATH]` | List a folder of the repository (the root by default) with each entry's mode, last change and lock. |
 | [`summary`](summary.md) | `pyn summary` | Show the repository summary: counts, locks and recent activity. |
 | [`lock`](lock.md) | `pyn lock [--base <BASE> \| --keep-mine \| --take-theirs \| --renew] [PATH]...` | Take the lock on exclusive files, each on its own; with --renew, extend the leases of locks you already hold. |
-| [`unlock`](unlock.md) | `pyn unlock [--force] [--reason <REASON>] <PATHS>...` | Give up your locks without committing; with --force, remove someone else's (needs force_unlock and a reason). |
+| [`unlock`](unlock.md) | `pyn unlock [--force] [--reason <REASON>] [--all] [--owner <OWNER>] [--holder <HOLDER>] [OPTIONS] [PATHS]...` | Give up your locks without committing; with --force, remove someone else's (needs force_unlock and a reason). With --force --all, remove the locks the filters select across an owner's repositories, after confirming. |
 | [`edit`](edit.md) | `pyn edit <PATHS>...` | Make a read-only exclusive file writable for offline work, without the server and without taking a lock. |
 | [`add`](add.md) | `pyn add [--pathspec-from-file <FILE>] [--pathspec-file-nul] [-u \| -A] [-n] [-v] [-f] [-p] [OPTIONS] [PATHS]...` | Stage changes for the next commit: paths, folders or `.`. An exclusive path needs your lock only to publish. |
 | [`rm`](rm.md) | `pyn rm [-n] [-q] [--cached] [-f] [-r] [--ignore-unmatch] [--pathspec-from-file <FILE>] [OPTIONS] [PATHS]...` | Remove files from the work tree and stage the removal (`--cached` keeps the files). Exclusive paths need your lock. |

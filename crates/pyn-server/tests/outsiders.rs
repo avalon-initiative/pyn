@@ -519,6 +519,12 @@ async fn no_public_read_of_the_repository_names_the_lock_holder_to_an_outsider()
     assert!(walked > 30, "only {walked} routes walked");
     let r = call(&w.app, &w.carol, Method::GET, "/v1/me/activity", None).await;
     assert!(!r.text().contains(HOLDER), "{}", r.text());
+    for query in ["", "?holder=hank", "?older_than_minutes=0"] {
+        let uri = format!("/v1/owners/alice/locks{query}");
+        let r = call(&w.app, &w.carol, Method::GET, &uri, None).await;
+        assert_eq!(r.status, StatusCode::OK, "{uri}");
+        assert!(!r.text().contains(HOLDER), "{uri}: {}", r.text());
+    }
     let r = call(
         &w.app,
         &w.alice,

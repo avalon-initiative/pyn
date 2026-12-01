@@ -551,11 +551,12 @@ page is shorter than `limit` only when it is the last.
 | `GET /v1/repos/{owner}/{name}/branches` | `{branches, next_after}` | the default branch first, then by name; `after=<branch name>` | `filter=yours\|active\|stale` ([branches](branches.md#api)) |
 | `GET /v1/repos/{owner}/{name}/locks` | `{locks, next_after}` | live locks by path; `after=<path>` | `filter=mine` (the caller's; none signed out), `filter=expiring` (leases ending within the `lock.expiring` lead, `PYN_LOCK_EXPIRING_MINUTES`, 30 minutes by default) |
 | `GET /v1/me/locks` | `{locks, next_after}` | by repository `owner/name`, then path; `after=owner/name/path` | |
+| `GET /v1/owners/{owner}/locks` | `{locks, next_after}` | by repository `owner/name`, then path; `after=owner/name/path` | `holder`, `repo`, `older_than_minutes`, `expiring_within_minutes`, `expiring=true` ([across an owner's repositories](README.md#across-an-owners-repositories)) |
 | `GET /v1/users/{user}/starred` | `{repos, next_before}` | newest star first; `before` is opaque | |
 | `GET /v1/me/watching` | `{repos, next_before}` | most recently changed first; `before` is opaque | |
 
 Names and paths are ordered bytewise (`Zed` before `alpha`). The command line follows every page, so `pyn repo list`,
-`pyn repo forks`, `pyn repo starred`, `pyn watching`, `pyn locks` and `pyn branch` print the whole list as before.
+`pyn repo forks`, `pyn repo starred`, `pyn watching`, `pyn locks` (with `--all` too) and `pyn branch` print the whole list as before.
 
 ## API summary
 
@@ -591,6 +592,7 @@ Names and paths are ordered bytewise (`Zed` before `alpha`). The command line fo
 | `GET /v1/repos/{owner}/{name}/me` | who you are and what you may do there: your `permissions` (the role as the token narrows it) and `can_delete`, the delete rule's answer for this caller and credential |
 | `GET /v1/repos/{owner}/{name}/{tree,summary}` | [folder listing and summary](browsing.md) |
 | `/v1/repos/{owner}/{name}/{locks,files,content,checkout,release,checkin,changesets,restore,force-unlock,audit,objects,history}` | the file and lock operations |
+| `GET /v1/owners/{owner}/locks`, `POST /v1/owners/{owner}/force-unlock` | locks across an owner's repositories, filtered and paged, and their forced removal; see [across an owner's repositories](README.md#across-an-owners-repositories) |
 | `/v1/repos/{owner}/{name}/{commits,commits/{commit},snapshot}` | [commits and snapshots](commits.md) |
 | `/v1/repos/{owner}/{name}/{members,roles,invites,users,teams,base-role}` | who has access ([base role](access.md#base-role)) |
 

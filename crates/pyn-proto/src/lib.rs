@@ -14,6 +14,8 @@ mod account_deletion;
 pub use account_deletion::*;
 mod diff;
 pub use diff::*;
+mod owner_locks;
+pub use owner_locks::*;
 mod events;
 pub use events::*;
 mod pulls;

@@ -972,7 +972,7 @@ a reach the session is not listed for refuses it, so a new route is closed to se
 | Reach | An access session |
 | --- | --- |
 | `open`, `public`, `optional_sign_in` | reaches them, as the account (the account's private repositories and fields, where the route narrows by viewer) |
-| `any_credential` | reaches them, as the account: `GET /v1/me`, the repository list, `/v1/me/locks`, an organization lookup |
+| `any_credential` | reaches them, as the account: `GET /v1/me`, the repository list, `/v1/me/locks`, an organization lookup, and the [owner-wide lock list and forced release](README.md#across-an-owners-repositories), which check each repository's own grant |
 | `repo_scoped`, `public_repo_read`, `public_lfs_read` | reach them as the account's role allows: files, history, locks, check-in and restore, branches, policy and audit where the role holds the permission. Refused: `members:write` and `administration:write` (adding or changing members, invitations, teams, the base role and roles, renaming or deleting the repository, the usage breakdown), because they decide who can reach a repository afterwards or whether it exists; creating accounts and invitations in a repository is also refused (full scope) |
 | `optional_full_scope` | refused: the people directory is not for a narrower credential |
 | `full_scope`, `full_scope_pending`, `full_scope_enrolment`, `namespace`, `session` | refused. These are the account's own credentials and standing: tokens, SSH keys, [passwords](#accounts-and-signing-in), [two-factor](#two-factor-authentication) and passkeys, emails and username, [deleting the account](#deleting-an-account), creating and forking repositories and creating organizations, accepting invitations, signing out |
@@ -1185,7 +1185,7 @@ A read of a public repository skips the grant check: any caller, signed out or w
 | `contents:write` | checkin, changesets, restore, branch create, rename and delete, push, merge, object upload, chunk, missing and assemble, LFS object upload, verify and tus |
 | `locks:read` | the lock lists: `.../locks`, the lock change stream `.../locks/events`, LFS lock list and verify |
 | `locks:write` | checkout, release, LFS lock create and unlock; a checkout naming `base_commit` also needs `contents:read` (`403 forbidden` otherwise), as it reads history |
-| `locks:admin` | force-unlock |
+| `locks:admin` | force-unlock, here or through the owner-wide forced release |
 | `policy:write` | policy preview |
 | `members:read` | list roles |
 | `members:write` | list members, invitations and teams, and read the base role; add a member, an invitation or a team; remove or change them; set the base role; add a user (an invitation and a new user also need a full-scope credential, so no token reaches them) |

@@ -477,13 +477,24 @@ pub(crate) async fn annotate_held<'a>(
     viewer: &Principal,
     locks: impl Iterator<Item = &'a mut api::Lock>,
 ) -> ApiResult<()> {
-    let mut locks: Vec<_> = locks.collect();
-    if viewer.outsider {
-        locks.iter_mut().for_each(|l| l.hide_people());
-        return Ok(());
+    annotate_held_each(s, locks.map(|l| (l, viewer.outsider))).await
+}
+
+/// Like `annotate_held`, for locks of several repositories, each paired with whether the caller is an outsider there.
+pub(crate) async fn annotate_held_each<'a>(
+    s: &AppState,
+    locks: impl Iterator<Item = (&'a mut api::Lock, bool)>,
+) -> ApiResult<()> {
+    let mut shown = Vec::new();
+    for (l, outsider) in locks {
+        if outsider {
+            l.hide_people();
+        } else {
+            shown.push(l);
+        }
     }
-    let users: Vec<_> = locks.iter().map(|l| l.user()).collect();
-    for (l, who) in locks.iter_mut().zip(identities(s, &users).await?) {
+    let users: Vec<_> = shown.iter().map(|l| l.user()).collect();
+    for (l, who) in shown.into_iter().zip(identities(s, &users).await?) {
         l.set_identity(who);
     }
     Ok(())

@@ -455,6 +455,16 @@ fn table() -> Vec<Entry> {
             limits_api::owner_usage,
         ),
         get(
+            "/v1/owners/{owner}/locks",
+            Reach::AnyCredential,
+            crate::owner_locks_api::owner_locks,
+        ),
+        post(
+            "/v1/owners/{owner}/force-unlock",
+            Reach::AnyCredential,
+            crate::owner_locks_api::owner_force_unlock,
+        ),
+        get(
             "/v1/repos/{owner}/{name}/usage",
             Reach::PublicRepoRead(need(Contents, Read)),
             limits_api::repo_usage,

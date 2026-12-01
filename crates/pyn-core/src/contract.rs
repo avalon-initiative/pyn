@@ -86,6 +86,8 @@ mod lock_base;
 pub use lock_base::*;
 mod lease;
 pub use lease::*;
+mod namespace_locks;
+pub use namespace_locks::*;
 mod uploads;
 pub use uploads::*;
 mod lfs;
@@ -3701,6 +3703,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_default_branch_fork_copies_only_what_the_default_branch_reaches);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; repositories_do_not_share_locks_or_revisions);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_users_live_locks_are_listed_across_repositories);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_namespaces_live_locks_are_listed_across_its_repositories);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; deleting_a_repository_removes_only_its_own_data);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; repository_creation_stops_at_the_owners_cap);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; racing_repository_creations_cannot_exceed_the_cap);
@@ -4756,6 +4759,14 @@ impl MetadataStore for HookedMeta {
         now: chrono::DateTime<Utc>,
     ) -> crate::Result<Vec<(RepoId, crate::Lock)>> {
         self.inner.list_locks_of(owner, now).await
+    }
+
+    async fn list_locks_in_namespace(
+        &self,
+        namespace: &UserId,
+        now: chrono::DateTime<Utc>,
+    ) -> crate::Result<Vec<(RepoId, crate::Lock)>> {
+        self.inner.list_locks_in_namespace(namespace, now).await
     }
 
     async fn head_revision(

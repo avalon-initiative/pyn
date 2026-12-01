@@ -7638,6 +7638,67 @@
         "x-pyn-reach": "org_scoped:org_administration:write"
       }
     },
+    "/v1/owners/{owner}/force-unlock": {
+      "post": {
+        "tags": [
+          "owner_locks_api"
+        ],
+        "operationId": "owner_force_unlock",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "a user or organization name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnerForceUnlockRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "each selected lock in a repository where the caller holds a role, removed on its own and recorded in that repository's audit log with the reason, or refused; a refusal leaves the others removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerForceUnlockResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: no reason, no filter, or both `expiring` and `expiring_within_minutes`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "any_credential"
+      }
+    },
     "/v1/owners/{owner}/freeze": {
       "get": {
         "tags": [
@@ -7740,6 +7801,125 @@
           }
         },
         "x-pyn-reach": "full_scope_or_service:manage_limits"
+      }
+    },
+    "/v1/owners/{owner}/locks": {
+      "get": {
+        "tags": [
+          "owner_locks_api"
+        ],
+        "operationId": "owner_locks",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "a user or organization name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "holder",
+            "in": "query",
+            "description": "only locks this account holds",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "query",
+            "description": "only this repository of the owner",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "older_than_minutes",
+            "in": "query",
+            "description": "only locks held at least this many minutes",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "expiring_within_minutes",
+            "in": "query",
+            "description": "only leases ending within this many minutes",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "expiring",
+            "in": "query",
+            "description": "only leases ending within the server's lock.expiring lead (PYN_LOCK_EXPIRING_MINUTES, 30 minutes when that is 0); not with expiring_within_minutes",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "locks after this `owner/name/path`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size, default 50, max 200",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "live locks in the owner's repositories the caller can read and the credential covers; in a public repository where the caller has no role only the path, and none at all under a holder or time filter",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerLockPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a malformed `after`, or both `expiring` and `expiring_within_minutes`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "any_credential"
       }
     },
     "/v1/owners/{owner}/usage": {
@@ -21547,6 +21727,78 @@
           }
         }
       },
+      "OwnerForceUnlockRequest": {
+        "type": "object",
+        "description": "Selects the locks to remove in the owner's repositories where the caller holds a role, as the list's filters do. At\nleast one of `holder`, `repo`, `older_than_minutes`, `expiring_within_minutes` or `expiring` is required.",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "expiring": {
+            "type": "boolean",
+            "description": "Only leases ending within the server's `lock.expiring` lead; not with `expiring_within_minutes`."
+          },
+          "expiring_within_minutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Only leases ending within this many minutes.",
+            "minimum": 0
+          },
+          "holder": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only locks this account holds."
+          },
+          "older_than_minutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Only locks held at least this many minutes.",
+            "minimum": 0
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why the locks are removed; required and recorded in each repository's audit log."
+          },
+          "repo": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only this repository of the owner."
+          }
+        }
+      },
+      "OwnerForceUnlockResult": {
+        "type": "object",
+        "required": [
+          "released",
+          "refused"
+        ],
+        "properties": {
+          "refused": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OwnerLockRefusal"
+            },
+            "description": "The selected locks left in place, by repository then path; the others were still removed."
+          },
+          "released": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OwnerLock"
+            },
+            "description": "The locks removed, by repository then path, each as it was."
+          }
+        }
+      },
       "OwnerFreeze": {
         "type": "object",
         "description": "Whether an owner is frozen: every write under it is refused with `owner_frozen` while reads continue.",
@@ -21718,6 +21970,80 @@
             "$ref": "#/components/schemas/OwnerLimits"
           },
           "owner": {
+            "type": "string"
+          }
+        }
+      },
+      "OwnerLock": {
+        "type": "object",
+        "description": "A live lock in one of the owner's repositories. In a public repository where the caller has no role, `lock`\ncarries only its path.",
+        "required": [
+          "owner",
+          "name",
+          "lock"
+        ],
+        "properties": {
+          "lock": {
+            "$ref": "#/components/schemas/Lock"
+          },
+          "name": {
+            "type": "string",
+            "description": "The repository's name."
+          },
+          "owner": {
+            "type": "string",
+            "description": "The repository's owner."
+          }
+        }
+      },
+      "OwnerLockPage": {
+        "type": "object",
+        "required": [
+          "locks",
+          "next_after"
+        ],
+        "properties": {
+          "locks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OwnerLock"
+            },
+            "description": "Ordered by repository (`owner/name`), then path."
+          },
+          "next_after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `after` to fetch the next page; null on the last page."
+          }
+        }
+      },
+      "OwnerLockRefusal": {
+        "type": "object",
+        "description": "A selected lock left in place.",
+        "required": [
+          "owner",
+          "name",
+          "path",
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "`forbidden` (no `force_unlock` in that repository, or a token without `locks` admin) or `not_locked` (released\nor lapsed before it was reached)."
+          },
+          "message": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "path": {
             "type": "string"
           }
         }

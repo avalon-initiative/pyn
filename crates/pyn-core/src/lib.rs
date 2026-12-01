@@ -177,7 +177,8 @@ pub use repo_policy::{
     Standing, SubjectKind,
 };
 pub use repositories::{
-    CodeFacts, DEFAULT_BRANCH_STALE_DAYS, DEFAULT_LOCK_EXPIRING_MINUTES, Repositories, StarState,
+    CodeFacts, DEFAULT_BRANCH_STALE_DAYS, DEFAULT_LOCK_EXPIRING_MINUTES, ExpiringWithin,
+    ForcedReleases, OwnerLock, OwnerLockFilter, OwnerLockRefusal, Repositories, StarState,
 };
 pub use rules::{Mode, PathFilter, PathMatch, RuleEntry, Rules};
 pub use service::{

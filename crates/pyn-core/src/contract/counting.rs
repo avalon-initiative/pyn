@@ -195,6 +195,15 @@ impl MetadataStore for CountingStore {
         self.inner.list_locks_of(owner, now).await
     }
 
+    async fn list_locks_in_namespace(
+        &self,
+        namespace: &UserId,
+        now: chrono::DateTime<Utc>,
+    ) -> crate::Result<Vec<(RepoId, crate::Lock)>> {
+        self.count();
+        self.inner.list_locks_in_namespace(namespace, now).await
+    }
+
     async fn head_revision(
         &self,
         repo: &RepoId,

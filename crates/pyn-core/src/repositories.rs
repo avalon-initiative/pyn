@@ -29,6 +29,10 @@ use crate::webhook::OutboxEvent;
 mod activity;
 mod forks;
 mod icon;
+mod owner_locks;
+pub use owner_locks::{
+    ExpiringWithin, ForcedReleases, OwnerLock, OwnerLockFilter, OwnerLockRefusal,
+};
 mod stars;
 pub use stars::{StarState, StarredPage};
 mod visible;
@@ -286,9 +290,13 @@ impl Repositories {
         chrono::Duration::days(i64::from(self.branch_stale_days))
     }
 
-    /// How long before a lease ends a lock counts as expiring.
+    /// How long before a lease ends a lock counts as expiring: the `lock.expiring` lead, or its default when warnings are off.
     pub fn lock_expiring_lead(&self) -> chrono::Duration {
-        self.expiring_lead
+        if self.expiring_lead > chrono::Duration::zero() {
+            self.expiring_lead
+        } else {
+            chrono::Duration::minutes(i64::from(DEFAULT_LOCK_EXPIRING_MINUTES))
+        }
     }
 
     /// Admits one more upload by `user`, or `UploadsBusy`; hold the permit until the upload ends.
