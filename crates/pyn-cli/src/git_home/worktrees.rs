@@ -188,7 +188,7 @@ fn absolute(cwd: &Path, p: &str) -> PathBuf {
         }
     }
     match out.file_name().map(ToOwned::to_owned) {
-        Some(name) => match out.parent().map(std::fs::canonicalize) {
+        Some(name) => match out.parent().map(pyn_git::canonicalize) {
             Some(Ok(parent)) => parent.join(name),
             _ => out,
         },
@@ -308,7 +308,7 @@ fn trees(git: &GitHome, expire: i64) -> Result<Vec<Tree>> {
 
 fn find<'a>(all: &'a [Tree], cwd: &Path, spec: &str) -> Result<&'a Tree> {
     let abs = absolute(cwd, spec);
-    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let canon = |p: &Path| pyn_git::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let want = canon(&abs);
     if let Some(t) = all.iter().find(|t| canon(&t.path) == want) {
         return Ok(t);

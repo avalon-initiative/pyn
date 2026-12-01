@@ -17,7 +17,7 @@ fn clone(env: &Env, extra: &[&str]) -> PathBuf {
     args.extend_from_slice(extra);
     args.extend_from_slice(&[&source, ws.to_str().unwrap()]);
     env.ok(&env.dir("home"), "alice", &args);
-    ws.canonicalize().unwrap()
+    pyn_git::canonicalize(&ws).unwrap()
 }
 
 fn write(ws: &Path, path: &str, text: &str) {

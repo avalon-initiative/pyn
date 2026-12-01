@@ -455,7 +455,7 @@ detect_os() {
       say "host: macOS. Hosting a server natively is not supported here (macOS has no systemd)."
       say "Offered: Docker deployments if 'docker compose' works (Docker Desktop), and the pyn command on Apple silicon."
       ;;
-    MINGW* | MSYS* | CYGWIN*) die "Windows shells ($kernel) are not supported; use WSL2 with Ubuntu, or a Linux host" ;;
+    MINGW* | MSYS* | CYGWIN*) die "Windows shells ($kernel) are not supported; use WSL2 with Ubuntu, or a Linux host (the pyn command alone has a Windows download, pyn-cli-<tag>-windows-x86_64.zip)" ;;
     *) die "$kernel is not supported; releases cover Linux (x86_64, arm64) and macOS (arm64, the pyn command only)" ;;
   esac
 }

@@ -23,7 +23,7 @@ fn a_workspace_tracks_what_you_cloned_and_handles_locks_and_commits() {
         &["clone", &env.source(REPO), ws.to_str().unwrap()],
     );
     assert!(out.contains("cloned 2 files"), "{out}");
-    let ws = ws.canonicalize().unwrap();
+    let ws = pyn_git::canonicalize(&ws).unwrap();
     assert_eq!(
         std::fs::read_to_string(ws.join("Source/a.cpp")).unwrap(),
         "int a;"
@@ -109,7 +109,7 @@ fn update_brings_in_newer_files_but_never_overwrites_local_edits() {
         "alice",
         &["clone", &env.source(REPO), ws.to_str().unwrap()],
     );
-    let ws = ws.canonicalize().unwrap();
+    let ws = pyn_git::canonicalize(&ws).unwrap();
 
     env.seed("bob", "Source/a.cpp", "a two", Some(1));
     env.seed("bob", "Source/b.cpp", "b two", Some(1));
@@ -171,7 +171,7 @@ fn locking_an_unmodified_file_that_is_behind_brings_it_up_to_date() {
         "alice",
         &["clone", &env.source(REPO), ws.to_str().unwrap()],
     );
-    let ws = ws.canonicalize().unwrap();
+    let ws = pyn_git::canonicalize(&ws).unwrap();
 
     env.ok(&ws, "alice", &["update", "--revision", "HEAD~1"]);
     env.ok(&ws, "alice", &["lock", "Content/m.umap"]);
@@ -211,7 +211,7 @@ fn ignore_rules_and_settings_work_per_workspace_and_per_user() {
         "alice",
         &["clone", &env.source(REPO), ws.to_str().unwrap()],
     );
-    let ws = ws.canonicalize().unwrap();
+    let ws = pyn_git::canonicalize(&ws).unwrap();
 
     std::fs::write(ws.join(".pyn/ignore"), "# build output\n*.log\nbuild/\n").unwrap();
     std::fs::create_dir_all(ws.join("build")).unwrap();
@@ -271,7 +271,7 @@ fn commit_takes_several_paths_as_one_atomic_commit() {
         "alice",
         &["clone", &env.source(REPO), ws.to_str().unwrap()],
     );
-    let ws = ws.canonicalize().unwrap();
+    let ws = pyn_git::canonicalize(&ws).unwrap();
 
     std::fs::write(ws.join("Source/a.cpp"), "int a = 1;").unwrap();
     std::fs::write(ws.join("Source/b.cpp"), "int b = 1;").unwrap();

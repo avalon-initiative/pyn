@@ -11,8 +11,8 @@ refused, and both keep working on the text files around it. It runs a server on 
 command against it, with a small sample project made on the way. For a real installation (TLS, backups, upgrades), continue with
 [Getting started](getting-started.md) and [Deployment](deployment.md).
 
-You need Docker with the Compose plugin, `curl`, and `openssl`. The `pyn` command is released for Linux (x86_64 and arm64) and
-macOS on Apple silicon; there is no Windows build yet, so on Windows use WSL2 with Ubuntu.
+You need Docker with the Compose plugin, `curl`, and `openssl`. The `pyn` command is released for Linux (x86_64 and arm64),
+macOS on Apple silicon and Windows (x86_64); on Windows the server needs WSL2 with Ubuntu.
 
 The two people are called `ana` and `ben` here; use any names. Both can be on the same computer: Ben gets a second terminal
 with a configuration folder of his own.
@@ -48,7 +48,7 @@ the two version independently (see [compatibility](deployment/compose.md#compati
 ## 2. Install the `pyn` command
 
 Download the CLI archive for the computer from the [releases page](https://github.com/avalon-initiative/pyn/releases)
-(`pyn-cli-<tag>-linux-x86_64.tar.gz`, `linux-arm64`, or `macos-arm64`), check it against the published checksum, unpack it and put
+(`pyn-cli-<tag>-linux-x86_64.tar.gz`, `linux-arm64`, `macos-arm64`, or `pyn-cli-<tag>-windows-x86_64.zip`), check it against the published checksum, unpack it and put
 `pyn` on the `PATH`. [Getting started](getting-started.md#6-install-the-pyn-command) has the exact commands.
 
 ## 3. Sign in and choose what is exclusive

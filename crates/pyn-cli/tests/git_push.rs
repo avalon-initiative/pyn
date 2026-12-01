@@ -45,7 +45,7 @@ impl Twin {
     /// Empty bare remotes; `populate` pushes the seed's branches and tags into them first.
     fn new((format, via): (&str, Via), populate: bool) -> Self {
         let tmp = tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         let seed = root.join("seed");
         sample_work(&seed, format);
         let names = ["git", "pyn"];

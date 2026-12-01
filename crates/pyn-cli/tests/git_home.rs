@@ -731,7 +731,7 @@ fn files_and_ls_list_the_index_and_head() {
 #[test]
 fn an_empty_repository_has_no_log_or_show_but_a_status() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
+    let root = pyn_git::canonicalize(tmp.path()).unwrap();
     fs::create_dir_all(root.join(".git/objects")).unwrap();
     fs::create_dir_all(root.join(".git/refs/heads")).unwrap();
     fs::write(root.join(".git/HEAD"), "ref: refs/heads/trunk\n").unwrap();

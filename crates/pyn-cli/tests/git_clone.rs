@@ -34,7 +34,7 @@ struct Rig {
 impl Rig {
     fn new(format: &str, via: Via) -> Self {
         let tmp = tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         let bare = sample_bare(&root, format);
         Self::around(tmp, root, bare, via)
     }
@@ -42,7 +42,7 @@ impl Rig {
     /// A remote that has no refs at all.
     fn empty(format: &str, via: Via) -> Self {
         let tmp = tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         let bare = root.join("served.git");
         init(&bare, format, true);
         run(&bare, &["symbolic-ref", "HEAD", "refs/heads/trunk"]);

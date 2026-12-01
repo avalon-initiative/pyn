@@ -5,7 +5,7 @@ use chrono::{DateTime, Local, NaiveDateTime, Offset, TimeZone, Utc};
 const FORMAT: &str = "%b %d %Y %H:%M";
 const EMBEDDED: &str = "%Y-%m-%d %H:%M:%S%.f UTC";
 
-/// A UTC instant as `Mon DD YYYY HH:MM` in the local timezone (`TZ` is honoured).
+/// A UTC instant as `Mon DD YYYY HH:MM` in the local timezone (`TZ` is honoured on Unix).
 pub fn local(t: DateTime<Utc>) -> String {
     format_in(t, &Local)
 }

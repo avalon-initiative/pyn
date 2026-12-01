@@ -79,7 +79,7 @@ pub(super) fn fall_back(git: &GitHome, patch: &[u8], subject: &str) -> Result<Ou
         match std::fs::read(&file) {
             Err(_) => println!("D\t{name}"),
             Ok(bytes) if bytes != git.repo.blob(&entry.id)? => println!("M\t{name}"),
-            Ok(_) if exec_bit(&file) != (entry.mode == FileMode::Executable) => {
+            Ok(_) if cfg!(unix) && exec_bit(&file) != (entry.mode == FileMode::Executable) => {
                 println!("M\t{name}")
             }
             Ok(_) => {}
@@ -153,6 +153,6 @@ pub(super) fn fall_back(git: &GitHome, patch: &[u8], subject: &str) -> Result<Ou
 }
 
 fn exec_bit(file: &std::path::Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(file).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+    std::fs::metadata(file)
+        .is_ok_and(|m| pyn_gitwork::worktree_mode(&m) == Some(FileMode::Executable))
 }

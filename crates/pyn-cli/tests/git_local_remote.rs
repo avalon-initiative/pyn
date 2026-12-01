@@ -37,7 +37,7 @@ impl Twin {
     /// Twin remotes holding `sample_work`; `bare` says whether they are bare or checked out on `main`.
     fn new(format: &str, bare: bool) -> Self {
         let tmp = tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         let seed = root.join("seed");
         sample_work(&seed, format);
         let names = ["git", "pyn"];

@@ -52,7 +52,7 @@ fn setup() -> (Env, PathBuf) {
         "alice",
         &["clone", &env.source(REPO), ws.to_str().unwrap()],
     );
-    (env, ws.canonicalize().unwrap())
+    (env, pyn_git::canonicalize(&ws).unwrap())
 }
 
 fn subjects(env: &Env, ws: &Path, args: &[&str]) -> String {

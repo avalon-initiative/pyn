@@ -338,17 +338,11 @@ fn write_index(git: &GitHome, head: &ObjectId) -> Result<usize> {
             if same {
                 stat_fields(&mut e, &meta);
             }
-            #[cfg(unix)]
-            if !meta.file_type().is_symlink() {
-                use std::os::unix::fs::PermissionsExt;
-                let mode = meta.permissions().mode();
-                if mode & 0o200 == 0 {
-                    let mut perms = meta.permissions();
-                    perms.set_mode(mode | 0o200);
-                    if std::fs::set_permissions(&file, perms).is_ok() {
-                        writable += 1;
-                    }
-                }
+            if !meta.file_type().is_symlink()
+                && meta.permissions().readonly()
+                && crate::workspace::set_read_only(&file, false).is_ok()
+            {
+                writable += 1;
             }
         }
         index.entries.push(e);

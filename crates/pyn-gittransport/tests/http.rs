@@ -203,7 +203,10 @@ fn the_store_helper_remembers_prompts_and_erases_rejections() {
     );
     let url = format!("{}/served.git", server.url);
     let file = r.tmp.path().join("creds");
-    let config = format!("[credential]\n\thelper = store --file {}\n", file.display());
+    let config = format!(
+        "[credential]\n\thelper = store --file {}\n",
+        file.display().to_string().replace('\\', "/")
+    );
 
     let (prompt, asked) = Scripted::new(&["alice", "right"]);
     assert_eq!(
@@ -213,6 +216,7 @@ fn the_store_helper_remembers_prompts_and_erases_rejections() {
     assert_eq!(asked.lock().unwrap().len(), 2);
     let stored = std::fs::read_to_string(&file).unwrap();
     assert_eq!(stored, format!("http://alice:right@{}\n", &server.url[7..]));
+    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(
@@ -258,6 +262,8 @@ fn a_shell_helper_and_username_config_supply_the_credential() {
     assert!(list(&url, config, r.env(), None).is_ok());
 }
 
+// The askpass program is a `/bin/sh` script.
+#[cfg(unix)]
 #[test]
 fn askpass_supplies_credentials_when_nothing_else_does() {
     use std::os::unix::fs::PermissionsExt;

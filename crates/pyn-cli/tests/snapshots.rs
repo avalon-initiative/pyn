@@ -20,7 +20,7 @@ fn clone_at(env: &common::Env, name: &str, args: &[&str]) -> std::path::PathBuf 
     all.push(&src);
     all.push(ws.to_str().unwrap());
     env.ok(&env.dir("home"), "alice", &all);
-    ws.canonicalize().unwrap()
+    pyn_git::canonicalize(&ws).unwrap()
 }
 
 #[test]
@@ -117,7 +117,7 @@ fn status_and_update_at_a_commit_move_the_workspace_both_ways() {
         "alice",
         &["clone", &env.source(REPO), ws.to_str().unwrap()],
     );
-    let ws = ws.canonicalize().unwrap();
+    let ws = pyn_git::canonicalize(&ws).unwrap();
 
     let first = common::cell_rows(&env.ok(&ws, "alice", &["log", "--commits"]))
         .pop()
@@ -158,7 +158,7 @@ fn diff_of_the_workspace_is_a_git_shaped_unified_diff() {
         "alice",
         &["clone", &env.source(REPO), ws.to_str().unwrap()],
     );
-    let ws = ws.canonicalize().unwrap();
+    let ws = pyn_git::canonicalize(&ws).unwrap();
     assert_eq!(env.ok(&ws, "alice", &["diff"]), "");
 
     std::fs::write(ws.join("Source/a.txt"), "one\nTWO\nthree\nfour\n").unwrap();
@@ -205,7 +205,7 @@ fn diff_exit_codes_follow_git() {
         "alice",
         &["clone", &env.source(REPO), ws.to_str().unwrap()],
     );
-    let ws = ws.canonicalize().unwrap();
+    let ws = pyn_git::canonicalize(&ws).unwrap();
 
     let same = env.run(&ws, "alice", &["diff", "--exit-code"]);
     assert_eq!(same.status.code(), Some(0));
@@ -329,7 +329,7 @@ fn diff_against_a_commit_compares_the_workspace_and_reports_binary_files() {
             ws.to_str().unwrap(),
         ],
     );
-    let ws = ws.canonicalize().unwrap();
+    let ws = pyn_git::canonicalize(&ws).unwrap();
     let out = env.ok(&ws, "alice", &["diff", "HEAD~2"]);
     assert!(
         out.contains("-2\n+two\n") || out.contains("-one\n"),

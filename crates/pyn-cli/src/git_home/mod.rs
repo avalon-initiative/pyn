@@ -235,7 +235,7 @@ pub(crate) fn user_dirs() -> (Option<PathBuf>, Option<PathBuf>) {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
     };
-    (dir("HOME"), dir("XDG_CONFIG_HOME"))
+    (crate::platform::home_dir(), dir("XDG_CONFIG_HOME"))
 }
 
 /// The conversion settings (`core.autocrlf`, `core.eol`) and the global attributes file that apply to a file outside

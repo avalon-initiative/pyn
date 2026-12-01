@@ -27,7 +27,7 @@ fn lines(prefix: &str, n: usize) -> String {
 impl Fixture {
     fn new(format: &'static str) -> Self {
         let tmp = tempdir().unwrap();
-        let repo = tmp.path().canonicalize().unwrap().join("repo");
+        let repo = pyn_git::canonicalize(tmp.path()).unwrap().join("repo");
         init(&repo, format, false);
         let f = Self {
             _tmp: tmp,
@@ -897,7 +897,7 @@ fn no_index_tree(root: &Path) {
 fn no_index_outside_a_repository_matches_git() {
     let f = Fixture::new("sha1");
     let tmp = tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap().join("plain");
+    let root = pyn_git::canonicalize(tmp.path()).unwrap().join("plain");
     fs::create_dir_all(&root).unwrap();
     no_index_tree(&root);
     let cases: &[&[&str]] = &[

@@ -14,7 +14,7 @@ pub const POLICY: &str = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"
 
 fn server_binary() -> PathBuf {
     let pyn = Path::new(env!("CARGO_BIN_EXE_pyn"));
-    let path = pyn.with_file_name("pyn-server");
+    let path = pyn.with_file_name(format!("pyn-server{}", std::env::consts::EXE_SUFFIX));
     static BUILD: Once = Once::new();
     // `make test` builds the workspace, server included; a build here would be a second feature set of it.
     BUILD.call_once(|| {
@@ -91,7 +91,7 @@ impl Server {
     pub fn dir(&self, name: &str) -> PathBuf {
         let p = self.tmp.path().join(name);
         std::fs::create_dir_all(&p).unwrap();
-        p.canonicalize().unwrap()
+        pyn_git::canonicalize(&p).unwrap()
     }
 
     pub fn run_with(&self, cwd: &Path, user: &str, args: &[&str], input: Option<&str>) -> Output {

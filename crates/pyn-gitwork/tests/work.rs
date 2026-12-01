@@ -13,9 +13,10 @@
 )]
 
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::{Path, PathBuf};
-use std::time::{Duration, UNIX_EPOCH};
+use std::path::PathBuf;
+use std::time::UNIX_EPOCH;
 
 use pyn_git::{Index, IndexEntry, Repository, Timestamp};
 use pyn_gitwork::{Kind, Pathspec, Repo};
@@ -34,7 +35,7 @@ struct Fx {
 impl Fx {
     fn new(algorithm: Algorithm) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         let git = root.join(".git");
         for d in ["objects", "refs/heads", "refs/tags"] {
             fs::create_dir_all(git.join(d)).unwrap();
@@ -139,9 +140,10 @@ impl Fx {
         let meta = fs::metadata(self.root.join(path)).unwrap();
         let mut e = IndexEntry::new(path, 0o100644, self.blob(text));
         e.size = meta.len() as u32;
+        let mtime = meta.modified().unwrap().duration_since(UNIX_EPOCH).unwrap();
         e.mtime = Timestamp {
-            seconds: meta.mtime() as u32,
-            nanos: meta.mtime_nsec() as u32,
+            seconds: mtime.as_secs() as u32,
+            nanos: mtime.subsec_nanos(),
         };
         e
     }
@@ -165,12 +167,15 @@ impl Fx {
     }
 }
 
-fn set_mtime(path: &Path, seconds: u64) {
+#[cfg(unix)]
+fn set_mtime(path: &std::path::Path, seconds: u64) {
     let f = fs::OpenOptions::new().write(true).open(path).unwrap();
-    f.set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+    f.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(seconds))
         .unwrap();
 }
 
+// Windows has no ctime, inode or owner to match, so status always hashes there.
+#[cfg(unix)]
 #[test]
 fn a_matching_stat_is_trusted_unless_the_entry_is_racy() {
     for algorithm in ALGORITHMS {
@@ -222,6 +227,8 @@ fn unchanged_content_with_a_new_stat_is_clean() {
     assert_eq!(fx.unstaged(), []);
 }
 
+// Symbolic links and the executable bit are Unix file system features.
+#[cfg(unix)]
 #[test]
 fn file_types_modes_and_flags_are_compared_as_git_does() {
     let fx = Fx::new(Algorithm::Sha1);
@@ -289,6 +296,8 @@ fn file_types_modes_and_flags_are_compared_as_git_does() {
     );
 }
 
+// Symbolic links and the executable bit are Unix file system features.
+#[cfg(unix)]
 #[test]
 fn the_executable_bit_matters_only_with_core_filemode() {
     let fx = Fx::new(Algorithm::Sha1);
@@ -421,6 +430,8 @@ fn core_ignorecase_folds_the_pattern_match() {
     assert!(!fx.status().iter().any(|r| r.0 == "readme"));
 }
 
+// Symbolic links and the executable bit are Unix file system features.
+#[cfg(unix)]
 #[test]
 fn a_symlinked_gitignore_is_not_followed() {
     let fx = Fx::new(Algorithm::Sha1);

@@ -28,7 +28,7 @@ fn text(lines: &[&str]) -> Vec<u8> {
 impl Fixture {
     fn new(format: &'static str) -> Self {
         let tmp = tempdir().unwrap();
-        let repo = tmp.path().canonicalize().unwrap().join("repo");
+        let repo = pyn_git::canonicalize(tmp.path()).unwrap().join("repo");
         init(&repo, format, false);
         Self {
             _tmp: tmp,

@@ -49,7 +49,7 @@ fn seeded() -> (Env, PathBuf) {
             ws.to_str().unwrap(),
         ],
     );
-    (env, ws.canonicalize().unwrap())
+    (env, pyn_git::canonicalize(&ws).unwrap())
 }
 
 fn read(ws: &Path, path: &str) -> String {
@@ -413,7 +413,7 @@ fn a_published_branch_can_be_fetched_by_another_clone_and_deleted_again() {
             other.to_str().unwrap(),
         ],
     );
-    let other = other.canonicalize().unwrap();
+    let other = pyn_git::canonicalize(&other).unwrap();
     env.ok(&other, "alice", &["switch", "shared"]);
     assert_eq!(read(&other, "Source/a.cpp"), "from one");
     env.ok(&ws, "alice", &["push", "--delete", "shared"]);

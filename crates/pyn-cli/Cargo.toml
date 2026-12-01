@@ -39,6 +39,10 @@ sha2 = "0.11.0"
 tempfile = "3.27.0"
 toml = "1.1.7"
 
+# Turns on ANSI colour in a Windows console; already built for clap.
+[target.'cfg(windows)'.dependencies]
+anstyle-query = "1.1.5"
+
 [lints]
 workspace = true
 

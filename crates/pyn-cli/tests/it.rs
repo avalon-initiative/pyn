@@ -12,18 +12,24 @@
     reason = "integration tests are outside the runtime panic lints (docs/ci.md)"
 )]
 
+#[cfg(unix)]
 #[path = "common/behavior.rs"]
 mod behavior;
 mod common;
+#[cfg(unix)]
 #[path = "common/oracle.rs"]
 mod oracle;
+#[cfg(unix)]
 mod patchfix;
-use pyn_testkit::{gitsrv, lfssrv, lockssrv, script};
+use pyn_testkit::{gitsrv, lfssrv};
+#[cfg(unix)]
+use pyn_testkit::{lockssrv, script};
 
 mod account;
 mod account_deletion;
 mod activity;
 mod admin;
+#[cfg(unix)]
 mod behavior_comparator;
 mod branches;
 mod cleartext_warning;
@@ -32,107 +38,204 @@ mod closed_pipe;
 mod commit_email;
 mod commit_format_server;
 mod commit_stage_flags;
+// The git-home suite runs real git, shell scripts and Unix file modes, so it is Unix only.
+#[cfg(unix)]
 mod config_git_home;
+#[cfg(unix)]
 mod convert_home;
+#[cfg(unix)]
 mod convert_to_pyn;
 mod e2e;
 mod e2e_day_one;
 mod e2e_second;
+// Driven by `/bin/sh` editor scripts.
+#[cfg(unix)]
 mod editor_setting;
 mod exclusive_behind;
 mod exclusive_refusals;
 mod filemodes;
 mod freeze;
+#[cfg(unix)]
 mod git_abbrev;
+#[cfg(unix)]
 mod git_add_interactive;
+#[cfg(unix)]
 mod git_am;
+#[cfg(unix)]
 mod git_apply;
+#[cfg(unix)]
 mod git_apply_shapes;
+#[cfg(unix)]
 mod git_attributes;
+#[cfg(unix)]
 mod git_bare;
+#[cfg(unix)]
 mod git_bisect;
+#[cfg(unix)]
 mod git_blame;
+#[cfg(unix)]
 mod git_branch_flags;
+#[cfg(unix)]
 mod git_branch_track;
+#[cfg(unix)]
 mod git_bundle;
+#[cfg(unix)]
 mod git_check_attr;
+#[cfg(unix)]
 mod git_checkout_guess;
+#[cfg(unix)]
 mod git_cherry_pick;
+#[cfg(unix)]
 mod git_clean;
+#[cfg(unix)]
 mod git_clone;
+#[cfg(unix)]
 mod git_commit_flags;
+#[cfg(unix)]
 mod git_compat;
+#[cfg(unix)]
 mod git_config_flags;
+#[cfg(unix)]
 mod git_conflict_refine;
+#[cfg(unix)]
 mod git_detached;
+#[cfg(unix)]
 mod git_diff_attributes;
+#[cfg(unix)]
 mod git_diff_flags;
+#[cfg(unix)]
 mod git_diff_options;
+#[cfg(unix)]
 mod git_diff_unmerged_patch;
+#[cfg(unix)]
 mod git_exit_status;
+#[cfg(unix)]
 mod git_fetch;
+#[cfg(unix)]
 mod git_filters;
+#[cfg(unix)]
 mod git_fixtures_archives;
+#[cfg(unix)]
 mod git_format_patch;
+#[cfg(unix)]
 mod git_format_patch_binary;
+#[cfg(unix)]
 mod git_grep;
+#[cfg(unix)]
 mod git_home;
+#[cfg(unix)]
 mod git_home_server;
+#[cfg(unix)]
 mod git_hooks;
+#[cfg(unix)]
 mod git_init_git;
+#[cfg(unix)]
 mod git_lfs;
+#[cfg(unix)]
 mod git_lfs_client;
+#[cfg(unix)]
 mod git_lfs_commands;
+#[cfg(unix)]
 mod git_lfs_locks;
+#[cfg(unix)]
 mod git_lfs_remote;
+#[cfg(unix)]
 mod git_lfs_tus;
+#[cfg(unix)]
 mod git_local_remote;
+#[cfg(unix)]
 mod git_log;
+#[cfg(unix)]
 mod git_ls_remote;
+#[cfg(unix)]
 mod git_mailmap;
+#[cfg(unix)]
 mod git_merge_attributes;
+#[cfg(unix)]
 mod git_merge_diff;
+#[cfg(unix)]
 mod git_merge_flags;
+#[cfg(unix)]
 mod git_merge_renames;
+#[cfg(unix)]
 mod git_merge_squash;
+#[cfg(unix)]
 mod git_merge_stat;
+#[cfg(unix)]
 mod git_merge_strategies;
+#[cfg(unix)]
 mod git_partial;
+#[cfg(unix)]
 mod git_patch;
+#[cfg(unix)]
 mod git_pathspec;
+#[cfg(unix)]
 mod git_plumbing;
+#[cfg(unix)]
 mod git_pull;
+#[cfg(unix)]
 mod git_push;
+#[cfg(unix)]
 mod git_rebase;
+#[cfg(unix)]
 mod git_reflog;
+#[cfg(unix)]
 mod git_remote;
+#[cfg(unix)]
 mod git_remote_matrix;
+#[cfg(unix)]
 mod git_remote_query;
+#[cfg(unix)]
 mod git_renames;
+#[cfg(unix)]
 mod git_renormalize;
+#[cfg(unix)]
 mod git_replay_renames;
+#[cfg(unix)]
 mod git_replay_strategies;
+#[cfg(unix)]
 mod git_reset;
+#[cfg(unix)]
 mod git_restore_sides;
+#[cfg(unix)]
 mod git_revert;
+#[cfg(unix)]
 mod git_revision_forms;
+#[cfg(unix)]
 mod git_rm_mv;
+#[cfg(unix)]
 mod git_roundtrip;
+#[cfg(unix)]
 mod git_shallow;
+#[cfg(unix)]
 mod git_signing;
+#[cfg(unix)]
 mod git_sparse;
+#[cfg(unix)]
 mod git_sparse_replay;
+#[cfg(unix)]
 mod git_staging;
+#[cfg(unix)]
 mod git_stash;
+#[cfg(unix)]
 mod git_status_short;
+#[cfg(unix)]
 mod git_storage;
+#[cfg(unix)]
 mod git_submodule_lifecycle;
+#[cfg(unix)]
 mod git_submodules;
+#[cfg(unix)]
 mod git_tag_flags;
+#[cfg(unix)]
 mod git_unsafe_paths;
+#[cfg(unix)]
 mod git_verify_signatures;
+#[cfg(unix)]
 mod git_worktree;
+#[cfg(unix)]
 mod git_writes;
+#[cfg(unix)]
 mod git_writes_edges;
 mod init_pyn;
 mod keys;
@@ -144,6 +247,8 @@ mod local_commit;
 mod local_log;
 mod local_pick;
 mod local_read;
+// Driven by `/bin/sh` editor scripts.
+#[cfg(unix)]
 mod local_rebase;
 mod local_revert;
 mod local_store;

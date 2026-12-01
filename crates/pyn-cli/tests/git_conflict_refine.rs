@@ -58,7 +58,7 @@ fn check(versions: [&str; 3], what: &str) {
     for format in FORMATS {
         for style in ["merge", "diff3", "zdiff3"] {
             let tmp = tempdir().unwrap();
-            let root = tmp.path().canonicalize().unwrap();
+            let root = pyn_git::canonicalize(tmp.path()).unwrap();
             let (oracle, ours) = (root.join("oracle"), root.join("ours"));
             setup(&oracle, format, style, versions);
             setup(&ours, format, style, versions);

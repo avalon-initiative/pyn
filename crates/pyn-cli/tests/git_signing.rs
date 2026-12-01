@@ -59,7 +59,7 @@ fn script(root: &Path, name: &str, body: &str) -> PathBuf {
 impl Pair {
     fn new(format: &str, signer_body: &str, config: &[(&str, &str)]) -> Self {
         let tmp = tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         fs::create_dir_all(root.join("home")).unwrap();
         let signer = script(&root, "signer", signer_body);
         let (oracle, ours) = (root.join("oracle"), root.join("ours"));

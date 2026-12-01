@@ -829,7 +829,7 @@ fn hooks_switched_off_are_not_run_and_one_warning_names_them() {
 #[test]
 fn an_empty_repository_can_branch_and_switch_but_not_stash_or_tag() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
+    let root = pyn_git::canonicalize(tmp.path()).unwrap();
     fs::create_dir_all(root.join(".git/objects")).unwrap();
     fs::create_dir_all(root.join(".git/refs/heads")).unwrap();
     fs::write(root.join(".git/HEAD"), "ref: refs/heads/trunk\n").unwrap();

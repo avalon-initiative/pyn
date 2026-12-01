@@ -21,7 +21,7 @@ struct World {
 impl World {
     fn new(format: &'static str) -> Self {
         let tmp = tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         fs::create_dir_all(root.join("home")).unwrap();
         let deep = root.join("deep");
         init(&deep, format, false);

@@ -24,7 +24,7 @@ struct Pair {
 impl Pair {
     fn new(format: &str, config: &str) -> Self {
         let tmp = tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         let (oracle, ours) = (root.join("oracle"), root.join("ours"));
         for repo in [&oracle, &ours] {
             init(repo, format, false);

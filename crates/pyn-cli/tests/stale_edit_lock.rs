@@ -20,7 +20,7 @@ fn edited_behind(extra: &[&str]) -> (Env, PathBuf) {
     args.extend(extra);
     args.extend([source.as_str(), ws.to_str().unwrap()]);
     env.ok(&env.dir("home"), "alice", &args);
-    let ws = ws.canonicalize().unwrap();
+    let ws = pyn_git::canonicalize(&ws).unwrap();
     env.seed("bob", MAP, "map two", Some(1));
     env.ok(&ws, "alice", &["edit", MAP]);
     std::fs::write(ws.join(MAP), "map mine").unwrap();
@@ -172,7 +172,7 @@ fn taking_theirs_on_the_policy_file_sets_the_edit_aside_under_local_only() {
         "alice",
         &["clone", &env.source(REPO), ws.to_str().unwrap()],
     );
-    let ws = ws.canonicalize().unwrap();
+    let ws = pyn_git::canonicalize(&ws).unwrap();
     let files = json(&env.ok(&ws, "alice", &["files", "--json"]));
     let base = files["files"]
         .as_array()
@@ -245,7 +245,7 @@ fn update_and_pull_bring_exclusive_files_to_the_head_while_someone_holds_the_loc
             "alice",
             &["clone", &env.source(REPO), ws.to_str().unwrap()],
         );
-        ws.canonicalize().unwrap()
+        pyn_git::canonicalize(&ws).unwrap()
     };
     let (a, b) = (clone("a"), clone("b"));
     env.seed("bob", MAP, "map two", Some(1));

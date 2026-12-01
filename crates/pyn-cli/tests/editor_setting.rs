@@ -35,7 +35,7 @@ fn workspace() -> (Env, PathBuf, String) {
             ws.to_str().unwrap(),
         ],
     );
-    let ws = ws.canonicalize().unwrap();
+    let ws = pyn_git::canonicalize(&ws).unwrap();
     let ed = script(&env.dir("scripts"));
     (env, ws, ed)
 }

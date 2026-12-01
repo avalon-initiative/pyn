@@ -26,7 +26,7 @@ impl Rig {
 
     fn with_config(extra: &str) -> Self {
         let tmp = tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         let home = root.join("home");
         fs::create_dir_all(&home).unwrap();
         fs::write(

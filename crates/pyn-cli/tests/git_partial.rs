@@ -57,7 +57,7 @@ impl Rig {
     /// Three commits on `main` touching blobs of several sizes in nested directories, and `feature` with one more.
     fn new(format: &str, via: Via, allow_filter: bool) -> Self {
         let tmp = tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         let work = root.join("seed");
         init(&work, format, false);
         write(&work, "small.txt", b"small\n");

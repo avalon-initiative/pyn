@@ -61,7 +61,7 @@ impl Rig {
     /// and `joined`, which merges two more (`topic`, from the second commit) into `feature`.
     fn new(format: &str, via: Via) -> Self {
         let tmp = tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         let work = root.join("seed");
         init(&work, format, false);
         for i in 1..=6 {

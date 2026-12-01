@@ -57,7 +57,7 @@ fn commit_checks_several_paths_in_as_one_commit() {
         "alice",
         &["clone", &env.source(common::REPO), ws.to_str().unwrap()],
     );
-    let ws = ws.canonicalize().unwrap();
+    let ws = pyn_git::canonicalize(&ws).unwrap();
     std::fs::write(ws.join("Source/a.cpp"), "two").unwrap();
     std::fs::write(ws.join("Source/b.cpp"), "b").unwrap();
     env.ok(&ws, "alice", &["commit", "Source/a.cpp", "-m", "edit"]);

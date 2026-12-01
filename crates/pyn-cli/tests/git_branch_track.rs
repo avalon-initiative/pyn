@@ -75,7 +75,7 @@ impl World {
     fn new(topic_on: &[&str]) -> Self {
         let key: Vec<String> = topic_on.iter().map(|s| s.to_string()).collect();
         let tmp = tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         {
             let mut built = BUILT.lock().unwrap_or_else(|e| e.into_inner());
             if built.is_empty() {
@@ -83,11 +83,11 @@ impl World {
             }
             if !built.iter().any(|(k, _)| *k == key) {
                 let template = tempdir().unwrap();
-                Self::build(&template.path().canonicalize().unwrap(), topic_on);
+                Self::build(&pyn_git::canonicalize(template.path()).unwrap(), topic_on);
                 built.push((key.clone(), template));
             }
             let (_, template) = built.iter().find(|(k, _)| *k == key).unwrap();
-            copy_tree(&template.path().canonicalize().unwrap(), &root);
+            copy_tree(&pyn_git::canonicalize(template.path()).unwrap(), &root);
         }
         Self {
             _tmp: tmp,

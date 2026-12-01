@@ -111,7 +111,7 @@ fn pair(setup: impl Fn(&Pair)) -> Pair {
 
 fn pair_in(format: &str, setup: impl Fn(&Pair)) -> Pair {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
+    let root = pyn_git::canonicalize(tmp.path()).unwrap();
     let p = Pair {
         home: root.join("home"),
         git: root.join("git"),

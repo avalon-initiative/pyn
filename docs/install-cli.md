@@ -1,15 +1,15 @@
 ---
 title: "Install the pyn command"
-description: "Install, check, update and remove the pyn command on Linux and macOS, and point it at a PYN server."
+description: "Install, check, update and remove the pyn command on Linux, macOS and Windows, and point it at a PYN server."
 audience: user
 ---
 
 # Install the `pyn` command
 
 The `pyn` command is how you work with a **PYN** server from a terminal: clone, lock, commit and push. It runs on Linux
-(x86_64 and arm64) and on macOS with Apple silicon. Windows is coming
-([#1440](https://github.com/avalon-initiative/pyn/issues/1440)) as a zip with a checksum that you unzip and add to your
-`PATH`; until then, install the Linux build inside WSL2 with Ubuntu and follow the Linux steps there. There is no build for Intel Macs yet. The files themselves are listed on
+(x86_64 and arm64), on macOS with Apple silicon and on Windows (x86_64; see [Windows](#windows)). The Windows zip ships
+from the first release that includes it; with an older release, install the Linux build inside WSL2 with Ubuntu. There is
+no build for Intel Macs yet. The files themselves are listed on
 [Downloads](downloads.md#the-pyn-command).
 
 ## With the installer
@@ -55,6 +55,35 @@ To read the script before running it, download
 On macOS, a file downloaded with a browser is marked as coming from the internet, and the first run may be blocked. Remove
 the mark with `xattr -d com.apple.quarantine /usr/local/bin/pyn`, or download with `curl -fLO` instead, which does not set it.
 
+## Windows
+
+There is no installer for Windows; install the zip by hand in PowerShell.
+
+1. From the [latest release](https://github.com/avalon-initiative/pyn/releases/latest), download `SHA256SUMS` and
+   `pyn-cli-<tag>-windows-x86_64.zip` (it holds `pyn.exe` and the `LICENSE`).
+2. Check the download: the hash must equal the zip's line in `SHA256SUMS` (case does not matter):
+
+   ```powershell
+   (Get-FileHash pyn-cli-<tag>-windows-x86_64.zip -Algorithm SHA256).Hash
+   Select-String windows-x86_64.zip SHA256SUMS
+   ```
+
+3. Unzip it to a folder of its own and add that folder to your user `PATH`:
+
+   ```powershell
+   Expand-Archive pyn-cli-<tag>-windows-x86_64.zip "$env:LOCALAPPDATA\Programs"
+   Rename-Item "$env:LOCALAPPDATA\Programs\pyn-cli-<tag>-windows-x86_64" pyn
+   $dir = "$env:LOCALAPPDATA\Programs\pyn"
+   [Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$dir", "User")
+   ```
+
+   Or add the folder in System Properties, Environment Variables, under your user's `Path`. Avoid `setx PATH`, which cuts
+   a long `PATH` short. Open a new terminal so it sees the change.
+
+`pyn` keeps its settings and sign-ins in `%APPDATA%\pyn` (`config.toml` and `credentials.toml`) instead of
+`~/.config/pyn`. To update, replace `pyn.exe` in that folder; to remove it, delete the folder, its `PATH` entry and,
+optionally, `%APPDATA%\pyn`.
+
 ## Check it
 
 ```bash
@@ -73,12 +102,13 @@ pyn login <your user name>
 ```
 
 The address is the one the server's administrator gave you; the web app's address works too, because it forwards the
-API. `pyn config set --global` writes your user settings file, `~/.config/pyn/config.toml` (`PYN_CLI_CONFIG` names
+API. `pyn config set --global` writes your user settings file, `~/.config/pyn/config.toml` (`%APPDATA%\pyn\config.toml`
+on Windows; `PYN_CLI_CONFIG` names
 another; see [the user configuration file](concepts/workspace.md#the-user-configuration-file)). `pyn config init` asks for
 the settings instead, and the first command that needs a server offers to when nothing is set.
 
 [`pyn login`](cli/login.md) asks for your password and keeps a session for that server in
-`~/.config/pyn/credentials.toml`, readable only by you ([accounts and signing in](concepts/access/accounts.md#accounts-and-signing-in)).
+`~/.config/pyn/credentials.toml` (`%APPDATA%\pyn\credentials.toml` on Windows), readable only by you ([accounts and signing in](concepts/access/accounts.md#accounts-and-signing-in)).
 For scripts and CI, set `PYN_TOKEN` to a token instead ([a token for CI](guides/token-for-ci.md)), and `PYN_SERVER` or
 `--server` to use a different server for one command. `pyn whoami` shows who you are signed in as.
 
@@ -102,6 +132,8 @@ pyn logout                      # ends the session on the server and forgets it
 rm "$(command -v pyn)"
 rm -r ~/.config/pyn             # optional: your settings and saved sign-ins
 ```
+
+On Windows, see [Windows](#windows).
 
 Workspaces you cloned are ordinary folders; delete them like any other.
 

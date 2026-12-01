@@ -41,7 +41,7 @@ struct Rig {
 impl Rig {
     fn new() -> Self {
         let tmp = tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         let bare = sample_bare(&root, "sha1");
         let home = root.join("home");
         fs::create_dir_all(&home).unwrap();

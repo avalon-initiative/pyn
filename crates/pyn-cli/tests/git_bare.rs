@@ -32,7 +32,7 @@ fn out_of(o: std::process::Output) -> Out {
 impl Rig {
     fn new() -> Self {
         let tmp = tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         let home = root.join("home");
         fs::create_dir_all(&home).unwrap();
         fs::write(

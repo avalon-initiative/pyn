@@ -41,7 +41,7 @@ impl Twin {
     }
 
     fn root(&self, tool: &str) -> PathBuf {
-        let root = fs::canonicalize(self.tmp.path()).unwrap().join(tool);
+        let root = pyn_git::canonicalize(self.tmp.path()).unwrap().join(tool);
         fs::create_dir_all(&root).unwrap();
         root
     }

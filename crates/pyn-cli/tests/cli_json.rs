@@ -78,7 +78,7 @@ fn status_lists_changed_files_with_state_tokens_and_counts() {
         "alice",
         &["clone", &env.source(REPO), ws.to_str().unwrap()],
     );
-    let ws = ws.canonicalize().unwrap();
+    let ws = pyn_git::canonicalize(&ws).unwrap();
     std::fs::write(ws.join("Source/a.cpp"), "edited").unwrap();
     env.ok(&ws, "alice", &["lock", "Content/m.umap"]);
 
@@ -118,7 +118,7 @@ fn clone(env: &common::Env, name: &str, extra: &[&str]) -> std::path::PathBuf {
     args.extend(extra);
     args.extend([source.as_str(), ws.to_str().unwrap()]);
     env.ok(&env.dir("home"), "alice", &args);
-    ws.canonicalize().unwrap()
+    pyn_git::canonicalize(&ws).unwrap()
 }
 
 fn commit_local(env: &common::Env, ws: &std::path::Path, path: &str, text: &str, message: &str) {

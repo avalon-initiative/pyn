@@ -86,7 +86,7 @@ fn dir_env(c: &mut Command, root: &Path) {
 impl Pair {
     fn new(format: &str, setup: &[&Step]) -> Self {
         let tmp = tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         fs::create_dir_all(root.join("home")).unwrap();
         let (oracle, ours) = (root.join("oracle"), root.join("ours"));
         for dir in [&oracle, &ours] {
@@ -895,7 +895,7 @@ fn reuse_message_takes_the_message_and_the_author() {
 #[test]
 fn quiet_prints_nothing_and_commits_all_the_same() {
     let tmp = tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
+    let root = pyn_git::canonicalize(tmp.path()).unwrap();
     fs::create_dir_all(root.join("home")).unwrap();
     let dir = root.join("repo");
     init(&dir, "sha1", false);

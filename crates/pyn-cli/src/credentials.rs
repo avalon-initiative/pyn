@@ -24,7 +24,7 @@ struct File {
 
 const FILE_NAME: &str = "credentials.toml";
 
-/// `$PYN_CONFIG_DIR`, else `$XDG_CONFIG_HOME/pyn`, else `~/.config/pyn`.
+/// `$PYN_CONFIG_DIR`, else `$XDG_CONFIG_HOME/pyn`, else `%APPDATA%\pyn` on Windows, else `~/.config/pyn`.
 pub fn dir() -> Result<PathBuf> {
     if let Ok(dir) = std::env::var("PYN_CONFIG_DIR") {
         return Ok(dir.into());
@@ -32,9 +32,14 @@ pub fn dir() -> Result<PathBuf> {
     if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
         return Ok(PathBuf::from(xdg).join("pyn"));
     }
-    let home = std::env::var("HOME")
+    if cfg!(windows)
+        && let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty())
+    {
+        return Ok(PathBuf::from(appdata).join("pyn"));
+    }
+    let home = crate::platform::home_dir()
         .context("cannot find a configuration directory: set HOME or PYN_CONFIG_DIR")?;
-    Ok(PathBuf::from(home).join(".config").join("pyn"))
+    Ok(home.join(".config").join("pyn"))
 }
 
 /// A missing file is empty; an unreadable or corrupt one is an error so a save cannot overwrite it.
@@ -97,7 +102,8 @@ fn write_private(dir: &Path, path: &Path, text: &str) -> Result<()> {
             .with_context(|| format!("writing {}", tmp.display()))?;
         file.write_all(text.as_bytes())?;
         file.sync_all()?;
-        std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))
+        crate::platform::replace_file(&tmp, path)
+            .with_context(|| format!("replacing {}", path.display()))
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);

@@ -746,8 +746,8 @@ fn ignore_list(
             continue;
         }
         let path = match file.strip_prefix("~/") {
-            Some(rest) => std::env::var_os("HOME")
-                .map(|h| Path::new(&h).join(rest))
+            Some(rest) => crate::platform::home_dir()
+                .map(|h| h.join(rest))
                 .unwrap_or_else(|| cwd.join(&file)),
             None => cwd.join(&file),
         };
@@ -1071,8 +1071,7 @@ fn work_tree_commit(
                 bail!("unsupported file type {}", read_from.display());
             };
             let data = if mode == FileMode::Symlink {
-                use std::os::unix::ffi::OsStringExt;
-                std::fs::read_link(&read_from)?.into_os_string().into_vec()
+                super::stage::link_target(&read_from)?
             } else {
                 std::fs::read(&read_from)?
             };

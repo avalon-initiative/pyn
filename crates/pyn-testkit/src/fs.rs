@@ -2,7 +2,6 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 /// Copies the tree at `from` to `to`: symbolic links stay links, and every file becomes owner-writable, since
@@ -19,21 +18,53 @@ pub fn copy_dir_renaming(from: &Path, to: &Path, rename: &dyn Fn(&OsStr) -> OsSt
         let target = to.join(rename(&entry.file_name()));
         let kind = entry.file_type().unwrap();
         if kind.is_symlink() {
-            std::os::unix::fs::symlink(fs::read_link(entry.path()).unwrap(), &target).unwrap();
+            link(&fs::read_link(entry.path()).unwrap(), &target);
         } else if kind.is_dir() {
             copy_dir_renaming(&entry.path(), &target, rename);
         } else {
             fs::copy(entry.path(), &target).unwrap();
-            let mut perms = fs::metadata(&target).unwrap().permissions();
-            perms.set_mode(perms.mode() | 0o600);
-            fs::set_permissions(&target, perms).unwrap();
+            make_writable(&target);
         }
     }
 }
 
-#[cfg(test)]
+#[cfg(unix)]
+fn link(original: &Path, target: &Path) {
+    std::os::unix::fs::symlink(original, target).unwrap();
+}
+
+/// Without the right to make links, Windows gets a copy of what the link points at.
+#[cfg(windows)]
+fn link(original: &Path, target: &Path) {
+    let dir = target.parent().unwrap_or(Path::new("."));
+    if std::os::windows::fs::symlink_file(original, target).is_err() {
+        fs::copy(dir.join(original), target).unwrap();
+    }
+}
+
+#[cfg(unix)]
+fn make_writable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let mut perms = fs::metadata(path).unwrap().permissions();
+    perms.set_mode(perms.mode() | 0o600);
+    fs::set_permissions(path, perms).unwrap();
+}
+
+#[cfg(windows)]
+fn make_writable(path: &Path) {
+    let mut perms = fs::metadata(path).unwrap().permissions();
+    #[expect(
+        clippy::permissions_set_readonly_false,
+        reason = "Windows has no world-writable bits"
+    )]
+    perms.set_readonly(false);
+    fs::set_permissions(path, perms).unwrap();
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn copies_files_links_and_directories_writable() {

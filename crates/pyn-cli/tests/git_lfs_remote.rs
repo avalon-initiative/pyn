@@ -25,7 +25,7 @@ struct Repo {
 impl Repo {
     fn new() -> Self {
         let tmp = tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         let dir = root.join("w");
         init(&dir, "sha1", false);
         run(&dir, &["config", "user.name", "t"]);

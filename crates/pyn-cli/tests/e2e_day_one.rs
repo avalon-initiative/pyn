@@ -112,8 +112,7 @@ fn write(ws: &Path, path: &str, text: &str) {
     let file = ws.join(path);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     if file.exists() {
-        std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o644))
-            .unwrap();
+        common::make_writable(&file);
     }
     std::fs::write(file, text).unwrap();
 }

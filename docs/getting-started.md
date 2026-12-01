@@ -108,7 +108,7 @@ tightened to mode 600, and one you do not own is only changed if you agree.
 | Ubuntu or Debian (as root, or with `sudo`) | Everything; missing packages, Docker and PostgreSQL can be installed for you |
 | Other Linux | Everything when the tools are already there; missing tools are reported, never installed |
 | macOS | Docker deployments if `docker compose` works (install Docker Desktop yourself first) and the `pyn` command on Apple silicon (no Intel build yet). Hosting natively is not supported: macOS has no systemd |
-| Windows shells, BSD, anything else | Refused, with the reason; use WSL2 with Ubuntu, or a Linux host |
+| Windows shells, BSD, anything else | Refused, with the reason; use WSL2 with Ubuntu, or a Linux host. The `pyn` command itself has a Windows download (step 6) |
 
 The menus only offer what the host supports, and flags are checked the same way (`--method native` on macOS stops with the
 reason). Then go to
@@ -268,7 +268,8 @@ Check the server any time with `curl http://localhost:8080/healthz`.
 
 [Install the `pyn` command](install-cli.md) has every way to do it, updates and removal; in short:
 on the release page, download the CLI archive for your computer (`pyn-cli-<tag>-linux-x86_64.tar.gz`,
-`pyn-cli-<tag>-linux-arm64.tar.gz` or, for macOS on Apple silicon, `pyn-cli-<tag>-macos-arm64.tar.gz`), check it and
+`pyn-cli-<tag>-linux-arm64.tar.gz`, for macOS on Apple silicon `pyn-cli-<tag>-macos-arm64.tar.gz`, or for Windows
+`pyn-cli-<tag>-windows-x86_64.zip`), check it and
 put `pyn` on your `PATH`. (The `pyn-server-` archives are only for running the server without Docker.)
 
 ```bash
@@ -278,7 +279,9 @@ sudo install pyn-cli-*/pyn /usr/local/bin/pyn          # or any folder on your P
 pyn --version
 ```
 
-There are no Windows builds yet ([#1440](https://github.com/avalon-initiative/pyn/issues/1440)); on Windows, use WSL2. Every file a release publishes is on [Downloads](downloads.md).
+On Windows (x86_64), compare `Get-FileHash pyn-cli-<tag>-windows-x86_64.zip` in PowerShell with the file's line in
+`SHA256SUMS`, unzip it and add the folder holding `pyn.exe` to your `PATH` ([details](install-cli.md#windows)). The server
+itself does not run on Windows. Every file a release publishes is on [Downloads](downloads.md).
 
 ## 7. Connect and try it
 

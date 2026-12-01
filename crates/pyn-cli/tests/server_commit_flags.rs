@@ -14,7 +14,7 @@ fn clone_with(env: &Env, name: &str, extra: &[&str]) -> PathBuf {
     args.extend(extra);
     args.extend([source.as_str(), ws.to_str().unwrap()]);
     env.ok(&env.dir("home"), "alice", &args);
-    ws.canonicalize().unwrap()
+    pyn_git::canonicalize(&ws).unwrap()
 }
 
 fn git(ws: &Path, args: &[&str]) -> String {
@@ -114,11 +114,7 @@ fn a_message_file_works_without_the_local_store() {
 #[test]
 fn an_exclusive_path_commits_offline_with_a_message_file_and_names_the_holder() {
     let (env, ws) = seeded(&["--local-store"]);
-    std::fs::set_permissions(
-        ws.join("Content/m.umap"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o644),
-    )
-    .unwrap();
+    common::make_writable(&ws.join("Content/m.umap"));
     std::fs::write(ws.join("Content/m.umap"), "edited").unwrap();
     std::fs::write(ws.join("msg.txt"), "x\n").unwrap();
     env.ok(&ws, "bob", &["lock", "Content/m.umap"]);
@@ -308,11 +304,7 @@ fn author_and_date_survive_a_push_and_show_in_log_and_show() {
 #[test]
 fn an_exclusive_path_with_a_foreign_author_commits_offline_and_is_pushed_under_the_lock() {
     let (env, ws) = seeded(&["--local-store"]);
-    std::fs::set_permissions(
-        ws.join("Content/m.umap"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o644),
-    )
-    .unwrap();
+    common::make_writable(&ws.join("Content/m.umap"));
     std::fs::write(ws.join("Content/m.umap"), "edited").unwrap();
     env.ok(
         &ws,

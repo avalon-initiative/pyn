@@ -111,7 +111,7 @@ impl Pair {
     /// `main` with c1, c2, c3, a `side` branch at c2, and an `origin` remote with tracking refs.
     fn build(format: &str) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         let env = Env {
             home: root.join("home"),
         };

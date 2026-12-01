@@ -12,8 +12,6 @@ use axum::extract::State;
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::Response;
 
-use crate::script;
-
 pub const FORMATS: [&str; 2] = ["sha1", "sha256"];
 
 /// The fixed author and committer that twin tests give both git and pyn.
@@ -154,6 +152,7 @@ pub fn program(name: impl AsRef<Path>) -> PathBuf {
 }
 
 /// A script that acts as the ssh client: it logs what it was given, ignores the host and runs the remote command here.
+#[cfg(unix)]
 pub fn ssh_shim(dir: &Path, strip_protocol: bool) -> PathBuf {
     let script = dir.join(if strip_protocol { "ssh-v0" } else { "ssh-shim" });
     let log = dir.join("ssh.log");
@@ -179,7 +178,7 @@ exec sh -c "$cmd"
             ""
         }
     );
-    script::write_script(&script, &body);
+    crate::script::write_script(&script, &body);
     script
 }
 

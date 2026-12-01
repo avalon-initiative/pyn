@@ -469,6 +469,8 @@ mod tests {
         assert_eq!(transport("h:p", &env, "").variant(), Variant::Ssh);
     }
 
+    // Windows finds ssh in its system folders whatever `PATH` says.
+    #[cfg(unix)]
     #[test]
     fn a_missing_client_is_actionable() {
         let env = Env::default().with("PATH", "/nonexistent");

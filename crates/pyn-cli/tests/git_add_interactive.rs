@@ -115,7 +115,7 @@ fn numbered(edits: &[(usize, &str)]) -> String {
 /// Two copies of a repository holding `f`, `g`, `h`, `far`, `foo`, `bin` and `sub/{s,t}`.
 fn pair(format: &str, setup: impl Fn(&Pair)) -> Pair {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
+    let root = pyn_git::canonicalize(tmp.path()).unwrap();
     let p = Pair {
         home: root.join("home"),
         git: root.join("git"),

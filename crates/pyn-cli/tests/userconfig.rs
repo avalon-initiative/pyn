@@ -14,6 +14,10 @@ fn pyn(env: &common::Env, vars: &[(&str, &str)], args: &[&str]) -> Output {
         .env_clear()
         .env("PYN_USER", "alice")
         .stdin(Stdio::null());
+    // Winsock fails to start without it.
+    if let Some(root) = std::env::var_os("SYSTEMROOT") {
+        cmd.env("SYSTEMROOT", root);
+    }
     for (k, v) in vars {
         cmd.env(k, v);
     }

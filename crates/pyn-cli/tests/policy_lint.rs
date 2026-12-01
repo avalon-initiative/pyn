@@ -27,7 +27,7 @@ fn write(dir: &Path, name: &str, text: &str) {
 
 fn repo() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
     let tmp = tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
+    let root = pyn_git::canonicalize(tmp.path()).unwrap();
     let dir = root.join("w");
     let home = root.join("home");
     fs::create_dir_all(&home).unwrap();

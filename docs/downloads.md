@@ -1,6 +1,6 @@
 ---
 title: "Downloads"
-description: "Where to get PYN: the pyn command for Linux and macOS, the server as a binary or container image, the web app image, and how to check a download."
+description: "Where to get PYN: the pyn command for Linux, macOS and Windows, the server as a binary or container image, the web app image, and how to check a download."
 audience: user
 ---
 
@@ -12,7 +12,7 @@ Everything **PYN** publishes is on the [latest release](https://github.com/avalo
 
 ## Pick the file
 
-Every archive name carries the release tag, `<name>-<tag>-<os>-<arch>.tar.gz` (for example
+Every archive name carries the release tag, `<name>-<tag>-<os>-<arch>.tar.gz` (`.zip` for Windows; for example
 `pyn-cli-v0.3.1-alpha-linux-x86_64.tar.gz`), so there is no fixed link to the newest archive: open the
 [latest release](https://github.com/avalon-initiative/pyn/releases/latest), expand **Assets** and pick the file for your
 computer. A link to an exact file of a known release is
@@ -32,9 +32,11 @@ The command-line client. You need it on every computer that works with a **PYN**
 | Linux, arm64 | `pyn-cli-<tag>-linux-arm64.tar.gz` |
 | macOS, Apple silicon | `pyn-cli-<tag>-macos-arm64.tar.gz` |
 | macOS, Intel | No build yet |
-| Windows | Coming ([#1440](https://github.com/avalon-initiative/pyn/issues/1440)) as a zip with a checksum: unzip it and add the folder to `PATH`. Today, use WSL2 with Ubuntu and the Linux x86_64 build |
+| Windows, x86_64 | `pyn-cli-<tag>-windows-x86_64.zip` |
 
-Each archive holds one folder, `pyn-cli-<tag>-<os>-<arch>/`, with the `pyn` binary and the `LICENSE`.
+Each archive holds one folder, `pyn-cli-<tag>-<os>-<arch>/`, with the `pyn` binary (`pyn.exe` on Windows) and the
+`LICENSE`. The Windows zip ships from the first release that includes it; an older release has no Windows asset, so use
+WSL2 with Ubuntu and the Linux x86_64 build there.
 [Install the `pyn` command](install-cli.md) covers installing, updating and removing it and pointing it at a server.
 
 ## The server
@@ -86,7 +88,14 @@ sha256sum --check --ignore-missing SHA256SUMS           # Linux
 shasum -a 256 --check --ignore-missing SHA256SUMS       # macOS
 ```
 
-Each archive you downloaded should print `OK`. A `FAILED` line means the file is damaged or not the one the release
+On Windows, in PowerShell, compare the hash with the zip's line in `SHA256SUMS` (the comparison ignores case):
+
+```powershell
+(Get-FileHash pyn-cli-<tag>-windows-x86_64.zip -Algorithm SHA256).Hash
+Select-String windows-x86_64.zip SHA256SUMS
+```
+
+Each archive you downloaded should print `OK` (on Windows, the two hashes must be the same). A `FAILED` line means the file is damaged or not the one the release
 published: delete it and download it again. The container images are addressed by digest in the registry, so `docker pull`
 checks them itself.
 
@@ -94,7 +103,8 @@ checks them itself.
 
 [`scripts/install.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/install.sh) downloads the archive for
 your computer from the release you choose (the latest by default), checks it against that release's `SHA256SUMS` and
-stops with nothing installed on a mismatch. With `--shape cli` it installs only the `pyn` command:
+stops with nothing installed on a mismatch. It is a Linux and macOS script; on Windows, install by hand
+([Windows](install-cli.md#windows)). With `--shape cli` it installs only the `pyn` command:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/avalon-initiative/pyn/main/scripts/install.sh | bash -s -- --shape cli

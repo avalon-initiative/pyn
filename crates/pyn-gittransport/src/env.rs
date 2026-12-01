@@ -40,6 +40,17 @@ impl Env {
         self.get(key).filter(|v| !v.is_empty())
     }
 
+    /// `HOME`, else `USERPROFILE` on Windows, as git looks for it.
+    pub fn home(&self) -> Option<&str> {
+        self.non_empty("HOME").or_else(|| {
+            if cfg!(windows) {
+                self.non_empty("USERPROFILE")
+            } else {
+                None
+            }
+        })
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (&OsStr, &OsStr)> {
         self.vars
             .iter()
@@ -53,12 +64,16 @@ impl Env {
         c
     }
 
-    /// The first directory on `PATH` that holds an executable file called `name`.
+    /// The first directory on `PATH` that holds an executable file called `name` (`name.exe` on Windows).
     pub fn find_program(&self, name: &str) -> Option<std::path::PathBuf> {
-        self.get("PATH")?
-            .split(':')
-            .filter(|d| !d.is_empty())
-            .map(|d| std::path::Path::new(d).join(name))
+        let name = if cfg!(windows) && std::path::Path::new(name).extension().is_none() {
+            format!("{name}.exe")
+        } else {
+            name.to_owned()
+        };
+        std::env::split_paths(self.get("PATH")?)
+            .filter(|d| !d.as_os_str().is_empty())
+            .map(|d| d.join(&name))
             .find(|p| is_executable(p))
     }
 }

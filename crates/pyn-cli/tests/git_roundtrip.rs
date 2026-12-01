@@ -35,7 +35,7 @@ type Step = (&'static str, fn(&Rig, Tool));
 impl Rig {
     fn new(format: &'static str) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         let (dir, home) = (root.join("repo"), root.join("home"));
         fs::create_dir_all(&dir).unwrap();
         fs::create_dir_all(&home).unwrap();

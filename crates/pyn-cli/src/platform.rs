@@ -1,0 +1,85 @@
+//! What differs between Unix and Windows for the CLI: the console, the home directory and replacing a file in place.
+
+use std::path::{Path, PathBuf};
+
+/// Lets a Windows console show the ANSI colour sequences the CLI writes; a no-op elsewhere.
+pub fn enable_colour() {
+    #[cfg(windows)]
+    let _ = anstyle_query::windows::enable_ansi_colors();
+}
+
+/// `HOME`, else `USERPROFILE` on Windows, as git looks for it.
+pub fn home_dir() -> Option<PathBuf> {
+    let var = |name| {
+        std::env::var_os(name)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    var("HOME").or_else(|| {
+        if cfg!(windows) {
+            var("USERPROFILE")
+        } else {
+            None
+        }
+    })
+}
+
+/// Renames `from` over `to`.
+#[cfg(not(windows))]
+pub fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::rename(from, to)
+}
+
+/// Renames `from` over `to`. Windows refuses to replace a read-only file, and for a moment one that a virus scanner or
+/// indexer holds open, so a refused rename clears the attribute and is retried.
+#[cfg(windows)]
+pub fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    const ACCESS_DENIED: i32 = 5;
+    const SHARING_VIOLATION: i32 = 32;
+    const LOCK_VIOLATION: i32 = 33;
+    let mut wait = std::time::Duration::from_millis(25);
+    for _ in 0..6 {
+        match std::fs::rename(from, to) {
+            Err(e)
+                if matches!(
+                    e.raw_os_error(),
+                    Some(ACCESS_DENIED | SHARING_VIOLATION | LOCK_VIOLATION)
+                ) =>
+            {
+                if let Ok(meta) = std::fs::symlink_metadata(to)
+                    && meta.is_file()
+                    && meta.permissions().readonly()
+                {
+                    let mut perms = meta.permissions();
+                    #[expect(
+                        clippy::permissions_set_readonly_false,
+                        reason = "Windows has no world-writable bits"
+                    )]
+                    perms.set_readonly(false);
+                    let _ = std::fs::set_permissions(to, perms);
+                }
+                std::thread::sleep(wait);
+                wait *= 2;
+            }
+            other => return other,
+        }
+    }
+    std::fs::rename(from, to)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_read_only_file_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("new"), dir.path().join("old"));
+        std::fs::write(&from, "new").unwrap();
+        std::fs::write(&to, "old").unwrap();
+        crate::workspace::set_read_only(&to, true).unwrap();
+        replace_file(&from, &to).unwrap();
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "new");
+        assert!(!from.exists());
+    }
+}

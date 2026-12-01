@@ -104,7 +104,7 @@ struct Pair {
 /// a link, a binary file and a file whose mode differs; `clean.txt` merges cleanly.
 fn conflicted(format: &str) -> Pair {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
+    let root = pyn_git::canonicalize(tmp.path()).unwrap();
     let env = Env {
         home: root.join("home"),
     };

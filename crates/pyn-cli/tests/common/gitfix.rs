@@ -6,7 +6,6 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::OnceLock;
@@ -90,7 +89,7 @@ impl Repo {
     /// The clean merge repository (`fixtures/git/merge`): branches that merge cleanly, conflict and fast-forward.
     pub fn merge(format: &'static str) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         let (main, home) = (root.join("main"), root.join("home"));
         fs::create_dir_all(&home).unwrap();
         fs::write(
@@ -114,7 +113,7 @@ impl Repo {
 
     pub fn new(format: &'static str) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         let (main, linked, home) = (root.join("main"), root.join("linked"), root.join("home"));
         fs::create_dir_all(&home).unwrap();
         fs::write(
@@ -199,14 +198,35 @@ impl Repo {
     }
 }
 
+#[cfg(unix)]
+fn mode_bits(meta: &fs::Metadata) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode()
+}
+
+/// Windows has only the read-only attribute: shown as the Unix bits it stands for.
+#[cfg(windows)]
+fn mode_bits(meta: &fs::Metadata) -> u32 {
+    match (meta.is_dir(), meta.permissions().readonly()) {
+        (true, _) => 0o40755,
+        (false, true) => 0o100444,
+        (false, false) => 0o100644,
+    }
+}
+
 /// Every file and folder under `dir` with its bytes (or link target) and permission bits.
 pub fn snapshot(dir: &Path) -> BTreeMap<String, String> {
     fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, String>) {
         for entry in fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
-            let rel = path.strip_prefix(root).unwrap().display().to_string();
+            let rel = path
+                .strip_prefix(root)
+                .unwrap()
+                .display()
+                .to_string()
+                .replace('\\', "/");
             let meta = fs::symlink_metadata(&path).unwrap();
-            let mode = meta.permissions().mode();
+            let mode = mode_bits(&meta);
             if meta.file_type().is_symlink() {
                 out.insert(
                     rel,
@@ -317,7 +337,8 @@ pub fn tree_dump(root: &Path) -> String {
     fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
         for entry in fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
-            let rel = format!("./{}", path.strip_prefix(root).unwrap().display());
+            let rel =
+                format!("./{}", path.strip_prefix(root).unwrap().display()).replace('\\', "/");
             let meta = fs::symlink_metadata(&path).unwrap();
             if rel == "./.git" {
                 continue;
@@ -330,7 +351,7 @@ pub fn tree_dump(root: &Path) -> String {
             } else if meta.is_dir() {
                 walk(root, &path, out);
             } else {
-                let mode = if meta.permissions().mode() & 0o111 != 0 {
+                let mode = if mode_bits(&meta) & 0o111 != 0 {
                     0o755
                 } else {
                     0o644

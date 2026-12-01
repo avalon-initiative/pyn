@@ -69,8 +69,8 @@ const RX: &str = "a\nab\nabab\na{\na{1\n*a\n^a\na^b\na$b\n(x)\nx)\n|\na|b\n+\n?x
 /// A repository with committed, staged, modified, deleted, untracked and ignored files, in one object format.
 fn fixture(format: &str) -> Fixture {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap().join("repo");
-    let home = tmp.path().canonicalize().unwrap().join("home");
+    let root = pyn_git::canonicalize(tmp.path()).unwrap().join("repo");
+    let home = pyn_git::canonicalize(tmp.path()).unwrap().join("home");
     fs::create_dir_all(&root).unwrap();
     fs::create_dir_all(&home).unwrap();
     let f = Fixture {

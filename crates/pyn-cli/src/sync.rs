@@ -153,7 +153,7 @@ pub fn clone_into(
     }
     let created = !root.exists();
     std::fs::create_dir_all(root).with_context(|| format!("creating {}", root.display()))?;
-    let root = root.canonicalize()?;
+    let root = pyn_git::canonicalize(root)?;
     let made = fill_clone(
         backend,
         &root,

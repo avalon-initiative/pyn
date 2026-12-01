@@ -377,7 +377,8 @@ pub fn download(
             }
             bail!("the downloaded content of {path} does not match its hash");
         }
-        std::fs::rename(&part, dest).with_context(|| format!("writing {}", dest.display()))?;
+        crate::platform::replace_file(&part, dest)
+            .with_context(|| format!("writing {}", dest.display()))?;
         return Ok((found, actual));
     }
     bail!("could not download {path}")

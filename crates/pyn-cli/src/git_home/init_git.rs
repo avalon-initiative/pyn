@@ -84,7 +84,7 @@ pub fn init_git(args: &InitGitArgs, cwd: &Path) -> Result<()> {
         args.bare,
         target.join(".git").exists(),
     ) {
-        return move_git_dir(args, &target.canonicalize()?, cwd, dir);
+        return move_git_dir(args, &pyn_git::canonicalize(&target)?, cwd, dir);
     }
     refuse_tracked(&target)?;
     let branch = match &args.initial_branch {
@@ -105,7 +105,7 @@ pub fn init_git(args: &InitGitArgs, cwd: &Path) -> Result<()> {
     }
     std::fs::create_dir_all(&target)
         .with_context(|| format!("cannot mkdir {}", target.display()))?;
-    let root = target.canonicalize()?;
+    let root = pyn_git::canonicalize(&target)?;
     let git_dir = if args.bare {
         root.clone()
     } else if let Some(dir) = &args.separate_git_dir {
@@ -133,7 +133,7 @@ pub(super) fn separate_dir(cwd: &Path, dir: &Path) -> Result<PathBuf> {
     let joined = cwd.join(dir);
     let name = joined.file_name().map(PathBuf::from).unwrap_or_default();
     let parent = joined.parent().unwrap_or(Path::new("/"));
-    let Ok(parent) = parent.canonicalize() else {
+    let Ok(parent) = pyn_git::canonicalize(parent) else {
         bail!(
             "Invalid path '{}': No such file or directory",
             parent.display()
@@ -153,7 +153,7 @@ pub(super) fn separate_dir(cwd: &Path, dir: &Path) -> Result<PathBuf> {
 fn move_git_dir(args: &InitGitArgs, root: &Path, cwd: &Path, dir: &Path) -> Result<()> {
     let link = root.join(".git");
     let home = GitHome::open_at(root)?;
-    let src = home.repo.git().git_dir().canonicalize()?;
+    let src = pyn_git::canonicalize(home.repo.git().git_dir())?;
     if src
         .parent()
         .and_then(Path::file_name)
@@ -164,7 +164,7 @@ fn move_git_dir(args: &InitGitArgs, root: &Path, cwd: &Path, dir: &Path) -> Resu
     let joined = cwd.join(dir);
     let name = joined.file_name().map(PathBuf::from).unwrap_or_default();
     let parent = joined.parent().unwrap_or(Path::new("/"));
-    let Ok(parent) = parent.canonicalize() else {
+    let Ok(parent) = pyn_git::canonicalize(parent) else {
         bail!(
             "Invalid path '{}': No such file or directory",
             parent.display()

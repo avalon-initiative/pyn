@@ -31,7 +31,7 @@ struct Rig {
 impl Rig {
     fn new(format: &str, attrs: &str) -> Self {
         let tmp = tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         let work = root.join("seed");
         init(&work, format, false);
         commit(&work, "a.txt", b"plain\n", "plain");

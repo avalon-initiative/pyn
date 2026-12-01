@@ -15,7 +15,7 @@ fn a_closed_output_pipe_ends_every_kind_of_command_quietly() {
         "alice",
         &["clone", &env.source(common::REPO), ws.to_str().unwrap()],
     );
-    let ws = ws.canonicalize().unwrap();
+    let ws = pyn_git::canonicalize(&ws).unwrap();
     std::fs::write(ws.join("Source/b.cpp"), "b").unwrap();
     for (cwd, args) in [
         (&home, &["usage", "alice"][..]),

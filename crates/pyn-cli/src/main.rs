@@ -62,6 +62,7 @@ mod owner_locks;
 mod packed;
 mod paging;
 mod pathspec;
+mod platform;
 mod policy;
 mod policy_lint;
 mod pr;
@@ -1461,6 +1462,7 @@ fn parse_cli(args: Vec<std::ffi::OsString>) -> Result<Cli, clap::Error> {
 
 fn main() {
     closed_pipe::install();
+    platform::enable_colour();
     pyn_gittransport::promisor::install();
     git_home::lfs_net::install();
     if let Some(name) = subcommand_refused_on_git() {
@@ -5653,10 +5655,10 @@ fn report_ended_sign_in(api: &Api) -> Result<()> {
 
 fn default_public_key() -> Result<std::path::PathBuf> {
     let home =
-        std::env::var("HOME").context("cannot find your home directory; name the key file")?;
+        platform::home_dir().context("cannot find your home directory; name the key file")?;
     ["id_ed25519.pub", "id_ecdsa.pub", "id_rsa.pub"]
         .iter()
-        .map(|name| std::path::Path::new(&home).join(".ssh").join(name))
+        .map(|name| home.join(".ssh").join(name))
         .find(|p| p.is_file())
         .context("no public key found in ~/.ssh; name the key file, or create one with `ssh-keygen -t ed25519`")
 }

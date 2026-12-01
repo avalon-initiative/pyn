@@ -37,7 +37,7 @@ wins:
 1. command-line flags
 2. environment variables (`PYN_*`)
 3. the workspace configuration, `.pyn/local_only/config.toml`
-4. the user configuration, `~/.config/pyn/config.toml` (`$XDG_CONFIG_HOME/pyn/config.toml` when set)
+4. the user configuration, `~/.config/pyn/config.toml` (`$XDG_CONFIG_HOME/pyn/config.toml` when set, `%APPDATA%\pyn\config.toml` on Windows)
 5. built-in defaults
 
 `pyn config get` and `pyn config set` read and write settings, with `--local` for the workspace and `--global` for the
@@ -484,7 +484,7 @@ nesting deeper than 1024 folders is refused.
 
 ## The user configuration file
 
-The user file is `~/.config/pyn/config.toml` (`$XDG_CONFIG_HOME/pyn/config.toml`, or `$PYN_CONFIG_DIR/config.toml`) and
+The user file is `~/.config/pyn/config.toml` (`$XDG_CONFIG_HOME/pyn/config.toml`, `%APPDATA%\pyn\config.toml` on Windows, or `$PYN_CONFIG_DIR/config.toml`) and
 is read on every run. `PYN_CLI_CONFIG=/path/to/file.toml` makes the CLI read and write that TOML file instead; it is
 separate from the server's `PYN_CONFIG`, which names a policy file. The keys are the settings above (`server`, `user`,
 `repo`, `local_store`, `editor`, `email`, `upload_part_size`). Sign-in tokens never go in it: `pyn login` keeps them in `credentials.toml`, and no prompt asks for a password

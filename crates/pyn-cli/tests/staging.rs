@@ -22,7 +22,7 @@ fn clone(env: &common::Env) -> PathBuf {
             ws.to_str().unwrap(),
         ],
     );
-    ws.canonicalize().unwrap()
+    pyn_git::canonicalize(&ws).unwrap()
 }
 
 fn make_writable(file: &std::path::Path) {
@@ -468,7 +468,7 @@ fn update_removes_a_file_the_server_deleted_unless_it_has_local_changes() {
             other.to_str().unwrap(),
         ],
     );
-    let other = other.canonicalize().unwrap();
+    let other = pyn_git::canonicalize(&other).unwrap();
     for path in ["Source/a.cpp", "Source/b.cpp"] {
         std::fs::remove_file(ws.join(path)).unwrap();
     }
@@ -552,7 +552,7 @@ fn a_symlink_and_an_executable_bit_are_staged_with_their_mode() {
             other.to_str().unwrap(),
         ],
     );
-    let other = other.canonicalize().unwrap();
+    let other = pyn_git::canonicalize(&other).unwrap();
     assert_eq!(
         std::fs::read_link(other.join("Source/link")).unwrap(),
         PathBuf::from("a.cpp")

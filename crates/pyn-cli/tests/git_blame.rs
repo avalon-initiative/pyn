@@ -29,7 +29,7 @@ struct Repo {
 impl Repo {
     fn new(format: &'static str) -> Self {
         let tmp = tempdir().unwrap();
-        let dir = tmp.path().canonicalize().unwrap().join("repo");
+        let dir = pyn_git::canonicalize(tmp.path()).unwrap().join("repo");
         init(&dir, format, false);
         Self {
             _tmp: tmp,

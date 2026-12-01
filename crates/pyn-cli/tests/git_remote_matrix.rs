@@ -62,7 +62,7 @@ impl Rig {
     fn new(format: &'static str, way: Way) -> Self {
         require_oracle(format);
         let tmp = tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         let bare = sample_bare(&root, format);
         let home = root.join("home");
         fs::create_dir_all(&home).unwrap();

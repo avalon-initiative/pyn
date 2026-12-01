@@ -37,7 +37,7 @@ fn sorted(text: &str) -> Vec<String> {
 impl Fx {
     fn new(format: &'static str) -> Self {
         let tmp = tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         let repo = root.join("repo");
         init(&repo, format, false);
         fs::create_dir_all(root.join("home")).unwrap();

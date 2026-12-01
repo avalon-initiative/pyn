@@ -65,7 +65,7 @@ fn files(dir: &Path) -> Vec<String> {
 impl Pair {
     fn new(format: &'static str) -> Self {
         let tmp = tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         fs::create_dir_all(root.join("home")).unwrap();
         let oracle = root.join("oracle");
         init(&oracle, format, false);

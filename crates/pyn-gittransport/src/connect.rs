@@ -85,7 +85,7 @@ pub fn user_config(env: &Env) -> Result<Config> {
         if Path::new(file).is_file() {
             config.extend(Config::read(Path::new(file))?);
         }
-    } else if let Some(home) = env.non_empty("HOME") {
+    } else if let Some(home) = env.home() {
         let xdg = env.non_empty("XDG_CONFIG_HOME").map(Path::new);
         config.extend(Config::global(Path::new(home), xdg)?);
     }
@@ -116,7 +116,12 @@ mod tests {
 
     #[test]
     fn local_paths_and_file_urls_connect_after_rewriting() {
-        for url in ["/srv/repo", "./repo", "file:///srv/repo"] {
+        let file_url = if cfg!(windows) {
+            "file:///C:/srv/repo"
+        } else {
+            "file:///srv/repo"
+        };
+        for url in ["/srv/repo", "./repo", file_url] {
             assert_eq!(connect("", url, false).unwrap().display, url);
         }
         let rewritten = connect("[url \"/srv/\"]\n\tinsteadOf = srv:\n", "srv:r", false);

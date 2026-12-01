@@ -314,7 +314,7 @@ impl Workspace {
     }
 
     pub fn abs(&self, repo_path: &str) -> PathBuf {
-        self.root.join(repo_path)
+        pyn_gitwork::fs_path(&self.root, repo_path.as_bytes())
     }
 
     /// Refuses the whole set when any path is not safe to change; call before the first change.
@@ -343,7 +343,8 @@ impl Workspace {
                 .open(&tmp)?;
             out.write_all(bytes)?;
             out.flush()?;
-            std::fs::rename(&tmp, &file)
+            drop(out);
+            crate::platform::replace_file(&tmp, &file)
         })();
         if written.is_err() {
             let _ = std::fs::remove_file(&tmp);
@@ -376,7 +377,7 @@ impl Workspace {
                 Err(e) => return Err(e).with_context(|| format!("reading {}", dir.display())),
             }
         }
-        Ok(self.root.join(repo_path))
+        Ok(self.abs(repo_path))
     }
 
     /// Like [`Self::dest`], and creates the missing folders above it one level at a time.
@@ -530,6 +531,9 @@ pub fn set_read_only(path: &Path, read_only: bool) -> Result<()> {
     };
     let mut perms = meta.permissions();
     set_write_bits(&mut perms, read_only);
+    if perms == meta.permissions() {
+        return Ok(());
+    }
     std::fs::set_permissions(path, perms)
         .with_context(|| format!("setting permissions on {}", path.display()))
 }

@@ -144,7 +144,7 @@ pub(crate) fn store(ws: &Workspace, hash: &str, bytes: &[u8]) -> Result<()> {
     if !target.exists() {
         let tmp = dir.join(format!("{hash}.tmp"));
         std::fs::write(&tmp, bytes).with_context(|| format!("writing {}", tmp.display()))?;
-        std::fs::rename(&tmp, &target)?;
+        crate::platform::replace_file(&tmp, &target)?;
     }
     Ok(())
 }

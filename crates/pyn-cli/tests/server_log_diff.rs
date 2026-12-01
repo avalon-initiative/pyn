@@ -16,7 +16,7 @@ fn setup() -> (Env, PathBuf) {
         "alice",
         &["clone", &env.source(REPO), ws.to_str().unwrap()],
     );
-    let ws = ws.canonicalize().unwrap();
+    let ws = pyn_git::canonicalize(&ws).unwrap();
     std::fs::write(ws.join("Source/a.txt"), "one\n2\nthree\n").unwrap();
     std::fs::write(ws.join("Source/b.txt"), "new\n").unwrap();
     env.ok(&ws, "alice", &["add", "Source/b.txt"]);
@@ -119,7 +119,7 @@ fn unpublished_local_commits_are_diffed_from_the_local_store() {
             ws.to_str().unwrap(),
         ],
     );
-    let ws = ws.canonicalize().unwrap();
+    let ws = pyn_git::canonicalize(&ws).unwrap();
     std::fs::write(ws.join("Source/a.txt"), "one\ntwo\n").unwrap();
     std::fs::write(ws.join("Source/c.txt"), "x\n").unwrap();
     env.ok(&ws, "alice", &["add", "Source"]);

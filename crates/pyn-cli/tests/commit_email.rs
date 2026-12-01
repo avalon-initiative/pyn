@@ -12,7 +12,7 @@ fn clone(env: &common::Env, name: &str, extra: &[&str]) -> std::path::PathBuf {
     let source = env.source(REPO);
     args.extend([source.as_str(), ws.to_str().unwrap()]);
     env.ok(&env.dir("home"), "alice", &args);
-    ws.canonicalize().unwrap()
+    pyn_git::canonicalize(&ws).unwrap()
 }
 
 fn last_emails(env: &common::Env, ws: &std::path::Path) -> String {

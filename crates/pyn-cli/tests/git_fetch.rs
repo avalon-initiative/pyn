@@ -39,7 +39,7 @@ impl Twin {
 
     fn build(format: &str, via: Via, add_remote: bool) -> Self {
         let tmp = tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = pyn_git::canonicalize(tmp.path()).unwrap();
         let bare = sample_bare(&root, format);
         let shim = ssh_shim(&root, false);
         let home = root.join("home");
