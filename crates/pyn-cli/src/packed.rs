@@ -2,16 +2,16 @@
 //! with the chunks of large files sent in parallel.
 
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{BufWriter, PipeReader, PipeWriter, Read};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result, bail};
-use pyn_pack::PackReader;
+use pyn_pack::{PackReader, PackWriter};
 use pyn_proto as api;
 
 use crate::client::Api;
-use crate::transport::Method;
+use crate::transport::{Method, Reply};
 
 /// Chunk uploads and large-file downloads at once.
 pub const PARALLEL: usize = 4;
@@ -37,14 +37,85 @@ pub fn offered(api: &Api) -> bool {
     offered
 }
 
-pub fn push(api: &Api, branch: &str, pack: Vec<u8>) -> Result<api::PushResponse> {
-    api.send(
-        api.request(Method::POST, &api.repo_route("/push/packed")?)
-            .query(&[("branch", branch)])
-            .header("content-type", pyn_pack::CONTENT_TYPE)
-            .body(pack),
-    )?
-    .json()
+/// The pack a closure writes: frames go to the request body as they are made.
+pub type Building = PackWriter<BufWriter<PipeWriter>>;
+
+/// Sends the pack `build` writes as `send` reads it, never holding it whole. A `build` that fails cuts the pack short,
+/// which the server refuses; its error is the one reported unless the request ended first.
+pub fn streamed<T>(
+    build: impl FnOnce(&mut Building) -> Result<()> + Send,
+    send: impl FnOnce(PipeReader) -> Result<T>,
+) -> Result<T> {
+    let (reader, writer) = std::io::pipe()?;
+    std::thread::scope(|scope| {
+        let built = scope.spawn(move || -> Result<()> {
+            let mut pack = PackWriter::new(BufWriter::new(writer))?;
+            build(&mut pack)?;
+            pack.finish()?.into_inner().map_err(|e| e.into_error())?;
+            Ok(())
+        });
+        let sent = send(reader);
+        let built = built
+            .join()
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("building the pack failed")));
+        let closed = |e: &anyhow::Error| {
+            e.downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe)
+        };
+        match (sent, built) {
+            (Ok(sent), Ok(())) => Ok(sent),
+            // The request ended first and closed the pipe: its outcome is the one to report.
+            (Ok(sent), Err(b)) if closed(&b) => Ok(sent),
+            (Err(e), Err(b)) if closed(&b) => Err(e),
+            (_, Err(e)) | (Err(e), _) => Err(e),
+        }
+    })
+}
+
+/// Posts a streamed pack to `route`. A server that answers before reading the body (no permission, no upload slot, no
+/// such route) cuts the stream, so the same request is sent again with an empty pack to learn the answer.
+fn post(
+    api: &Api,
+    (route, query): (&str, &[(&str, &str)]),
+    build: impl FnOnce(&mut Building) -> Result<()> + Send,
+) -> Result<Reply> {
+    let call = api
+        .request(Method::POST, &api.repo_route(route)?)
+        .query(&query)
+        .header("content-type", pyn_pack::CONTENT_TYPE);
+    let sent = streamed(build, |pack| api.transport.send(call.clone().stream(pack)));
+    let Err(e) = sent else { return sent };
+    let empty = PackWriter::new(Vec::new())?.finish()?;
+    match api.transport.send(call.body(empty)) {
+        // An empty pack is a bad request where the real one was not; only another refusal explains the failure.
+        Ok(reply) if !reply.is_success() && reply.status != 400 => Ok(reply),
+        _ => Err(e),
+    }
+}
+
+/// A packed push, asking for each changed path's last revision rather than every revision.
+pub fn push(
+    api: &Api,
+    branch: &str,
+    build: impl FnOnce(&mut Building) -> Result<()> + Send,
+) -> Result<api::PushResponse> {
+    let query = [("branch", branch), ("revisions", "paths")];
+    api.answer(post(api, ("/push/packed", &query), build)?)?
+        .json()
+}
+
+/// Stores a pack of blobs, chunks and assemblies; `false` from a server without the route.
+pub fn store(api: &Api, build: impl FnOnce(&mut Building) -> Result<()> + Send) -> Result<bool> {
+    let reply = post(api, ("/objects/packed", &[]), build)?;
+    // An unknown route answers without a JSON error body.
+    let json = reply
+        .header("content-type")
+        .is_some_and(|t| t.contains("json"));
+    if matches!(reply.status, 404 | 405) && !json {
+        return Ok(false);
+    }
+    api.answer(reply)?;
+    Ok(true)
 }
 
 /// Starts a packed fetch; the frames are read and verified as they arrive.

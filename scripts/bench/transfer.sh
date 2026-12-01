@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Clone and push of many small files and of a few large binaries: pyn against git over smart HTTP (issue #1546).
+# Commit, push, clone and pull of many small files and of a few large binaries: pyn against git over smart HTTP (issue #1546).
 # Both servers sit behind the same counting proxy, which reports HTTP requests, bytes each way and the wall time.
 #
 #   make bench-transfer                      # 20000 small files, 3 x 200 MB binaries
@@ -104,41 +104,61 @@ printf '[meta]\ndefault = "shared"\n' >"$WORK/policy.toml"
 # 10000 files per commit; both tools get the same commits.
 batches() { (cd "$1" && ls | paste -sd' ' | xargs -n 50 | tr ' ' ','); }
 
+# Every tenth file, the files a pull brings in.
+edited() { (cd "$1" && find . -type f | sort | awk 'NR % 10 == 1'); }
+edit() { for f in $(edited "$1"); do printf 'edited %s\n' "$RANDOM" >>"$2/$f"; done; }
+
 for case in small large; do
   pyn_step "$WORK/setup.json" "$PYN" repo create "$case" --policy "$WORK/policy.toml"
   pyn_step "$WORK/setup.json" "$PYN" clone "root/$case" "$WORK/pyn-$case"
   cp -r "$WORK/$case/." "$WORK/pyn-$case/"
+  n=0
   for batch in $(batches "$WORK/$case"); do
+    n=$((n + 1))
     (cd "$WORK/pyn-$case" && pyn_step "$WORK/setup.json" "$PYN" add ${batch//,/ } &&
-      pyn_step "$WORK/setup.json" "$PYN" commit -m "$case $batch")
+      pyn_step "$WORK/pyn-commit-$case-$n.json" "$PYN" commit -m "$case $batch")
   done
   (cd "$WORK/pyn-$case" && pyn_step "$WORK/pyn-push-$case.json" "$PYN" push)
   pyn_step "$WORK/pyn-clone-$case.json" "$PYN" clone "root/$case" "$WORK/pyn-$case-clone"
   diff -r -q -x .pyn "$WORK/$case" "$WORK/pyn-$case-clone" >/dev/null || { echo "the pyn clone of $case differs" >&2; exit 1; }
+  edit "$WORK/$case" "$WORK/pyn-$case"
+  (cd "$WORK/pyn-$case" && pyn_step "$WORK/setup.json" "$PYN" commit -a -m edits &&
+    pyn_step "$WORK/setup.json" "$PYN" push)
+  (cd "$WORK/pyn-$case-clone" && pyn_step "$WORK/pyn-pull-$case.json" "$PYN" pull)
+  diff -r -q -x .pyn "$WORK/pyn-$case" "$WORK/pyn-$case-clone" >/dev/null || { echo "the pyn pull of $case differs" >&2; exit 1; }
 
   git init -q --bare -b main "$WORK/git-root/$case.git"
   mkdir "$WORK/git-$case"
   cp -r "$WORK/$case/." "$WORK/git-$case/"
   (cd "$WORK/git-$case" && git init -q -b main)
+  n=0
   for batch in $(batches "$WORK/$case"); do
-    (cd "$WORK/git-$case" && git add ${batch//,/ } && git commit -q -m "$case $batch")
+    n=$((n + 1))
+    (cd "$WORK/git-$case" && git add ${batch//,/ } && git_step "$WORK/git-commit-$case-$n.json" git commit -q -m "$case $batch")
   done
   (cd "$WORK/git-$case" && git_step "$WORK/git-push-$case.json" git push -q "http://127.0.0.1:$PROXY_PORT/$case.git" main)
   git_step "$WORK/git-clone-$case.json" git clone -q "http://127.0.0.1:$PROXY_PORT/$case.git" "$WORK/git-$case-clone"
   diff -r -q -x .git "$WORK/$case" "$WORK/git-$case-clone" >/dev/null || { echo "the git clone of $case differs" >&2; exit 1; }
+  edit "$WORK/$case" "$WORK/git-$case"
+  (cd "$WORK/git-$case" && git commit -q -a -m edits &&
+    git_step "$WORK/setup.json" git push -q "http://127.0.0.1:$PROXY_PORT/$case.git" main)
+  (cd "$WORK/git-$case-clone" && git_step "$WORK/git-pull-$case.json" git pull -q --ff-only)
+  diff -r -q -x .git "$WORK/git-$case" "$WORK/git-$case-clone" >/dev/null || { echo "the git pull of $case differs" >&2; exit 1; }
   rm -rf "$WORK/pyn-$case" "$WORK/pyn-$case-clone" "$WORK/git-$case" "$WORK/git-$case-clone"
 done
 
 python3 - "$WORK" "$SMALL" "$LARGE" "$LARGE_MB" <<'EOF' | tee "${BENCH_OUT:-/dev/null}"
-import json, sys
+import glob, json, sys
 work, small, large, mb = sys.argv[1], *sys.argv[2:]
 print(f"| case | tool | operation | requests | bytes up | bytes down | seconds |")
 print(f"| --- | --- | --- | ---: | ---: | ---: | ---: |")
 names = {"small": f"{small} small files", "large": f"{large} x {mb} MB binaries"}
+mib = lambda n: f"{n / 1048576:.1f} MiB"
 for case in ("small", "large"):
-    for op in ("push", "clone"):
+    for op in ("commit", "push", "clone", "pull"):
         for tool in ("pyn", "git"):
-            d = json.load(open(f"{work}/{tool}-{op}-{case}.json"))
-            mib = lambda n: f"{n / 1048576:.1f} MiB"
+            # Commits are made in batches: their steps add up.
+            steps = [json.load(open(f)) for f in glob.glob(f"{work}/{tool}-{op}-{case}*.json")]
+            d = {k: sum(s[k] for s in steps) for k in ("requests", "bytes_up", "bytes_down", "seconds")}
             print(f"| {names[case]} | {tool} | {op} | {d['requests']} | {mib(d['bytes_up'])} | {mib(d['bytes_down'])} | {d['seconds']:.1f} |")
 EOF

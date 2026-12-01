@@ -86,6 +86,8 @@ struct Stage {
 pub struct Pushed {
     /// The push created the branch.
     pub created: bool,
+    /// Commits the branch moved over.
+    pub commits: usize,
     pub revisions: Vec<Revision>,
     pub stranded: Vec<StrandedVersion>,
     /// Live locks the policy commits released because their paths became shared.
@@ -416,6 +418,7 @@ impl RepoService {
         }
         Ok(Pushed {
             created,
+            commits: commits_ids.len(),
             revisions: revs,
             stranded,
             released_locks: released,
@@ -610,6 +613,10 @@ impl RepoService {
             .strip_suffix('\n')
             .unwrap_or(&record.message)
             .to_string();
+        let ids: Vec<ObjectId> = changes.iter().map(|c| c.id).collect();
+        if let Some(missing) = self.meta.unknown_objects(&self.repo, &ids).await?.first() {
+            return Err(PynError::ObjectMissing(missing.to_string()));
+        }
         let mut policy = None;
         let mut items = Vec::with_capacity(changes.len());
         for c in changes {
@@ -631,7 +638,7 @@ impl RepoService {
             if !c.removed {
                 super::check_file_mode(c.mode)?;
             }
-            let size = self.referenced_size(&c.id).await?;
+            let size = self.stored_size(&c.id).await?;
             items.push(NewRevision {
                 path: c.path.clone(),
                 content: c.id,

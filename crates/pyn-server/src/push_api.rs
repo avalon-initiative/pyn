@@ -76,23 +76,37 @@ pub(crate) async fn push(
         .service
         .push_commits_recorded(&who, branch, objects)
         .await?;
-    push_response(&s, &repo, branch, pushed).await
+    push_response(&s, &repo, branch, pushed, api::PushRevisions::All).await
 }
 
-/// The answer to an accepted push: the branch's head and the revisions, stranded versions and locks it made.
+/// The answer to an accepted push: the branch's head and the revisions, stranded versions and locks it made, the
+/// revisions in full or as each path's last one.
 pub(crate) async fn push_response(
     s: &AppState,
     repo: &OpenRepo,
     branch: &str,
     pushed: Pushed,
+    listed: api::PushRevisions,
 ) -> ApiResult<Json<api::PushResponse>> {
     let head = repo
         .service
         .head_of(branch)
         .await?
         .ok_or_else(|| PynError::BranchNotFound(branch.to_string()))?;
-    let mut revisions: Vec<_> = pushed.revisions.into_iter().map(revision_dto).collect();
-    annotate_revisions(s, &mut revisions).await?;
+    let (mut revisions, mut paths, mut counts) = (Vec::new(), Vec::new(), None);
+    match listed {
+        api::PushRevisions::All => {
+            revisions = pushed.revisions.into_iter().map(revision_dto).collect();
+            annotate_revisions(s, &mut revisions).await?;
+        }
+        api::PushRevisions::Paths => {
+            counts = Some(api::PushCounts {
+                commits: pushed.commits as u64,
+                revisions: pushed.revisions.len() as u64,
+            });
+            paths = last_per_path(pushed.revisions);
+        }
+    }
     let mut stranded: Vec<_> = pushed.stranded.into_iter().map(stranded_dto).collect();
     annotate(s, &mut stranded).await?;
     Ok(Json(api::PushResponse {
@@ -102,7 +116,26 @@ pub(crate) async fn push_response(
         revisions,
         stranded,
         released_locks: pushed.released_locks.into_iter().map(lock_dto).collect(),
+        paths,
+        counts,
     }))
+}
+
+/// Each path's last revision, by path, with the mode it was made under (exclusive, the default, if unrecorded).
+fn last_per_path(revisions: Vec<pyn_core::Revision>) -> Vec<api::PushedPath> {
+    let mut last = std::collections::BTreeMap::new();
+    for rev in revisions {
+        let mode = rev.mode.unwrap_or(pyn_core::Mode::Exclusive);
+        last.insert(rev.path.to_string(), (rev.id.0, rev.deleted, mode));
+    }
+    last.into_iter()
+        .map(|(path, (revision, deleted, mode))| api::PushedPath {
+            path,
+            revision,
+            mode: crate::mode_dto(mode),
+            deleted,
+        })
+        .collect()
 }
 
 /// The commits and trees a client lacks, oldest first, a page at a time.

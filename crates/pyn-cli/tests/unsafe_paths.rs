@@ -1,6 +1,6 @@
 //! A workspace never materializes a path that is not safe to write, and never writes through a link: checked against
 //! a server that lists such paths, with the work tree and state left as they were. The server refuses to store them, so
-//! a forwarding proxy swaps a stored placeholder path for the unsafe one in the file listing.
+//! a forwarding proxy swaps a stored placeholder path for the unsafe one in the file listing, JSON or packed.
 #![cfg(unix)]
 
 use crate::common;
@@ -44,11 +44,28 @@ fn listing_proxy(target: &str, bad: &str) -> String {
                         let status = resp.status().as_u16();
                         let ctype = resp.headers().get("content-type").cloned();
                         let mut data = resp.bytes().unwrap().to_vec();
-                        if parts.uri.path().ends_with("/files") {
-                            let text = String::from_utf8(data).unwrap();
-                            data = text
+                        let swap = |text: &[u8]| {
+                            String::from_utf8(text.to_vec())
+                                .unwrap()
                                 .replace(&format!("\"{PLACEHOLDER}\""), &bad)
-                                .into_bytes();
+                                .into_bytes()
+                        };
+                        if parts.uri.path().ends_with("/files") {
+                            data = swap(&data);
+                        }
+                        if parts.uri.path().ends_with("/fetch/packed") && status == 200 {
+                            let frames =
+                                pyn_pack::PackReader::new(data.as_slice(), 1 << 30).unwrap();
+                            let mut pack = pyn_pack::PackWriter::new(Vec::new()).unwrap();
+                            for frame in frames {
+                                let frame = frame.unwrap();
+                                let body = match frame.kind {
+                                    pyn_pack::FrameKind::Meta => swap(&frame.body),
+                                    _ => frame.body,
+                                };
+                                pack.object(frame.kind, &body).unwrap();
+                            }
+                            data = pack.finish().unwrap();
                         }
                         let mut out = Response::builder().status(status);
                         if let Some(ctype) = ctype {

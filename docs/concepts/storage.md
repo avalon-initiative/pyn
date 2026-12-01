@@ -76,7 +76,8 @@ something in front of it (a `413` without the server's error body, which the ser
 
 The object store is shared by every repository on the server and deduplicated by id. Each repository additionally keeps a
 record of the object ids it may reference. An id enters the record when it is uploaded through that repository
-(`PUT .../objects`, `PUT .../objects/chunk`, `POST .../objects/assemble`), and any content named by one of the
+(`PUT .../objects`, `PUT .../objects/chunk`, `POST .../objects/assemble`, or a frame of a packed push or of
+`POST .../objects/packed`), and any content named by one of the
 repository's revisions counts as recorded. Check-in, changesets, pushed trees, restore and merge resolutions accept a
 content id only if the repository may reference it, and answer `400 object_missing` otherwise. `objects/missing` answers
 relative to the repository, so an id another repository uploaded is reported missing; the client uploads it and the bytes
