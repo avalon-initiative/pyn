@@ -61,6 +61,30 @@ fn unpublished_chain(store: &LocalStore, branch: &str) -> Result<Vec<ObjectId>> 
     Ok(out)
 }
 
+/// The commits `log` lists for `branch`, newest first, with whether the server has each: the unpublished ones, or
+/// for a detached HEAD the whole first-parent history from its commit.
+fn history_chain(store: &LocalStore, branch: &str) -> Result<Vec<(ObjectId, bool)>> {
+    if branch != crate::local_branches::DETACHED {
+        return Ok(unpublished_chain(store, branch)?
+            .into_iter()
+            .map(|id| (id, false))
+            .collect());
+    }
+    let remotes = store
+        .remote_heads()?
+        .into_iter()
+        .map(|(_, id)| id)
+        .collect();
+    let known = store.reach(remotes)?;
+    let mut out = Vec::new();
+    let mut at = store.tip(branch)?;
+    while let Some(id) = at {
+        out.push((id, known.contains(&id)));
+        at = store.repo().commit(&id)?.parents.first().copied();
+    }
+    Ok(out)
+}
+
 fn changed_paths(store: &LocalStore, c: &api::Commit) -> Result<Vec<String>> {
     let parent = match c.parents.first() {
         Some(p) => store.tree_of(Some(crate::local_store::parse_id(p)?))?,
@@ -75,22 +99,23 @@ fn changed_paths(store: &LocalStore, c: &api::Commit) -> Result<Vec<String>> {
         .collect())
 }
 
-/// The unpublished commits of `branch`, newest first.
-pub fn log_commits(store: &LocalStore, branch: &str) -> Result<Vec<api::Commit>> {
-    unpublished_chain(store, branch)?
+/// The commits `log` lists locally for `branch` (see `history_chain`), newest first, with whether the server has each.
+pub fn log_commits(store: &LocalStore, branch: &str) -> Result<Vec<(api::Commit, bool)>> {
+    history_chain(store, branch)?
         .iter()
-        .map(|id| api_commit(store, id))
+        .map(|(id, published)| Ok((api_commit(store, id)?, *published)))
         .collect()
 }
 
 /// The rows of `log --commits` for the unpublished commits, newest first.
 pub fn log_rows(store: &LocalStore, branch: &str) -> Result<Vec<Vec<String>>> {
-    unpublished_chain(store, branch)?
+    history_chain(store, branch)?
         .iter()
-        .map(|id| {
+        .map(|(id, published)| {
             let c = api_commit(store, id)?;
+            let mark = if *published { "" } else { " (local)" };
             Ok(vec![
-                format!("{} (local)", short(&c.id)),
+                format!("{}{mark}", short(&c.id)),
                 c.author.name.clone(),
                 time::local(c.created_at),
                 changed_paths(store, &c)?.len().to_string(),
@@ -126,6 +151,7 @@ pub struct LocalRevision {
     pub commit: api::Commit,
     pub path: String,
     pub deleted: bool,
+    pub published: bool,
 }
 
 /// The changed paths of the unpublished commits that `scope` selects, newest commit first.
@@ -135,7 +161,7 @@ pub fn revisions(store: &LocalStore, branch: &str, scope: &LogScope) -> Result<V
         _ => None,
     };
     let mut out = Vec::new();
-    for id in unpublished_chain(store, branch)? {
+    for (id, published) in history_chain(store, branch)? {
         let c = api_commit(store, &id)?;
         let parent = match c.parents.first() {
             Some(p) => store.tree_of(Some(crate::local_store::parse_id(p)?))?,
@@ -157,6 +183,7 @@ pub fn revisions(store: &LocalStore, branch: &str, scope: &LogScope) -> Result<V
                     commit: c.clone(),
                     path,
                     deleted: d.new.is_none(),
+                    published,
                 });
             }
         }
@@ -179,7 +206,7 @@ pub fn revision_rows(
             let deleted = if r.deleted { " (deleted)" } else { "" };
             let mut row = vec![
                 short(&r.commit.id).to_string(),
-                "local".to_string(),
+                if r.published { "-" } else { "local" }.to_string(),
                 r.commit.author.name.clone(),
                 time::local(r.commit.created_at),
                 format!("{first}{deleted}"),

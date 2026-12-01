@@ -102,6 +102,12 @@ pub fn is_detached(ws: Option<&Workspace>) -> bool {
     current(ws).as_deref() == Some(crate::local_branches::DETACHED)
 }
 
+/// The full id of the commit HEAD is at, from the local store; none without one or before the first commit.
+pub fn head_commit(ws: Option<&Workspace>) -> Option<String> {
+    let store = LocalStore::open(ws?)?;
+    Some(store.tip(&name(ws)).ok()??.to_hex())
+}
+
 /// "On branch x", or "HEAD detached at <commit>".
 fn where_line(ws: &Workspace) -> String {
     let at = LocalStore::open(ws).and_then(|s| s.tip(&name(Some(ws))).ok().flatten());
@@ -587,7 +593,12 @@ fn print_json(api: &Api, ws: Option<&Workspace>, args: &BranchArgs) -> Result<()
                 .collect()
         }
     };
-    crate::json_out::print(serde_json::json!({ "current": current, "branches": branches }));
+    crate::json_out::print(serde_json::json!({
+        "current": current,
+        "head": head_commit(ws),
+        "detached": is_detached(ws),
+        "branches": branches,
+    }));
     Ok(())
 }
 

@@ -541,3 +541,80 @@ fn a_forced_rename_replaces_an_existing_branch_but_not_the_current_one() {
     assert!(err.contains("no branch named"), "{err}");
     assert_eq!(env.ok(&ws, "alice", &["branch"]), "* main\n  taken\n");
 }
+
+fn json(out: &str) -> serde_json::Value {
+    serde_json::from_str(out.trim()).unwrap()
+}
+
+#[test]
+fn a_detached_head_names_its_commit_in_json_and_logs_only_its_own_history() {
+    let (env, ws) = seeded();
+    let first = git(&ws, &["rev-parse", "main~1"]).trim().to_string();
+    let newer = git(&ws, &["rev-parse", "main"]).trim().to_string();
+
+    let on_branch = json(&env.ok(&ws, "alice", &["status", "--json"]));
+    assert_eq!(on_branch["detached"], false);
+    assert_eq!(on_branch["head"], newer.as_str());
+
+    env.ok(&ws, "alice", &["checkout", "--detach", &first]);
+    let status = json(&env.ok(&ws, "alice", &["status", "--json"]));
+    assert_eq!(status["branch"], serde_json::Value::Null);
+    assert_eq!(
+        (status["head"].as_str(), status["detached"].as_bool()),
+        (Some(first.as_str()), Some(true))
+    );
+    let branches = json(&env.ok(&ws, "alice", &["branch", "--json"]));
+    assert_eq!(branches["current"], serde_json::Value::Null);
+    assert_eq!(
+        (branches["head"].as_str(), branches["detached"].as_bool()),
+        (Some(first.as_str()), Some(true))
+    );
+
+    let ids = |doc: &serde_json::Value| -> Vec<String> {
+        doc["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["commit"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let log = json(&env.ok(&ws, "alice", &["log", "--json"]));
+    assert_eq!(ids(&log), vec![first.clone()]);
+    assert_eq!(log["entries"][0]["published"], true);
+    let human = env.ok(&ws, "alice", &["log", "--commits"]);
+    assert!(
+        human.contains(&first[..10]) && !human.contains(&newer[..10]),
+        "{human}"
+    );
+
+    commit(&env, &ws, "Source/a.cpp", "two", "on nothing");
+    let work = git(&ws, &["rev-parse", "HEAD"]).trim().to_string();
+    assert_eq!(
+        json(&env.ok(&ws, "alice", &["status", "--json"]))["head"],
+        work.as_str()
+    );
+    let log = json(&env.ok(&ws, "alice", &["log", "--json"]));
+    assert_eq!(ids(&log), [work.clone(), first.clone()]);
+    assert_eq!(
+        (
+            log["entries"][0]["published"].clone(),
+            log["entries"][1]["published"].clone()
+        ),
+        (false.into(), true.into())
+    );
+    let human = env.ok(&ws, "alice", &["log", "--commits"]);
+    assert!(
+        human.contains(&work[..10]) && !human.contains(&newer[..10]),
+        "{human}"
+    );
+    let formatted = env.ok(&ws, "alice", &["log", "--oneline"]);
+    assert!(
+        formatted.contains(&first[..7]) && !formatted.contains(&newer[..7]),
+        "{formatted}"
+    );
+
+    let path = json(&env.ok(&ws, "alice", &["log", "--json", "Source/a.cpp"]));
+    assert_eq!(ids(&path), [work, first]);
+    let table = env.ok(&ws, "alice", &["log", "Source/a.cpp"]);
+    assert!(!table.contains(&newer[..10]), "{table}");
+}
