@@ -141,19 +141,33 @@ pub(crate) async fn org_audit(
 }
 
 #[utoipa::path(get, path = "/v1/orgs/{org}/members", operation_id = "org_list_members",
-    params(("org" = String, Path, description = "the organization's name")),
-    responses((status = 200, body = Vec<api::OrgMember>, description = "ordered by user name; any member may list"),
+    params(("org" = String, Path, description = "the organization's name"),
+           ("after" = Option<String>, Query, description = "return members after this user name"),
+           ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
+    responses((status = 200, body = api::OrgMemberPage, description = "ordered by user name; any member may list"),
               (status = 403, body = api::ErrorBody, description = "not_org_member, or a token without the organization grant"),
               (status = 404, body = api::ErrorBody, description = "org_not_found")))]
 pub(crate) async fn list_members(
     State(s): State<AppState>,
     OrgCaller(who): OrgCaller,
     Path(org): Path<String>,
-) -> ApiResult<Json<Vec<api::OrgMember>>> {
-    let members = s.access.org_members(&who, &UserId::new(org)).await?;
+    Query(q): Query<crate::repo_api::PageQuery>,
+) -> ApiResult<Json<api::OrgMemberPage>> {
+    let (members, next_after) = s
+        .access
+        .org_members_page(
+            &who,
+            &UserId::new(org),
+            q.after.as_deref(),
+            crate::page_size(q.limit),
+        )
+        .await?;
     let mut members: Vec<_> = members.into_iter().map(member_info).collect();
     crate::self_service_api::annotate_identities(&s, &mut members).await?;
-    Ok(Json(members))
+    Ok(Json(api::OrgMemberPage {
+        members,
+        next_after,
+    }))
 }
 
 fn member_info((user, role): (UserId, OrgRole)) -> api::OrgMember {

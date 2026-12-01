@@ -25,6 +25,8 @@ pub struct PublicProfile {
     pub own: bool,
     /// The repositories the user owns that the viewer may see, each with the viewer's role.
     pub repositories: Vec<(RepoRecord, Option<Role>)>,
+    /// How many repositories `starred` lists in all for the viewer.
+    pub starred_count: u64,
     /// The organizations the user belongs to that the viewer belongs to as well, with the viewer's role.
     pub organizations: Vec<(AccountRecord, OrgRole)>,
 }
@@ -57,7 +59,15 @@ impl Profiles<'_> {
         }
         let own = is_owner(viewer, &account.user);
         let profile = self.access.profile_of(&account.user).await?;
+        let starred_count = if own || profile.visibility.starred {
+            self.repos
+                .starred_count_visible_to(&account.user, viewer)
+                .await?
+        } else {
+            0
+        };
         Ok(PublicProfile {
+            starred_count,
             profile: if own { profile } else { profile.public_view() },
             own,
             id: account.id,

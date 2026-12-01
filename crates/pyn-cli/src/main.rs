@@ -3773,8 +3773,10 @@ fn run(cli: Cli) -> Result<()> {
         Command::History(History::Token(cmd)) => token_command(backend.pyn_server("token")?, cmd)?,
         Command::Administration(Administration::Member(MemberCommand::List)) => {
             let api = backend.pyn_server("member")?;
-            let members: Vec<api::Member> =
-                api.send(api.get(&api.repo_route("/members")?))?.json()?;
+            let req = api.get(&api.repo_route("/members")?);
+            let members = api.all_pages(&req, "after", |p: api::MemberPage| {
+                (p.members, p.next_after)
+            })?;
             let rows: Vec<Vec<String>> = members
                 .into_iter()
                 .map(|m| vec![m.role, m.source, m.user])
@@ -5158,9 +5160,10 @@ fn set_creation_rule(
 }
 
 fn org_members(api: &Api, org: &str) -> Result<()> {
-    let members: Vec<api::OrgMember> = api
-        .send(api.get(&format!("/v1/orgs/{org}/members")))?
-        .json()?;
+    let req = api.get(&format!("/v1/orgs/{org}/members"));
+    let members = api.all_pages(&req, "after", |p: api::OrgMemberPage| {
+        (p.members, p.next_after)
+    })?;
     let rows: Vec<Vec<String>> = members.into_iter().map(|m| vec![m.role, m.user]).collect();
     table::show(&["ROLE", "USER"], &rows, "no members");
     Ok(())

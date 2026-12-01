@@ -655,6 +655,8 @@ struct RepoAddress {
         api::RoleGrant,
         api::SetRoleRequest,
         api::Member,
+        api::MemberPage,
+        api::OrgMemberPage,
         api::SetMemberRequest,
         api::OrgSettingsInfo,
         api::SetOrgSettingsRequest,

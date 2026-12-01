@@ -1535,6 +1535,25 @@ pub async fn a_repository_keeps_its_initial_policy_or_none(store: Store) {
     );
 }
 
+pub async fn repositories_are_read_by_id_in_one_call(store: Store) {
+    for (id, name) in [("r1", "alpha"), ("r2", "beta"), ("r3", "gamma")] {
+        store
+            .create_repo(repo_record(id, "alice", name))
+            .await
+            .unwrap();
+    }
+    let mut found: Vec<String> = store
+        .repos_by_id(&[RepoId::new("r3"), RepoId::new("gone"), RepoId::new("r1")])
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.name)
+        .collect();
+    found.sort();
+    assert_eq!(found, ["alpha", "gamma"]);
+    assert!(store.repos_by_id(&[]).await.unwrap().is_empty());
+}
+
 pub async fn public_repositories_are_listed_in_pages_after_an_address(store: Store) {
     for (id, owner, name, public) in [
         ("r1", "alice", "alpha", true),
@@ -3718,6 +3737,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; repositories_are_registered_found_and_listed_in_order);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_repository_keeps_its_initial_policy_or_none);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; public_repositories_are_listed_in_pages_after_an_address);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; repositories_are_read_by_id_in_one_call);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; every_repository_is_listed_in_pages_with_a_name_filter);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_repository_name_is_unique_per_owner);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; repository_names_are_case_insensitive);
@@ -5352,6 +5372,10 @@ impl MetadataStore for HookedMeta {
 
     async fn get_repo(&self, id: &RepoId) -> crate::Result<Option<RepoRecord>> {
         self.inner.get_repo(id).await
+    }
+
+    async fn repos_by_id(&self, ids: &[RepoId]) -> crate::Result<Vec<RepoRecord>> {
+        self.inner.repos_by_id(ids).await
     }
 
     async fn list_repos(&self, owner: Option<&UserId>) -> crate::Result<Vec<RepoRecord>> {

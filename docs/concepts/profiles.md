@@ -76,13 +76,16 @@ credentials get the full own view.
 
 ## What a viewer sees
 
-`GET /v1/users/{user}` returns the profile, the account id and join date, and two lists that depend on the viewer:
+`GET /v1/users/{user}` returns the profile, the account id and join date, a count and two lists that depend on the viewer:
 
 - `repositories`: the repositories the user owns that the viewer may know about, by the same rule as every other
   repository route: public ones, plus private ones where the viewer holds a role (directly, through a team, or as an
   organization owner). A stranger or a signed-out visitor never sees a private repository of the user, and
   `repository_count` counts only the listed ones. The listing carries no pagination: it is every visible repository, ordered
   by name.
+- `starred_count`: how many repositories `GET /v1/users/{user}/starred` lists for the same viewer in all, by the same
+  visibility rule, so a private repository the viewer cannot see is never counted. It is 0 to everyone but the user when
+  the user hides their stars.
 - `organizations`: the organizations the user belongs to that the viewer belongs to as well, with the viewer's role. pyn has no
   public organizations (an organization's members are visible to its members only), so a signed-out visitor sees none, and
   nobody learns of an organization they are not in.

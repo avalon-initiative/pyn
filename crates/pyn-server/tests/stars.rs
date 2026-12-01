@@ -156,14 +156,24 @@ async fn info(app: &Router, who: &str, repo: &str) -> api::RepoInfo {
         .json()
 }
 
+/// The starred list as `who` sees it, checked against the profile's `starred_count` for the same viewer.
 async fn starred(app: &Router, who: &str, user: &str) -> Vec<String> {
     let r = call(app, who, "GET", &format!("/v1/users/{user}/starred"), None).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
-    r.json::<api::StarredRepoPage>()
+    let listed: Vec<String> = r
+        .json::<api::StarredRepoPage>()
         .repos
         .into_iter()
         .map(|s| format!("{}/{}", s.repo.owner, s.repo.name))
-        .collect()
+        .collect();
+    let r = call(app, who, "GET", &format!("/v1/users/{user}"), None).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert_eq!(
+        r.json::<api::PublicProfile>().starred_count,
+        listed.len() as u64,
+        "{who:?} counts what they see of {user}'s stars"
+    );
+    listed
 }
 
 #[tokio::test]
