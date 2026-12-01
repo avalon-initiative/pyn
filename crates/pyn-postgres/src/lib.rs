@@ -1982,7 +1982,14 @@ impl MetadataStore for PgMetadataStore {
             tip = Some(c.record.id);
         }
 
-        self.guard_holds(&mut tx, repo, branch, guard, now).await?;
+        // Judged before the writes move the head; its verdict yields to not_fast_forward below, as in the memory store.
+        let guarded = match self.guard_holds(&mut tx, repo, branch, guard, now).await {
+            Err(e @ (PynError::PolicyChanged | PynError::LockHeld { .. })) => Err(e),
+            other => {
+                other?;
+                Ok(())
+            }
+        };
         let mut last_use = BTreeMap::new();
         for (i, c) in commits.iter().enumerate() {
             for item in c
@@ -2100,6 +2107,7 @@ impl MetadataStore for PgMetadataStore {
         {
             return Err(PynError::NotFastForward(branch.to_string()));
         }
+        guarded?;
         self.queue_checkins(&mut tx, events, &released).await?;
         tx.commit().await.map_err(db)?;
         Ok(out)
