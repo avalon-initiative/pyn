@@ -43,8 +43,9 @@ fn a_clean_legacy_workspace_migrates_and_then_commits_locally() {
     let out = env.ok(&ws, "alice", &["commit", "-m", "local"]);
     assert!(out.contains("not yet published"), "{out}");
     let log = env.ok(&ws, "alice", &["log"]);
+    let rows = common::cell_rows(&log);
     assert!(
-        log.lines().any(|l| l.starts_with("local")) && log.contains("r1"),
+        rows.len() > 2 && rows[1][1] == "local" && rows[2..].iter().all(|r| r[1] == "-"),
         "the local commit is listed above the server's: {log}"
     );
     assert_eq!(
