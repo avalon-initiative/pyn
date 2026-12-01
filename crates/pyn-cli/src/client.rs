@@ -72,7 +72,12 @@ impl Api {
     }
 
     pub fn send(&self, call: Call) -> Result<Reply> {
-        let reply = ok(self.transport.send(call)?)?;
+        self.answer(self.transport.send(call)?)
+    }
+
+    /// A reply as `send` returns it: an error for a non-2xx status.
+    pub fn answer(&self, reply: Reply) -> Result<Reply> {
+        let reply = ok(reply)?;
         crate::account::note_moved(self, &reply);
         Ok(reply)
     }

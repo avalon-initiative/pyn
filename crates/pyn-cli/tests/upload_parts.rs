@@ -78,8 +78,8 @@ fn a_push_over_the_part_size_never_sends_a_larger_body() {
     assert!(largest(&seen) <= 8 * MIB, "{seen:?}");
     assert!(
         seen.iter()
-            .any(|s| s.method == "PUT" && s.path.ends_with("/objects")),
-        "the small files that do not fit the pack go up on their own"
+            .any(|s| s.method == "POST" && s.path.ends_with("/objects/packed")),
+        "the small files that do not fit the push pack go up in a pack of their own"
     );
     assert!(seen.iter().any(|s| s.path.ends_with("/push/packed")));
 

@@ -66,14 +66,12 @@ impl Locks {
 }
 
 /// Prints, for each path, that it can be staged or committed offline but publishing needs the lock; says nothing when
-/// the server cannot be asked.
-pub(crate) fn note_offline(backend: &dyn Backend, paths: &[&String]) {
+/// the server cannot be asked. Returns the server's listing it read.
+pub(crate) fn note_offline(backend: &dyn Backend, paths: &[&String]) -> Option<Locks> {
     if paths.is_empty() {
-        return;
+        return None;
     }
-    let Ok(locks) = Locks::fetch(backend) else {
-        return;
-    };
+    let locks = Locks::fetch(backend).ok()?;
     for gap in paths.iter().filter_map(|p| locks.gap(p, None)) {
         match &gap.holder {
             Some(h) => eprintln!(
@@ -86,6 +84,7 @@ pub(crate) fn note_offline(backend: &dyn Backend, paths: &[&String]) {
             ),
         }
     }
+    Some(locks)
 }
 
 #[cfg(test)]

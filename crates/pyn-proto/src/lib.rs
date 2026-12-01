@@ -759,6 +759,45 @@ pub struct PushResponse {
     /// Live locks that a policy file in the push released because their paths became shared; omitted when there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub released_locks: Vec<Lock>,
+    /// With `revisions=paths`: each path the push changed, at its last revision in the push, by path; `revisions` is
+    /// then empty. Omitted otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<PushedPath>,
+    /// With `revisions=paths`: what the push made. Omitted otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counts: Option<PushCounts>,
+}
+
+/// A path a push changed, at the last revision the push made of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PushedPath {
+    pub path: String,
+    pub revision: u64,
+    /// The mode the path's last revision was made under.
+    pub mode: Mode,
+    /// The revision removes the path from the branch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PushCounts {
+    /// Commits the push added to the branch.
+    pub commits: u64,
+    /// Revisions the commits made, deletions included.
+    pub revisions: u64,
+}
+
+/// What a push answer lists of the revisions it made.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum PushRevisions {
+    /// Every revision in full, in `revisions`.
+    #[default]
+    All,
+    /// Each changed path at its last revision, in `paths`, with `counts`; the full revisions stay readable through the
+    /// history routes.
+    Paths,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
@@ -805,11 +844,15 @@ pub struct PackedFetchRequest {
     #[serde(default)]
     pub haves: Vec<String>,
     /// A wanted branch, or a commit id, whose files at or under 1 MiB are sent as blobs; none when omitted.
+    /// `refs/heads/<name>` names only a branch: `branch_not_found` when it is not a wanted one.
     #[serde(default)]
     pub blobs_at: Option<String>,
     /// A commit whose files the client already has, so their blobs are left out; ignored when the repository lacks it.
     #[serde(default)]
     pub blobs_since: Option<String>,
+    /// With `blobs_at`: also list every file of that commit, as `/files` would, in meta frames after the first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub files: bool,
 }
 
 /// The JSON of the first frame of a packed fetch.
@@ -820,6 +863,19 @@ pub struct PackedFetchMeta {
     /// The commit `blobs_at` named; null without one.
     #[serde(default)]
     pub blobs_at: Option<String>,
+    /// With `files`: `PackedFetchFiles` frames follow this one, the last with `more` false; false when the server does
+    /// not list them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub files: bool,
+}
+
+/// A meta frame after the first of a packed fetch: the next files of `blobs_at`, by path.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PackedFetchFiles {
+    /// Each path with its revision, mode and file mode at `blobs_at`, and its live lock.
+    pub files: Vec<FileEntry>,
+    /// Another page of files follows.
+    pub more: bool,
 }
 
 /// The query of a packed push.
@@ -828,6 +884,9 @@ pub struct PackedPushQuery {
     /// The branch to push to; the default branch when omitted.
     #[serde(default)]
     pub branch: Option<String>,
+    /// What the answer lists of the revisions made: `all` when omitted.
+    #[serde(default)]
+    pub revisions: Option<PushRevisions>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

@@ -3771,6 +3771,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_diff_tells_added_deleted_renamed_and_binary_paths_apart);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_diff_shows_the_mode_and_lock_of_each_path);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_direct_diff_measures_from_the_base_and_a_merge_base_diff_from_the_fork);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_commit_diff_measures_from_the_first_parent_and_a_root_from_nothing);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_too_large_to_diff_is_listed_without_hunks);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; file_lines_are_a_range_of_a_path_at_a_revision);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pull_request_is_opened_listed_and_found_by_number);
