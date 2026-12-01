@@ -646,6 +646,8 @@ pub fn status(
         let branch = (!crate::branch::is_detached(Some(ws))).then(|| crate::branch::name(Some(ws)));
         crate::json_out::print(serde_json::json!({
             "branch": branch,
+            "head": crate::branch::head_commit(Some(ws)),
+            "detached": crate::branch::is_detached(Some(ws)),
             "files": json_files,
             "exclusive_read_only": ws.exclusive_read_only(),
             "counts": {
