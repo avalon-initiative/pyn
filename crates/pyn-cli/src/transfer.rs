@@ -21,7 +21,7 @@ pub const DEFAULT_PART_SIZE: usize = 32 << 20;
 /// Tries of one upload request that fails without an answer or with a server or busy status.
 const ATTEMPTS: u32 = 3;
 /// Where the CLI's messages point for body limits in front of a server.
-pub const LIMITS_DOC: &str = "\"Request body limits\" in docs/deployment.md";
+pub const LIMITS_DOC: &str = "\"Request body limits\" in docs/deployment/operations.md";
 
 struct Piece {
     offset: u64,

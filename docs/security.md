@@ -1,0 +1,125 @@
+---
+title: "Security model"
+description: "Who can do what, the credential kinds, what the server enforces and what clients only advise, secrets at rest, the audit log and the web trust boundary."
+audience: operator
+---
+
+# Security model
+
+The security model on one page, for operators and reviewers. Each section names the page with the detail. The organization's
+[security policy](https://github.com/avalon-initiative/.github/blob/main/SECURITY.md) says how to report a vulnerability.
+
+## The server is the only authority
+
+Every client, the `pyn` command, the web app, editor integrations and stock git or Git LFS clients, is a client of the
+server's HTTP API, and the server decides every request on its own: from the credential it received, the caller's role in
+the repository, and the repository's policy. Nothing a client claims about itself (its user name, role, or that it holds a
+lock) is taken on trust. What clients do on their own side is a convenience:
+
+| Client behaviour | What it is for | What actually decides |
+| --- | --- | --- |
+| Exclusive files are read-only on disk until locked | Stops an editor from saving a change that cannot be published | The server refuses to publish an exclusive path without the publisher's live lock |
+| `pyn push` checks locks before sending | An early, clear message | The server makes the same check when the commits arrive |
+| The web app hides controls the person may not use | A tidy page | Every request is checked again ([web trust boundary](#the-web-app)) |
+| `pyn commit` refuses an invalid `.pyn/pyn.toml` | An early message | The server validates the policy file before recording it |
+
+## Who can do what
+
+- **Accounts belong to the server; roles belong to repositories.** Being an `admin` of one repository says nothing about
+  another. What someone may do in a repository is the highest role among their own grant, their teams' grants, the owning
+  organization's base role and organization ownership ([roles and permissions](concepts/access/roles.md)).
+- **The server access mode** is `private` by default: a visitor without a credential reaches only what signing in or signing
+  up needs. On a `public` server, public repositories and profiles can be read signed out
+  ([server access mode](concepts/access/joining.md#server-access-mode)).
+- **Every API route declares its reach**, which credential kinds may call it, in one table in the server
+  (`crates/pyn-server/src/routes.rs`). A test calls every route with every credential kind in both access modes, so a new
+  route without a declaration, or one a credential reaches against its declaration, fails the build
+  ([route reach](concepts/access/route-reach.md#route-reach)).
+- **Exclusive paths**: publishing one needs a live lock held by the account that publishes, and a change based on the
+  path's current revision. The lock holder is the authenticated caller; a refusal is `lock_held`, `lock_required` or
+  `stale_base`, and a refused operation leaves nothing behind ([what the server enforces](concepts/shared-and-exclusive.md#what-the-server-enforces)).
+- **Repository restrictions**: a server administrator can make a repository read-only or disable it, with a recorded reason
+  ([restricting a repository](concepts/access/roles.md#restricting-a-repository)).
+
+## Credentials
+
+| Kind | Who holds it | Reach | Stored on the server as |
+| --- | --- | --- | --- |
+| Web session | A browser, in the `pyn_session` cookie | Everything the person may do; account management | SHA-256 of the cookie value |
+| Sign-in token | The `pyn` command after `pyn login` | Everything the person may do; account management | SHA-256 of the secret |
+| Fine-grained token | Automation, CI | One resource owner, a chosen set of repositories and per-resource permissions, never widened after creation | SHA-256 of the secret |
+| Service credential | An operator's service (`pyns_...`) | Server-level scopes only (accounts, organizations, limits, webhooks, freezing); never a person's repositories | SHA-256 of the secret |
+| Administrator access session | A server administrator acting as an account, for one hour | That account's reach, minus managing the account itself or access to it; every action is recorded with `acting_admin` | SHA-256 of the secret |
+| Setup token | Whoever installs the server, once | Only first-run setup | SHA-256, discarded when setup completes |
+
+A token secret is shown once, when it is made, and compared in constant time. Sessions and access sessions always expire;
+a token expires after 30 days unless it was given another date or none.
+A password change ends the person's other web sessions and their sign-in tokens. Details:
+[tokens and credentials](concepts/access/tokens.md), [web sessions](concepts/access/sign-in.md#web-sessions),
+[first-run setup](concepts/access/joining.md#first-run-setup).
+
+The `pyn` command keeps its sign-in in `credentials.toml` in its configuration folder (`~/.config/pyn` by default), in a
+folder only the user can open (`0700`) and a file only the user can read (`0600`).
+
+`PYN_DEV_AUTH` lets a request name its user in a header, for tests only; the server refuses to start with it on an address
+other than loopback unless that is acknowledged with a second setting, and says so in its log and on `/healthz`.
+
+## Signing in
+
+- **Passwords** are stored only as argon2id hashes with a random salt per password.
+- **Throttling**: wrong passwords are counted before the check, per user name (five in 15 minutes, whether or not the name
+  exists) and per client address (30 in 15 minutes). An unknown name costs the same work as a known one, and the error never
+  says which part was wrong ([web sessions](concepts/access/sign-in.md#web-sessions)).
+- **Two-factor authentication**: time-based codes, single-use recovery codes, and passkeys or security keys (WebAuthn,
+  verified by the in-house `pyn-webauthn` crate). Organizations can require it of their members
+  ([two-factor authentication](concepts/access/sign-in.md#two-factor-authentication)).
+- **External sign-in** through an OpenID Connect provider, optionally with password sign-in turned off for everyone but
+  server administrators ([external sign-in](concepts/external-sign-in.md)).
+- **First-run setup** needs the one-time setup token printed in the server's log (or set by the operator). Until setup
+  completes the server answers only setup, `/healthz` and `/readyz`; wrong tokens are rate limited per client and for the
+  whole server.
+- **Open registration** has its own protections: email verification, approval and abuse limits
+  ([protecting open registration](concepts/access/joining.md#protecting-open-registration)).
+
+## The web app
+
+The web app is an untrusted client. Its session cookie is `HttpOnly` (page scripts cannot read it), `SameSite=Lax`, and
+`Secure` when the request arrived over HTTPS or the public address is `https://`. A request authenticated by the cookie
+must carry the session's CSRF token in the `X-Pyn-CSRF` header on every state-changing method, and its `Origin` must be the
+server's public address or an entry of `PYN_ALLOWED_ORIGINS`; sign-in is origin-checked too. Requests with a bearer token
+skip both checks, since no browser sends one on its own. The web app sends no claim of identity or permission, only the
+cookie, the CSRF token and the arguments of the action; it decides what to show from the server's answers, and a modified
+copy gains nothing. See [web sessions](concepts/access/sign-in.md#web-sessions) and the web app's
+[trust boundary](https://github.com/avalon-initiative/pyn-web/blob/main/docs/trust-boundary.md).
+
+## Secrets at rest
+
+| Secret | How it is kept |
+| --- | --- |
+| Passwords | argon2id hash with a random salt |
+| Tokens, sessions, service credentials, access sessions, the setup token | SHA-256 of the secret; the secret itself is never stored |
+| Two-factor recovery codes | SHA-256 of the normalised code; each works once |
+| Webhook signing secrets and two-factor (TOTP) seeds | Encrypted with AES-256-GCM under `PYN_SECRET_KEY`, with the key's id stored beside each value so the key can be rotated |
+| SMTP password, OpenID Connect client secret | Read from the environment at start, not stored by the server |
+
+`PYN_SECRET_KEY` lives only in the environment (`.env`, or the native install's env file). Keep it in a secret store apart
+from backups: a backup holds the encrypted values, and the key is what makes them readable
+([backups](deployment/backups.md#backups), [lost secret key](deployment/recovery.md#lost-secret-key)). The server warns at
+startup when it is not set.
+
+## Audit and tamper evidence
+
+Repository changes (members, roles, tokens, invitations, locks, policy, the repository itself), organization changes and
+server-wide account and service-credential actions are written to audit logs, with the actor and, for an administrator
+acting as an account, `acting_admin` ([audit logs](concepts/access/audit.md)). Token secrets and sign-in sessions are never
+recorded.
+
+Every file revision and every audit event is hashed with a frozen SHA-256 encoding and chained to the one before it, so
+changing anything in the past changes every later hash. `pyn verify` asks the server to check the chains of a repository
+and reports the first break ([tamper-evident history](concepts/integrity.md)).
+
+## Related
+
+- [Access](concepts/access.md): every page on roles, accounts, sign-in, tokens, route reach and audit.
+- [HTTPS and certificates](deployment/https.md): put TLS in front of the server before using it beyond a trusted network.
+- [Configuration](configuration.md): every setting, including the sign-in and rate-limit settings.

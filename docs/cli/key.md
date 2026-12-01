@@ -8,7 +8,7 @@ audience: user
 
 Link SSH public keys to your account.
 
-See also: [SSH keys](../concepts/access.md#ssh-keys).
+See also: [SSH keys](../concepts/access/sign-in.md#ssh-keys).
 
 ## Usage
 

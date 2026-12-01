@@ -9,9 +9,15 @@ audience: user
 Version control that merges what can be merged and locks what shouldn't be. Each page's front matter names who it is
 for (`audience`), and `_nav.yml` orders the pages for the documentation site.
 
+## New to version control
+
+- [Start here](start-here/README.md): plain-language pages, no commands: [what version control is](start-here/version-control.md),
+  [two ways to share files](start-here/two-ways.md), [what PYN does](start-here/what-pyn-does.md) and
+  [a day with PYN](start-here/a-day-with-pyn.md)
+
 ## Using pyn
 
-- [Quickstart: a server, a lock and a conflict in a few minutes](quickstart.md)
+- [Quickstart: time to first lock, two people and a sample project in about ten minutes](quickstart.md)
 - [Shared and exclusive paths: the idea on one page](concepts/shared-and-exclusive.md)
 - [Concepts](concepts/README.md): the model, in the order to read it
 - [Coming from git, Perforce or Unity Version Control](coming-from.md)
@@ -23,7 +29,10 @@ for (`audience`), and `_nav.yml` orders the pages for the documentation site.
 - [pyn.toml specification](concepts/pyn-toml.md)
 - [Repositories: owners, names, visibility and the API shape](concepts/repositories.md)
 - [Browsing a repository: folder listing and summary](concepts/browsing.md)
-- [Access: roles, permissions and tokens](concepts/access.md)
+- [Access: roles, permissions and tokens](concepts/access.md): [roles and permissions](concepts/access/roles.md),
+  [accounts](concepts/access/accounts.md), [sessions, two-factor and SSH keys](concepts/access/sign-in.md),
+  [server access and joining](concepts/access/joining.md), [tokens and credentials](concepts/access/tokens.md),
+  [route reach and errors](concepts/access/route-reach.md), [audit logs](concepts/access/audit.md)
 - [Profiles: display name, bio, links and avatar, and who sees what](concepts/profiles.md)
 - [The `.pyn/` folder](concepts/workspace.md)
 - [Commits: the commit record, changesets and snapshots](concepts/commits.md)
@@ -41,13 +50,19 @@ for (`audience`), and `_nav.yml` orders the pages for the documentation site.
 
 - [Getting started: the installer script, or run a release by hand, set it up in the browser, connect the CLI](getting-started.md)
 - [Configuration: every environment variable](configuration.md)
-- [Deployment and backups: Docker Compose, native systemd install, TLS, upgrades, backup and restore](deployment.md)
+- [Deployment and backups: Docker Compose, native systemd install, TLS, upgrades, backup and restore](deployment.md):
+  [Docker Compose](deployment/compose.md), [HTTPS and certificates](deployment/https.md),
+  [running and upgrading](deployment/operations.md), [native install](deployment/native.md),
+  [several copies](deployment/several-copies.md), [backups and restore](deployment/backups.md), [recovery](deployment/recovery.md)
+- [Security model: who can do what, credentials, what the server enforces, secrets at rest, audit](security.md)
 - [Load balancing: layouts, health checks, draining, timeouts, client addresses and a DigitalOcean example](load-balancing.md)
 - [Running several server copies: what is safe and what is not](concepts/scale-out.md)
 - [Signing in with an external provider: OpenID Connect](concepts/external-sign-in.md)
 - [Limits and usage: optional per-owner caps](concepts/limits.md)
 - [Content storage: streaming, ranges and the chunked format](concepts/storage.md)
-- [Events: the lifecycle event schema](concepts/events.md)
+- [Events: the lifecycle event schema](concepts/events.md): [delivery and receiving](concepts/events/receiving.md), payloads of
+  [account](concepts/events/accounts.md), [organization and repository](concepts/events/repositories.md),
+  [owner limit](concepts/events/owners.md) and [lock](concepts/events/locks.md) events
 - [Webhooks: subscriptions, secrets and rotation](concepts/webhooks.md)
 - How-to guides: [add a webhook](guides/add-a-webhook.md), [back up and restore a server](guides/back-up-and-restore.md)
 
@@ -55,6 +70,7 @@ for (`audience`), and `_nav.yml` orders the pages for the documentation site.
 
 These pages stay in the repository and are not published on the documentation site.
 
+- [Architecture: the crates, the trait seams, the two homes, a lock and a push end to end](architecture.md)
 - [Releasing: from `make release` to the published image and binaries](releasing.md)
 - [CI and the pinned git: how the oracle git version is built, cached and moved](ci.md)
 

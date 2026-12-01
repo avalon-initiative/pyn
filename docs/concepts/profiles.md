@@ -22,7 +22,7 @@ with none shows its name, join date and repositories.
 Limits count characters, not bytes (links count bytes). A blank value is cleared. A field that breaks a limit is refused with
 `400 invalid_request` and nothing is changed.
 
-A profile is public, readable signed out on a `public` [server](access.md#server-access-mode) (a `private` one needs a sign-in), except for the fields its owner hides (see [Privacy](#privacy)). An email
+A profile is public, readable signed out on a `public` [server](access/joining.md#server-access-mode) (a `private` one needs a sign-in), except for the fields its owner hides (see [Privacy](#privacy)). An email
 address is never part of a profile response, whoever asks.
 
 ## Privacy
@@ -40,7 +40,7 @@ default, so existing accounts and clients are unchanged. The setting is a `visib
   profile without the hidden fields and without a `visibility` object: a hidden text field is `null`, hidden `links` is
   empty, a hidden avatar has no `avatar_url` and `GET /v1/users/{user}/avatar` answers `404 avatar_not_found`. Nothing
   tells a viewer whether a field is hidden or just empty.
-- A server administrator sees what any other viewer sees: hiding is not overridden by the admin role. The one way past it is an [administrator access session](access.md#administrator-access-sessions): the account is told and every use is audited. A credential that is not full-scope counts as
+- A server administrator sees what any other viewer sees: hiding is not overridden by the admin role. The one way past it is an [administrator access session](access/tokens.md#administrator-access-sessions): the account is told and every use is audited. A credential that is not full-scope counts as
   another viewer, even the owner's own.
 - The lists of people below honour it too, for every viewer including the owner: a hidden display name or avatar is
   null in `PublicIdentity`.
@@ -65,7 +65,7 @@ copy a client already displays outlives it.
 Editing needs a full-scope credential (a session, or a sign-in token from `pyn login`; a fine-grained token never is, whatever it holds).
 
 `GET /v1/me` through a credential that is not full-scope (a repository-scoped or read-only token) answers "who am I" and nothing
-more: the account name and id, `admin` false, the [commit email](access.md#your-commit-email) its commits already
+more: the account name and id, `admin` false, the [commit email](access/accounts.md#your-commit-email) its commits already
 carry, and the profile as a stranger sees it (hidden fields absent, no `visibility`
 object), with no `has_password`. A CI token can therefore identify its owner without reading what the owner hid. Full-scope
 credentials get the full own view.
@@ -94,12 +94,12 @@ owner stays visible: freezing refuses writes, not reads.
 ## People directory
 
 `GET /v1/users` lists accounts, searchable, the way GitHub's people search is. It is readable signed out on a `public`
-[server](access.md#server-access-mode); a `private` one needs a sign-in (`401 unauthenticated`). A session, a full-scope token or the development identity gets exactly
+[server](access/joining.md#server-access-mode); a `private` one needs a sign-in (`401 unauthenticated`). A session, a full-scope token or the development identity gets exactly
 the entries a signed-out caller gets, because an entry holds only public data. A repository-scoped or otherwise narrower token is
 `403 forbidden` (a scoped credential reaches only what it was granted, never a server-wide listing), a service credential is
 `403 service_credential_not_allowed`, and a credential that is sent must be valid (else `401`). Signed-out requests are
 rate limited per client address (60 per minute, `PYN_RATE_PEOPLE_CLIENT`; see
-[rate limits](access.md#protecting-open-registration)): past it `429 too_many_attempts` with `Retry-After`. Signed-in callers
+[rate limits](access/joining.md#protecting-open-registration)): past it `429 too_many_attempts` with `Retry-After`. Signed-in callers
 are not limited. Query: `q` (optional
 search), `after` (an account name; the page starts strictly after it) and `limit` (default 30, at most 100). The response is
 `{ "people": [...], "next_after": "name" | null }`, ordered by account name (byte order, so capitals sort first); pass
@@ -195,7 +195,7 @@ has a default that applies until the account sets it:
   client that knows only some preferences never resets the others. It answers the whole object as it now stands. An unknown
   field or value is `422 invalid_request`, and nothing changes. A preference is set back by sending its default.
 
-Preferences are removed with the account when it is [purged](access.md#deleting-an-account), and follow it through a rename. They
+Preferences are removed with the account when it is [purged](access/accounts.md#deleting-an-account), and follow it through a rename. They
 are not audited.
 
 ## CLI

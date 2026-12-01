@@ -31,7 +31,7 @@ unrelated histories with `merge_base`), `truncated` and `files`, ordered by path
   file reports 0 for the counts.
 - `mode` (`shared` or `exclusive`, from the repository's current policy), `file_mode` (git's mode of the new side, of the old
   side for a deletion) and `old_file_mode` when the mode changed, and `old_content` and `new_content` (blob ids).
-- `lock`: the live lock on the path, whoever holds it, in the shape of the [lock list](access.md#exclusive-paths-and-the-lock)
+- `lock`: the live lock on the path, whoever holds it, in the shape of the [lock list](access/roles.md#exclusive-paths-and-the-lock)
   (`path`, `owner`, `identity`, `acquired_at`, `expires_at`). Absent when nobody holds one.
 - `hunks`: each with `header` (`@@ -a,b +c,d @@ section`), `old_start`, `old_lines`, `new_start`, `new_lines`, `lines` and the
   hidden-line counts below. A line is `{kind, old_no, new_no, text}`, `kind` being `context`, `add` or `delete`; `old_no` is absent on an added

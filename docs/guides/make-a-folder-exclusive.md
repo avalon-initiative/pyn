@@ -11,7 +11,7 @@ Goal: every file under a folder (here `Content/Maps/`) becomes `exclusive`, so o
 ## Before you start
 
 - A workspace of the repository on its default branch (`pyn clone owner/name`), with nothing unpublished on that branch.
-- The `edit_policy` permission in the repository ([access](../concepts/access.md#permissions-and-roles)).
+- The `edit_policy` permission in the repository ([access](../concepts/access/roles.md#permissions-and-roles)).
 - The policy file `.pyn/pyn.toml` is exclusive unless it lists itself as shared, so you also need to be able to lock it.
 
 ## Steps

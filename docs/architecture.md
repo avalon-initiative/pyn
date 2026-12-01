@@ -1,0 +1,103 @@
+---
+title: "Architecture"
+description: "The crates and what each owns, the trait seams, the two homes, the request flow of a lock and a push, and how the web app consumes the API."
+audience: maintainer
+---
+
+# Architecture
+
+For contributors: how the workspace is put together. The [security model](security.md) covers the same system from the
+point of view of who may do what.
+
+## The shape
+
+One server is the authority. The `pyn` command, the web app, editor integrations and stock git or Git LFS clients are all
+clients of its HTTP API. The server keeps three things apart: file content history, collaboration policy (`.pyn/pyn.toml`)
+and branch state ([concepts](concepts/README.md)).
+
+```text
+pyn (CLI)  ─┐                        ┌─ pyn-postgres  (MetadataStore and the other stores)
+web app    ─┼─ HTTP ─▶ pyn-server ─▶ pyn-core ─┼─ pyn-fs / pyn-s3 (ObjectStore)
+git, LFS   ─┘   (axum, translates)   (policy)  ├─ pyn-oidc      (OidcProvider)
+                                               └─ pyn-smtp      (EmailSender)
+```
+
+## The crates
+
+| Crate | Owns |
+| --- | --- |
+| `pyn-core` | The domain: types, `Rules` (parsing and matching `pyn.toml`), `RepoService` (every policy decision) and the access, audit, webhook, review and limit services, plus the seam traits and in-memory reference implementations (`memory`). No database, HTTP or filesystem crate, and no `pyn-proto`: it raises plain domain facts and the server builds the wire events. |
+| `pyn-proto` | The wire types (serde and utoipa schemas), independent of core. The OpenAPI document generated from them, `docs/generated/openapi.json`, is the contract the web app generates its client from. |
+| `pyn-server` | The axum server. Handlers translate between HTTP and `pyn-core` and hold no policy. `routes.rs` is the one table of routes, each with its declared credential reach; `caller.rs` identifies the caller and applies the server access mode. |
+| `pyn-cli` | The `pyn` command. Depends on `pyn-proto` and leaf crates, never on `pyn-core`. |
+| `pyn-postgres` | The PostgreSQL stores: `MetadataStore`, `AccessStore`, `AuditStore`, `WebhookStore`, `RateLimitStore`, `ReviewStore` and `PullStore`, with the migrations. |
+| `pyn-fs`, `pyn-s3` | `ObjectStore` on a local folder and on an S3-compatible bucket. |
+| `pyn-oidc`, `pyn-smtp` | `OidcProvider` over HTTP and `EmailSender` over SMTP. |
+| `pyn-webauthn` | WebAuthn registration and assertion checks, without I/O; core calls it directly. |
+| `pyn-chunk` | Content-defined chunking, shared by the server and the CLI. |
+| `pyn-diff`, `pyn-merge` | Myers diff and three-way merge. |
+| `pyn-hash` | The frozen revision and audit hash encodings ([integrity](concepts/integrity.md)). |
+| `pyn-object`, `pyn-pack`, `pyn-git` | Git object ids and encodings, packs, and a reader and writer for a `.git` directory. |
+| `pyn-gitattr`, `pyn-gitwork` | `.gitattributes` matching (with the `lockable` lint) and work tree logic: ignore rules, revisions, history, status. |
+| `pyn-gitwire`, `pyn-gittransport` | The git wire protocol client, and the ssh and smart HTTP transports with credentials. Nothing spawns `git`. |
+| `pyn-testkit` | Test helpers shared by several crates; a dev-dependency only. |
+
+The leaf crates depend on no other `pyn` crate that holds policy, so they can be lifted into other projects.
+
+## Seams
+
+Infrastructure sits behind traits defined in `pyn-core`, so an implementation can be swapped without touching policy:
+
+| Trait | Implementations |
+| --- | --- |
+| `MetadataStore` (history, branches, locks, policy) | in-memory, `pyn-postgres` |
+| `ObjectStore` (content) | in-memory, `pyn-fs`, `pyn-s3`; `ChunkedStore` wraps any of them |
+| `AccessStore`, `AuditStore`, `WebhookStore`, `RateLimitStore`, `ReviewStore`, `PullStore` | in-memory, `pyn-postgres` |
+| `AuthProvider` | the server's bearer-token and development-header providers |
+| `Clock` | the system clock, and manual and scaled clocks for tests |
+| `EmailSender` | `pyn-smtp`, and the server's log sender |
+| `OidcProvider` | `pyn-oidc` |
+| `PasswordWorker` | the server's worker pool for password hashing |
+
+Locking is part of `MetadataStore`: there is no separate lock manager. Every `MetadataStore` method is an atomic
+check-and-write primitive, and every implementation passes one shared contract suite (`crates/pyn-core/src/contract.rs`).
+
+## Two homes
+
+A repository lives on a pyn server or in git. The CLI runs its commands against a `Backend` trait
+(`crates/pyn-cli/src/backend.rs`) and picks the home by detection: `PynServer` (`pyn_server.rs`, the blocking HTTP client)
+or `GitHome` (`git_home/`, a real `.git` written by PYN's own code). A command that needs a server on the working repository
+asks `Backend::pyn_server(feature)`, so a git home refuses it with a message; account and server commands run anywhere.
+`pyn convert` moves a repository between the homes ([on a git home](concepts/git/git-home.md)).
+
+## A lock, end to end
+
+1. `pyn lock art/hero.png` sends `POST /v1/repos/{owner}/{name}/checkout` with the path and the commit the workspace is
+   based on (`base_commit`).
+2. The route is declared in `routes.rs` with the reach of a lock write; `caller.rs` resolves the credential to a principal,
+   and the `checkout` handler passes it to `RepoService`.
+3. `RepoService` checks the permission, works out the path's revision at that commit from its own history, refuses
+   `stale_base` when it is not the branch's current one, and calls the store.
+4. `MetadataStore::acquire_lock_with_events` takes the lock and queues the `lock.acquired` event in one transaction, or
+   refuses with `lock_held` when someone else holds a live lease. The holder is the authenticated principal; the request
+   never names one.
+5. The CLI makes the file writable on disk, a convenience only.
+
+## A push, end to end
+
+1. `pyn push` checks the locks of the exclusive paths in the unpublished commits and stops early, with a hint, when one is
+   missing.
+2. It sends the commits to `POST .../push/packed` (or `POST .../push` on a server without packed transfer).
+3. Both handlers call `RepoService::push_commits_recorded`, which validates the commits and any policy file change.
+4. `MetadataStore::push_commits_on_with_events` records them in one transaction: each exclusive path must be under the
+   pusher's live lock and based on the current revision (`lock_required`, `lock_held`, `stale_base` otherwise), the locks
+   it consumes are released, and the events are queued with the change. A refused push leaves nothing behind.
+
+## The web app and the component library
+
+The web app ([pyn-web](https://github.com/avalon-initiative/pyn-web)) is a Vue 3 client of the same API. It generates its
+API client from `docs/generated/openapi.json`, so a change to a wire type in `pyn-proto` reaches it through `make openapi`.
+It holds routing, the API client, session state and views; every component and style comes from the component library
+([pyn-common-ui](https://github.com/avalon-initiative/pyn-common-ui)), which is presentation only: props in, events out, no
+network. The web app is released on its own version and declares the oldest server it needs
+([compatibility](deployment/compose.md#compatibility)).

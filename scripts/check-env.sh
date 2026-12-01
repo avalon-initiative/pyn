@@ -249,10 +249,10 @@ check_renamed() {
     [ -f "$compose" ] && grep -q "$k" "$compose" && continue
     problem "$k is no longer read: set PYN_SERVER_VERSION (server) and PYN_WEB_VERSION (web) to the image tag, for example v0.2.0, and delete $k"
   done
-  grep -q '^PYN_TLS=' "$env" && warn "PYN_TLS was never part of a release and is ignored: delete it; HTTPS is the Caddy option now (scripts/install.sh --caddy --site NAME, docs/deployment.md#https)"
+  grep -q '^PYN_TLS=' "$env" && warn "PYN_TLS was never part of a release and is ignored: delete it; HTTPS is the Caddy option now (scripts/install.sh --caddy --site NAME, docs/deployment/https.md#https)"
   grep -q '^PYN_TRUSTED_PROXY_RANGES=' "$env" && warn "PYN_TRUSTED_PROXY_RANGES was removed and is ignored: delete it; the proxy count is PYN_TRUSTED_PROXIES (2 with Caddy)"
-  grep -q '^PYN_CF_TOKEN_FILE=' "$env" && warn "PYN_CF_TOKEN_FILE was removed and is ignored: delete it; a DNS challenge token goes to the caddy service through docker-compose.override.yml (docs/deployment.md#choosing-a-recipe)"
-  grep -q '^PYN_EMAIL=' "$env" && warn "PYN_EMAIL is not a setting: for email use PYN_MAILER=smtp with PYN_SMTP_HOST and PYN_SMTP_FROM, and PYN_EMAIL_VERIFICATION to require verified addresses (docs/deployment.md#email)"
+  grep -q '^PYN_CF_TOKEN_FILE=' "$env" && warn "PYN_CF_TOKEN_FILE was removed and is ignored: delete it; a DNS challenge token goes to the caddy service through docker-compose.override.yml (docs/deployment/https.md#choosing-a-recipe)"
+  grep -q '^PYN_EMAIL=' "$env" && warn "PYN_EMAIL is not a setting: for email use PYN_MAILER=smtp with PYN_SMTP_HOST and PYN_SMTP_FROM, and PYN_EMAIL_VERIFICATION to require verified addresses (docs/deployment/compose.md#email)"
   return 0
 }
 
@@ -301,7 +301,7 @@ check_caddy() {
   if ! has_caddy_profile "$env"; then
     [ -z "$site" ] || [ ! -f "$compose" ] || say "PYN_SITE is set without the caddy profile: Compose still derives https://$site as PYN_PUBLIC_URL, but no HTTPS proxy runs here"
     url=$(get_env "$env" PYN_PUBLIC_URL)
-    case $url in https://*) warn "PYN_PUBLIC_URL is https but Caddy is off: fine behind a TLS proxy of your own (then PYN_TRUSTED_PROXIES must count it, docs/deployment.md#public-address-and-client-addresses-per-layout), otherwise browsers will not reach it" ;; esac
+    case $url in https://*) warn "PYN_PUBLIC_URL is https but Caddy is off: fine behind a TLS proxy of your own (then PYN_TRUSTED_PROXIES must count it, docs/deployment/https.md#public-address-and-client-addresses-per-layout), otherwise browsers will not reach it" ;; esac
     return 0
   fi
   if [ "$shape" = server ]; then
@@ -313,7 +313,7 @@ check_caddy() {
       problem "$compose has no caddy service with a persistent caddy-data volume: refresh it with scripts/install.sh --reuse refresh (certificates would be lost on every recreate)"
     fi
   fi
-  [ -f "$dir/Caddyfile" ] || problem "COMPOSE_PROFILES=caddy needs $dir/Caddyfile next to the Compose file: run scripts/install.sh --caddy --site NAME to write it, or see docs/deployment.md#the-installers-caddy-option"
+  [ -f "$dir/Caddyfile" ] || problem "COMPOSE_PROFILES=caddy needs $dir/Caddyfile next to the Compose file: run scripts/install.sh --caddy --site NAME to write it, or see docs/deployment/https.md#the-installers-caddy-option"
   if [ -z "$site" ]; then
     problem "COMPOSE_PROFILES=caddy needs PYN_SITE: set PYN_SITE to the host name or address people use, with no scheme or port"
   elif [[ ! $site =~ ^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?)$ ]]; then
@@ -393,7 +393,7 @@ check_ports() {
     [ -n "$p" ] || continue
     if port_busy "$p"; then busy="$busy $p"; fi
   done
-  [ -z "$busy" ] || warn "port${busy} already in use on this host, and Caddy needs them (another web server or proxy?): stop it, move Caddy with PYN_WEB_PUBLISH_HTTP and PYN_WEB_PUBLISH_TLS, or run without Caddy (docs/deployment.md#ports-and-exposure)"
+  [ -z "$busy" ] || warn "port${busy} already in use on this host, and Caddy needs them (another web server or proxy?): stop it, move Caddy with PYN_WEB_PUBLISH_HTTP and PYN_WEB_PUBLISH_TLS, or run without Caddy (docs/deployment/https.md#ports-and-exposure)"
   return 0
 }
 

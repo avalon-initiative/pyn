@@ -274,7 +274,7 @@ absolute, or climbs above the workspace root, is refused. In a git repository li
 ## Settings
 
 `pyn config get|set|list` reads and writes settings (`pyn config init` runs the first-run prompt). For now there are seven: `server`, `user` (the development
-identity), `repo` (`owner/name`, set by `pyn clone`), `local_store` (`true` or `false`, see [the local store](#the-local-store)), `editor` (see [the editor](#the-editor)), `email` (the author email of [local commits](#local-commits), like git's `user.email`; an address, without a name or `<>`) and `upload_part_size` (the most a [packed push](commits.md#packed-transfer) sends in one request: a size such as `32MiB`, the default, `16M` or a byte count, at least `4MiB`, the largest chunk; set it below the request body limit of a proxy or tunnel in front of the server, see [request body limits](../deployment.md#request-body-limits)). `--repo` or `PYN_REPO` beats the workspace's `repo`, so one
+identity), `repo` (`owner/name`, set by `pyn clone`), `local_store` (`true` or `false`, see [the local store](#the-local-store)), `editor` (see [the editor](#the-editor)), `email` (the author email of [local commits](#local-commits), like git's `user.email`; an address, without a name or `<>`) and `upload_part_size` (the most a [packed push](commits.md#packed-transfer) sends in one request: a size such as `32MiB`, the default, `16M` or a byte count, at least `4MiB`, the largest chunk; set it below the request body limit of a proxy or tunnel in front of the server, see [request body limits](../deployment/operations.md#request-body-limits)). `--repo` or `PYN_REPO` beats the workspace's `repo`, so one
 workspace can still reach another repository for a single command. Outside a workspace, repository commands need one of them. `set` writes the workspace's file by default and your user file with `--global`; `get` shows the effective value,
 or one layer with `--local` or `--global`. In a git repository the workspace layer is that repository's `.pyn/local_only/config.toml`. A `PYN_SERVER` or `--server` always wins, and `PYN_DIR` points at a `.pyn`
 folder kept somewhere else.
@@ -350,7 +350,7 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   SHA-256 ids, so the id is the one the server will accept on push, and the blobs of the staged files go into the store.
   The output says the commit is local and not yet published. The author and committer are your account name with the
   `email` setting (the workspace's, else your user file's: `pyn config set email you@example.org`, `--global` for every
-  workspace), else the [commit email](access.md#your-commit-email) the server reports in `GET /v1/me` (your private commit
+  workspace), else the [commit email](access/accounts.md#your-commit-email) the server reports in `GET /v1/me` (your private commit
   address unless you chose a verified one), else `<name>@pyn.invalid` (a server too old to report one). `--author` still
   sets the author of one commit. `pyn push` keeps the author and committer the client wrote.
 - `pyn commit` commits an exclusive path without its lock and prints a note naming `pyn lock <path>` (decisions #1062,

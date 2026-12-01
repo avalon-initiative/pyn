@@ -8,7 +8,7 @@ audience: user
 
 Manage your API tokens.
 
-See also: [Tokens](../concepts/access.md#tokens).
+See also: [Tokens](../concepts/access/tokens.md#tokens).
 
 ## Usage
 

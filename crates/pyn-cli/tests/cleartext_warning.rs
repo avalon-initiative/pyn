@@ -56,7 +56,7 @@ fn login_warns_and_later_commands_are_silent() {
     let err = login(tmp.path(), REMOTE);
     assert!(warns(&err), "{err}");
     assert!(
-        err.contains("deployment.md") && err.contains("read by anyone"),
+        err.contains("deployment/https.md") && err.contains("read by anyone"),
         "{err}"
     );
 
