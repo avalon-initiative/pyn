@@ -33,8 +33,19 @@ repository.
 
 1. Ana runs `pyn lock Content/Maps/Arena.umap`. The server grants a lease (8 hours by default) and the file becomes writable in her
    workspace. Everyone else's copy stays read-only.
-2. Ben runs the same command. The server refuses with `lock_held`, naming Ana and when the lease ends. He opens the level in
-   a viewer, or works on `Source/Arena.cpp` instead.
+2. Ben runs the same command. The server refuses with `lock_held`, naming Ana and when the lease ends. Two things stay true
+   for Ben while Ana holds the lock:
+   - **He still has the level.** His workspace keeps the latest published version of `Content/Maps/Arena.umap`, read-only:
+     `pyn update` and `pyn pull` bring it up to date whether or not anyone holds the lock. He can open it, play it or
+     build against it. What he does not see is Ana's work in progress until she publishes it.
+   - **He can edit it, but cannot publish it.** The read-only bit is a convenience, not the guarantee: `pyn edit` makes
+     the file writable, and Ben can change it and even commit locally. The server, which is the source of truth, refuses
+     his `pyn push` of that file until he holds its lock. If Ana publishes first, his edit is based on an older version
+     and a level cannot be merged, so he keeps one side, his or hers
+     ([a copy edited on an older revision](workspace.md#working-in-a-workspace)). Working around the lock is allowed,
+     but that is the work the lock exists to save.
+
+   Most of the time Ben waits, or works on `Source/Arena.cpp` instead.
 3. Ben and Ana both edit `Source/Arena.cpp`. Each commits; the second `pyn pull` merges the two, like git. A true conflict is resolved
    in the usual way.
 4. Ana runs `pyn commit` and `pyn push`. The new level version is uploaded and her lock is released. Ben can now lock the level, and
