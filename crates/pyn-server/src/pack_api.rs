@@ -77,8 +77,8 @@ fn same(stored: ObjectId, frame: &Frame) -> Result<(), PynError> {
     request_body(content = Vec<u8>, content_type = "application/x-pyn-pack", description = "a pack (docs/concepts/commits.md#packed-transfer): blob, chunk, assemble, tree and commit frames"),
     responses(
     (status = 200, body = api::PushResponse),
-    (status = 409, body = api::ErrorBody, description = "as for /push: branch_exists, not_fast_forward, merge_conflict, lock_required, lock_held, stale_base, storage_limit_reached"),
-    (status = 400, body = api::ErrorBody, description = "invalid_request for a body that is not a pack, a cut-short or malformed one, an unknown frame kind or a meta frame; push_invalid for a frame that does not hash to its id, an assembly that does not give its id, and as for /push; object_missing for a blob neither sent nor stored or a chunk an assembly lacks; invalid_rules"),
+    (status = 409, body = api::ErrorBody, description = "as for /push: branch_exists, not_fast_forward, merge_conflict, lock_required, lock_held, stale_base, storage_limit_reached, review_required, policy_changed"),
+    (status = 400, body = api::ErrorBody, description = "invalid_request for a body that is not a pack, a cut-short or malformed one, an unknown frame kind or a meta frame; push_invalid for a frame that does not hash to its id, an assembly that does not give its id, and as for /push; invalid_path as for /push; object_missing for a blob neither sent nor stored or a chunk an assembly lacks; invalid_rules"),
     (status = 413, body = api::ErrorBody, description = "object_too_large for a frame over 16 MiB or commits and trees over 64 MiB in all; push_too_large as for /push"),
     (status = 422, body = api::ErrorBody, description = "push_unsupported, as for /push"),
     (status = 404, body = api::ErrorBody, description = "commit_not_found for an unknown parent"),

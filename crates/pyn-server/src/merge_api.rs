@@ -145,10 +145,10 @@ pub(crate) async fn preview_merge(
 #[utoipa::path(post, path = "/v1/repos/{owner}/{name}/merge", params(RepoAddress),
     request_body = api::MergeRequest,
     responses((status = 200, body = api::MergeReport, description = "the outcome and, unless the source was already in the target, the commit the target now points at"),
-              (status = 400, body = api::ErrorBody, description = "invalid_request for a resolution the merge does not need, object_missing for resolved content that was not uploaded, ambiguous_commit for the source"),
+              (status = 400, body = api::ErrorBody, description = "invalid_request for a resolution the merge does not need, object_missing for resolved content that was not uploaded, ambiguous_commit for the source, invalid_path for a path no client can write"),
               (status = 403, body = api::ErrorBody, description = "needs the checkin permission, and the edit_policy permission when the merge brings a different policy file into the default branch"),
               (status = 404, body = api::ErrorBody, description = "branch_not_found, or commit_not_found for the source"),
-              (status = 409, body = api::ErrorBody, description = "merge_conflict when a conflict has no resolution (nothing is written), merge_stale when the target moved, not_fast_forward, lock_required, lock_held or stale_base for a resolution on an exclusive path")))]
+              (status = 409, body = api::ErrorBody, description = "merge_conflict when a conflict has no resolution (nothing is written), merge_stale when the target moved, not_fast_forward, lock_required, lock_held or stale_base for a resolution on an exclusive path, lock_held when the merge moves an exclusive path someone else holds and the caller lacks force_unlock; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit landed while the write was checked (send it again)")))]
 /// Merge a branch or commit into a branch.
 pub(crate) async fn merge(
     State(s): State<AppState>,

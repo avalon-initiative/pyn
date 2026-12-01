@@ -10,9 +10,11 @@ use pyn_merge::{Outcome, merge_text, render_markers};
 use pyn_object::{FileMode, ObjectId};
 
 use super::RepoService;
+use super::enforce::{Admission, PullReview};
 use crate::access::{Permission, Principal};
 use crate::audit::{AuditAction, brief};
 use crate::branch::Branch;
+use crate::enforce::{PolicyStamp, WritePath};
 use crate::error::{PynError, Result};
 use crate::merge::{
     Change, Conflict, ConflictKind, Content, Decision, Entry, FastForward, Inputs, MAX_BASE_DEPTH,
@@ -32,6 +34,35 @@ enum Verdict {
     /// A new revision of the path's line.
     Write(Content, FileMode),
     Conflict(ConflictKind),
+}
+
+/// How a merge reaches the enforcement point: the stamp it was planned under, and a pull request's review.
+#[derive(Clone, Copy)]
+pub(super) struct Via<'a> {
+    stamp: PolicyStamp,
+    pull: Option<PullReview<'a>>,
+}
+
+impl<'a> Via<'a> {
+    fn admission(
+        self,
+        branch: &'a str,
+        present: Vec<RepoPath>,
+        exclusive: Vec<RepoPath>,
+    ) -> Admission<'a> {
+        Admission {
+            path: if self.pull.is_some() {
+                WritePath::PullMerge
+            } else {
+                WritePath::Merge
+            },
+            branch,
+            stamp: Some(self.stamp),
+            present,
+            exclusive,
+            pull: self.pull,
+        }
+    }
 }
 
 struct PathPlan {
@@ -156,14 +187,30 @@ impl RepoService {
         who.require(Permission::Checkin)?;
         self.ensure_writable().await?;
         let (target, source, label) = self.merge_ends(&request).await?;
+        self.merge_into(who, target, source, &label, request, None)
+            .await
+    }
+
+    /// Merges the commit `source` into `target`; a pull request's merge passes its review at exactly that commit.
+    pub(super) async fn merge_into(
+        &self,
+        who: &Principal,
+        target: Branch,
+        source: ObjectId,
+        label: &str,
+        request: MergeRequest,
+        pull: Option<PullReview<'_>>,
+    ) -> Result<MergeReport> {
         if let Some(expected) = request.expect_target
             && target.head != Some(expected)
         {
             return Err(PynError::MergeStale(target.name));
         }
+        let stamp = self.stamp_of(&target).await?;
         let mut plan = self
             .plan_merge(&target, source, request.fast_forward)
             .await?;
+        let via = Via { stamp, pull };
         match plan.outcome {
             MergeOutcome::UpToDate | MergeOutcome::FastForward
                 if !request.resolutions.is_empty() =>
@@ -173,7 +220,7 @@ impl RepoService {
                 ))
             }
             MergeOutcome::UpToDate => self.report(&plan, None).await,
-            MergeOutcome::FastForward => self.write_fast_forward(who, &plan, &label).await,
+            MergeOutcome::FastForward => self.write_fast_forward(who, &plan, label, via).await,
             MergeOutcome::Merge | MergeOutcome::Conflicted => {
                 self.resolve(&mut plan, &request.resolutions).await?;
                 let unresolved: Vec<RepoPath> = plan
@@ -190,7 +237,7 @@ impl RepoService {
                     .message
                     .clone()
                     .unwrap_or_else(|| format!("Merge branch '{label}' into {}", plan.target.name));
-                self.write_merge(who, &plan, &label, message).await
+                self.write_merge(who, &plan, label, message, via).await
             }
         }
     }
@@ -333,7 +380,7 @@ impl RepoService {
     /// later of the target's and the source's effective policies.
     async fn merge_rules(&self, target: &Branch, source: &ObjectId) -> Result<Arc<Rules>> {
         if target.default {
-            return Ok(self.rules());
+            return Ok(self.current_policy().await?.0);
         }
         let ours = match &target.head {
             Some(head) => self.policy_revision_at(head).await?,
@@ -833,11 +880,37 @@ impl RepoService {
         Ok(Vec::new())
     }
 
+    /// The paths a fast-forward of the plan's target leaves present, and the exclusive ones it moves.
+    async fn fast_forward_paths(&self, plan: &Plan) -> Result<(Vec<RepoPath>, Vec<RepoPath>)> {
+        let ours = match &plan.target.head {
+            Some(head) => self.snapshot_tree(head).await?,
+            None => BTreeMap::new(),
+        };
+        let theirs = self.snapshot_tree(&plan.source).await?;
+        let live = |r: Option<&Revision>| r.filter(|r| !r.deleted).map(version_of);
+        let (mut present, mut exclusive) = (Vec::new(), Vec::new());
+        let paths: BTreeSet<&RepoPath> = ours.keys().chain(theirs.keys()).collect();
+        for path in paths {
+            let (o, t) = (ours.get(path), theirs.get(path));
+            if o.map(|r| r.id) == t.map(|r| r.id) || live(o) == live(t) {
+                continue;
+            }
+            if live(t).is_some() {
+                present.push(path.clone());
+            }
+            if plan.rules.mode_for(path) == Mode::Exclusive {
+                exclusive.push(path.clone());
+            }
+        }
+        Ok((present, exclusive))
+    }
+
     async fn write_fast_forward(
         &self,
         who: &Principal,
         plan: &Plan,
         label: &str,
+        via: Via<'_>,
     ) -> Result<MergeReport> {
         let target = &plan.target;
         if target.default {
@@ -857,8 +930,19 @@ impl RepoService {
                     .await?;
             }
         }
+        let (present, exclusive) = self.fast_forward_paths(plan).await?;
+        let guard = self
+            .admit(who, via.admission(&target.name, present, exclusive))
+            .await?;
         self.meta
-            .fast_forward_branch(&self.repo, &target.name, target.head.as_ref(), &plan.source)
+            .fast_forward_branch(
+                &self.repo,
+                &target.name,
+                target.head.as_ref(),
+                &plan.source,
+                self.clock.now(),
+                &guard,
+            )
             .await?;
         self.record_repo(
             who.into(),
@@ -885,6 +969,7 @@ impl RepoService {
         plan: &Plan,
         label: &str,
         message: String,
+        via: Via<'_>,
     ) -> Result<MergeReport> {
         let target = &plan.target;
         let head = target
@@ -945,6 +1030,22 @@ impl RepoService {
         if let Some(content) = &policy_content {
             self.check_arriving_policy(who, target, content).await?;
         }
+        let moved = plan
+            .paths
+            .iter()
+            .filter(|p| matches!(p.verdict, Verdict::Point(_) | Verdict::Write(..)));
+        let present = moved
+            .clone()
+            .filter(|p| !matches!(&p.verdict, Verdict::Point(r) if r.deleted))
+            .map(|p| p.path.clone())
+            .collect();
+        let exclusive = moved
+            .filter(|p| p.mode == Mode::Exclusive)
+            .map(|p| p.path.clone())
+            .collect();
+        let guard = self
+            .admit(who, via.admission(&target.name, present, exclusive))
+            .await?;
         let cap = self.storage_cap().await?;
         let written = self
             .limit_result(
@@ -962,6 +1063,7 @@ impl RepoService {
                         },
                         now,
                         cap,
+                        &guard,
                     )
                     .await,
             )

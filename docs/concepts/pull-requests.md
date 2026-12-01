@@ -134,7 +134,10 @@ listed on the pull request until withdrawn or answered by a review.
 
 Provisional, the first piece of the repository rulesets of decision #153: one rule per repository, held by the server (not in
 `.pyn/pyn.toml`), changed by repository administrators (`manage_roles`) and audited. Every field defaults to off, so a repository
-that sets nothing merges as before. There is no bypass list or evaluate-only mode yet.
+that sets nothing merges as before. Once it requires approvals, the default branch takes direct writes (check-ins, pushes,
+`merge`) only from repository administrators; everyone else goes through an approved pull request
+(`409 review_required`, see [write rules](enforcement.md#the-rules)). There is no other bypass list or evaluate-only mode yet.
+A merge takes exactly the head commit the rule was judged at, even when the head branch moves on meanwhile.
 
 | Field | Meaning |
 | --- | --- |

@@ -108,10 +108,11 @@ impl MetadataStore for CountingStore {
         now: chrono::DateTime<Utc>,
         cap: Option<crate::StorageCap>,
         events: Option<crate::LockEventBuilder<'_>>,
+        guard: &crate::WriteGuard,
     ) -> crate::Result<Vec<crate::Revision>> {
         self.count();
         self.inner
-            .commit_changeset_on_with_events(repo, branch, items, now, cap, events)
+            .commit_changeset_on_with_events(repo, branch, items, now, cap, events, guard)
             .await
     }
 
@@ -124,10 +125,11 @@ impl MetadataStore for CountingStore {
         now: chrono::DateTime<Utc>,
         cap: Option<crate::StorageCap>,
         events: Option<crate::LockEventBuilder<'_>>,
+        guard: &crate::WriteGuard,
     ) -> crate::Result<Vec<crate::Revision>> {
         self.count();
         self.inner
-            .push_commits_on_with_events(repo, branch, commits, pusher, now, cap, events)
+            .push_commits_on_with_events(repo, branch, commits, pusher, now, cap, events, guard)
             .await
     }
 
@@ -249,10 +251,11 @@ impl MetadataStore for CountingStore {
         merge: crate::merge::MergeWrite,
         now: chrono::DateTime<Utc>,
         cap: Option<crate::StorageCap>,
+        guard: &crate::WriteGuard,
     ) -> crate::Result<crate::merge::MergeWritten> {
         self.count();
         self.inner
-            .commit_merge_on(repo, branch, merge, now, cap)
+            .commit_merge_on(repo, branch, merge, now, cap, guard)
             .await
     }
 
@@ -262,9 +265,13 @@ impl MetadataStore for CountingStore {
         branch: &str,
         from: Option<&ObjectId>,
         to: &ObjectId,
+        now: chrono::DateTime<Utc>,
+        guard: &crate::WriteGuard,
     ) -> crate::Result<()> {
         self.count();
-        self.inner.fast_forward_branch(repo, branch, from, to).await
+        self.inner
+            .fast_forward_branch(repo, branch, from, to, now, guard)
+            .await
     }
 
     async fn merge_bases(

@@ -1,0 +1,205 @@
+//! The enforcement point every branch write passes (docs/concepts/enforcement.md): the review rule, the path rule and
+//! the lock rule, and the policy stamp the store checks again inside the write's transaction.
+
+use std::sync::Arc;
+
+use pyn_object::ObjectId;
+
+use super::RepoService;
+use super::reviews::ReviewStatus;
+use crate::access::{Permission, Principal};
+use crate::branch::{Branch, DEFAULT_BRANCH};
+use crate::enforce::{PolicyStamp, WriteGuard, WritePath, check_writable_path};
+use crate::error::{PynError, Result};
+use crate::rules::{POLICY_PATH, Rules};
+use crate::types::{RepoPath, RevisionId};
+
+/// What settles a write's review: a pull request's status at exactly the head it merges.
+#[derive(Clone, Copy)]
+pub(super) struct PullReview<'a> {
+    pub number: u64,
+    pub status: &'a ReviewStatus,
+}
+
+/// One branch write as the enforcement point sees it.
+pub(super) struct Admission<'a> {
+    pub path: WritePath,
+    pub branch: &'a str,
+    /// The policy the write was judged under; `None` only for a conversion, which follows its policy commit.
+    pub stamp: Option<PolicyStamp>,
+    /// Paths the write leaves present on the branch: new, changed or adopted.
+    pub present: Vec<RepoPath>,
+    /// Exclusive paths whose pointer the write moves.
+    pub exclusive: Vec<RepoPath>,
+    /// Only for `WritePath::PullMerge`.
+    pub pull: Option<PullReview<'a>>,
+}
+
+#[cfg(any(feature = "test-support", feature = "contract"))]
+type Step = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+
+#[cfg(any(feature = "test-support", feature = "contract"))]
+pub(super) type Interleave = std::sync::Mutex<Option<(WritePath, Step)>>;
+
+impl RepoService {
+    /// The one check every branch write passes before its store write, which re-checks the returned guard inside its
+    /// transaction. Refuses an unmet review rule, a path no client can write, and nothing else.
+    pub(super) async fn admit(&self, who: &Principal, a: Admission<'_>) -> Result<WriteGuard> {
+        match (a.path, a.pull) {
+            (WritePath::PullMerge, Some(pull)) => {
+                if let Some(block) = &pull.status.blocked {
+                    return Err(block.error(pull.number));
+                }
+            }
+            (WritePath::PullMerge, None) | (_, Some(_)) => {
+                return Err(PynError::Storage(format!(
+                    "a {} write was admitted without its review",
+                    a.path.as_str()
+                )));
+            }
+            (WritePath::Conversion, None) => {}
+            (_, None) => self.require_direct_review(who, a.branch).await?,
+        }
+        if a.path != WritePath::Conversion {
+            if a.stamp.is_none() {
+                return Err(PynError::Storage(format!(
+                    "a {} write was admitted without its policy",
+                    a.path.as_str()
+                )));
+            }
+            a.present.iter().try_for_each(check_writable_path)?;
+        }
+        let exclusive = if a.path == WritePath::Conversion || who.has(Permission::ForceUnlock) {
+            Vec::new()
+        } else {
+            a.exclusive
+        };
+        self.run_interleave(a.path).await;
+        Ok(WriteGuard::new(who.user.clone(), a.stamp, exclusive))
+    }
+
+    /// The default branch takes direct writes only from a repository administrator once the review rule requires
+    /// approvals; everyone else goes through a pull request.
+    async fn require_direct_review(&self, who: &Principal, branch: &str) -> Result<()> {
+        if branch != DEFAULT_BRANCH || who.has(Permission::ManageRoles) {
+            return Ok(());
+        }
+        let rule = self.review_rule().await?;
+        if rule.required_approvals > 0 {
+            return Err(PynError::ReviewRequired {
+                branch: branch.to_string(),
+                required: rule.required_approvals,
+            });
+        }
+        Ok(())
+    }
+
+    /// The policy file's pointer at `commit`; `None` without a commit or the file.
+    async fn policy_pointer_at(&self, commit: Option<&ObjectId>) -> Result<Option<RevisionId>> {
+        let Some(commit) = commit else {
+            return Ok(None);
+        };
+        let policy = RepoPath::new(POLICY_PATH)?;
+        Ok(self
+            .meta
+            .revision_at(&self.repo, commit, &policy)
+            .await?
+            .map(|r| r.id))
+    }
+
+    /// The default branch's policy as stored now, whatever this process has applied, with the pointer it came from.
+    pub(super) async fn current_policy(&self) -> Result<(Arc<Rules>, Option<RevisionId>)> {
+        let Some(tip) = self.default_head().await? else {
+            return Ok((self.rules(), None));
+        };
+        let policy = RepoPath::new(POLICY_PATH)?;
+        let Some(rev) = self.meta.revision_at(&self.repo, &tip, &policy).await? else {
+            return Ok((self.rules(), None));
+        };
+        if self.applied_revision() == Some(rev.id) {
+            return Ok((self.rules(), Some(rev.id)));
+        }
+        Ok((self.rules_of(&rev).await?, Some(rev.id)))
+    }
+
+    /// The stamp of a write on `branch` at `head`, read before the rules the write is judged under.
+    pub(super) async fn stamp_at(
+        &self,
+        branch: &str,
+        head: Option<&ObjectId>,
+    ) -> Result<PolicyStamp> {
+        let default = self
+            .policy_pointer_at(self.default_head().await?.as_ref())
+            .await?;
+        let branch = if branch == DEFAULT_BRANCH {
+            default
+        } else {
+            self.policy_pointer_at(head).await?
+        };
+        Ok(PolicyStamp { default, branch })
+    }
+
+    /// The rules a write on `branch` is judged under and their stamp.
+    pub(super) async fn judge(&self, branch: &str) -> Result<(Arc<Rules>, PolicyStamp)> {
+        if branch == DEFAULT_BRANCH {
+            let (rules, at) = self.current_policy().await?;
+            return Ok((
+                rules,
+                PolicyStamp {
+                    default: at,
+                    branch: at,
+                },
+            ));
+        }
+        let head = self.head_of(branch).await?;
+        let stamp = self.stamp_at(branch, head.as_ref()).await?;
+        Ok((self.rules_at(head.as_ref()).await?, stamp))
+    }
+
+    /// The stamp of a merge into `target`.
+    pub(super) async fn stamp_of(&self, target: &Branch) -> Result<PolicyStamp> {
+        self.stamp_at(&target.name, target.head.as_ref()).await
+    }
+
+    /// Runs the step a test set with `before_next_write` for `path`, once: another writer moving between check and write.
+    #[cfg_attr(
+        not(any(feature = "test-support", feature = "contract")),
+        allow(clippy::unused_async)
+    )]
+    async fn run_interleave(&self, path: WritePath) {
+        #[cfg(any(feature = "test-support", feature = "contract"))]
+        {
+            let step = {
+                let mut slot = self
+                    .interleave
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                match slot.take() {
+                    Some((at, step)) if at == path => Some(step),
+                    other => {
+                        *slot = other;
+                        None
+                    }
+                }
+            };
+            if let Some(step) = step {
+                step.await;
+            }
+        }
+        #[cfg(not(any(feature = "test-support", feature = "contract")))]
+        let _ = path;
+    }
+
+    /// Runs `step` once, after the next `path` write is admitted and before the store writes it.
+    #[cfg(any(feature = "test-support", feature = "contract"))]
+    pub fn before_next_write(
+        &self,
+        path: WritePath,
+        step: impl std::future::Future<Output = ()> + Send + 'static,
+    ) {
+        *self
+            .interleave
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((path, Box::pin(step)));
+    }
+}

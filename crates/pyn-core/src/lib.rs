@@ -27,6 +27,7 @@ pub mod commit_record;
 pub mod contract;
 pub mod deletion;
 pub mod email;
+pub mod enforce;
 pub mod error;
 pub mod freeze;
 pub mod gate;
@@ -126,6 +127,7 @@ pub use email::{
     EmailMessage, EmailSender, MailerKind, MemoryEmailSender, NullEmailSender, invitation_message,
     welcome_message,
 };
+pub use enforce::{PolicyStamp, WriteGuard, WritePath, check_writable_path};
 pub use error::{PasskeyReason, PynError, Result};
 pub use freeze::{FREEZE_REASON_BYTES, MemoryOwnerWrites, OwnerWrites};
 pub use history::{

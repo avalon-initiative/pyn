@@ -589,6 +589,16 @@ impl RepoService {
 
     /// Each reviewer's standing review, the approvals that count and whether the rule allows the merge.
     pub async fn review_status(&self, p: &PullRequest) -> Result<ReviewStatus> {
+        let head = self.pull_head(p).await.ok().flatten();
+        self.review_status_at(p, head).await
+    }
+
+    /// Like `review_status`, judged at `head`: an approval given on another commit is stale.
+    pub(super) async fn review_status_at(
+        &self,
+        p: &PullRequest,
+        head: Option<ObjectId>,
+    ) -> Result<ReviewStatus> {
         let pulls = self.meta.pulls();
         let rule = pulls.review_rule(&self.repo).await?;
         let reviews = pulls.reviews(&self.repo, p.number).await?;
@@ -601,7 +611,6 @@ impl RepoService {
                 .filter(|t| t.resolved.is_none())
                 .count(),
         );
-        let head = self.pull_head(p).await.ok().flatten();
         let verdicts = standing(&reviews, head);
         let approving = || {
             verdicts

@@ -11,15 +11,16 @@ use futures_util::TryStreamExt;
 use pyn_core::branch::{DEFAULT_BRANCH, conflicts};
 use pyn_core::commit_record::{CommitDraft, TreeChange, TreeEdit, draft_commit};
 use pyn_core::merge::{MergeWrite, MergeWritten};
+use pyn_core::rules::POLICY_PATH;
 use pyn_core::{
     BREAKDOWN_PATHS, Branch, ChangesetItem, Commit, CommitFilter, EventDraft, FileMode,
     FolderUsage, ForkCopy, ForkLimits, HeadCounts, HistoryBy, HistoryCursor, HistoryScan,
     LeaseRenewal, LfsObject, Lock, LockBase, LockChange, LockEventBuilder, MetadataStore, Mode,
-    ObjectId, PathFilter, PathUsage, Person, PushedCommit, PynError, REPO_ALGORITHM, RepoAbout,
-    RepoBreakdown, RepoId, RepoLink, RepoPath, RepoRecord, RepoRestriction, RepoSettings,
-    RepoUpdate, RepoUsage, RestrictionMode, Result, Revision, RevisionHash, RevisionId, StorageCap,
-    Tag, TusCancel, TusClaim, TusSession, UploadReservation, Usage, UserId, Visibility,
-    subtree_ids,
+    ObjectId, PathFilter, PathUsage, Person, PolicyStamp, PushedCommit, PynError, REPO_ALGORITHM,
+    RepoAbout, RepoBreakdown, RepoId, RepoLink, RepoPath, RepoRecord, RepoRestriction,
+    RepoSettings, RepoUpdate, RepoUsage, RestrictionMode, Result, Revision, RevisionHash,
+    RevisionId, StorageCap, Tag, TusCancel, TusClaim, TusSession, UploadReservation, Usage, UserId,
+    Visibility, WriteGuard, subtree_ids,
 };
 use sqlx::migrate::MigrateDatabase;
 use sqlx::postgres::{PgPoolOptions, PgRow};
@@ -905,6 +906,36 @@ async fn pointers<'e, E: sqlx::Executor<'e, Database = Postgres>>(
     .map_err(db)
 }
 
+/// The policy file's pointer at the head of `branch`; `None` without a branch, a head or the file.
+async fn policy_pointer(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    repo: &RepoId,
+    branch: &str,
+) -> Result<Option<RevisionId>> {
+    let head: Option<Option<String>> =
+        sqlx::query_scalar("SELECT head FROM branches WHERE repo = $1 AND name = $2")
+            .bind(repo.as_str())
+            .bind(branch)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(db)?;
+    let Some(head) = head.flatten() else {
+        return Ok(None);
+    };
+    let only = [POLICY_PATH.to_string()];
+    pointers(
+        &mut **tx,
+        repo,
+        &object_id(&head, "branch head")?,
+        Some(&only),
+    )
+    .await?
+    .into_iter()
+    .next()
+    .map(|(_, id)| stored(id, "revision id").map(RevisionId))
+    .transpose()
+}
+
 /// `StaleBase` unless the path's pointer at the head of `base.branch` is `base.head`. Share-locks the row every commit
 /// to the repository takes first (`next_commit`), so no commit can move the pointer until `tx` ends.
 async fn lock_base_holds(
@@ -1078,6 +1109,55 @@ impl PgMetadataStore {
     /// The `now` to bind for `COALESCE($n, now())`: `None` defers to the database.
     fn bound_now(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         (self.time == TimeSource::Caller).then_some(now)
+    }
+
+    /// `PolicyChanged` or `LockHeld` when the guard no longer holds; run once `tx` serializes the repository's writes.
+    async fn guard_holds(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        repo: &RepoId,
+        branch: &str,
+        guard: &WriteGuard,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        if guard.stamp().is_some() {
+            let default = policy_pointer(tx, repo, DEFAULT_BRANCH).await?;
+            let branch = if branch == DEFAULT_BRANCH {
+                default
+            } else {
+                policy_pointer(tx, repo, branch).await?
+            };
+            guard.check_stamp(PolicyStamp { default, branch })?;
+        }
+        if guard.lock_checked().is_empty() {
+            return Ok(());
+        }
+        let paths: Vec<String> = guard
+            .lock_checked()
+            .iter()
+            .map(|p| p.as_str().to_string())
+            .collect();
+        let row = sqlx::query(
+            "SELECT path, owner, expires_at FROM locks
+             WHERE repo = $1 AND path = ANY($2) AND owner <> $3
+               AND expires_at > COALESCE($4, clock_timestamp())
+             ORDER BY path COLLATE \"C\" LIMIT 1",
+        )
+        .bind(repo.as_str())
+        .bind(&paths)
+        .bind(guard.writer().as_str())
+        .bind(self.bound_now(now))
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(db)?;
+        match row {
+            Some(r) => Err(PynError::LockHeld {
+                path: RepoPath::from_stored(r.get::<String, _>("path"))?,
+                owner: UserId::new(r.get::<String, _>("owner")),
+                expires_at: r.get("expires_at"),
+            }),
+            None => Ok(()),
+        }
     }
 
     /// Lease time inside `tx`: the database's clock, or `now`.
@@ -1620,12 +1700,14 @@ impl MetadataStore for PgMetadataStore {
         now: DateTime<Utc>,
         cap: Option<StorageCap>,
         events: Option<LockEventBuilder<'_>>,
+        guard: &WriteGuard,
     ) -> Result<Vec<Revision>> {
         let Some(first) = items.first() else {
             return Ok(Vec::new());
         };
         let mut tx = self.pool.begin().await.map_err(db)?;
         let seq = next_commit(&mut tx, repo).await?;
+        self.guard_holds(&mut tx, repo, branch, guard, now).await?;
         if branch == DEFAULT_BRANCH {
             ensure_default_branch(&mut tx, repo, &first.revision.author, now).await?;
         }
@@ -1685,12 +1767,14 @@ impl MetadataStore for PgMetadataStore {
         now: DateTime<Utc>,
         cap: Option<StorageCap>,
         events: Option<LockEventBuilder<'_>>,
+        guard: &WriteGuard,
     ) -> Result<Vec<Revision>> {
         if commits.is_empty() {
             return Ok(Vec::new());
         }
         let mut tx = self.pool.begin().await.map_err(db)?;
         let mut seq = next_commit(&mut tx, repo).await?;
+        self.guard_holds(&mut tx, repo, branch, guard, now).await?;
         if branch == DEFAULT_BRANCH {
             ensure_default_branch(&mut tx, repo, pusher, now).await?;
         }
@@ -1909,9 +1993,11 @@ impl MetadataStore for PgMetadataStore {
         merge: MergeWrite,
         now: DateTime<Utc>,
         cap: Option<StorageCap>,
+        guard: &WriteGuard,
     ) -> Result<MergeWritten> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let seq = next_commit(&mut tx, repo).await?;
+        self.guard_holds(&mut tx, repo, branch, guard, now).await?;
         let head: Option<Option<String>> = sqlx::query_scalar(
             "SELECT head FROM branches WHERE repo = $1 AND name = $2 FOR UPDATE",
         )
@@ -2000,6 +2086,8 @@ impl MetadataStore for PgMetadataStore {
         branch: &str,
         from: Option<&ObjectId>,
         to: &ObjectId,
+        now: DateTime<Utc>,
+        guard: &WriteGuard,
     ) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         // The repository's writes are serialized on this row, as `next_commit` does.
@@ -2008,6 +2096,7 @@ impl MetadataStore for PgMetadataStore {
             .fetch_optional(&mut *tx)
             .await
             .map_err(db)?;
+        self.guard_holds(&mut tx, repo, branch, guard, now).await?;
         let known: bool =
             sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM commits WHERE repo = $1 AND id = $2)")
                 .bind(repo.as_str())
