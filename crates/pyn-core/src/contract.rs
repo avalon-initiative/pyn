@@ -3709,6 +3709,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; branch_pages_put_the_default_first_and_follow_names_bytewise);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_empty_repository_pages_its_default_branch);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; lock_pages_follow_paths_bytewise_and_keep_only_what_the_view_asks_for);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_list_narrows_to_one_path_lists_stale_leases_and_counts_live_ones);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; fork_pages_follow_owner_then_name_bytewise);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; tree_lists_a_directory_with_last_change_mode_and_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; tree_rejects_missing_directories_and_files);

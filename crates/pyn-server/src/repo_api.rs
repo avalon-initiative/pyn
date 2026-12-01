@@ -316,6 +316,23 @@ pub(crate) async fn my_locks(
     Ok(Json(api::MyLockPage { locks, next_after }))
 }
 
+#[utoipa::path(get, path = "/v1/me/locks/summary",
+    responses((status = 200, body = api::MyLockSummary, description = "how many locks `GET /v1/me/locks` lists in all, and how many of those leases end within the hour"),
+              (status = 401, body = api::ErrorBody)))]
+pub(crate) async fn my_lock_summary(
+    State(s): State<AppState>,
+    AnyCaller(who): AnyCaller,
+) -> ApiResult<Json<api::MyLockSummary>> {
+    let (held, expiring_within_hour) = s
+        .repos
+        .lock_counts_of(&who, chrono::Duration::hours(1))
+        .await?;
+    Ok(Json(api::MyLockSummary {
+        held,
+        expiring_within_hour,
+    }))
+}
+
 #[utoipa::path(post, path = "/v1/repos", request_body = api::CreateRepoRequest, responses(
     (status = 201, body = api::RepoInfo, description = "the caller becomes its admin"),
     (status = 400, body = api::ErrorBody, description = "invalid_repo_name or invalid_request (a lease or lock limit out of range, a description or link that does not validate)"),

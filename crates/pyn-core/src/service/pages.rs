@@ -40,9 +40,16 @@ pub enum LockView {
     HeldBy(UserId),
     /// Leases that end within this long.
     ExpiringWithin(Duration),
+    /// Leases that ran out and are not yet swept, instead of live locks.
+    Stale,
 }
 
 impl RepoService {
+    /// How many live locks the repository has.
+    pub async fn lock_count(&self) -> Result<u64> {
+        self.meta.count_locks(&self.repo, self.clock.now()).await
+    }
+
     /// One page of the branches `view` keeps, in `branches` order, after the branch named `after`, each with its status
     /// against `stale_after`, and the name to pass back for the next page.
     pub async fn branch_page(
@@ -96,21 +103,35 @@ impl RepoService {
         Ok(cut(out, limit, |(b, _)| b.name.clone()))
     }
 
-    /// One page of the live locks `view` keeps, ordered by path, after `after`, and the path to pass back for the next
-    /// page.
+    /// One page of the live locks `view` keeps, only the one on `path` when given, ordered by path, after `after`, and
+    /// the path to pass back for the next page.
     pub async fn lock_page(
         &self,
         view: &LockView,
+        path: Option<&RepoPath>,
         after: Option<&RepoPath>,
         limit: usize,
     ) -> Result<(Vec<Lock>, Option<String>)> {
         let limit = limit.max(1);
         let now = self.clock.now();
         let keeps = |l: &Lock| match view {
-            LockView::All => true,
+            LockView::All | LockView::Stale => true,
             LockView::HeldBy(user) => &l.owner == user,
             LockView::ExpiringWithin(lead) => l.expires_at - now < *lead,
         };
+        let past = |l: &Lock| after.is_none_or(|a| &l.path > a);
+        if *view == LockView::Stale {
+            let mut stale = self.meta.list_lapsed_locks(&self.repo, now).await?;
+            stale.retain(|l| past(l) && path.is_none_or(|p| &l.path == p));
+            return Ok(cut(stale, limit, |l| l.path.to_string()));
+        }
+        if let Some(p) = path {
+            let one = self.meta.get_lock(&self.repo, p, now).await?;
+            return Ok((
+                one.filter(|l| keeps(l) && past(l)).into_iter().collect(),
+                None,
+            ));
+        }
         let mut from = after.cloned();
         let mut out = Vec::new();
         while out.len() <= limit {

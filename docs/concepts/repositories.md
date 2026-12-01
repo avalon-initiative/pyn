@@ -549,7 +549,7 @@ page is shorter than `limit` only when it is the last.
 | `GET /v1/explore/repos` | `{repos, next_after}` | by `owner/name`; `after=owner/name` | |
 | `GET /v1/repos/{owner}/{name}/forks` | `{repos, next_after}` | by `owner/name`; `after=owner/name` | |
 | `GET /v1/repos/{owner}/{name}/branches` | `{branches, next_after}` | the default branch first, then by name; `after=<branch name>` | `filter=yours\|active\|stale` ([branches](branches.md#api)) |
-| `GET /v1/repos/{owner}/{name}/locks` | `{locks, next_after}` | live locks by path; `after=<path>` | `filter=mine` (the caller's; none signed out), `filter=expiring` (leases ending within the `lock.expiring` lead, `PYN_LOCK_EXPIRING_MINUTES`, 30 minutes by default) |
+| `GET /v1/repos/{owner}/{name}/locks` | `{locks, next_after}` | live locks by path; `after=<path>` | `filter=mine` (the caller's; none signed out), `filter=expiring` (leases ending within the `lock.expiring` lead, `PYN_LOCK_EXPIRING_MINUTES`, 30 minutes by default), `filter=stale` (leases that ran out and the [expiry sweep](events/locks.md) has not removed yet, instead of live locks; the sweep runs every few seconds, so this is usually empty), `path=<path>` (only the lock on that path: one page of at most one lock) |
 | `GET /v1/me/locks` | `{locks, next_after}` | by repository `owner/name`, then path; `after=owner/name/path` | |
 | `GET /v1/owners/{owner}/locks` | `{locks, next_after}` | by repository `owner/name`, then path; `after=owner/name/path` | `holder`, `repo`, `older_than_minutes`, `expiring_within_minutes`, `expiring=true` ([across an owner's repositories](README.md#across-an-owners-repositories)) |
 | `GET /v1/users/{user}/starred` | `{repos, next_before}` | newest star first; `before` is opaque | |
@@ -606,6 +606,13 @@ Account routes do not name a repository: `/v1/register` (and `/v1/register/verif
 repositories and permissions it carries), ordered by `owner/name` then path. Each entry is
 `{owner, name, path, acquired_at, expires_at}`; remove one with the repository's own `POST .../release` (`pyn unlock`), which records
 the audit event as usual. A lock in a repository the caller can no longer read is not listed.
+
+Counts come without the list, for badges that must not page through everything:
+
+- `GET /v1/me/locks/summary` answers `{held, expiring_within_hour}`: how many locks `GET /v1/me/locks` lists in all, and how
+  many of those leases end within the next hour.
+- `GET /v1/repos/{owner}/{name}/locks/summary` answers `{live}`, the repository's live lock count, readable like the lock
+  list.
 
 On the command line: `pyn repo create [owner/]name [--visibility public|private] [--lease-hours N] [--max-locks N] [--policy FILE | --no-policy] [--description TEXT] [--link NAME=URL ...] [--topic T ...]`, `pyn repo show owner/name`, `pyn repo edit owner/name` (see [About](#about)), `pyn repo list`, `pyn repo explore`,
 `pyn repo visibility owner/name public|private`, `pyn repo base-role owner/name [<role>|none]` (shows or sets the [base role](access/roles.md#base-role)), `pyn repo delete owner/name [--yes]` (checks `can_delete`, then asks you to type the name), `pyn locks --mine` (your locks in every repository: repository, acquired, expires, path), and `pyn clone <server>/owner/name [dir]`. A workspace records its repository in

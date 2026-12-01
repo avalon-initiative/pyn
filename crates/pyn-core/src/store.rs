@@ -221,6 +221,25 @@ pub trait MetadataStore: Send + Sync {
         Ok(all)
     }
 
+    /// How many live locks the repository has. A store may override this with a query.
+    async fn count_locks(&self, repo: &RepoId, now: DateTime<Utc>) -> Result<u64> {
+        Ok(self.list_locks(repo, now).await?.len() as u64)
+    }
+
+    /// The repository's leases that ran out and are still stored (not yet swept), ordered by path (bytewise). A store may
+    /// override this with a query.
+    async fn list_lapsed_locks(&self, repo: &RepoId, now: DateTime<Utc>) -> Result<Vec<Lock>> {
+        let mut out: Vec<Lock> = self
+            .lapsed_locks(now, u32::MAX)
+            .await?
+            .into_iter()
+            .filter(|(r, _)| r == repo)
+            .map(|(_, l)| l)
+            .collect();
+        out.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(out)
+    }
+
     /// The live locks `owner` holds in every repository, ordered by repository id then path.
     async fn list_locks_of(
         &self,
