@@ -218,7 +218,8 @@ of its bytes), `assemble` (a large file's blob id, its body the ordered chunk di
 of its body). Every frame is checked against its id as it is read, as the JSON routes check theirs; a pack cut short,
 without its end marker or with anything after it, is refused. Readers hold one frame at a time.
 
-`POST /v1/repos/{owner}/{name}/push/packed?branch=` takes a pack of blobs (the CLI sends those at or under 1 MiB),
+`POST /v1/repos/{owner}/{name}/push/packed?branch=` takes a pack of blobs (the CLI sends those at or under 1 MiB, as many as
+keep the pack within its `upload_part_size` setting, 32 MiB by default, and uploads the rest with `PUT .../objects` first),
 chunks, assemblies, trees and commits, and answers as `POST .../push` does. It needs the `checkin` permission, checked
 before the body is read, and counts as an upload like `PUT .../objects` (the same upload slots, unreferenced-upload and
 storage limits). Blobs and chunks are stored as they arrive and an assembly is made when its frame arrives, its blob id

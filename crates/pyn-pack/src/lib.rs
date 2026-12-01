@@ -13,6 +13,8 @@ pub const MAGIC: &[u8; 7] = b"PYNPACK";
 pub const VERSION: u8 = 1;
 /// The media type of a pack body.
 pub const CONTENT_TYPE: &str = "application/x-pyn-pack";
+/// The bytes a frame adds before its body: the kind, the id and the length.
+pub const FRAME_HEAD: usize = 1 + 32 + 4;
 const LEVEL: i32 = 3;
 const END: u8 = 0;
 

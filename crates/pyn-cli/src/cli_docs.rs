@@ -494,13 +494,26 @@ pub fn pages() -> BTreeMap<String, String> {
     root.build();
     let mut pages = BTreeMap::new();
     let mut index = Vec::new();
-    for sub in root.get_subcommands_mut() {
-        if !documented(sub) {
-            continue;
+    for sub in root.get_subcommands().filter(|s| documented(s)) {
+        index.push(row(sub, &[], &format!("{}.md", sub.get_name())));
+        for path in subcommands(sub) {
+            let mut cmd = sub;
+            for part in &path[1..] {
+                cmd = cmd.find_subcommand(part).expect("listed subcommand");
+            }
+            let anchor = slug(&format!("pyn {}", path.join(" ")));
+            index.push(row(
+                cmd,
+                &path[..path.len() - 1],
+                &format!("{}.md#{anchor}", path[0]),
+            ));
         }
-        let name = sub.get_name().to_string();
-        index.push((name.clone(), about(sub)));
-        pages.insert(format!("{name}.md"), command_page(sub));
+    }
+    for sub in root.get_subcommands_mut() {
+        if documented(sub) {
+            let name = sub.get_name().to_string();
+            pages.insert(format!("{name}.md"), command_page(sub));
+        }
     }
     pages.insert("README.md".into(), index_page(&root, &index));
     pages
@@ -510,7 +523,7 @@ fn documented(cmd: &Command) -> bool {
     !cmd.is_hide_set() && cmd.get_name() != "help"
 }
 
-fn index_page(root: &Command, commands: &[(String, String)]) -> String {
+fn index_page(root: &Command, commands: &[String]) -> String {
     let mut out = front_matter(
         "CLI commands",
         "Every `pyn` command with its arguments, options and environment variables, and the exit codes they share.",
@@ -536,15 +549,202 @@ fn index_page(root: &Command, commands: &[(String, String)]) -> String {
          a command whose page lists its own exit status adds to them.\n\n",
     );
     out.push_str(EXIT_CODES);
-    out.push_str("\n## Commands\n\nIn the order `pyn --help` lists them.\n\n| Command | Description |\n| --- | --- |\n");
-    for (name, about) in commands {
-        let _ = writeln!(
-            out,
-            "| [`{name}`]({name}.md) | {} |",
-            cell(&sentence(about))
-        );
+    out.push_str(
+        "\n## Commands\n\n\
+         In the order `pyn --help` lists them, each followed by its subcommands. A synopsis shows the command's own \
+         options and arguments, without the options for every command: `[ ]` is optional, `<VALUE>` is a value to \
+         fill in, `...` repeats, `a | b` are alternatives that exclude each other, and `[OPTIONS]` stands for the \
+         options a long line leaves out (the command's page lists them all).\n\n\
+         | Command | Synopsis | What it does |\n| --- | --- | --- |\n",
+    );
+    for row in commands {
+        out.push_str(row);
     }
     out
+}
+
+/// The overview's table row for `cmd`, whose parents are `parents`, linking to `link`.
+fn row(cmd: &Command, parents: &[String], link: &str) -> String {
+    let mut path: Vec<&str> = parents.iter().map(String::as_str).collect();
+    path.push(cmd.get_name());
+    let name = path.join(" ");
+    format!(
+        "| [`{name}`]({link}) | `{}` | {} |\n",
+        synopsis(cmd, &name).replace('|', "\\|"),
+        cell(&sentence(&about(cmd)))
+    )
+}
+
+const SYNOPSIS_WIDTH: usize = 110;
+
+/// A usage line: required arguments always, optional options in declaration order while the line stays within
+/// `SYNOPSIS_WIDTH`; the first that does not fit and all after it fold into `[OPTIONS]`.
+fn synopsis(cmd: &Command, name: &str) -> String {
+    let opts: Vec<&Arg> = cmd
+        .get_arguments()
+        .filter(|a| shown(a) && !a.is_positional() && !a.is_global_set())
+        .collect();
+    let mut items = Vec::new();
+    for (set, required) in alternatives(cmd, &opts) {
+        let text = set
+            .iter()
+            .map(|&j| option_token(opts[j]))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        let item = match (required, set.len()) {
+            (true, 1) => text,
+            (true, _) => format!("({text})"),
+            (false, _) => format!("[{text}]"),
+        };
+        items.push((item, required));
+    }
+    let mut tail: Vec<String> = cmd
+        .get_arguments()
+        .filter(|a| shown(a) && a.is_positional())
+        .map(positional_token)
+        .collect();
+    if cmd.get_subcommands().any(documented) {
+        tail.push(if cmd.is_subcommand_required_set() {
+            "<COMMAND>".into()
+        } else {
+            "[COMMAND]".into()
+        });
+    }
+    let line = |kept: &[&String], fold: bool| {
+        let mut parts = vec![format!("pyn {name}")];
+        parts.extend(kept.iter().map(|s| s.to_string()));
+        if fold {
+            parts.push("[OPTIONS]".into());
+        }
+        parts.extend(tail.iter().cloned());
+        parts.join(" ")
+    };
+    let all: Vec<&String> = items.iter().map(|(s, _)| s).collect();
+    let full = line(&all, false);
+    if full.chars().count() <= SYNOPSIS_WIDTH {
+        return full;
+    }
+    let mut kept = Vec::new();
+    let mut fits = true;
+    for (item, required) in &items {
+        if !required && fits {
+            kept.push(item);
+            if line(&kept, true).chars().count() > SYNOPSIS_WIDTH {
+                kept.pop();
+                fits = false;
+            }
+        } else if *required {
+            kept.push(item);
+        }
+    }
+    line(&kept, true)
+}
+
+/// `opts` split into sets of alternatives in declaration order, each with whether it is required: first the
+/// single-choice `ArgGroup`s, then for each remaining option the later ones that all conflict with it and each other.
+fn alternatives(cmd: &Command, opts: &[&Arg]) -> Vec<(Vec<usize>, bool)> {
+    let mut placed = vec![false; opts.len()];
+    let mut sets = Vec::new();
+    for group in cmd.get_groups() {
+        let mut group = group.clone();
+        if group.is_multiple() {
+            continue;
+        }
+        let members: Option<Vec<usize>> = group
+            .get_args()
+            .map(|a| opts.iter().position(|o| o.get_id() == a))
+            .collect();
+        if let Some(mut members) = members {
+            members.sort_unstable();
+            if members.len() > 1 && members.iter().all(|&j| !placed[j]) {
+                for &j in &members {
+                    placed[j] = true;
+                }
+                sets.push((members, group.is_required_set()));
+            }
+        }
+    }
+    let conflicts = |a: &Arg, b: &Arg| {
+        let hits = |x: &Arg, y: &Arg| {
+            cmd.get_arg_conflicts_with(x)
+                .iter()
+                .any(|c| c.get_id() == y.get_id())
+        };
+        hits(a, b) || hits(b, a)
+    };
+    for i in 0..opts.len() {
+        if placed[i] {
+            continue;
+        }
+        let mut set = vec![i];
+        for j in i + 1..opts.len() {
+            if !placed[j] && set.iter().all(|&k| conflicts(opts[k], opts[j])) {
+                set.push(j);
+            }
+        }
+        for &j in &set {
+            placed[j] = true;
+        }
+        let required = set.len() == 1 && opts[i].is_required_set();
+        sets.push((set, required));
+    }
+    sets.sort_by_key(|(set, _)| set[0]);
+    sets
+}
+
+fn option_token(arg: &Arg) -> String {
+    let mut token = match (arg.get_short(), arg.get_long()) {
+        (Some(s), _) => format!("-{s}"),
+        (None, Some(l)) => format!("--{l}"),
+        (None, None) => arg.get_id().to_string(),
+    };
+    if arg.get_action().takes_values() {
+        let optional = arg.get_num_args().is_some_and(|r| r.min_values() == 0);
+        let sep = if arg.is_require_equals_set() {
+            "="
+        } else {
+            " "
+        };
+        let value = value_names(arg)
+            .iter()
+            .map(|n| format!("<{n}>"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        if optional {
+            let _ = write!(token, "[{sep}{value}]");
+        } else {
+            let _ = write!(token, "{sep}{value}");
+        }
+    }
+    if repeats(arg) {
+        token.push_str("...");
+    }
+    token
+}
+
+fn positional_token(arg: &Arg) -> String {
+    let value = value_names(arg).join(" ");
+    let dots = if repeats(arg) { "..." } else { "" };
+    match (arg.is_last_set(), arg.is_required_set()) {
+        (true, true) => format!("-- <{value}>{dots}"),
+        (true, false) => format!("[-- <{value}>{dots}]"),
+        (false, true) => format!("<{value}>{dots}"),
+        (false, false) => format!("[{value}]{dots}"),
+    }
+}
+
+fn value_names(arg: &Arg) -> Vec<String> {
+    match arg.get_value_names() {
+        Some(names) => names.iter().map(|n| n.to_string()).collect(),
+        None => vec![arg.get_id().as_str().to_uppercase()],
+    }
+}
+
+fn repeats(arg: &Arg) -> bool {
+    matches!(arg.get_action(), ArgAction::Append | ArgAction::Count)
+        || arg
+            .get_num_args()
+            .is_some_and(|r| r.max_values() > value_names(arg).len())
 }
 
 fn command_page(cmd: &mut Command) -> String {
@@ -722,10 +922,7 @@ fn arg_item(arg: &Arg) -> String {
 }
 
 fn arg_spec(arg: &Arg) -> String {
-    let names: Vec<String> = match arg.get_value_names() {
-        Some(names) => names.iter().map(|n| n.to_string()).collect(),
-        None => vec![arg.get_id().as_str().to_uppercase()],
-    };
+    let names = value_names(arg);
     let range = arg.get_num_args();
     let many = range.is_some_and(|r| r.max_values() > names.len());
     let mut value = names
