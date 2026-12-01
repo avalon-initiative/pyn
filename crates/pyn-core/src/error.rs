@@ -99,6 +99,12 @@ pub enum PynError {
         owner: String,
         reason: Option<String>,
     },
+    #[error("{repository} is disabled by an administrator: {reason}")]
+    RepoDisabled { repository: String, reason: String },
+    #[error(
+        "{repository} is read-only by an administrator: {reason}; reads continue, writes are refused"
+    )]
+    RepoReadOnly { repository: String, reason: String },
     #[error("too many uploads are in progress for {scope}; retry shortly")]
     UploadsBusy { scope: &'static str },
     #[error("the object is larger than the {limit} byte limit")]
@@ -494,6 +500,8 @@ impl PynError {
             Self::ForkForbidden(..) => "fork_forbidden",
             Self::RepoStorageLimitReached { .. } => "repo_storage_limit_reached",
             Self::OwnerFrozen { .. } => "owner_frozen",
+            Self::RepoDisabled { .. } => "repo_disabled",
+            Self::RepoReadOnly { .. } => "repo_read_only",
             Self::UploadsBusy { .. } => "uploads_busy",
             Self::ObjectTooLarge { .. } => "object_too_large",
             Self::LengthMismatch { .. } => "length_mismatch",

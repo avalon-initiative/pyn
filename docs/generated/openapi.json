@@ -1282,6 +1282,205 @@
         "x-pyn-reach": "service:manage_limits"
       }
     },
+    "/v1/admin/repos/{owner}/{name}/restriction": {
+      "get": {
+        "tags": [
+          "freeze_api"
+        ],
+        "operationId": "repo_restriction",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "restriction is null while the repository is not restricted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepoRestrictionState"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "server_admin_required, or service_scope_required for a service credential without manage_freeze",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "repo_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "service:manage_freeze"
+      },
+      "put": {
+        "tags": [
+          "freeze_api"
+        ],
+        "operationId": "restrict_repo",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestrictRepoRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "disabled: every read and write of the repository is refused with repo_disabled; read_only: every write with repo_read_only. Restricting a restricted repository replaces the mode, reason and time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepoRestrictionState"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: the reason is empty or over 512 bytes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "server_admin_required, or service_scope_required for a service credential without manage_freeze",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "repo_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "service:manage_freeze"
+      },
+      "delete": {
+        "tags": [
+          "freeze_api"
+        ],
+        "operationId": "lift_repo_restriction",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the repository works again; lifting from a repository that is not restricted changes nothing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepoRestrictionState"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "server_admin_required, or service_scope_required for a service credential without manage_freeze",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "repo_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "service:manage_freeze"
+      }
+    },
     "/v1/admin/repositories": {
       "get": {
         "tags": [
@@ -19649,6 +19848,13 @@
             "format": "int64",
             "description": "The number of the open pull request with the same branches; present only with `pull_request_exists`.",
             "minimum": 0
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The administrator's reason; present only with `repo_disabled` and `repo_read_only`."
           }
         }
       },
@@ -24130,6 +24336,7 @@
           "updated_at",
           "fork_of",
           "fork_count",
+          "restriction",
           "allow_private_forks",
           "visibility",
           "lease_hours",
@@ -24269,6 +24476,17 @@
               }
             ]
           },
+          "restriction": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RepoRestriction",
+                "description": "An administrator's restriction and its reason; null for a repository that works normally. A disabled\nrepository appears only in listings: opening it answers `403 repo_disabled`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "role": {
             "oneOf": [
               {
@@ -24402,6 +24620,65 @@
           },
           "owner": {
             "type": "string"
+          }
+        }
+      },
+      "RepoRestriction": {
+        "type": "object",
+        "description": "An administrator's restriction on one repository.",
+        "required": [
+          "mode",
+          "reason",
+          "restricted_at"
+        ],
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/RepoRestrictionMode"
+          },
+          "reason": {
+            "type": "string",
+            "description": "Shown to everyone who can see the repository."
+          },
+          "restricted_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "RepoRestrictionMode": {
+        "type": "string",
+        "description": "What an administrator's restriction leaves open: `disabled` refuses every read and write, `read_only` every write.",
+        "enum": [
+          "disabled",
+          "read_only"
+        ]
+      },
+      "RepoRestrictionState": {
+        "type": "object",
+        "description": "A repository and the administrator's restriction on it, if any.",
+        "required": [
+          "repository",
+          "repo_id",
+          "restriction"
+        ],
+        "properties": {
+          "repo_id": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "string",
+            "description": "`owner/name`."
+          },
+          "restriction": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RepoRestriction",
+                "description": "Null while the repository is not restricted."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -24855,6 +25132,23 @@
             "format": "int64",
             "description": "The older revision whose content becomes the new head.",
             "minimum": 0
+          }
+        }
+      },
+      "RestrictRepoRequest": {
+        "type": "object",
+        "description": "Restricts a repository, or replaces the mode, reason and time of a restriction already in force.",
+        "required": [
+          "mode",
+          "reason"
+        ],
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/RepoRestrictionMode"
+          },
+          "reason": {
+            "type": "string",
+            "description": "Shown to everyone who can see the repository: 1 to 512 bytes."
           }
         }
       },

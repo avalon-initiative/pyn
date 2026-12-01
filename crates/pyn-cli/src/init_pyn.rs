@@ -237,6 +237,7 @@ fn create_on_server(
         repo: Some(repo.to_string()),
         branch: None,
         on_git: false,
+        part_size: crate::transfer::DEFAULT_PART_SIZE,
     };
     crate::repo_command(
         &api,
@@ -260,6 +261,7 @@ fn create_on_server(
         local_store: None,
         editor: None,
         email: None,
+        upload_part_size: None,
     }
     .save(&ws.config_path())
 }

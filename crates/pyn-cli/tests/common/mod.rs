@@ -27,6 +27,8 @@ pub struct Env {
     pub url: String,
     /// `METHOD /path` of every request the server received, oldest first.
     pub requests: Arc<Mutex<Vec<String>>>,
+    /// A proxy stand-in before the server: request sizes, a body cap and injected failures.
+    pub front: Arc<pyn_testkit::front::Front>,
     pub meta: Arc<MemoryMetadataStore>,
     pub audit: Arc<MemoryAuditStore>,
     access: Arc<AccessService>,
@@ -147,6 +149,7 @@ fn build_full(
                 created_at: chrono::Utc::now(),
                 about: Default::default(),
                 fork_of: None,
+                restriction: None,
             }))
             .unwrap();
     }
@@ -218,11 +221,13 @@ fn build_full(
         ready: Default::default(),
     });
     let requests = Arc::new(Mutex::new(Vec::new()));
+    let front = Arc::new(pyn_testkit::front::Front::default());
     let app = app.layer(axum::middleware::from_fn({
         let log = requests.clone();
+        let front = front.clone();
         move |req: axum::extract::Request, next: axum::middleware::Next| {
-            let log = log.clone();
-            async move { recorded(&log, packed, req, next).await }
+            let (log, front) = (log.clone(), front.clone());
+            async move { recorded(&log, &front, packed, req, next).await }
         }
     }));
     let url = format!(
@@ -232,6 +237,7 @@ fn build_full(
     Env {
         url,
         requests,
+        front,
         meta,
         audit,
         access,
@@ -245,6 +251,7 @@ fn build_full(
 /// Logs a request and, for a server without packed transfer, answers as an older server would.
 async fn recorded(
     log: &Mutex<Vec<String>>,
+    front: &pyn_testkit::front::Front,
     packed: bool,
     req: axum::extract::Request,
     next: axum::middleware::Next,
@@ -259,7 +266,7 @@ async fn recorded(
         let old = serde_json::json!({"local_commits": true, "version": "0.3.0"});
         return axum::Json(old).into_response();
     }
-    next.run(req).await
+    front.handle(req, next).await
 }
 
 impl Env {

@@ -29,9 +29,19 @@ pub struct Settings {
     pub editor: Option<String>,
     /// The author and committer email of local-store commits, instead of the account's commit email.
     pub email: Option<String>,
+    /// The most bytes one upload request carries, such as `32MiB`.
+    pub upload_part_size: Option<String>,
 }
 
-pub const SETTING_KEYS: [&str; 6] = ["server", "user", "repo", "local_store", "editor", "email"];
+pub const SETTING_KEYS: [&str; 7] = [
+    "server",
+    "user",
+    "repo",
+    "local_store",
+    "editor",
+    "email",
+    "upload_part_size",
+];
 
 impl Settings {
     pub fn load(path: &Path) -> Result<Self> {
@@ -64,6 +74,7 @@ impl Settings {
             "local_store" => Ok(self.local_store.as_ref()),
             "editor" => Ok(self.editor.as_ref()),
             "email" => Ok(self.email.as_ref()),
+            "upload_part_size" => Ok(self.upload_part_size.as_ref()),
             other => bail!(
                 "unknown setting {other:?}; the settings are {}",
                 SETTING_KEYS.join(", ")
@@ -91,6 +102,10 @@ impl Settings {
                     bail!("email is an address such as you@example.org, not {value:?}");
                 }
                 self.email = Some(value.trim().to_string());
+            }
+            "upload_part_size" => {
+                crate::transfer::parse_part_size(&value)?;
+                self.upload_part_size = Some(value);
             }
             other => bail!(
                 "unknown setting {other:?}; the settings are {}",

@@ -13,6 +13,7 @@
     reason = "test support crate, never in a runtime build"
 )]
 
+pub mod front;
 pub mod fs;
 pub mod gitsrv;
 pub mod lfssrv;

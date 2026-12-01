@@ -425,6 +425,21 @@ fn table() -> Vec<Entry> {
             freeze_api::unfreeze_owner,
         ),
         get(
+            "/v1/admin/repos/{owner}/{name}/restriction",
+            Reach::Service(ServiceScope::ManageFreeze),
+            freeze_api::repo_restriction,
+        ),
+        put(
+            "/v1/admin/repos/{owner}/{name}/restriction",
+            Reach::Service(ServiceScope::ManageFreeze),
+            freeze_api::restrict_repo,
+        ),
+        delete(
+            "/v1/admin/repos/{owner}/{name}/restriction",
+            Reach::Service(ServiceScope::ManageFreeze),
+            freeze_api::lift_repo_restriction,
+        ),
+        get(
             "/v1/owners/{owner}/freeze",
             Reach::FullScopeOrService(ServiceScope::ManageFreeze),
             freeze_api::owner_freeze,

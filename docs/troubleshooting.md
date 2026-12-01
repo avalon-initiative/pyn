@@ -35,9 +35,11 @@ commit is refused with `lock_required`; lock again and commit before doing anyth
 | Code | Meaning | What to do |
 | --- | --- | --- |
 | `object_too_large` | One file is over the 16 GiB object limit. | Split or exclude it. |
+| `413 Payload Too Large` without a code, "refused ... in front of the pyn server" | A proxy or tunnel before the server (Cloudflare, nginx's `client_max_body_size`) has a request body limit below the request. File content goes up in requests of at most 4 MiB; a packed push holds up to `upload_part_size` (32 MiB by default). | Allow at least 4 MiB at the front, and set `pyn config set --global upload_part_size 16MiB` (or lower) under a limit below 32 MiB ([request body limits](deployment.md#request-body-limits)). |
 | `storage_limit_reached`, `repo_storage_limit_reached` | The owner's or repository's storage cap is reached. | An administrator raises the cap or content is removed ([limits](concepts/limits.md)). |
 | `uploads_busy` | Too many uploads are in progress for the scope. | Retry shortly. |
 | `owner_frozen` | An administrator froze the owner: reads work, writes are refused. | Contact the administrator. |
+| `repo_read_only`, `repo_disabled` | An administrator made the repository read-only (reads work) or disabled it (nothing works); the body's `reason` says why. | Contact the administrator ([restricting a repository](concepts/access.md#restricting-a-repository)). |
 | `too_many_attempts` | Rate limit on sign-in or a similar action. | Wait the stated seconds. |
 
 An interrupted download or upload resumes: run the same command again.

@@ -63,6 +63,7 @@ fn repo(id: &str, name: &str) -> RepoRecord {
         created_at: t0(),
         about: Default::default(),
         fork_of: None,
+        restriction: None,
     }
 }
 

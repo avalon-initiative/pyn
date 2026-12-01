@@ -38,6 +38,9 @@ pub enum AdminCommand {
     Unfreeze { owner: String },
     /// Show whether a user or organization is frozen.
     Frozen { owner: String },
+    /// Disable one repository or make it read-only, with a reason its readers see; undo it the same way.
+    #[command(subcommand)]
+    Repo(AdminRepoCommand),
     /// Optional per-owner limits on repositories, members and stored content.
     #[command(subcommand)]
     Limits(crate::limits::LimitsCommand),
@@ -228,6 +231,36 @@ pub enum ServiceCredentialCommand {
 }
 
 #[derive(Subcommand)]
+pub enum AdminRepoCommand {
+    /// Refuse every read and write of the repository; it keeps every byte.
+    Disable {
+        /// owner/name
+        repo: String,
+        /// Shown to everyone who can see the repository.
+        #[arg(long)]
+        reason: String,
+    },
+    /// Refuse every write of the repository; reads and releasing locks continue.
+    ReadOnly {
+        /// owner/name
+        repo: String,
+        /// Shown to everyone who can see the repository.
+        #[arg(long)]
+        reason: String,
+    },
+    /// Lift a restriction.
+    Enable {
+        /// owner/name
+        repo: String,
+    },
+    /// Show whether the repository is restricted.
+    Restriction {
+        /// owner/name
+        repo: String,
+    },
+}
+
+#[derive(Subcommand)]
 pub enum AdminOrgCommand {
     /// Create an organization whose first owner is an existing active user.
     Create {
@@ -314,6 +347,7 @@ pub fn run(api: &Api, cmd: AdminCommand) -> Result<()> {
         AdminCommand::Freeze { owner, reason } => crate::freeze::freeze(api, &owner, reason),
         AdminCommand::Unfreeze { owner } => crate::freeze::unfreeze(api, &owner),
         AdminCommand::Frozen { owner } => crate::freeze::show(api, &owner),
+        AdminCommand::Repo(cmd) => crate::freeze::repo(api, cmd),
         AdminCommand::Limits(cmd) => crate::limits::run(api, cmd),
         AdminCommand::Webhook(cmd) => crate::webhook::run(api, cmd),
         AdminCommand::Invite(cmd) => invite(api, cmd),

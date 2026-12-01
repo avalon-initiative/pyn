@@ -2217,6 +2217,15 @@ fn run(cli: Cli) -> Result<()> {
         repo,
         branch: branch::api_branch(ws.as_ref()),
         on_git,
+        part_size: resolve(
+            None,
+            mine.upload_part_size.as_ref(),
+            yours.upload_part_size.as_ref(),
+            None,
+        )
+        .map_or(Ok(transfer::DEFAULT_PART_SIZE), |v| {
+            transfer::parse_part_size(&v)
+        })?,
     })
     .with_store(store);
     let rp = |p: &str| -> Result<String> {
@@ -4477,6 +4486,9 @@ fn show_repo(r: &api::RepoInfo) {
     let updated = r.updated_at.map_or_else(|| "-".to_string(), time::local);
     println!("updated      {updated}");
     println!("visibility   {visibility}");
+    if let Some(restriction) = &r.restriction {
+        println!("restricted   {}", freeze::restriction_line(restriction));
+    }
     if let Some(src) = &r.fork_of {
         println!("forked from  {}/{}", src.owner, src.name);
     }

@@ -12,10 +12,16 @@ use pyn_object::{Algorithm, ObjectHasher};
 use pyn_proto as api;
 use sha2::{Digest, Sha256};
 
-use crate::client::Api;
+use crate::client::{Api, ApiError, HttpError};
 use crate::workspace::hash_of;
 
 const HASHES_PER_REQUEST: usize = 5000;
+/// The default `upload_part_size`: well under common proxy body limits, such as Cloudflare's 100 MB.
+pub const DEFAULT_PART_SIZE: usize = 32 << 20;
+/// Tries of one upload request that fails without an answer or with a server or busy status.
+const ATTEMPTS: u32 = 3;
+/// Where the CLI's messages point for body limits in front of a server.
+pub const LIMITS_DOC: &str = "\"Request body limits\" in docs/deployment.md";
 
 struct Piece {
     offset: u64,
@@ -23,24 +29,153 @@ struct Piece {
     hash: String,
 }
 
+/// Reads `32MiB`, `512KiB`, `1GiB` (also `K`, `M`, `G`) or a bare byte count; at least one chunk's size.
+pub fn parse_part_size(text: &str) -> Result<usize> {
+    let t = text.trim();
+    let digits = t.find(|c: char| !c.is_ascii_digit()).unwrap_or(t.len());
+    let (number, unit) = t.split_at(digits);
+    let shift = match unit.trim().to_ascii_lowercase().as_str() {
+        "" | "b" => 0,
+        "k" | "kib" => 10,
+        "m" | "mib" => 20,
+        "g" | "gib" => 30,
+        _ => bail!("upload_part_size is a size such as 32MiB, not {text:?}"),
+    };
+    let size = number
+        .parse::<usize>()
+        .ok()
+        .and_then(|n| n.checked_mul(1 << shift))
+        .with_context(|| format!("upload_part_size is a size such as 32MiB, not {text:?}"))?;
+    if size < MAX_CHUNK {
+        bail!(
+            "upload_part_size is at least {} (the largest chunk), not {text:?}",
+            size_text(MAX_CHUNK as u64)
+        );
+    }
+    Ok(size)
+}
+
+fn size_text(bytes: u64) -> String {
+    if bytes < 1 << 20 {
+        return format!("{bytes} bytes");
+    }
+    #[allow(clippy::cast_precision_loss, reason = "a size shown to one decimal")]
+    let mib = bytes as f64 / f64::from(1u32 << 20);
+    format!("{mib:.1} MiB")
+}
+
+/// A 413 for one upload request, from the pyn server (its message) or from something in front of it.
+#[derive(Debug)]
+struct TooLarge {
+    sent: usize,
+    server: Option<String>,
+}
+
+impl std::fmt::Display for TooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.server {
+            Some(message) => write!(f, "the pyn server refused it: {message}"),
+            None => write!(
+                f,
+                "a proxy or tunnel in front of the pyn server refused a {} request with 413 Payload Too Large \
+                 (the server's own error body was missing, so the server never saw it); its request body limit \
+                 must allow at least {} per request: see {LIMITS_DOC}",
+                size_text(self.sent as u64),
+                size_text(MAX_CHUNK as u64)
+            ),
+        }
+    }
+}
+
+impl std::error::Error for TooLarge {}
+
+/// The status of a refusal, whether the pyn server's or a front's.
+fn status_of(err: &anyhow::Error) -> Option<u16> {
+    err.downcast_ref::<ApiError>()
+        .map(|e| e.status)
+        .or_else(|| err.downcast_ref::<HttpError>().map(|e| e.status))
+}
+
+/// Whether sending the same request again may succeed: no answer, a server error, a timeout or a busy server.
+fn transient(err: &anyhow::Error) -> bool {
+    match status_of(err) {
+        Some(status) => status >= 500 || status == 408 || status == 429,
+        None => {
+            err.downcast_ref::<reqwest::Error>().is_some()
+                || err.downcast_ref::<std::io::Error>().is_some()
+        }
+    }
+}
+
+/// Sends `call` up to `ATTEMPTS` times while it fails transiently.
+fn send_retrying(api: &Api, call: crate::transport::Call) -> Result<crate::transport::Reply> {
+    let mut attempt = 1;
+    loop {
+        match api.send(call.clone()) {
+            Err(e) if attempt < ATTEMPTS && transient(&e) => {
+                std::thread::sleep(std::time::Duration::from_millis(200 * u64::from(attempt)));
+                attempt += 1;
+            }
+            other => return other,
+        }
+    }
+}
+
 fn put_bytes(api: &Api, route: &str, bytes: Vec<u8>) -> Result<String> {
-    let put: api::PutObjectResponse = api
-        .send(
-            api.request(Method::PUT, &api.repo_route(route)?)
-                .body(bytes),
-        )?
-        .json()?;
+    let sent = bytes.len();
+    let call = api
+        .request(Method::PUT, &api.repo_route(route)?)
+        .body(bytes);
+    let reply = send_retrying(api, call).map_err(|e| match status_of(&e) {
+        Some(413) => TooLarge {
+            sent,
+            server: e.downcast_ref::<ApiError>().map(ToString::to_string),
+        }
+        .into(),
+        _ => e,
+    })?;
+    let put: api::PutObjectResponse = reply.json()?;
     Ok(put.content)
 }
 
-/// Uploads `bytes` as one object, for content too small to need chunks, and returns its blob id.
+/// Names the file in a refused upload: `what` and its size.
+pub fn naming(err: anyhow::Error, what: &str, size: u64) -> anyhow::Error {
+    if err.downcast_ref::<TooLarge>().is_some() {
+        return anyhow::anyhow!("uploading {what} ({}): {err}", size_text(size));
+    }
+    err
+}
+
+/// Uploads `bytes` and returns its blob id: in one request at or under 1 MiB, else as chunks and an assembly.
 pub fn upload_bytes(api: &Api, bytes: Vec<u8>) -> Result<String> {
+    if bytes.len() > SMALL_OBJECT {
+        let (chunks, expected) = upload_chunks(api, &bytes)?;
+        return assemble(api, chunks, &expected, "the content");
+    }
     let expected = hash_of(&bytes);
     let stored = put_bytes(api, "/objects", bytes)?;
     if stored != expected {
         bail!("the server stored the content as {stored}, expected {expected}");
     }
     Ok(stored)
+}
+
+/// Assembles uploaded chunks into a blob and checks it is `expected`.
+fn assemble(api: &Api, chunks: Vec<String>, expected: &str, what: &str) -> Result<String> {
+    let body = api::AssembleObjectRequest { chunks };
+    let put: api::PutObjectResponse = send_retrying(
+        api,
+        api.request(Method::POST, &api.repo_route("/objects/assemble")?)
+            .json(&body),
+    )?
+    .json()?;
+    if put.content != expected {
+        bail!(
+            "the server assembled {what} as {}, expected {expected}",
+            put.content
+        );
+    }
+    Ok(put.content)
 }
 
 /// Cuts the content into chunks, reading it once, and returns them with its blob id.
@@ -80,12 +215,12 @@ fn missing(api: &Api, hashes: &[&str]) -> Result<HashSet<String>> {
         let body = api::MissingObjectsRequest {
             hashes: batch.iter().map(|h| h.to_string()).collect(),
         };
-        let found: api::MissingObjectsResponse = api
-            .send(
-                api.request(Method::POST, &api.repo_route("/objects/missing")?)
-                    .json(&body),
-            )?
-            .json()?;
+        let found: api::MissingObjectsResponse = send_retrying(
+            api,
+            api.request(Method::POST, &api.repo_route("/objects/missing")?)
+                .json(&body),
+        )?
+        .json()?;
         out.extend(found.missing);
     }
     Ok(out)
@@ -131,16 +266,14 @@ pub fn upload_chunks(api: &Api, bytes: &[u8]) -> Result<(Vec<String>, String)> {
 pub fn upload_file(api: &Api, path: &Path) -> Result<String> {
     let mut file = File::open(path).with_context(|| format!("reading {}", path.display()))?;
     let len = file.metadata()?.len();
+    let shown = path.display().to_string();
     if let Some(small) = usize::try_from(len).ok().filter(|&l| l <= SMALL_OBJECT) {
         let mut bytes = Vec::with_capacity(small);
         file.read_to_end(&mut bytes)?;
         let expected = hash_of(&bytes);
-        let stored = put_bytes(api, "/objects", bytes)?;
+        let stored = put_bytes(api, "/objects", bytes).map_err(|e| naming(e, &shown, len))?;
         if stored != expected {
-            bail!(
-                "the server stored {} as {stored}, expected {expected}",
-                path.display()
-            );
+            bail!("the server stored {shown} as {stored}, expected {expected}");
         }
         return Ok(stored);
     }
@@ -152,24 +285,10 @@ pub fn upload_file(api: &Api, path: &Path) -> Result<String> {
         let mut bytes = vec![0u8; piece.len];
         file.read_exact(&mut bytes)?;
         Ok(bytes)
-    })?;
-    let body = api::AssembleObjectRequest {
-        chunks: pieces.iter().map(|p| p.hash.clone()).collect(),
-    };
-    let put: api::PutObjectResponse = api
-        .send(
-            api.request(Method::POST, &api.repo_route("/objects/assemble")?)
-                .json(&body),
-        )?
-        .json()?;
-    if put.content != expected {
-        bail!(
-            "the server assembled {} as {}, expected {expected}",
-            path.display(),
-            put.content
-        );
-    }
-    Ok(put.content)
+    })
+    .map_err(|e| naming(e, &shown, len))?;
+    let chunks = pieces.into_iter().map(|p| p.hash).collect();
+    assemble(api, chunks, &expected, &shown)
 }
 
 fn part_path(dest: &Path) -> PathBuf {
@@ -262,4 +381,82 @@ pub fn download(
         return Ok((found, actual));
     }
     bail!("could not download {path}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transport::{Call, Reply, Transport};
+
+    /// Answers every request with one status, content type and body.
+    struct Answer(u16, &'static str, &'static str);
+
+    impl Transport for Answer {
+        fn send(&self, _: Call) -> Result<Reply> {
+            let headers = vec![("content-type".to_string(), self.1.to_string())];
+            Ok(Reply::new(
+                self.0,
+                headers,
+                Box::new(std::io::Cursor::new(self.2.as_bytes().to_vec())),
+            ))
+        }
+    }
+
+    fn api(answer: Answer) -> Api {
+        Api {
+            transport: Box::new(answer),
+            base: String::new(),
+            token: None,
+            user: None,
+            repo: Some("o/r".into()),
+            branch: None,
+            on_git: false,
+            part_size: DEFAULT_PART_SIZE,
+        }
+    }
+
+    fn refusal(answer: Answer) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("huge.mp4");
+        std::fs::write(&file, vec![7u8; 1000]).unwrap();
+        let err = upload_file(&api(answer), &file).unwrap_err().to_string();
+        assert!(err.contains("huge.mp4 (1000 bytes)"), "{err}");
+        err
+    }
+
+    #[test]
+    fn a_413_without_the_servers_body_is_blamed_on_the_front() {
+        let err = refusal(Answer(
+            413,
+            "text/html",
+            "<html>413 Request Entity Too Large</html>",
+        ));
+        assert!(
+            err.contains("proxy or tunnel in front of the pyn server"),
+            "{err}"
+        );
+        assert!(err.contains(LIMITS_DOC), "{err}");
+    }
+
+    #[test]
+    fn a_413_with_the_servers_body_is_the_servers_refusal() {
+        let body = r#"{"code":"object_too_large","message":"the object is over 16 GiB"}"#;
+        let err = refusal(Answer(413, "application/json", body));
+        assert!(
+            err.contains("the pyn server refused it: object_too_large (413)"),
+            "{err}"
+        );
+        assert!(!err.contains("in front of"), "{err}");
+    }
+
+    #[test]
+    fn part_sizes_read_with_binary_units_and_hold_a_chunk() {
+        assert_eq!(parse_part_size("32MiB").unwrap(), 32 << 20);
+        assert_eq!(parse_part_size("8m").unwrap(), 8 << 20);
+        assert_eq!(parse_part_size("1GiB").unwrap(), 1 << 30);
+        assert_eq!(parse_part_size("5000000").unwrap(), 5_000_000);
+        assert!(parse_part_size("1MiB").is_err());
+        assert!(parse_part_size("lots").is_err());
+        assert!(parse_part_size("32 TB").is_err());
+    }
 }

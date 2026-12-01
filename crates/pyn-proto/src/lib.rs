@@ -1499,6 +1499,11 @@ pub struct RepoInfo {
     #[serde(default)]
     #[schema(required = true)]
     pub fork_count: u64,
+    /// An administrator's restriction and its reason; null for a repository that works normally. A disabled
+    /// repository appears only in listings: opening it answers `403 repo_disabled`.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub restriction: Option<RepoRestriction>,
     /// Whether people who can read this private repository may fork it; a public one can always be forked.
     #[serde(default)]
     #[schema(required = true)]
@@ -2829,6 +2834,9 @@ pub struct ErrorBody {
     /// The number of the open pull request with the same branches; present only with `pull_request_exists`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pull_request: Option<u64>,
+    /// The administrator's reason; present only with `repo_disabled` and `repo_read_only`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     /// What the account can pass the second step with; present only with `second_factor_required`, which comes only
     /// after a right password. Empty when none is usable here (a passkey-only account on a server without passkeys).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2986,6 +2994,42 @@ pub struct OwnerFreeze {
     /// Why it was frozen; null while it is not.
     #[schema(required = true)]
     pub reason: Option<String>,
+}
+
+/// What an administrator's restriction leaves open: `disabled` refuses every read and write, `read_only` every write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RepoRestrictionMode {
+    Disabled,
+    ReadOnly,
+}
+
+/// An administrator's restriction on one repository.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RepoRestriction {
+    pub mode: RepoRestrictionMode,
+    /// Shown to everyone who can see the repository.
+    pub reason: String,
+    pub restricted_at: DateTime<Utc>,
+}
+
+/// A repository and the administrator's restriction on it, if any.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RepoRestrictionState {
+    /// `owner/name`.
+    pub repository: String,
+    pub repo_id: String,
+    /// Null while the repository is not restricted.
+    #[schema(required = true)]
+    pub restriction: Option<RepoRestriction>,
+}
+
+/// Restricts a repository, or replaces the mode, reason and time of a restriction already in force.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct RestrictRepoRequest {
+    pub mode: RepoRestrictionMode,
+    /// Shown to everyone who can see the repository: 1 to 512 bytes.
+    pub reason: String,
 }
 
 /// Freezes an owner, or replaces the reason and time of a freeze already in force.

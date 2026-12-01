@@ -379,13 +379,14 @@ impl LocalStore {
         Ok(())
     }
 
-    /// What a push of `outgoing` sends: the blobs to upload first, then the commits and trees.
+    /// What a push of `outgoing` sends: the blobs to upload first, each with a path that has it, then the commits
+    /// and trees.
     #[allow(clippy::type_complexity)]
     fn plan(
         &self,
         outgoing: &Outgoing,
     ) -> Result<(
-        Vec<ObjectId>,
+        Vec<(ObjectId, String)>,
         Vec<(ObjectId, Vec<u8>)>,
         Vec<(ObjectId, Vec<u8>)>,
     )> {
@@ -417,7 +418,7 @@ impl LocalStore {
                     continue;
                 }
                 if seen_blobs.insert(entry.id) {
-                    blobs.push(entry.id);
+                    blobs.push((entry.id, path));
                 }
             }
             self.new_trees(&commit.tree, before, &mut trees, &mut seen_trees, 1)?;
@@ -994,6 +995,18 @@ fn write_merged(
 
 /// What the server's refusal means for the person pushing, in git's words where git has them.
 pub fn explain_push(err: anyhow::Error, branch: &str) -> anyhow::Error {
+    if err
+        .downcast_ref::<crate::client::HttpError>()
+        .is_some_and(|e| e.status == 413)
+    {
+        return anyhow::anyhow!(
+            "a proxy or tunnel in front of the pyn server refused the push request with 413 Payload Too Large (the \
+             server's own error body was missing, so the server never saw it); lower `upload_part_size` below its \
+             request body limit (for example `pyn config set upload_part_size 16MiB`) or raise the limit: see {}\n\
+             nothing was pushed; the server is unchanged",
+            transfer::LIMITS_DOC
+        );
+    }
     let Some(e) = err.downcast_ref::<ApiError>() else {
         return err;
     };
@@ -1229,12 +1242,15 @@ fn push_branch(
     let response = match packed {
         Some(api) => push_packed(api, store, branch, &blobs, (&commits, &trees)),
         None => {
-            for id in &blobs {
+            for (id, path) in &blobs {
                 let bytes = store
                     .repo()
                     .blob(id)
                     .with_context(|| format!("blob {id} is not in the local store"))?;
-                let sent = backend.upload_bytes(bytes)?;
+                let size = bytes.len() as u64;
+                let sent = backend
+                    .upload_bytes(bytes)
+                    .map_err(|e| transfer::naming(e, path, size))?;
                 if sent != id.to_hex() {
                     bail!("the server stored a file as {sent}, not {id}");
                 }
@@ -1289,25 +1305,30 @@ fn push_branch(
 }
 
 /// One packed push: small blobs, the assemblies of large ones (their chunks go up first, in parallel), trees and
-/// commits.
+/// commits. Small blobs that would take the pack past `api.part_size` go up on their own first.
 fn push_packed(
     api: &Api,
     store: &LocalStore,
     branch: &str,
-    blobs: &[ObjectId],
+    blobs: &[(ObjectId, String)],
     (commits, trees): (&Trees, &Trees),
 ) -> Result<api::PushResponse> {
     let mut pack = PackWriter::new(Vec::new())?;
-    for id in blobs {
+    let mut small = Vec::new();
+    let mut held = pyn_pack::MAGIC.len() + 1;
+    let framed = |body: usize| body.saturating_add(pyn_pack::FRAME_HEAD);
+    for (id, path) in blobs {
         let bytes = store
             .repo()
             .blob(id)
             .with_context(|| format!("blob {id} is not in the local store"))?;
         if bytes.len() <= pyn_chunk::SMALL_OBJECT {
-            pack.object(FrameKind::Blob, &bytes)?;
+            small.push((*id, path, bytes));
             continue;
         }
-        let (chunks, whole) = transfer::upload_chunks(api, &bytes)?;
+        let size = bytes.len() as u64;
+        let (chunks, whole) =
+            transfer::upload_chunks(api, &bytes).map_err(|e| transfer::naming(e, path, size))?;
         if whole != id.to_hex() {
             bail!("blob {id} hashed as {whole} while it was cut into chunks");
         }
@@ -1315,8 +1336,34 @@ fn push_packed(
             .iter()
             .map(|c| parse_id(c))
             .collect::<Result<Vec<_>>>()?;
+        held += framed(chunks.len() * 32);
         pack.assemble(id, &chunks)?;
     }
+    held += trees
+        .iter()
+        .chain(commits)
+        .map(|(_, body)| framed(body.len()))
+        .sum::<usize>();
+    // Uncompressed sizes with a margin over zstd's worst-case growth bound the compressed pack.
+    let mut room = (api.part_size - api.part_size / 64).saturating_sub(held);
+    let mut aside = Vec::new();
+    for (id, path, bytes) in small {
+        match room.checked_sub(framed(bytes.len())) {
+            Some(left) => {
+                room = left;
+                pack.object(FrameKind::Blob, &bytes)?;
+            }
+            None => aside.push((id, path, bytes)),
+        }
+    }
+    packed::in_parallel(&aside, |(id, path, bytes)| {
+        let sent = transfer::upload_bytes(api, bytes.clone())
+            .map_err(|e| transfer::naming(e, path, bytes.len() as u64))?;
+        if sent != id.to_hex() {
+            bail!("the server stored {path} as {sent}, not {id}");
+        }
+        Ok(())
+    })?;
     for (_, body) in trees {
         pack.object(FrameKind::Tree, body)?;
     }

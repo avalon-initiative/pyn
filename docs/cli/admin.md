@@ -44,6 +44,11 @@ pyn admin [OPTIONS] <COMMAND>
 - [`pyn admin freeze`](#pyn-admin-freeze)
 - [`pyn admin unfreeze`](#pyn-admin-unfreeze)
 - [`pyn admin frozen`](#pyn-admin-frozen)
+- [`pyn admin repo`](#pyn-admin-repo)
+- [`pyn admin repo disable`](#pyn-admin-repo-disable)
+- [`pyn admin repo read-only`](#pyn-admin-repo-read-only)
+- [`pyn admin repo enable`](#pyn-admin-repo-enable)
+- [`pyn admin repo restriction`](#pyn-admin-repo-restriction)
 - [`pyn admin limits`](#pyn-admin-limits)
 - [`pyn admin limits list`](#pyn-admin-limits-list)
 - [`pyn admin limits show`](#pyn-admin-limits-show)
@@ -423,6 +428,80 @@ pyn admin frozen [OPTIONS] <OWNER>
 ### Arguments
 
 - `<OWNER>`
+
+## pyn admin repo
+
+Disable one repository or make it read-only, with a reason its readers see; undo it the same way.
+
+### Usage
+
+```text
+pyn admin repo [OPTIONS] <COMMAND>
+```
+
+## pyn admin repo disable
+
+Refuse every read and write of the repository; it keeps every byte.
+
+### Usage
+
+```text
+pyn admin repo disable [OPTIONS] --reason <REASON> <REPO>
+```
+
+### Arguments
+
+- `<REPO>`: owner/name.
+
+### Options
+
+- `--reason <REASON>`: Shown to everyone who can see the repository.
+
+## pyn admin repo read-only
+
+Refuse every write of the repository; reads and releasing locks continue.
+
+### Usage
+
+```text
+pyn admin repo read-only [OPTIONS] --reason <REASON> <REPO>
+```
+
+### Arguments
+
+- `<REPO>`: owner/name.
+
+### Options
+
+- `--reason <REASON>`: Shown to everyone who can see the repository.
+
+## pyn admin repo enable
+
+Lift a restriction.
+
+### Usage
+
+```text
+pyn admin repo enable [OPTIONS] <REPO>
+```
+
+### Arguments
+
+- `<REPO>`: owner/name.
+
+## pyn admin repo restriction
+
+Show whether the repository is restricted.
+
+### Usage
+
+```text
+pyn admin repo restriction [OPTIONS] <REPO>
+```
+
+### Arguments
+
+- `<REPO>`: owner/name.
 
 ## pyn admin limits
 

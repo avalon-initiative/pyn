@@ -102,6 +102,9 @@ pub enum AuditAction {
     RepoStorageCapChanged,
     OwnerFrozen,
     OwnerUnfrozen,
+    RepoDisabled,
+    RepoMadeReadOnly,
+    RepoRestrictionLifted,
     ExternalAccountCreated,
     ExternalIdentityLinked,
     ExternalIdentityUnlinked,
@@ -138,7 +141,7 @@ pub enum AuditAction {
 }
 
 impl AuditAction {
-    pub const ALL: [AuditAction; 106] = [
+    pub const ALL: [AuditAction; 109] = [
         AuditAction::Checkout,
         AuditAction::Release,
         AuditAction::Checkin,
@@ -212,6 +215,9 @@ impl AuditAction {
         AuditAction::RepoStorageCapChanged,
         AuditAction::OwnerFrozen,
         AuditAction::OwnerUnfrozen,
+        AuditAction::RepoDisabled,
+        AuditAction::RepoMadeReadOnly,
+        AuditAction::RepoRestrictionLifted,
         AuditAction::ExternalAccountCreated,
         AuditAction::ExternalIdentityLinked,
         AuditAction::ExternalIdentityUnlinked,
@@ -322,6 +328,9 @@ impl AuditAction {
             Self::RepoStorageCapChanged => "repo_storage_cap_changed",
             Self::OwnerFrozen => "owner_frozen",
             Self::OwnerUnfrozen => "owner_unfrozen",
+            Self::RepoDisabled => "repo_disabled",
+            Self::RepoMadeReadOnly => "repo_made_read_only",
+            Self::RepoRestrictionLifted => "repo_restriction_lifted",
             Self::ExternalAccountCreated => "external_account_created",
             Self::ExternalIdentityLinked => "external_identity_linked",
             Self::ExternalIdentityUnlinked => "external_identity_unlinked",

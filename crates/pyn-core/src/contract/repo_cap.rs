@@ -274,6 +274,62 @@ pub async fn the_repository_cap_is_stored_and_cleared_with_the_record(store: Sto
     );
 }
 
+pub async fn a_restriction_is_stored_kept_by_other_updates_and_lifted(store: Store) {
+    repo(&store, "game").await;
+    let id = crate::RepoId::new("game");
+    assert_eq!(
+        store.get_repo(&id).await.unwrap().unwrap().restriction,
+        None
+    );
+    let at = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+    let restriction = crate::RepoRestriction {
+        mode: crate::RestrictionMode::ReadOnly,
+        reason: "copyright notice".into(),
+        at,
+    };
+    let set = crate::RepoUpdate {
+        restriction: Some(Some(restriction.clone())),
+        ..Default::default()
+    };
+    let updated = store.update_repo(&id, set).await.unwrap();
+    assert_eq!(updated.restriction.as_ref(), Some(&restriction));
+    let rename = crate::RepoUpdate {
+        name: Some("engine".into()),
+        ..Default::default()
+    };
+    store.update_repo(&id, rename).await.unwrap();
+    let read = store.get_repo(&id).await.unwrap().unwrap();
+    assert_eq!(read.restriction, Some(restriction), "other updates keep it");
+    let disabled = crate::RepoRestriction {
+        mode: crate::RestrictionMode::Disabled,
+        reason: "policy report".into(),
+        at,
+    };
+    let set = crate::RepoUpdate {
+        restriction: Some(Some(disabled.clone())),
+        ..Default::default()
+    };
+    store.update_repo(&id, set).await.unwrap();
+    let found = store
+        .find_repo(&user("alice"), "engine")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.restriction, Some(disabled));
+    let lift = crate::RepoUpdate {
+        restriction: Some(None),
+        ..Default::default()
+    };
+    assert_eq!(
+        store.update_repo(&id, lift).await.unwrap().restriction,
+        None
+    );
+    assert_eq!(
+        store.get_repo(&id).await.unwrap().unwrap().restriction,
+        None
+    );
+}
+
 pub async fn usage_is_broken_down_by_folder_and_path_counting_content_once(store: Store) {
     let h = harness(store.clone());
     repo(&store, "game").await;
