@@ -14,8 +14,11 @@
 
 mod common;
 
+// Both use the `/bin/sh` ssh stand-in.
+#[cfg(unix)]
 mod exchange;
 mod http;
 mod lfs;
 mod lfs_locks;
+#[cfg(unix)]
 mod ssh;

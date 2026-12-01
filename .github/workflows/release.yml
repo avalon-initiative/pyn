@@ -138,17 +138,26 @@ jobs:
       - name: Tests that need Postgres
         run: make test-live
 
+  # A target marked `required: false` may fail without stopping the release; every other failure stops it.
   binaries:
     needs: preflight
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, label: linux-x86_64, packages: "-p pyn-server -p pyn-cli", server: true }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, label: linux-arm64, packages: "-p pyn-server -p pyn-cli", server: true }
-          - { os: macos-15, target: aarch64-apple-darwin, label: macos-arm64, packages: "-p pyn-cli", server: false }
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, label: linux-x86_64, packages: "-p pyn-server -p pyn-cli", server: true, required: true }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, label: linux-arm64, packages: "-p pyn-server -p pyn-cli", server: true, required: true }
+          - { os: macos-15, target: aarch64-apple-darwin, label: macos-arm64, packages: "-p pyn-cli", server: false, required: true }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, label: windows-x86_64, packages: "-p pyn-cli", server: false, required: true }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    continue-on-error: ${{ !matrix.required }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      # aws-lc-sys uses its prebuilt NASM objects on Windows; the runner has no NASM.
+      AWS_LC_SYS_PREBUILT_NASM: 1
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -160,16 +169,20 @@ jobs:
           PYN_REVISION: ${{ github.sha }}
         run: cargo build --locked --release ${{ matrix.packages }}
 
+      # Each archive holds a folder of the program and LICENSE: a .zip with pyn.exe on Windows, a .tar.gz elsewhere.
       - name: Package
         env:
           LABEL: ${{ matrix.label }}
           SERVER: ${{ matrix.server }}
         run: |
+          exe=""
+          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
           pack() {
             name="pyn-$1-${GITHUB_REF_NAME}-${LABEL}"
             mkdir "$name"
-            cp "target/release/$2" LICENSE "$name/"
-            tar -czf "$name.tar.gz" "$name"
+            cp "target/release/$2$exe" LICENSE "$name/"
+            "$name/$2$exe" --version
+            if [ -n "$exe" ]; then 7z a -tzip "$name.zip" "$name" >/dev/null; else tar -czf "$name.tar.gz" "$name"; fi
           }
           pack cli pyn
           if [ "$SERVER" = true ]; then pack server pyn-server; fi
@@ -177,7 +190,9 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: binaries-${{ matrix.target }}
-          path: pyn-*.tar.gz
+          path: |
+            pyn-*.tar.gz
+            pyn-*.zip
           if-no-files-found: error
 
   image:
@@ -270,8 +285,8 @@ jobs:
 
   release:
     needs: [preflight, gate, live, binaries, manifest]
-    # A binaries target that failed does not block the release; the checksum step fails when no archive built.
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.manifest.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.gate.result) && contains(fromJSON('["success","skipped"]'), needs.live.result) }}
+    # `binaries` succeeds only when every required target built (an optional one is continue-on-error).
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.manifest.result == 'success' && needs.binaries.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.gate.result) && contains(fromJSON('["success","skipped"]'), needs.live.result) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -289,7 +304,10 @@ jobs:
 
       - name: Checksums
         working-directory: dist
-        run: sha256sum pyn-*.tar.gz > SHA256SUMS
+        run: |
+          shopt -s nullglob
+          sha256sum pyn-*.tar.gz pyn-*.zip > SHA256SUMS
+          cat SHA256SUMS
 
       - name: Create GitHub Release
         run: |

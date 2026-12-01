@@ -85,7 +85,7 @@ pub fn user_config(env: &Env) -> Result<Config> {
         if Path::new(file).is_file() {
             config.extend(Config::read(Path::new(file))?);
         }
-    } else if let Some(home) = env.non_empty("HOME") {
+    } else if let Some(home) = env.home() {
         let xdg = env.non_empty("XDG_CONFIG_HOME").map(Path::new);
         config.extend(Config::global(Path::new(home), xdg)?);
     }

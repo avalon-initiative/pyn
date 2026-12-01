@@ -702,6 +702,7 @@ mod tests {
         assert!(f.add("s", None, "bad key", "v").is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn write_goes_through_a_lock_and_keeps_permissions() {
         use std::os::unix::fs::PermissionsExt;

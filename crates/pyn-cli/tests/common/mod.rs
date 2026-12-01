@@ -20,6 +20,20 @@ use pyn_server::auth::{BearerAuth, DevHeaderAuth};
 use pyn_server::update_check::UpdateChecker;
 use pyn_server::{AppState, router};
 
+/// Makes a file the CLI left read-only writable again (`0644` on Unix), as a person would before editing it.
+pub fn make_writable(path: &Path) {
+    let mut perms = std::fs::metadata(path).unwrap().permissions();
+    #[cfg(unix)]
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o644);
+    #[cfg(not(unix))]
+    #[expect(
+        clippy::permissions_set_readonly_false,
+        reason = "Windows has no world-writable bits"
+    )]
+    perms.set_readonly(false);
+    std::fs::set_permissions(path, perms).unwrap();
+}
+
 /// The repository `start` registers and the commands default to.
 pub const REPO: &str = "alice/game";
 

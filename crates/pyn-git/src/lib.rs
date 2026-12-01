@@ -5,6 +5,7 @@
 //! No git library or binary is involved. Depends only on `pyn-object` for ids and object encodings.
 
 mod bundle;
+mod canonical;
 mod config;
 mod config_file;
 pub mod counters;
@@ -30,6 +31,7 @@ mod util;
 mod walk;
 
 pub use bundle::{Bundle, Prerequisite, write_header as write_bundle_header};
+pub use canonical::canonicalize;
 pub use config::{Config, Entry as ConfigEntry, Identity};
 pub use config_file::{ConfigFile, quote_value};
 pub use delta::create as create_delta;

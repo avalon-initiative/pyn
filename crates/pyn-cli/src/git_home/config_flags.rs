@@ -138,7 +138,7 @@ fn global_files() -> Vec<PathBuf> {
     if let Some(p) = env_path("GIT_CONFIG_GLOBAL") {
         return vec![p];
     }
-    let home = env_path("HOME");
+    let home = crate::platform::home_dir();
     let xdg = env_path("XDG_CONFIG_HOME")
         .or_else(|| home.as_ref().map(|h| h.join(".config")))
         .map(|x| x.join("git/config"));

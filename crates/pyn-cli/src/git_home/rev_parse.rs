@@ -199,12 +199,12 @@ fn refs(git: &GitHome, root: &str, st: &mut State) -> Result<()> {
 }
 
 fn inside(cwd: &Path, git_dir: &Path) -> bool {
-    let git_dir = std::fs::canonicalize(git_dir).unwrap_or_else(|_| git_dir.to_path_buf());
+    let git_dir = pyn_git::canonicalize(git_dir).unwrap_or_else(|_| git_dir.to_path_buf());
     cwd.starts_with(git_dir)
 }
 
 fn absolute(path: &Path) -> String {
-    std::fs::canonicalize(path)
+    pyn_git::canonicalize(path)
         .unwrap_or_else(|_| path.to_path_buf())
         .to_string_lossy()
         .into_owned()

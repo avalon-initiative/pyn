@@ -1,7 +1,6 @@
 //! The `store` credential helper in process: git's `~/.git-credentials` format, one URL per line.
 
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use super::Credential;
@@ -23,7 +22,7 @@ pub struct StoreFiles(Vec<PathBuf>);
 
 impl StoreFiles {
     pub fn new(file: Option<&str>, env: &Env) -> Self {
-        let home = env.non_empty("HOME").map(PathBuf::from);
+        let home = env.home().map(PathBuf::from);
         if let Some(f) = file {
             let path = match (f.strip_prefix("~/"), &home) {
                 (Some(rest), Some(h)) => h.join(rest),
@@ -191,6 +190,7 @@ fn format_entry(e: &Entry) -> String {
 
 #[cfg(unix)]
 fn write_private(path: &Path, lines: &[String]) -> Result<()> {
+    use std::io::Write;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;

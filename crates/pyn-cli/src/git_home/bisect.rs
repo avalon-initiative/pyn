@@ -1401,13 +1401,10 @@ impl<'a> Bisect<'a> {
             cmd.current_dir(root);
         }
         match cmd.status() {
-            Ok(status) => {
-                use std::os::unix::process::ExitStatusExt;
-                status
-                    .code()
-                    .or_else(|| status.signal().map(|s| s + 128))
-                    .unwrap_or(FAILED)
-            }
+            Ok(status) => status
+                .code()
+                .or_else(|| signal(status).map(|s| s + 128))
+                .unwrap_or(FAILED),
             Err(_) => 127,
         }
     }
@@ -1508,6 +1505,16 @@ impl<'a> Bisect<'a> {
             }
         }
     }
+}
+
+#[cfg(unix)]
+fn signal(status: std::process::ExitStatus) -> Option<i32> {
+    std::os::unix::process::ExitStatusExt::signal(&status)
+}
+
+#[cfg(not(unix))]
+fn signal(_: std::process::ExitStatus) -> Option<i32> {
+    None
 }
 
 #[cfg(test)]

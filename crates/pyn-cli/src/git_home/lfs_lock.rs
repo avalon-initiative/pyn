@@ -3,7 +3,6 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
@@ -129,20 +128,8 @@ pub fn lint_lockable(git: &GitHome, policy: Option<&Path>) -> Result<()> {
 
 fn set_writable(root: &Path, path: &str, writable: bool) {
     let file = fs_path(root, path.as_bytes());
-    let Ok(meta) = fs::symlink_metadata(&file) else {
-        return;
-    };
-    if !meta.is_file() {
-        return;
-    }
-    let mode = meta.permissions().mode();
-    let wanted = if writable {
-        mode | 0o200
-    } else {
-        mode & !0o222
-    };
-    if wanted != mode {
-        let _ = fs::set_permissions(&file, fs::Permissions::from_mode(wanted));
+    if fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
+        let _ = crate::workspace::set_read_only(&file, !writable);
     }
 }
 

@@ -19,10 +19,10 @@ fn non_empty(value: Option<String>) -> Option<String> {
     value.filter(|v| !v.is_empty())
 }
 
-/// The default editor needs a terminal on both ends of the session.
+/// The default editor needs a terminal on both ends of the session; a Windows console sets no `TERM`.
 fn no_terminal() -> bool {
     use std::io::IsTerminal;
-    std::env::var("TERM").map_or(true, |t| t == "dumb") || !std::io::stdin().is_terminal()
+    std::env::var("TERM").map_or(!cfg!(windows), |t| t == "dumb") || !std::io::stdin().is_terminal()
 }
 
 /// The pyn `editor` setting: the workspace's, else the user's.
@@ -82,17 +82,31 @@ pub(crate) fn run_command(editor: &str, dir: &Path, path: &Path) -> Result<()> {
     if editor == ":" {
         return Ok(());
     }
-    let status = Command::new("sh")
-        .arg("-c")
-        .arg(format!("{editor} \"$@\""))
-        .arg(editor)
-        .arg(path)
-        .current_dir(dir)
-        .status();
+    let status = editor_command(editor, path).current_dir(dir).status();
     match status {
         Ok(s) if s.success() => Ok(()),
         _ => bail!("There was a problem with the editor '{editor}'."),
     }
+}
+
+#[cfg(not(windows))]
+fn editor_command(editor: &str, path: &Path) -> Command {
+    let mut cmd = Command::new("sh");
+    cmd.arg("-c")
+        .arg(format!("{editor} \"$@\""))
+        .arg(editor)
+        .arg(path);
+    cmd
+}
+
+/// The editor setting is a command line, run by `cmd` as Windows programs expect; `/S` drops only the outer quotes.
+#[cfg(windows)]
+fn editor_command(editor: &str, path: &Path) -> Command {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = Command::new("cmd");
+    cmd.args(["/D", "/S", "/C"])
+        .raw_arg(format!("\"{editor} \"{}\"\"", path.display()));
+    cmd
 }
 
 /// What the editor left in a message file: comment lines removed, whitespace cleaned. `None` when nothing is left.

@@ -74,15 +74,18 @@ for the gate.
    | Linux x86_64 | `pyn-cli-<tag>-linux-x86_64.tar.gz` | `pyn-server-<tag>-linux-x86_64.tar.gz` |
    | Linux arm64 | `pyn-cli-<tag>-linux-arm64.tar.gz` | `pyn-server-<tag>-linux-arm64.tar.gz` |
    | macOS Apple silicon | `pyn-cli-<tag>-macos-arm64.tar.gz` | none (the server runs on Linux or in Docker) |
+   | Windows x86_64 | `pyn-cli-<tag>-windows-x86_64.zip` (`pyn.exe`) | none |
 
-   Windows builds are not produced yet. A target that fails to build does not stop the release: the GitHub Release is
-   created with the archives that did build, and the run shows the failed target.
+   Each build runs the packed program's `--version` before uploading it. Every target is required (`required: true` in the
+   `binaries` matrix): one that fails to build stops the release, so no GitHub Release is created and the run shows the
+   failed target. The image tag of step 4 may already be published by then; fix forward with a new patch version. A target
+   added later as `required: false` may fail without stopping the release, which is then created with the archives that did build.
 3. Builds the server image on a native runner per architecture and pushes each by digest, untagged: nothing can pull it
    by a version yet.
 4. Once the image is built and the gate passed or was skipped, publishes the multi-arch manifest
    `ghcr.io/avalon-initiative/pyn-core:v<MAJOR>.<MINOR>.<PATCH>` (linux/amd64 and linux/arm64). The image tag is the plain
    version only, never the title (`v1.0.0-first-stable` publishes `pyn-core:v1.0.0`); there is no `latest` tag.
-5. Once the same condition holds and the binaries are built, creates the GitHub Release with the archives, a `SHA256SUMS` file and the release notes; the title is the tag. The body
+5. Once the same condition holds and every required binary is built, creates the GitHub Release with the archives, a `SHA256SUMS` file and the release notes; the title is the tag. The body
    ([`scripts/release-body.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/release-body.sh)) is the non-empty `## TLDR` section of the release pull request
    of the tagged commit (up to the next `##` heading), then GitHub's generated "What's changed"; without a TLDR it is the
    generated notes alone. [`scripts/release-latest.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/release-latest.sh) picks `--latest` or `--latest=false`
@@ -117,8 +120,8 @@ Outcomes of the tag workflow, with `gate` and `live` as one column (a gate that 
 | preflight | gate and live | image | `manifest` | `release` |
 | --- | --- | --- | --- | --- |
 | failed | skipped | skipped | skipped | skipped |
-| ok, `gated=skip` | skipped | ok | runs | runs (binaries need not all succeed) |
-| ok, `gated=run` | passed | ok | runs | runs |
+| ok, `gated=skip` | skipped | ok | runs | runs if every required binary built |
+| ok, `gated=run` | passed | ok | runs | runs if every required binary built |
 | ok | failed or cancelled | any | skipped | skipped |
 | ok | passed or skipped | failed | skipped | skipped |
 
@@ -165,4 +168,5 @@ gh workflow run smoke.yml -f version=0.1.0
 - Server: set `PYN_IMAGE=ghcr.io/avalon-initiative/pyn-core:v<version>` (for example `:v1.0.0`; the title is not part of the image tag) in `.env` and follow [deployment](deployment.md); an
   upgrade is a new tag in the same place.
 - CLI and server binaries: download the `pyn-cli-` and/or `pyn-server-` archive for your platform from the release page and check it with
-  `sha256sum --check --ignore-missing SHA256SUMS`.
+  `sha256sum --check --ignore-missing SHA256SUMS` (on Windows, compare `Get-FileHash pyn-cli-<tag>-windows-x86_64.zip` with
+  its line in `SHA256SUMS`).

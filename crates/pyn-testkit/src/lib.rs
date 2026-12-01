@@ -18,5 +18,6 @@ pub mod fs;
 pub mod gitsrv;
 pub mod lfssrv;
 pub mod lockssrv;
+#[cfg(unix)]
 pub mod script;
 pub mod server;

@@ -3,7 +3,6 @@
 
 use std::ffi::OsString;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -28,8 +27,8 @@ impl GitHome {
         match self.repo.config().get("core.hookspath") {
             Some(p) => {
                 let expanded = match p.strip_prefix("~/") {
-                    Some(rest) => std::env::var_os("HOME")
-                        .map_or_else(|| PathBuf::from(p), |h| PathBuf::from(h).join(rest)),
+                    Some(rest) => crate::platform::home_dir()
+                        .map_or_else(|| PathBuf::from(p), |h| h.join(rest)),
                     None => PathBuf::from(p),
                 };
                 match git.work_tree() {
@@ -55,7 +54,7 @@ impl GitHome {
         }
         let path = self.hooks_dir().join(name);
         let meta = std::fs::metadata(&path).ok().filter(|m| m.is_file())?;
-        if meta.permissions().mode() & 0o111 == 0 {
+        if !runnable(&meta) {
             if self
                 .repo
                 .config()
@@ -167,7 +166,7 @@ impl GitHome {
     pub(super) fn hook_present(&self, name: &str) -> bool {
         self.hooks_enabled()
             && std::fs::metadata(self.hooks_dir().join(name))
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                .is_ok_and(|m| m.is_file() && runnable(&m))
     }
 
     /// Runs a hook that may veto; true when it exited nonzero.
@@ -205,7 +204,7 @@ fn spawn_hook(
     env: &[(&str, String)],
     prefix: Option<String>,
 ) -> Result<i32> {
-    let mut cmd = Command::new(program);
+    let mut cmd = hook_command(program);
     cmd.args(args.iter().map(OsString::from))
         .stdin(if stdin.is_some() {
             Stdio::piped()
@@ -288,7 +287,7 @@ impl RefHook {
     fn program(&self) -> Option<PathBuf> {
         let path = self.dir.join("reference-transaction");
         let meta = std::fs::metadata(&path).ok()?;
-        (meta.is_file() && meta.permissions().mode() & 0o111 != 0).then_some(path)
+        (meta.is_file() && runnable(&meta)).then_some(path)
     }
 }
 
@@ -323,12 +322,53 @@ impl pyn_git::RefObserver for RefHook {
     }
 }
 
+#[cfg(unix)]
 fn stdout_as_stderr() -> Stdio {
     use std::os::fd::AsFd;
     std::io::stderr()
         .as_fd()
         .try_clone_to_owned()
         .map_or_else(|_| Stdio::inherit(), Stdio::from)
+}
+
+#[cfg(windows)]
+fn stdout_as_stderr() -> Stdio {
+    use std::os::windows::io::AsHandle;
+    std::io::stderr()
+        .as_handle()
+        .try_clone_to_owned()
+        .map_or_else(|_| Stdio::inherit(), Stdio::from)
+}
+
+#[cfg(unix)]
+fn runnable(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o111 != 0
+}
+
+/// Windows has no executable bit: any file is a hook, as in Git for Windows.
+#[cfg(not(unix))]
+fn runnable(_: &std::fs::Metadata) -> bool {
+    true
+}
+
+#[cfg(unix)]
+fn hook_command(program: &str) -> Command {
+    Command::new(program)
+}
+
+/// Hooks are scripts, so Windows runs them through `sh` (Git for Windows ships one); `.exe` hooks run directly.
+#[cfg(not(unix))]
+fn hook_command(program: &str) -> Command {
+    if Path::new(program)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+    {
+        return Command::new(program);
+    }
+    let mut cmd = Command::new("sh");
+    cmd.arg(program);
+    cmd
 }
 
 /// A hook that stopped the command it ran for.

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use common::{Env, REPO, start};
+#[cfg(unix)]
 use tempfile::{TempDir, tempdir};
 
 fn clone_with(env: &Env, extra: &[&str]) -> PathBuf {
@@ -50,6 +51,8 @@ fn tree(ws: &Path) -> Vec<String> {
 }
 
 /// An editor script that keeps what it was given in `seen.txt` and writes `reply` over the file.
+/// Editor and hook stand-ins here are `/bin/sh` scripts, so the tests that need them are Unix only.
+#[cfg(unix)]
 fn editor(dir: &Path, reply: &str) -> String {
     let script = dir.join("editor.sh");
     let seen = dir.join("seen.txt");
@@ -84,6 +87,7 @@ fn with_editor(env: &Env, ws: &Path, editor: &str, args: &[&str]) -> std::proces
     )
 }
 
+#[cfg(unix)]
 #[test]
 fn no_message_opens_the_editor_and_strips_comment_lines() {
     let (env, ws) = seeded(&["--local-store"]);
@@ -130,6 +134,7 @@ fn an_empty_editor_message_aborts_and_keeps_the_staged_changes() {
     assert!(status.contains("a.cpp"), "{status}");
 }
 
+#[cfg(unix)]
 #[test]
 fn nothing_staged_does_not_open_the_editor() {
     let (env, ws) = seeded(&["--local-store"]);
@@ -140,6 +145,7 @@ fn nothing_staged_does_not_open_the_editor() {
     assert!(!scripts.join("seen.txt").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn dash_m_is_taken_as_given_and_never_opens_the_editor() {
     let (env, ws) = seeded(&["--local-store"]);
@@ -249,11 +255,7 @@ fn untracked_alone_leaves_tracked_changes_unstaged_and_flag_order_is_free() {
 #[test]
 fn untracked_and_all_commit_an_exclusive_path_offline_and_say_the_lock_is_needed() {
     let (env, ws) = seeded(&["--local-store"]);
-    std::fs::set_permissions(
-        ws.join("Content/m.umap"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o644),
-    )
-    .unwrap();
+    common::make_writable(&ws.join("Content/m.umap"));
     fs::write(ws.join("Content/m.umap"), "edited").unwrap();
     fs::write(ws.join("new.txt"), "n").unwrap();
     env.ok(&ws, "bob", &["lock", "Content/m.umap"]);
@@ -313,12 +315,14 @@ fn an_empty_message_is_refused_on_a_pyn_server() {
     }
 }
 
+#[cfg(unix)]
 struct Rig {
     _tmp: TempDir,
     work: PathBuf,
     home: PathBuf,
 }
 
+#[cfg(unix)]
 impl Rig {
     fn new() -> Self {
         let tmp = tempdir().unwrap();
@@ -387,6 +391,7 @@ impl Rig {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn git_home_all_with_a_message_commits_deletions() {
     let rig = Rig::new();
@@ -398,6 +403,7 @@ fn git_home_all_with_a_message_commits_deletions() {
     assert_eq!(rig.files(), ["a.txt"]);
 }
 
+#[cfg(unix)]
 #[test]
 fn git_home_untracked_stages_new_files_and_honours_gitignore() {
     let rig = Rig::new();
@@ -423,6 +429,7 @@ fn git_home_untracked_stages_new_files_and_honours_gitignore() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn an_empty_message_is_refused_on_a_git_home_unless_allowed() {
     let rig = Rig::new();
@@ -448,6 +455,7 @@ fn an_empty_message_is_refused_on_a_git_home_unless_allowed() {
     assert_eq!(count(&rig), 2);
 }
 
+#[cfg(unix)]
 impl Rig {
     fn editor(&self, reply: &str) -> (String, PathBuf) {
         let seen = self.work.join("../seen.txt");
@@ -489,6 +497,7 @@ impl Rig {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn git_home_no_message_opens_the_editor_like_git() {
     let rig = Rig::new();
@@ -517,6 +526,7 @@ fn git_home_no_message_opens_the_editor_like_git() {
     assert_eq!(rig.message(), "subject\n\nbody\n\n");
 }
 
+#[cfg(unix)]
 #[test]
 fn git_home_empty_editor_message_aborts_and_nothing_staged_skips_the_editor() {
     let rig = Rig::new();
@@ -536,6 +546,7 @@ fn git_home_empty_editor_message_aborts_and_nothing_staged_skips_the_editor() {
     assert_eq!(rig.message(), "base\n\n");
 }
 
+#[cfg(unix)]
 #[test]
 fn git_home_hooks_see_the_template_and_the_edited_message() {
     let rig = Rig::new();
@@ -581,6 +592,7 @@ fn git_home_hooks_see_the_template_and_the_edited_message() {
 }
 
 /// The commit message and tree that pyn and real git make from the same state and editor.
+#[cfg(unix)]
 #[test]
 fn git_home_editor_commit_matches_real_git() {
     let git_commit = |args: &[&str], reply: &str| -> (String, String) {

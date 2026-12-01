@@ -112,3 +112,15 @@ the release and install script tests and is the gate `make release` and the rele
 request CI runs fmt, the lint checks, clippy, the sharded tests and the `quickstart` job (`make quickstart-smoke`, the
 commands of `docs/quickstart.md` run as two users against a server built from the tree; see
 [the smoke test](releasing.md#smoke-test)) as separate jobs.
+
+## Windows
+
+The `windows` job (part of the required `ci` check) runs clippy and the tests of `pyn-cli` and the crates it is built from
+on `windows-latest`, so a change that breaks the `pyn` command on Windows fails the pull request. The server is not
+supported there; it is only built for the end-to-end tests (`E2E_SERVER_PREBUILT=1`). The job uses the runner's own git,
+not the pinned one: the tests that compare pyn with git are Unix only. Tests that need a Unix tool or file system feature
+(a `/bin/sh` editor or hook script, an ssh stand-in, symbolic links, the executable bit, permission bits) are compiled out
+with `#[cfg(unix)]` and a comment saying why: the git-home modules, `editor_setting` and `local_rebase` in
+`crates/pyn-cli/tests/it.rs`, `exchange` and `ssh` in `crates/pyn-gittransport/tests/it.rs`, and single tests elsewhere.
+Code that differs by platform uses `#[cfg(unix)]` and `#[cfg(windows)]`; `crates/pyn-cli/src/platform.rs` holds the home
+folder, console colour and file replacement differences.

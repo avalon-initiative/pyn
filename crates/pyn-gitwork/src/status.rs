@@ -64,7 +64,13 @@ pub fn fs_path(root: &Path, path: &[u8]) -> PathBuf {
     }
     #[cfg(not(unix))]
     {
-        root.join(String::from_utf8_lossy(path).as_ref())
+        let mut out = root.to_path_buf();
+        out.extend(
+            String::from_utf8_lossy(path)
+                .split('/')
+                .filter(|p| !p.is_empty()),
+        );
+        out
     }
 }
 
@@ -203,6 +209,10 @@ fn read_link_bytes(path: &Path) -> Result<Vec<u8>> {
 
 /// Which stat fields beyond size and mtime must match: `core.checkStat` (`default`/`minimal`) and `core.trustCtime`.
 #[derive(Clone, Copy)]
+#[cfg_attr(
+    not(unix),
+    allow(dead_code, reason = "read only where stat has these fields")
+)]
 struct StatCheck {
     owner_and_inode: bool,
     ctime: bool,

@@ -58,7 +58,7 @@ A password change ends the person's other web sessions and their sign-in tokens.
 [tokens and credentials](concepts/access/tokens.md), [web sessions](concepts/access/sign-in.md#web-sessions),
 [first-run setup](concepts/access/joining.md#first-run-setup).
 
-The `pyn` command keeps its sign-in in `credentials.toml` in its configuration folder (`~/.config/pyn` by default), in a
+The `pyn` command keeps its sign-in in `credentials.toml` in its configuration folder (`~/.config/pyn` by default, `%APPDATA%\pyn` on Windows), in a
 folder only the user can open (`0700`) and a file only the user can read (`0600`).
 
 `PYN_DEV_AUTH` lets a request name its user in a header, for tests only; the server refuses to start with it on an address

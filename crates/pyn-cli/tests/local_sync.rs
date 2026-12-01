@@ -1227,6 +1227,8 @@ fn a_merged_push_still_needs_the_lock_for_the_local_exclusive_change() {
     env.ok(&ws, "alice", &["push"]);
 }
 
+// Checks Unix permission bits.
+#[cfg(unix)]
 #[test]
 fn a_held_lock_keeps_the_file_writable_through_a_local_commit_and_modes_stay_private() {
     use std::os::unix::fs::PermissionsExt;

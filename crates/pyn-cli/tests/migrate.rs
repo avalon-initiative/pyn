@@ -86,11 +86,7 @@ fn a_default_clone_is_already_migrated() {
 fn a_workspace_with_working_changes_is_refused_and_left_alone() {
     let env = start();
     let ws = legacy(&env);
-    std::fs::set_permissions(
-        ws.join("Source/a.cpp"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o644),
-    )
-    .unwrap();
+    common::make_writable(&ws.join("Source/a.cpp"));
     std::fs::write(ws.join("Source/a.cpp"), "edited").unwrap();
     let err = env.fails(&ws, "alice", &["migrate"]);
     assert!(err.contains("changed in the working tree"), "{err}");

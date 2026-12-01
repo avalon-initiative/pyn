@@ -82,7 +82,7 @@ impl Repository {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => git_dir.clone(),
             Err(e) => return Err(io_at(&git_dir.join("commondir"))(e)),
         };
-        let canon = |p: PathBuf| std::fs::canonicalize(&p).map_err(io_at(&p));
+        let canon = |p: PathBuf| crate::canonicalize(&p).map_err(io_at(&p));
         let (git_dir, common_dir) = (canon(git_dir)?, canon(common_dir)?);
         let mut config = Config::read(&common_dir.join("config"))?;
         if config.get_bool("extensions.worktreeconfig")? == Some(true) {
@@ -99,7 +99,7 @@ impl Repository {
             return Err(Error::Unsupported("reftable ref storage".into()));
         }
         let work_tree = match config.path_in("core.worktree", &common_dir) {
-            Some(w) => Some(std::fs::canonicalize(&w).unwrap_or(w)),
+            Some(w) => Some(crate::canonicalize(&w).unwrap_or(w)),
             None if config.get_bool("core.bare")? == Some(true) => None,
             None => work_tree,
         };

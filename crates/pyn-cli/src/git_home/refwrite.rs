@@ -250,12 +250,12 @@ impl GitHome {
 
     /// The work tree, other than this one, that has `branch` checked out.
     pub(super) fn used_elsewhere(&self, branch: &str) -> Result<Option<std::path::PathBuf>> {
-        let here = std::fs::canonicalize(self.repo.root().unwrap_or(self.repo.git().git_dir()))?;
+        let here = pyn_git::canonicalize(self.repo.root().unwrap_or(self.repo.git().git_dir()))?;
         Ok(self
             .checked_out()?
             .into_iter()
             .find(|(b, tree)| {
-                b == branch && std::fs::canonicalize(tree).unwrap_or_else(|_| tree.clone()) != here
+                b == branch && pyn_git::canonicalize(tree).unwrap_or_else(|_| tree.clone()) != here
             })
             .map(|(_, tree)| tree))
     }

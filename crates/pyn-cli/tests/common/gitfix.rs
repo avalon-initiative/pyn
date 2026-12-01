@@ -6,7 +6,6 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::OnceLock;
@@ -199,6 +198,22 @@ impl Repo {
     }
 }
 
+#[cfg(unix)]
+fn mode_bits(meta: &fs::Metadata) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode()
+}
+
+/// Windows has only the read-only attribute: shown as the Unix bits it stands for.
+#[cfg(windows)]
+fn mode_bits(meta: &fs::Metadata) -> u32 {
+    match (meta.is_dir(), meta.permissions().readonly()) {
+        (true, _) => 0o40755,
+        (false, true) => 0o100444,
+        (false, false) => 0o100644,
+    }
+}
+
 /// Every file and folder under `dir` with its bytes (or link target) and permission bits.
 pub fn snapshot(dir: &Path) -> BTreeMap<String, String> {
     fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, String>) {
@@ -206,7 +221,7 @@ pub fn snapshot(dir: &Path) -> BTreeMap<String, String> {
             let path = entry.unwrap().path();
             let rel = path.strip_prefix(root).unwrap().display().to_string();
             let meta = fs::symlink_metadata(&path).unwrap();
-            let mode = meta.permissions().mode();
+            let mode = mode_bits(&meta);
             if meta.file_type().is_symlink() {
                 out.insert(
                     rel,
@@ -330,7 +345,7 @@ pub fn tree_dump(root: &Path) -> String {
             } else if meta.is_dir() {
                 walk(root, &path, out);
             } else {
-                let mode = if meta.permissions().mode() & 0o111 != 0 {
+                let mode = if mode_bits(&meta) & 0o111 != 0 {
                     0o755
                 } else {
                     0o644

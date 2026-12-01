@@ -55,7 +55,7 @@ const DEFAULT_BATCH: usize = 50_000;
 fn repo_path(git: &GitHome) -> Result<String> {
     let repo = git.repo.git();
     let dir = repo.work_tree().unwrap_or_else(|| repo.common_dir());
-    Ok(fs::canonicalize(dir)?.display().to_string())
+    Ok(pyn_git::canonicalize(dir)?.display().to_string())
 }
 
 fn enabled_tasks(git: &GitHome) -> Vec<&'static str> {

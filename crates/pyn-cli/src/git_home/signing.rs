@@ -223,8 +223,8 @@ impl Signer {
 }
 
 pub(super) fn expand_home(path: &str) -> std::path::PathBuf {
-    match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
-        (Some(rest), Some(home)) => std::path::Path::new(&home).join(rest),
+    match (path.strip_prefix("~/"), crate::platform::home_dir()) {
+        (Some(rest), Some(home)) => home.join(rest),
         _ => path.into(),
     }
 }

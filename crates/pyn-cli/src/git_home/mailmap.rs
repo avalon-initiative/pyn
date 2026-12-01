@@ -1,7 +1,6 @@
 //! The repository's mailmap and `pyn check-mailmap`: `.mailmap`, `mailmap.blob`, `mailmap.file`, in git's order.
 
 use std::io::BufRead;
-use std::path::PathBuf;
 
 use anyhow::{Result, bail};
 use clap::Args;
@@ -50,7 +49,7 @@ impl GitHome {
         }
         if let Some(file) = self.config().get("mailmap.file") {
             let path = match file.strip_prefix("~/") {
-                Some(rest) => std::env::var_os("HOME").map(|h| PathBuf::from(h).join(rest)),
+                Some(rest) => crate::platform::home_dir().map(|h| h.join(rest)),
                 None if file.starts_with('~') => {
                     bail!("mailmap.file with a `~user` path is not supported")
                 }

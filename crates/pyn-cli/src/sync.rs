@@ -144,7 +144,7 @@ pub fn clone_into(
         pyn_gitwork::check_path(entry.path.as_bytes())?;
     }
     std::fs::create_dir_all(root).with_context(|| format!("creating {}", root.display()))?;
-    let root = root.canonicalize()?;
+    let root = pyn_git::canonicalize(root)?;
     let ws = Workspace::create(&root)?;
     Settings {
         server: Some(server.to_string()),

@@ -202,7 +202,7 @@ pub fn init(args: &InitArgs, cwd: &Path, remote: Remote) -> Result<()> {
     }
     std::fs::create_dir_all(&target)
         .with_context(|| format!("cannot mkdir {}", target.display()))?;
-    let root = target.canonicalize()?;
+    let root = pyn_git::canonicalize(&target)?;
     let ws = Workspace::create(&root)?;
     std::fs::write(ws.dir.join("pyn.toml"), POLICY)
         .with_context(|| format!("writing {}", ws.dir.join("pyn.toml").display()))?;
