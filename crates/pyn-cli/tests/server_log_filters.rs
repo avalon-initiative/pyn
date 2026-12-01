@@ -273,5 +273,5 @@ fn what_the_server_cannot_filter_is_a_usage_error() {
 fn plain_log_is_unchanged() {
     let (env, ws) = setup();
     let out = env.ok(&ws, "alice", &["log", "Source/a.txt"]);
-    assert!(out.starts_with("REV"), "{out}");
+    assert!(out.starts_with("COMMIT"), "{out}");
 }

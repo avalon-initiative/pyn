@@ -82,12 +82,12 @@ A native (systemd) install has no Compose services for the scripts to use; the s
 `pg_dump --format custom` of the database, then an archive of `PYN_DATA_DIR`, in that order.
 
 A deployment that keeps file content in an S3 bucket uses `scripts/backup-bucket.sh` and `scripts/restore-bucket.sh`
-instead, with the same order: the dump first, then the objects. See [a deployment on a bucket](../deployment.md#a-deployment-on-a-bucket).
+instead, with the same order: the dump first, then the objects. See [a deployment on a bucket](../deployment/backups.md#a-deployment-on-a-bucket).
 
 ## Related
 
-- [Deployment: backups](../deployment.md#backups) and [restore](../deployment.md#restore): what is in a backup and why the
+- [Deployment: backups](../deployment/backups.md#backups) and [restore](../deployment/backups.md#restore): what is in a backup and why the
   dump comes first.
-- [Recovery](../deployment.md#recovery): a lost administrator, [secret key](../deployment.md#lost-secret-key), database password or `.env`.
+- [Recovery](../deployment/recovery.md#recovery): a lost administrator, [secret key](../deployment/recovery.md#lost-secret-key), database password or `.env`.
 - [Tamper-evident history](../concepts/integrity.md): what `pyn verify` checks.
-- [Content storage](../concepts/storage.md) and [moving the object store](../deployment.md#moving-the-object-store).
+- [Content storage](../concepts/storage.md) and [moving the object store](../deployment/several-copies.md#moving-the-object-store).

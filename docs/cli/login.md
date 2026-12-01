@@ -8,7 +8,7 @@ audience: user
 
 Sign in with a user name and password and remember it for this server.
 
-See also: [Accounts and signing in](../concepts/access.md#accounts-and-signing-in).
+See also: [Accounts and signing in](../concepts/access/accounts.md#accounts-and-signing-in).
 
 ## Usage
 

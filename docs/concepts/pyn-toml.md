@@ -139,8 +139,10 @@ A path written by a check-in, changeset, push or lock is at most 4096 bytes, eac
 control characters (C0, DEL or C1). Two names are reserved: a segment that is `.git` or its Windows short name `git~N`, compared case-insensitively
 and after dropping the characters NTFS and HFS+ ignore (trailing dots and spaces, a `:stream` suffix), at any depth,
 and the `.pyn/local_only` prefix (also case-insensitive), which belongs to a workspace's machine-local state.
-`.pyn/pyn.toml` and `.pyn/ignore` stay valid. A refused path is `400 invalid_path`; a reserved segment is named in the message. Paths already in a repository's history
-are still readable, listable and unlockable whatever their name.
+`.pyn/pyn.toml` and `.pyn/ignore` stay valid. A write that moves a branch also refuses any path a client could not write
+into a work tree on some platform: anything else under `.pyn/`, Windows device names, reserved characters and trailing
+dots or spaces ([write rules](enforcement.md#the-rules)). A refused path is `400 invalid_path`; a reserved segment is named in the message. Paths already in a repository's history
+are still readable, listable, unlockable and removable whatever their name.
 
 ## Precedence
 
@@ -196,7 +198,9 @@ a pull request or as a direct commit; which one is the team's choice. The server
 must be UTF-8 TOML that parses with no unknown table or key, invalid value or contradictory entry. A file that fails is
 rejected with `invalid_rules`, and nothing changes, including the lock the committer holds. The new policy applies the
 moment the revision is recorded, with no restart, and a server that starts reads the head revision of each repository's
-file. Restoring an older revision of the file goes through the same checks and applies that revision's policy.
+file. Every write is judged under the policy stored when it is written, even on a server process that has not read the new
+one yet; a write that a policy commit overtakes between its check and its write is refused with `409 policy_changed`, to
+be sent again ([write rules](enforcement.md#the-rules)). Restoring an older revision of the file goes through the same checks and applies that revision's policy.
 
 If the head of the file cannot be parsed when the repository is opened, the server refuses to open the repository rather
 than guess at a policy.
@@ -215,11 +219,13 @@ log as `mode_converted`, and the change itself as `policy_changed`. Storage is u
   [merge](merging.md#exclusive-paths) reports the path as a conflict that blocks only itself). To keep a stranded
   version, take the lock and check it in as the new head.
 
-**Preview.** `pyn policy preview <file>` (`POST /v1/repos/{owner}/{name}/policy/preview`, needs `edit_policy`) reports which paths
-would change mode in each direction, which live locks would be released and which branch versions would be stranded
+**Preview.** `POST /v1/repos/{owner}/{name}/policy/preview` (needs `edit_policy`) reports, without applying anything, which paths
+would change mode in each direction, which live locks would be released, which branch versions would be stranded
 (`stranded`, the same entries the change itself returns, without the conversion revision) and which paths have a `lockable`/mode disagreement under the proposed policy
 (`disagreements`: `path` and `kind`, `lockable_shared` or `exclusive_not_lockable`, read from the `.gitattributes` files at the
-default branch tip; advisory, see [Git LFS](lfs.md)), without applying anything. The
+default branch tip; advisory, see [Git LFS](lfs.md)). `pyn policy preview <file>` calls it and prints the mode changes as a
+`CHANGE PATH` table, the locks it would release and the stranded versions; it does not print the disagreements, which are
+only in the API response. In a git work tree, `pyn policy lint` lists the same two kinds from the local files. The
 conversion rules are decision #195.
 
 ## Stranded versions

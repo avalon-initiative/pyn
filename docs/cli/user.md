@@ -8,7 +8,7 @@ audience: user
 
 Add accounts to the current repository (needs manage_users).
 
-See also: [Permissions and roles](../concepts/access.md#permissions-and-roles).
+See also: [Permissions and roles](../concepts/access/roles.md#permissions-and-roles).
 
 ## Usage
 

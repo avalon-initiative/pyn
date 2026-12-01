@@ -1,6 +1,14 @@
 # Sidebar for the documentation site: sections in order, each page a path under docs/ (or path + title).
 # A page entry may also be a nested section ({section, pages}); sections are collapsible, `collapsed` sets the default.
 # Every page whose audience is not maintainer must be listed (make docs-check).
+- section: Start here
+  pages:
+    - path: start-here/README.md
+      title: Start here
+    - start-here/version-control.md
+    - start-here/two-ways.md
+    - start-here/what-pyn-does.md
+    - start-here/a-day-with-pyn.md
 - section: Get started
   pages:
     - quickstart.md
@@ -19,8 +27,20 @@
     - concepts/merging.md
     - concepts/diff.md
     - concepts/pull-requests.md
+    - concepts/enforcement.md
     - concepts/browsing.md
-    - concepts/access.md
+    - section: Access
+      collapsed: true
+      pages:
+        - path: concepts/access.md
+          title: Overview
+        - concepts/access/roles.md
+        - concepts/access/accounts.md
+        - concepts/access/sign-in.md
+        - concepts/access/joining.md
+        - concepts/access/tokens.md
+        - concepts/access/route-reach.md
+        - concepts/access/audit.md
     - concepts/profiles.md
     - concepts/integrity.md
 - section: Guides
@@ -38,7 +58,19 @@
 - section: Self-hosting
   collapsed: true
   pages:
-    - deployment.md
+    - section: Deployment
+      collapsed: true
+      pages:
+        - path: deployment.md
+          title: Overview
+        - deployment/compose.md
+        - deployment/https.md
+        - deployment/operations.md
+        - deployment/native.md
+        - deployment/several-copies.md
+        - deployment/backups.md
+        - deployment/recovery.md
+    - security.md
     - configuration.md
     - load-balancing.md
     - concepts/scale-out.md
@@ -159,7 +191,16 @@
         - cli/member.md
         - cli/role.md
     - concepts/lfs.md
-    - concepts/events.md
+    - section: Events
+      collapsed: true
+      pages:
+        - path: concepts/events.md
+          title: Overview
+        - concepts/events/receiving.md
+        - concepts/events/accounts.md
+        - concepts/events/repositories.md
+        - concepts/events/owners.md
+        - concepts/events/locks.md
     - concepts/webhooks.md
     - section: Git compatibility
       collapsed: true

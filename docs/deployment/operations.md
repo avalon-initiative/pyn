@@ -1,0 +1,178 @@
+---
+title: "Running and upgrading"
+description: "Request body limits, health and monitoring, stopping and restarting, shipping logs and upgrading."
+audience: operator
+---
+
+# Running and upgrading
+
+Part of [Deployment](../deployment.md). Keeping a server running: request limits, health checks, restarts, logs and upgrades.
+
+## Request body limits
+
+A proxy or tunnel in front of the server often caps the size of one request body and answers a larger one with `413
+Payload Too Large` before the server sees it. Common limits:
+
+| Front | Default limit | Setting |
+| --- | --- | --- |
+| Cloudflare proxy and tunnel | 100 MB (Free and Pro), 200 MB (Business), 500 MB (Enterprise) | the plan |
+| nginx | 1 MiB | `client_max_body_size` (`0` lifts it, as in the [HTTPS recipe](https.md#choosing-a-recipe)) |
+| Caddy | none | `request_body { max_size }` |
+| Traefik | none | the `buffering` middleware's `maxRequestBodyBytes` |
+
+The CLI keeps every request under such a limit: a file over 1 MiB goes up as chunks of at most 4 MiB each
+([chunked transfer](../concepts/storage.md#chunked-transfer)), and a [packed push](../concepts/commits.md#packed-transfer) holds at
+most `upload_part_size` (32 MiB by default) and sends the small files that do not fit in packs of their own, each within
+the same size. So a front
+must allow at least 4 MiB per request, and with a limit under 32 MiB set the CLI's `upload_part_size` below it, for example
+`pyn config set --global upload_part_size 16MiB`. Git LFS clients send each object in one request, so an LFS push through a
+front needs a limit above the largest LFS file.
+
+When a front refuses an upload, the CLI names the file and its size and says that the refusal came from in front of the
+server (a `413` without the server's error body). A refusal by the server itself carries its `object_too_large` code.
+
+## Health and monitoring
+
+`GET /healthz` answers 200 once the process is up, including before setup. Docker uses it for the container health
+(`docker compose ps`); point an uptime monitor at the public URL. It is a liveness check only and never looks at the
+database or the object store.
+
+`GET /readyz` is the readiness check: whether this copy should be sent traffic. It needs no credentials, is exempt from rate limits and
+answers before setup too. The body is `{"status": ..., "checks": [{"name": ..., "status": ..., "detail": ...}]}` with no secrets or addresses:
+
+| Answer | Meaning |
+| --- | --- |
+| `200` `status: "ok"` | The metadata store answered a cheap query (a 2 second limit, the answer reused for 3 seconds so a storm of probes costs one query) and the object store is not `degraded` (the probe behind `GET /v1/admin/settings`, about every 30 seconds for a bucket; the memory and filesystem stores have no probe and count as ok). |
+| `503` `status: "unavailable"` | A check failed; the one in `checks` with `status: "failing"` names it (`metadata_store` or `object_store`). |
+| `503` `status: "draining"` | The server got a stop signal and is shutting down ([below](#stopping-and-restarting)). |
+
+Which to point at what:
+
+- A container health check or a process supervisor that restarts on failure: `/healthz`. A database or bucket outage
+  should not restart pyn, because a restart fixes neither.
+- A load balancer, Kubernetes `readinessProbe` or other thing that decides where to send requests: `/readyz`, so a copy
+  that cannot reach its stores, or is shutting down, gets no traffic. With several copies a shared outage makes every copy
+  not ready at once; that is the check working, though a balancer that treats "none ready" as an emergency should be set
+  to keep serving or show its own error page.
+- A Kubernetes `livenessProbe` and `startupProbe`: `/healthz`.
+
+The balancer's own health check interval decides how soon it stops sending. Without a drain delay the server answers `503` only on connections that are still open when
+it starts draining, and then closes its listener, so a new probe gets a refused connection, which balancers also count as a failure. With `PYN_SHUTDOWN_DRAIN_DELAY_SECS` the listener stays open and `/readyz` answers `503 draining` on new connections too, until the delay ends.
+
+## Stopping and restarting
+
+On `SIGTERM` (what `docker stop`, `docker compose stop`, systemd and Kubernetes send) or `SIGINT` (Ctrl-C) the server:
+
+1. marks itself draining, so `/readyz` answers `503 draining` at once;
+2. keeps accepting connections for `PYN_SHUTDOWN_DRAIN_DELAY_SECS` (default 0; whole seconds, at most 3600), then stops
+   accepting. During the delay every request other than the readiness probe is served in full and counts as in flight,
+   so a balancer that has not noticed yet still gets answers. A second signal during the delay skips the rest of it;
+3. lets requests already running finish, for up to `PYN_SHUTDOWN_GRACE_SECS` (default 30; whole seconds; `0` means no
+   grace: stop at once after step 2). The grace counts from the moment the listener closes, not from the signal, so
+   the longest a stop takes is delay plus grace;
+4. ends [lock streams](../concepts/events.md) (`GET /v1/repos/{owner}/{name}/locks/events`) immediately with the page it has,
+   without holding the shutdown for the rest of its wait. `pyn locks --watch` reconnects from its cursor on its own,
+   retrying with backoff until a server answers, so a restart is a short pause, not a lost event. This happens in step 1,
+   at the start of the delay;
+5. stops the background loops (webhook delivery, the expiry and cleanup sweeps, the object store probe and the update
+   check) so they start no new pass. A pass already running is not waited on: webhook deliveries are claimed with a
+   lease and are picked up again, and the sweeps are idempotent;
+6. exits `0`.
+
+If the grace period ends first, or a second signal arrives during it, the server exits immediately with status `1` and logs how many requests were
+cut off. Idle keep-alive connections are not requests: when none was running the exit is `0`. A cut-off upload
+is simply retried by the client; no partial state is committed.
+
+The container runtime must wait longer than the delay plus the grace period before it kills the process, or the settings mean nothing.
+Docker's default `stop_grace_period` is 10 seconds and Kubernetes' default `terminationGracePeriodSeconds` is 30, both
+too short for the default grace; set them above `PYN_SHUTDOWN_DRAIN_DELAY_SECS` plus `PYN_SHUTDOWN_GRACE_SECS`:
+
+```yaml
+# docker-compose.yml, on the server service (the compose files here set it)
+stop_grace_period: 45s
+```
+
+```yaml
+# Kubernetes pod spec
+terminationGracePeriodSeconds: 45
+```
+
+systemd waits 90 seconds by default (`TimeoutStopSec`), which already covers the default grace. Keep the grace
+at least as long as your longest push or upload you want to let finish.
+
+Behind a load balancer that needs time to notice a copy is leaving, set `PYN_SHUTDOWN_DRAIN_DELAY_SECS` a little above the balancer's
+health check interval times its unhealthy threshold (for example 5 seconds times 3 failures is 15, so 20). The copy then fails
+its readiness checks while it still answers, the balancer takes it out of rotation, and no request meets a closed listener. The default is `0`, so nothing
+changes until you set it, and the `stop_grace_period: 45s` in the Compose files is unchanged (it covers the default 30 second grace). If you set a delay, raise it to above delay plus grace:
+
+```yaml
+# delay 20 plus grace 30, with margin
+stop_grace_period: 60s
+```
+
+```yaml
+# Kubernetes pod spec, with PYN_SHUTDOWN_DRAIN_DELAY_SECS=20 and PYN_SHUTDOWN_GRACE_SECS=30
+terminationGracePeriodSeconds: 60
+```
+ Watch free space on the `pyn-objects` and `pyn-db`
+volumes (with an S3 bucket, `GET /v1/admin/settings` reports whether the store answers): content is only added, and [limits](../concepts/limits.md) are off by default on a self-hosted server.
+
+## Shipping logs
+
+The server writes logs to standard output and does not know where they go. For a collector, set `PYN_LOG_FORMAT=json`
+(one object per line; the fields are in [log fields](../configuration.md#log-fields)), and optionally `PYN_AUDIT_LOG=true`
+to put audit events in the same stream. The access line has the request id, route template, status, latency and the
+signed-in account, so "who did what, and which request" is one search. Set `RUST_LOG=info` or finer: the `access` and
+`audit` lines are `info`. Requests to `/healthz` (the compose health check calls it every few seconds) are never
+logged. To quiet the log further, set `PYN_ACCESS_LOG=false` to drop the access lines, or raise the `RUST_LOG` level
+(`warn`) to drop every `info` line; the access log stays on by default.
+
+The compose files under `deploy/` keep Docker's `json-file` driver and rotate it: each container keeps at most 5 files of
+10 MB, so the logs of a long-running server cannot fill the disk. Change `max-size` and `max-file` in the `x-logging` block at
+the top of the file, or switch the driver to send logs elsewhere.
+
+With Compose, a collector reads the container's output through Docker's logging driver or the file under
+`/var/lib/docker/containers`. A [Fluent Bit](https://fluentbit.io/) configuration that sends it to a Splunk HTTP Event
+Collector (the token is the collector's, set in `SPLUNK_HEC_TOKEN`):
+
+```
+[INPUT]
+    Name         tail
+    Path         /var/lib/docker/containers/*/*-json.log
+    Parser       docker
+    Tag          pyn
+
+[FILTER]
+    Name         parser
+    Match        pyn
+    Key_Name     log
+    Parser       json
+    Reserve_Data On
+
+[OUTPUT]
+    Name         splunk
+    Match        pyn
+    Host         splunk.example.com
+    Port         8088
+    TLS          On
+    Splunk_Token ${SPLUNK_HEC_TOKEN}
+    Event_Index  pyn
+    Event_Sourcetype _json
+```
+
+`docker` and `json` are Fluent Bit's stock parsers; add a `Path` or container-name filter when other containers share
+the host. [Vector](https://vector.dev/) reads the same output with a `docker_logs` source, a `remap` step that parses
+the `message` as JSON, and a `splunk_hec_logs` sink.
+
+Datadog, Loki, CloudWatch and an OpenTelemetry Collector take the same shape: read the container's standard output,
+parse each line as JSON, and forward it with the destination's output.
+
+## Upgrading
+
+Migrations run at server start and take a database lock, so an upgrade is a restart on the new image.
+
+1. [Back up](backups.md#backups).
+2. Set `PYN_IMAGE` in `.env` to the new tag, then `docker compose pull server && docker compose up --detach --wait`.
+3. Check `docker compose logs server` for the migration lines and `curl -fsS http://127.0.0.1:7878/healthz`.
+
+Migrations only move forward; to go back, restore the backup taken in step 1 onto the older image.

@@ -120,6 +120,8 @@ mod announcements;
 pub use announcements::*;
 mod paging;
 pub use paging::*;
+mod enforcement;
+pub use enforcement::*;
 
 struct Harness {
     store: Store,
@@ -3631,6 +3633,20 @@ pub async fn verify_checks_every_branch_and_a_commit_names_its_parent(store: Sto
 macro_rules! contract_tests {
     ($factory:expr $(, #[$attr:meta])*) => {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; second_user_cannot_take_a_held_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_rule_matrix_drives_every_write_path);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; every_write_path_holds_the_review_rule);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_conversion_follows_its_admitted_policy_commit);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; every_write_path_holds_other_peoples_locks);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_conversion_is_not_stopped_by_a_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; every_write_path_refuses_a_path_no_client_can_write);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; every_write_path_is_judged_under_the_policy_it_writes_with);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; every_write_path_is_judged_under_the_review_state_it_writes_with);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_commit_refuses_writes_to_other_branches_in_flight);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_write_on_a_stale_process_is_judged_under_the_stored_policy);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; renames_into_and_out_of_exclusive_paths_respect_locks);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_change_in_the_same_push_applies_to_the_rest_of_it);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; concurrent_pushes_land_one_at_a_time);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pull_request_merges_the_head_it_was_approved_at);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_rename_moves_repositories_and_locks_and_leaves_redirects);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_live_repository_ends_the_redirect_for_its_own_name_only);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_repository_cap_refuses_only_writes_that_add_stored_bytes);
@@ -3766,7 +3782,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_head_already_in_the_base_merges_without_a_commit);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_conflicted_pull_request_reports_the_paths_and_refuses_to_merge);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; locks_others_hold_on_changed_paths_block_a_merge_unless_overridden);
-        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_force_unlock_holder_may_merge_over_locks);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_force_unlock_holder_unlocks_before_merging);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; renaming_a_branch_keeps_its_pull_requests);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; deleting_a_repository_removes_its_pull_requests);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_review_needs_the_right_permission_and_supersedes_the_reviewers_last);
@@ -4692,9 +4708,10 @@ impl MetadataStore for HookedMeta {
         now: chrono::DateTime<Utc>,
         cap: Option<crate::StorageCap>,
         events: Option<crate::LockEventBuilder<'_>>,
+        guard: &crate::WriteGuard,
     ) -> crate::Result<Vec<crate::Revision>> {
         self.inner
-            .commit_changeset_on_with_events(repo, branch, items, now, cap, events)
+            .commit_changeset_on_with_events(repo, branch, items, now, cap, events, guard)
             .await
     }
 
@@ -4707,9 +4724,10 @@ impl MetadataStore for HookedMeta {
         now: chrono::DateTime<Utc>,
         cap: Option<crate::StorageCap>,
         events: Option<crate::LockEventBuilder<'_>>,
+        guard: &crate::WriteGuard,
     ) -> crate::Result<Vec<crate::Revision>> {
         self.inner
-            .push_commits_on_with_events(repo, branch, commits, pusher, now, cap, events)
+            .push_commits_on_with_events(repo, branch, commits, pusher, now, cap, events, guard)
             .await
     }
 
@@ -4821,9 +4839,10 @@ impl MetadataStore for HookedMeta {
         merge: crate::merge::MergeWrite,
         now: chrono::DateTime<Utc>,
         cap: Option<crate::StorageCap>,
+        guard: &crate::WriteGuard,
     ) -> crate::Result<crate::merge::MergeWritten> {
         self.inner
-            .commit_merge_on(repo, branch, merge, now, cap)
+            .commit_merge_on(repo, branch, merge, now, cap, guard)
             .await
     }
 
@@ -4833,8 +4852,12 @@ impl MetadataStore for HookedMeta {
         branch: &str,
         from: Option<&ObjectId>,
         to: &ObjectId,
+        now: chrono::DateTime<Utc>,
+        guard: &crate::WriteGuard,
     ) -> crate::Result<()> {
-        self.inner.fast_forward_branch(repo, branch, from, to).await
+        self.inner
+            .fast_forward_branch(repo, branch, from, to, now, guard)
+            .await
     }
 
     async fn merge_bases(

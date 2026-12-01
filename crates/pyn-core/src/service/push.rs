@@ -6,12 +6,14 @@ use std::sync::Arc;
 
 use pyn_object::{FileMode, Kind, ObjectId, TreeEntry, hash_object, parse_tree};
 
+use super::enforce::Admission;
 use super::push_merge::Chain;
 use super::{DEFAULT_BRANCH, RepoService, changeset_id};
 use crate::access::{Permission, Principal};
 use crate::audit::{AuditAction, brief};
 use crate::branch::{conflicts, validate_branch_name};
 use crate::commit_record::TreeChange;
+use crate::enforce::{PolicyStamp, WritePath};
 use crate::error::{PynError, Result};
 use crate::object::REPO_ALGORITHM;
 use crate::rules::{Mode, POLICY_PATH, Rules};
@@ -158,10 +160,17 @@ impl RepoService {
         } else {
             self.head_of(branch).await?
         };
-        let mut rules = if on_default {
-            self.rules()
+        let (mut rules, stamp) = if on_default {
+            let (rules, at) = self.current_policy().await?;
+            let stamp = PolicyStamp {
+                default: at,
+                branch: at,
+            };
+            (rules, stamp)
         } else {
-            self.rules_at(tip.as_ref()).await?
+            let head = if created { None } else { tip };
+            let stamp = self.stamp_at(branch, head.as_ref()).await?;
+            (self.rules_at(tip.as_ref()).await?, stamp)
         };
         let policy_path = RepoPath::new(POLICY_PATH)?;
         let mut has_policy = on_default && self.pointer_on(branch, &policy_path).await?.is_some();
@@ -177,6 +186,8 @@ impl RepoService {
         let mut merges = Vec::new();
         let mut arrivals = Vec::new();
         let mut commits = Vec::with_capacity(records.len());
+        let mut present = Vec::new();
+        let mut exclusive = Vec::new();
         let mut previous: Option<Commit> = None;
         let mut total_changes = 0usize;
         let mut in_known_prefix = true;
@@ -235,6 +246,14 @@ impl RepoService {
                     .await?;
                 changes = out.news;
                 adopted = out.adopted;
+                for rev in &adopted {
+                    if !rev.deleted {
+                        present.push(rev.path.clone());
+                    }
+                    if rules.mode_for(&rev.path) == Mode::Exclusive {
+                        exclusive.push(rev.path.clone());
+                    }
+                }
                 if !known {
                     merges.push((record.id, second));
                 }
@@ -283,6 +302,14 @@ impl RepoService {
                 }
                 rules = Arc::new(new);
             }
+            for item in &items {
+                if !item.deleted {
+                    present.push(item.path.clone());
+                }
+                if item.mode == Mode::Exclusive {
+                    exclusive.push(item.path.clone());
+                }
+            }
             total_changes += items.len() + adopted.len();
             if total_changes > MAX_PUSH_CHANGES {
                 return Err(too_large_push());
@@ -312,6 +339,19 @@ impl RepoService {
         let now = self.clock.now();
         let cap = self.storage_cap().await?;
         self.ensure_writable().await?;
+        let guard = self
+            .admit(
+                who,
+                Admission {
+                    path: WritePath::Push,
+                    branch,
+                    stamp: Some(stamp),
+                    present,
+                    exclusive,
+                    pull: None,
+                },
+            )
+            .await?;
         let events = self.lock_events(Some(who.into()), None).await;
         let revs = self
             .limit_result(
@@ -324,6 +364,7 @@ impl RepoService {
                         now,
                         cap,
                         events.as_deref(),
+                        &guard,
                     )
                     .await,
             )

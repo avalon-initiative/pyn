@@ -22,7 +22,7 @@ An **owner** is a user or an organization: the namespace in `owner/name`.
 
 Unset means unlimited. `0` is a valid limit and blocks growth entirely. Bandwidth is not limited: nothing measures it yet.
 
-Storage counts each distinct content once per repository (the same bytes checked in at two paths, or restored, add
+Storage counts all content whatever its path's mode ([exclusive is not large-file storage](shared-and-exclusive.md#exclusive-is-not-large-file-storage)), each distinct content once per repository (the same bytes checked in at two paths, or restored, add
 nothing) and each repository separately, so deleting a repository frees its bytes. Revisions made before limits existed
 carry no recorded size and count as 0 bytes.
 
@@ -211,7 +211,7 @@ several folders or paths counts in each, so their sums can pass `stored_bytes`. 
 owner's repositories largest first (then by address), each with its cap; a service credential with `manage_limits` reads it for any owner.
 
 A change of cap is recorded as `repo_storage_cap_changed` in the repository's audit log and raises the
-[`repository.storage_cap_changed`](events.md#repositorystoragecapchanged) event, which carries the owner's and the
+[`repository.storage_cap_changed`](events/repositories.md#repositorystoragecapchanged) event, which carries the owner's and the
 repository's stable ids. The owner's own request is refused with `403 owner_frozen` while the owner is frozen; an
 administrator's or a `manage_limits` credential's request is not a write under the owner and keeps working.
 
@@ -257,9 +257,9 @@ streaming when the freeze landed is refused and its bytes are removed.
 | `GET /v1/owners/{owner}/freeze` | `{owner, owner_id, kind, frozen, frozen_at, reason}` (`frozen_at` and `reason` are null while not frozen); readable with a full-scope credential by the user themself, any member of the organization or an administrator, and by a `manage_freeze` credential (a repository-scoped or otherwise limited token gets `403 forbidden`). Anyone else gets `403 not_namespace_owner`, whether or not the name exists |
 
 Freezing and unfreezing are recorded as `owner_frozen` and `owner_unfrozen` in the server audit log (and in the
-organization's log for an organization) and raise the [`owner.frozen` and `owner.unfrozen`](events.md#ownerfrozen)
+organization's log for an organization) and raise the [`owner.frozen` and `owner.unfrozen`](events/owners.md#ownerfrozen)
 events, which carry the owner's stable id. To restrict one repository instead of everything an owner has, see
-[restricting a repository](access.md#restricting-a-repository).
+[restricting a repository](access/roles.md#restricting-a-repository).
 
 ```bash
 pyn admin freeze acme --reason "plan lapsed"

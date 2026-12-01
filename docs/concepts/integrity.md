@@ -83,7 +83,7 @@ opt_str(path)
 str(detail)
 ```
 
-An event recorded by an administrator acting as `actor` in an [access session](access.md#administrator-access-sessions) is a
+An event recorded by an administrator acting as `actor` in an [access session](access/tokens.md#administrator-access-sessions) is a
 different encoding under its own tag, with the administrator's name appended:
 
 ```text
@@ -92,7 +92,7 @@ str("pyn-audit-v2")
 str(acting_admin)       the administrator behind the session
 ```
 
-An event that names [times](access.md#audit) (`times`, a map from name to time) is a third encoding under its own tag:
+An event that names [times](access/audit.md#audit) (`times`, a map from name to time) is a third encoding under its own tag:
 
 ```text
 str("pyn-audit-v3")

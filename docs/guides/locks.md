@@ -11,7 +11,7 @@ Goal: edit an exclusive file safely, keep the lock for as long as the work takes
 ## Before you start
 
 - A workspace of the repository (`pyn clone owner/name`).
-- The `lock` permission in the repository ([access](../concepts/access.md#permissions-and-roles)).
+- The `lock` permission in the repository ([access](../concepts/access/roles.md#permissions-and-roles)).
 - The file is `exclusive`: `pyn status` or `pyn files` shows its mode.
 
 ## Take the lock
@@ -99,4 +99,4 @@ reason in that repository's audit log; one you may not remove is reported and th
   and [force unlock](../concepts/README.md#force-unlock-and-the-audit-log).
 - [Shared and exclusive paths](../concepts/shared-and-exclusive.md#what-the-server-enforces): what the server enforces.
 - [Lock limit](../concepts/pyn-toml.md#lock-limit) and [lease cap](../concepts/pyn-toml.md#lease-cap).
-- [Lock events](../concepts/events.md#lock-events) and [troubleshooting locks](../troubleshooting.md#locks-and-commits).
+- [Lock events](../concepts/events/locks.md#lock-events) and [troubleshooting locks](../troubleshooting.md#locks-and-commits).

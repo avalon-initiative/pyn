@@ -31,30 +31,33 @@ const SEE_ALSO: &[(&str, &[(&str, &str)])] = &[
         "login",
         &[(
             "Accounts and signing in",
-            "concepts/access.md#accounts-and-signing-in",
+            "concepts/access/accounts.md#accounts-and-signing-in",
         )],
     ),
     (
         "logout",
         &[(
             "Accounts and signing in",
-            "concepts/access.md#accounts-and-signing-in",
+            "concepts/access/accounts.md#accounts-and-signing-in",
         )],
     ),
     (
         "register",
-        &[("Joining a server", "concepts/access.md#joining-a-server")],
+        &[(
+            "Joining a server",
+            "concepts/access/joining.md#joining-a-server",
+        )],
     ),
     (
         "account",
         &[
             (
                 "Accounts and signing in",
-                "concepts/access.md#accounts-and-signing-in",
+                "concepts/access/accounts.md#accounts-and-signing-in",
             ),
             (
                 "Deleting an account",
-                "concepts/access.md#deleting-an-account",
+                "concepts/access/accounts.md#deleting-an-account",
             ),
         ],
     ),
@@ -62,7 +65,7 @@ const SEE_ALSO: &[(&str, &[(&str, &str)])] = &[
         "password",
         &[(
             "Accounts and signing in",
-            "concepts/access.md#accounts-and-signing-in",
+            "concepts/access/accounts.md#accounts-and-signing-in",
         )],
     ),
     (
@@ -346,16 +349,22 @@ const SEE_ALSO: &[(&str, &[(&str, &str)])] = &[
     ),
     ("whoami", &[("Access", "concepts/access.md")]),
     ("profile", &[("Profiles", "concepts/profiles.md")]),
-    ("key", &[("SSH keys", "concepts/access.md#ssh-keys")]),
+    (
+        "key",
+        &[("SSH keys", "concepts/access/sign-in.md#ssh-keys")],
+    ),
     (
         "invite",
-        &[("Joining a server", "concepts/access.md#joining-a-server")],
+        &[(
+            "Joining a server",
+            "concepts/access/joining.md#joining-a-server",
+        )],
     ),
     (
         "user",
         &[(
             "Permissions and roles",
-            "concepts/access.md#permissions-and-roles",
+            "concepts/access/roles.md#permissions-and-roles",
         )],
     ),
     (
@@ -365,7 +374,7 @@ const SEE_ALSO: &[(&str, &[(&str, &str)])] = &[
                 "Shared and exclusive paths",
                 "concepts/shared-and-exclusive.md",
             ),
-            ("Lock events", "concepts/events.md#lock-events"),
+            ("Lock events", "concepts/events/locks.md#lock-events"),
         ],
     ),
     (
@@ -439,14 +448,14 @@ const SEE_ALSO: &[(&str, &[(&str, &str)])] = &[
         "verify",
         &[("Tamper-evident history", "concepts/integrity.md")],
     ),
-    ("token", &[("Tokens", "concepts/access.md#tokens")]),
+    ("token", &[("Tokens", "concepts/access/tokens.md#tokens")]),
     ("setup", &[("Deployment and backups", "deployment.md")]),
     (
         "admin",
         &[
             (
                 "Administrator access sessions",
-                "concepts/access.md#administrator-access-sessions",
+                "concepts/access/tokens.md#administrator-access-sessions",
             ),
             ("Configuration", "configuration.md"),
         ],
@@ -468,14 +477,14 @@ const SEE_ALSO: &[(&str, &[(&str, &str)])] = &[
         "member",
         &[(
             "Permissions and roles",
-            "concepts/access.md#permissions-and-roles",
+            "concepts/access/roles.md#permissions-and-roles",
         )],
     ),
     (
         "role",
         &[(
             "Permissions and roles",
-            "concepts/access.md#permissions-and-roles",
+            "concepts/access/roles.md#permissions-and-roles",
         )],
     ),
 ];

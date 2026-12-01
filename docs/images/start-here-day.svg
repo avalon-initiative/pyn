@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 170" width="700" height="170" role="img" aria-labelledby="t d">
+  <title id="t">Taking turns on one file</title>
+  <desc id="d">Four steps in a row: lock the file, edit it, save it to the server, which hands the lock back, and then the next person can lock it.</desc>
+  <rect width="700" height="170" fill="#ffffff"/>
+  <g font-family="system-ui, sans-serif" font-size="15" fill="#1a1a1a">
+    <g>
+      <rect x="15" y="40" width="140" height="70" rx="10" fill="#fef7e0" stroke="#7a5200" stroke-width="2"/>
+      <text x="85" y="70" text-anchor="middle" font-weight="700">1. Lock</text>
+      <text x="85" y="92" text-anchor="middle">the file is yours</text>
+    </g>
+    <g>
+      <rect x="190" y="40" width="140" height="70" rx="10" fill="#e8f0fe" stroke="#1a4fa3" stroke-width="2"/>
+      <text x="260" y="70" text-anchor="middle" font-weight="700">2. Edit</text>
+      <text x="260" y="92" text-anchor="middle">in your own tools</text>
+    </g>
+    <g>
+      <rect x="365" y="40" width="140" height="70" rx="10" fill="#e6f4ea" stroke="#1e6b34" stroke-width="2"/>
+      <text x="435" y="70" text-anchor="middle" font-weight="700">3. Save to</text>
+      <text x="435" y="92" text-anchor="middle">the server</text>
+    </g>
+    <g>
+      <rect x="540" y="40" width="145" height="70" rx="10" fill="#f1f3f4" stroke="#4a4a4a" stroke-width="2"/>
+      <text x="612" y="70" text-anchor="middle" font-weight="700">4. Next person</text>
+      <text x="612" y="92" text-anchor="middle">can lock it</text>
+    </g>
+    <g stroke="#4a4a4a" stroke-width="2.5" fill="#4a4a4a">
+      <line x1="157" y1="75" x2="180" y2="75"/><polygon points="188,75 178,69 178,81"/>
+      <line x1="332" y1="75" x2="355" y2="75"/><polygon points="363,75 353,69 353,81"/>
+      <line x1="507" y1="75" x2="530" y2="75"/><polygon points="538,75 528,69 528,81"/>
+    </g>
+    <text x="350" y="145" text-anchor="middle">Saving hands the lock back. A forgotten lock runs out by itself after a few hours.</text>
+  </g>
+</svg>

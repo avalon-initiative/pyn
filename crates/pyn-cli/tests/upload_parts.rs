@@ -168,7 +168,7 @@ fn a_file_refused_by_a_front_names_the_file_its_size_and_the_front() {
     let err = env.fails(&ws, "alice", &["push"]);
     assert!(err.contains("Source/big.bin (6.0 MiB)"), "{err}");
     assert!(err.contains("in front of the pyn server"), "{err}");
-    assert!(err.contains("docs/deployment.md"), "{err}");
+    assert!(err.contains("docs/deployment/operations.md"), "{err}");
 }
 
 #[test]

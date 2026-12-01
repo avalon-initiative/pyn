@@ -117,7 +117,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`pr create`](pr.md#pyn-pr-create) | `pyn pr create -t <TITLE> [-b <BODY> \| -F <BODY_FILE>] [--draft] [--base <BASE>] [--head <HEAD>]` | Propose merging a branch into another; the current branch into the default branch unless told otherwise. |
 | [`pr list`](pr.md#pyn-pr-list) | `pyn pr list [--state <STATE>] [--author <AUTHOR>] [--base <BASE>] [--head <HEAD>] [--limit <LIMIT>]` | List pull requests, newest first. |
 | [`pr show`](pr.md#pyn-pr-show) | `pyn pr show [--commits] <NUMBER>` | Show a pull request: its state, mergeability, changes, locks, description and discussion. |
-| [`pr merge`](pr.md#pyn-pr-merge) | `pyn pr merge [--no-ff \| --ff-only] [-m <MESSAGE>] [--over-locks] <NUMBER>` | Merge a pull request into its base branch. |
+| [`pr merge`](pr.md#pyn-pr-merge) | `pyn pr merge [--no-ff \| --ff-only] [-m <MESSAGE>] <NUMBER>` | Merge a pull request into its base branch. |
 | [`pr ready`](pr.md#pyn-pr-ready) | `pyn pr ready [--undo] <NUMBER>` | Mark a draft ready for review, or turn a pull request back into a draft with `--undo`. |
 | [`pr edit`](pr.md#pyn-pr-edit) | `pyn pr edit [-t <TITLE>] [-b <BODY> \| -F <BODY_FILE>] <NUMBER>` | Change a pull request's title or description. |
 | [`pr close`](pr.md#pyn-pr-close) | `pyn pr close <NUMBER>` | Close a pull request without merging. |
@@ -292,7 +292,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`restore`](restore.md) | `pyn restore [--pathspec-from-file <FILE>] [--pathspec-file-nul] [-s <SOURCE>] [-S] [-W] [OPTIONS] [ARGS]...` | Make an older revision the new head (needs the lock and the restore permission, asks for confirmation), or with --staged take paths out of the staged changes. |
 | [`activity`](activity.md) | `pyn activity [--owner <OWNER> \| --repo <REPO>] [--kind <KIND>] [--before <BEFORE>] [--limit <LIMIT>]` | Show recent activity across the repositories you take part in or watch, newest first. |
 | [`audit`](audit.md) | `pyn audit [--path <PATH>] [--actor <ACTOR>] [--action <ACTION>] [--before <BEFORE>] [--limit <LIMIT>]` | Show the audit log, newest first (needs the view_audit permission). |
-| [`log`](log.md) | `pyn log [--filter <FILTER> \| --commits] [-n <LIMIT>] [OPTIONS] [PATH] [REV_OR_PATH]... [-- <PATH>...]` | Show a path's revisions, or without a path the repository's, newest first. |
+| [`log`](log.md) | `pyn log [--filter <FILTER> \| --commits] [-n <LIMIT>] [OPTIONS] [PATH] [REV_OR_PATH]... [-- <PATH>...]` | Show a path's revisions, or without a path the repository's, newest first: each row's commit, and `rN` for an exclusive path. |
 | [`verify`](verify.md) | `pyn verify [-v] [PATH]` | Check that history is intact: every revision's hash and its link to the one before, and the audit log's chain. |
 | [`token`](token.md) | `pyn token <COMMAND>` | Manage your API tokens. |
 | [`token create`](token.md#pyn-token-create) | `pyn token create --permissions <PERMISSIONS>... [--owner <OWNER>] [--access <ACCESS>] [OPTIONS] <NAME>` | Create a token. It is shown once, and cannot be changed afterwards. |

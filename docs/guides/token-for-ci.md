@@ -50,7 +50,7 @@ Goal: a CI job reads (or writes) one repository with a token that can do nothing
 
 ## Related
 
-- [Tokens](../concepts/access.md#tokens): repository, organization and account permissions, and every `pyn token create` flag.
-- [Full-scope credentials](../concepts/access.md#full-scope-credentials): what only a sign-in may do.
-- [Service credentials](../concepts/access.md#service-credentials): for server-wide automation run by an administrator.
+- [Tokens](../concepts/access/tokens.md#tokens): repository, organization and account permissions, and every `pyn token create` flag.
+- [Full-scope credentials](../concepts/access/tokens.md#full-scope-credentials): what only a sign-in may do.
+- [Service credentials](../concepts/access/tokens.md#service-credentials): for server-wide automation run by an administrator.
 - [CLI JSON output](../cli-json.md): `--json` for scripts.

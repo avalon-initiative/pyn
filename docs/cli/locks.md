@@ -10,7 +10,7 @@ List live locks in the repository, with --mine yours in every repository, or wit
 
 Takes `--json`: see [CLI JSON output](../cli-json.md#success) for the document it prints.
 
-See also: [Shared and exclusive paths](../concepts/shared-and-exclusive.md), [Lock events](../concepts/events.md#lock-events).
+See also: [Shared and exclusive paths](../concepts/shared-and-exclusive.md), [Lock events](../concepts/events/locks.md#lock-events).
 
 ## Usage
 

@@ -8,7 +8,7 @@ audience: user
 
 Create, list and revoke invitations.
 
-See also: [Joining a server](../concepts/access.md#joining-a-server).
+See also: [Joining a server](../concepts/access/joining.md#joining-a-server).
 
 ## Usage
 

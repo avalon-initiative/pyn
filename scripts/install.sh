@@ -891,7 +891,7 @@ check_ports() {
   done
   [ -n "$busy" ] || { say "ports 80 and 443 are free on this host"; return 0; }
   warn "port${busy} already in use on this host, and Caddy needs 80 and 443 (another web server or proxy?)"
-  say "stop what uses them, or keep that proxy in front and run without Caddy (docs/deployment.md#https)"
+  say "stop what uses them, or keep that proxy in front and run without Caddy (docs/deployment/https.md#https)"
   if [ "$interactive" -eq 1 ] && confirm "Continue anyway (the stack will not start until they are free)?" n; then return 0; fi
   die "stopped; nothing was changed"
 }
@@ -968,7 +968,7 @@ caddy_after_up() {
       sleep 2
     done
     if [ -s "$dir/pyn-root.crt" ]; then
-      say "the local authority's root certificate is saved as $dir/pyn-root.crt: trust it once on each device (docs/deployment.md#trusting-the-internal-root)"
+      say "the local authority's root certificate is saved as $dir/pyn-root.crt: trust it once on each device (docs/deployment/https.md#trusting-the-internal-root)"
     else
       say "fetch the local authority's root certificate and trust it once on each device: cd $dir && docker compose cp caddy:$root_crt ./pyn-root.crt"
     fi

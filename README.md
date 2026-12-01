@@ -1,4 +1,9 @@
-# pyn
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/pyn-logo-horizontal-dark.svg">
+    <img alt="PYN" src=".github/assets/pyn-logo-horizontal-light.svg" height="64">
+  </picture>
+</h1>
 
 Version control that merges what can be merged and locks what shouldn't be.
 
@@ -60,7 +65,7 @@ else's work. Rows in the compatibility table marked *planned* are the roadmap.
 
 ## Quickstart
 
-New to pyn? The [quickstart](docs/quickstart.md) goes from nothing to a lock conflict in a few minutes. Coming from another tool: [git, Perforce or Unity Version Control](docs/coming-from.md); building a game: [engines](docs/engines.md).
+New to version control? [Start here](docs/start-here/README.md) explains it in plain language. Ready to try it? The [quickstart](docs/quickstart.md) goes from nothing to two people and a lock in about ten minutes. Coming from another tool: [git, Perforce or Unity Version Control](docs/coming-from.md); building a game: [engines](docs/engines.md).
 
 To run a release on a server (an Ubuntu or Debian host or LXC is easiest), fetch and run the installer:
 
@@ -120,7 +125,7 @@ The web app's component library is published on GitHub Packages, so `npm ci` nee
 To run a release on your own machine, run the installer (`scripts/install.sh`) or follow [Getting started](docs/getting-started.md). For your own server from a checkout instead of the demo: `cp .env.example .env`, then `make run` (foreground, reads `.env`). A new
 server is uninitialised and prints a one-time setup token on stderr; `pyn setup <name> --setup-token <token>` (or
 `POST /v1/setup`) creates the first administrator, then `pyn login <name>`. See
-[first-run setup](docs/concepts/access.md#first-run-setup) and [configuration](docs/configuration.md) for every
+[first-run setup](docs/concepts/access/joining.md#first-run-setup) and [configuration](docs/configuration.md) for every
 environment variable.
 
 ## Layout
@@ -134,6 +139,12 @@ pyn is a few repositories, each public under [avalon-initiative](https://github.
 | [`pyn-common-ui`](https://github.com/avalon-initiative/pyn-common-ui) | The shared Vue component library the web UI is built on (presentation only) |
 
 New to pyn? Start with the [concepts](docs/concepts/README.md).
+
+## Contributing
+
+The organization's [contributing guide](https://github.com/avalon-initiative/.github/blob/main/CONTRIBUTING.md) applies. Before changing code, read the [architecture](docs/architecture.md) (the
+crates, the trait seams, the two homes and how a lock and a push flow through them) and the
+[security model](docs/security.md) (who can do what, the credentials and what the server enforces).
 
 Licensed under Apache-2.0.
 

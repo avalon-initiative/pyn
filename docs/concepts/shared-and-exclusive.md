@@ -80,7 +80,9 @@ the head) ([a copy edited on an older revision](workspace.md#working-in-a-worksp
 state: the base the CLI sends is its statement of what the published change will build on, and publishing still needs
 the lock and a base equal to the head. In a pushed merge, an exclusive path both sides
 changed is accepted only under the pusher's lock, as the person's resolution
-([merges pushed from a local store](merging.md#merges-pushed-from-a-local-store)); pushed merges are not checked again. The
+([merges pushed from a local store](merging.md#merges-pushed-from-a-local-store)); pushed merges are not checked again.
+A merge, pushed or not, and a fast-forward that would move an exclusive path someone else holds a live lock on are refused
+with `lock_held` ([write rules](enforcement.md#the-rules)). The
 read-only bit on disk is a convenience that stops an editor saving the file in the first place; deleting it does not skip the
 lock, it only means the rejection comes at commit time instead of save time. A rejected change leaves nothing behind.
 
@@ -109,6 +111,37 @@ accepted when that parent is the head. If the content was edited from an older r
 the server sees a change based on the head and cannot tell. The CLI therefore refuses such a commit, and refuses to push
 one an older CLI made, until the person keeps one side
 ([local commits](workspace.md#local-commits)).
+
+## Exclusive is not large-file storage
+
+People coming from git often read "exclusive" as "the LFS files". The two are independent:
+
+- **The mode is a collaboration rule.** It comes only from the repository's `.pyn/pyn.toml`: whether a path is edited by
+  anyone and merged (`shared`) or by one person at a time under a lock (`exclusive`). Nothing else sets it, not a file's
+  size, its type, or a `.gitattributes` entry.
+- **Large-file handling is storage and transfer.** On a PYN server every file is stored the same way whatever its mode:
+  content over 1 MiB is split into chunks and deduplicated ([storage](storage.md)), and changing a path's mode moves no
+  data. Git LFS is how large content is stored and moved for git homes and stock git clients; the server takes LFS
+  content like any other file ([Git LFS API](lfs.md)), and stays the authority on modes and locks.
+
+So any file can be either mode. A small text file can be exclusive, for example a production configuration only one
+person should change at a time, or a text scene format the team does not want merged. A large file can be shared, for
+example a dataset that is only ever replaced whole, where the team accepts that the last push wins. Storage counts all
+content the same way whatever its mode, with LFS objects counted next to revision content ([limits](limits.md#what-can-be-limited)).
+
+On a git home the two map to separate git concepts:
+
+| PYN | Git | Where |
+| --- | --- | --- |
+| `exclusive` in `.pyn/pyn.toml` | the `lockable` attribute in `.gitattributes`, locks through the Git LFS Locks API | [Git LFS on a git home](git/lfs.md) |
+| Large content | `filter=lfs` in `.gitattributes`, transfers through the Git LFS Batch API | [Git LFS API](lfs.md#large-files-the-batch-api) |
+| Where the two disagree | `pyn policy lint` in a git work tree lists `lockable` paths that are shared and exclusive paths that are not `lockable` | [lint](git/lfs.md) |
+
+Because `pyn.toml` is the authority, an LFS-tracked file is not exclusive by being tracked: a lock taken with
+`git lfs lock` on a path the policy makes `shared` is only advisory, and a check-in of that path never consults it
+([locks and mapping](lfs.md#locks-mapping-to-pyn-locks)). The files a team would track with LFS, binary assets that
+cannot be merged, are usually the ones to make exclusive. The [starter policy](pyn-toml.md#the-starter-policy) already
+does this for about 35 common kinds, and `pyn policy lint` points out where `lockable` and the policy disagree.
 
 ## Choosing a mode
 

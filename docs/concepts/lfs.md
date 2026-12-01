@@ -42,13 +42,17 @@ the password (what git-lfs sends; the user name is ignored). A request with none
 releasing a lock needs the `lock` permission, listing and `verify` need `read`. Transferring large files needs `read` to download and
 `checkin`, the permission that lets a pyn client upload content, to upload.
 
-Only downloading is open to a signed-out caller, and only from a public repository on a `public` [server](access.md#server-access-mode): `POST .../objects/batch`
+Only downloading is open to a signed-out caller, and only from a public repository on a `public` [server](access/joining.md#server-access-mode): `POST .../objects/batch`
 with `"operation": "download"` and `GET .../objects/{oid}` then need no credential, as on GitHub, and the batch hands back plain download
 links that need none either. Uploads (an `upload` batch, `PUT` of an object, `verify`, tus) and every lock route need a credential, even
 for a public repository, and a signed-out request for them is `401` as above. On a `private` server every LFS route needs a sign-in. A
 credential that is sent must be valid, and a private repository the caller has no part in is `404`, signed out or not.
 
 ## Locks: mapping to pyn locks
+
+A path's mode comes only from `.pyn/pyn.toml`; LFS tracking (`filter=lfs`) is about how content is stored and moved, and
+`lockable` about which files a git client keeps read-only. See
+[exclusive is not large-file storage](shared-and-exclusive.md#exclusive-is-not-large-file-storage) for the mapping in one table.
 
 - An LFS lock is the pyn lock on the path. A lock taken with `git lfs lock` shows in `pyn locks` and the web app, and the
   reverse.

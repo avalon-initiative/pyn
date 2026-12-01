@@ -299,7 +299,14 @@ fn a_git_project_moves_to_a_pyn_server_is_locked_and_returns_to_git() {
     // history and restore
     let log = day.ok("log of the map", &ws, alice, &["log", MAP]);
     let revisions = cell_rows(&log);
-    assert_eq!(revisions[0][0], "REV", "{log}");
+    assert_eq!(revisions[0][..2], ["COMMIT", "REV"], "{log}");
+    assert!(
+        revisions[1..]
+            .iter()
+            .filter(|r| r.len() > 3)
+            .all(|r| r[1].starts_with('r')),
+        "an exclusive path shows its revision numbers: {log}"
+    );
     assert!(
         log.contains("second map") && log.contains("Convert to exclusive"),
         "history of the map: {log}"
