@@ -92,6 +92,7 @@ const ROUTES: &[(&str, &str, Result<WritePath, &str>)] = &[
     ("PUT", "/objects/chunk", Err("objects, not refs")),
     ("POST", "/objects/missing", Err("a read")),
     ("POST", "/objects/assemble", Err("objects, not refs")),
+    ("POST", "/objects/packed", Err("objects, not refs")),
     ("POST", "/pulls", Err("a proposal; its merge is the write")),
     ("PATCH", "/pulls/{number}", Err("pull request text")),
     ("POST", "/pulls/{number}/comments", Err("pull request text")),

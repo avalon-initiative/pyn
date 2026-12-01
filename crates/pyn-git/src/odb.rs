@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 use flate2::Compression;
@@ -14,6 +14,12 @@ use crate::error::{Error, Result, corrupt, io_at};
 use crate::pack::Pack;
 
 const MAX_ALTERNATE_DEPTH: usize = 5;
+/// Threads `write_all` writes with.
+const WRITERS: usize = 8;
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Fetches objects a partial clone lacks from its promisor remote into the repository whose common directory is given.
 pub type PromisorFetch = fn(&Path, &[ObjectId]) -> std::result::Result<(), String>;
@@ -444,6 +450,44 @@ impl ObjectDb {
         Ok(id)
     }
 
+    /// Like `write` for many objects of one kind, several at a time so that the syncs of their files overlap.
+    pub fn write_all(&self, kind: Kind, bodies: &[&[u8]]) -> Result<Vec<ObjectId>> {
+        let next = AtomicUsize::new(0);
+        let written = Mutex::new(vec![None; bodies.len()]);
+        let failed = Mutex::new(None);
+        std::thread::scope(|scope| {
+            for _ in 0..WRITERS.min(bodies.len()) {
+                scope.spawn(|| {
+                    loop {
+                        let at = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(body) = bodies.get(at) else { return };
+                        match self.write(kind, body) {
+                            Ok(id) => {
+                                if let Some(slot) = lock(&written).get_mut(at) {
+                                    *slot = Some(id);
+                                }
+                            }
+                            Err(e) => {
+                                next.store(bodies.len(), Ordering::Relaxed);
+                                lock(&failed).get_or_insert(e);
+                                return;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        if let Some(e) = failed.into_inner().unwrap_or_else(PoisonError::into_inner) {
+            return Err(e);
+        }
+        Ok(written
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
+            .into_iter()
+            .flatten()
+            .collect())
+    }
+
     /// Writes a loose copy even when a pack holds the object, stamping the file with `mtime` when given.
     pub fn write_loose(
         &self,
@@ -492,6 +536,10 @@ impl ObjectDb {
         })();
         if let Err(e) = result {
             let _ = fs::remove_file(&tmp);
+            // Another writer of the same object won the rename.
+            if path.is_file() {
+                return Ok(());
+            }
             return Err(io_at(&path)(e));
         }
         Ok(())

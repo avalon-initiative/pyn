@@ -259,6 +259,12 @@ pub(crate) fn write_cases(owner: &str, org: bool, content: &str) -> Vec<Case> {
             Some(json!({})),
         ),
         case(
+            "store_packed",
+            "POST",
+            format!("{repo}/objects/packed"),
+            Some(json!({})),
+        ),
+        case(
             "create_branch",
             "POST",
             format!("{repo}/branches"),

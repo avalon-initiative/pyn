@@ -392,6 +392,7 @@ struct RepoAddress {
         push_api::push,
         push_api::fetch,
         pack_api::push_packed,
+        pack_api::store_packed,
         pack_api::fetch_packed,
         push_api::get_object
     ),
@@ -459,12 +460,16 @@ struct RepoAddress {
         api::PushObject,
         api::PushRequest,
         api::PushResponse,
+        api::PushedPath,
+        api::PushCounts,
+        api::PushRevisions,
         api::FetchRequest,
         api::FetchRef,
         api::FetchCommit,
         api::FetchResponse,
         api::PackedFetchRequest,
         api::PackedFetchMeta,
+        api::PackedFetchFiles,
         api::MergeRequest,
         api::MergeResolution,
         api::MergeOutcome,
@@ -1627,8 +1632,7 @@ async fn assemble_object(
     RepoCaller { repo: open, .. }: RepoCaller,
     Json(req): Json<api::AssembleObjectRequest>,
 ) -> ApiResult<Json<api::PutObjectResponse>> {
-    let most = MAX_OBJECT_BYTES / u64::try_from(pyn_chunk::MIN_CHUNK).unwrap_or(1) + 1;
-    if u64::try_from(req.chunks.len()).unwrap_or(u64::MAX) > most {
+    if u64::try_from(req.chunks.len()).unwrap_or(u64::MAX) > MAX_ASSEMBLY_CHUNKS {
         return Err(PynError::InvalidRequest("too many chunks".into()).into());
     }
     let chunks = req
@@ -2068,7 +2072,20 @@ struct FilesQuery {
     limit: Option<usize>,
 }
 
-fn mode_dto(mode: pyn_core::Mode) -> api::Mode {
+/// The most chunks one assembly may name: a largest object cut into smallest chunks.
+pub(crate) const MAX_ASSEMBLY_CHUNKS: u64 = MAX_OBJECT_BYTES / pyn_chunk::MIN_CHUNK as u64 + 1;
+
+pub(crate) fn file_entry_dto(f: pyn_core::FileEntry) -> api::FileEntry {
+    api::FileEntry {
+        path: f.path.to_string(),
+        mode: mode_dto(f.mode),
+        revision: f.revision.map(|r| r.0),
+        file_mode: file_mode_dto(f.file_mode),
+        lock: f.lock.map(lock_dto),
+    }
+}
+
+pub(crate) fn mode_dto(mode: pyn_core::Mode) -> api::Mode {
     match mode {
         pyn_core::Mode::Shared => api::Mode::Shared,
         pyn_core::Mode::Exclusive => api::Mode::Exclusive,
@@ -2107,16 +2124,7 @@ async fn list_files(
     } else {
         None
     };
-    let mut entries: Vec<_> = files
-        .into_iter()
-        .map(|f| api::FileEntry {
-            path: f.path.to_string(),
-            mode: mode_dto(f.mode),
-            revision: f.revision.map(|r| r.0),
-            file_mode: file_mode_dto(f.file_mode),
-            lock: f.lock.map(lock_dto),
-        })
-        .collect();
+    let mut entries: Vec<_> = files.into_iter().map(file_entry_dto).collect();
     self_service_api::annotate_held(
         &s,
         &principal,
