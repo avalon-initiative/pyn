@@ -384,7 +384,9 @@ On the command line: `pyn repo fork owner/name [--name NAME] [--owner ORG] [--al
   can create a repository only if it is not limited to specific repositories and carries `manage_roles`.
 - **Rename, change settings, delete.** The owner, who must also hold `manage_roles` in the repository (an `admin`): the
   user in their own namespace, an organization owner in an organization's. A member who is not the owner gets
-  `403 not_namespace_owner` (`not_org_owner` in an organization), even if they are an admin.
+  `403 not_namespace_owner` (`not_org_owner` in an organization), even if they are an admin. A token also needs
+  `administration:write`, and a frozen owner's repositories are not deleted. `GET /v1/repos/{owner}/{name}/me` answers
+  `can_delete` by this rule for the caller and the credential they call with, so a client can ask before confirming.
 - **Everything inside** is decided by the caller's role in that repository; see [access](access.md).
 
 ## Deleting a repository
@@ -586,7 +588,7 @@ Names and paths are ordered bytewise (`Zed` before `alpha`). The command line fo
 | `PATCH /v1/orgs/{org}/members/{user}` | change a role `{role}` (owners; `409 last_org_owner`) |
 | `DELETE /v1/orgs/{org}/members/{user}` | remove a member, or leave (owners, or the member; `409 last_org_owner`) |
 | `GET /v1/orgs/{org}/audit` | the organization's audit log (owners; `?before=`, `?limit=`) |
-| `GET /v1/repos/{owner}/{name}/me` | who you are and what you may do there |
+| `GET /v1/repos/{owner}/{name}/me` | who you are and what you may do there: your `permissions` (the role as the token narrows it) and `can_delete`, the delete rule's answer for this caller and credential |
 | `GET /v1/repos/{owner}/{name}/{tree,summary}` | [folder listing and summary](browsing.md) |
 | `/v1/repos/{owner}/{name}/{locks,files,content,checkout,release,checkin,changesets,restore,force-unlock,audit,objects,history}` | the file and lock operations |
 | `/v1/repos/{owner}/{name}/{commits,commits/{commit},snapshot}` | [commits and snapshots](commits.md) |
@@ -601,5 +603,5 @@ repositories and permissions it carries), ordered by `owner/name` then path. Eac
 the audit event as usual. A lock in a repository the caller can no longer read is not listed.
 
 On the command line: `pyn repo create [owner/]name [--visibility public|private] [--lease-hours N] [--max-locks N] [--policy FILE | --no-policy] [--description TEXT] [--link NAME=URL ...] [--topic T ...]`, `pyn repo show owner/name`, `pyn repo edit owner/name` (see [About](#about)), `pyn repo list`, `pyn repo explore`,
-`pyn repo visibility owner/name public|private`, `pyn repo base-role owner/name [<role>|none]` (shows or sets the [base role](access.md#base-role)), `pyn repo delete owner/name [--yes]` (checks that you may delete it, then asks you to type the name), `pyn locks --mine` (your locks in every repository: repository, acquired, expires, path), and `pyn clone <server>/owner/name [dir]`. A workspace records its repository in
+`pyn repo visibility owner/name public|private`, `pyn repo base-role owner/name [<role>|none]` (shows or sets the [base role](access.md#base-role)), `pyn repo delete owner/name [--yes]` (checks `can_delete`, then asks you to type the name), `pyn locks --mine` (your locks in every repository: repository, acquired, expires, path), and `pyn clone <server>/owner/name [dir]`. A workspace records its repository in
 `.pyn/local_only/config.toml`, so commands inside it need no flag; see [the `.pyn/` folder](workspace.md).

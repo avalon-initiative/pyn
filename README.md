@@ -2,6 +2,8 @@
 
 Version control that merges what can be merged and locks what shouldn't be.
 
+**Documentation: [docs.pynlab.cloud](https://docs.pynlab.cloud)**, the pages in [`docs/`](docs/README.md) with search and a version per release.
+
 Git is great for text. It fails on files that cannot be merged: a `.uasset`, a `.glb`, a scene, a texture, a binary
 blob. Two people edit the same one, and the second has to throw their work away. Teams that hit this bolt on Git LFS
 locking or move to Perforce, and then live in two tools.
