@@ -389,7 +389,7 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   from there, a local tag, and the hash of an unpublished commit on any local branch come from the store (a blob it lacks is
   read from the server by id); anything else, and `HEAD` with nothing unpublished, is read from the server. A path the commit
   does not have, or a folder, fails. `pyn log` and
-  `pyn log <path>` list the unpublished commits first, newest first, one row per changed path with `local` as the `REV`
+  `pyn log <path>` list the unpublished commits first, newest first, one row per changed path with the commit's abbreviated hash and `local` as the `REV`
   and `(deleted)` after the message when the commit removes the path; `--filter` and `-n`/`--limit` apply to them too.
 - `pyn commit --amend` replaces the tip of the branch while it is an unpublished local commit, as `git commit --amend` does: the
   new commit has the tip's parents and author (name, email and date; `--author` and `--date` change them), its tree is the

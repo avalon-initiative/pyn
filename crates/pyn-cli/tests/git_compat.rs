@@ -7,21 +7,21 @@ use common::start;
 #[test]
 fn log_of_a_path_is_newest_first_and_takes_max_count() {
     let env = start();
-    env.seed("alice", "Source/a.ts", "one", None);
-    env.seed("alice", "Source/a.ts", "two", Some(1));
-    env.seed("alice", "Source/a.ts", "three", Some(2));
+    env.seed("alice", "Content/a.umap", "one", None);
+    env.seed("alice", "Content/a.umap", "two", Some(1));
+    env.seed("alice", "Content/a.umap", "three", Some(2));
     let home = env.dir("home");
 
-    let out = env.ok(&home, "alice", &["log", "Source/a.ts"]);
+    let out = env.ok(&home, "alice", &["log", "Content/a.umap"]);
     let revs: Vec<&str> = out
         .lines()
         .skip(1)
-        .map(|l| l.split_whitespace().next().unwrap())
+        .map(|l| l.split_whitespace().nth(1).unwrap())
         .collect();
     assert_eq!(revs, ["r3", "r2", "r1"], "{out}");
 
     for flag in ["-n", "--max-count", "--limit"] {
-        let out = env.ok(&home, "alice", &["log", flag, "2", "Source/a.ts"]);
+        let out = env.ok(&home, "alice", &["log", flag, "2", "Content/a.umap"]);
         assert_eq!(out.lines().count(), 3, "{flag}: {out}");
         assert!(out.contains("r3") && !out.contains("r1"), "{flag}: {out}");
     }
@@ -43,7 +43,7 @@ fn git_log_options_are_usage_errors_on_a_pyn_server() {
         assert_eq!(out.status.code(), Some(129), "{args:?}");
     }
     let out = env.ok(&home, "alice", &["log", "--", "Source/a.ts"]);
-    assert!(out.contains("r1"), "{out}");
+    assert_eq!(out.lines().count(), 2, "{out}");
 }
 
 #[test]

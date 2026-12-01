@@ -4067,6 +4067,39 @@ async fn commits_and_snapshots_are_served_per_commit() {
             ("run.sh", api::FileMode::Executable)
         ]
     );
+    let changed: Vec<_> = page.commits[0]
+        .revisions
+        .iter()
+        .map(|r| (r.path.as_str(), r.id, r.mode))
+        .collect();
+    let shared = Some(api::Mode::Shared);
+    assert_eq!(
+        changed,
+        vec![
+            ("a.txt", 2, shared),
+            ("b.txt", 1, shared),
+            ("run.sh", 1, shared)
+        ]
+    );
+
+    let r = send(
+        &app,
+        "GET",
+        "/v1/repos/alice/game/history?path=a.txt",
+        &alice,
+        None,
+    )
+    .await;
+    let history: api::HistoryPage = body_json(r).await;
+    let by_commit: Vec<_> = history
+        .revisions
+        .iter()
+        .map(|r| (r.id, r.commit.as_str()))
+        .collect();
+    assert_eq!(
+        by_commit,
+        vec![(1, first_id.as_str()), (2, second.as_str())]
+    );
 
     let r = send(
         &app,

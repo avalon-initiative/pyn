@@ -678,7 +678,8 @@ enum History {
         #[arg(long, default_value_t = 50)]
         limit: usize,
     },
-    /// Show a path's revisions, or without a path the repository's, newest first.
+    /// Show a path's revisions, or without a path the repository's, newest first: each row's commit, and `rN` for an
+    /// exclusive path.
     #[command(visible_alias = "history")]
     Log {
         path: Option<String>,
@@ -3560,6 +3561,7 @@ fn run(cli: Cli) -> Result<()> {
                     None => backend.repo_history(filter.as_deref(), rest)?,
                 },
             };
+            let exclusive = exclusive_paths(&revs);
             let mut rows = local_rows;
             rows.extend(revs.into_iter().map(|r| {
                 let (subject, body) = commit_format::subject_and_body(&r.message);
@@ -3568,8 +3570,14 @@ fn run(cli: Cli) -> Result<()> {
                     (false, Some(n)) => format!(" (restored from r{n})"),
                     (false, None) => String::new(),
                 };
+                let rev = if exclusive.contains(r.path.as_str()) {
+                    format!("r{}", r.id)
+                } else {
+                    "-".to_string()
+                };
                 let mut row = vec![
-                    format!("r{}", r.id),
+                    snapshot::short(&r.commit).to_string(),
+                    rev,
                     commit_format::shown_name(&r.author, r.author_current.as_deref()),
                     time::local(r.created_at),
                     format!("{subject}{restored}"),
@@ -3580,9 +3588,9 @@ fn run(cli: Cli) -> Result<()> {
                 (row, body.to_string())
             }));
             let header: &[&str] = if repo_wide {
-                &["REV", "AUTHOR", "WHEN", "MESSAGE", "PATH"]
+                &["COMMIT", "REV", "AUTHOR", "WHEN", "MESSAGE", "PATH"]
             } else {
-                &["REV", "AUTHOR", "WHEN", "MESSAGE"]
+                &["COMMIT", "REV", "AUTHOR", "WHEN", "MESSAGE"]
             };
             table::show_notes(header, &rows, "no history");
         }
@@ -4306,6 +4314,24 @@ fn revision_number(text: &str) -> std::result::Result<u64, String> {
         .unwrap_or(text)
         .parse()
         .map_err(|_| format!("'{text}' is not a revision: use r<N> or <N>"))
+}
+
+/// The paths whose newest revision in `revs` is exclusive: their rows show `rN`, which rollbacks and per-file
+/// checkouts name; every other row is named by its commit alone.
+fn exclusive_paths(revs: &[api::Revision]) -> std::collections::HashSet<String> {
+    let mut newest: std::collections::HashMap<&str, &api::Revision> =
+        std::collections::HashMap::new();
+    for r in revs {
+        let slot = newest.entry(r.path.as_str()).or_insert(r);
+        if r.id > slot.id {
+            *slot = r;
+        }
+    }
+    newest
+        .into_iter()
+        .filter(|(_, r)| r.mode == Some(api::Mode::Exclusive))
+        .map(|(p, _)| p.to_string())
+        .collect()
 }
 
 /// The path and the older revision a `restore` names, as `<path> <revision>` or `<path> --source <revision>`.

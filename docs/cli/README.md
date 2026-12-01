@@ -292,7 +292,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`restore`](restore.md) | `pyn restore [--pathspec-from-file <FILE>] [--pathspec-file-nul] [-s <SOURCE>] [-S] [-W] [OPTIONS] [ARGS]...` | Make an older revision the new head (needs the lock and the restore permission, asks for confirmation), or with --staged take paths out of the staged changes. |
 | [`activity`](activity.md) | `pyn activity [--owner <OWNER> \| --repo <REPO>] [--kind <KIND>] [--before <BEFORE>] [--limit <LIMIT>]` | Show recent activity across the repositories you take part in or watch, newest first. |
 | [`audit`](audit.md) | `pyn audit [--path <PATH>] [--actor <ACTOR>] [--action <ACTION>] [--before <BEFORE>] [--limit <LIMIT>]` | Show the audit log, newest first (needs the view_audit permission). |
-| [`log`](log.md) | `pyn log [--filter <FILTER> \| --commits] [-n <LIMIT>] [OPTIONS] [PATH] [REV_OR_PATH]... [-- <PATH>...]` | Show a path's revisions, or without a path the repository's, newest first. |
+| [`log`](log.md) | `pyn log [--filter <FILTER> \| --commits] [-n <LIMIT>] [OPTIONS] [PATH] [REV_OR_PATH]... [-- <PATH>...]` | Show a path's revisions, or without a path the repository's, newest first: each row's commit, and `rN` for an exclusive path. |
 | [`verify`](verify.md) | `pyn verify [-v] [PATH]` | Check that history is intact: every revision's hash and its link to the one before, and the audit log's chain. |
 | [`token`](token.md) | `pyn token <COMMAND>` | Manage your API tokens. |
 | [`token create`](token.md#pyn-token-create) | `pyn token create --permissions <PERMISSIONS>... [--owner <OWNER>] [--access <ACCESS>] [OPTIONS] <NAME>` | Create a token. It is shown once, and cannot be changed afterwards. |
