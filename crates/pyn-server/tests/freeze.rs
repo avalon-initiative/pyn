@@ -569,6 +569,11 @@ const EXEMPT: &[(&str, &str)] = &[
     ("admin_create_org", "an operator action"),
     ("admin_delete_org", "an operator action"),
     ("set_owner_limits", "an operator action"),
+    ("create_resource_owner", "an operator action"),
+    ("delete_resource_owner", "an operator action"),
+    ("set_resource_owner_limits", "an operator action"),
+    ("add_resource_owner_member", "an operator action"),
+    ("remove_resource_owner_member", "an operator action"),
     (
         "set_repo_storage_cap",
         "refused for the owner's own request, open to an operator (tests/repo_storage_cap.rs)",

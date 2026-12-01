@@ -49,6 +49,7 @@ use crate::repo::{ForkCopy, ForkLimits, RepoRecord, RepoUpdate, Visibility, subt
 use crate::repo_policy::{
     CreationEffect, CreationRule, CreationScope, CreationSubject, MemberCreation, RepoPolicy,
 };
+use crate::resource_owner::{ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove};
 use crate::rules::{Mode, POLICY_PATH, PathFilter};
 use crate::store::{LeaseRenewal, LockBase, MetadataStore, UploadReservation};
 use crate::sync::Locked;
@@ -121,6 +122,13 @@ impl State {
             .iter()
             .filter(|((r, _), _)| self.repos.get(r).is_some_and(|rec| &rec.owner == owner))
             .map(|(_, size)| size)
+            .sum()
+    }
+
+    fn group_used(&self, owners: &[UserId]) -> u64 {
+        owners
+            .iter()
+            .map(|o| self.stored_by(o) + self.lfs_by(o))
             .sum()
     }
 
@@ -754,6 +762,12 @@ impl State {
                         limit: max,
                         used,
                     });
+                }
+            }
+            if let Some(group) = &cap.group {
+                let used = st.group_used(&group.owners);
+                if used + revision.size > group.max_bytes {
+                    return Err(group.refusal(used));
                 }
             }
             if let Some(max) = cap.repo_max_bytes {
@@ -1748,6 +1762,12 @@ impl MetadataStore for MemoryMetadataStore {
                     });
                 }
             }
+            if let Some(group) = &cap.group {
+                let used = st.group_used(&group.owners);
+                if used.saturating_add(object.size) > group.max_bytes {
+                    return Err(group.refusal(used));
+                }
+            }
             if let Some(max) = cap.repo_max_bytes {
                 let used = st.stored_in(repo) + st.lfs_in(repo);
                 if used.saturating_add(object.size) > max {
@@ -2309,8 +2329,7 @@ impl MetadataStore for MemoryMetadataStore {
             pick.as_ref()
                 .is_none_or(|(p, _, _)| p.contents.contains(id))
         };
-        if let Some(limit) = limits.storage_bytes {
-            let used = st.stored_by(owner) + st.lfs_by(owner);
+        if limits.storage_bytes.is_some() || limits.group.is_some() {
             let stored: u64 = st
                 .sizes
                 .iter()
@@ -2324,13 +2343,27 @@ impl MetadataStore for MemoryMetadataStore {
                 .map(|(_, o)| o.size)
                 .sum();
             let needed = stored + lfs;
-            if used + needed > limit {
-                return Err(PynError::ForkStorageLimitReached {
-                    owner: owner.to_string(),
-                    limit,
-                    used,
-                    needed,
-                });
+            if let Some(limit) = limits.storage_bytes {
+                let used = st.stored_by(owner) + st.lfs_by(owner);
+                if used + needed > limit {
+                    return Err(PynError::ForkStorageLimitReached {
+                        owner: owner.to_string(),
+                        limit,
+                        used,
+                        needed,
+                    });
+                }
+            }
+            if let Some(group) = &limits.group {
+                let used = st.group_used(&group.owners);
+                if used + needed > group.max_bytes {
+                    return Err(PynError::ForkStorageLimitReached {
+                        owner: format!("resource owner {}", group.name),
+                        limit: group.max_bytes,
+                        used,
+                        needed,
+                    });
+                }
             }
         }
         self.outbox.queue(events)?;
@@ -2812,6 +2845,8 @@ struct AccessState {
     oidc_flows: HashMap<String, OidcFlow>,
     settings: Option<ServerSettings>,
     limits: BTreeMap<UserId, Limits>,
+    resource_owners: BTreeMap<String, ResourceOwner>,
+    resource_members: BTreeMap<UserId, String>,
     deletions: BTreeMap<UserId, AccountDeletion>,
     name_reservations: BTreeMap<String, NameReservation>,
     emails: Vec<self_service::EmailRow>,
@@ -3251,6 +3286,7 @@ impl AccessStore for MemoryAccessStore {
         self.outbox.queue(events)?;
         st.accounts.remove(org);
         st.limits.remove(org);
+        st.resource_members.remove(org);
         st.org_profiles.remove(org);
         st.org_roles.retain(|(o, _), _| o != org);
         st.org_invitations.retain(|(o, _), _| o != org);
@@ -3510,6 +3546,95 @@ impl AccessStore for MemoryAccessStore {
         }
         st.org_roles.insert(key, role);
         Ok(OrgMemberChange::Done(old))
+    }
+
+    async fn create_resource_owner(&self, record: &ResourceOwner) -> Result<bool> {
+        let mut st = self.state.locked();
+        if st.resource_owners.values().any(|r| r.name == record.name) {
+            return Ok(false);
+        }
+        st.resource_owners.insert(record.id.clone(), record.clone());
+        Ok(true)
+    }
+
+    async fn resource_owner(&self, name: &str) -> Result<Option<ResourceOwner>> {
+        let st = self.state.locked();
+        Ok(st
+            .resource_owners
+            .values()
+            .find(|r| r.name == name)
+            .cloned())
+    }
+
+    async fn list_resource_owners(&self) -> Result<Vec<ResourceOwner>> {
+        let st = self.state.locked();
+        let mut out: Vec<_> = st.resource_owners.values().cloned().collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+
+    async fn resource_owner_of(&self, owner: &UserId) -> Result<Option<ResourceOwner>> {
+        let st = self.state.locked();
+        Ok(st
+            .resource_members
+            .get(owner)
+            .and_then(|id| st.resource_owners.get(id))
+            .cloned())
+    }
+
+    async fn resource_owner_members(&self, id: &str) -> Result<Vec<UserId>> {
+        let st = self.state.locked();
+        Ok(st
+            .resource_members
+            .iter()
+            .filter(|(_, g)| g.as_str() == id)
+            .map(|(u, _)| u.clone())
+            .collect())
+    }
+
+    async fn set_resource_owner_limit(
+        &self,
+        id: &str,
+        storage_bytes: Option<u64>,
+    ) -> Result<Option<ResourceOwner>> {
+        let mut st = self.state.locked();
+        Ok(st.resource_owners.get_mut(id).map(|r| {
+            r.storage_bytes = storage_bytes;
+            r.clone()
+        }))
+    }
+
+    async fn move_into_resource_owner(
+        &self,
+        owner: &UserId,
+        id: &str,
+    ) -> Result<ResourceOwnerMove> {
+        let mut st = self.state.locked();
+        if !st.resource_owners.contains_key(id) {
+            return Ok(ResourceOwnerMove::NoResourceOwner);
+        }
+        let previous = st.resource_members.insert(owner.clone(), id.to_string());
+        Ok(ResourceOwnerMove::Moved(
+            previous.and_then(|p| st.resource_owners.get(&p).cloned()),
+        ))
+    }
+
+    async fn leave_resource_owner(&self, owner: &UserId) -> Result<Option<ResourceOwner>> {
+        let mut st = self.state.locked();
+        let left = st.resource_members.remove(owner);
+        Ok(left.and_then(|id| st.resource_owners.get(&id).cloned()))
+    }
+
+    async fn delete_resource_owner(&self, id: &str) -> Result<ResourceOwnerDelete> {
+        let mut st = self.state.locked();
+        if !st.resource_owners.contains_key(id) {
+            return Ok(ResourceOwnerDelete::NotFound);
+        }
+        if st.resource_members.values().any(|g| g == id) {
+            return Ok(ResourceOwnerDelete::NotEmpty);
+        }
+        st.resource_owners.remove(id);
+        Ok(ResourceOwnerDelete::Deleted)
     }
 
     async fn remove_org_member(
@@ -4575,6 +4700,7 @@ impl AccessStore for MemoryAccessStore {
         st.oidc_flows
             .retain(|_, f| f.link_user.as_ref() != Some(user));
         st.limits.remove(user);
+        st.resource_members.remove(user);
         st.deletions.remove(user);
         st.preferences.remove(&record.id);
         let name = user.as_str().to_lowercase();

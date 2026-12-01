@@ -1552,6 +1552,438 @@
         "x-pyn-reach": "admin_only"
       }
     },
+    "/v1/admin/resource-owners": {
+      "get": {
+        "tags": [
+          "resource_owner_api"
+        ],
+        "operationId": "list_resource_owners",
+        "responses": {
+          "200": {
+            "description": "every resource owner, ordered by name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResourceOwnerListing"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "server_admin_required, or service_scope_required for a service credential without manage_limits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "service:manage_limits"
+      },
+      "post": {
+        "tags": [
+          "resource_owner_api"
+        ],
+        "operationId": "create_resource_owner",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateResourceOwnerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "created empty, with no limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResourceOwner"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a bad name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "server_admin_required, or service_scope_required for a service credential without manage_limits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "resource_owner_exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "service:manage_limits"
+      }
+    },
+    "/v1/admin/resource-owners/{name}": {
+      "get": {
+        "tags": [
+          "resource_owner_api"
+        ],
+        "operationId": "get_resource_owner",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "a resource owner name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the resource owner and its members",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResourceOwnerDetail"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "server_admin_required, or service_scope_required for a service credential without manage_limits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "resource_owner_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "service:manage_limits"
+      },
+      "delete": {
+        "tags": [
+          "resource_owner_api"
+        ],
+        "operationId": "delete_resource_owner",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "a resource owner name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "deleted"
+          },
+          "403": {
+            "description": "server_admin_required, or service_scope_required for a service credential without manage_limits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "resource_owner_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "resource_owner_not_empty: move its members out first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "service:manage_limits"
+      }
+    },
+    "/v1/admin/resource-owners/{name}/limits": {
+      "patch": {
+        "tags": [
+          "resource_owner_api"
+        ],
+        "operationId": "set_resource_owner_limits",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "a resource owner name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetResourceOwnerLimitsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "lowering the limit below current use deletes nothing; it only stops growth",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResourceOwner"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a value out of range",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "server_admin_required, or service_scope_required for a service credential without manage_limits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "resource_owner_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "service:manage_limits"
+      }
+    },
+    "/v1/admin/resource-owners/{name}/members/{owner}": {
+      "put": {
+        "tags": [
+          "resource_owner_api"
+        ],
+        "operationId": "add_resource_owner_member",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "a resource owner name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "a user or organization name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the owner is in the resource owner, out of the one it was in; nothing is deleted if that takes the group past its limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResourceOwner"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "server_admin_required, or service_scope_required for a service credential without manage_limits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "resource_owner_not_found or user_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "service:manage_limits"
+      },
+      "delete": {
+        "tags": [
+          "resource_owner_api"
+        ],
+        "operationId": "remove_resource_owner_member",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "a resource owner name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "a user or organization name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "the owner is back in a group of its own; an owner that was not a member is left as it is"
+          },
+          "403": {
+            "description": "server_admin_required, or service_scope_required for a service credential without manage_limits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "resource_owner_not_found or user_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "service:manage_limits"
+      }
+    },
+    "/v1/admin/resource-owners/{name}/usage": {
+      "get": {
+        "tags": [
+          "resource_owner_api"
+        ],
+        "operationId": "resource_owner_usage",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "a resource owner name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the members' use together and each member's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResourceOwnerUsage"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "server_admin_required, or service_scope_required for a service credential without manage_limits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "resource_owner_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "service:manage_limits"
+      }
+    },
     "/v1/admin/service-credentials": {
       "get": {
         "tags": [
@@ -19460,6 +19892,19 @@
           }
         }
       },
+      "CreateResourceOwnerRequest": {
+        "type": "object",
+        "description": "Creates an empty resource owner with no limit.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "2 to 64 letters, digits, `-` or `_`; stored lowercase."
+          }
+        }
+      },
       "CreateServerInvitationRequest": {
         "type": "object",
         "properties": {
@@ -22343,7 +22788,8 @@
           "owner_id",
           "kind",
           "effective",
-          "own"
+          "own",
+          "resource_owner"
         ],
         "properties": {
           "effective": {
@@ -22360,6 +22806,17 @@
           "owner_id": {
             "type": "string",
             "description": "The id of the user or organization these limits belong to."
+          },
+          "resource_owner": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ResourceOwner",
+                "description": "The resource owner whose storage budget this owner shares with the others in it; null while it is in none.\nIts `storage_bytes` applies next to the owner's own, and the stricter one refuses a write."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -22512,6 +22969,7 @@
           "owner_id",
           "limits",
           "usage",
+          "resource_owner_usage",
           "repositories"
         ],
         "properties": {
@@ -22531,6 +22989,17 @@
               "$ref": "#/components/schemas/RepoUsage"
             },
             "description": "Largest first, then by address."
+          },
+          "resource_owner_usage": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Usage",
+                "description": "What every owner in the resource owner uses together; null while this owner is in none."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "usage": {
             "$ref": "#/components/schemas/Usage"
@@ -25648,6 +26117,133 @@
           }
         }
       },
+      "ResourceOwner": {
+        "type": "object",
+        "description": "A named group of owners that share one storage budget. An owner in no group is in one of its own.",
+        "required": [
+          "id",
+          "name",
+          "storage_bytes",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "description": "Stable across renames."
+          },
+          "name": {
+            "type": "string",
+            "description": "Lowercase, unique."
+          },
+          "storage_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bytes of distinct content the members may store together; null is unlimited.",
+            "minimum": 0
+          }
+        }
+      },
+      "ResourceOwnerDetail": {
+        "type": "object",
+        "description": "A resource owner with its members, ordered by name.",
+        "required": [
+          "resource_owner",
+          "members"
+        ],
+        "properties": {
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ResourceOwnerMember"
+            }
+          },
+          "resource_owner": {
+            "$ref": "#/components/schemas/ResourceOwner"
+          }
+        }
+      },
+      "ResourceOwnerListing": {
+        "type": "object",
+        "description": "Every resource owner, ordered by name.",
+        "required": [
+          "resource_owners"
+        ],
+        "properties": {
+          "resource_owners": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ResourceOwner"
+            }
+          }
+        }
+      },
+      "ResourceOwnerMember": {
+        "type": "object",
+        "description": "A member of a resource owner.",
+        "required": [
+          "owner",
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/OwnerKind"
+          },
+          "owner": {
+            "type": "string"
+          }
+        }
+      },
+      "ResourceOwnerMemberUsage": {
+        "type": "object",
+        "description": "What one member of a resource owner uses.",
+        "required": [
+          "owner",
+          "kind",
+          "usage"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/OwnerKind"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/Usage"
+          }
+        }
+      },
+      "ResourceOwnerUsage": {
+        "type": "object",
+        "description": "What a resource owner's members use together, counted like each owner's own usage, and each member's share.",
+        "required": [
+          "resource_owner",
+          "usage",
+          "members"
+        ],
+        "properties": {
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ResourceOwnerMemberUsage"
+            }
+          },
+          "resource_owner": {
+            "$ref": "#/components/schemas/ResourceOwner"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/Usage",
+            "description": "The sum over the members; `members` is always null here."
+          }
+        }
+      },
       "RestoreRequest": {
         "type": "object",
         "required": [
@@ -26322,6 +26918,20 @@
         "required": [
           "storage_bytes"
         ],
+        "properties": {
+          "storage_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "SetResourceOwnerLimitsRequest": {
+        "type": "object",
+        "description": "Fields left out stay as they are; a number sets the limit and `null` removes it.",
         "properties": {
           "storage_bytes": {
             "type": [

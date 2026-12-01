@@ -22,8 +22,8 @@ use crate::{
     AppState, access_api, access_session_api, admin_api, announcement_api, branch_api, caller,
     deletion_api, diff_api, freeze_api, lfs_api, limits_api, merge_api, oidc_api, org_api,
     org_settings_api, pack_api, passkeys_api, profile_api, pulls_api, push_api, repo_api,
-    repo_policy_api, requirements_api, reviews_api, self_service_api, server_invitation_api,
-    session_api, setup_api, tag_api, team_api, two_factor_api, webhook_api,
+    repo_policy_api, requirements_api, resource_owner_api, reviews_api, self_service_api,
+    server_invitation_api, session_api, setup_api, tag_api, team_api, two_factor_api, webhook_api,
 };
 
 const fn need(resource: TokenResource, level: GrantLevel) -> GrantNeed {
@@ -363,6 +363,46 @@ fn table() -> Vec<Entry> {
             "/v1/admin/owners/{owner}/limits",
             Reach::Service(ServiceScope::ManageLimits),
             limits_api::set_owner_limits,
+        ),
+        post(
+            "/v1/admin/resource-owners",
+            Reach::Service(ServiceScope::ManageLimits),
+            resource_owner_api::create_resource_owner,
+        ),
+        get(
+            "/v1/admin/resource-owners",
+            Reach::Service(ServiceScope::ManageLimits),
+            resource_owner_api::list_resource_owners,
+        ),
+        get(
+            "/v1/admin/resource-owners/{name}",
+            Reach::Service(ServiceScope::ManageLimits),
+            resource_owner_api::get_resource_owner,
+        ),
+        delete(
+            "/v1/admin/resource-owners/{name}",
+            Reach::Service(ServiceScope::ManageLimits),
+            resource_owner_api::delete_resource_owner,
+        ),
+        patch(
+            "/v1/admin/resource-owners/{name}/limits",
+            Reach::Service(ServiceScope::ManageLimits),
+            resource_owner_api::set_resource_owner_limits,
+        ),
+        put(
+            "/v1/admin/resource-owners/{name}/members/{owner}",
+            Reach::Service(ServiceScope::ManageLimits),
+            resource_owner_api::add_resource_owner_member,
+        ),
+        delete(
+            "/v1/admin/resource-owners/{name}/members/{owner}",
+            Reach::Service(ServiceScope::ManageLimits),
+            resource_owner_api::remove_resource_owner_member,
+        ),
+        get(
+            "/v1/admin/resource-owners/{name}/usage",
+            Reach::Service(ServiceScope::ManageLimits),
+            resource_owner_api::resource_owner_usage,
         ),
         get(
             "/v1/admin/webhooks",

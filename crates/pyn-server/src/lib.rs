@@ -69,6 +69,7 @@ mod repo_api;
 mod repo_policy_api;
 pub mod request_limits;
 mod requirements_api;
+mod resource_owner_api;
 mod reviews_api;
 pub mod routes;
 mod self_service_api;
@@ -249,6 +250,14 @@ struct RepoAddress {
         limits_api::repo_usage,
         limits_api::repo_usage_breakdown,
         limits_api::set_repo_storage_cap,
+        resource_owner_api::create_resource_owner,
+        resource_owner_api::list_resource_owners,
+        resource_owner_api::get_resource_owner,
+        resource_owner_api::delete_resource_owner,
+        resource_owner_api::set_resource_owner_limits,
+        resource_owner_api::add_resource_owner_member,
+        resource_owner_api::remove_resource_owner_member,
+        resource_owner_api::resource_owner_usage,
         freeze_api::owner_freeze,
         freeze_api::freeze_owner,
         freeze_api::unfreeze_owner,
@@ -684,6 +693,14 @@ struct RepoAddress {
         api::RepoRestrictionState,
         api::RestrictRepoRequest,
         api::LimitsListing,
+        api::ResourceOwner,
+        api::CreateResourceOwnerRequest,
+        api::ResourceOwnerMember,
+        api::ResourceOwnerDetail,
+        api::ResourceOwnerListing,
+        api::SetResourceOwnerLimitsRequest,
+        api::ResourceOwnerMemberUsage,
+        api::ResourceOwnerUsage,
         api::SetLimitsRequest,
         api::Usage,
         api::RepoUsage,
@@ -850,6 +867,8 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::LockRequired(_)
         | PynError::NotLocked(_)
         | PynError::UserExists(_)
+        | PynError::ResourceOwnerExists(_)
+        | PynError::ResourceOwnerNotEmpty(_)
         | PynError::EmailAlreadyConfirmed
         | PynError::EmailVerificationOff
         | PynError::EmailUnavailable
@@ -948,6 +967,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::WebhookSecretNotFound { .. }
         | PynError::WebhookDeliveryNotFound { .. }
         | PynError::UserNotFound(_)
+        | PynError::ResourceOwnerNotFound(_)
         | PynError::EmailNotFound
         | PynError::AvatarNotFound(_)
         | PynError::IconNotFound(_)

@@ -23,7 +23,7 @@ use pyn_core::{
     SignupStage, SshKeyRecord, SubjectKind, TeamId, TeamRecord, TokenId, TokenRecord,
     TokenResource, UserId, VerificationRecord, WatchLevel,
 };
-use pyn_core::{Notification, OutboxEvent};
+use pyn_core::{Notification, OutboxEvent, ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove};
 use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, Row};
 
@@ -248,6 +248,30 @@ fn limits_from(row: &PgRow) -> Result<Limits> {
         storage_bytes: get("max_storage_bytes")?,
     })
 }
+
+fn resource_owner_from(row: &PgRow) -> Result<ResourceOwner> {
+    Ok(ResourceOwner {
+        id: row.get("id"),
+        name: row.get("name"),
+        storage_bytes: row
+            .get::<Option<i64>, _>("max_storage_bytes")
+            .map(|n| stored(n, "max_storage_bytes"))
+            .transpose()?,
+        created_at: row.get("created_at"),
+    })
+}
+
+/// Holds off capped writes of the resource owner while its membership changes; same key as the writers take.
+async fn lock_group(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, id: &str) -> Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("pyn:storage-group:{id}"))
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    Ok(())
+}
+
+const RESOURCE_OWNER_COLUMNS: &str = "id, name, max_storage_bytes, created_at";
 
 fn team_from(row: &PgRow) -> TeamRecord {
     TeamRecord {
@@ -2220,6 +2244,197 @@ impl AccessStore for PgMetadataStore {
         rows.iter()
             .map(|r| Ok((UserId::new(r.get::<String, _>("owner")), limits_from(r)?)))
             .collect()
+    }
+
+    async fn create_resource_owner(&self, record: &ResourceOwner) -> Result<bool> {
+        let done = sqlx::query(
+            "INSERT INTO resource_owners (id, name, max_storage_bytes, created_at)
+             VALUES ($1, $2, $3, $4) ON CONFLICT (name) DO NOTHING",
+        )
+        .bind(&record.id)
+        .bind(&record.name)
+        .bind(
+            record
+                .storage_bytes
+                .map(|n| column(n, "storage limit"))
+                .transpose()?,
+        )
+        .bind(record.created_at)
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    async fn resource_owner(&self, name: &str) -> Result<Option<ResourceOwner>> {
+        let row = sqlx::query(AssertSqlSafe(format!(
+            "SELECT {RESOURCE_OWNER_COLUMNS} FROM resource_owners WHERE name = $1"
+        )))
+        .bind(name)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)?;
+        row.as_ref().map(resource_owner_from).transpose()
+    }
+
+    async fn list_resource_owners(&self) -> Result<Vec<ResourceOwner>> {
+        let rows = sqlx::query(AssertSqlSafe(format!(
+            "SELECT {RESOURCE_OWNER_COLUMNS} FROM resource_owners ORDER BY name COLLATE \"C\""
+        )))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.iter().map(resource_owner_from).collect()
+    }
+
+    async fn resource_owner_of(&self, owner: &UserId) -> Result<Option<ResourceOwner>> {
+        let row = sqlx::query(
+            "SELECT g.id, g.name, g.max_storage_bytes, g.created_at FROM resource_owner_members m
+             JOIN resource_owners g ON g.id = m.resource_owner WHERE m.owner = $1",
+        )
+        .bind(owner.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)?;
+        row.as_ref().map(resource_owner_from).transpose()
+    }
+
+    async fn resource_owner_members(&self, id: &str) -> Result<Vec<UserId>> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT owner FROM resource_owner_members WHERE resource_owner = $1 ORDER BY owner COLLATE \"C\"",
+        )
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(rows.into_iter().map(UserId::new).collect())
+    }
+
+    async fn set_resource_owner_limit(
+        &self,
+        id: &str,
+        storage_bytes: Option<u64>,
+    ) -> Result<Option<ResourceOwner>> {
+        let row = sqlx::query(AssertSqlSafe(format!(
+            "UPDATE resource_owners SET max_storage_bytes = $2 WHERE id = $1 RETURNING {RESOURCE_OWNER_COLUMNS}"
+        )))
+        .bind(id)
+        .bind(storage_bytes.map(|n| column(n, "storage limit")).transpose()?)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)?;
+        row.as_ref().map(resource_owner_from).transpose()
+    }
+
+    async fn move_into_resource_owner(
+        &self,
+        owner: &UserId,
+        id: &str,
+    ) -> Result<ResourceOwnerMove> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let before: Option<String> = sqlx::query_scalar(
+            "SELECT resource_owner FROM resource_owner_members WHERE owner = $1",
+        )
+        .bind(owner.as_str())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+        let mut keys = vec![id.to_string()];
+        keys.extend(before.clone());
+        keys.sort();
+        keys.dedup();
+        for key in &keys {
+            lock_group(&mut tx, key).await?;
+        }
+        let target = sqlx::query(AssertSqlSafe(format!(
+            "SELECT {RESOURCE_OWNER_COLUMNS} FROM resource_owners WHERE id = $1 FOR SHARE"
+        )))
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+        if target.is_none() {
+            return Ok(ResourceOwnerMove::NoResourceOwner);
+        }
+        let previous = match &before {
+            Some(prev) => sqlx::query(AssertSqlSafe(format!(
+                "SELECT {RESOURCE_OWNER_COLUMNS} FROM resource_owners WHERE id = $1"
+            )))
+            .bind(prev)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?
+            .as_ref()
+            .map(resource_owner_from)
+            .transpose()?,
+            None => None,
+        };
+        sqlx::query(
+            "INSERT INTO resource_owner_members (owner, resource_owner) VALUES ($1, $2)
+             ON CONFLICT (owner) DO UPDATE SET resource_owner = EXCLUDED.resource_owner",
+        )
+        .bind(owner.as_str())
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(ResourceOwnerMove::Moved(previous))
+    }
+
+    async fn leave_resource_owner(&self, owner: &UserId) -> Result<Option<ResourceOwner>> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let before: Option<String> = sqlx::query_scalar(
+            "SELECT resource_owner FROM resource_owner_members WHERE owner = $1",
+        )
+        .bind(owner.as_str())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+        let Some(before) = before else {
+            return Ok(None);
+        };
+        lock_group(&mut tx, &before).await?;
+        sqlx::query("DELETE FROM resource_owner_members WHERE owner = $1")
+            .bind(owner.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        let row = sqlx::query(AssertSqlSafe(format!(
+            "SELECT {RESOURCE_OWNER_COLUMNS} FROM resource_owners WHERE id = $1"
+        )))
+        .bind(&before)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        row.as_ref().map(resource_owner_from).transpose()
+    }
+
+    async fn delete_resource_owner(&self, id: &str) -> Result<ResourceOwnerDelete> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        lock_group(&mut tx, id).await?;
+        let members: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM resource_owner_members WHERE resource_owner = $1",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        if members > 0 {
+            return Ok(ResourceOwnerDelete::NotEmpty);
+        }
+        let done = sqlx::query("DELETE FROM resource_owners WHERE id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(if done.rows_affected() == 1 {
+            ResourceOwnerDelete::Deleted
+        } else {
+            ResourceOwnerDelete::NotFound
+        })
     }
 
     async fn set_org_role(

@@ -36,7 +36,7 @@ use crate::deletion::{
 use crate::email::{EmailMessage, EmailSender, MailerKind, NullEmailSender, welcome_message};
 use crate::error::{PynError, Result};
 use crate::limit_events::{DomainEvent, LimitsEvent};
-use crate::limits::{Limits, LimitsChange, StorageCaps};
+use crate::limits::{GroupCap, Limits, LimitsChange, StorageCaps};
 use crate::memory::{MemoryRateLimitStore, MemoryWebhookStore};
 use crate::oidc::{
     ExternalCreate, ExternalIdentity, IdentityUnlink, NewExternalAccount, OidcFlow, OidcProvider,
@@ -51,6 +51,7 @@ use crate::ratelimit::RateLimitStore;
 use crate::repo_policy::{
     CreationEffect, CreationRule, CreationScope, CreationSubject, MemberCreation, RepoPolicy,
 };
+use crate::resource_owner::{ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove};
 use crate::source_range;
 use crate::store::MetadataStore;
 use crate::sync::Locked;
@@ -82,6 +83,7 @@ mod recovery;
 mod repo_policy;
 mod repo_restriction;
 mod requirements;
+mod resource_owners;
 mod self_service;
 mod server_invitations;
 mod setup;
@@ -359,6 +361,39 @@ pub trait AccessStore: Send + Sync {
 
     /// Owners with at least one limit of their own, ordered by name.
     async fn list_owner_limits(&self) -> Result<Vec<(UserId, Limits)>>;
+
+    /// Records the resource owner; false if the name is taken.
+    async fn create_resource_owner(&self, record: &ResourceOwner) -> Result<bool>;
+
+    /// The resource owner named `name` (lowercase).
+    async fn resource_owner(&self, name: &str) -> Result<Option<ResourceOwner>>;
+
+    /// Every resource owner, ordered by name.
+    async fn list_resource_owners(&self) -> Result<Vec<ResourceOwner>>;
+
+    /// The resource owner `owner` belongs to; `None` while it is in no group, which is its own.
+    async fn resource_owner_of(&self, owner: &UserId) -> Result<Option<ResourceOwner>>;
+
+    /// The members of the resource owner with `id`, ordered by name.
+    async fn resource_owner_members(&self, id: &str) -> Result<Vec<UserId>>;
+
+    /// Sets the resource owner's storage limit and returns it; `None` if it is gone.
+    async fn set_resource_owner_limit(
+        &self,
+        id: &str,
+        storage_bytes: Option<u64>,
+    ) -> Result<Option<ResourceOwner>>;
+
+    /// Puts `owner` into the resource owner with `id`, taking it out of the one it was in. Writers of both groups
+    /// are held off while the membership changes.
+    async fn move_into_resource_owner(&self, owner: &UserId, id: &str)
+    -> Result<ResourceOwnerMove>;
+
+    /// Takes `owner` out of its resource owner and returns that one; `None` if it was in none.
+    async fn leave_resource_owner(&self, owner: &UserId) -> Result<Option<ResourceOwner>>;
+
+    /// Deletes the resource owner unless it has members.
+    async fn delete_resource_owner(&self, id: &str) -> Result<ResourceOwnerDelete>;
 
     /// Sets a member's role, refusing to leave the organization without an owner. Returns the previous role.
     /// Making a member an owner with `max_owned` organizations already owned is `OwnedOrgLimitReached`.

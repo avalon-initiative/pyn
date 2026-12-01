@@ -17,10 +17,20 @@ fn limits_dto(l: pyn_core::Limits) -> api::Limits {
     }
 }
 
-fn kind_dto(kind: AccountKind) -> api::OwnerKind {
+pub(crate) fn kind_dto(kind: AccountKind) -> api::OwnerKind {
     match kind {
         AccountKind::User => api::OwnerKind::User,
         AccountKind::Org => api::OwnerKind::Org,
+    }
+}
+
+pub(crate) fn usage_dto(u: pyn_core::Usage) -> api::Usage {
+    api::Usage {
+        repositories: u.repositories,
+        members: u.members,
+        owned_orgs: u.owned_orgs,
+        stored_bytes: u.stored_bytes,
+        lfs_bytes: u.lfs_bytes,
     }
 }
 
@@ -30,6 +40,7 @@ fn owner_limits_dto(l: pyn_core::OwnerLimits) -> api::OwnerLimits {
         kind: kind_dto(l.kind),
         effective: limits_dto(l.effective),
         own: limits_dto(l.own),
+        resource_owner: crate::resource_owner_api::resource_owner_ref(l.resource_owner),
     }
 }
 
@@ -112,13 +123,8 @@ pub(crate) async fn owner_usage(
         owner,
         owner_id: report.limits.id.to_string(),
         limits: owner_limits_dto(report.limits),
-        usage: api::Usage {
-            repositories: report.usage.repositories,
-            members: report.usage.members,
-            owned_orgs: report.usage.owned_orgs,
-            stored_bytes: report.usage.stored_bytes,
-            lfs_bytes: report.usage.lfs_bytes,
-        },
+        usage: usage_dto(report.usage),
+        resource_owner_usage: report.resource_owner_usage.map(usage_dto),
         repositories: report
             .repositories
             .into_iter()
