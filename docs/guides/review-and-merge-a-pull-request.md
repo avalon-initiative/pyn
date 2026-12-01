@@ -88,8 +88,8 @@ Goal: propose the changes on a branch, get them reviewed, and merge them into th
    You see `merged #12 into main as <commit>`. `--no-ff` always makes a merge commit, `--ff-only` refuses unless it
    fast-forwards, and `-m` sets the message.
 
-   - `pull_locks_held`: someone else holds a lock on a changed path. Wait for them, or, with `force_unlock`, pass
-     `--over-locks`; their locks stay.
+   - `pull_locks_held`: someone else holds a lock on a changed path. Wait for them, or, with `force_unlock`, remove the
+     lock first with `pyn unlock --force <path> --reason <why>` (audited), then merge.
    - `pull_approvals_required` or `pull_changes_requested`: the repository's review rule is not met yet.
    - `pull_request_draft`: run `pyn pr ready 12` first.
 

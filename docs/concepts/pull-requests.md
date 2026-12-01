@@ -81,8 +81,8 @@ A merge is refused when:
 - it has conflicts (`409 merge_conflict`);
 - the base moved since `expect_target` (`409 merge_stale`), or the method cannot be honoured (`409 not_fast_forward`);
 - another account holds a live lock on a path the pull request changes (`409 pull_locks_held`, listing the paths and holders).
-  A lock held by the merger does not count. An account with the `force_unlock` permission may merge over other people's locks;
-  the locks are left as they are (unlocking stays the separate, audited `unlock --force`).
+  A lock held by the merger does not count, and no permission merges over another's: an account with the `force_unlock`
+  permission removes the lock first (the separate, audited `unlock --force`), then merges.
 
 ### Locks
 
@@ -134,7 +134,10 @@ listed on the pull request until withdrawn or answered by a review.
 
 Provisional, the first piece of the repository rulesets of decision #153: one rule per repository, held by the server (not in
 `.pyn/pyn.toml`), changed by repository administrators (`manage_roles`) and audited. Every field defaults to off, so a repository
-that sets nothing merges as before. There is no bypass list or evaluate-only mode yet.
+that sets nothing merges as before. Once it requires approvals, the default branch takes direct writes (check-ins, pushes,
+`merge`) only from repository administrators; everyone else goes through an approved pull request
+(`409 review_required`, see [write rules](enforcement.md#the-rules)). There is no other bypass list or evaluate-only mode yet.
+A merge takes exactly the head commit the rule was judged at, even when the head branch moves on meanwhile.
 
 | Field | Meaning |
 | --- | --- |
@@ -205,17 +208,15 @@ pyn pr edit 12 [--title TEXT] [--body TEXT | --body-file FILE]
 pyn pr ready 12 [--undo]
 pyn pr close 12
 pyn pr reopen 12
-pyn pr merge 12 [--no-ff | --ff-only] [-m MESSAGE] [--over-locks]
+pyn pr merge 12 [--no-ff | --ff-only] [-m MESSAGE]
 ```
 
 `create` proposes the workspace's branch unless `--head` names another. `list` is a table with the title last. `show` adds the
 approvals, each reviewer's standing review, the open review requests and unresolved threads, why the review rule blocks the
-merge, and the locks on the changed paths: those held by others, and whether they block the caller's merge or the caller may
-merge over them (`force_unlock`). `ready` marks a draft ready to merge and `ready --undo` turns it back into a draft;
+merge, and the locks on the changed paths: those held by others, which block the merge (naming `pyn unlock --force` to a
+caller with `force_unlock`). `ready` marks a draft ready to merge and `ready --undo` turns it back into a draft;
 `merge` refused for a draft names `pyn pr ready`. `edit` changes the title or description; the base branch is fixed once the
-pull request is open. `merge` over locks held by others names the paths and holders and asks to confirm in a
-terminal, and refuses without `--over-locks` when there is none, as the web app asks before it merges over locks; the server
-still decides whether the caller may merge over them at all. `rule` with no flags prints the rule.
+pull request is open. `merge` while others hold locks on changed paths is refused, naming the paths and holders. `rule` with no flags prints the rule.
 
 ## Not here yet
 

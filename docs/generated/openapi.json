@@ -9287,7 +9287,7 @@
             }
           },
           "400": {
-            "description": "object_missing, invalid_path, or invalid_request for an empty changeset, a repeated path or .pyn/pyn.toml",
+            "description": "object_missing, invalid_path (also for a path no client can write; removing one is allowed), or invalid_request for an empty changeset, a repeated path or .pyn/pyn.toml",
             "content": {
               "application/json": {
                 "schema": {
@@ -9307,7 +9307,7 @@
             }
           },
           "409": {
-            "description": "lock_required, lock_held or stale_base; nothing was checked in",
+            "description": "lock_required, lock_held or stale_base; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit or a review rule change landed while the write was checked (send it again); nothing was checked in",
             "content": {
               "application/json": {
                 "schema": {
@@ -9365,7 +9365,7 @@
             }
           },
           "400": {
-            "description": "object_missing, invalid_path, or invalid_rules for a malformed .pyn/pyn.toml",
+            "description": "object_missing, invalid_path (also for a path no client can write), or invalid_rules for a malformed .pyn/pyn.toml",
             "content": {
               "application/json": {
                 "schema": {
@@ -9395,7 +9395,7 @@
             }
           },
           "409": {
-            "description": "lock_required, lock_held or stale_base",
+            "description": "lock_required, lock_held or stale_base; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit or a review rule change landed while the write was checked (send it again)",
             "content": {
               "application/json": {
                 "schema": {
@@ -11652,7 +11652,7 @@
             }
           },
           "400": {
-            "description": "invalid_request for a resolution the merge does not need, object_missing for resolved content that was not uploaded, ambiguous_commit for the source",
+            "description": "invalid_request for a resolution the merge does not need, object_missing for resolved content that was not uploaded, ambiguous_commit for the source, invalid_path for a path no client can write",
             "content": {
               "application/json": {
                 "schema": {
@@ -11682,7 +11682,7 @@
             }
           },
           "409": {
-            "description": "merge_conflict when a conflict has no resolution (nothing is written), merge_stale when the target moved, not_fast_forward, lock_required, lock_held or stale_base for a resolution on an exclusive path",
+            "description": "merge_conflict when a conflict has no resolution (nothing is written), merge_stale when the target moved, not_fast_forward, lock_required, lock_held or stale_base for a resolution on an exclusive path, lock_held when the merge moves an exclusive path someone else holds (force_unlock does not override it: remove the lock first); review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit or a review rule change landed while the write was checked (send it again)",
             "content": {
               "application/json": {
                 "schema": {
@@ -13116,6 +13116,16 @@
               }
             }
           },
+          "400": {
+            "description": "invalid_path for a path no client can write",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "403": {
             "description": "needs the checkin permission",
             "content": {
@@ -13137,7 +13147,7 @@
             }
           },
           "409": {
-            "description": "pull_request_not_open, pull_request_draft, pull_changes_requested or pull_approvals_required when the review rule is not met (`review.blocked_by` on the pull request says which), merge_conflict, merge_stale, not_fast_forward, or pull_locks_held when others hold locks on changed paths and the caller lacks force_unlock",
+            "description": "pull_request_not_open, pull_request_draft, pull_changes_requested or pull_approvals_required when the review rule is not met (`review.blocked_by` on the pull request says which), merge_conflict, merge_stale, not_fast_forward, or pull_locks_held when others hold locks on changed paths, whatever the caller's permissions (lock_held when one is taken while the merge is written); policy_changed when a policy commit, a review rule change or a review landed while the merge was checked. The merge takes the head the review rule was judged at, even if the branch moves meanwhile",
             "content": {
               "application/json": {
                 "schema": {
@@ -14185,7 +14195,7 @@
             }
           },
           "400": {
-            "description": "invalid_request for an invalid new branch name; push_invalid when the first commit of a new branch is not a child of a commit the repository has on a repository with history, for an id that does not match its bytes, bytes that are not a git object, a missing tree, a merge of a commit the repository does not have, or a commit already stored; object_missing for a blob that was not uploaded; invalid_request for an empty push or bad base64; invalid_rules for a policy file on the default branch that does not validate",
+            "description": "invalid_request for an invalid new branch name; push_invalid when the first commit of a new branch is not a child of a commit the repository has on a repository with history, for an id that does not match its bytes, bytes that are not a git object, a missing tree, a merge of a commit the repository does not have, or a commit already stored; object_missing for a blob that was not uploaded; invalid_path for a path no client can write (docs/concepts/enforcement.md); invalid_request for an empty push or bad base64; invalid_rules for a policy file on the default branch that does not validate",
             "content": {
               "application/json": {
                 "schema": {
@@ -14215,7 +14225,7 @@
             }
           },
           "409": {
-            "description": "branch_exists when a new branch name clashes with an existing branch; not_fast_forward when the pushed history does not contain the branch's head, or its first commit is not on the branch (or a racing push won); merge_conflict when a merge commit leaves a diverged exclusive path unresolved; lock_required or lock_held for an exclusive path the pusher does not hold a live lock on; stale_base; storage_limit_reached",
+            "description": "branch_exists when a new branch name clashes with an existing branch; not_fast_forward when the pushed history does not contain the branch's head, or its first commit is not on the branch (or a racing push won); merge_conflict when a merge commit leaves a diverged exclusive path unresolved; lock_required or lock_held for an exclusive path the pusher does not hold a live lock on, or that a merge commit or a move onto known commits takes while someone else holds it; stale_base; storage_limit_reached; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit or a review rule change landed while the write was checked (send it again)",
             "content": {
               "application/json": {
                 "schema": {
@@ -14311,7 +14321,7 @@
             }
           },
           "400": {
-            "description": "invalid_request for a body that is not a pack, a cut-short or malformed one, an unknown frame kind or a meta frame; push_invalid for a frame that does not hash to its id, an assembly that does not give its id, and as for /push; object_missing for a blob neither sent nor stored or a chunk an assembly lacks; invalid_rules",
+            "description": "invalid_request for a body that is not a pack, a cut-short or malformed one, an unknown frame kind or a meta frame; push_invalid for a frame that does not hash to its id, an assembly that does not give its id, and as for /push; invalid_path as for /push; object_missing for a blob neither sent nor stored or a chunk an assembly lacks; invalid_rules",
             "content": {
               "application/json": {
                 "schema": {
@@ -14341,7 +14351,7 @@
             }
           },
           "409": {
-            "description": "as for /push: branch_exists, not_fast_forward, merge_conflict, lock_required, lock_held, stale_base, storage_limit_reached",
+            "description": "as for /push: branch_exists, not_fast_forward, merge_conflict, lock_required, lock_held, stale_base, storage_limit_reached, review_required, policy_changed",
             "content": {
               "application/json": {
                 "schema": {
@@ -14558,6 +14568,16 @@
               }
             }
           },
+          "400": {
+            "description": "invalid_path for a path no client can write",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "403": {
             "description": "needs the restore permission",
             "content": {
@@ -14579,7 +14599,7 @@
             }
           },
           "409": {
-            "description": "lock_required, lock_held, stale_base or confirmation_required",
+            "description": "lock_required, lock_held, stale_base or confirmation_required; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit or a review rule change landed while the write was checked (send it again)",
             "content": {
               "application/json": {
                 "schema": {

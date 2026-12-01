@@ -83,7 +83,8 @@ branch's pointer is its revision at the branch head (decision #299, #245 item 9)
 
 - the same content, or one pointer **descends** from the other (through the recorded bases, or because the commit that
   made it has the other's commit in its history, as a merge's choice has): the merge takes the descendant. It needs no
-  lock and writes no revision;
+  lock and writes no revision, but is refused with `lock_held` while another account holds a live lock on the path
+  ([write rules](enforcement.md#the-rules));
 - **diverged** pointers, each branch having changed the file since they split: no automatic pick. The path is a conflict
   that is never merged (reported as `binary`, the whole-file conflict kind, with mode `exclusive`; both revisions and the
   base are given) and blocks only itself. A person chooses a side, or new content, and takes the lock; the choice is
@@ -156,7 +157,9 @@ The conflict state lives in the **client**; the server is stateless and stays th
 
 Errors: `merge_conflict` (409, unresolved conflicts, paths named), `merge_stale` (409, the target moved),
 `not_fast_forward` (409, a fast-forward only merge that cannot fast-forward), `branch_not_found`, `commit_not_found`,
-`lock_required` and `stale_base` for a resolution on an exclusive path, `forbidden` and `invalid_rules` for a policy file.
+`lock_required` and `stale_base` for a resolution on an exclusive path, `lock_held` for an exclusive path someone else
+holds, `forbidden` and `invalid_rules` for a policy file, and the [write rules](enforcement.md)' `review_required`,
+`policy_changed` and `invalid_path`.
 A merge is audited as `branch_merged`, and each new revision as a checkin.
 
 ## Merges pushed from a local store

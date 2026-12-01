@@ -35,6 +35,7 @@ mod check_config;
 mod credential_kinds;
 mod dev_auth;
 mod dev_clock;
+mod enforcement;
 mod fine_grained_tokens;
 mod forks;
 mod freeze;

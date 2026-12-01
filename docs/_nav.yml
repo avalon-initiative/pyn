@@ -27,6 +27,7 @@
     - concepts/merging.md
     - concepts/diff.md
     - concepts/pull-requests.md
+    - concepts/enforcement.md
     - concepts/browsing.md
     - section: Access
       collapsed: true

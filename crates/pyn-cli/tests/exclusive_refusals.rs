@@ -465,9 +465,12 @@ fn merge_over_an_edited_unlocked_exclusive_file_is_refused_until_it_is_put_back(
 }
 
 #[test]
-fn merge_over_a_file_locked_by_another_user_brings_the_later_revision_in_read_only() {
+fn a_merge_waits_for_another_users_lock_then_brings_the_later_revision_in_read_only() {
     let (env, ws) = topic_with_a_different_map();
     env.ok(&ws, "bob", &["lock", MAP]);
+    let err = env.fails(&ws, "alice", &["merge", "topic"]);
+    assert!(err.contains("lock_held") && err.contains("bob"), "{err}");
+    env.ok(&ws, "bob", &["unlock", MAP]);
     env.ok(&ws, "alice", &["merge", "topic"]);
     assert_eq!(read(&ws, MAP), "topic map");
     assert!(read_only(&ws, MAP));
