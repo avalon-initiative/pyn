@@ -203,6 +203,7 @@ struct RepoAddress {
         profile_api::delete_org_avatar,
         profile_api::get_org_avatar,
         repo_api::my_locks,
+        repo_api::my_lock_summary,
         owner_locks_api::owner_locks,
         owner_locks_api::owner_force_unlock,
         activity_api::my_activity,
@@ -323,6 +324,7 @@ struct RepoAddress {
         repo_api::list_members,
         repo_api::set_member,
         list_locks,
+        lock_summary,
         lock_stream_api::lock_events,
         list_files,
         tree,
@@ -653,6 +655,8 @@ struct RepoAddress {
         api::RoleGrant,
         api::SetRoleRequest,
         api::Member,
+        api::MemberPage,
+        api::OrgMemberPage,
         api::SetMemberRequest,
         api::OrgSettingsInfo,
         api::SetOrgSettingsRequest,
@@ -1238,6 +1242,7 @@ pub(crate) fn page_size(limit: Option<usize>) -> usize {
 #[derive(Deserialize)]
 struct LockListQuery {
     filter: Option<String>,
+    path: Option<String>,
     after: Option<String>,
     limit: Option<usize>,
 }
@@ -1246,11 +1251,12 @@ struct LockListQuery {
 /// with no role sees only the locked paths.
 #[utoipa::path(get, path = "/v1/repos/{owner}/{name}/locks",
     params(RepoAddress,
-           ("filter" = Option<String>, Query, description = "`mine`: only the caller's locks (none without a sign-in); `expiring`: only leases ending within the server's `lock.expiring` lead (30 minutes by default); every live lock if omitted"),
+           ("filter" = Option<String>, Query, description = "`mine`: only the caller's locks (none without a sign-in); `expiring`: only leases ending within the server's `lock.expiring` lead (30 minutes by default); `stale`: leases that ran out and are not yet swept, instead of live locks; every live lock if omitted"),
+           ("path" = Option<String>, Query, description = "only the lock on this path: a page of at most one lock"),
            ("after" = Option<String>, Query, description = "return locks after this path"),
            ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
     responses((status = 200, body = api::LockPage, description = "live locks ordered by path"),
-              (status = 400, body = api::ErrorBody, description = "invalid_request for an unknown filter, or invalid_path for a malformed `after`")))]
+              (status = 400, body = api::ErrorBody, description = "invalid_request for an unknown filter, or invalid_path for a malformed `path` or `after`")))]
 async fn list_locks(
     State(s): State<AppState>,
     RepoReader {
@@ -1270,21 +1276,35 @@ async fn list_locks(
             }));
         }
         Some("expiring") => pyn_core::LockView::ExpiringWithin(s.repos.lock_expiring_lead()),
+        Some("stale") => pyn_core::LockView::Stale,
         Some(other) => {
             return Err(PynError::InvalidRequest(format!(
-                "filter is not mine or expiring: {other:?}"
+                "filter is not mine, expiring or stale: {other:?}"
             ))
             .into());
         }
     };
+    let path = q.path.map(RepoPath::new).transpose()?;
     let after = q.after.map(RepoPath::new).transpose()?;
     let (found, next_after) = repo
         .service
-        .lock_page(&view, after.as_ref(), page_size(q.limit))
+        .lock_page(&view, path.as_ref(), after.as_ref(), page_size(q.limit))
         .await?;
     let mut locks: Vec<_> = found.into_iter().map(lock_dto).collect();
     self_service_api::annotate_held(&s, &principal, locks.iter_mut()).await?;
     Ok(Json(api::LockPage { locks, next_after }))
+}
+
+/// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.
+#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/locks/summary",
+    params(RepoAddress),
+    responses((status = 200, body = api::RepoLockSummary, description = "the repository's live lock count, without the list")))]
+async fn lock_summary(
+    RepoReader { repo, .. }: RepoReader,
+) -> ApiResult<Json<api::RepoLockSummary>> {
+    Ok(Json(api::RepoLockSummary {
+        live: repo.service.lock_count().await?,
+    }))
 }
 
 #[utoipa::path(post, path = "/v1/repos/{owner}/{name}/checkout", params(RepoAddress), request_body = api::CheckoutRequest, responses(

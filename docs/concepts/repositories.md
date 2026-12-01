@@ -100,7 +100,7 @@ people act on its behalf, and a request that names an organization as the signed
   (`POST /v1/orgs/{org}/members`, `{user, role?}`, role `owner` or `member`, default `member`; someone without an
   account signs up on the server first). Adding does not make the person a member: it creates a pending
   [invitation](#invitations) they accept or decline. Any member can list the members
-  (`GET /v1/orgs/{org}/members`); owners change a role (`PATCH /v1/orgs/{org}/members/{user}`) or remove a member
+  (`GET /v1/orgs/{org}/members`, [paged](#paged-lists)); owners change a role (`PATCH /v1/orgs/{org}/members/{user}`) or remove a member
   (`DELETE /v1/orgs/{org}/members/{user}`), and any member can remove themselves (leave). Changing members needs, for a
   token, `administration` write on all of its account's repositories. The member role does not by itself give access to any repository: access
   comes from a direct grant, a [team](#teams) or the repository's [base role](access/roles.md#base-role). An organization **always keeps an owner**: demoting or removing the last one
@@ -549,14 +549,17 @@ page is shorter than `limit` only when it is the last.
 | `GET /v1/explore/repos` | `{repos, next_after}` | by `owner/name`; `after=owner/name` | |
 | `GET /v1/repos/{owner}/{name}/forks` | `{repos, next_after}` | by `owner/name`; `after=owner/name` | |
 | `GET /v1/repos/{owner}/{name}/branches` | `{branches, next_after}` | the default branch first, then by name; `after=<branch name>` | `filter=yours\|active\|stale` ([branches](branches.md#api)) |
-| `GET /v1/repos/{owner}/{name}/locks` | `{locks, next_after}` | live locks by path; `after=<path>` | `filter=mine` (the caller's; none signed out), `filter=expiring` (leases ending within the `lock.expiring` lead, `PYN_LOCK_EXPIRING_MINUTES`, 30 minutes by default) |
+| `GET /v1/repos/{owner}/{name}/locks` | `{locks, next_after}` | live locks by path; `after=<path>` | `filter=mine` (the caller's; none signed out), `filter=expiring` (leases ending within the `lock.expiring` lead, `PYN_LOCK_EXPIRING_MINUTES`, 30 minutes by default), `filter=stale` (leases that ran out and the [expiry sweep](events/locks.md) has not removed yet, instead of live locks; the sweep runs every few seconds, so this is usually empty), `path=<path>` (only the lock on that path: one page of at most one lock) |
 | `GET /v1/me/locks` | `{locks, next_after}` | by repository `owner/name`, then path; `after=owner/name/path` | |
 | `GET /v1/owners/{owner}/locks` | `{locks, next_after}` | by repository `owner/name`, then path; `after=owner/name/path` | `holder`, `repo`, `older_than_minutes`, `expiring_within_minutes`, `expiring=true` ([across an owner's repositories](README.md#across-an-owners-repositories)) |
 | `GET /v1/users/{user}/starred` | `{repos, next_before}` | newest star first; `before` is opaque | |
+| `GET /v1/repos/{owner}/{name}/members` | `{members, next_after}` | by user name; `after=<user>` | |
+| `GET /v1/orgs/{org}/members` | `{members, next_after}` | by user name; `after=<user>` | |
 | `GET /v1/me/watching` | `{repos, next_before}` | most recently changed first; `before` is opaque | |
 
 Names and paths are ordered bytewise (`Zed` before `alpha`). The command line follows every page, so `pyn repo list`,
-`pyn repo forks`, `pyn repo starred`, `pyn watching`, `pyn locks` (with `--all` too) and `pyn branch` print the whole list as before.
+`pyn repo forks`, `pyn repo starred`, `pyn watching`, `pyn locks` (with `--all` too), `pyn branch`, `pyn member list` and
+`pyn org member list` print the whole list as before.
 
 ## API summary
 
@@ -579,7 +582,7 @@ Names and paths are ordered bytewise (`Zed` before `alpha`). The command line fo
 | `GET /v1/orgs/{org}` | one organization; `role` is null when you have none (`404 org_not_found` for a user name too) |
 | `DELETE /v1/orgs/{org}` | delete, when it owns no repositories |
 | `GET /v1/me/orgs` | the organizations you belong to, each `{id, name, created_at, role}` (same answer as `GET /v1/orgs`) |
-| `GET /v1/orgs/{org}/members` | members `[{user, role}]` (any member) |
+| `GET /v1/orgs/{org}/members` | members `{members: [{user, role}], next_after}` (any member), [paged](#paged-lists) |
 | `POST /v1/orgs/{org}/members` | invite an existing account `{user, role?}` (owners): `202` with the [invitation](#invitations); `201` with the member instead when the server's `PYN_ORG_MEMBER_ADD=direct` and you are a server administrator. `404 user_not_found`, `400` for an organization name, `409 already_org_member` or `already_invited`; anyone else gets `403 not_org_owner` whether or not the account exists. User names and organization names are already public (registration, `GET /v1/orgs/{org}`), so an owner learns nothing new |
 | `GET /v1/orgs/{org}/invitations` | pending invitations `[{org, user, role, invited_by, created_at, expires_at}]` (owners) |
 | `DELETE /v1/orgs/{org}/invitations/{user}` | cancel a pending invitation (owners; `404 org_invitation_not_found`) |
@@ -603,6 +606,13 @@ Account routes do not name a repository: `/v1/register` (and `/v1/register/verif
 repositories and permissions it carries), ordered by `owner/name` then path. Each entry is
 `{owner, name, path, acquired_at, expires_at}`; remove one with the repository's own `POST .../release` (`pyn unlock`), which records
 the audit event as usual. A lock in a repository the caller can no longer read is not listed.
+
+Counts come without the list, for badges that must not page through everything:
+
+- `GET /v1/me/locks/summary` answers `{held, expiring_within_hour}`: how many locks `GET /v1/me/locks` lists in all, and how
+  many of those leases end within the next hour.
+- `GET /v1/repos/{owner}/{name}/locks/summary` answers `{live}`, the repository's live lock count, readable like the lock
+  list.
 
 On the command line: `pyn repo create [owner/]name [--visibility public|private] [--lease-hours N] [--max-locks N] [--policy FILE | --no-policy] [--description TEXT] [--link NAME=URL ...] [--topic T ...]`, `pyn repo show owner/name`, `pyn repo edit owner/name` (see [About](#about)), `pyn repo list`, `pyn repo explore`,
 `pyn repo visibility owner/name public|private`, `pyn repo base-role owner/name [<role>|none]` (shows or sets the [base role](access/roles.md#base-role)), `pyn repo delete owner/name [--yes]` (checks `can_delete`, then asks you to type the name), `pyn locks --mine` (your locks in every repository: repository, acquired, expires, path), and `pyn clone <server>/owner/name [dir]`. A workspace records its repository in

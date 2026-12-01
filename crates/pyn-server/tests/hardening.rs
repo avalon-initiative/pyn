@@ -166,7 +166,7 @@ async fn a_delegated_manager_cannot_change_the_repository_owner() {
     let r = grant(&app, &bob, "alice/game", "alice", "reader").await;
     assert!(r.is(StatusCode::FORBIDDEN, "forbidden"), "{:?}", r.status);
     let r = send(&app, &bob, "GET", "/v1/repos/alice/game/members", None).await;
-    let members = r.json::<Vec<api::Member>>();
+    let members = r.json::<api::MemberPage>().members;
     assert!(
         members
             .iter()

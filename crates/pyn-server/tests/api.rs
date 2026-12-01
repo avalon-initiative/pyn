@@ -937,7 +937,7 @@ async fn admins_manage_members_and_roles_and_others_cannot() {
         .await,
         StatusCode::NO_CONTENT
     );
-    let members: Vec<api::Member> = body_json(
+    let members = body_json::<api::MemberPage>(
         app.clone()
             .oneshot(with_token(
                 "GET",
@@ -948,7 +948,8 @@ async fn admins_manage_members_and_roles_and_others_cannot() {
             .await
             .unwrap(),
     )
-    .await;
+    .await
+    .members;
     assert!(
         members
             .iter()
@@ -2408,7 +2409,7 @@ async fn repositories_keep_files_locks_roles_and_audit_apart() {
                 None,
             )
             .await;
-            body_json::<Vec<api::Member>>(r).await.len()
+            body_json::<api::MemberPage>(r).await.members.len()
         }
     };
     assert_eq!((members("one").await, members("two").await), (2, 1));
@@ -6819,6 +6820,18 @@ async fn paged_lists_follow_their_cursor_to_the_end_and_filter_before_the_cut() 
         [vec!["bob/fork-a"], vec!["bob/fork-b"]]
     );
     assert_eq!(
+        pages(
+            &app,
+            &alice,
+            &format!("{base}/members"),
+            1,
+            "members",
+            |v| v["user"].as_str().unwrap().to_string()
+        )
+        .await,
+        [vec!["alice"], vec!["bob"]]
+    );
+    assert_eq!(
         pages(&app, &alice, "/v1/users/alice/starred", 2, "repos", nested).await,
         [vec!["alice/art", "alice/game"], vec!["alice/tools"]],
         "newest star first"
@@ -6835,9 +6848,85 @@ async fn paged_lists_follow_their_cursor_to_the_end_and_filter_before_the_cut() 
         "/v1/users/alice/starred?before=yesterday",
         "/v1/me/watching?before=2026-11-30T00:00:00Z",
         "/v1/repos/alice/game/forks?after=noslash",
-        "/v1/repos/alice/game/locks?filter=stale",
+        "/v1/repos/alice/game/locks?filter=old",
+        "/v1/repos/alice/game/locks?path=/abs",
     ] {
         let r = send(&app, "GET", bad, &alice, None).await;
         assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{bad}");
     }
+}
+
+#[tokio::test]
+async fn a_lock_list_narrows_to_one_path_and_summaries_count_without_the_list() {
+    let app = router(state_with(false, RegistrationMode::Open).await);
+    let alice = register_and_sign_in(&app, "alice").await;
+    let bob = register_and_sign_in(&app, "bob").await;
+    create_repo(&app, &alice, "game").await;
+    let base = "/v1/repos/alice/game";
+    let r = send(
+        &app,
+        "PUT",
+        &format!("{base}/members/bob"),
+        &alice,
+        Some(serde_json::json!({"role": "writer"})),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    for (who, path) in [
+        (&bob, "Content/b.bin"),
+        (&alice, "Content/a.bin"),
+        (&alice, "Content/c.bin"),
+    ] {
+        let r = send(
+            &app,
+            "POST",
+            &format!("{base}/checkout"),
+            who,
+            Some(serde_json::json!({"path": path})),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK, "{path}");
+    }
+    let page = |uri: String, who: String| {
+        let app = app.clone();
+        async move {
+            let r = send(&app, "GET", &uri, &who, None).await;
+            assert_eq!(r.status(), StatusCode::OK, "{uri}");
+            body_json::<api::LockPage>(r).await
+        }
+    };
+
+    let one = page(format!("{base}/locks?path=Content/b.bin"), alice.clone()).await;
+    assert_eq!(one.next_after, None);
+    assert_eq!(
+        one.locks
+            .iter()
+            .map(|l| (l.path.as_str(), l.owner.as_deref()))
+            .collect::<Vec<_>>(),
+        [("Content/b.bin", Some("bob"))]
+    );
+    for uri in [
+        format!("{base}/locks?path=Content/none.bin"),
+        format!("{base}/locks?path=Content/b.bin&filter=mine"),
+        format!("{base}/locks?filter=stale"),
+    ] {
+        assert!(
+            page(uri.clone(), alice.clone()).await.locks.is_empty(),
+            "{uri}"
+        );
+    }
+
+    let r = send(&app, "GET", &format!("{base}/locks/summary"), &bob, None).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(body_json::<api::RepoLockSummary>(r).await.live, 3);
+    let r = send(&app, "GET", "/v1/me/locks/summary", &alice, None).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let mine: api::MyLockSummary = body_json(r).await;
+    assert_eq!((mine.held, mine.expiring_within_hour), (2, 0));
+    let r = app
+        .clone()
+        .oneshot(anonymous_get("/v1/me/locks/summary"))
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
 }

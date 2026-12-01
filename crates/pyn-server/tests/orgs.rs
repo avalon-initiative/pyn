@@ -428,7 +428,8 @@ async fn join(app: &Router, owner_token: &str, org: &str, name: &str, token: &st
 async fn members(app: &Router, who: &str, org: &str) -> Vec<(String, String)> {
     let r = call(app, who, "GET", &format!("/v1/orgs/{org}/members"), None).await;
     assert_eq!(r.status, StatusCode::OK);
-    r.json::<Vec<api::OrgMember>>()
+    r.json::<api::OrgMemberPage>()
+        .members
         .into_iter()
         .map(|m| (m.user, m.role))
         .collect()
@@ -467,6 +468,26 @@ async fn owners_manage_members_and_any_member_lists_them() {
     assert_eq!(r.json::<api::OrgInfo>().role.as_deref(), Some("member"));
     let r = call(&app, &alice, "POST", url, Some(json!({"user": "bob"}))).await;
     assert_eq!(code(&r), (409, "already_org_member".into()));
+    let r = call(&app, &bob, "GET", &format!("{url}?limit=1"), None).await;
+    let first = r.json::<api::OrgMemberPage>();
+    assert_eq!(first.members.len(), 1);
+    assert_eq!(
+        (first.members[0].user.as_str(), first.next_after.as_deref()),
+        ("alice", Some("alice"))
+    );
+    let r = call(
+        &app,
+        &bob,
+        "GET",
+        &format!("{url}?limit=1&after=alice"),
+        None,
+    )
+    .await;
+    let last = r.json::<api::OrgMemberPage>();
+    assert_eq!(
+        (last.members[0].user.as_str(), last.next_after),
+        ("bob", None)
+    );
     let r = call(&app, &alice, "POST", url, Some(json!({"user": "nobody"}))).await;
     assert_eq!(code(&r), (404, "user_not_found".into()));
     let r = call(&app, &alice, "POST", url, Some(json!({"user": "acme"}))).await;
@@ -881,7 +902,8 @@ async fn a_base_role_reaches_every_member_and_the_organization_default_seeds_new
     assert_eq!(role_of(&carol, "game").await, None, "an outsider does not");
     let r = call(&app, &alice, "GET", "/v1/repos/acme/game/members", None).await;
     let rows: Vec<_> = r
-        .json::<Vec<api::Member>>()
+        .json::<api::MemberPage>()
+        .members
         .into_iter()
         .map(|m| (m.user, m.role, m.source))
         .collect();

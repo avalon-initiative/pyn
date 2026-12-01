@@ -221,6 +221,25 @@ pub trait MetadataStore: Send + Sync {
         Ok(all)
     }
 
+    /// How many live locks the repository has. A store may override this with a query.
+    async fn count_locks(&self, repo: &RepoId, now: DateTime<Utc>) -> Result<u64> {
+        Ok(self.list_locks(repo, now).await?.len() as u64)
+    }
+
+    /// The repository's leases that ran out and are still stored (not yet swept), ordered by path (bytewise). A store may
+    /// override this with a query.
+    async fn list_lapsed_locks(&self, repo: &RepoId, now: DateTime<Utc>) -> Result<Vec<Lock>> {
+        let mut out: Vec<Lock> = self
+            .lapsed_locks(now, u32::MAX)
+            .await?
+            .into_iter()
+            .filter(|(r, _)| r == repo)
+            .map(|(_, l)| l)
+            .collect();
+        out.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(out)
+    }
+
     /// The live locks `owner` holds in every repository, ordered by repository id then path.
     async fn list_locks_of(
         &self,
@@ -808,6 +827,15 @@ pub trait MetadataStore: Send + Sync {
     ) -> Result<Vec<RepoRecord>>;
 
     async fn get_repo(&self, id: &RepoId) -> Result<Option<RepoRecord>>;
+
+    /// The repositories among `ids` that exist, in any order. A store may override this with one query.
+    async fn repos_by_id(&self, ids: &[RepoId]) -> Result<Vec<RepoRecord>> {
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            out.extend(self.get_repo(id).await?);
+        }
+        Ok(out)
+    }
 
     /// Ordered by owner, then name.
     async fn list_repos(&self, owner: Option<&UserId>) -> Result<Vec<RepoRecord>>;
