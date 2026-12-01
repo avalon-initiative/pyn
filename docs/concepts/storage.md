@@ -63,7 +63,7 @@ content's blob id) and honours `Range`, so the CLI downloads through a `.pyn-par
 request, verifies the blob id, and only then moves the file into place. Files at or under 1 MiB use the single `PUT`; every
 larger upload the CLI makes (check-in, commit, push, merge resolution, conversion) goes up as chunks, so no request for a
 file's content carries more than 4 MiB, under the request body limits of the proxies and tunnels a server is often behind
-([request body limits](../deployment.md#request-body-limits)). The CLI uploads the missing chunks of a file four at a time,
+([request body limits](../deployment/operations.md#request-body-limits)). The CLI uploads the missing chunks of a file four at a time,
 sends a chunk, a small object or a `missing` or `assemble` call again (three tries in all) when it fails without an answer or
 with a 5xx, 408 or 429, and a clone downloads the files over 1 MiB four at a time. With
 [packed transfer](commits.md#packed-transfer) files at or under 1 MiB travel inside the pack instead, and a large file's
@@ -152,7 +152,7 @@ when the destination already holds the same size and rehashes to the same id. Ot
 its chunks and an interrupted run leaves nothing pointing at a missing chunk. An object already present under the same id
 is never rewritten and an existing destination object with different content is a reported failure, not an overwrite (both
 stores ignore a put of an id they hold, and the command deletes nothing on either side). The full usage is in
-[deployment](../deployment.md#moving-the-object-store).
+[deployment](../deployment/several-copies.md#moving-the-object-store).
 
 ### Why a put is hash-then-PUT
 
@@ -233,6 +233,6 @@ records in process.
 
 - Mark-and-sweep garbage collection with a retention window. The window must outlast the longest backup run, so an object
   a running backup's dump names is never collected before the object copy reaches it (the
-  [ordering rule](../deployment.md#a-deployment-on-a-bucket)).
+  [ordering rule](../deployment/backups.md#a-deployment-on-a-bucket)).
 
 See epic #196.

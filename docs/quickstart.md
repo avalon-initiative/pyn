@@ -1,17 +1,25 @@
 ---
-title: "Quickstart"
-description: "From nothing to two people hitting a lock in a few minutes, with Docker and the pyn command."
+title: "Quickstart: time to first lock"
+description: "Ten minutes from nothing to two people and a lock: a server with Docker, a small sample project, and the second person refused."
 audience: user
 ---
 
-# Quickstart
+# Quickstart: time to first lock
 
-From nothing to two people hitting a lock, in a few minutes. It runs a server on one machine with Docker and uses the `pyn` command
-against it. For a real installation (TLS, backups, upgrades), continue with [Getting started](getting-started.md) and
-[Deployment](deployment.md).
+Ten minutes from nothing to the moment that shows what PYN is for: one person holds the lock on an image, a second person is
+refused, and both keep working on the text files around it. It runs a server on one computer with Docker and uses the `pyn`
+command against it, with a small sample project made on the way. For a real installation (TLS, backups, upgrades), continue with
+[Getting started](getting-started.md) and [Deployment](deployment.md).
 
 You need Docker with the Compose plugin, `curl`, and `openssl`. The `pyn` command is released for Linux (x86_64 and arm64) and
 macOS on Apple silicon; there is no Windows build yet, so on Windows use WSL2 with Ubuntu.
+
+The two people are called `ana` and `ben` here; use any names. Both can be on the same computer: Ben gets a second terminal
+with a configuration folder of his own.
+
+The commands on this page are run by CI against a real server as these two users on every change
+([`scripts/smoke-release.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/smoke-release.sh)), so what each step
+prints is what you should see.
 
 ## 1. Start a server
 
@@ -29,10 +37,13 @@ docker compose up --detach --wait
 docker compose logs server | grep -A4 "one-time setup token"
 ```
 
-The server prints a one-time setup token. Open `http://localhost:8080`, enter the token and create the first administrator. If the
-web app version is not published for this tag, pick one that is from the
-[pyn-web releases](https://github.com/avalon-initiative/pyn-web/releases); the two version independently
-(see [compatibility](deployment.md#compatibility)). Every step is explained in [Getting started](getting-started.md#1-find-the-release).
+On macOS use `sed -i ''` instead of `sed -i`. The server prints a one-time setup token. Open `http://localhost:8080`, enter the
+token, create the first administrator, `ana`, and under who can create accounts pick **open**, so Ben can sign up from the
+command line in step 5. Open sign-up suits a trial on one computer; for a server others can reach, see
+[joining a server](concepts/access/joining.md#joining-a-server). If the web app version is
+not published for this tag, pick one that is from the [pyn-web releases](https://github.com/avalon-initiative/pyn-web/releases);
+the two version independently (see [compatibility](deployment/compose.md#compatibility)). Every step is explained in
+[Getting started](getting-started.md#1-find-the-release).
 
 ## 2. Install the `pyn` command
 
@@ -40,50 +51,161 @@ Download the CLI archive for the computer from the [releases page](https://githu
 (`pyn-cli-<tag>-linux-x86_64.tar.gz`, `linux-arm64`, or `macos-arm64`), check it against the published checksum, unpack it and put
 `pyn` on the `PATH`. [Getting started](getting-started.md#6-install-the-pyn-command) has the exact commands.
 
+## 3. Sign in and choose what is exclusive
+
+Point `pyn` at the server and sign in as Ana (it asks for her password):
+
+<!-- smoke: ana -->
 ```bash
 pyn config set --global server http://localhost:8080
-pyn login <your-name>
+pyn login ana
 ```
 
-## 3. Make a repository and lock a file
+A repository's policy decides which paths are `shared` (edited by anyone and merged, like git) and which are `exclusive` (one
+person at a time, under a lock). Write one for the sample project and create the repository with it:
 
+<!-- smoke: ana -->
 ```bash
-pyn repo create demo                    # creates <your-name>/demo with the starter policy
-pyn clone <your-name>/demo && cd demo
-cp ~/some-image.png hero.png            # any binary file
-echo "hello" > notes.txt                # any text file
+cat > policy.toml <<'EOF'
+[meta]
+default = "shared"   # anything not listed below is merged, like git
+
+[exclusive]
+paths = [
+  ".pyn/pyn.toml",   # changing the policy itself needs its lock
+  "art/",            # every file under art/ and audio/
+  "audio/",
+  "**/*.tscn",       # level scenes are text, but the team takes turns on them
+]
+EOF
+pyn repo create demo --policy policy.toml
+```
+
+Without `--policy`, a new repository gets the [starter policy](concepts/pyn-toml.md#the-starter-policy), which makes about 35
+well-known binary kinds (images, models, audio, engine assets, archives) exclusive and leaves the rest shared. A mode is a
+team's choice, not a file type: the `.tscn` scene is text and still exclusive here
+([shared and exclusive paths](concepts/shared-and-exclusive.md)).
+
+## 4. Add the sample project and take the first locks
+
+Clone the new repository (it holds only the policy so far) and fill it with a small game project: three text files and two binary assets. The binaries are
+random bytes standing in for a real image and sound.
+
+<!-- smoke: ana -->
+```bash
+pyn clone ana/demo && cd demo
+mkdir -p art audio levels scripts
+printf '# Moonlight\n\nA sample project for trying PYN.\n' > README.md
+printf 'extends Node2D\n\nfunc _ready():\n\tprint("hello")\n' > scripts/player.gd
+printf '[gd_scene format=3]\n\n[node name="Arena" type="Node2D"]\n' > levels/arena.tscn
+head -c 65536 /dev/urandom > art/hero.png
+head -c 131072 /dev/urandom > audio/theme.ogg
+pyn add .
 pyn status
 ```
 
-The starter policy treats text as `shared` and binary kinds (images, models, audio, archives, engine assets) as `exclusive`.
-`pyn status` shows each path's mode. The text file can be edited and committed freely. The image is read-only until locked:
+`pyn status` shows each file's mode: `README.md` and `scripts/player.gd` are `shared`, the image, the sound and the level are
+`exclusive`. Exclusive files can be created and edited without a lock, but publishing them needs one, so take the three
+locks, then commit and push:
 
+<!-- smoke: ana -->
 ```bash
-pyn lock hero.png
-pyn add hero.png notes.txt
-pyn commit -m "First files"
-pyn push                                # publishing releases the lock
+pyn lock art/hero.png audio/theme.ogg levels/arena.tscn
+pyn commit -m "Sample project"
+pyn push
 ```
 
-## 4. See the lock work
+Publishing releases the locks: the files are now on the server, read-only in the workspace until someone locks them again.
 
-Create a second user (`pyn register bob`, with registration set to open; see
-[the second person](getting-started.md#a-second-person)), add them to the repository, and sign them in from another folder or
-machine with a separate config (`PYN_CONFIG_DIR=/tmp/bob pyn login bob`). While the first user holds the lock:
+Ana starts on a new version of the hero image:
 
+<!-- smoke: ana -->
 ```bash
-pyn lock hero.png        # refused with lock_held, naming the holder and when the lease ends
+pyn lock art/hero.png
+pyn locks
 ```
 
-The second user cannot edit or commit the file until the first pushes or runs `pyn unlock hero.png`. The lock expires by itself
-after its lease (8 hours by default), so an abandoned one never blocks a file forever. Meanwhile both users can change `notes.txt`
-and merge their work like in git. `pyn locks` lists who holds what, and `pyn locks --watch` follows changes live.
+`pyn locks` lists who holds what and how long the lease has left (8 hours by default, so an abandoned lock never blocks a file
+forever).
 
-The same data is in the web app at `http://localhost:8080`.
+## 5. A second person is refused
+
+In a second terminal, Ben gets a configuration folder of his own (on his own computer he would skip the `export`), signs up and
+signs in:
+
+<!-- smoke: ben -->
+```bash
+export PYN_CONFIG_DIR=$HOME/.pyn-ben
+pyn config set --global server http://localhost:8080
+pyn register ben
+pyn login ben
+```
+
+Back in Ana's terminal, give Ben write access to the repository:
+
+<!-- smoke: ana -->
+```bash
+pyn member set ben writer
+```
+
+Ben clones it into a folder of his own and tries to take the image:
+
+<!-- smoke: ben -->
+```bash
+pyn clone ana/demo demo-ben && cd demo-ben
+```
+
+<!-- smoke: ben fails lock_held -->
+```bash
+pyn lock art/hero.png
+```
+
+The server refuses with `lock_held`, naming Ana and when her lease ends. The refusal comes from the server, not from Ben's
+copy of `pyn`: no client can publish an exclusive file without its lock. Ben still has the latest published image to look at
+and build against, and the shared files stay open to him:
+
+<!-- smoke: ben -->
+```bash
+printf '\nfunc jump():\n\tpass\n' >> scripts/player.gd
+pyn commit -a -m "Add jump"
+pyn push
+```
+
+## 6. Hand the file over
+
+Ana decides not to change the image after all and gives the lock back without publishing anything:
+
+<!-- smoke: ana -->
+```bash
+pyn unlock art/hero.png
+```
+
+Now Ben can take it, change it and publish it, which releases his lock in turn:
+
+<!-- smoke: ben -->
+```bash
+pyn lock art/hero.png
+head -c 65536 /dev/urandom > art/hero.png
+pyn commit -a -m "New hero image"
+pyn push
+```
+
+Ana brings her workspace up to date with both of Ben's changes, merged with anything she has:
+
+<!-- smoke: ana -->
+```bash
+pyn pull
+pyn log
+```
+
+That is the whole idea: text is merged, the image went from one person to the next without two versions ever competing. The
+same repository, its locks and its history are in the web app at `http://localhost:8080`, and `pyn locks --watch` follows
+lock changes live.
 
 ## Next
 
 - [Shared and exclusive paths](concepts/shared-and-exclusive.md): the model on one page.
-- [Using pyn for a game project](engines.md): which paths to lock in Godot, Unity and Unreal.
+- [Lock and release files](guides/locks.md): renewing a lease, forcing a release, and a copy edited on an older version.
+- [Using PYN for a game project](engines.md): which paths to lock in Godot, Unity and Unreal.
 - [Coming from git, Perforce or Unity Version Control](coming-from.md).
 - [Troubleshooting](troubleshooting.md).

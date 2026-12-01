@@ -37,8 +37,10 @@ through, and the command then exits `128` naming how many were not done.
 `pyn commit a b c -m "message"` commits several paths as one **changeset**, and so does `pyn commit -m "message"` for what
 `pyn add` staged (see [staging](workspace.md#staging)): one message, and every stale-base and lock
 check must pass or nothing is applied (no revision is written and no lock is released). The revisions of a changeset share
-a changeset id, shown by the API, and each path still has its own per-path revision number. `.pyn/pyn.toml` is not part of
-a changeset; policy changes keep their own validated flow. Each revision of a changeset is hashed like any other and
+a changeset id, shown by the API, and each path still has its own per-path revision number. The multi-path changeset route
+(`POST /v1/repos/{owner}/{name}/changesets`) refuses `.pyn/pyn.toml`; a policy change is a commit that the server validates
+before recording it ([changing policy](pyn-toml.md#changing-policy)), and `pyn push` publishes a changed `.pyn/pyn.toml` like
+any other commit ([workspace](workspace.md#the-policy-file)). Each revision of a changeset is hashed like any other and
 covers the commit it was made in, which covers the whole tree.
 
 ## Deleting a path
@@ -86,7 +88,7 @@ caller already holds: it never takes a lock, never counts against the lock limit
 (someone else's, a free one, or a lease that already lapsed) is refused with `not_lock_holder` and renews nothing. Locking
 the path again as the holder renews it the same way. A frozen owner's repositories refuse renewal like any other write.
 
-Before a lease ends the server raises `lock.expiring` ([lock events](events.md#lock-events)), so `pyn locks --watch`, webhooks
+Before a lease ends the server raises `lock.expiring` ([lock events](events/locks.md#lock-events)), so `pyn locks --watch`, webhooks
 and editor integrations can warn the holder in time to renew or commit. The warning comes the server's
 `PYN_LOCK_EXPIRING_MINUTES` before the end (30 by default) and once per lease: a renewal starts a new lease, which is warned
 again when it nears its end.

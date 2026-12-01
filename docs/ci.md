@@ -109,4 +109,6 @@ test costs about a second.
 
 `make check-fast` is fmt-check, lint (clippy and the Python checks) and the tests: the quick local gate. `make check` adds
 the release and install script tests and is the gate `make release` and the release workflow's `gate` job run. Pull
-request CI runs fmt, the lint checks, clippy and the sharded tests as separate jobs.
+request CI runs fmt, the lint checks, clippy, the sharded tests and the `quickstart` job (`make quickstart-smoke`, the
+commands of `docs/quickstart.md` run as two users against a server built from the tree; see
+[the smoke test](releasing.md#smoke-test)) as separate jobs.

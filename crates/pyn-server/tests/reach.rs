@@ -1723,7 +1723,8 @@ async fn a_scoped_token_reads_its_owners_profile_as_a_stranger_does() {
 /// The credential-kind table of the access doc names every reach in use.
 #[test]
 fn the_access_doc_table_names_every_reach() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/concepts/access.md");
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/concepts/access/route-reach.md");
     let doc = std::fs::read_to_string(path).unwrap();
     let start = doc.find("### What each credential kind reaches").unwrap();
     let end = doc[start..].find("### Repository routes").unwrap() + start;

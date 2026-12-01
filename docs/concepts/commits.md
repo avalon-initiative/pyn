@@ -16,7 +16,7 @@ branch's head as its parent; a [merge commit](merging.md) has two, the target's 
 A commit carries what a git commit carries:
 
 - the **author** and **committer**: name, email, time and timezone offset. The server records the signed-in account's
-  name and its [commit email](access.md#your-commit-email): the private commit address
+  name and its [commit email](access/accounts.md#your-commit-email): the private commit address
   `<account id>+<name>@users.noreply.<host>` unless the account chose one of its verified addresses (a caller with no
   account at all gets `<name>@pyn.invalid`), the time of the write, and offset `+0000`;
   the author and committer are the same person. The author's time and offset and the committer's are separate in the
@@ -298,7 +298,7 @@ repository is readable without credentials). A client that keeps commits and tre
   email and message fields in the API are those bytes decoded lossily (invalid bytes and NUL become U+FFFD).
 - The pusher needs the `checkin` permission. A commit's author need not match the pusher, as in git; the authenticated pusher is
   the account on the revisions and the actor in the audit log. A pushed commit keeps the author and committer the client
-  wrote, email included: the [commit email](access.md#your-commit-email) setting applies only to commits the server writes,
+  wrote, email included: the [commit email](access/accounts.md#your-commit-email) setting applies only to commits the server writes,
   and the CLI's [local commits](workspace.md#local-commits) take it as their default. Readers of the repository see whatever
   email the commits carry.
 

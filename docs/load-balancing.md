@@ -38,7 +38,7 @@ the pyn command, a web app on another origin
    N servers (port 7878)
 ```
 
-The web app's origin is then listed in every server's `PYN_ALLOWED_ORIGINS` ([deployment](deployment.md#the-web-app)). The server listens on `PYN_ADDR` (the image sets `0.0.0.0:7878`); the bundled Compose files publish it on loopback only, so a balancer on another host needs the port reachable on a private network and never on the internet. Both layouts need the server's port reachable by the balancer only.
+The web app's origin is then listed in every server's `PYN_ALLOWED_ORIGINS` ([deployment](deployment/compose.md#the-web-app)). The server listens on `PYN_ADDR` (the image sets `0.0.0.0:7878`); the bundled Compose files publish it on loopback only, so a balancer on another host needs the port reachable on a private network and never on the internet. Both layouts need the server's port reachable by the balancer only.
 
 ## No sticky sessions
 
@@ -60,7 +60,7 @@ Any copy can answer any request, so the balancer needs no session affinity and m
 | `PYN_SETUP_TOKEN` | Until first-run setup is done. An unset token is generated per process, so each copy would print a different one. Ignored once set up |
 | `PYN_INSTANCES` | The number of copies, above 1. The server then refuses to start without `PYN_DATABASE_URL` and shared content storage |
 | `PYN_DATABASE_URL` | The same PostgreSQL database |
-| `PYN_S3_BUCKET` and its endpoint, region and keys (or one shared `PYN_DATA_DIR`) | The same content storage ([several copies on a bucket](deployment.md#several-copies-on-a-bucket)) |
+| `PYN_S3_BUCKET` and its endpoint, region and keys (or one shared `PYN_DATA_DIR`) | The same content storage ([several copies on a bucket](deployment/several-copies.md#several-copies-on-a-bucket)) |
 | `PYN_PUBLIC_URL` | The balancer's https address, for the `Secure` cookie flag, links and sign-in origin checks |
 | `PYN_TRUST_FORWARDED_FOR` and `PYN_TRUSTED_PROXIES` | The same values everywhere ([client addresses](#client-addresses)) |
 
@@ -93,7 +93,7 @@ A copy that is draining answers `503 draining` to every probe for as long as `PY
 
 ## Draining and the stop grace period
 
-On `SIGTERM` or `SIGINT` the server marks itself draining (`/readyz` answers `503 draining`), keeps accepting connections for `PYN_SHUTDOWN_DRAIN_DELAY_SECS` (default 0, whole seconds, at most 3600), then stops accepting and lets running requests finish for `PYN_SHUTDOWN_GRACE_SECS` (default 30, whole seconds). The grace counts from the moment the listener closes, so a stop takes at most delay plus grace. Lock streams end at once, at the start of the delay, with the page they have (`pyn locks --watch` reconnects from its cursor), and the process exits `0`, or `1` if requests were cut off. A second signal during the delay skips the rest of it. During the delay every request other than the readiness probe is served in full and counts as in flight. The sequence is in [stopping and restarting](deployment.md#stopping-and-restarting).
+On `SIGTERM` or `SIGINT` the server marks itself draining (`/readyz` answers `503 draining`), keeps accepting connections for `PYN_SHUTDOWN_DRAIN_DELAY_SECS` (default 0, whole seconds, at most 3600), then stops accepting and lets running requests finish for `PYN_SHUTDOWN_GRACE_SECS` (default 30, whole seconds). The grace counts from the moment the listener closes, so a stop takes at most delay plus grace. Lock streams end at once, at the start of the delay, with the page they have (`pyn locks --watch` reconnects from its cursor), and the process exits `0`, or `1` if requests were cut off. A second signal during the delay skips the rest of it. During the delay every request other than the readiness probe is served in full and counts as in flight. The sequence is in [stopping and restarting](deployment/operations.md#stopping-and-restarting).
 
 With the default delay of 0 the listener closes at once, so a request the balancer sends before it notices fails with a refused connection. Set the delay instead of sleeping in the runtime:
 
@@ -140,9 +140,9 @@ Set it to `true` only when every request arrives through a proxy that sets the h
 
 **Reference layout.** The web container appends the address of whoever connected to it to `X-Forwarded-For` (`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for` in `docker/nginx/default.conf.template` in `pyn-web`) and keeps an `X-Forwarded-Proto` and `X-Forwarded-Host` it already received. It is one more proxy in the chain, so with the balancer in front the server sees `client, balancer` (the balancer put the client there, the web container added the balancer) and needs `PYN_TRUSTED_PROXIES=2`; with nothing in front of the web container it sees `client` and the default `1` is right. The rule: `PYN_TRUSTED_PROXIES` is 1 plus the number of proxies in front of the web container that you trust to append the address they saw. Set `PYN_TRUST_FORWARDED_FOR=true` on the servers (the Compose files already do). A balancer that does not put the client in `X-Forwarded-For` (a TCP balancer that does not preserve the source address) leaves every client looking like the balancer; one that preserves the source address makes the client the peer, so `1` is right.
 
-When Cloudflare proxies to the balancer, the client comes from `CF-Connecting-IP`, which a listed proxy is trusted to set. That is safe only when the balancer accepts connections from Cloudflare alone; otherwise a client can send the header itself. [Public address and client addresses per layout](deployment.md#public-address-and-client-addresses-per-layout) lists the other cases.
+When Cloudflare proxies to the balancer, the client comes from `CF-Connecting-IP`, which a listed proxy is trusted to set. That is safe only when the balancer accepts connections from Cloudflare alone; otherwise a client can send the header itself. [Public address and client addresses per layout](deployment/https.md#public-address-and-client-addresses-per-layout) lists the other cases.
 
-**Servers straight behind the balancer.** The last entry must be the real client, so the balancer must append the connecting address to `X-Forwarded-For`, not pass a client-supplied value through unchanged. Check the provider's documentation for how it treats the header. With a CDN in front of the balancer, both appending, the header ends `client, cdn`: set `PYN_TRUSTED_PROXIES=2` so the client is the second entry from the right. Count only proxies you know append the address they saw (a hop that replaces the header does not add an entry), and only accept connections from the CDN at the balancer; otherwise a client can put its own entries in the list. [Layouts and values](deployment.md#public-address-and-client-addresses-per-layout).
+**Servers straight behind the balancer.** The last entry must be the real client, so the balancer must append the connecting address to `X-Forwarded-For`, not pass a client-supplied value through unchanged. Check the provider's documentation for how it treats the header. With a CDN in front of the balancer, both appending, the header ends `client, cdn`: set `PYN_TRUSTED_PROXIES=2` so the client is the second entry from the right. Count only proxies you know append the address they saw (a hop that replaces the header does not add an entry), and only accept connections from the CDN at the balancer; otherwise a client can put its own entries in the list. [Layouts and values](deployment/https.md#public-address-and-client-addresses-per-layout).
 
 ## TLS
 
@@ -150,14 +150,14 @@ Three choices:
 
 1. **Terminate at the balancer** (the common case). The web containers speak plain HTTP on 8080 to the balancer, on a private network; the servers' `PYN_PUBLIC_URL` is the balancer's `https://` address, so cookies are `Secure` and sign-in origin checks match. Clients reach one https address.
 2. **A managed certificate at the balancer.** The provider issues and renews it for a name in a zone it can validate. No certificate files, no volume, no renewal to watch. Check the provider's documentation for the validation it needs.
-3. **The Caddy option** is for one host in front of one stack ([HTTPS](deployment.md#https)); it does not spread load, and each copy would hold its own certificate and need ports 80 and 443 reachable from the internet, so with several copies terminate at the balancer.
+3. **The Caddy option** is for one host in front of one stack ([HTTPS](deployment/https.md#https)); it does not spread load, and each copy would hold its own certificate and need ports 80 and 443 reachable from the internet, so with several copies terminate at the balancer.
 
-The redirect from http to https is the balancer's to do; the web container does not redirect. Passkeys need a host name over https ([why](deployment.md#why-passkeys-need-a-host-name)): the balancer's name is the one to choose before people register.
+The redirect from http to https is the balancer's to do; the web container does not redirect. Passkeys need a host name over https ([why](deployment/https.md#why-passkeys-need-a-host-name)): the balancer's name is the one to choose before people register.
 
 ## Sizing and what scales
 
 - Servers scale out: add copies, bump `PYN_INSTANCES` on all of them, and they share state through the database. The web containers hold no state and scale the same way.
-- PostgreSQL and the bucket are the shared limits. Every copy opens its own connections to the database, so the sum across copies must stay below its connection limit; a managed service's limits are in the provider's documentation. A bucket's request rates are the provider's; the server retries throttling and `5xx` with backoff, which shows up as slower pushes ([several copies on a bucket](deployment.md#several-copies-on-a-bucket)).
+- PostgreSQL and the bucket are the shared limits. Every copy opens its own connections to the database, so the sum across copies must stay below its connection limit; a managed service's limits are in the provider's documentation. A bucket's request rates are the provider's; the server retries throttling and `5xx` with backoff, which shows up as slower pushes ([several copies on a bucket](deployment/several-copies.md#several-copies-on-a-bucket)).
 - Some limits are per process on purpose, because they bound one process's memory or CPU, so N copies allow about N times the value: the concurrent upload caps `PYN_MAX_UPLOADS_PER_USER` and `PYN_MAX_UPLOADS` ([limits](concepts/limits.md#concurrent-uploads)), the cap on expensive requests `PYN_MAX_CONCURRENT_EXPENSIVE`, and the merge cap `PYN_MAX_CONCURRENT_MERGES`. Size these per copy, not per cluster. The sign-in, registration and service credential rate limits are in the database already and are shared.
 - Webhook delivery concurrency (`PYN_WEBHOOKS_CONCURRENCY`) is per delivering copy.
 
@@ -167,7 +167,7 @@ A load balancer with a managed certificate in front of two droplets (or a Kubern
 
 1. **Network.** Put the droplets, the database and the load balancer in one VPC. Only the balancer is reachable from the internet. Allow the balancer to reach the droplets on 8080 (web) and 7878 (server health check); allow the droplets to reach the database.
 2. **PostgreSQL.** Create a managed cluster and a database for pyn; restrict its trusted sources to the droplets. Use its connection string with TLS as `PYN_DATABASE_URL` (check its documentation for the parameters it requires). Size the cluster's connection limit for all copies together.
-3. **Spaces.** Create a private Space and an access key for it, and set the `PYN_S3_*` variables as in [several copies on a bucket](deployment.md#several-copies-on-a-bucket). Add the lifecycle rule that aborts incomplete multipart uploads.
+3. **Spaces.** Create a private Space and an access key for it, and set the `PYN_S3_*` variables as in [several copies on a bucket](deployment/several-copies.md#several-copies-on-a-bucket). Add the lifecycle rule that aborts incomplete multipart uploads.
 4. **Each droplet** runs a server and a web container. The server: the image `ghcr.io/avalon-initiative/pyn-core:<tag>` with `PYN_ADDR=0.0.0.0:7878` on the private address only, `PYN_INSTANCES=2`, the same `PYN_SECRET_KEY` and `PYN_SETUP_TOKEN` on both, the database and Space settings, `PYN_PUBLIC_URL=https://pyn.example.com`, `PYN_TRUST_FORWARDED_FOR=true`, `PYN_TRUSTED_PROXIES=2` (the balancer and the web container both append), `stop_grace_period: 45s`. The web container: `ghcr.io/avalon-initiative/pyn-web:<tag>` with `PYN_API_URL=http://<this droplet's server>:7878`. The `deploy/` files cover the pieces: `docker-compose.server.yml` and `docker-compose.web.yml` with `PYN_WEB_PUBLISH` set to the private address and port.
 5. **Load balancer.**
    - Forwarding rule: HTTPS on 443 to HTTP on the droplets' 8080, with a certificate the provider manages for the name (a domain in DigitalOcean DNS is the usual way to let it validate; check the documentation). Redirect HTTP on 80 to HTTPS if the option exists.

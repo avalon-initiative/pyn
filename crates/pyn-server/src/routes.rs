@@ -1,5 +1,5 @@
 //! The route table: every route with the credential reach it declares. `routes()` builds the router from it and
-//! `openapi()` mirrors each reach as `x-pyn-reach`. See docs/concepts/access.md.
+//! `openapi()` mirrors each reach as `x-pyn-reach`. See docs/concepts/access/route-reach.md.
 
 use std::collections::HashMap;
 use std::convert::Infallible;

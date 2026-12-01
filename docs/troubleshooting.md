@@ -35,11 +35,11 @@ commit is refused with `lock_required`; lock again and commit before doing anyth
 | Code | Meaning | What to do |
 | --- | --- | --- |
 | `object_too_large` | One file is over the 16 GiB object limit. | Split or exclude it. |
-| `413 Payload Too Large` without a code, "refused ... in front of the pyn server" | A proxy or tunnel before the server (Cloudflare, nginx's `client_max_body_size`) has a request body limit below the request. File content goes up in requests of at most 4 MiB; a packed push holds up to `upload_part_size` (32 MiB by default). | Allow at least 4 MiB at the front, and set `pyn config set --global upload_part_size 16MiB` (or lower) under a limit below 32 MiB ([request body limits](deployment.md#request-body-limits)). |
+| `413 Payload Too Large` without a code, "refused ... in front of the pyn server" | A proxy or tunnel before the server (Cloudflare, nginx's `client_max_body_size`) has a request body limit below the request. File content goes up in requests of at most 4 MiB; a packed push holds up to `upload_part_size` (32 MiB by default). | Allow at least 4 MiB at the front, and set `pyn config set --global upload_part_size 16MiB` (or lower) under a limit below 32 MiB ([request body limits](deployment/operations.md#request-body-limits)). |
 | `storage_limit_reached`, `repo_storage_limit_reached` | The owner's or repository's storage cap is reached. | An administrator raises the cap or content is removed ([limits](concepts/limits.md)). |
 | `uploads_busy` | Too many uploads are in progress for the scope. | Retry shortly. |
 | `owner_frozen` | An administrator froze the owner: reads work, writes are refused. | Contact the administrator. |
-| `repo_read_only`, `repo_disabled` | An administrator made the repository read-only (reads work) or disabled it (nothing works); the body's `reason` says why. | Contact the administrator ([restricting a repository](concepts/access.md#restricting-a-repository)). |
+| `repo_read_only`, `repo_disabled` | An administrator made the repository read-only (reads work) or disabled it (nothing works); the body's `reason` says why. | Contact the administrator ([restricting a repository](concepts/access/roles.md#restricting-a-repository)). |
 | `too_many_attempts` | Rate limit on sign-in or a similar action. | Wait the stated seconds. |
 
 An interrupted download or upload resumes: run the same command again.
@@ -51,7 +51,7 @@ An interrupted download or upload resumes: run the same command again.
 | `invalid_setup_token` | The one-time setup token is wrong. Find it with `docker compose logs server \| grep -A4 "one-time setup token"`, or set `PYN_SETUP_TOKEN` yourself ([getting started](getting-started.md#5-set-up-the-server-first-administrator)). |
 | `registration_closed` | The server is invite-only or closed. Ask an administrator for an invitation. |
 | `403 origin_not_allowed` at web sign-in | The server does not know the web app's address. Set `PYN_ALLOWED_ORIGINS` ([getting started](getting-started.md#other-shapes)). |
-| Warning about `http://` | Passwords and tokens travel in clear text. Put TLS in front of the server ([HTTPS](deployment.md#https)). |
+| Warning about `http://` | Passwords and tokens travel in clear text. Put TLS in front of the server ([HTTPS](deployment/https.md#https)). |
 | A git-only command prints that pyn does not support it yet | Look the command up in the [command tables](concepts/git/commands.md): a *planned* row is coming later, and [Not planned](concepts/git/commands.md#not-planned) lists what will stay out. |
 | A command says it needs a pyn server | You are in a git home; see [which home](concepts/git/git-home.md#which-home). |
 

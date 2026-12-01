@@ -3,6 +3,8 @@
 # completes first-run setup, then does the same over https through the optional caddy service with an internal certificate
 # (redirect, exported root, forwarded protocol across both proxies, the certificate's expiry). Usage: scripts/smoke-release.sh <server-version> [<web-version>] (for example 0.1.0 0.1.3).
 # The web version defaults to the newest pyn-web release, pre-releases included, since the two are released independently. Needs docker compose, curl, openssl. Set SMOKE_SKIP_TLS=1 to run only the plain pass.
+# With SMOKE_PYN set to a pyn binary, the plain pass also runs the quickstart (docs/quickstart.md) as two users against the stack.
+# scripts/smoke-release.sh --quickstart [<bin-dir>] runs only the quickstart, against a pyn-server built from this tree (no docker).
 set -euo pipefail
 
 # The first bare-token line under the setup token header; startup log lines may be interleaved in between.
@@ -12,20 +14,30 @@ setup_token_from_log() {
 if [[ ${1:-} == --setup-token-from-log ]]; then setup_token_from_log; exit 0; fi
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-version=${1:-}
-web_version=${2:-}
-semver='^v?[0-9]+\.[0-9]+\.[0-9]+$'
-if [[ ! $version =~ $semver ]] || { [[ -n $web_version ]] && [[ ! $web_version =~ $semver ]]; }; then
-  echo "usage: $0 <server-version> [<web-version>]   (X.Y.Z, without a title suffix; the web version defaults to the newest pyn-web release, pre-releases included)" >&2
-  exit 2
-fi
-version=${version#v}
-web_version=${web_version#v}
+quickstart_only=0
+if [[ ${1:-} == --quickstart ]]; then
+  quickstart_only=1
+  bin_dir=${2:-${CARGO_TARGET_DIR:-$root/target}/debug}
+  for tool in curl openssl awk; do
+    command -v "$tool" >/dev/null || { echo "smoke: $tool is required" >&2; exit 2; }
+  done
+else
+  version=${1:-}
+  web_version=${2:-}
+  semver='^v?[0-9]+\.[0-9]+\.[0-9]+$'
+  if [[ ! $version =~ $semver ]] || { [[ -n $web_version ]] && [[ ! $web_version =~ $semver ]]; }; then
+    echo "usage: $0 <server-version> [<web-version>]   (X.Y.Z, without a title suffix; the web version defaults to the newest pyn-web release, pre-releases included)" >&2
+    echo "       $0 --quickstart [<bin-dir>]   (the quickstart against pyn-server and pyn from <bin-dir>, by default target/debug)" >&2
+    exit 2
+  fi
+  version=${version#v}
+  web_version=${web_version#v}
 
-for tool in docker curl openssl awk; do
-  command -v "$tool" >/dev/null || { echo "smoke: $tool is required" >&2; exit 2; }
-done
-docker compose version >/dev/null 2>&1 || { echo "smoke: docker compose (v2 plugin) is required" >&2; exit 2; }
+  for tool in docker curl openssl awk; do
+    command -v "$tool" >/dev/null || { echo "smoke: $tool is required" >&2; exit 2; }
+  done
+  docker compose version >/dev/null 2>&1 || { echo "smoke: docker compose (v2 plugin) is required" >&2; exit 2; }
+fi
 
 pull_attempts=${SMOKE_PULL_ATTEMPTS:-20}
 pull_wait=${SMOKE_PULL_WAIT:-30}
@@ -35,13 +47,17 @@ work=$(mktemp -d)
 project="pyn-smoke-$$"
 pdir="$work"
 started=0
+server_pid=
 ok=0
 compose() { docker compose -p "$project" --project-directory "$pdir" -f "$pdir/docker-compose.yml" "$@"; }
 
 cleanup() {
   local code=$?
   trap - EXIT
-  if [[ $ok -ne 1 ]]; then
+  if [[ $ok -ne 1 && $quickstart_only -eq 1 ]]; then
+    echo "smoke: FAILED (exit $code); the quickstart's commands no longer do what docs/quickstart.md says" >&2
+    [[ -f $work/server.log ]] && { echo "----- server log -----" >&2; tail -n 100 "$work/server.log" >&2; }
+  elif [[ $ok -ne 1 ]]; then
     echo "smoke: FAILED (exit $code); the release is not necessarily bad, but this needs a look" >&2
     if [[ $started -eq 1 ]]; then
       echo "----- compose ps -----" >&2
@@ -51,6 +67,7 @@ cleanup() {
     fi
   fi
   if [[ $started -eq 1 ]]; then compose down --volumes --remove-orphans >&2 || true; fi
+  if [[ -n $server_pid ]]; then kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; fi
   rm -rf "$work"
   exit "$code"
 }
@@ -66,7 +83,7 @@ latest_web_version() {
   [[ -n $tag ]] || fail "could not find the newest pyn-web release, pre-releases included; pass the web version as the second argument"
   echo "$tag"
 }
-[[ -n $web_version ]] || web_version=$(latest_web_version)
+if [[ $quickstart_only -eq 0 && -z $web_version ]]; then web_version=$(latest_web_version); fi
 
 free_port() {
   local port
@@ -109,19 +126,22 @@ wait_for() { # wait_for NAME URL [curl options...]
   fail "$name did not answer at $url"
 }
 
-# complete_setup SETUP_URL PUBLIC_URL [curl options...]: reads the one-time token from the server log and finishes first-run setup
+# complete_setup SETUP_URL PUBLIC_URL USER REGISTRATION [curl options...]: finishes first-run setup with the one-time token
+# (setup_token when set, else read from the server log) and sets admin_password
 complete_setup() {
-  local setup_url=$1 public=$2 server_log token body code
-  shift 2
+  local setup_url=$1 public=$2 user=$3 registration=$4 server_log token=${setup_token:-} body code
+  shift 4
   local status
   status=$(curl --silent --fail --max-time 10 "$@" "$setup_url") || fail "GET $setup_url failed"
   [[ $status == *'"initialised":false'* ]] || fail "a fresh server should report initialised=false, got: $status"
-  server_log=$(compose logs --no-log-prefix --no-color server 2>&1) || fail "could not read the server log"
-  token=$(setup_token_from_log <<<"$server_log")
+  if [[ -z $token ]]; then
+    server_log=$(compose logs --no-log-prefix --no-color server 2>&1) || fail "could not read the server log"
+    token=$(setup_token_from_log <<<"$server_log")
+  fi
   [[ -n $token ]] || fail "the setup token is not in the server log"
-  step "completing first-run setup"
+  step "completing first-run setup ($user, registration $registration)"
   admin_password=$(openssl rand -hex 16)
-  body=$(printf '{"token":"%s","username":"smoke-admin","password":"%s","registration":"closed","public_url":"%s"}' "$token" "$admin_password" "$public")
+  body=$(printf '{"token":"%s","username":"%s","password":"%s","registration":"%s","public_url":"%s"}' "$token" "$user" "$admin_password" "$registration" "$public")
   code=$(curl --silent --output "$work/setup.out" --write-out '%{http_code}' --max-time 30 "$@" \
     --header 'Content-Type: application/json' --data "$body" "$setup_url") || fail "POST $setup_url failed"
   [[ $code == 201 ]] || fail "POST $setup_url returned $code: $(cat "$work/setup.out")"
@@ -155,8 +175,107 @@ plain_pass() {
   web_url="http://127.0.0.1:$web_port"
   wait_for "server /healthz" "$server_url/healthz"
   wait_for "web app" "$web_url/"
-  complete_setup "$server_url/v1/setup" "$web_url"
+  # The quickstart's administrator, with open registration so its second user can sign up
+  complete_setup "$server_url/v1/setup" "$web_url" ana open
+  if [[ -n ${SMOKE_PYN:-} ]]; then
+    quickstart_pass "$web_url" "$admin_password" "$SMOKE_PYN"
+  else
+    step "SMOKE_PYN is not set: the quickstart pass is skipped"
+  fi
   step "plain HTTP pass OK"
+}
+
+# Writes each ```bash block of the quickstart that follows a `<!-- smoke: USER [fails CODE] -->` line to DIR/N.sh and
+# prints "N USER CODE" for it, CODE being - for a block that must succeed
+quickstart_blocks() { # quickstart_blocks DOC DIR
+  awk -v dir="$2" '
+    /^<!-- smoke: [a-z]+( fails [a-z_]+)? -->$/ { split($0, w, " "); user = w[3]; code = (w[4] == "fails") ? w[5] : "-"; armed = 1; next }
+    armed && /^```bash$/ { n++; file = dir "/" n ".sh"; printf "" > file; inblock = 1; armed = 0; print n, user, code; next }
+    inblock && /^```$/ { inblock = 0; close(file); next }
+    inblock { print > file; next }
+    armed && NF { armed = 0 }
+  ' "$1"
+}
+
+# Runs the marked blocks of docs/quickstart.md in order, each as its user in a clean environment that keeps that user's
+# folder and exported PYN_ variables between blocks. The server address in the page is replaced by URL, and passwords
+# are given on standard input instead of at the prompt.
+quickstart_pass() { # quickstart_pass URL ANA_PASSWORD PYN
+  local url=$1 ana_password=$2 pyn=$3 qs="$work/quickstart" n user code rc out ran=0 refused=0 password
+  local ben_password
+  ben_password=$(openssl rand -hex 16)
+  mkdir -p "$qs/blocks" "$qs/home"
+  quickstart_blocks "$root/docs/quickstart.md" "$qs/blocks" >"$qs/manifest"
+  [[ -s $qs/manifest ]] || fail "no marked blocks in docs/quickstart.md"
+  step "quickstart: $(wc -l <"$qs/manifest") blocks of docs/quickstart.md as ana and ben against $url"
+  while read -r n user code; do
+    case $user in
+      ana) password=$ana_password ;;
+      ben) password=$ben_password ;;
+      *) fail "quickstart block $n: unknown user $user" ;;
+    esac
+    mkdir -p "$qs/state-$user"
+    [[ -f $qs/state-$user/cwd ]] || echo "$qs/home" >"$qs/state-$user/cwd"
+    {
+      echo 'set -eo pipefail'
+      [[ -f $qs/state-$user/env ]] && cat "$qs/state-$user/env"
+      printf 'cd %q
+' "$(cat "$qs/state-$user/cwd")"
+      printf 'pyn() { case ${1:-} in login|register) printf "%%s\n" %q | %q "$@" --password-stdin ;; *) %q "$@" ;; esac; }
+' \
+        "$password" "$pyn" "$pyn"
+      sed "s#http://localhost:8080#$url#g" "$qs/blocks/$n.sh"
+      printf 'pwd >%q
+' "$qs/state-$user/cwd"
+      printf 'export -p | grep "^declare -x PYN_" >%q || true
+' "$qs/state-$user/env"
+    } >"$qs/run-$n.sh"
+    echo "smoke: quickstart block $n ($user):"
+    sed 's/^/smoke:   $ /' "$qs/blocks/$n.sh"
+    rc=0
+    out=$(cd "$qs/home" && env -i PATH="$PATH" HOME="$qs/home" LANG=C.UTF-8 TERM=dumb bash "$qs/run-$n.sh" </dev/null 2>&1) || rc=$?
+    printf '%s\n' "$out" | sed 's/^/smoke:     /'
+    if [[ $code == - ]]; then
+      [[ $rc -eq 0 ]] || fail "quickstart block $n ($user) exited $rc; the page says it succeeds"
+    else
+      [[ $rc -ne 0 ]] || fail "quickstart block $n ($user) succeeded; the page says it is refused with $code"
+      [[ $out == *"$code"* ]] || fail "quickstart block $n ($user) was refused without $code"
+      refused=$((refused + 1))
+    fi
+    ran=$((ran + 1))
+  done <"$qs/manifest"
+  [[ $refused -ge 1 ]] || fail "the quickstart has no refused step marked"
+
+  # Both workspaces end with the same files, and no lock is left
+  local ana_dir ben_dir f locks
+  ana_dir=$(cat "$qs/state-ana/cwd")
+  ben_dir=$(cat "$qs/state-ben/cwd")
+  for f in README.md scripts/player.gd levels/arena.tscn art/hero.png audio/theme.ogg; do
+    [[ -f $ana_dir/$f ]] || fail "quickstart: $f is missing from ana's workspace"
+    cmp -s "$ana_dir/$f" "$ben_dir/$f" || fail "quickstart: $f differs between ana's and ben's workspaces after the last pull"
+  done
+  locks=$(cd "$ana_dir" && env -i PATH="$PATH" HOME="$qs/home" "$pyn" --server "$url" locks --json | tr -d ' \n')
+  [[ $locks == *'"locks":[]'* ]] || fail "quickstart: locks are left at the end: $locks"
+  step "quickstart pass OK: $ran blocks, $refused refused as documented"
+}
+
+quickstart_local() {
+  local addr
+  [[ -x $bin_dir/pyn-server && -x $bin_dir/pyn ]] || fail "no pyn-server and pyn in $bin_dir; run cargo build -p pyn-server -p pyn-cli first"
+  setup_token=$(openssl rand -hex 16)
+  step "starting $bin_dir/pyn-server (in-memory)"
+  env -i PATH="$PATH" HOME="$work" PYN_ADDR=127.0.0.1:0 PYN_SETUP_TOKEN="$setup_token" "$bin_dir/pyn-server" >"$work/server.log" 2>&1 &
+  server_pid=$!
+  for _ in $(seq 1 "$ready_attempts"); do
+    addr=$(sed -n 's/.*listening on \([0-9.]*:[0-9]*\).*/\1/p' "$work/server.log" | head -n 1)
+    [[ -n $addr ]] && break
+    kill -0 "$server_pid" 2>/dev/null || fail "pyn-server exited"
+    sleep 1
+  done
+  [[ -n $addr ]] || fail "pyn-server did not report its address"
+  wait_for "server /healthz" "http://$addr/healthz"
+  complete_setup "http://$addr/v1/setup" "http://$addr" ana open
+  quickstart_pass "http://$addr" "$admin_password" "$bin_dir/pyn"
 }
 
 # Warns loudly, on stderr and as a workflow annotation, when the certificate has less life left than a healthy renewal leaves
@@ -222,13 +341,13 @@ tls_pass() {
   step "fetched the internal root certificate from the container"
 
   wait_for "web app over https" "$https_url/" --cacert "$root_crt"
-  # The redirect omits the port by design (docs/deployment.md), so only the scheme, host and status are compared
+  # The redirect omits the port by design (docs/deployment/https.md), so only the scheme, host and status are compared
   redirect=$(curl --silent --output /dev/null --write-out '%{http_code} %{redirect_url}' --max-time 10 "$web_url/some/route") || fail "http request failed"
   [[ $redirect == "308 https://127.0.0.1/some/route" ]] || fail "http should redirect with 308 to https, got: $redirect"
   step "http redirects to https (308)"
   curl --silent --fail --max-time 10 --cacert "$root_crt" "$https_url/healthz" >/dev/null || fail "the server's /healthz through caddy and the web container over https failed"
 
-  complete_setup "$https_url/v1/setup" "http://127.0.0.1:$tls_port" --cacert "$root_crt"
+  complete_setup "$https_url/v1/setup" "http://127.0.0.1:$tls_port" smoke-admin closed --cacert "$root_crt"
   cookie_file="$pdir/signin.headers"
   curl --silent --fail --max-time 10 --cacert "$root_crt" --dump-header "$cookie_file" --output /dev/null \
     --header 'Content-Type: application/json' --data "{\"username\":\"smoke-admin\",\"password\":\"$admin_password\"}" \
@@ -242,6 +361,13 @@ tls_pass() {
   check_expiry "$cert_file"
   step "TLS pass OK"
 }
+
+if [[ $quickstart_only -eq 1 ]]; then
+  quickstart_local
+  ok=1
+  step "OK: the quickstart's commands do what docs/quickstart.md says"
+  exit 0
+fi
 
 plain_pass
 if [[ ${SMOKE_SKIP_TLS:-} != 1 ]]; then tls_pass; fi

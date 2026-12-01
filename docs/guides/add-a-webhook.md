@@ -29,7 +29,7 @@ Goal: the server POSTs signed events (here the lock events) to a receiver you ru
    Leave out `--event` to receive every type; the types are listed in [event types](../concepts/events.md#event-types).
 
 2. Give the secret to the receiver. It verifies each request's `Pyn-Signature` with it, rejects old timestamps and drops
-   repeated `Pyn-Delivery` ids; [receiving events](../concepts/events.md#receiving-events) has the steps and a sample.
+   repeated `Pyn-Delivery` ids; [receiving events](../concepts/events/receiving.md#receiving-events) has the steps and a sample.
 
 3. Check the subscription:
 
@@ -69,5 +69,5 @@ pyn admin webhook retire <id> <secret id>  # once the receiver uses the new one
 
 - [Webhooks](../concepts/webhooks.md): subscriptions, [URL rules](../concepts/webhooks.md#url-rules),
   [secrets](../concepts/webhooks.md#secrets) and [delivery](../concepts/webhooks.md#delivery).
-- [Events](../concepts/events.md): the envelope and every event type, including the [lock events](../concepts/events.md#lock-events).
+- [Events](../concepts/events.md): the envelope and every event type, including the [lock events](../concepts/events/locks.md#lock-events).
 - [Configuration](../configuration.md): the `PYN_WEBHOOKS_*` settings.

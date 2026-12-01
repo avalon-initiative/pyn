@@ -171,7 +171,7 @@ never an enclosing array:
 ```
 
 `type` is `lock.acquired`, `lock.released`, `lock.expiring`, `lock.expired` or `lock.forced`, the event types of
-[lock events](concepts/events.md#lock-events); a type a later version adds is skipped by this version. `expires_at` is when
+[lock events](concepts/events/locks.md#lock-events); a type a later version adds is skipped by this version. `expires_at` is when
 the lease ends (`lock.acquired`, and `lock.expiring`, the warning that it ends soon unless renewed) or ended (`lock.expired`),
 and null otherwise. `renewable_until` is set only on `lock.expiring`: the latest a renewal can move the lease to under the
 policy's [lease cap](concepts/pyn-toml.md#lease-cap), equal to `expires_at` when renewing can no longer help; it is null when

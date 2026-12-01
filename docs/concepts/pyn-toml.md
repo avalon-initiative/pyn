@@ -215,11 +215,13 @@ log as `mode_converted`, and the change itself as `policy_changed`. Storage is u
   [merge](merging.md#exclusive-paths) reports the path as a conflict that blocks only itself). To keep a stranded
   version, take the lock and check it in as the new head.
 
-**Preview.** `pyn policy preview <file>` (`POST /v1/repos/{owner}/{name}/policy/preview`, needs `edit_policy`) reports which paths
-would change mode in each direction, which live locks would be released and which branch versions would be stranded
+**Preview.** `POST /v1/repos/{owner}/{name}/policy/preview` (needs `edit_policy`) reports, without applying anything, which paths
+would change mode in each direction, which live locks would be released, which branch versions would be stranded
 (`stranded`, the same entries the change itself returns, without the conversion revision) and which paths have a `lockable`/mode disagreement under the proposed policy
 (`disagreements`: `path` and `kind`, `lockable_shared` or `exclusive_not_lockable`, read from the `.gitattributes` files at the
-default branch tip; advisory, see [Git LFS](lfs.md)), without applying anything. The
+default branch tip; advisory, see [Git LFS](lfs.md)). `pyn policy preview <file>` calls it and prints the mode changes as a
+`CHANGE PATH` table, the locks it would release and the stranded versions; it does not print the disagreements, which are
+only in the API response. In a git work tree, `pyn policy lint` lists the same two kinds from the local files. The
 conversion rules are decision #195.
 
 ## Stranded versions

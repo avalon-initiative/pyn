@@ -11,7 +11,7 @@ password. It is opt-in: with no provider configured nothing changes, no route be
 The provider is only ever a way to prove who someone is. What they may do is decided by the same
 [accounts, roles and permissions](access.md) as for any account, and a session opened through the provider is the same
 web session as a password sign-in (cookie, CSRF token, expiry). Personal access tokens work as they do for
-every account, and the command line keeps using them (and `pyn login`); [SSH keys](access.md#ssh-keys) can be linked but do not sign anyone in yet.
+every account, and the command line keeps using them (and `pyn login`); [SSH keys](access/sign-in.md#ssh-keys) can be linked but do not sign anyone in yet.
 
 ## Configuring a provider
 
@@ -65,7 +65,7 @@ An account is linked to the provider's **issuer and subject**, which never chang
   used: the server appends `-2` to `-5`, then random hex. With the option off the sign-in ends with
   `external_account_not_linked`. Creating accounts through the provider is independent of `PYN_REGISTRATION`, so a server
   with closed registration can still onboard its provider's people, and
-  [sign-up protection](access.md#protecting-open-registration) (email verification, approval) does not apply: the
+  [sign-up protection](access/joining.md#protecting-open-registration) (email verification, approval) does not apply: the
   operator trusts the provider.
 - **Email addresses never link an account.** A matching address, verified or not, does not give access to an existing
   account. The provider's address is stored on a new account only when the provider says it verified it
@@ -78,7 +78,7 @@ An account is linked to the provider's **issuer and subject**, which never chang
   way into an account cannot be removed: with no password and no other link the answer is `409 last_sign_in_method`.
 - **Disabled accounts** cannot sign in through the provider, and disabling an account ends its sessions as always.
 
-Linked identities and provider-created accounts are written to the [server audit log](access.md#protecting-open-registration)
+Linked identities and provider-created accounts are written to the [server audit log](access/joining.md#protecting-open-registration)
 as `external_account_created` (actor: the new account), `external_identity_linked` and `external_identity_unlinked`.
 Sign-ins themselves are not recorded, like password sign-ins.
 
