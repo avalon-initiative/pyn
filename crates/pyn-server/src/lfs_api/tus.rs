@@ -7,8 +7,8 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use pyn_core::{PynError, TusError, TusStatus};
 
-use super::{LfsError, check_oid, repo_name, request_origin, with_bearer};
-use crate::caller::LfsCaller;
+use super::{LfsError, check_oid, repo_name, request_origin};
+use crate::caller::{LfsCaller, with_bearer};
 use crate::{AppState, MAX_OBJECT_BYTES, upload};
 
 const TUS_VERSION: &str = "1.0.0";

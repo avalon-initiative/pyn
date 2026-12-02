@@ -6,8 +6,11 @@ use std::collections::HashMap;
 use axum::extract::{FromRequestParts, Path};
 use std::net::IpAddr;
 
+use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, Method};
+use axum::http::{HeaderMap, HeaderValue, Method};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use pyn_core::repositories::OpenRepo;
 use pyn_core::{
     AccessMode, Credential, GrantLevel, GrantNeed, Identity, Principal, PynError,
@@ -73,10 +76,7 @@ fn req<'a>(parts: &'a Parts, state: &AppState) -> Req<'a> {
 }
 
 pub(crate) fn bearer_token(headers: &HeaderMap) -> Option<&str> {
-    let value = headers
-        .get(axum::http::header::AUTHORIZATION)?
-        .to_str()
-        .ok()?;
+    let value = headers.get(AUTHORIZATION)?.to_str().ok()?;
     let (scheme, token) = value.split_once(' ')?;
     scheme
         .eq_ignore_ascii_case("bearer")
@@ -260,13 +260,27 @@ fn sends_credential(state: &AppState, headers: &HeaderMap) -> bool {
     bearer_token(headers).is_some() || dev || session_api::session_cookie(headers).is_some()
 }
 
-/// git-lfs sends its token as the Basic password.
-fn sends_basic(headers: &HeaderMap) -> bool {
-    headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split_once(' '))
-        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("basic"))
+/// The password of a Basic header, which is where git-lfs puts its token. None unless it decodes to a non-empty one.
+fn basic_password(headers: &HeaderMap) -> Option<String> {
+    let value = headers.get(AUTHORIZATION)?.to_str().ok()?;
+    let (scheme, encoded) = value.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("basic") {
+        return None;
+    }
+    let raw = String::from_utf8(STANDARD.decode(encoded.trim()).ok()?).ok()?;
+    let (_, password) = raw.split_once(':')?;
+    (!password.is_empty()).then(|| password.to_string())
+}
+
+/// The headers of an LFS request with a Basic token rewritten as the Bearer one the rest of the server reads.
+pub(crate) fn with_bearer(headers: &HeaderMap) -> HeaderMap {
+    let mut out = headers.clone();
+    let value = basic_password(headers)
+        .and_then(|token| HeaderValue::from_str(&format!("Bearer {token}")).ok());
+    if let Some(value) = value {
+        out.insert(AUTHORIZATION, value);
+    }
+    out
 }
 
 /// Applies the access mode to a route declared `reach`. On a private server a signed-out caller is refused: a
@@ -284,7 +298,9 @@ pub(crate) async fn admit(
     }
     let signed_in = match reach {
         Reach::Public => identify_optional(state, req, true).await?.is_some(),
-        Reach::PublicLfsRead(_) => sends_credential(state, headers) || sends_basic(headers),
+        Reach::PublicLfsRead(_) => {
+            sends_credential(state, headers) || basic_password(headers).is_some()
+        }
         _ => sends_credential(state, headers),
     };
     if signed_in {
@@ -700,6 +716,10 @@ impl LfsCaller {
             return Err(ApiError(PynError::Storage(
                 "authorize_reader on a route not declared public_lfs_read".into(),
             )));
+        }
+        // A credential that is sent must be valid: one that does not parse never falls back to anonymous.
+        if headers.contains_key(AUTHORIZATION) && bearer_token(headers).is_none() {
+            return Err(PynError::Unauthenticated("unreadable credentials".into()).into());
         }
         let identity = identify_optional(&self.state, self.req(headers), true).await?;
         let (repo, principal) = open_visible(&self.state, identity.as_ref(), owner, name).await?;
