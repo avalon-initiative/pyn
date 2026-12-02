@@ -20,6 +20,10 @@ struct World {
 }
 
 fn world() -> World {
+    world_on(Arc::new(MemoryMetadataStore::new()))
+}
+
+fn world_on(meta: Arc<dyn pyn_core::MetadataStore>) -> World {
     let clock = Arc::new(ManualClock::new(
         Utc.with_ymd_and_hms(2026, 10, 8, 9, 0, 0).unwrap(),
     ));
@@ -38,7 +42,7 @@ fn world() -> World {
         .with_audit(audit.clone()),
     );
     let repos = Repositories::new(
-        Arc::new(MemoryMetadataStore::new()),
+        meta,
         Arc::new(MemoryObjectStore::new()),
         audit.clone(),
         access.clone(),
@@ -968,4 +972,29 @@ async fn a_token_reads_public_repositories_it_does_not_cover_but_never_writes_to
     assert_eq!(held(&selected, "lobby").await, [Permission::Read].into());
     assert_eq!(held(&public, "game").await, [Permission::Read].into());
     assert_eq!(held(&public, "lobby").await, [Permission::Read].into());
+}
+
+#[tokio::test]
+async fn listing_and_activity_read_only_the_callers_repositories() {
+    let counting = pyn_core::contract::CountingStore::new(Arc::new(MemoryMetadataStore::new()));
+    let w = world_on(counting.clone());
+    let (alice, bob) = (session("alice"), session("bob"));
+    for name in ["one", "two"] {
+        w.repos
+            .create(&alice, &user("alice"), name, None, None)
+            .await
+            .unwrap();
+    }
+    for name in ["x", "y", "z"] {
+        w.repos
+            .create(&bob, &user("bob"), name, None, None)
+            .await
+            .unwrap();
+    }
+    counting.take_full_scans();
+    let (mine, _) = w.repos.list(&alice, None, None, 200).await.unwrap();
+    assert_eq!(mine.len(), 2);
+    let query = pyn_core::ActivityQuery::default();
+    w.repos.activity(&alice, &query).await.unwrap();
+    assert_eq!(counting.take_full_scans(), 0, "no scan of every repository");
 }

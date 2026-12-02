@@ -12,6 +12,7 @@ use crate::{MetadataStore, ObjectId, RepoId, RepoPath, RepoRecord, RepoUpdate, U
 pub struct CountingStore {
     inner: Store,
     calls: AtomicUsize,
+    scans: AtomicUsize,
 }
 
 impl CountingStore {
@@ -19,11 +20,17 @@ impl CountingStore {
         Arc::new(Self {
             inner,
             calls: AtomicUsize::new(0),
+            scans: AtomicUsize::new(0),
         })
     }
 
     fn count(&self) {
         self.calls.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The unfiltered `list_repos` calls since the last reading.
+    pub fn take_full_scans(&self) -> usize {
+        self.scans.swap(0, Ordering::Relaxed)
     }
 
     /// The calls since the last reading.
@@ -825,6 +832,9 @@ impl MetadataStore for CountingStore {
 
     async fn list_repos(&self, owner: Option<&UserId>) -> crate::Result<Vec<RepoRecord>> {
         self.count();
+        if owner.is_none() {
+            self.scans.fetch_add(1, Ordering::Relaxed);
+        }
         self.inner.list_repos(owner).await
     }
 
