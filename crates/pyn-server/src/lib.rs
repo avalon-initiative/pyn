@@ -882,6 +882,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::AlreadyInvited { .. }
         | PynError::TeamExists { .. }
         | PynError::LastOrgOwner(_)
+        | PynError::LastAdmin(_)
         | PynError::LastServerAdmin
         | PynError::NameReserved(_)
         | PynError::AccountNotDisabled(_)

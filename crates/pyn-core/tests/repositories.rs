@@ -24,6 +24,7 @@ fn world() -> World {
         Utc.with_ymd_and_hms(2026, 10, 8, 9, 0, 0).unwrap(),
     ));
     let audit = Arc::new(MemoryAuditStore::new());
+    let meta = Arc::new(MemoryMetadataStore::new());
     let access = Arc::new(
         AccessService::new(
             Arc::new(MemoryAccessStore::new()),
@@ -35,10 +36,11 @@ fn world() -> World {
             require_email_verification: false,
             ..AccessConfig::default()
         })
+        .with_registry(meta.clone())
         .with_audit(audit.clone()),
     );
     let repos = Repositories::new(
-        Arc::new(MemoryMetadataStore::new()),
+        meta,
         Arc::new(MemoryObjectStore::new()),
         audit.clone(),
         access.clone(),
@@ -968,4 +970,33 @@ async fn a_token_reads_public_repositories_it_does_not_cover_but_never_writes_to
     assert_eq!(held(&selected, "lobby").await, [Permission::Read].into());
     assert_eq!(held(&public, "game").await, [Permission::Read].into());
     assert_eq!(held(&public, "lobby").await, [Permission::Read].into());
+}
+
+#[tokio::test]
+async fn the_owner_of_a_personal_repository_cannot_lose_admin() {
+    let w = world();
+    let alice = session("alice");
+    let rec = w
+        .repos
+        .create(&alice, &user("alice"), "game", None, None)
+        .await
+        .unwrap();
+    let root = w.access.principal_in(&rec.id, &alice).await.unwrap();
+    let err = w
+        .access
+        .set_user_role(&root, &rec.id, &user("alice"), Role::Writer)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::LastAdmin(_)), "{err}");
+    assert_eq!(
+        w.access
+            .effective_role(&rec.id, &user("alice"))
+            .await
+            .unwrap(),
+        Some(Role::Admin)
+    );
+    w.access
+        .set_user_role(&root, &rec.id, &user("alice"), Role::Admin)
+        .await
+        .unwrap();
 }

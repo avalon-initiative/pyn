@@ -58,6 +58,9 @@ What someone may do in a repository is decided by one function in the server: th
 3. Owning the organization that owns the repository: `admin`.
 4. The repository's [base role](#base-role), for any member of the organization that owns it.
 
+The account that owns a personal repository always holds `admin` on it, whatever its stored role (so a repository cannot
+be left without anyone to manage it); setting a lesser role on the owner is `409 last_admin`.
+
 A token or session then narrows the result, and reading a [public repository](../repositories.md#visibility) needs no role at
 all. Every lookup (the repository's `me`, the repository list, token creation, role checks) uses this one function. Being a
 plain organization member grants nothing by itself unless the repository has a base role; a direct grant on an

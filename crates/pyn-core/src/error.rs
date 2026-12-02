@@ -413,6 +413,8 @@ pub enum PynError {
     OrgMemberNotFound { org: String, user: String },
     #[error("{0} must keep at least one owner")]
     LastOrgOwner(String),
+    #[error("{0} is the owner of this repository and keeps the admin role")]
+    LastAdmin(String),
     #[error("{org} has no team {team}")]
     TeamNotFound { org: String, team: String },
     #[error("{org} already has a team with the slug {team}")]
@@ -660,6 +662,7 @@ impl PynError {
             Self::OrgInvitationNotFound { .. } => "org_invitation_not_found",
             Self::OrgMemberNotFound { .. } => "org_member_not_found",
             Self::LastOrgOwner(_) => "last_org_owner",
+            Self::LastAdmin(_) => "last_admin",
             Self::TeamNotFound { .. } => "team_not_found",
             Self::TeamExists { .. } => "team_exists",
             Self::TeamMemberNotFound { .. } => "team_member_not_found",
