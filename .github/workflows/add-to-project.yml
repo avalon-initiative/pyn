@@ -11,6 +11,6 @@ permissions: {}
 
 jobs:
   call:
-    uses: avalon-initiative/.github/.github/workflows/add-to-project.yml@main
+    uses: avalon-initiative/.github/.github/workflows/add-to-project.yml@caaad5b81328328425b06a079019f163d683d264 # main
     secrets:
       PROJECT_TOKEN: ${{ secrets.PROJECT_TOKEN }}
