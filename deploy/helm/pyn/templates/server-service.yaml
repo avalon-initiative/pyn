@@ -1,0 +1,37 @@
+{{- if eq .Values.mode "router" }}
+{{- $sel := dict "root" . "component" "server" }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "pyn.serverService" . }}
+  labels:
+    {{- include "pyn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+    pyn.io/active-slot: {{ .Values.activeSlot }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: {{ .Values.server.service.port }}
+      targetPort: http
+  selector: {{ include "pyn.routerSelector" $sel | nindent 4 }}
+{{- else }}
+{{- $sel := dict "root" . "component" "server" }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "pyn.serverService" . }}
+  labels:
+    {{- include "pyn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+  {{- with .Values.server.service.annotations }}
+  annotations: {{ toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: {{ .Values.server.service.port }}
+      targetPort: http
+  selector: {{ include "pyn.selectorLabels" $sel | nindent 4 }}
+{{- end }}

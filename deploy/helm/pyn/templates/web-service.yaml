@@ -1,0 +1,27 @@
+{{- if .Values.web.enabled }}
+{{- $sel := dict "root" . "component" "web" }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "pyn.webService" . }}
+  labels:
+    {{- include "pyn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: web
+    {{- if eq .Values.mode "router" }}
+    pyn.io/active-slot: {{ .Values.activeSlot }}
+    {{- end }}
+  {{- with .Values.web.service.annotations }}
+  annotations: {{ toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: {{ .Values.web.service.port }}
+      targetPort: http
+  {{- if eq .Values.mode "router" }}
+  selector: {{ include "pyn.routerSelector" $sel | nindent 4 }}
+  {{- else }}
+  selector: {{ include "pyn.selectorLabels" $sel | nindent 4 }}
+  {{- end }}
+{{- end }}

@@ -93,6 +93,11 @@ release() {
   # The published OpenAPI document embeds the workspace version.
   make openapi
   git add Cargo.toml Cargo.lock crates/*/Cargo.toml docs/generated/openapi.json
+  # The Helm chart follows the release: its version and the server image tag it deploys.
+  if [ -f deploy/helm/pyn/Chart.yaml ]; then
+    sed -i -e "s/^version: .*/version: $ver/" -e "s/^appVersion: .*/appVersion: v$ver/" deploy/helm/pyn/Chart.yaml
+    git add deploy/helm/pyn/Chart.yaml
+  fi
   local subject="[RELEASE] - $tag"
   git commit --quiet -m "$subject"
 

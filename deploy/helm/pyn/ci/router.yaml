@@ -1,0 +1,10 @@
+# Release pyn: the stable Services and the Ingress.
+mode: router
+activeSlot: green
+ingress:
+  enabled: true
+  className: traefik
+  host: pyn.example.com
+  tls:
+    - secretName: pyn-tls
+      hosts: [pyn.example.com]

@@ -69,6 +69,7 @@
         - deployment/https.md
         - deployment/operations.md
         - deployment/native.md
+        - deployment/kubernetes.md
         - deployment/several-copies.md
         - deployment/backups.md
         - deployment/recovery.md

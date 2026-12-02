@@ -1,0 +1,248 @@
+# PYN server and web app. PostgreSQL and the S3 object store run outside the chart.
+# Every secret is referenced by Secret name and key; the chart never renders a secret value.
+# Reference: docs/deployment/kubernetes.md
+
+# standalone: one release with everything (the default).
+# slot: workloads only, for blue/green; set `slot` as well. Two slot releases run side by side.
+# router: the stable Services and the Ingress only, pointing at `activeSlot`. Exactly one router release per install.
+mode: standalone
+
+# blue or green. Names the workloads, labels pods `pyn.io/slot` and sets PYN_DEPLOY_SLOT. Required in mode slot.
+slot: ""
+
+# Router mode only: the slot the stable Services select. The swap is a helm upgrade that changes this one value.
+activeSlot: blue
+
+# Value of PYN_INSTANCES (the number of server copies sharing the database). 0 derives it from the replicas
+# (the autoscaler's maxReplicas when it is on), and at least 2 in a slot; PYN_INSTANCES is set only above 1.
+instances: 0
+
+nameOverride: ""
+revisionHistoryLimit: 5
+imagePullSecrets: []
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+# soft, hard or "": pod anti-affinity by node between pods of the same workload.
+podAntiAffinity: soft
+
+topologySpread:
+  enabled: true
+  maxSkew: 1
+  topologyKey: topology.kubernetes.io/zone
+  whenUnsatisfiable: ScheduleAnyway
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+# Settings shared by the server and, where noted, the web app.
+config:
+  # The address people use, https://host: cookies, links and sign-in origin checks. Empty derives it from ingress.host.
+  publicUrl: ""
+  # Extra origins (scheme://host[:port]) allowed to sign in, for example the host of a separate ingress.api.host.
+  allowedOrigins: []
+  # Behind an ingress and the web container the client is the third hop from the server: two proxies append to X-Forwarded-For.
+  trustForwardedFor: true
+  trustedProxies: 2
+  logFormat: json
+
+# PostgreSQL connection URL, read from a Secret key (PYN_DATABASE_URL).
+database:
+  url:
+    existingSecret: pyn-database
+    key: url
+
+# PYN_SECRET_KEY: 64 hex characters, `openssl rand -hex 32`. The same in every copy and both slots.
+secretKey:
+  existingSecret: pyn-secret-key
+  key: secret-key
+
+# Optional PYN_SETUP_TOKEN (16 characters or more) for first-run setup. Empty: each copy generates its own.
+setupToken:
+  existingSecret: ""
+  key: setup-token
+
+objectStore:
+  # s3 or filesystem. filesystem mounts an existing claim at /data: one copy, or a ReadWriteMany claim.
+  type: s3
+  s3:
+    # Placeholders: set the real endpoint and bucket.
+    endpoint: https://s3.example.com
+    region: us-east-1
+    bucket: pyn
+    # true for MinIO, RustFS and other servers that cannot resolve <bucket>.<host>.
+    pathStyle: false
+    # Optional key prefix, so one bucket can hold several installations.
+    prefix: ""
+    accessKeyId:
+      existingSecret: pyn-s3
+      key: access-key-id
+    secretAccessKey:
+      existingSecret: pyn-s3
+      key: secret-access-key
+  filesystem:
+    existingClaim: ""
+
+smtp:
+  enabled: false
+  host: ""
+  port: 587
+  from: ""
+  # starttls, tls or none.
+  tls: starttls
+  # Set user.existingSecret for SMTP AUTH; the user and password are then both required.
+  user:
+    existingSecret: ""
+    key: smtp-user
+  password:
+    existingSecret: ""
+    key: smtp-password
+
+# Declarative bootstrap file (first administrator, setup choices, service credentials).
+# Pending: the server has no setting for it yet, so nothing below is rendered. When it exists, a Secret holding the
+# file will be mounted read-only and its path passed in the setting:
+# bootstrap:
+#   enabled: false
+#   existingSecret: pyn-bootstrap
+#   key: bootstrap.toml
+#   mountPath: /etc/pyn/bootstrap
+
+server:
+  image:
+    repository: ghcr.io/avalon-initiative/pyn-core
+    # Empty uses the chart's appVersion.
+    tag: ""
+    pullPolicy: IfNotPresent
+  replicas: 2
+  # The image sets PYN_DATA_DIR=/data, which the server refuses together with a bucket. While that stays so, start
+  # through `env -u PYN_DATA_DIR`; ignored with objectStore.type filesystem.
+  unsetDataDir: true
+  # Seconds between SIGTERM and closing the listener (readiness answers 503 draining meanwhile), then the time running
+  # requests get to finish. Set the delay above the ingress's detection time.
+  shutdown:
+    drainDelaySecs: 20
+    graceSecs: 30
+  # 0 derives drainDelaySecs + graceSecs + 15. An explicit value must be above drainDelaySecs + graceSecs.
+  terminationGracePeriodSeconds: 0
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  service:
+    port: 7878
+    annotations: {}
+  # Writable scratch at /tmp (also the S3 upload spool: PYN_S3_SPOOL_DIR defaults there). Size it for the largest object.
+  tmpSizeLimit: 2Gi
+  probes:
+    startup:
+      periodSeconds: 5
+      failureThreshold: 60
+    liveness:
+      periodSeconds: 10
+      failureThreshold: 3
+    readiness:
+      periodSeconds: 5
+      failureThreshold: 2
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+  # The image runs as uid 10001 (user pyn) and writes only to /data and /tmp.
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: [ALL]
+  # With a minAvailable, that wins over maxUnavailable.
+  pdb:
+    enabled: true
+    maxUnavailable: 1
+    minAvailable: 0
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
+    targetMemoryUtilizationPercentage: null
+    behavior: {}
+  # Other PYN_* settings as plain values (docs/configuration.md), and full env entries (valueFrom allowed).
+  env: {}
+  extraEnv: []
+
+web:
+  enabled: true
+  image:
+    repository: ghcr.io/avalon-initiative/pyn-web
+    # Released apart from the server; pick the tag you run.
+    tag: v0.3.3
+    pullPolicy: IfNotPresent
+  replicas: 2
+  # Empty points at this release's server Service. One address, no path.
+  apiUrl: ""
+  # true when a TLS-terminating proxy (the ingress) sets X-Forwarded-Proto and -Host.
+  behindProxy: true
+  fontSet: default
+  support: true
+  env: {}
+  service:
+    port: 8080
+    annotations: {}
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+  # The image runs as uid 101 and writes to /tmp and /etc/nginx/conf.d.
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 101
+    runAsGroup: 101
+    fsGroup: 101
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: [ALL]
+  pdb:
+    enabled: true
+    maxUnavailable: 1
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 4
+    targetCPUUtilizationPercentage: 70
+
+# Rendered in standalone and router mode, never in slot mode. Routes everything to the web app, which proxies /v1,
+# /openapi.json, /healthz and /readyz to the server (to the server Service without web.enabled).
+ingress:
+  enabled: false
+  className: ""
+  host: ""
+  annotations: {}
+  # [{secretName: pyn-tls, hosts: [pyn.example.com]}]
+  tls: []
+  # Optional direct routes to the server, skipping the web hop. host serves the API on its own host name (add that
+  # origin to config.allowedOrigins); paths are prefixes on the main host, for example [/v1]. With direct paths the
+  # client address has one hop fewer: revisit config.trustedProxies.
+  api:
+    enabled: false
+    host: ""
+    paths: []
