@@ -12,10 +12,10 @@
 
 use std::sync::Arc;
 
-use pyn_core::ObjectStore;
+use pyn_core::ObjectBackend;
 use pyn_fs::FsObjectStore;
 
-async fn fs() -> (Arc<dyn ObjectStore>, tempfile::TempDir) {
+async fn fs() -> (Arc<dyn ObjectBackend>, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let store = FsObjectStore::open(dir.path().join("objects"))
         .await

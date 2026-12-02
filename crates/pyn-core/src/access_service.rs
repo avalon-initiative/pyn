@@ -70,6 +70,7 @@ pub const SERVER_AUDIT_ID: &str = "@server";
 mod access_sessions;
 mod announcements;
 mod base_role;
+mod bootstrap;
 mod deletion;
 mod external;
 mod freeze;
@@ -94,6 +95,10 @@ mod two_factor;
 mod watches;
 mod webhooks;
 
+pub use bootstrap::{
+    BOOTSTRAP_ACTOR, Bootstrap, BootstrapAdministrator, BootstrapCredential, BootstrapReport,
+    BootstrapServer, PasswordSource, Sensitive,
+};
 pub use deletion::ACCOUNT_DELETION_ACTOR;
 pub use external::{ExternalSignIn, OidcBegin, OidcFinish, OidcStart};
 pub use freeze::OwnerFreezeState;
@@ -561,8 +566,10 @@ pub trait AccessStore: Send + Sync {
         now: DateTime<Utc>,
     ) -> Result<()>;
 
-    /// The object ids of every account and organization avatar, each once and in no promised order.
-    fn avatar_objects(&self) -> futures_util::stream::BoxStream<'_, Result<pyn_object::ObjectId>>;
+    /// Every account and organization avatar as its account id and object id, each once and in no promised order.
+    fn avatar_objects(
+        &self,
+    ) -> futures_util::stream::BoxStream<'_, Result<(AccountId, pyn_object::ObjectId)>>;
 
     /// Active user accounts ordered by name, strictly after `after`, whose name or visible display name contains
     /// `query` (lowercase, case-insensitive); none with a pending deletion. A hidden display name never matches.
@@ -2653,11 +2660,11 @@ impl AccessService {
 
         let user = UserId::new(account::normalize_name(username));
         let verified = match self.store.password_hash(&user).await? {
-            Some(hash) => self.passwords.verify(password, &hash).await,
+            Some(hash) => self.passwords.verify(password, &hash).await?,
             None => {
                 self.passwords
                     .verify(password, &self.dummy_hash().await)
-                    .await;
+                    .await?;
                 false
             }
         };
@@ -3320,7 +3327,7 @@ impl AccessService {
         self.count_limited(&key, self.config.limits.sign_in_per_account, SIGN_IN_WINDOW)
             .await?;
         let ok = match current {
-            Some(current) => self.passwords.verify(current, hash).await,
+            Some(current) => self.passwords.verify(current, hash).await?,
             None => false,
         };
         if !ok {

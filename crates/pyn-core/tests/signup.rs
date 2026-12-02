@@ -27,7 +27,7 @@ impl PasswordWorker for CountingPasswords {
         InlinePasswords.hash(password).await
     }
 
-    async fn verify(&self, password: &str, hash: &str) -> bool {
+    async fn verify(&self, password: &str, hash: &str) -> pyn_core::Result<bool> {
         self.verifies.fetch_add(1, Ordering::SeqCst);
         InlinePasswords.verify(password, hash).await
     }

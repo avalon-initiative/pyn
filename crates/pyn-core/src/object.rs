@@ -96,6 +96,20 @@ pub struct StoredKey {
 }
 
 impl StoredKey {
+    pub fn object(id: ObjectId) -> Self {
+        Self {
+            id,
+            kind: StoredKind::Object,
+        }
+    }
+
+    pub fn manifest(id: ObjectId) -> Self {
+        Self {
+            id,
+            kind: StoredKind::Manifest,
+        }
+    }
+
     /// The key's sortable name: the id's hex, plus `.cm` for a manifest.
     pub fn name(&self) -> String {
         match self.kind {

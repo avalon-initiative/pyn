@@ -5,6 +5,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use chrono::{DateTime, Duration, SubsecRound, Utc};
+use pyn_object::ObjectId;
 use tokio::io::{AsyncRead, ReadBuf};
 
 use super::RepoService;
@@ -12,6 +13,7 @@ use super::uploads::remove_unrecorded;
 use crate::chunking::ChainReader;
 use crate::error::{PynError, Result};
 use crate::object::{Keying, ObjectReader, ObjectStore};
+use crate::object_space::Area;
 use crate::store::MetadataStore;
 use crate::types::{LfsObject, TusCancel, TusClaim, TusSession, UserId};
 use std::sync::Arc;
@@ -79,21 +81,33 @@ impl AsyncRead for Lenient {
     }
 }
 
-/// Drops every upload that lapsed, in any repository, and removes the pieces it stored. Returns how many.
-pub async fn sweep_tus_sessions(
+/// Removes the parts a lapsed or abandoned upload stored in `store`, its repository's LFS space.
+pub(crate) async fn drop_session_parts(
     meta: &Arc<dyn MetadataStore>,
-    objects: &Arc<dyn ObjectStore>,
-    now: DateTime<Utc>,
-) -> Result<usize> {
-    let lapsed = meta.tus_take_expired(now).await?;
-    let n = lapsed.len();
-    for s in lapsed {
-        remove_unrecorded(meta, objects, s.created).await;
-    }
-    Ok(n)
+    store: &Arc<dyn ObjectStore>,
+    session: TusSession,
+) {
+    remove_unrecorded(meta, &session.repo, Area::Lfs, store, session.created).await;
 }
 
 impl RepoService {
+    async fn drop_parts(&self, ids: Vec<ObjectId>) {
+        remove_unrecorded(&self.meta, &self.repo, Area::Lfs, &self.lfs, ids).await;
+    }
+
+    /// Drops this repository's uploads that lapsed and the parts they stored; returns how many.
+    pub async fn sweep_lapsed_uploads(&self) -> Result<usize> {
+        let lapsed = self
+            .meta
+            .tus_take_expired(Some(&self.repo), self.clock.now())
+            .await?;
+        let n = lapsed.len();
+        for session in lapsed {
+            drop_session_parts(&self.meta, &self.lfs, session).await;
+        }
+        Ok(n)
+    }
+
     /// Where the upload of `oid` stands, if one is open.
     pub async fn lfs_tus_status(&self, oid: &str) -> Result<Option<TusStatus>> {
         let live = self
@@ -118,7 +132,7 @@ impl RepoService {
         if size > max {
             return Err(PynError::ObjectTooLarge { limit: max });
         }
-        sweep_tus_sessions(&self.meta, &self.objects, self.clock.now()).await?;
+        self.sweep_lapsed_uploads().await?;
         if let Some(have) = self.meta.tus_session(&self.repo, oid).await? {
             if have.size != size {
                 return Err(PynError::LengthMismatch {
@@ -175,7 +189,7 @@ impl RepoService {
             .await?
         {
             TusCancel::Removed(s) => {
-                remove_unrecorded(&self.meta, &self.objects, s.created).await;
+                drop_session_parts(&self.meta, &self.lfs, s).await;
                 Ok(())
             }
             TusCancel::Busy => Err(TusError::Busy),
@@ -209,11 +223,11 @@ impl RepoService {
             TusClaim::TooLong => return Err(TusError::TooLong),
         }
         let stored = self
-            .objects
+            .lfs
             .put_stream_tracked(Box::pin(Lenient(reader)), Keying::Raw, Some(len))
             .await;
         let got = match &stored {
-            Ok(st) => self.stored_size(&st.id).await,
+            Ok(st) => self.lfs_stored_size(&st.id).await,
             Err(_) => Ok(0),
         };
         let expires = self.clock.now() + Duration::hours(TUS_SESSION_TTL_HOURS);
@@ -233,7 +247,7 @@ impl RepoService {
             .tus_commit(&self.repo, oid, lease, part, &st.created, expires)
             .await?;
         let Some(s) = committed else {
-            remove_unrecorded(&self.meta, &self.objects, st.created).await;
+            self.drop_parts(st.created).await;
             return Err(TusError::NotFound);
         };
         if s.offset != s.size {
@@ -244,21 +258,17 @@ impl RepoService {
         }
         let status = TusStatus::of(&s);
         let pieces = s.parts.iter().map(|(id, n)| (*id, 0..*n)).collect();
-        let joined = ChainReader::new(self.objects.clone(), pieces);
+        let joined = ChainReader::new(self.lfs.clone(), pieces);
         let result = self
             .lfs_upload(by, oid, Box::pin(joined), s.size, Some(max))
             .await;
         let mut leftovers = s.created;
         if let Ok((object, _)) = &result {
             // Content that chunks to one piece stores that piece under the same key as a part.
-            let kept = self
-                .objects
-                .chunks_of(&object.object)
-                .await
-                .unwrap_or_default();
+            let kept = self.lfs.chunks_of(&object.object).await.unwrap_or_default();
             leftovers.retain(|id| !kept.contains(id));
         }
-        remove_unrecorded(&self.meta, &self.objects, leftovers).await;
+        self.drop_parts(leftovers).await;
         let (object, _) = result?;
         Ok(TusAppended {
             status,

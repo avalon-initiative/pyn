@@ -203,7 +203,7 @@ fn build_full(
     flavor: Flavor,
 ) -> Env {
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let objects = Arc::new(pyn_core::ChunkedStore::new(Arc::new(
+    let objects = Arc::new(pyn_core::ChunkedBackend::new(Arc::new(
         MemoryObjectStore::new(),
     )));
     let audit = Arc::new(MemoryAuditStore::new());

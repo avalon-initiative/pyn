@@ -196,7 +196,7 @@ reachable, `pyn-server recover-admin <username>` run on the host creates or repa
 API route ([recovery](../../deployment/recovery.md#lost-administrator)).
 
 **Password hashing** runs on a blocking thread pool, at most `PYN_PASSWORD_HASHES` at a time (default: the number of CPUs;
-each argon2id hash uses about 19 MiB), so heavy sign-in or sign-up traffic cannot stall other requests.
+each argon2id hash uses about 19 MiB), so heavy sign-in or sign-up traffic cannot stall other requests. A request that finds every slot taken for 2 seconds is refused with `503 server_busy` and `Retry-After`, never queued behind the others, and a refused attempt is not a wrong password.
 
 **Email delivery.** `PYN_MAILER` chooses the sender: `none` (the default) sends nothing, `smtp` sends through the server in
 `PYN_SMTP_*` (STARTTLS by default; see [configuration](../../configuration.md)), and `log` writes each whole message, links included, to the
@@ -293,6 +293,8 @@ On the command line: `pyn setup <username> [--setup-token T] [--email E] [--serv
 open|invite|closed] [--password-stdin]`. The token also comes from `PYN_SETUP_TOKEN`, or is asked for (hidden) on a terminal; the
 password is asked for twice, or read from standard input. `--registration` defaults to what the server reports. Setup does not
 sign the administrator in: run `pyn login <username>` next. On a server that is already set up it stops before asking anything.
+
+A deployment can also declare the first administrator and the setup choices ahead of time in a [bootstrap file](../../configuration.md#bootstrap-file) (`PYN_BOOTSTRAP_FILE`): while the server is not set up the server performs setup from it, with the password hashed as `POST /v1/setup` does, no setup token is needed, and the entry is ignored once the server is set up. The audit event is `server_setup_completed` with `@bootstrap` as actor.
 
 `make dev` starts a server with a fixed demo `PYN_SETUP_TOKEN`, and the demo script completes setup with it before
 seeding; see the [README](https://github.com/avalon-initiative/pyn/blob/main/README.md#run-it).

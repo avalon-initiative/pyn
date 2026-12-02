@@ -33,8 +33,8 @@ impl pyn_core::PasswordWorker for QuickPasswords {
         Ok(format!("quick:{password}"))
     }
 
-    async fn verify(&self, password: &str, hash: &str) -> bool {
-        hash == format!("quick:{password}")
+    async fn verify(&self, password: &str, hash: &str) -> pyn_core::Result<bool> {
+        Ok(hash == format!("quick:{password}"))
     }
 }
 

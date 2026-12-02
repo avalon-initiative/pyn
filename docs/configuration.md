@@ -13,7 +13,7 @@ keep needs at least `PYN_DATABASE_URL` and either `PYN_DATA_DIR` or an S3 bucket
 | --- | --- |
 | `PYN_DATABASE_URL` | PostgreSQL connection URL; unset means in-memory metadata |
 | `PYN_CREATE_DATABASE` | `true` creates the database if it does not exist |
-| `PYN_DATA_DIR` | Directory for uploaded content; unset (and no `PYN_S3_BUCKET`) means in-memory. The server keeps nothing else there. Setting it together with `PYN_S3_BUCKET` stops the server |
+| `PYN_DATA_DIR` | Directory for uploaded content; unset (and no `PYN_S3_BUCKET`) means in-memory. The server keeps nothing else there, laid out per owner and repository ([layout](concepts/storage.md#layout)); a directory that holds objects of the earlier flat layout is refused. Setting it together with `PYN_S3_BUCKET` stops the server |
 | `PYN_INSTANCES` | How many server copies share the database, default 1; above 1 the server refuses to start without `PYN_DATABASE_URL` and shared content storage (`PYN_S3_BUCKET`, or `PYN_DATA_DIR` on a shared volume), and every copy needs the same `PYN_SETUP_TOKEN` until set up |
 | `PYN_CONFIG` | Initial policy of every repository created while it is set (stored with the repository), and the fallback of older repositories that have no `.pyn/pyn.toml`; unset means new repositories start shared and older ones are all-exclusive (`make dev` uses `scripts/demo.pyn.toml`) |
 | `RUST_LOG` | Log filter in `tracing` syntax (`debug`, `pyn_server=debug,info`); default `info`. An unparsable value falls back to the default |
@@ -26,6 +26,7 @@ keep needs at least `PYN_DATABASE_URL` and either `PYN_DATA_DIR` or an S3 bucket
 | `PYN_DEV_AUTH_ALLOW_NON_LOOPBACK` | `true` lets `PYN_DEV_AUTH=true` start on a `PYN_ADDR` that is not loopback; without it the server refuses to start. Never set it on a server others can reach |
 | `PYN_DEV_CLOCK_SPEED` | Development only: a number of at least 1 that makes the server's clock run that many times faster than real time, so a lease expires in seconds (`3600` turns the one-hour minimum lease into one second). Refused unless `PYN_DEV_AUTH=true`; unset means the real clock. Sessions and rate-limit windows run on the same clock, so they also expire faster, and a Postgres store takes its time from the server instead of the database, so do not share that database with other copies of the server |
 | `PYN_SETUP_TOKEN` | The one-time token that authorises first-run setup, at least 16 characters; unset, the server generates one and prints it on standard error at start. Ignored once the server is set up |
+| `PYN_BOOTSTRAP_FILE` | Path of a [bootstrap file](#bootstrap-file) that declares the first administrator, the setup choices and service credentials; read at start, after the migrations. Unset means nothing is bootstrapped |
 | `PYN_TOKEN` | Token the CLI signs in with, instead of the sign-in saved by `pyn login` (`PYN_USER` with `PYN_DEV_AUTH`); set but empty, it is ignored and the saved sign-in applies. Preferred over `--token`, whose value shows in the process list (the CLI warns); `--token -` reads the token from one line of standard input. The CLI warns on standard error when it sends a token or password over `http://` to a host that is not loopback |
 | `PYN_ACCESS` | `private` (default) or `public`: whether signed-out visitors can read public things; the choice made in first-run setup or later by an administrator replaces it. See [server access mode](concepts/access/joining.md#server-access-mode) |
 | `PYN_REGISTRATION` | `invite` (default), `open` or `closed`: how people create accounts; the choice made in first-run setup replaces it |
@@ -107,7 +108,7 @@ Setting `PYN_S3_BUCKET` keeps file content in a bucket of any S3-compatible serv
 | `PYN_S3_ENDPOINT` | The service address: `https://` (for example `https://nyc3.digitaloceanspaces.com`), or `http://` for a local server. No user name or password in it, and no bucket name unless you use `PYN_S3_PATH_STYLE` |
 | `PYN_S3_REGION` | The region requests are signed for, default `us-east-1`. Spaces and R2 take their own region codes (`nyc3`, `auto`) |
 | `PYN_S3_ACCESS_KEY_ID`, `PYN_S3_SECRET_ACCESS_KEY` | The credentials. Each has a `_FILE` variant (`PYN_S3_ACCESS_KEY_ID_FILE`, `PYN_S3_SECRET_ACCESS_KEY_FILE`) naming a file that holds the value, for Docker and Kubernetes secrets; one trailing newline is dropped. Setting both a variable and its `_FILE` variant, an unreadable file, or an empty one stops the server (the error names the variable and the path, never the contents) |
-| `PYN_S3_PREFIX` | Optional key prefix, so one bucket can hold several installations; a trailing `/` is added when missing |
+| `PYN_S3_PREFIX` | Optional key prefix, so one bucket can hold several installations; a trailing `/` is added when missing. Keys under it are laid out per owner and repository, and a prefix that holds objects of the earlier flat layout is refused ([layout](concepts/storage.md#layout)) |
 | `PYN_S3_PATH_STYLE` | `true` or `false` (default): `false` addresses `https://<bucket>.<host>/<key>` (virtual-host), `true` addresses `https://<host>/<bucket>/<key>`. Use `true` for MinIO and other servers without wildcard DNS |
 | `PYN_S3_SPOOL_DIR` | Where content over the threshold waits while it is hashed before upload. Default: a `pyn-s3-spool` folder in the system temporary directory (`PYN_DATA_DIR` cannot be set with a bucket, so it plays no part). In the Compose image `/tmp` is memory-backed; point this at a volume if large files are expected |
 | `PYN_S3_SPOOL_THRESHOLD` | Bytes held in memory per upload before spilling to the spool directory, default 8388608 (8 MiB) |
@@ -124,6 +125,49 @@ The backup commands name a second bucket with the same settings under `PYN_BACKU
 
 At start the server also sweeps spool files left by a process that died and runs a check: it writes, reads back and deletes a small marker object under the prefix, and stops with a message naming the failed operation and its status if any step fails. While running, the check repeats every 30 seconds, and `GET /v1/admin/settings` reports `storage.status` as `degraded` while it fails; the server keeps running and `GET /healthz` is unchanged (it is a liveness check).
 
+## Bootstrap file
+
+`PYN_BOOTSTRAP_FILE` names a TOML file that a deployment writes ahead of time, so a new server needs no manual step: no setup token to read from the log, no `pyn setup`, no `pyn admin service-credential create`. The server reads it at every start, after the database migrations and before it serves requests, and applies it idempotently. It is meant to be one mounted secret (a Kubernetes Secret, a Compose secret) that the server and the services using the credentials read from the same place.
+
+```toml
+[server]                                  # optional; needs [administrator]
+name = "Studio PYN"                       # server name
+public_url = "https://pyn.example.com"    # http:// or https:// address
+registration = "invite"                   # open, invite or closed; default PYN_REGISTRATION
+access = "private"                        # private or public; default PYN_ACCESS
+
+[administrator]                           # optional
+username = "root"
+email = "root@example.com"                # optional
+password = "a long initial password"      # or: password_file = "admin-password"
+
+[[service_credentials]]                   # any number
+name = "provisioner"                      # lowercase letters, digits, - and _, 1 to 64 characters
+scopes = ["manage_accounts"]              # at least one
+secret = "pyns_0123456789ab_<64 hex>"     # or: secret_file = "provisioner-secret"
+expires_at = 2027-06-30T00:00:00Z         # optional, with a zone
+allowed_sources = ["10.0.0.0/8"]          # optional addresses or CIDR blocks
+rate_limit_per_minute = 600               # optional
+```
+
+Unknown tables and fields are errors, so a misspelt name never passes silently. `password_file` and `secret_file` name a file instead of holding the value (give one or the other, never both); a relative path resolves against the directory of the bootstrap file, and the value is the file's content without surrounding whitespace.
+
+**First administrator and setup choices.** While the server is not set up, the `[administrator]` entry performs setup exactly as `pyn setup` does: the server hashes the password with its own password hashing, creates the administrator, records the `[server]` choices and finishes setup, so the setup token is never needed (and none is printed). The password is the plain initial password, used once and kept nowhere. Once the server is set up the entry and `[server]` are ignored entirely: they are not even read or validated, so the password file or key may be deleted and a later edit changes nothing; change the settings through the API instead. They are checked, and a missing or unreadable password is an error naming the field, only at the start that actually performs setup. With several copies starting together one of them performs setup and the others find the server set up. The administrator should change the password after the first sign-in, and the secret that held it can be removed once the server is set up.
+
+**Service credentials.** A secret is the full credential string that clients present, `pyns_` followed by 12 hex characters, `_` and 64 hex characters (a 256-bit secret); anything else is refused. A check against obviously degenerate secrets also refuses one with fewer than 10 distinct hex digits (case ignored) or a repeating pattern of 16 characters or fewer, such as `0123456789abcdef` repeated; it is a sanity check, not a measure of entropy, and a value from a random source passes (a false refusal is vanishingly unlikely). Generate one from a random source:
+
+```bash
+printf 'pyns_%s_%s\n' "$(openssl rand -hex 6)" "$(openssl rand -hex 32)"
+```
+
+For each entry the server inserts the credential if no credential of that name exists, storing only the SHA-256 of the secret, as `pyn admin service-credential create` does, with `@bootstrap` as the creator. A name that already exists with the same secret is left alone and its stored settings stay: only the secret is compared. When the file's scopes, expiry, allowed sources or rate limit differ from the stored ones, the start logs a warning naming the credential and the fields that differ (never a secret), and to change them you revoke the credential through the API and add the entry under a new name. A credential that was revoked counts too, because a name is never reused: it stays revoked and the start logs it as revoked. A name that exists with a different secret, or a secret already used by another credential, stops the server with an error naming the credential and never a value. With several copies the insert is the store's own atomic insert: the first copy creates the credential and the others find it present.
+
+Removing an entry from the file does not revoke the credential, and revoking one stays an explicit call (`pyn admin service-credential revoke <name>`). To rotate, add an entry under a new name, switch the services to the new secret, then revoke the old credential and remove its entry.
+
+Each bootstrap action is a server audit event: `service_credential_bootstrapped` for a credential and `server_setup_completed` for setup, both with `@bootstrap` as actor. Nothing is recorded for an entry that was already present. The start logs names only. A secret or password is never logged and never printed by `--check-config`, and the file's error messages name a line and a field, never a value.
+
+`pyn-server --check-config` reads the file and validates the structure and every service credential (names, scopes, source ranges, the secret's form and degeneracy check, duplicates and unreadable `secret_file` references). For the administrator and `[server]` it checks only what needs no password (the user name, email address and the server choices), does not read the password, and says that the administrator entry is checked at the first start only. It prints `bootstrap file ok` with the counts, or a problem line naming `PYN_BOOTSTRAP_FILE`. It does not contact the database, so it cannot tell whether a name already exists under another secret; that surfaces at start. See [secrets for Compose and Kubernetes](deployment/compose.md#bootstrap-from-secrets).
+
 ## Checking a configuration
 
 `pyn-server --check-config` runs the same start-up parsing and cross-checks as the real start, without starting anything, and reports every problem at once instead of the first. Run it with the environment you intend to start with, for example before `docker compose up`:
@@ -134,9 +178,9 @@ docker compose run --rm --no-deps server --check-config
 
 `--no-deps` keeps Compose from starting the database. Outside Compose, run `pyn-server --check-config` with the same `PYN_*` variables set (a native install: the variables of the service's environment file).
 
-It reads the environment, and the files the real start reads: the policy file named by `PYN_CONFIG` and the `_FILE` secrets of the S3 settings. It checks that every value has the right shape and range, and every combination the server enforces: the S3 settings against `PYN_DATA_DIR`, `PYN_INSTANCES` above 1 against a database and shared storage, `PYN_TRUSTED_PROXIES` against `PYN_TRUST_FORWARDED_FOR`, the shutdown, certificate and request limits, the mailer and its SMTP settings, sign-in and OpenID Connect settings, the setup token, and the development-only switches against `PYN_ADDR`. It opens no port and contacts nothing, with one exception: with `PYN_MAILER=smtp` it connects to the SMTP server and signs in (nothing is sent) and says in plain words what is wrong, such as refused credentials, an unreachable host or port, a TLS mismatch, or a host that does not fit the account's provider (`smtp.mail.com` for a Gmail account). A failing mail check prints a `mailer problem:` line and makes the exit status 1; a passing one prints `mailer ok:`.
+It reads the environment, and the files the real start reads: the policy file named by `PYN_CONFIG`, the bootstrap file and the files it names, and the `_FILE` secrets of the S3 settings. It checks that every value has the right shape and range, and every combination the server enforces: the S3 settings against `PYN_DATA_DIR`, `PYN_INSTANCES` above 1 against a database and shared storage, `PYN_TRUSTED_PROXIES` against `PYN_TRUST_FORWARDED_FOR`, the shutdown, certificate and request limits, the mailer and its SMTP settings, sign-in and OpenID Connect settings, the setup token, the bootstrap file, and the development-only switches against `PYN_ADDR`. It opens no port and contacts nothing, with one exception: with `PYN_MAILER=smtp` it connects to the SMTP server and signs in (nothing is sent) and says in plain words what is wrong, such as refused credentials, an unreachable host or port, a TLS mismatch, or a host that does not fit the account's provider (`smtp.mail.com` for a Gmail account). A failing mail check prints a `mailer problem:` line and makes the exit status 1; a passing one prints `mailer ok:`.
 
-Each problem is one line on standard output, naming the variable and what is expected (`PYN_S3_PATH_STYLE must be true or false`). A secret is never printed: for `PYN_SECRET_KEY`, `PYN_SETUP_TOKEN`, `PYN_SMTP_PASSWORD`, the S3 keys, `PYN_OIDC_CLIENT_SECRET` and the user information in `PYN_DATABASE_URL` or `PYN_S3_ENDPOINT` the output says only what is wrong with the value, never the value. When the configuration is clean it prints `configuration ok` and exits 0; otherwise it prints `N problem(s) found` and exits 1. The last line always lists what was not checked, because it needs the network or the filesystem: that the database is reachable, that the bucket exists and its keys work, that `PYN_DATA_DIR` is writable, and that the address is free to bind.
+Each problem is one line on standard output, naming the variable and what is expected (`PYN_S3_PATH_STYLE must be true or false`). A secret is never printed: for `PYN_SECRET_KEY`, `PYN_SETUP_TOKEN`, the bootstrap file's secrets and password, `PYN_SMTP_PASSWORD`, the S3 keys, `PYN_OIDC_CLIENT_SECRET` and the user information in `PYN_DATABASE_URL` or `PYN_S3_ENDPOINT` the output says only what is wrong with the value, never the value. When the configuration is clean it prints `configuration ok` and exits 0; otherwise it prints `N problem(s) found` and exits 1. The last line always lists what was not checked, because it needs the network or the filesystem: that the database is reachable, that the bucket exists and its keys work, that `PYN_DATA_DIR` is writable, and that the address is free to bind.
 
 Every start, and `--check-config`, also reports each environment variable that begins with `PYN_` and that the server does not read, with a "did you mean" suggestion when a known name is within two edits (a misspelt `PYN_PUBLIC_URL` gets `did you mean PYN_PUBLIC_URL?`). In `--check-config` the line starts with `warning:`; at start it is a log warning. It never stops the server. Variables owned by other parts of pyn that share the environment (the CLI's `PYN_TOKEN`, `PYN_SERVER` and `PYN_REPO`, and the Compose, web container and installer variables such as `PYN_SERVER_VERSION`, `PYN_SITE` and `PYN_CADDY_IMAGE`) are not reported.
 

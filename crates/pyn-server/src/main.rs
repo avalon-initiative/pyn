@@ -8,8 +8,8 @@ use pyn_core::memory::{
     MemoryRateLimitStore, MemoryWebhookStore,
 };
 use pyn_core::{
-    AccessService, AccessStore, AuditStore, AuthProvider, ChunkedStore, Clock, MetadataStore,
-    ObjectStore, RandomJitter, RateLimitStore, Repositories, ScaledClock, SystemClock,
+    AccessService, AccessStore, AuditStore, AuthProvider, ChunkedBackend, Clock, MetadataStore,
+    ObjectBackend, RandomJitter, RateLimitStore, Repositories, ScaledClock, SystemClock,
     WebhookSettings, WebhookStore, generate_setup_token,
 };
 use pyn_fs::FsObjectStore;
@@ -22,7 +22,7 @@ use pyn_server::passwords::PooledPasswords;
 use pyn_server::ready::Readiness;
 use pyn_server::settings::{Collector, Database, Problem, Settings, WebhookWorker, parse_logging};
 use pyn_server::shutdown::{self, Drain, Outcome};
-use pyn_server::storage::{ObjectStoreSetting, StorageReport};
+use pyn_server::storage::{ObjectStoreSetting, StorageReport, check_layout};
 use pyn_server::update_check::{GithubReleases, ReleaseSource, UpdateChecker};
 use pyn_server::webhook_delivery::{DeliveryWorker, SafeSender, WorkerConfig};
 use pyn_server::{AppState, router_with_log};
@@ -207,15 +207,68 @@ async fn mailer_line(settings: &Settings) -> Option<Result<String, String>> {
     })
 }
 
+/// Names only, never a secret or a password.
+fn log_bootstrap(plan: &pyn_core::Bootstrap, report: &pyn_core::BootstrapReport) {
+    match (&plan.administrator, &report.administrator) {
+        (_, Some(user)) => {
+            tracing::info!(%user, "bootstrap: server set up with the first administrator")
+        }
+        (Some(_), None) => {
+            tracing::info!(
+                "bootstrap: the server is already set up; the administrator entry is ignored"
+            )
+        }
+        (None, None) => {}
+    }
+    for name in &report.created {
+        tracing::info!(name, "bootstrap: service credential created");
+    }
+    for name in &report.present {
+        tracing::info!(name, "bootstrap: service credential already present");
+    }
+    for (name, fields) in &report.differing {
+        tracing::warn!(
+            name,
+            fields = fields.join(", "),
+            "bootstrap: service credential exists with other settings than the file; the stored ones stay (revoke it through the API and add the entry under a new name to change them)"
+        );
+    }
+    for name in &report.revoked {
+        tracing::warn!(
+            name,
+            "bootstrap: service credential exists and is revoked; it stays revoked (add the entry under a new name for a working one)"
+        );
+    }
+}
+
 /// Runs every start-up parse without starting anything and prints what it found.
 async fn check_config() -> anyhow::Result<()> {
     let result = Settings::load();
     for line in unknown_in_environment() {
         println!("warning: {line}");
     }
+    let mut bootstrap_failed = false;
     let failed = match &result {
         Ok(settings) => {
             println!("configuration ok");
+            if let Some(b) = &settings.bootstrap {
+                match b.check_setup_entries() {
+                    Ok(()) => println!(
+                        "bootstrap file ok: {} administrator, {} service credential(s)",
+                        usize::from(b.administrator.is_some()),
+                        b.credentials.len()
+                    ),
+                    Err(e) => {
+                        println!("PYN_BOOTSTRAP_FILE: {e}");
+                        bootstrap_failed = true;
+                    }
+                }
+                if b.administrator.is_some() {
+                    println!(
+                        "the administrator entry is checked at the first start only, and its password is not read here"
+                    );
+                }
+            }
             match mailer_line(settings).await {
                 Some(Ok(line)) => {
                     println!("{line}");
@@ -237,7 +290,7 @@ async fn check_config() -> anyhow::Result<()> {
         }
     };
     println!("{NOT_CHECKED}");
-    if failed {
+    if failed || bootstrap_failed {
         std::process::exit(1);
     }
     Ok(())
@@ -324,6 +377,7 @@ async fn main() -> anyhow::Result<()> {
         oidc,
         password_hashes: hashes,
         supplied_setup_token: supplied_token,
+        bootstrap,
         webhooks: hook_settings,
         webhook_worker,
         max_locks,
@@ -368,18 +422,20 @@ async fn main() -> anyhow::Result<()> {
         audit
     };
 
-    let (objects, storage): (Arc<dyn ObjectStore>, Arc<StorageReport>) = match content_setting {
+    let (objects, storage): (Arc<dyn ObjectBackend>, Arc<StorageReport>) = match content_setting {
         ObjectStoreSetting::Filesystem(dir) => {
             let fs = FsObjectStore::open(dir).await?;
+            check_layout(&fs, "PYN_DATA_DIR", true).await?;
             tasks.push(fs.spawn_sweeper(Duration::from_secs(900)));
             (
-                Arc::new(ChunkedStore::new(Arc::new(fs))),
+                Arc::new(ChunkedBackend::new(Arc::new(fs))),
                 Arc::new(StorageReport::new(StorageKind::Filesystem, None)),
             )
         }
         ObjectStoreSetting::S3(settings) => {
             let bucket = settings.bucket.clone();
             let store = pyn_server::storage::open_s3(*settings).await?;
+            check_layout(store.as_ref(), "PYN_S3_BUCKET", true).await?;
             let report = Arc::new(StorageReport::new(StorageKind::S3, Some(bucket.clone())));
             tasks.push(pyn_server::storage::spawn_monitor(
                 store.clone(),
@@ -388,25 +444,14 @@ async fn main() -> anyhow::Result<()> {
                 drain.clone(),
             ));
             tracing::info!(bucket, "file content is kept in an S3 bucket");
-            (Arc::new(ChunkedStore::new(store)), report)
+            (Arc::new(ChunkedBackend::new(store)), report)
         }
         ObjectStoreSetting::Memory => (
-            Arc::new(ChunkedStore::new(Arc::new(MemoryObjectStore::new()))),
+            Arc::new(ChunkedBackend::new(Arc::new(MemoryObjectStore::new()))),
             Arc::new(StorageReport::default()),
         ),
     };
     if let Some(pg) = postgres {
-        let done = pg.migrate_content_ids(objects.as_ref()).await?;
-        if done.migrated > 0 || !done.missing.is_empty() {
-            tracing::info!(
-                migrated = done.migrated,
-                missing = done.missing.len(),
-                "re-keyed stored content to git blob ids"
-            );
-        }
-        for old in &done.missing {
-            tracing::warn!(content = %old, "stored content not found; its revisions keep the SHA-256 content id");
-        }
         let history = pg.migrate_history().await?;
         if history.commits > 0 {
             tracing::info!(
@@ -479,6 +524,13 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
         });
+    }
+    if let Some(plan) = bootstrap.filter(|p| !p.is_empty()) {
+        let report = access
+            .apply_bootstrap(&plan)
+            .await
+            .map_err(|e| anyhow::anyhow!("the bootstrap file cannot be applied: {e}"))?;
+        log_bootstrap(&plan, &report);
     }
     if access.load_setup().await? {
         if supplied_token.is_some() {

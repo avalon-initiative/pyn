@@ -17,7 +17,7 @@ and branch state ([concepts](concepts/README.md)).
 
 ```text
 pyn (CLI)  ─┐                        ┌─ pyn-postgres  (MetadataStore and the other stores)
-web app    ─┼─ HTTP ─▶ pyn-server ─▶ pyn-core ─┼─ pyn-fs / pyn-s3 (ObjectStore)
+web app    ─┼─ HTTP ─▶ pyn-server ─▶ pyn-core ─┼─ pyn-fs / pyn-s3 (ObjectBackend)
 git, LFS   ─┘   (axum, translates)   (policy)  ├─ pyn-oidc      (OidcProvider)
                                                └─ pyn-smtp      (EmailSender)
 ```
@@ -31,7 +31,7 @@ git, LFS   ─┘   (axum, translates)   (policy)  ├─ pyn-oidc      (OidcPro
 | `pyn-server` | The axum server. Handlers translate between HTTP and `pyn-core` and hold no policy. `routes.rs` is the one table of routes, each with its declared credential reach; `caller.rs` identifies the caller and applies the server access mode. |
 | `pyn-cli` | The `pyn` command. Depends on `pyn-proto` and leaf crates, never on `pyn-core`. |
 | `pyn-postgres` | The PostgreSQL stores: `MetadataStore`, `AccessStore`, `AuditStore`, `WebhookStore`, `RateLimitStore`, `ReviewStore` and `PullStore`, with the migrations. |
-| `pyn-fs`, `pyn-s3` | `ObjectStore` on a local folder and on an S3-compatible bucket. |
+| `pyn-fs`, `pyn-s3` | `ObjectBackend` (an `ObjectStore` per owner and repository) on a local folder and on an S3-compatible bucket. |
 | `pyn-oidc`, `pyn-smtp` | `OidcProvider` over HTTP and `EmailSender` over SMTP. |
 | `pyn-webauthn` | WebAuthn registration and assertion checks, without I/O; core calls it directly. |
 | `pyn-chunk` | Content-defined chunking, shared by the server and the CLI. |
@@ -51,7 +51,7 @@ Infrastructure sits behind traits defined in `pyn-core`, so an implementation ca
 | Trait | Implementations |
 | --- | --- |
 | `MetadataStore` (history, branches, locks, policy) | in-memory, `pyn-postgres` |
-| `ObjectStore` (content) | in-memory, `pyn-fs`, `pyn-s3`; `ChunkedStore` wraps any of them |
+| `ObjectBackend` / `ObjectStore` (content) | in-memory, `pyn-fs`, `pyn-s3`; `ChunkedBackend` / `ChunkedStore` wrap any of them; keys are laid out by owner and repository ([storage](concepts/storage.md#layout)) |
 | `AccessStore`, `AuditStore`, `WebhookStore`, `RateLimitStore`, `ReviewStore`, `PullStore` | in-memory, `pyn-postgres` |
 | `AuthProvider` | the server's bearer-token and development-header providers |
 | `Clock` | the system clock, and manual and scaled clocks for tests |

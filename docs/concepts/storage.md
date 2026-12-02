@@ -1,6 +1,6 @@
 ---
 title: "Content storage"
-description: "How file content is stored: streaming, byte ranges and the chunked format."
+description: "How file content is stored: the layout by owner and repository, streaming, byte ranges and the chunked format."
 audience: operator
 ---
 
@@ -17,9 +17,67 @@ SHA-256 of their bytes as their internal key, so the physical layout below is un
 whether a path is `shared` or `exclusive`, so a path that changes mode needs no data movement
 ([modes over time](pyn-toml.md)).
 
+## Layout
+
+One server uses one store, a data directory or one bucket, and lays content out per owner and repository
+(decision #1393). Keys carry ids, never names, so renaming a repository or an account moves nothing; the owner is the
+account id (`u...` for a user, `o...` for an organization) and the repository is its repository id. File paths are never
+part of a key. Inside a repository, content stays addressed by hash:
+
+| Key (under `PYN_S3_PREFIX` or the data directory) | Holds |
+| --- | --- |
+| `<owner>/<repo>/chunks/<hash>` | File content: whole objects up to 1 MiB and the chunks of larger ones, and repository icons |
+| `<owner>/<repo>/manifests/<hash>` | The chunk manifest of a larger file, under the file's blob id |
+| `<owner>/<repo>/lfs/<hash>` | [Git LFS](lfs.md) objects (and the parts of resumable uploads), with their manifests at `<hash>.cm` |
+| `<owner>/avatars/<hash>` | The owner's avatars |
+| `.pyn-layout` | The [layout marker](#layout-marker), at the root |
+
+The filesystem store adds a two-character directory under each kind (`chunks/ab/cdef...`) so no directory grows without
+bound; a bucket has no such directory. An id that is not plain letters, digits, `_` or `-` is written with `%XX`
+escapes, so a key never leaves its prefix.
+
+What this means:
+
+- **Deduplication is within one repository.** The same bytes in two repositories are two objects. Per-repository records
+  of the ids a repository may reference stay the isolation guarantee; the layout adds a physical separation under them.
+- **A fork is a full copy.** Forking copies the objects the fork's records name from the source's prefix to the fork's,
+  on the store's side (S3 `CopyObject`, a file copy on disk), and the bytes count for the forker ([limits](limits.md)). A
+  default-branch fork copies only what that branch reaches. The copy runs in a task that outlives the request, and an
+  object the fork's records name that the source no longer holds fails the fork, which is then removed again. A server
+  that stops in the middle of the copy cannot do that cleanup and leaves a fork with missing objects, which
+  `check-objects` reports.
+- **A transfer** is a storage primitive a future repository transfer will use (the server has no transfer operation yet,
+  #1613): `ObjectBackend::move_repo` copies the keys under the new owner's id, then deletes the old ones. It is
+  copy-then-delete, not atomic.
+- **Deleting a repository removes its prefix**, content and LFS objects included. Its audit log stays. The removal runs in
+  a task that outlives the request and is best-effort: if it fails, or the server stops in the middle, the objects that
+  remain are unreachable (`check-objects` checks what the database names, so it does not list them) and garbage
+  collection (#207) will remove them.
+- **Usage per owner and per repository** is a prefix.
+
+The code has two traits. `ObjectStore` is the store over one space (one repository's content, its LFS objects, or one
+owner's avatars) and does what it always did. `ObjectBackend` is the whole store: it hands out the `ObjectStore` of a
+space (`store(&Space)`), lists every key of every space (`list_all`, for `migrate-objects`, the backup commands and
+`check-objects`), copies and deletes whole prefixes, and keeps the layout marker. The filesystem, S3 and memory backends
+pass one contract suite ([tests](#tests)).
+
+### Layout marker
+
+The first time a server uses an empty store it writes the object `.pyn-layout` (`pyn-object-layout 1`) at the store's
+root, under `PYN_S3_PREFIX` on a bucket. A store that holds objects but no marker is a store of an earlier release, whose
+keys were the content hash alone, and the server refuses to start with
+`flat-layout store from an earlier release; use a new bucket or data directory`, so such a store is never half used.
+`migrate-objects`, `backup-objects`, `restore-objects` and `check-objects` apply the same rule to every store they read
+or write, and mark an empty destination. Several copies starting at once on an empty store may each write the marker;
+the content is the same. A marker this release does not know (a newer layout) is refused too.
+
+**The layout is not compatible with the earlier flat layout, and there is no converter.** Start a new data directory or
+a new bucket (or a new `PYN_S3_PREFIX`); a flat store is refused, never converted. A backup taken before this layout
+cannot be restored into a server of this release for the same reason.
+
 ## Streaming
 
-The `ObjectStore` trait works on streams: `put_stream` writes from a reader while hashing (the caller declares the length up front, so the blob header can be hashed
+The `ObjectStore` trait (one space, see [layout](#layout)) works on streams: `put_stream` writes from a reader while hashing (the caller declares the length up front, so the blob header can be hashed
 as the bytes stream; a body of any other length is refused as `length_mismatch`) and enforces a size limit,
 `read` returns the object or a byte range as a stream, and `delete` removes an object. Whole-buffer `put` and `get` remain
 as conveniences. The server streams uploads (`PUT /v1/repos/{owner}/{name}/objects`, up to 16 GiB per object, then
@@ -38,9 +96,9 @@ uncompressed length, and a damaged compressed object is an error, not a short re
 
 Objects over 1 MiB are split by content-defined chunking (a gear-hash cut with normalised masks: 256 KiB minimum,
 1 MiB average, 4 MiB maximum) into chunks stored as ordinary blobs, so each is compressed and deduplicated on its own.
-A small manifest, stored under the whole content's blob id (`<id>.cm` on disk), lists the chunks' raw SHA-256 digests and lengths. Reads,
+A small manifest, stored under the whole content's blob id (in `manifests/`, see [layout](#layout)), lists the chunks' raw SHA-256 digests and lengths. Reads,
 sizes and byte ranges work on the whole object; an insertion near the start of a large file changes only the chunks around
-it. `ChunkedStore` wraps any store that can keep manifests, and the server uses it over the filesystem or memory store.
+it. `ChunkedStore` wraps any store that can keep manifests (`ChunkedBackend` does so for every space of a backend), and the server uses it over the filesystem, S3 or memory backend.
 Chunks are not removed when an object is deleted: reclaiming them is garbage collection.
 
 ## Chunked transfer
@@ -74,14 +132,14 @@ something in front of it (a `413` without the server's error body, which the ser
 
 ## Per-repository visibility
 
-The object store is shared by every repository on the server and deduplicated by id. Each repository additionally keeps a
-record of the object ids it may reference. An id enters the record when it is uploaded through that repository
+Each repository keeps its objects under its own [prefix](#layout), deduplicated by id inside it, and a record of the object
+ids it may reference. An id enters the record when it is uploaded through that repository
 (`PUT .../objects`, `PUT .../objects/chunk`, `POST .../objects/assemble`, or a frame of a packed push or of
 `POST .../objects/packed`), and any content named by one of the
 repository's revisions counts as recorded. Check-in, changesets, pushed trees, restore and merge resolutions accept a
 content id only if the repository may reference it, and answer `400 object_missing` otherwise. `objects/missing` answers
 relative to the repository, so an id another repository uploaded is reported missing; the client uploads it and the bytes
-deduplicate in the shared store. The answer is the same whether or not the store holds the id. Reading a blob by id
+land under this repository's prefix. The answer is the same whether or not the store holds the id. Reading a blob by id
 (`GET .../objects/{id}`) still requires a revision of the repository to name it. Existing repositories are seeded from
 their revisions by the migration; the chunks of content from before the record existed are uploaded again on first use.
 
@@ -91,20 +149,21 @@ names them, and chunks stop counting once an assembled object holds them. Blobs 
 do not count either. These unreferenced records are also the input
 a future garbage collection works from.
 
-An upload that fails after storing bytes removes only the objects it newly created, and only those no repository has
-recorded (this one included): another repository that uploaded identical bytes meanwhile keeps them. The check is
-a separate step from the delete, so a record landing in the gap between the two can still lose its bytes; the window is
-the time of one metadata query plus one delete, and a repository whose record points at missing bytes sees
-`object_missing` and uploads again. If the check itself fails the object is left in place for garbage collection.
+An upload that fails after storing bytes removes only the objects it newly created in this repository's prefix, and only
+those this repository has not recorded; another repository's identical bytes are objects of its own and are never touched.
+The check is a separate step from the delete, so a record landing in the gap between the two (a second upload of the same
+bytes to the same repository) can still lose its bytes; the window is the time of one metadata query plus one delete, and
+a repository whose record points at missing bytes sees `object_missing` and uploads again. If the check itself fails the
+object is left in place for garbage collection.
 
-While an upload streams in, the server writes it to a temp file named `.tmp-` and a random 128-bit suffix in the data
+While an upload streams in, the server writes it to a temp file named `.tmp-` and a random 128-bit suffix in the root of the data
 directory, created exclusively, and links it into place without replacing an object that exists. The temp file is
 removed on every outcome, including a dropped connection. Temp files older than an hour, left by a process that died,
 are removed at start and every 15 minutes.
 
 ## S3-compatible store
 
-`pyn-s3` implements `ObjectStore` for any S3-compatible service (AWS S3, DigitalOcean Spaces, Cloudflare R2, MinIO), so
+`pyn-s3` implements the object backend for any S3-compatible service (AWS S3, DigitalOcean Spaces, Cloudflare R2, MinIO), so
 several server copies can share one bucket instead of a shared volume. It is provisional. An existing filesystem store
 moves into a bucket (and back) with [`pyn-server migrate-objects`](#moving-between-stores).
 
@@ -126,34 +185,39 @@ services mishandle. Requests are virtual-host style (`https://<bucket>.<host>/<k
 (`https://<host>/<bucket>/<key>`) by option; `http://` endpoints are allowed for local test servers. Redirects are not
 followed. The secret key is never logged, and the settings' `Debug` output redacts it.
 
-Operations used: PutObject, GetObject (with `Range`), HeadObject, DeleteObject, and for a spooled put over 5 GiB the
-multipart calls (create, upload part, complete, abort). The running server never lists a bucket; only
-[`migrate-objects`](#moving-between-stores) does (ListObjectsV2), so it needs list permission on the bucket it reads or writes.
-The store sits behind `ChunkedStore`, so it only sees whole objects up to 1 MiB, chunks up to 4 MiB and manifests.
+Operations used: PutObject, GetObject (with `Range`), HeadObject, DeleteObject, CopyObject (inside the bucket, for a
+fork), and for a spooled put over 5 GiB the multipart calls (create, upload part, complete, abort). The running server
+lists the bucket (ListObjectsV2) only to check the [layout marker](#layout-marker) at start and to remove a repository's
+prefix; [`migrate-objects`](#moving-between-stores) and the backup commands list it throughout. All of them need list
+permission on the bucket they read or write. A repository deletion deletes the keys of its prefix one by one (16 at a time),
+without the bulk-delete call, which providers handle differently. The store sits behind `ChunkedStore`, so it only sees
+whole objects up to 1 MiB, chunks up to 4 MiB and manifests.
 
 ### Keys
 
-An object is stored at `<prefix><first two hex digits>/<rest>`, the layout of the filesystem store, and a manifest beside
-it at the same key plus `.cm`. The optional prefix lets one bucket serve several installations. Compression is not
-applied: the bytes stored are the bytes of the object.
+A bucket holds the [layout](#layout) under the optional `PYN_S3_PREFIX`, which lets one bucket serve several
+installations: `<prefix><owner>/<repo>/chunks/<hash>` and the other keys of the table above, and the marker at
+`<prefix>.pyn-layout`. Compression is not applied: the bytes stored are the bytes of the object.
 
 ### Moving between stores
 
-`ObjectStore::list_keys(after, limit)` pages through every key a store holds: an object (a blob or a chunk, by its id) or a
-chunk manifest (by the id of the whole object it describes). The cursor is opaque. The memory, filesystem and S3 stores
-implement it (S3 with ListObjectsV2 and continuation tokens, under the configured prefix, ignoring anything that is not an
-object key) and the shared contract suite checks it. `ChunkedStore` passes it through, so the listing is of the layer
+`ObjectStore::list_keys(after, limit)` pages through every key of one space: an object (a blob or a chunk, by its id) or a
+chunk manifest (by the id of the whole object it describes). `ObjectBackend::list_all(after, limit)` does so for the whole
+store and names each key's space. The cursors are opaque. The memory, filesystem and S3 backends implement both (S3 with
+ListObjectsV2 and continuation tokens, under the configured prefix, ignoring anything that is not a key of the layout, such
+as the marker) and the shared contract suite checks them. `ChunkedStore` passes the listing through, so it is of the layer
 beneath it: whole objects up to 1 MiB, chunks, and manifests.
 
-`pyn-server migrate-objects` uses it to copy one store into another at that layer, which is what keeps chunks and manifests
-exactly as they are. For each object it reads the source, rehashes it to find how its id derives from the bytes (a git
-blob id for a whole object, the raw SHA-256 for a chunk; bytes that match neither are a failure, never copied), and skips it
-when the destination already holds the same size and rehashes to the same id. Otherwise it streams the object through
-`put_stream`, which hashes again at the destination. Objects go first and manifests last, so a manifest never lands before
-its chunks and an interrupted run leaves nothing pointing at a missing chunk. An object already present under the same id
-is never rewritten and an existing destination object with different content is a reported failure, not an overwrite (both
-stores ignore a put of an id they hold, and the command deletes nothing on either side). The full usage is in
-[deployment](../deployment/several-copies.md#moving-the-object-store).
+`pyn-server migrate-objects` uses `list_all` to copy one store into another at that layer, space by space, which is what
+keeps chunks and manifests exactly as they are and every object in its repository's prefix. For each object it reads the
+source, rehashes it to find how its id derives from the bytes (a git blob id for a whole object, the raw SHA-256 for a
+chunk; bytes that match neither are a failure, never copied), and skips it when the destination already holds the same
+size and rehashes to the same id. Otherwise it streams the object through `put_stream`, which hashes again at the
+destination. Objects go first and manifests last, so a manifest never lands before its chunks and an interrupted run leaves
+nothing pointing at a missing chunk. An object already present under the same id is never rewritten and an existing
+destination object with different content is a reported failure, not an overwrite (both stores ignore a put of an id they
+hold, and the command deletes nothing on either side). A source or destination of the flat layout is refused, and an empty
+destination gets the layout marker. The full usage is in [deployment](../deployment/several-copies.md#moving-the-object-store).
 
 ### Why a put is hash-then-PUT
 
@@ -199,8 +263,10 @@ streaming surfaces to the reader and is not retried.
 
 ### Tests
 
-`FsObjectStore`, `MemoryObjectStore` and `S3ObjectStore` all run one shared suite (`object_store_contract_tests!` in
-`pyn-core`, behind its `contract` feature). The S3 store runs it every time against an in-process S3 server (`s3s` with
+`FsObjectStore`, `MemoryObjectStore` and `S3ObjectStore` (the backends) all run one shared suite
+(`object_store_contract_tests!` in `pyn-core`, behind its `contract` feature): the per-store cases on one space, and
+cases for isolation between spaces, listing every space, server-side copy, deletion and transfer of a prefix, and the
+layout marker, ids that need escaping or share a prefix, and copies starting together. The S3 store runs it every time against an in-process S3 server (`s3s` with
 its filesystem backend, a dev dependency; no Docker), and against any real endpoint on request:
 
 ```
@@ -210,24 +276,22 @@ cargo test -p pyn-s3 --features real-endpoint --test it -- --ignored real_endpoi
 ```
 
 `PYN_S3_TEST_REGION` (default `us-east-1`) and `PYN_S3_TEST_PATH_STYLE` (`true` for MinIO) are optional. Each test writes
-under its own random `pyn-s3-test/` prefix and leaves its objects there. The signing code is checked against the
+under its own random `pyn-s3-test/` prefix and leaves its objects there; delete that prefix when done. The signing code is checked against the
 published Signature Version 4 examples for S3.
 
 ## Migration from SHA-256 content hashes
 
-Before decision #245 content was keyed by the plain SHA-256 of its bytes. At startup against PostgreSQL the server
-re-stores every object a not yet migrated revision names under its blob id (a whole object is read through the old key and
-written through the new one; chunks are untouched because they keep their raw SHA-256 key) and points the revisions at it.
-Old keys stay until garbage collection. A revision whose object is missing is logged and keeps its old id. The step is
-idempotent. Revision hashes keep covering the old content hash: see [tamper-evident history](integrity.md#existing-data).
-The CLI converts its `.pyn/local_only/state/files.toml` when it next reads it.
+Before decision #245 content was keyed by the plain SHA-256 of its bytes. The server no longer re-keys such content at
+start: it lived in the flat layout, which a server now refuses (see the [layout marker](#layout-marker)), so a store that
+old starts fresh like any other flat store. Revision hashes keep covering the old content hash: see
+[tamper-evident history](integrity.md#existing-data). The CLI converts its `.pyn/local_only/state/files.toml` when it
+next reads it.
 
 ## Trees and commits
 
 Alongside the content, PostgreSQL keeps each commit's git tree objects (`trees`, keyed by repository and tree id, holding
 git's tree encoding) and the commit records (`commits`). A commit's tree reuses its parent's unchanged subtrees. Blobs stay
-in the object store; a tree names them by blob id and file mode. After the content ids are re-keyed the server migrates the
-history into commits once (see [tamper-evident history](integrity.md#existing-data)); the memory store keeps the same
+in the object store; a tree names them by blob id and file mode. The server migrates existing history into commits once (see [tamper-evident history](integrity.md#existing-data)); the memory store keeps the same
 records in process.
 
 ## Planned (provisional)
