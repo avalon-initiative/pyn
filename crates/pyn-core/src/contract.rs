@@ -3820,6 +3820,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; concurrent_pushes_land_one_at_a_time);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pull_request_merges_the_head_it_was_approved_at);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_rename_moves_repositories_and_locks_and_leaves_redirects);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_rename_carries_authors_and_reviewers_to_the_new_name);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_live_repository_ends_the_redirect_for_its_own_name_only);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_repository_cap_refuses_only_writes_that_add_stored_bytes);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_lower_of_the_owner_and_repository_caps_refuses);

@@ -831,8 +831,8 @@ pub trait MetadataStore: Send + Sync {
     /// live repository there.
     async fn find_repo_redirect(&self, owner: &UserId, name: &str) -> Result<Option<RepoRecord>>;
 
-    /// Moves every repository of `old` to `new` and leaves a redirect from each old address, and hands the locks and
-    /// branches `old` made to `new`. Returns the moved repositories as they now stand.
+    /// Moves every repository of `old` to `new` and leaves a redirect from each old address, and hands the locks,
+    /// branches and pull request records naming `old` to `new`. Returns the moved repositories as they now stand.
     async fn rename_owner(
         &self,
         old: &UserId,

@@ -16,6 +16,23 @@ pub(super) struct PullData {
 }
 
 impl PullData {
+    pub(super) fn rename_user(&mut self, old: &UserId, new: &UserId) {
+        let swap = |u: &mut UserId| {
+            if u == old {
+                *u = new.clone();
+            }
+        };
+        for p in &mut self.pulls {
+            swap(&mut p.author);
+            p.merged_by.iter_mut().for_each(swap);
+        }
+        for e in &mut self.events {
+            swap(&mut e.actor);
+            e.subject.iter_mut().for_each(swap);
+        }
+        self.reviews.rename_user(&swap);
+    }
+
     pub(super) fn find(&mut self, number: u64) -> Result<&mut PullRequest> {
         self.pulls
             .iter_mut()
