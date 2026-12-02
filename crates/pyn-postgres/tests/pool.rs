@@ -1,0 +1,72 @@
+use std::time::{Duration, Instant};
+
+use pyn_core::{MetadataStore, PynError, RepoId};
+use pyn_postgres::{PgMetadataStore, PoolSettings};
+
+fn url() -> String {
+    std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn the_serving_pool_bounds_statements_and_refuses_when_no_connection_frees() {
+    let store = PgMetadataStore::connect_with(
+        &url(),
+        false,
+        PoolSettings {
+            max_connections: 1,
+            acquire_timeout: Duration::from_millis(300),
+            statement_timeout: Some(Duration::from_millis(200)),
+        },
+    )
+    .await
+    .unwrap();
+
+    let shown: String = sqlx::query_scalar("SHOW statement_timeout")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(shown, "200ms");
+    let slow = sqlx::query("SELECT pg_sleep(3)")
+        .execute(store.pool())
+        .await;
+    let code = match slow {
+        Err(sqlx::Error::Database(e)) => e.code().map(|c| c.to_string()),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(code.as_deref(), Some("57014"), "query_canceled");
+
+    let held = store.pool().acquire().await.unwrap();
+    let started = Instant::now();
+    let refused = store.get_repo(&RepoId::new("absent")).await;
+    assert!(matches!(refused, Err(PynError::ServerBusy)), "{refused:?}");
+    assert!(started.elapsed() < Duration::from_secs(2));
+    drop(held);
+    assert!(
+        store
+            .get_repo(&RepoId::new("absent"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn no_statement_timeout_leaves_statements_unbounded() {
+    let store = PgMetadataStore::connect_with(
+        &url(),
+        false,
+        PoolSettings {
+            statement_timeout: None,
+            ..PoolSettings::default()
+        },
+    )
+    .await
+    .unwrap();
+    let shown: String = sqlx::query_scalar("SHOW statement_timeout")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(shown, "0");
+}
