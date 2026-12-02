@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Response};
 use pyn_core::repositories::OpenRepo;
 use pyn_core::{
     AccessService, AuditAction, AuditQuery, AuthProvider, ChangeEntry, Deletion, HistoryCursor,
-    Identity, Keying, ObjectStore, PathFilter, Permission, Principal, PynError, RepoPath,
+    Identity, Keying, ObjectBackend, PathFilter, Permission, Principal, PynError, RepoPath,
     Repositories, RevisionId, VERIFY_BUDGET, decode_path_cursor, encode_path_cursor,
 };
 use pyn_proto as api;
@@ -97,7 +97,7 @@ pub(crate) const MAX_OBJECT_BYTES: u64 = 16 << 30;
 #[derive(Clone)]
 pub struct AppState {
     pub repos: Arc<Repositories>,
-    pub objects: Arc<dyn ObjectStore>,
+    pub objects: Arc<dyn ObjectBackend>,
     pub access: Arc<AccessService>,
     /// Authenticates bearer tokens.
     pub auth: Arc<dyn AuthProvider>,

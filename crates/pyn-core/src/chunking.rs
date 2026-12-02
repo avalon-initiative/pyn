@@ -14,8 +14,9 @@ use tokio::io::{AsyncRead, AsyncReadExt, ReadBuf};
 
 use crate::error::{PynError, Result};
 use crate::object::{
-    KeyHasher, Keying, ObjectRead, ObjectReader, ObjectStore, Stored, clamp_range,
+    KeyHasher, Keying, ObjectRead, ObjectReader, ObjectStore, Stored, StoredKey, clamp_range,
 };
+use crate::object_space::{ObjectBackend, Space, SpacePage};
 
 pub use pyn_chunk::{MAX_CHUNK, MIN_CHUNK, SMALL_OBJECT, cut_point};
 
@@ -135,6 +136,65 @@ impl AsyncRead for ChainReader {
                 return Poll::Ready(Ok(()));
             }
         }
+    }
+}
+
+/// An object backend whose stores split large objects into chunks (`ChunkedStore`); everything else is the inner
+/// backend's.
+pub struct ChunkedBackend {
+    inner: Arc<dyn ObjectBackend>,
+}
+
+impl ChunkedBackend {
+    pub fn new(inner: Arc<dyn ObjectBackend>) -> Self {
+        Self { inner }
+    }
+}
+
+#[async_trait]
+impl ObjectBackend for ChunkedBackend {
+    fn store(&self, space: &Space) -> Arc<dyn ObjectStore> {
+        Arc::new(ChunkedStore::new(self.inner.store(space)))
+    }
+
+    async fn list_all(&self, after: Option<&str>, limit: usize) -> Result<SpacePage> {
+        self.inner.list_all(after, limit).await
+    }
+
+    async fn copy_keys(&self, from: &Space, to: &Space, keys: &[StoredKey]) -> Result<()> {
+        self.inner.copy_keys(from, to, keys).await
+    }
+
+    async fn delete_root(&self, space: &Space) -> Result<()> {
+        self.inner.delete_root(space).await
+    }
+
+    async fn read_marker(&self) -> Result<Option<Vec<u8>>> {
+        self.inner.read_marker().await
+    }
+
+    async fn write_marker(&self, body: &[u8]) -> Result<()> {
+        self.inner.write_marker(body).await
+    }
+
+    async fn holds_objects(&self) -> Result<bool> {
+        self.inner.holds_objects().await
+    }
+
+    async fn copy_repo(
+        &self,
+        from: &crate::object_space::RepoScope,
+        to: &crate::object_space::RepoScope,
+    ) -> Result<()> {
+        self.inner.copy_repo(from, to).await
+    }
+
+    async fn move_repo(
+        &self,
+        from: &crate::object_space::RepoScope,
+        to: &crate::object_space::RepoScope,
+    ) -> Result<()> {
+        self.inner.move_repo(from, to).await
     }
 }
 

@@ -2,7 +2,7 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use pyn_core::chunking::{Manifest, SMALL_OBJECT};
-use pyn_core::memory::MemoryObjectStore;
+use pyn_core::memory::MemorySpaceStore;
 use pyn_core::{ChunkedStore, Keying, ObjectId, ObjectStore, PynError};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
@@ -19,12 +19,12 @@ fn noise(len: usize, seed: u64) -> Vec<u8> {
         .collect()
 }
 
-fn stores() -> (ChunkedStore, Arc<MemoryObjectStore>) {
-    let inner = Arc::new(MemoryObjectStore::new());
+fn stores() -> (ChunkedStore, Arc<MemorySpaceStore>) {
+    let inner = Arc::new(MemorySpaceStore::new());
     (ChunkedStore::new(inner.clone()), inner)
 }
 
-async fn manifest_of(inner: &MemoryObjectStore, key: &ObjectId) -> Manifest {
+async fn manifest_of(inner: &MemorySpaceStore, key: &ObjectId) -> Manifest {
     Manifest::decode(&inner.get_manifest(key).await.unwrap().unwrap()).unwrap()
 }
 

@@ -59,3 +59,8 @@ An interrupted download or upload resumes: run the same command again.
 
 `curl http://localhost:8080/healthz` checks a server. `docker compose logs server` shows why a start failed; `required variable ... is
 missing` means an empty setting in `.env`. Upgrades, backups and restores are in [deployment](deployment.md).
+
+`flat-layout store from an earlier release; use a new bucket or data directory` stops a start (or a `migrate-objects`, backup or
+restore command) when the data directory or bucket holds objects but no layout marker: it was written when keys were the content
+hash alone. Nothing converts it. Point `PYN_DATA_DIR` at a new directory, or `PYN_S3_BUCKET` (or `PYN_S3_PREFIX`) at an empty place;
+see [layout](concepts/storage.md#layout-marker).
