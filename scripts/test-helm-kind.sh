@@ -83,6 +83,15 @@ create_bucket
 
 common=(-f "$kind_dir/values.yaml")
 
+# A release pull request names an image that is only published after its tag: install the newest released one.
+app=$(sed -n 's/^appVersion: *//p' "$chart/Chart.yaml")
+if [ -z "$(git -C "$root" tag --list "$app" "$app-*")" ]; then
+  released=$(git -C "$root" tag --list 'v*' --sort=-v:refname | sed -n '1s/-.*//p')
+  [ -n "$released" ] || { echo "no release tag to take a server image from" >&2; exit 1; }
+  echo "== $app is not released yet: using the $released server image"
+  common+=(--set "server.image.tag=$released")
+fi
+
 echo "== standalone"
 hx install pyn "$chart" "${common[@]}" --wait --timeout 5m
 check_url pyn-web 8080 /readyz 18081
