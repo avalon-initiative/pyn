@@ -454,7 +454,7 @@ fn add(scope: &Scope, cwd: &Path, args: AddArgs) -> Result<()> {
     };
     let name = args.name.clone().unwrap_or_else(|| path.clone());
     let work = scope.work(&path)?;
-    let gitdir = git.repo.git().git_dir().join("modules").join(&name);
+    let gitdir = cfg::module_dir(git, &name)?;
     if work.join(".git").exists() {
         println!("Adding existing repo at '{path}' to the index");
     } else {
@@ -706,7 +706,7 @@ fn update_one(scope: &Scope, m: &Module, l: &Link, opts: &Update) -> Result<()> 
         ))
     })?;
     let work = scope.work(&l.path)?;
-    let gitdir = git.repo.git().git_dir().join("modules").join(&m.name);
+    let gitdir = cfg::module_dir(git, &m.name)?;
     let depth = opts
         .depth
         .or_else(|| m.shallow.unwrap_or(false).then_some(1));
@@ -1062,7 +1062,7 @@ fn absorb(scope: &Scope, cwd: &Path, paths: &[String]) -> Result<()> {
         let work = scope.work(&l.path)?;
         let dot_git = work.join(".git");
         if dot_git.is_dir() {
-            let dest = git.repo.git().git_dir().join("modules").join(&m.name);
+            let dest = cfg::module_dir(git, &m.name)?;
             if dest.exists() {
                 bail!(
                     "could not rename '{}' to '{}': destination exists",
