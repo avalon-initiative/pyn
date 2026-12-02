@@ -17,6 +17,9 @@ activeSlot: blue
 # (the autoscaler's maxReplicas when it is on), and at least 2 in a slot; PYN_INSTANCES is set only above 1.
 instances: 0
 
+# The cluster DNS domain. The web container resolves its server by the full name (nginx does not use search domains).
+clusterDomain: cluster.local
+
 nameOverride: ""
 revisionHistoryLimit: 5
 imagePullSecrets: []
@@ -192,7 +195,7 @@ web:
     tag: v0.3.3
     pullPolicy: IfNotPresent
   replicas: 2
-  # Empty points at this release's server Service. One address, no path.
+  # Empty points at this release's server Service by its full name, <service>.<namespace>.svc.<clusterDomain>. One address, no path.
   apiUrl: ""
   # true when a TLS-terminating proxy (the ingress) sets X-Forwarded-Proto and -Host.
   behindProxy: true

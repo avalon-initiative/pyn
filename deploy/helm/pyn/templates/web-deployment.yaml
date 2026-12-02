@@ -43,7 +43,7 @@ spec:
               containerPort: 8080
           env:
             - name: PYN_API_URL
-              value: {{ default (printf "http://%s:%v" (include "pyn.serverService" .) .Values.server.service.port) .Values.web.apiUrl | quote }}
+              value: {{ default (printf "http://%s.%s.svc.%s:%v" (include "pyn.serverService" .) .Release.Namespace .Values.clusterDomain .Values.server.service.port) .Values.web.apiUrl | quote }}
             - name: PYN_BEHIND_PROXY
               value: {{ .Values.web.behindProxy | quote }}
             - name: PYN_FONT_SET

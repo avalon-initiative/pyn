@@ -6,6 +6,7 @@
     "mode": { "enum": ["standalone", "slot", "router"] },
     "slot": { "enum": ["", "blue", "green"] },
     "activeSlot": { "enum": ["blue", "green"] },
+    "clusterDomain": { "type": "string", "minLength": 1 },
     "instances": { "type": "integer", "minimum": 0 },
     "podAntiAffinity": { "enum": ["", "soft", "hard"] },
     "config": {

@@ -15,7 +15,7 @@ State stays outside the chart: PostgreSQL and the S3-compatible bucket are yours
 | Object | Notes |
 | --- | --- |
 | Server `Deployment` and `Service` (port 7878) | Probes on `/healthz` (liveness) and `/readyz` (readiness and startup), a stop grace period above the drain delay plus the shutdown grace, a rolling update that never removes a ready copy first, anti-affinity and topology spread, a `PodDisruptionBudget`, an optional autoscaler. Runs as the image's user `pyn` (uid 10001) with a read-only root filesystem and no capabilities |
-| Web `Deployment` and `Service` (port 8080) | The [web image](https://github.com/avalon-initiative/pyn-web/blob/main/docs/image.md) proxies `/v1`, `/openapi.json`, `/healthz` and `/readyz` to the server `Service`, which spreads them over the server copies. Runs as uid 101 |
+| Web `Deployment` and `Service` (port 8080) | The [web image](https://github.com/avalon-initiative/pyn-web/blob/main/docs/image.md) proxies `/v1`, `/openapi.json`, `/healthz` and `/readyz` to the server `Service` by its full name (`<service>.<namespace>.svc.<clusterDomain>`, because nginx does not use the pod's DNS search domains; set `clusterDomain` if the cluster's is not `cluster.local`), which spreads them over the server copies. Runs as uid 101 |
 | `Ingress` | Optional. `ingressClassName`, annotations and TLS secrets are values; nothing is specific to a cloud provider |
 | `ServiceAccount` | Without a token mounted |
 
