@@ -144,7 +144,7 @@ pub(crate) async fn list_organizations(
     responses(
     (status = 200, body = api::AccountInfo),
     (status = 400, body = api::ErrorBody, description = "invalid_request: the account is not waiting for approval"),
-    (status = 403, body = api::ErrorBody, description = "server_admin_required, or service_scope_required for a service credential without manage_accounts"),
+    (status = 403, body = api::ErrorBody, description = "server_admin_required (also a service credential acting on an administrator), or service_scope_required for a service credential without manage_accounts"),
     (status = 404, body = api::ErrorBody, description = "user_not_found"),
 ))]
 pub(crate) async fn approve(
@@ -161,7 +161,7 @@ pub(crate) async fn approve(
     request_body = api::DisableAccountRequest, responses(
     (status = 200, body = api::AccountInfo, description = "sessions end at once; tokens and keys stop working"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: one's own account"),
-    (status = 403, body = api::ErrorBody, description = "server_admin_required, or service_scope_required for a service credential without manage_accounts"),
+    (status = 403, body = api::ErrorBody, description = "server_admin_required (also a service credential acting on an administrator), or service_scope_required for a service credential without manage_accounts"),
     (status = 404, body = api::ErrorBody, description = "user_not_found"),
     (status = 409, body = api::ErrorBody, description = "last_server_admin: the account is the only active administrator"),
 ))]
@@ -183,7 +183,7 @@ pub(crate) async fn disable(
     responses(
     (status = 200, body = api::AccountInfo),
     (status = 400, body = api::ErrorBody, description = "invalid_request: the account is not disabled"),
-    (status = 403, body = api::ErrorBody, description = "server_admin_required, or service_scope_required for a service credential without manage_accounts"),
+    (status = 403, body = api::ErrorBody, description = "server_admin_required (also a service credential acting on an administrator), or service_scope_required for a service credential without manage_accounts"),
     (status = 404, body = api::ErrorBody, description = "user_not_found"),
 ))]
 pub(crate) async fn enable(

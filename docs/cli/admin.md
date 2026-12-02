@@ -308,7 +308,7 @@ pyn admin service-credential create [OPTIONS] --scopes <SCOPES> <NAME>
 
 ### Options
 
-- `--scopes <SCOPES>`: Comma-separated scopes: manage_accounts, manage_organizations, manage_limits, manage_webhooks, manage_freeze.
+- `--scopes <SCOPES>`: Comma-separated scopes: manage_accounts, manage_organizations, manage_limits, manage_webhooks, manage_freeze, delete_accounts.
 - `--expires-at <EXPIRES_AT>`: Refuse the credential from this instant on (RFC 3339, for example 2027-01-01T00:00:00Z).
 - `--allow-from <ALLOW_FROM>`: Comma-separated addresses or CIDR blocks the credential may be used from; default any.
 - `--rate-limit <RATE_LIMIT>`: Requests per minute this credential may make; default the server's limit.
