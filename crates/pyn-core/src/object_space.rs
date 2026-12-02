@@ -149,6 +149,9 @@ pub fn segment(id: &str) -> String {
     if id.is_empty() {
         return "%".into();
     }
+    if id == AVATARS {
+        return "%61vatars".into();
+    }
     let mut out = String::with_capacity(id.len());
     for b in id.bytes() {
         if b.is_ascii_alphanumeric() || b == b'_' || b == b'-' {
@@ -415,6 +418,21 @@ mod tests {
         ] {
             assert_eq!(Space::parse(&path), None, "{path}");
         }
+    }
+
+    #[test]
+    fn no_id_can_name_the_avatar_space() {
+        assert_ne!(segment("avatars"), "avatars");
+        assert_eq!(unsegment(&segment("avatars")).as_deref(), Some("avatars"));
+        let repo = Space::repo(
+            &RepoScope::new(AccountId::new("u1"), RepoId::new("avatars")),
+            Area::Content,
+        );
+        let at = repo.locate(&key(StoredKind::Object)).unwrap();
+        assert!(matches!(
+            Space::parse(&at.flat()),
+            Some((Space::Repo(_, _), _))
+        ));
     }
 
     #[test]

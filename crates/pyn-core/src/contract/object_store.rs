@@ -547,12 +547,17 @@ pub async fn backend_refuses_objects_without_a_marker(backend: Backend) {
     );
 }
 
-pub async fn backend_starts_two_copies_at_once(backend: Backend) {
+/// Copies started together all come up with the one marker. Only a backend shared between processes proves a real race.
+pub async fn backend_converges_when_copies_start_together(backend: Backend) {
     use crate::ensure_layout;
+    let gate = Arc::new(tokio::sync::Barrier::new(4));
     let starts: Vec<_> = (0..4)
         .map(|_| {
-            let backend = backend.clone();
-            tokio::spawn(async move { ensure_layout(backend.as_ref()).await })
+            let (backend, gate) = (backend.clone(), gate.clone());
+            tokio::spawn(async move {
+                gate.wait().await;
+                ensure_layout(backend.as_ref()).await
+            })
         })
         .collect();
     for start in starts {
@@ -564,9 +569,41 @@ pub async fn backend_starts_two_copies_at_once(backend: Backend) {
     );
 }
 
-/// Generates one `#[tokio::test]` per object-store case. `$factory` is an async expression yielding the backend as an
-/// `Arc<dyn ObjectBackend>` together with a value kept alive for the test (a server, a temporary directory); every
-/// case gets a fresh one. The per-store cases run on one space of it.
+pub async fn backend_prefixes_do_not_collide_and_odd_ids_stay_in_their_space(backend: Backend) {
+    let ids = [
+        "r1", "r10", "a", "ab", "avatars", "%", "%41", "A", ".", "..", "a b", "ünï", "x/y",
+    ];
+    let mut scopes = Vec::new();
+    for (n, id) in ids.iter().enumerate() {
+        scopes.push((n, scope("o", id)));
+        scopes.push((n + 100, scope(id, "r")));
+    }
+    let mut stored = Vec::new();
+    for (n, sc) in &scopes {
+        let store = backend.store(&Space::repo(sc, Area::Content));
+        let id = store.put(format!("object {n}").into_bytes()).await.unwrap();
+        stored.push((sc.clone(), id));
+    }
+    let avatars = backend.store(&Space::Avatars(AccountId::new("o")));
+    let avatar = avatars.put_chunk(b"avatar".to_vec()).await.unwrap();
+    let listed = backend.list_all(None, 1000).await.unwrap().keys;
+    assert_eq!(listed.len(), stored.len() + 1);
+    for (i, (sc, id)) in stored.iter().enumerate() {
+        backend.delete_repo(sc).await.unwrap();
+        for (j, (other, other_id)) in stored.iter().enumerate() {
+            let there = backend
+                .store(&Space::repo(other, Area::Content))
+                .exists(other_id)
+                .await
+                .unwrap();
+            assert_eq!(there, j > i, "{sc:?} deleted, checking {other:?}");
+        }
+        assert!(avatars.exists(&avatar).await.unwrap(), "{sc:?} {id}");
+    }
+}
+
+/// One `#[tokio::test]` per object-store case. `$factory` is an async expression yielding a fresh
+/// `Arc<dyn ObjectBackend>` and a value kept alive for the test; the per-store cases run on one space of it.
 #[macro_export]
 macro_rules! object_store_contract_tests {
     ($factory:expr $(, #[$attr:meta])*) => {
@@ -591,7 +628,8 @@ macro_rules! object_store_contract_tests {
         $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_moves_a_repository_to_another_owner);
         $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_writes_its_layout_marker_once_and_refuses_a_flat_store);
         $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_refuses_objects_without_a_marker);
-        $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_starts_two_copies_at_once);
+        $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_converges_when_copies_start_together);
+        $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_prefixes_do_not_collide_and_odd_ids_stay_in_their_space);
     };
     (@one $factory:expr; [$(#[$attr:meta])*]; $name:ident) => {
         #[tokio::test(flavor = "multi_thread")]

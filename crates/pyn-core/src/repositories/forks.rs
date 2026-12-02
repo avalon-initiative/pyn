@@ -87,13 +87,8 @@ impl Repositories {
             .access
             .limit_result(owner, result, self.clock.now())
             .await?;
-        if let Err(e) = self.copy_fork_objects(&source, &record).await {
-            self.undo_create(&record, &actor.user).await;
-            if let Ok(scope) = self.scope_of(&record).await {
-                let _ = self.objects.delete_repo(&scope).await;
-            }
-            return Err(e);
-        }
+        self.copy_fork_objects(&source, &record, &actor.user)
+            .await?;
         let detail = format!(
             "forked {} to {} ({})",
             source.address(),
@@ -104,16 +99,42 @@ impl Repositories {
         Ok(record)
     }
 
-    async fn copy_fork_objects(&self, source: &RepoRecord, fork: &RepoRecord) -> Result<()> {
-        let (from, to) = (self.scope_of(source).await?, self.scope_of(fork).await?);
-        copy_fork_objects(
-            self.meta.as_ref(),
-            self.objects.as_ref(),
-            &from,
-            &to,
-            &fork.id,
-        )
+    /// Copies the fork's objects in a task of its own, so a dropped request neither stops the copy nor skips the
+    /// cleanup: a failed copy removes the fork again.
+    async fn copy_fork_objects(
+        &self,
+        source: &RepoRecord,
+        fork: &RepoRecord,
+        actor: &UserId,
+    ) -> Result<()> {
+        let (meta, access, objects) =
+            (self.meta.clone(), self.access.clone(), self.objects.clone());
+        let (source, fork, actor) = (source.clone(), fork.clone(), actor.clone());
+        tokio::spawn(async move {
+            let scopes = async {
+                let from =
+                    RepoScope::new(access.account_id(&source.owner).await?, source.id.clone());
+                let to = RepoScope::new(access.account_id(&fork.owner).await?, fork.id.clone());
+                Ok::<_, PynError>((from, to))
+            }
+            .await;
+            let (copied, to) = match scopes {
+                Ok((from, to)) => (
+                    copy_fork_objects(meta.as_ref(), objects.as_ref(), &from, &to, &fork.id).await,
+                    Some(to),
+                ),
+                Err(e) => (Err(e), None),
+            };
+            if copied.is_err() {
+                super::undo_create(&meta, &access, &fork, &actor).await;
+                if let Some(to) = &to {
+                    let _ = objects.delete_repo(to).await;
+                }
+            }
+            copied
+        })
         .await
+        .map_err(|e| PynError::Storage(e.to_string()))?
     }
 
     /// The default branch of `source` at its head now, with the LFS objects the pointer files in the history kept name.
@@ -244,7 +265,7 @@ pub(crate) async fn copy_fork_objects(
         async move {
             let store = objects.store(&src);
             if !store.exists(&found.id).await? {
-                return Ok(());
+                return Err(PynError::ObjectMissing(found.id.to_string()));
             }
             let chunks = store.chunks_of(&found.id).await?;
             let mut keys = Vec::with_capacity(chunks.len() + 1);

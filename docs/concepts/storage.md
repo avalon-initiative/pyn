@@ -42,10 +42,17 @@ What this means:
   of the ids a repository may reference stay the isolation guarantee; the layout adds a physical separation under them.
 - **A fork is a full copy.** Forking copies the objects the fork's records name from the source's prefix to the fork's,
   on the store's side (S3 `CopyObject`, a file copy on disk), and the bytes count for the forker ([limits](limits.md)). A
-  default-branch fork copies only what that branch reaches. If the copy fails the fork is removed again.
-- **A transfer to another owner** moves the prefix: the store copies the keys under the new owner's id, then deletes the
-  old ones (`ObjectBackend::move_repo`).
-- **Deleting a repository removes its prefix**, content and LFS objects included. Its audit log stays.
+  default-branch fork copies only what that branch reaches. The copy runs in a task that outlives the request, and an
+  object the fork's records name that the source no longer holds fails the fork, which is then removed again. A server
+  that stops in the middle of the copy cannot do that cleanup and leaves a fork with missing objects, which
+  `check-objects` reports.
+- **A transfer** is a storage primitive a future repository transfer will use (the server has no transfer operation yet,
+  #1613): `ObjectBackend::move_repo` copies the keys under the new owner's id, then deletes the old ones. It is
+  copy-then-delete, not atomic.
+- **Deleting a repository removes its prefix**, content and LFS objects included. Its audit log stays. The removal runs in
+  a task that outlives the request and is best-effort: if it fails, or the server stops in the middle, the objects that
+  remain are unreachable (`check-objects` checks what the database names, so it does not list them) and garbage
+  collection (#207) will remove them.
 - **Usage per owner and per repository** is a prefix.
 
 The code has two traits. `ObjectStore` is the store over one space (one repository's content, its LFS objects, or one
@@ -259,7 +266,7 @@ streaming surfaces to the reader and is not retried.
 `FsObjectStore`, `MemoryObjectStore` and `S3ObjectStore` (the backends) all run one shared suite
 (`object_store_contract_tests!` in `pyn-core`, behind its `contract` feature): the per-store cases on one space, and
 cases for isolation between spaces, listing every space, server-side copy, deletion and transfer of a prefix, and the
-layout marker, including two copies starting at once. The S3 store runs it every time against an in-process S3 server (`s3s` with
+layout marker, ids that need escaping or share a prefix, and copies starting together. The S3 store runs it every time against an in-process S3 server (`s3s` with
 its filesystem backend, a dev dependency; no Docker), and against any real endpoint on request:
 
 ```

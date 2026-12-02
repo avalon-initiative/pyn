@@ -141,14 +141,22 @@ impl Repositories {
         let lapsed = self.meta.tus_take_expired(None, self.clock.now()).await?;
         let n = lapsed.len();
         for session in lapsed {
-            let Some(record) = self.meta.get_repo(&session.repo).await? else {
-                continue;
-            };
-            let scope = self.scope_of(&record).await?;
-            let store = self.objects.store(&Space::repo(&scope, Area::Lfs));
-            crate::service::drop_session_parts(&self.meta, &store, session).await;
+            let repo = session.repo.clone();
+            if let Err(e) = self.drop_lapsed(session).await {
+                tracing::warn!(%repo, error = %e, "the parts of a lapsed upload could not be removed");
+            }
         }
         Ok(n)
+    }
+
+    async fn drop_lapsed(&self, session: crate::TusSession) -> Result<()> {
+        let Some(record) = self.meta.get_repo(&session.repo).await? else {
+            return Ok(());
+        };
+        let scope = self.scope_of(&record).await?;
+        let store = self.objects.store(&Space::repo(&scope, Area::Lfs));
+        crate::service::drop_session_parts(&self.meta, &store, session).await;
+        Ok(())
     }
 
     /// Where `record`'s objects are kept: its owner's account id and its own id.
@@ -854,21 +862,7 @@ impl Repositories {
 
     /// Removes a repository whose creation did not complete, queueing its deletion after the creation event.
     async fn undo_create(&self, record: &RepoRecord, actor: &UserId) {
-        let Ok(owner_id) = self.access.account_id(&record.owner).await else {
-            return;
-        };
-        let events: Vec<_> = self
-            .access
-            .draft(DomainEvent::RepositoryDeleted {
-                repo_id: record.id.clone(),
-                owner: record.owner.clone(),
-                owner_id,
-                name: record.name.clone(),
-                actor: actor.clone(),
-            })
-            .into_iter()
-            .collect();
-        let _ = self.meta.delete_repo_with_events(&record.id, &events).await;
+        undo_create(&self.meta, &self.access, record, actor).await;
     }
 
     /// Makes the creator admin; in an organization, also re-checks they are still a member.
@@ -1184,13 +1178,41 @@ impl Repositories {
             name: record.name.clone(),
             actor: actor.user.clone(),
         })?;
-        self.meta
-            .delete_repo_with_events(&record.id, &[deleted])
-            .await?;
+        let (meta, objects, id) = (self.meta.clone(), self.objects.clone(), record.id.clone());
+        // Spawned so that a dropped request cannot leave the objects behind.
+        tokio::spawn(async move {
+            meta.delete_repo_with_events(&id, &[deleted]).await?;
+            if let Err(e) = objects.delete_repo(&scope).await {
+                tracing::warn!(repo = %id, error = %e, "the deleted repository's objects could not be removed");
+            }
+            Ok::<(), PynError>(())
+        })
+        .await
+        .map_err(|e| PynError::Storage(e.to_string()))??;
         self.services.locked().remove(&record.id);
-        if let Err(e) = self.objects.delete_repo(&scope).await {
-            tracing::warn!(repo = %record.id, error = %e, "the deleted repository's objects could not be removed");
-        }
         self.access.forget_repo(&record.id).await
     }
+}
+
+/// `undo_create` on shared handles, so a spawned task can run it.
+pub(crate) async fn undo_create(
+    meta: &Arc<dyn MetadataStore>,
+    access: &AccessService,
+    record: &RepoRecord,
+    actor: &UserId,
+) {
+    let Ok(owner_id) = access.account_id(&record.owner).await else {
+        return;
+    };
+    let events: Vec<_> = access
+        .draft(DomainEvent::RepositoryDeleted {
+            repo_id: record.id.clone(),
+            owner: record.owner.clone(),
+            owner_id,
+            name: record.name.clone(),
+            actor: actor.clone(),
+        })
+        .into_iter()
+        .collect();
+    let _ = meta.delete_repo_with_events(&record.id, &events).await;
 }

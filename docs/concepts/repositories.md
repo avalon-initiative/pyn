@@ -393,7 +393,8 @@ On the command line: `pyn repo fork owner/name [--name NAME] [--owner ORG] [--al
 
 Deleting removes the repository's files and history, its locks, its members, role changes and invitations, and its stored
 content: the repository's prefix in the object store, LFS objects included ([storage](storage.md#layout)). The audit log
-stays, since it is append-only (the deletion is its last event). Tokens that were limited to the repository simply stop
+stays, since it is append-only (the deletion is its last event). Removing the stored content is best-effort: it runs in a task that outlives the request, but a failure or a server that stops mid-way leaves unreachable objects behind, which
+[`check-objects`](../deployment/backups.md#the-commands) does not list (it checks what the database names) and garbage collection (#207) will remove. Tokens that were limited to the repository simply stop
 matching anything.
 
 ## The policy

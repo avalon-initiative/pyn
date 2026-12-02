@@ -3189,11 +3189,14 @@ impl MetadataStore for PgMetadataStore {
             sqlx::query_as::<_, (String, String, String, String)>(
                 "SELECT r.id, r.owner, x.area, x.id FROM (
                      SELECT repo, 'content' AS area, content AS id FROM revisions
+                      WHERE $1::text IS NULL OR repo = $1
                      UNION SELECT repo, 'content', id FROM repo_objects
+                      WHERE $1::text IS NULL OR repo = $1
                      UNION SELECT repo, 'lfs', object FROM lfs_objects
-                     UNION SELECT id, 'content', icon_content FROM repositories WHERE icon_content IS NOT NULL
-                 ) x JOIN repositories r ON r.id = x.repo
-                 WHERE $1::text IS NULL OR r.id = $1",
+                      WHERE $1::text IS NULL OR repo = $1
+                     UNION SELECT id, 'content', icon_content FROM repositories
+                      WHERE icon_content IS NOT NULL AND ($1::text IS NULL OR id = $1)
+                 ) x JOIN repositories r ON r.id = x.repo",
             )
             .bind(repo)
             .fetch(&self.pool)

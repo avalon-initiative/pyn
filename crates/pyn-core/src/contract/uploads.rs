@@ -479,6 +479,22 @@ pub async fn every_referenced_object_is_listed_once(store: Store) {
         .unwrap();
     assert_eq!(only_art.len(), 1);
     assert_eq!(only_art[0].id, icon.content);
+    let only_game: std::collections::HashSet<_> = store
+        .referenced_objects(Some(&RepoId::new("game")))
+        .try_collect::<Vec<_>>()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.area, r.id))
+        .collect();
+    let want: std::collections::HashSet<_> = [
+        (Area::Content, checked_in),
+        (Area::Content, pending),
+        (Area::Lfs, lfs.object),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(only_game, want, "one repository among several");
 }
 
 pub async fn an_object_is_recorded_only_for_the_repository_and_area_that_recorded_it(store: Store) {

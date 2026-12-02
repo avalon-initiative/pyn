@@ -18,6 +18,9 @@ struct World {
     repos: Repositories,
     access: Arc<AccessService>,
     backend: Arc<dyn ObjectBackend>,
+    meta: Arc<MemoryMetadataStore>,
+    audit: Arc<MemoryAuditStore>,
+    clock: Arc<ManualClock>,
 }
 
 fn world() -> World {
@@ -40,18 +43,22 @@ fn world() -> World {
     );
     let backend: Arc<dyn ObjectBackend> =
         Arc::new(ChunkedBackend::new(Arc::new(MemoryObjectStore::new())));
+    let meta = Arc::new(MemoryMetadataStore::new());
     let repos = Repositories::new(
-        Arc::new(MemoryMetadataStore::new()),
+        meta.clone(),
         backend.clone(),
-        audit,
+        audit.clone(),
         access.clone(),
-        clock,
+        clock.clone(),
         Rules::from_toml("[meta]\ndefault = \"shared\"\n").unwrap(),
     );
     World {
         repos,
         access,
         backend,
+        meta,
+        audit,
+        clock,
     }
 }
 
@@ -403,4 +410,211 @@ fn crc32(bytes: &[u8]) -> u32 {
         }
     }
     !crc
+}
+
+/// A backend that waits before every copy and prefix removal, so a test can cancel or interfere mid-operation.
+struct Slow(Arc<dyn ObjectBackend>);
+
+#[async_trait::async_trait]
+impl ObjectBackend for Slow {
+    fn store(&self, space: &Space) -> Arc<dyn pyn_core::ObjectStore> {
+        self.0.store(space)
+    }
+    async fn list_all(
+        &self,
+        after: Option<&str>,
+        limit: usize,
+    ) -> pyn_core::Result<pyn_core::SpacePage> {
+        self.0.list_all(after, limit).await
+    }
+    async fn copy_keys(
+        &self,
+        from: &Space,
+        to: &Space,
+        keys: &[pyn_core::StoredKey],
+    ) -> pyn_core::Result<()> {
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        self.0.copy_keys(from, to, keys).await
+    }
+    async fn delete_root(&self, space: &Space) -> pyn_core::Result<()> {
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        self.0.delete_root(space).await
+    }
+    async fn read_marker(&self) -> pyn_core::Result<Option<Vec<u8>>> {
+        self.0.read_marker().await
+    }
+    async fn write_marker(&self, body: &[u8]) -> pyn_core::Result<()> {
+        self.0.write_marker(body).await
+    }
+    async fn holds_objects(&self) -> pyn_core::Result<bool> {
+        self.0.holds_objects().await
+    }
+}
+
+fn slow_world() -> World {
+    let w = world();
+    let backend: Arc<dyn ObjectBackend> = Arc::new(Slow(w.backend.clone()));
+    let repos = Repositories::new(
+        w.meta.clone(),
+        backend.clone(),
+        w.audit.clone(),
+        w.access.clone(),
+        w.clock.clone(),
+        Rules::from_toml("[meta]\ndefault = \"shared\"\n").unwrap(),
+    );
+    World {
+        repos,
+        backend,
+        ..w
+    }
+}
+
+async fn settle() {
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+}
+
+#[tokio::test]
+async fn a_fork_whose_request_is_dropped_still_finishes_its_copy() {
+    let w = slow_world();
+    let bob = session("bob");
+    let game = w.public_repo("alice", "game").await;
+    let (small, big, lfs) = fill(&w, &game).await;
+    w.access
+        .account_for_tests(&UserId::new("bob"))
+        .await
+        .unwrap();
+    let bob_id = UserId::new("bob");
+    let forking = w.repos.fork(&bob, "alice", "game", &bob_id, None, false);
+    let cut = tokio::time::timeout(std::time::Duration::from_millis(20), forking).await;
+    assert!(cut.is_err(), "the request was cut mid-copy");
+    settle().await;
+    let fork = w.repos.open("bob", "game").await.unwrap().record;
+    for (area, id) in [
+        (Area::Content, small),
+        (Area::Content, big),
+        (Area::Lfs, lfs),
+    ] {
+        assert!(
+            w.store(&fork, area).await.exists(&id).await.unwrap(),
+            "{area:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_fork_whose_copy_fails_after_the_request_is_dropped_is_removed_again() {
+    let w = slow_world();
+    let bob = session("bob");
+    let game = w.public_repo("alice", "game").await;
+    let (small, _, _) = fill(&w, &game).await;
+    w.access
+        .account_for_tests(&UserId::new("bob"))
+        .await
+        .unwrap();
+    let bob_id = UserId::new("bob");
+    let forking = w.repos.fork(&bob, "alice", "game", &bob_id, None, false);
+    let cut = tokio::time::timeout(std::time::Duration::from_millis(20), forking).await;
+    assert!(cut.is_err());
+    w.store(&game, Area::Content)
+        .await
+        .delete(&small)
+        .await
+        .unwrap();
+    settle().await;
+    assert!(
+        w.repos.open("bob", "game").await.is_err(),
+        "no fork with missing objects"
+    );
+    let left = w.backend.list_all(None, 100).await.unwrap().keys;
+    assert!(
+        left.iter()
+            .all(|(s, _)| matches!(s, Space::Repo(sc, _) if sc.repo == game.id))
+    );
+}
+
+#[tokio::test]
+async fn a_fork_of_a_source_that_lost_an_object_fails_and_leaves_nothing() {
+    let w = world();
+    let bob = session("bob");
+    let game = w.public_repo("alice", "game").await;
+    let (small, _, _) = fill(&w, &game).await;
+    w.store(&game, Area::Content)
+        .await
+        .delete(&small)
+        .await
+        .unwrap();
+    w.access
+        .account_for_tests(&UserId::new("bob"))
+        .await
+        .unwrap();
+    let err = w
+        .repos
+        .fork(&bob, "alice", "game", &UserId::new("bob"), None, false)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, pyn_core::PynError::ObjectMissing(_)), "{err}");
+    assert!(w.repos.open("bob", "game").await.is_err());
+    let fork_scope_empty = w
+        .backend
+        .list_all(None, 1000)
+        .await
+        .unwrap()
+        .keys
+        .iter()
+        .all(|(s, _)| matches!(s, Space::Repo(sc, _) if sc.repo == game.id));
+    assert!(fork_scope_empty);
+}
+
+#[tokio::test]
+async fn deleting_a_repository_completes_when_the_request_is_dropped() {
+    let w = slow_world();
+    let alice = session("alice");
+    let game = w.public_repo("alice", "game").await;
+    fill(&w, &game).await;
+    let deleting = w.repos.delete(&alice, &game);
+    let cut = tokio::time::timeout(std::time::Duration::from_millis(20), deleting).await;
+    assert!(cut.is_err());
+    settle().await;
+    assert!(w.backend.list_all(None, 100).await.unwrap().keys.is_empty());
+    assert!(w.repos.open("alice", "game").await.is_err());
+}
+
+#[tokio::test]
+async fn the_sweep_clears_the_parts_of_every_repositorys_lapsed_uploads() {
+    let w = world();
+    let alice = UserId::new("alice");
+    let bytes = b"0123456789abcdef".to_vec();
+    let oid = hex::encode(Sha256::digest(&bytes));
+    let mut parts = Vec::new();
+    for name in ["one", "two"] {
+        let rec = w.public_repo("alice", name).await;
+        let open = w.repos.open("alice", name).await.unwrap();
+        open.service
+            .lfs_tus_create(&alice, &oid, 16, 1 << 20)
+            .await
+            .unwrap();
+        let reader = Box::pin(std::io::Cursor::new(bytes[..6].to_vec()));
+        open.service
+            .lfs_tus_append(&alice, &oid, 0, reader, 6, 1 << 20)
+            .await
+            .unwrap();
+        parts.push(rec);
+    }
+    let lfs_keys = |w: &World| {
+        let backend = w.backend.clone();
+        async move {
+            backend
+                .list_all(None, 100)
+                .await
+                .unwrap()
+                .keys
+                .iter()
+                .filter(|(s, _)| matches!(s, Space::Repo(_, Area::Lfs)))
+                .count()
+        }
+    };
+    assert_eq!(lfs_keys(&w).await, 2);
+    w.clock.advance(chrono::Duration::hours(25));
+    assert_eq!(w.repos.sweep_tus_sessions().await.unwrap(), 2);
+    assert_eq!(lfs_keys(&w).await, 0);
 }

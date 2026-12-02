@@ -278,6 +278,7 @@ async fn a_flat_layout_store_is_refused_by_every_command() {
         "{}",
         err(&o)
     );
+    std::fs::create_dir(&copy).unwrap();
     let o = run(
         &["restore-objects", "--from-dir", copy.to_str().unwrap()],
         &live,
@@ -293,6 +294,7 @@ async fn a_flat_layout_store_is_refused_by_every_command() {
 
 #[test]
 fn without_a_configured_store_or_database_the_commands_refuse() {
+    let empty = tempfile::tempdir().unwrap();
     let o = run(
         &["backup-objects", "--to-dir", "/nonexistent/pyn-1550"],
         &[],
@@ -305,7 +307,7 @@ fn without_a_configured_store_or_database_the_commands_refuse() {
     );
     let o = run(
         &["backup-objects", "--to-backup-s3"],
-        &[("PYN_DATA_DIR".into(), "/tmp".into())],
+        &[("PYN_DATA_DIR".into(), empty.path().to_str().unwrap().into())],
     );
     assert!(!o.status.success());
     assert!(err(&o).contains("PYN_BACKUP_S3_BUCKET"), "{}", err(&o));

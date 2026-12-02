@@ -319,8 +319,8 @@ fn finish(report: &Report, verify: bool) -> anyhow::Result<()> {
 /// Copies the live store into the backup copy; meant to run after the database dump, with the server running.
 pub async fn backup(args: BackupArgs) -> anyhow::Result<()> {
     let live = Live::from_env()?;
-    let (dst, to_name) = open_copy(&args.to, &live, true).await?;
     let src = live.open(false).await?;
+    let (dst, to_name) = open_copy(&args.to, &live, true).await?;
     eprintln!("backing up objects from {} to {to_name}", live.name());
     let opts = Options {
         verify: args.verify,
@@ -372,7 +372,8 @@ pub async fn restore(args: RestoreArgs) -> anyhow::Result<()> {
 pub struct CheckReport {
     pub objects: u64,
     pub chunks: u64,
-    /// Each missing or unreadable object, as `<id>` or `chunk <id> of <id>`, with the reason.
+    /// Each missing or unreadable object, as `<owner>/<repo> content|lfs <id>`, `<owner> avatar <id>` or the same
+    /// with `chunk <id> of <id>`, with the reason.
     pub problems: Vec<String>,
 }
 
@@ -488,34 +489,46 @@ pub async fn check_against(
     jobs: usize,
     progress: &(dyn Fn(&str) + Sync),
 ) -> anyhow::Result<CheckReport> {
-    let owners: Mutex<HashMap<UserId, AccountId>> = Mutex::new(HashMap::new());
-    let owners = &owners;
-    let repos =
-        meta.referenced_objects(None)
-            .and_then(move |found| async move {
-                let known = owners
-                    .lock()
-                    .ok()
-                    .and_then(|m| m.get(&found.owner).cloned());
-                let owner = match known {
-                    Some(owner) => owner,
-                    None => {
-                        let account = access.account(&found.owner).await?.ok_or_else(|| {
-                            pyn_core::PynError::UserNotFound(found.owner.to_string())
-                        })?;
-                        if let Ok(mut m) = owners.lock() {
-                            m.insert(found.owner.clone(), account.id.clone());
-                        }
-                        account.id
+    let owners: Mutex<HashMap<UserId, Option<AccountId>>> = Mutex::new(HashMap::new());
+    let unknown: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let (owners, unknown_ref) = (&owners, &unknown);
+    let repos = meta
+        .referenced_objects(None)
+        .try_filter_map(move |found| async move {
+            let known = owners
+                .lock()
+                .ok()
+                .and_then(|m| m.get(&found.owner).cloned());
+            let owner = match known {
+                Some(owner) => owner,
+                None => {
+                    let owner = access.account(&found.owner).await?.map(|a| a.id);
+                    if let Ok(mut m) = owners.lock() {
+                        m.insert(found.owner.clone(), owner.clone());
                     }
-                };
-                let scope = RepoScope::new(owner, found.repo);
-                Ok((Space::repo(&scope, found.area), found.id))
-            });
+                    owner
+                }
+            };
+            let Some(owner) = owner else {
+                if let Ok(mut u) = unknown_ref.lock() {
+                    u.push(format!(
+                        "{}/{} {}: the owner has no account",
+                        found.owner, found.repo, found.id
+                    ));
+                }
+                return Ok(None);
+            };
+            let scope = RepoScope::new(owner, found.repo);
+            Ok(Some((Space::repo(&scope, found.area), found.id)))
+        });
     let avatars = access
         .avatar_objects()
         .map_ok(|(owner, id)| (Space::Avatars(owner), id));
-    check(repos.chain(avatars).boxed(), backend, jobs, progress).await
+    let mut report = check(repos.chain(avatars).boxed(), backend, jobs, progress).await?;
+    report
+        .problems
+        .extend(unknown.into_inner().unwrap_or_default());
+    Ok(report)
 }
 
 pub async fn run_check(args: CheckArgs) -> anyhow::Result<()> {
@@ -766,6 +779,62 @@ mod tests {
             .unwrap();
         assert_eq!(report.objects, 2);
         assert_eq!(report.problems, [format!("{owner} avatar {lost}: missing")]);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_owner_is_a_problem_line_and_the_check_goes_on() {
+        let (meta, access) = (MemoryMetadataStore::new(), MemoryAccessStore::new());
+        let now = chrono::Utc::now();
+        let backend = ChunkedBackend::new(Arc::new(MemoryObjectStore::new()));
+        for (repo, owner) in [("ghosted", "ghost"), ("kept", "alice")] {
+            access
+                .create_user(&UserId::new("alice"), now)
+                .await
+                .unwrap();
+            meta.create_repo(pyn_core::RepoRecord {
+                id: pyn_core::RepoId::new(repo),
+                owner: UserId::new(owner),
+                name: repo.into(),
+                visibility: pyn_core::Visibility::Private,
+                settings: pyn_core::RepoSettings::default(),
+                storage_cap: None,
+                initial_policy: None,
+                created_at: now,
+                about: Default::default(),
+                fork_of: None,
+                restriction: None,
+            })
+            .await
+            .unwrap();
+            let id = ObjectId::sha256([u8::try_from(repo.len()).unwrap(); 32]);
+            meta.record_upload(
+                &pyn_core::RepoId::new(repo),
+                &id,
+                1,
+                1 << 20,
+                pyn_core::UploadReservation(0),
+            )
+            .await
+            .unwrap();
+        }
+        let report = check_against(&meta, &access, &backend, 2, &|_| {})
+            .await
+            .unwrap();
+        assert_eq!(report.problems.len(), 2, "{:?}", report.problems);
+        assert!(
+            report
+                .problems
+                .iter()
+                .any(|p| p.contains("ghost") && p.contains("ghosted")),
+            "{:?}",
+            report.problems
+        );
+        assert!(
+            report
+                .problems
+                .iter()
+                .any(|p| p.contains("content") && p.contains("missing"))
+        );
     }
 
     #[tokio::test]
