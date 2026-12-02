@@ -13,6 +13,7 @@ use super::RepoService;
 use super::uploads::Rollback;
 use crate::error::{PynError, Result};
 use crate::object::{Keying, ObjectReader};
+use crate::object_space::Area;
 use crate::sync::Locked;
 use crate::types::{LfsObject, UserId};
 
@@ -168,7 +169,7 @@ impl RepoService {
             mismatch: mismatch.clone(),
         };
         let stored = self
-            .objects
+            .lfs
             .put_stream_tracked(Box::pin(reader), Keying::Blob { len: size }, max)
             .await;
         let stored = match stored {
@@ -186,11 +187,13 @@ impl RepoService {
         };
         let mut rollback = Rollback::new(
             self.meta.clone(),
-            self.objects.clone(),
+            self.repo.clone(),
+            Area::Lfs,
+            self.lfs.clone(),
             stored.created.clone(),
         );
         let object = stored.id;
-        let have = self.stored_size(&object).await?;
+        let have = self.lfs_stored_size(&object).await?;
         if have > size {
             return Err(PynError::LengthMismatch {
                 declared: size,
@@ -224,7 +227,7 @@ impl RepoService {
             .await?
             .ok_or_else(|| PynError::ObjectNotFound(oid.to_string()))?;
         let read = self
-            .objects
+            .lfs
             .read(&object.object, range)
             .await?
             .ok_or_else(|| PynError::ObjectMissing(oid.to_string()))?;

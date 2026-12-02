@@ -13,7 +13,7 @@ use super::push::{Files, build, objects, set};
 use super::{Harness, Store, blob, harness, path, put_on, user, who};
 use crate::audit::AuditQuery;
 use crate::merge::{FastForward, MergeRequest};
-use crate::object::{Keying, ObjectStore};
+use crate::object::Keying;
 use crate::{ChangeEntry, Deletion, FileMode, MemoryOwnerWrites, PynError, RepoPath, RevisionId};
 
 const OWNER: &str = "owner";
@@ -201,7 +201,7 @@ pub async fn a_frozen_owner_refuses_every_write_and_leaves_nothing_behind(store:
     );
     assert!(h.svc.get_commit(&pushed.id).await.is_err());
     let more = hash_object(Algorithm::Sha256, Kind::Blob, b"more").unwrap();
-    assert!(!h.objects.exists(&more).await.unwrap());
+    assert!(!h.content().exists(&more).await.unwrap());
 }
 
 pub async fn a_frozen_owner_stays_readable_and_unfreezing_restores_writes(store: Store) {
@@ -260,6 +260,6 @@ pub async fn a_freeze_that_lands_during_an_upload_refuses_it_and_keeps_no_object
     });
     refused(h.svc.upload(reader, Keying::Blob { len }, None, len).await);
     let id = hash_object(Algorithm::Sha256, Kind::Blob, &bytes).unwrap();
-    assert!(!h.objects.exists(&id).await.unwrap());
+    assert!(!h.content().exists(&id).await.unwrap());
     assert_eq!(h.store.unreferenced_bytes(h.svc.repo()).await.unwrap(), 0);
 }
