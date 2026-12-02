@@ -2,17 +2,17 @@
 
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
-use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, WWW_AUTHENTICATE};
+use axum::http::header::{CONTENT_TYPE, WWW_AUTHENTICATE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
 use pyn_core::{Lock, Permission, Principal, PynError, RepoPath, is_lfs_oid};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
-use crate::caller::LfsCaller;
+use crate::caller::{LfsCaller, with_bearer};
 use crate::{
     ApiError, AppState, MAX_OBJECT_BYTES, is_internal, parse_range, public_message,
     range_not_satisfiable, status_for, upload,
@@ -188,23 +188,6 @@ fn require_json(headers: &HeaderMap) -> Result<(), LfsError> {
         Some(LFS_TYPE | "application/json") => Ok(()),
         _ => Err(LfsError::UnsupportedMedia),
     }
-}
-
-/// git-lfs sends the token as the Basic password; the rest of the server reads a Bearer one.
-fn with_bearer(headers: &HeaderMap) -> HeaderMap {
-    let mut out = headers.clone();
-    let token = headers
-        .get(AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split_once(' '))
-        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("basic"))
-        .and_then(|(_, b64)| STANDARD.decode(b64.trim()).ok())
-        .and_then(|raw| String::from_utf8(raw).ok())
-        .and_then(|cred| cred.split_once(':').map(|(_, pw)| pw.to_string()));
-    if let Some(value) = token.and_then(|t| HeaderValue::from_str(&format!("Bearer {t}")).ok()) {
-        out.insert(AUTHORIZATION, value);
-    }
-    out
 }
 
 /// `name.git` addresses the repository `name`, as git-lfs derives the endpoint from a remote URL.

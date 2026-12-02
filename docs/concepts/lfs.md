@@ -46,7 +46,8 @@ Only downloading is open to a signed-out caller, and only from a public reposito
 with `"operation": "download"` and `GET .../objects/{oid}` then need no credential, as on GitHub, and the batch hands back plain download
 links that need none either. Uploads (an `upload` batch, `PUT` of an object, `verify`, tus) and every lock route need a credential, even
 for a public repository, and a signed-out request for them is `401` as above. On a `private` server every LFS route needs a sign-in. A
-credential that is sent must be valid, and a private repository the caller has no part in is `404`, signed out or not.
+credential that is sent must be valid (an `Authorization` header that does not decode to a token is `401`, never an anonymous
+request), and a private repository the caller has no part in is `404`, signed out or not.
 
 ## Locks: mapping to pyn locks
 
