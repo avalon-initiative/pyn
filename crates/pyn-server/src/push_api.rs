@@ -1,6 +1,7 @@
 //! Receiving client-built commits, listing what a client lacks, and reading a blob by id.
 
 use crate::json::Json;
+use axum::Extension;
 use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -12,6 +13,7 @@ use pyn_core::{FetchQuery, ObjectId, PushObjects, Pushed, PynError};
 use pyn_proto as api;
 
 use crate::caller::{RepoCaller, RepoReader};
+use crate::request_limits::WriteSlots;
 use crate::self_service_api::{annotate, annotate_revisions};
 use crate::{
     ApiResult, AppState, FileContent, RepoAddress, branch_of, lock_dto, parse_object_id,
@@ -64,6 +66,7 @@ pub(crate) async fn push(
         principal: who,
         ..
     }: RepoCaller,
+    Extension(slots): Extension<WriteSlots>,
     body: Body,
 ) -> ApiResult<Json<api::PushResponse>> {
     let req = read_json::<api::PushRequest>(body, MAX_PUSH_BYTES).await?;
@@ -72,6 +75,7 @@ pub(crate) async fn push(
         commits: decode(req.commits)?,
         trees: decode(req.trees)?,
     };
+    let _slot = slots.acquire().await?;
     let pushed = repo
         .service
         .push_commits_recorded(&who, branch, objects)
