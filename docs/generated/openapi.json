@@ -18955,7 +18955,7 @@
               "string",
               "null"
             ],
-            "description": "Offer this account's passkeys to the browser. Without it the browser picks a discoverable passkey."
+            "description": "Accepted and ignored: the browser always picks a discoverable passkey, so nothing is said about the name."
           }
         }
       },

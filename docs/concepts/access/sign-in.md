@@ -176,7 +176,7 @@ or by signing in with a passkey, which opens the window. Password sign-in with o
 | `PATCH /v1/me/passkeys/{id}` | `{name}` gives the passkey; `404 passkey_not_found` |
 | `DELETE /v1/me/passkeys/{id}` | `204`; `403 fresh_check_required`, `404 passkey_not_found` |
 | `POST /v1/me/passkeys/verify/begin`, `.../verify/finish` | the fresh check with a passkey: `begin` gives `{ceremony, public_key}` (`PublicKeyCredentialRequestOptionsJSON`, the account's passkeys in `allowCredentials`; `400` when it has none), `finish {ceremony, credential}` gives `{fresh_until}`; `401` with a refusal code, `429` (the same delay as codes) |
-| `POST /v1/session/passkey/begin` | open; `{username?}` gives `{ceremony, public_key, expires_at}`. With a name the account's passkeys are offered; without one (or with an unknown name) `allowCredentials` is empty and the browser offers a discoverable passkey. Same origin check as sign-in |
+| `POST /v1/session/passkey/begin` | open; `{username?}` gives `{ceremony, public_key, expires_at}`. `allowCredentials` is always empty and the browser offers a discoverable passkey; a `username` is ignored, so the answer says nothing about any account. Same origin check as sign-in |
 | `POST /v1/session/passkey/finish` | open; `{ceremony, credential}` signs in as `POST /v1/session` does (cookie and `SessionInfo`) with the fresh window open. `401` with a refusal code, `403` for an account that cannot sign in or a foreign origin, `429` (the client's sign-in limit), `501` |
 
 Registration, rename and removal are on the [enrolment routes](#requiring-two-factor-authentication) (`full_scope_enrolment`);
