@@ -6,6 +6,8 @@ use cred::{Cred, Sent, send};
 use std::sync::Arc;
 
 use axum::Router;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use chrono::{TimeZone, Utc};
 use pyn_core::memory::{
     MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore, MemoryObjectStore,
@@ -131,6 +133,26 @@ fn refused(r: &Sent) {
     assert_eq!(json::<api::ErrorBody>(r).code, "password_change_required");
 }
 
+/// git-lfs sends the token as the Basic password.
+async fn git_lfs_is_refused(s: &Server, token: &Cred) {
+    let Cred::Token(secret) = token else {
+        panic!("a token")
+    };
+    let basic = format!("Basic {}", STANDARD.encode(format!("alice:{secret}")));
+    let r = send(
+        &s.app,
+        &Cred::SignedOut,
+        "GET",
+        "/v1/repos/alice/game/info/lfs/locks",
+        None,
+        &[("authorization", &basic)],
+    )
+    .await;
+    assert_eq!(r.status.as_u16(), 403);
+    let body: serde_json::Value = json(&r);
+    assert!(body["message"].as_str().unwrap().contains("password"));
+}
+
 #[tokio::test]
 async fn every_credential_is_refused_until_the_password_changes() {
     let s = server();
@@ -183,6 +205,7 @@ async fn every_credential_is_refused_until_the_password_changes() {
         assert_eq!(me.status.as_u16(), 200);
         assert!(json::<api::Account>(&me).password_change_required);
     }
+    git_lfs_is_refused(&s, &token).await;
     let r = s.call(&session, "GET", "/v1/session", None).await;
     assert!(json::<api::SessionInfo>(&r).password_change_required);
     let r = s.session("alice", PASSWORD).await;

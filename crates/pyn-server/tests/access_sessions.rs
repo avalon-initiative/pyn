@@ -14,8 +14,8 @@ use pyn_core::memory::{
     MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore, MemoryObjectStore,
 };
 use pyn_core::{
-    AccessConfig, AccessService, AuditAction, AuditQuery, AuditScope, AuditStore, AuthProvider,
-    ManualClock, RegistrationMode, Repositories, Rules, UserId,
+    AccessConfig, AccessService, AccessStore, AuditAction, AuditQuery, AuditScope, AuditStore,
+    AuthProvider, ManualClock, RegistrationMode, Repositories, Rules, UserId,
 };
 use pyn_proto as api;
 use pyn_server::auth::{BearerAuth, DevHeaderAuth};
@@ -42,6 +42,7 @@ struct World {
     app: Router,
     clock: Arc<ManualClock>,
     access: Arc<AccessService>,
+    store: Arc<MemoryAccessStore>,
     audit: Arc<MemoryAuditStore>,
 }
 
@@ -52,9 +53,10 @@ async fn world() -> World {
     let objects = Arc::new(MemoryObjectStore::new());
     let audit = Arc::new(MemoryAuditStore::new());
     let meta = Arc::new(MemoryMetadataStore::new());
+    let store = Arc::new(MemoryAccessStore::new());
     let access = Arc::new(
         AccessService::new(
-            Arc::new(MemoryAccessStore::new()),
+            store.clone(),
             clock.clone(),
             Arc::new(pyn_core::MemoryLimitEvents::new()),
         )
@@ -95,6 +97,7 @@ async fn world() -> World {
         app,
         clock,
         access,
+        store,
         audit,
     }
 }
@@ -294,6 +297,20 @@ async fn a_session_needs_a_reason_from_the_list_and_notes_for_other() {
         let r = start(&w, "root", "alice", ok.clone()).await;
         assert_eq!(r.status, StatusCode::CREATED, "{ok}");
     }
+}
+
+#[tokio::test]
+async fn a_one_time_password_does_not_bind_an_access_session() {
+    let s = scene().await;
+    s.w.store
+        .set_password_change_required(&UserId::new("alice"), true)
+        .await
+        .unwrap();
+    let uri = "/v1/repos/alice/game/locks";
+    let r = send(&s.w.app, &s.alice, "GET", uri, None).await;
+    assert!(r.is(StatusCode::FORBIDDEN, "password_change_required"));
+    let r = send(&s.w.app, &s.session, "GET", uri, None).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.code());
 }
 
 #[tokio::test]
