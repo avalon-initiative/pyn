@@ -1,0 +1,55 @@
+{{- if and .Values.ingress.enabled (ne .Values.mode "slot") }}
+{{- $web := .Values.web.enabled }}
+{{- $main := ternary (include "pyn.webService" .) (include "pyn.serverService" .) $web }}
+{{- $mainPort := ternary .Values.web.service.port .Values.server.service.port $web }}
+{{- $api := include "pyn.serverService" . }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "pyn.fullname" . }}
+  labels: {{ include "pyn.labels" . | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations: {{ toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with .Values.ingress.tls }}
+  tls: {{ toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - host: {{ required "ingress.host is required" .Values.ingress.host | quote }}
+      http:
+        paths:
+          {{- if .Values.ingress.api.enabled }}
+          {{- range .Values.ingress.api.paths }}
+          - path: {{ . }}
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $api }}
+                port:
+                  number: {{ $.Values.server.service.port }}
+          {{- end }}
+          {{- end }}
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $main }}
+                port:
+                  number: {{ $mainPort }}
+    {{- if and .Values.ingress.api.enabled .Values.ingress.api.host }}
+    - host: {{ .Values.ingress.api.host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $api }}
+                port:
+                  number: {{ .Values.server.service.port }}
+    {{- end }}
+{{- end }}

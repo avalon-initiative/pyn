@@ -1,0 +1,26 @@
+# Values of every release in the kind test; the slot and router releases add their own.
+config:
+  publicUrl: http://pyn.test
+database:
+  url: {existingSecret: pyn-database, key: url}
+objectStore:
+  s3:
+    endpoint: http://rustfs:9000
+    bucket: pyn
+    pathStyle: true
+server:
+  replicas: 2
+  tmpSizeLimit: 256Mi
+  shutdown:
+    drainDelaySecs: 2
+    graceSecs: 10
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {memory: 512Mi}
+web:
+  replicas: 1
+  resources:
+    requests: {cpu: 20m, memory: 32Mi}
+    limits: {memory: 128Mi}
+topologySpread:
+  enabled: false

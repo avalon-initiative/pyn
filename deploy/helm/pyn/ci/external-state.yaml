@@ -1,0 +1,37 @@
+# PostgreSQL and the bucket outside the cluster, everything by reference.
+config:
+  allowedOrigins: [https://api.pyn.example.com]
+database:
+  url: {existingSecret: pyn-database, key: url}
+secretKey: {existingSecret: pyn-secret-key, key: secret-key}
+setupToken: {existingSecret: pyn-setup, key: setup-token}
+objectStore:
+  s3:
+    endpoint: https://nyc3.digitaloceanspaces.com
+    region: nyc3
+    bucket: pyn-objects
+    prefix: prod
+    accessKeyId: {existingSecret: pyn-s3, key: access-key-id}
+    secretAccessKey: {existingSecret: pyn-s3, key: secret-access-key}
+smtp:
+  enabled: true
+  host: smtp.example.com
+  from: pyn@example.com
+  user: {existingSecret: pyn-smtp, key: user}
+  password: {existingSecret: pyn-smtp, key: password}
+server:
+  replicas: 3
+  env:
+    PYN_WEBHOOKS_CONCURRENCY: "8"
+ingress:
+  enabled: true
+  className: traefik
+  host: pyn.example.com
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+  tls:
+    - secretName: pyn-tls
+      hosts: [pyn.example.com]
+  api:
+    enabled: true
+    host: api.pyn.example.com
