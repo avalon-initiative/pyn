@@ -278,6 +278,16 @@ expect "the first release is Latest" test "$(latest_for v0.1.0-alpha)" = --lates
 expect "latest refuses a bad tag" bash -c '! PATH="$0/ghbin:$PATH" GITHUB_REPOSITORY=o/r "$1/scripts/release-latest.sh" nope >/dev/null 2>&1' "$work" "$src"
 expect "latest fails on an API error" bash -c '! PATH="$0/ghbin:$PATH" GH_API_FAIL=1 GITHUB_REPOSITORY=o/r "$1/scripts/release-latest.sh" v1.0.0 >/dev/null 2>&1' "$work" "$src"
 
+# release-image-tags.sh: the version tag always, `latest` only for the newest version; the title slug is ignored.
+tags_for() { PATH="$work/ghbin:$PATH" GITHUB_REPOSITORY=o/r "$src/scripts/release-image-tags.sh" "$1" ghcr.io/o/img; }
+printf '["v0.1.3-alpha","v0.1.10"]\n' | jq 'map({tag_name: .})' > "$GH_FIX/releases.json"
+expect "the newest release gets the version tag and latest" test "$(tags_for v0.2.0-first)" = $'ghcr.io/o/img:v0.2.0\nghcr.io/o/img:latest'
+expect "a backport gets only the version tag" test "$(tags_for v0.1.4)" = ghcr.io/o/img:v0.1.4
+expect "the highest existing version keeps latest on a rebuild" test "$(tags_for v0.1.10)" = $'ghcr.io/o/img:v0.1.10\nghcr.io/o/img:latest'
+expect "image tags refuse a bad tag" bash -c '! PATH="$0/ghbin:$PATH" GITHUB_REPOSITORY=o/r "$1/scripts/release-image-tags.sh" nope ghcr.io/o/img >/dev/null 2>&1' "$work" "$src"
+expect "image tags fail on an API error" bash -c '! PATH="$0/ghbin:$PATH" GH_API_FAIL=1 GITHUB_REPOSITORY=o/r "$1/scripts/release-image-tags.sh" v1.0.0 ghcr.io/o/img >/dev/null 2>&1' "$work" "$src"
+printf '[]\n' > "$GH_FIX/releases.json"
+
 # release-body.sh: the pull request's TLDR, then the generated notes; the notes alone without a TLDR.
 body_for() { PATH="$work/ghbin:$PATH" GITHUB_REPOSITORY=o/r GITHUB_SHA=abc "$src/scripts/release-body.sh" v1.0.0; }
 pr() { jq -n --arg b "$1" '[{number: 7, body: $b}]' > "$GH_FIX/pulls.json"; }
