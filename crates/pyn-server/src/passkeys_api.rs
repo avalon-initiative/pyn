@@ -265,12 +265,9 @@ pub(crate) async fn finish_verify(
 pub(crate) async fn begin_sign_in(
     State(s): State<AppState>,
     Client(client): Client,
-    Json(req): Json<api::BeginPasskeySignInRequest>,
+    Json(_): Json<api::BeginPasskeySignInRequest>,
 ) -> ApiResult<Json<api::PasskeyAuthenticationBegun>> {
-    let begun = s
-        .access
-        .begin_passkey_sign_in(req.username.as_deref(), client.as_deref())
-        .await?;
+    let begun = s.access.begin_passkey_sign_in(client.as_deref()).await?;
     Ok(Json(authentication_dto(begun)))
 }
 

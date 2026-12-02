@@ -2771,7 +2771,7 @@ pub struct PasskeyAssertionRequest {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 pub struct BeginPasskeySignInRequest {
-    /// Offer this account's passkeys to the browser. Without it the browser picks a discoverable passkey.
+    /// Accepted and ignored: the browser always picks a discoverable passkey, so nothing is said about the name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
 }

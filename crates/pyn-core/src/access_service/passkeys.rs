@@ -333,29 +333,21 @@ impl AccessService {
         }
     }
 
-    /// Starts a passkey sign-in. With a user name the account's passkeys are offered to the browser; without one the
-    /// browser picks a discoverable passkey. An unknown name answers like a discoverable sign-in.
-    pub async fn begin_passkey_sign_in(
-        &self,
-        username: Option<&str>,
-        client: Option<&str>,
-    ) -> Result<PasskeyRequest> {
+    /// Starts a passkey sign-in. The browser picks a discoverable passkey: naming an account's credentials to a
+    /// signed-out caller would reveal that it exists.
+    pub async fn begin_passkey_sign_in(&self, client: Option<&str>) -> Result<PasskeyRequest> {
         let rp = self.require_relying_party()?;
         if let Some(c) = client {
             let key = format!("passkey-begin:client:{}", bounded_key(c));
             self.count_limited(&key, self.config.limits.sign_in_per_client, SIGN_IN_WINDOW)
                 .await?;
         }
-        let allow = match username.filter(|u| !u.is_empty()) {
-            Some(name) => descriptors(&self.passkeys(&UserId::new(name)).await?),
-            None => Vec::new(),
-        };
         let challenge = self.issue_challenge(None, ChallengePurpose::SignIn).await?;
         Ok(PasskeyRequest {
             ceremony: challenge.id,
             challenge: challenge.challenge,
             rp_id: rp.id,
-            allow,
+            allow: Vec::new(),
             expires_at: challenge.expires_at,
         })
     }
