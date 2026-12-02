@@ -336,6 +336,7 @@ pub struct Settings {
     pub oidc: Option<Arc<HttpOidcProvider>>,
     pub password_hashes: usize,
     pub supplied_setup_token: Option<String>,
+    pub bootstrap: Option<pyn_core::Bootstrap>,
     pub webhooks: WebhookSettings,
     pub webhook_worker: Option<WebhookWorker>,
     pub max_locks: Option<u32>,
@@ -447,6 +448,7 @@ impl Settings {
             .unwrap_or_else(|| Arc::new(NullEmailSender));
         let (access, oidc, supplied_setup_token) = Self::parse_access(c, &addr, &mailer);
         let password_hashes = Self::parse_hashes(c);
+        let bootstrap = Self::parse_bootstrap(c);
         let (webhooks, webhook_worker) = Self::parse_webhooks(c);
         let max_locks = Self::parse_max_locks(c);
         let uploads_per_user = c.or_default(
@@ -556,6 +558,7 @@ impl Settings {
             oidc,
             password_hashes,
             supplied_setup_token,
+            bootstrap,
             webhooks,
             webhook_worker,
             max_locks,
@@ -640,6 +643,14 @@ impl Settings {
             );
         }
         hashes
+    }
+
+    fn parse_bootstrap(c: &mut Collector) -> Option<pyn_core::Bootstrap> {
+        let path = var("PYN_BOOTSTRAP_FILE")?;
+        c.take(
+            "PYN_BOOTSTRAP_FILE",
+            crate::bootstrap::load(std::path::Path::new(&path)),
+        )
     }
 
     fn parse_max_locks(c: &mut Collector) -> Option<u32> {

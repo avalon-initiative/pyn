@@ -89,7 +89,7 @@ pub struct SetupRequest<'a> {
     pub client: Option<&'a str>,
 }
 
-fn clean_server_name(name: Option<&str>) -> Result<Option<String>> {
+pub(super) fn clean_server_name(name: Option<&str>) -> Result<Option<String>> {
     let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) else {
         return Ok(None);
     };
@@ -101,7 +101,7 @@ fn clean_server_name(name: Option<&str>) -> Result<Option<String>> {
     Ok(Some(name.to_string()))
 }
 
-fn clean_public_url(url: Option<&str>) -> Result<Option<String>> {
+pub(super) fn clean_public_url(url: Option<&str>) -> Result<Option<String>> {
     let Some(url) = url.map(str::trim).filter(|u| !u.is_empty()) else {
         return Ok(None);
     };
@@ -207,6 +207,16 @@ impl AccessService {
             self.limits.refund(key, now).await?;
         }
 
+        self.create_first_administrator(&request, None).await
+    }
+
+    /// Validates and records the first administrator and the settings. `bootstrap` is the audit actor when the
+    /// configuration, not a person holding the token, runs setup.
+    pub(super) async fn create_first_administrator(
+        &self,
+        request: &SetupRequest<'_>,
+        bootstrap: Option<&UserId>,
+    ) -> Result<UserId> {
         let user = account::validate_username(request.username)?;
         account::validate_password(request.password)?;
         let email = request.email.map(account::normalize_email).transpose()?;
@@ -245,13 +255,22 @@ impl AccessService {
         }
         let access = settings.access_mode;
         self.setup.finish(settings, self.clock.now());
+        let from = if bootstrap.is_some() {
+            " from the bootstrap file"
+        } else {
+            ""
+        };
         let detail = format!(
-            "server set up; {user} is the first administrator; registration {}; access {}",
+            "server set up{from}; {user} is the first administrator; registration {}; access {}",
             request.registration.as_str(),
             access.as_str()
         );
-        self.record_server((&user).into(), AuditAction::ServerSetupCompleted, detail)
-            .await?;
+        self.record_server(
+            bootstrap.unwrap_or(&user).into(),
+            AuditAction::ServerSetupCompleted,
+            detail,
+        )
+        .await?;
         if let Some(address) = email {
             self.mail_first_administrator(&user, &address, confirm_by_link)
                 .await;

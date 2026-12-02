@@ -98,6 +98,10 @@ pub use access_service::{
     AdminRecovery, CreateWebhook, DeliveryPage, HOST_RECOVERY_ACTOR, IssuedSecret, TotpConfirmed,
     TotpEnrolment, TwoFactorStatus, WebhookDetail, WebhookSecretInfo, WebhookSettings,
 };
+pub use access_service::{
+    BOOTSTRAP_ACTOR, Bootstrap, BootstrapAdministrator, BootstrapCredential, BootstrapReport,
+    BootstrapServer, PasswordSource, Sensitive,
+};
 pub use access_session::{
     ACCESS_SESSION_MAX_ROUTES, ACCESS_SESSION_MINUTES, ACCESS_SESSION_NOTES_CHARS,
     AccessSessionEnd, AccessSessionReach, AccessSessionReason, AccessSessionRecord,
