@@ -54,7 +54,7 @@ be recorded, leaves no stored bytes behind, apart from bytes that were already s
 user and for the server process. An upload past either is refused with `429 uploads_busy` and a `Retry-After` of 5
 seconds before its body is read. Both must be at least 1, and an invalid value stops the server at start. The counts
 are per process on purpose: they protect one copy's memory, so with several copies each enforces its own and the total
-is the cap times the copies ([scale-out](scale-out.md)). Resumable (LFS) uploads are counted per owner in the database.
+is the cap times the copies ([scale-out](scale-out.md)). A push, JSON or packed, counts as an upload from before its body is read until it is answered. Resumable (LFS) uploads are counted per owner in the database.
 
 ## Where a limit comes from
 

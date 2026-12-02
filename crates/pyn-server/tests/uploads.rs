@@ -270,3 +270,31 @@ async fn the_server_wide_upload_limit_applies_across_users() {
     assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
     held.abort();
 }
+
+#[tokio::test]
+async fn a_json_push_takes_an_upload_slot_while_its_body_is_read() {
+    let rig = rig(1 << 20, 1, 64).await;
+    let alice = user_with_repo(&rig.app, "alice").await;
+    let held = tokio::spawn({
+        let (app, token) = (rig.app.clone(), alice.clone());
+        async move {
+            let req = Request::builder()
+                .method("POST")
+                .uri("/v1/repos/alice/game/push")
+                .cred(&Cred::bearer(&token))
+                .body(stalled(b"{"))
+                .unwrap();
+            app.oneshot(req).await
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    let r = rig
+        .app
+        .clone()
+        .oneshot(put(&alice, "alice/game", Body::from("abc"), 3))
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    held.abort();
+}
