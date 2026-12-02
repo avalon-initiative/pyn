@@ -1700,6 +1700,10 @@ impl AccessService {
         let Some(record) = registry.get_repo(repo).await? else {
             return Ok(best);
         };
+        if record.owner == *user && !self.is_org(&record.owner).await? {
+            best = stronger(best, (Role::Admin, RoleSource::Direct));
+            return Ok(best);
+        }
         match self.store.org_role(&record.owner, user).await? {
             Some(OrgRole::Owner) => best = stronger(best, (Role::Admin, RoleSource::OrgOwner)),
             Some(_) => {}
@@ -2426,10 +2430,23 @@ impl AccessService {
         if !self.store.user_exists(user).await? {
             return Err(PynError::UserNotFound(user.to_string()));
         }
+        if role != Role::Admin && self.owns_personal_repo(repo, user).await? {
+            return Err(PynError::LastAdmin(user.to_string()));
+        }
         let before = self.store.role_of(repo, user).await?;
         self.store.set_role(repo, user, role).await?;
         self.record_role(repo, actor.into(), user, before, role)
             .await
+    }
+
+    async fn owns_personal_repo(&self, repo: &RepoId, user: &UserId) -> Result<bool> {
+        let Some(registry) = &self.registry else {
+            return Ok(false);
+        };
+        let Some(record) = registry.get_repo(repo).await? else {
+            return Ok(false);
+        };
+        Ok(record.owner == *user && !self.is_org(&record.owner).await?)
     }
 
     async fn record_role(
@@ -2473,6 +2490,11 @@ impl AccessService {
             Some(registry) => registry.get_repo(repo).await?.map(|r| r.owner),
             None => None,
         };
+        if let Some(personal) = &owner
+            && !self.is_org(personal).await?
+        {
+            add(personal.clone(), (Role::Admin, RoleSource::Direct));
+        }
         if let Some(org) = owner {
             for (slug, role) in self.store.team_grants(repo).await? {
                 for user in self.store.team_members(&org, &slug).await? {

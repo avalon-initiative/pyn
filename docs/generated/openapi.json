@@ -12142,6 +12142,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "last_admin: the owner of a personal repository always holds admin and cannot be given a lesser role",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "x-pyn-reach": "repo_scoped:members:write"
