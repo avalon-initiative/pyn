@@ -84,7 +84,7 @@ for the gate.
    by a version yet.
 4. Once the image is built and the gate passed or was skipped, publishes the multi-arch manifest
    `ghcr.io/avalon-initiative/pyn-core:v<MAJOR>.<MINOR>.<PATCH>` (linux/amd64 and linux/arm64). The image tag is the plain
-   version only, never the title (`v1.0.0-first-stable` publishes `pyn-core:v1.0.0`); there is no `latest` tag.
+   version only, never the title (`v1.0.0-first-stable` publishes `pyn-core:v1.0.0`). When the release is the newest by version, the same step also moves `pyn-core:latest` to it; a backport does not ([`scripts/release-image-tags.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/release-image-tags.sh)). Version tags never move, so pin one where a deployment must not change under it.
 5. Once the same condition holds and every required binary is built, creates the GitHub Release with the archives, a `SHA256SUMS` file and the release notes; the title is the tag. The body
    ([`scripts/release-body.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/release-body.sh)) is the non-empty `## TLDR` section of the release pull request
    of the tagged commit (up to the next `##` heading), then GitHub's generated "What's changed"; without a TLDR it is the
@@ -162,6 +162,17 @@ SMOKE_PYN=target/debug/pyn scripts/smoke-release.sh 0.1.0   # adds the quickstar
 make quickstart-smoke                    # the quickstart pass only, no Docker
 gh workflow run smoke.yml -f version=0.1.0
 ```
+
+## Verifying a release
+
+The release workflow signs what it publishes with keyless build provenance attestations (Sigstore, tied to the workflow's identity; no keys or secrets): the multi-arch image `pyn-core:v<version>` and every `pyn-cli-` and `pyn-server-` archive.
+
+```bash
+gh attestation verify oci://ghcr.io/avalon-initiative/pyn-core:v<version> --repo avalon-initiative/pyn
+gh attestation verify pyn-cli-<tag>-linux-x86_64.tar.gz --repo avalon-initiative/pyn
+```
+
+Releases cut before this was added carry no attestation. The attestation steps have not yet run in a real release.
 
 ## Using a release
 

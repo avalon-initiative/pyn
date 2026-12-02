@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use crate::json::Json;
+use axum::Extension;
 use axum::extract::{Path, Query, State};
 use pyn_core::merge::{ConflictKind, FastForward, MergeOutcome};
 use pyn_core::pull::{PullEdit, PullEvent, PullEventKind, PullFilter, PullRequest, PullState};
@@ -12,6 +13,7 @@ use pyn_proto as api;
 use serde::Deserialize;
 
 use crate::caller::{RepoCaller, RepoReader};
+use crate::request_limits::WriteSlots;
 use crate::self_service_api::identities;
 use crate::{ApiResult, AppState, RepoAddress, lock_dto};
 
@@ -484,9 +486,11 @@ pub(crate) async fn merge_pull(
         principal: who,
         ..
     }: RepoCaller,
+    Extension(slots): Extension<WriteSlots>,
     Path((_, _, number)): Path<(String, String, u64)>,
     Json(req): Json<api::MergePullRequest>,
 ) -> ApiResult<Json<api::PullRequest>> {
+    let _slot = slots.acquire().await?;
     let request = MergePull {
         fast_forward: match req.fast_forward.unwrap_or_default() {
             api::MergeFastForward::Allow => FastForward::Allow,
