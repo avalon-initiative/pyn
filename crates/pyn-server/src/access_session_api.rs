@@ -2,8 +2,9 @@
 //! account lists the sessions on it.
 
 use crate::json::Json;
+use crate::two_factor_api::require_fresh;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use pyn_core::{AccessSessionRecord, AccessSessionView, TokenId, UserId};
 use pyn_proto as api;
 use serde::Deserialize;
@@ -53,15 +54,17 @@ fn started(record: AccessSessionRecord) -> AccessSessionView {
     responses(
     (status = 201, body = api::StartedAccessSession, description = "the secret is shown once; present it as a bearer token. The session ends by itself after an hour and is never extended"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: an unknown reason, `other` without notes, notes over 500 characters, or the administrator's own account"),
-    (status = 403, body = api::ErrorBody, description = "server_admin_required, or access_session_not_allowed for an access session; account_inactive for an account that is not active"),
+    (status = 403, body = api::ErrorBody, description = "server_admin_required, or access_session_not_allowed for an access session; account_inactive for an account that is not active; or fresh_check_required"),
     (status = 404, body = api::ErrorBody, description = "user_not_found"),
 ))]
 pub(crate) async fn start(
     State(s): State<AppState>,
+    headers: HeaderMap,
     AdminCaller(who): AdminCaller,
     Path(user): Path<String>,
     Json(req): Json<api::StartAccessSessionRequest>,
 ) -> ApiResult<(StatusCode, Json<api::StartedAccessSession>)> {
+    require_fresh(&s, &who, &headers).await?;
     let (record, secret) = s
         .access
         .start_access_session(&who, &UserId::new(user), &req.reason, req.notes.as_deref())

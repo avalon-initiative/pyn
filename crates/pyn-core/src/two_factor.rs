@@ -186,6 +186,8 @@ pub struct NoticeRecord {
     pub created_at: DateTime<Utc>,
 }
 
+/// A provider identity was linked to the account.
+pub const NOTICE_IDENTITY_LINKED: &str = "identity_linked";
 /// An administrator reset the account's second factors.
 pub const NOTICE_TWO_FACTOR_RESET: &str = "two_factor_reset";
 /// A passkey reported a signature counter that did not increase, so it may have been cloned.

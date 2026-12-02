@@ -329,14 +329,16 @@ pub fn run(api: &Api, cmd: AdminCommand) -> Result<()> {
         AdminCommand::User(cmd) => user(api, cmd),
         AdminCommand::Grant { user } => {
             let who: api::AccountInfo = api
-                .send(api.request(Method::PUT, &format!("/v1/admin/users/{user}/admin")))?
+                .send_sensitive(api.request(Method::PUT, &format!("/v1/admin/users/{user}/admin")))?
                 .json()?;
             println!("{} is a server administrator", who.user);
             Ok(())
         }
         AdminCommand::Revoke { user } => {
             let who: api::AccountInfo = api
-                .send(api.request(Method::DELETE, &format!("/v1/admin/users/{user}/admin")))?
+                .send_sensitive(
+                    api.request(Method::DELETE, &format!("/v1/admin/users/{user}/admin")),
+                )?
                 .json()?;
             println!("{} is not a server administrator", who.user);
             Ok(())
@@ -493,7 +495,7 @@ fn invite(api: &Api, cmd: InviteCommand) -> Result<()> {
                 grant,
             };
             let made: api::CreatedServerInvitation = api
-                .send(
+                .send_sensitive(
                     api.request(Method::POST, "/v1/admin/invitations")
                         .json(&body),
                 )?
@@ -662,7 +664,7 @@ fn service_credential(api: &Api, cmd: ServiceCredentialCommand) -> Result<()> {
                 rate_limit_per_minute: rate_limit,
             };
             let made: api::CreatedServiceCredential = api
-                .send(
+                .send_sensitive(
                     api.request(Method::POST, "/v1/admin/service-credentials")
                         .json(&body),
                 )?
@@ -712,7 +714,7 @@ fn service_credential(api: &Api, cmd: ServiceCredentialCommand) -> Result<()> {
             );
         }
         ServiceCredentialCommand::Revoke { name } => {
-            api.send(api.request(
+            api.send_sensitive(api.request(
                 Method::DELETE,
                 &format!("/v1/admin/service-credentials/{name}"),
             ))?;

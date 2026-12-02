@@ -3270,8 +3270,8 @@ impl AccessStore for PgMetadataStore {
 
     async fn put_oidc_flow(&self, flow: OidcFlow) -> Result<()> {
         sqlx::query(
-            "INSERT INTO oidc_flows (state_hash, binding_hash, nonce, code_verifier, link_user, return_to, expires_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            "INSERT INTO oidc_flows (state_hash, binding_hash, nonce, code_verifier, link_user, return_to, expires_at, link_credential)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
         )
         .bind(&flow.state_hash)
         .bind(&flow.binding_hash)
@@ -3280,6 +3280,7 @@ impl AccessStore for PgMetadataStore {
         .bind(flow.link_user.as_ref().map(UserId::as_str))
         .bind(&flow.return_to)
         .bind(flow.expires_at)
+        .bind(&flow.link_credential)
         .execute(&self.pool)
         .await
         .map_err(db)?;
@@ -3289,7 +3290,7 @@ impl AccessStore for PgMetadataStore {
     async fn take_oidc_flow(&self, state_hash: &str) -> Result<Option<OidcFlow>> {
         let row = sqlx::query(
             "DELETE FROM oidc_flows WHERE state_hash = $1
-             RETURNING state_hash, binding_hash, nonce, code_verifier, link_user, return_to, expires_at",
+             RETURNING state_hash, binding_hash, nonce, code_verifier, link_user, return_to, expires_at, link_credential",
         )
         .bind(state_hash)
         .fetch_optional(&self.pool)
@@ -3303,6 +3304,7 @@ impl AccessStore for PgMetadataStore {
             link_user: r.get::<Option<String>, _>("link_user").map(UserId::new),
             return_to: r.get("return_to"),
             expires_at: r.get("expires_at"),
+            link_credential: r.get("link_credential"),
         }))
     }
 

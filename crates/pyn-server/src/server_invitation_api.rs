@@ -3,8 +3,9 @@
 use std::str::FromStr;
 
 use crate::json::Json;
+use crate::two_factor_api::require_fresh;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use pyn_core::{
     InvitationGrant, InviteId, NewServerInvitation, OrgRole, PynError, Role, ServerInvitation,
     UserId,
@@ -88,15 +89,17 @@ async fn grant_from(
     request_body = api::CreateServerInvitationRequest, responses(
     (status = 201, body = api::CreatedServerInvitation, description = "the code is shown once; `emailed` says whether a mailer took the message"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: a bad address, an expiry outside 1 to 90 days, an unknown role, or a grant naming both or neither of repository and organization"),
-    (status = 403, body = api::ErrorBody, description = "server_admin_required: also for any service credential or narrower token"),
+    (status = 403, body = api::ErrorBody, description = "server_admin_required: also for any service credential or narrower token; or fresh_check_required"),
     (status = 404, body = api::ErrorBody, description = "repo_not_found or org_not_found for the grant's target"),
     (status = 429, body = api::ErrorBody, description = "too_many_attempts: too many messages to that address this hour"),
 ))]
 pub(crate) async fn create_invitation(
     State(s): State<AppState>,
+    headers: HeaderMap,
     AdminCaller(who): AdminCaller,
     Json(req): Json<api::CreateServerInvitationRequest>,
 ) -> ApiResult<(StatusCode, Json<api::CreatedServerInvitation>)> {
+    require_fresh(&s, &who, &headers).await?;
     let grant = match req.grant {
         Some(g) => Some(grant_from(&s, g).await?),
         None => None,

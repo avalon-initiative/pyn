@@ -2,6 +2,7 @@
 //! `/v1/oidc/callback`, which ends in the same session cookie as a password sign-in.
 
 use crate::json::Json;
+use crate::two_factor_api::require_fresh;
 use axum::extract::{Path, Query, State};
 use axum::http::header::{LOCATION, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -12,7 +13,7 @@ use serde::Deserialize;
 
 use crate::caller::FullScopeCaller;
 use crate::client::Client;
-use crate::session_api::{cookie_value, is_https, set_cookie};
+use crate::session_api::{cookie_value, is_https, session_cookie, set_cookie};
 use crate::{ApiResult, AppState};
 
 const BINDING_PATH: &str = "/v1/oidc";
@@ -92,6 +93,7 @@ pub(crate) async fn authorize(
         .access
         .begin_oidc(OidcStart {
             link: None,
+            cookie: None,
             return_to: q.return_to.as_deref(),
             client: client.as_deref(),
         })
@@ -105,6 +107,7 @@ pub(crate) async fn authorize(
     responses(
         (status = 200, body = api::OidcLink, description = "send the browser to `url`; the provider identity it signs in as is linked to the caller's account"),
         (status = 401, body = api::ErrorBody),
+        (status = 403, body = api::ErrorBody, description = "fresh_check_required: the account has a second factor; the callback checks again"),
         (status = 404, body = api::ErrorBody, description = "oidc_not_configured"),
         (status = 502, body = api::ErrorBody, description = "external_provider_unavailable"),
     ))]
@@ -119,6 +122,7 @@ pub(crate) async fn link(
         .access
         .begin_oidc(OidcStart {
             link: Some(&who),
+            cookie: session_cookie(&headers),
             return_to: q.return_to.as_deref(),
             client: client.as_deref(),
         })
@@ -210,15 +214,18 @@ pub(crate) async fn list_identities(
 #[utoipa::path(delete, path = "/v1/me/identities/{id}",
     params(("id" = String, Path, description = "the link's id")),
     responses(
+    (status = 403, body = api::ErrorBody, description = "fresh_check_required: the account has a second factor"),
         (status = 204),
         (status = 404, body = api::ErrorBody, description = "external_identity_not_found"),
         (status = 409, body = api::ErrorBody, description = "last_sign_in_method: the account has no password and no other link"),
     ))]
 pub(crate) async fn unlink_identity(
     State(s): State<AppState>,
+    headers: HeaderMap,
     FullScopeCaller(who): FullScopeCaller,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
+    require_fresh(&s, &who, &headers).await?;
     s.access.unlink_external_identity(&who, &id).await?;
     Ok(StatusCode::NO_CONTENT)
 }

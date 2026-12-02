@@ -56,6 +56,7 @@ struct World {
     provider: Arc<Scripted>,
     audit: Arc<MemoryAuditStore>,
     clock: Arc<ManualClock>,
+    mail: Arc<pyn_core::MemoryEmailSender>,
 }
 
 fn world_with(policy: impl FnOnce(&mut ExternalPolicy)) -> World {
@@ -67,6 +68,7 @@ fn world_with(policy: impl FnOnce(&mut ExternalPolicy)) -> World {
     let audit = Arc::new(MemoryAuditStore::new());
     let mut external = ExternalPolicy::default();
     policy(&mut external);
+    let mail = Arc::new(pyn_core::MemoryEmailSender::new());
     let svc = AccessService::new(
         store.clone(),
         clock.clone(),
@@ -80,6 +82,7 @@ fn world_with(policy: impl FnOnce(&mut ExternalPolicy)) -> World {
         ..AccessConfig::default()
     })
     .with_oidc(provider.clone())
+    .with_email(mail.clone())
     .with_audit(audit.clone());
     World {
         svc,
@@ -87,6 +90,7 @@ fn world_with(policy: impl FnOnce(&mut ExternalPolicy)) -> World {
         provider,
         audit,
         clock,
+        mail,
     }
 }
 
@@ -124,6 +128,7 @@ impl World {
         self.svc
             .begin_oidc(OidcStart {
                 link,
+                cookie: Some("cookie"),
                 ..OidcStart::default()
             })
             .await
@@ -593,4 +598,22 @@ async fn the_password_switch_means_nothing_without_a_provider() {
         .unwrap();
     assert!(svc.password_sign_in_enabled());
     svc.login("alice", PASSWORD, None).await.unwrap();
+}
+
+#[tokio::test]
+async fn linking_an_identity_mails_the_primary_address() {
+    let w = creating();
+    let mut first = claims("s1");
+    first.email = Some("maya@corp.example".into());
+    first.email_verified = true;
+    first.username_hint = Some("maya".into());
+    w.flow(None, first).await.unwrap();
+    let before = w.mail.sent().len();
+
+    w.flow(Some(&who("maya")), claims("s2")).await.unwrap();
+    let sent = w.mail.sent();
+    assert_eq!(sent.len(), before + 1);
+    let last = sent.last().unwrap();
+    assert_eq!(last.to, "maya@corp.example");
+    assert!(last.body.contains(ISSUER), "{}", last.body);
 }

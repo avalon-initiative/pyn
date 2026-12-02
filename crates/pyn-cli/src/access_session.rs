@@ -42,7 +42,7 @@ pub fn run(api: &Api, cmd: AccessSessionCommand) -> Result<()> {
         } => {
             let body = api::StartAccessSessionRequest { reason, notes };
             let made: api::StartedAccessSession = api
-                .send(
+                .send_sensitive(
                     api.request(
                         Method::POST,
                         &format!("/v1/admin/users/{user}/access-sessions"),

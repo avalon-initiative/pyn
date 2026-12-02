@@ -2,8 +2,9 @@
 //! names.
 
 use crate::json::Json;
+use crate::two_factor_api::require_fresh;
 use axum::extract::{Path, State};
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use pyn_core::{
     AccountEmail, CommentOrder, Preferences, PreferencesUpdate, Principal, PynError, UserId,
@@ -36,6 +37,7 @@ pub(crate) async fn list_emails(
 }
 
 #[utoipa::path(post, path = "/v1/me/emails", request_body = api::AddEmailRequest, responses(
+    (status = 403, body = api::ErrorBody, description = "fresh_check_required: the account has a second factor"),
     (status = 201, body = api::AccountEmail, description = "added unverified; a link was mailed"),
     (status = 400, body = api::ErrorBody, description = "not a valid address"),
     (status = 409, body = api::ErrorBody, description = "email_unavailable (held by or pending for another account, never says whose), or email_refused"),
@@ -43,9 +45,11 @@ pub(crate) async fn list_emails(
 ))]
 pub(crate) async fn add_email(
     State(s): State<AppState>,
+    headers: HeaderMap,
     FullScopeCaller(who): FullScopeCaller,
     Json(req): Json<api::AddEmailRequest>,
 ) -> ApiResult<(StatusCode, Json<api::AccountEmail>)> {
+    require_fresh(&s, &who, &headers).await?;
     s.access.add_email(&who, &req.address).await?;
     let address = pyn_core::account::normalize_email(&req.address)?;
     let added = s
@@ -73,15 +77,18 @@ pub(crate) async fn resend_email(
 }
 
 #[utoipa::path(put, path = "/v1/me/emails/{address}/primary", params(("address" = String, Path, description = "a verified address of the caller")), responses(
+    (status = 403, body = api::ErrorBody, description = "fresh_check_required: the account has a second factor"),
     (status = 204),
     (status = 404, body = api::ErrorBody, description = "email_not_found"),
     (status = 409, body = api::ErrorBody, description = "email_refused: the address is not verified"),
 ))]
 pub(crate) async fn set_primary_email(
     State(s): State<AppState>,
+    headers: HeaderMap,
     FullScopeCaller(who): FullScopeCaller,
     Path(address): Path<String>,
 ) -> ApiResult<StatusCode> {
+    require_fresh(&s, &who, &headers).await?;
     s.access.set_primary_email(&who, &address).await?;
     Ok(StatusCode::NO_CONTENT)
 }

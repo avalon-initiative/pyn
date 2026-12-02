@@ -1108,6 +1108,7 @@ pub struct SetTwoFactorRequest {
 pub struct Notice {
     pub id: String,
     /// `two_factor_reset`: an administrator reset the account's second factors.
+    /// `passkey_clone_suspected`: a passkey was refused as a possible copy. `identity_linked`: a provider identity was linked.
     pub kind: String,
     pub detail: String,
     pub created_at: DateTime<Utc>,

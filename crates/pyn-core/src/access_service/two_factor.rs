@@ -36,7 +36,7 @@ pub struct TotpConfirmed {
 impl AccessService {
     /// The key a credential's fresh check is kept under: a web session (by its cookie) or a sign-in token. Other
     /// credentials have none.
-    fn fresh_key(who: &Identity, cookie: Option<&str>) -> Option<String> {
+    pub(super) fn fresh_key(who: &Identity, cookie: Option<&str>) -> Option<String> {
         match &who.credential {
             Credential::Session => cookie.map(|c| format!("session:{}", session::hash(c))),
             Credential::Token(t) if t.sign_in => Some(format!("token:{}", t.id)),
@@ -76,6 +76,18 @@ impl AccessService {
         }
         let key = Self::fresh_key(who, cookie).ok_or(PynError::FreshCheckRequired)?;
         match self.store.fresh_until(&key).await? {
+            Some(until) if until > self.clock.now() => Ok(()),
+            _ => Err(PynError::FreshCheckRequired),
+        }
+    }
+
+    /// The check of `require_fresh` for a flow that comes back without its credential: `key` is what began it.
+    pub(super) async fn require_still_fresh(&self, user: &UserId, key: Option<&str>) -> Result<()> {
+        let Some(key) = key else { return Ok(()) };
+        if !self.has_second_factor(user).await? {
+            return Ok(());
+        }
+        match self.store.fresh_until(key).await? {
             Some(until) if until > self.clock.now() => Ok(()),
             _ => Err(PynError::FreshCheckRequired),
         }

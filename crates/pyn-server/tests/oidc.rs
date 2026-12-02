@@ -3,16 +3,18 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::two_factor_required::{app_code, base32_decode};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
+use pyn_core::Clock;
 use pyn_core::memory::{
     MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore, MemoryObjectStore,
 };
 use pyn_core::{
-    AccessConfig, AccessService, AccessStore, ExternalPolicy, RegistrationMode, Repositories,
-    Rules, SystemClock, UserId,
+    AccessConfig, AccessService, AccessStore, ExternalPolicy, ManualClock, RegistrationMode,
+    Repositories, Rules, UserId,
 };
 use pyn_oidc::fake::{CLIENT_ID, CLIENT_SECRET, FakeIdp, Fault, Person};
 use pyn_oidc::{HttpOidcProvider, OidcConfig};
@@ -28,6 +30,7 @@ struct Server {
     app: Router,
     idp: FakeIdp,
     store: Arc<MemoryAccessStore>,
+    clock: Arc<ManualClock>,
 }
 
 async fn server_with(external: impl FnOnce(&mut ExternalPolicy)) -> Server {
@@ -43,7 +46,7 @@ fn build(
     idp: FakeIdp,
     external: impl FnOnce(&mut ExternalPolicy),
 ) -> Server {
-    let clock = Arc::new(SystemClock);
+    let clock = Arc::new(ManualClock::new(chrono::Utc::now()));
     let objects = Arc::new(MemoryObjectStore::new());
     let audit = Arc::new(MemoryAuditStore::new());
     let store = Arc::new(MemoryAccessStore::new());
@@ -71,7 +74,7 @@ fn build(
         objects.clone(),
         audit,
         access.clone(),
-        clock,
+        clock.clone(),
         Rules::empty(),
     ));
     let app = router(AppState {
@@ -87,7 +90,12 @@ fn build(
         certificate: Default::default(),
         ready: Default::default(),
     });
-    Server { app, idp, store }
+    Server {
+        app,
+        idp,
+        store,
+        clock,
+    }
 }
 
 struct Reply {
@@ -636,4 +644,89 @@ async fn turning_password_sign_in_off_spares_administrators() {
         );
     }
     Browser::default().password_sign_in(&s, "root").await;
+}
+
+/// Enrols an authenticator for the signed-in browser and returns its seed.
+async fn enrol(b: &mut Browser, s: &Server, csrf: &str) -> Vec<u8> {
+    let body = serde_json::json!({"password": PASSWORD});
+    let r = b
+        .send(
+            &s.app,
+            authed("POST", "/v1/me/two-factor/totp", Some(csrf), Some(body)),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED);
+    let begun = r.json::<api::TotpEnrolment>();
+    let seed = base32_decode(&begun.secret);
+    let code = app_code(&seed, s.clock.now().timestamp());
+    let uri = format!("/v1/me/two-factor/totp/{}/confirm", begun.id);
+    let body = serde_json::json!({"code": code});
+    let r = b
+        .send(&s.app, authed("POST", &uri, Some(csrf), Some(body)))
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    seed
+}
+
+async fn verify(b: &mut Browser, s: &Server, csrf: &str, seed: &[u8]) {
+    s.clock.advance(chrono::Duration::seconds(30));
+    let body = serde_json::json!({"code": app_code(seed, s.clock.now().timestamp())});
+    let r = b
+        .send(
+            &s.app,
+            authed("POST", "/v1/me/two-factor/verify", Some(csrf), Some(body)),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn linking_needs_a_fresh_check_when_it_starts_and_when_it_returns() {
+    let s = server_with(|_| {}).await;
+    register(&s, "alice").await;
+    let mut b = Browser::default();
+    let csrf = b.password_sign_in(&s, "alice").await;
+    let seed = enrol(&mut b, &s, &csrf).await;
+    let person = Person::new("sub-alice");
+
+    s.clock.advance(chrono::Duration::hours(2));
+    let stale = b
+        .send(&s.app, authed("POST", "/v1/oidc/link", Some(&csrf), None))
+        .await;
+    assert_eq!(
+        (stale.status, stale.code().as_str()),
+        (StatusCode::FORBIDDEN, "fresh_check_required")
+    );
+
+    verify(&mut b, &s, &csrf, &seed).await;
+    // The window opened by the check closes before the provider sends the browser back.
+    s.clock.advance(chrono::Duration::minutes(8));
+    let link = b
+        .send(&s.app, authed("POST", "/v1/oidc/link", Some(&csrf), None))
+        .await;
+    assert_eq!(link.status, StatusCode::OK);
+    s.clock.advance(chrono::Duration::minutes(9));
+    let done = b
+        .callback(&s, &link.json::<api::OidcLink>().url, &person)
+        .await;
+    assert!(
+        done.location
+            .unwrap()
+            .ends_with("error=fresh_check_required")
+    );
+
+    verify(&mut b, &s, &csrf, &seed).await;
+    let link = b
+        .send(&s.app, authed("POST", "/v1/oidc/link", Some(&csrf), None))
+        .await;
+    let done = b
+        .callback(&s, &link.json::<api::OidcLink>().url, &person)
+        .await;
+    assert_eq!(done.location.as_deref(), Some("https://pyn.example/"));
+    let notices = b
+        .get(&s.app, "/v1/me/notices")
+        .await
+        .json::<Vec<api::Notice>>();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].kind, "identity_linked");
 }
