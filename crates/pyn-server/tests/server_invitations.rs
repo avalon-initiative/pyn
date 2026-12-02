@@ -249,6 +249,12 @@ async fn only_an_administrator_reaches_the_invitation_routes() {
         )
         .await;
         let r = send(&s.app, "", "POST", "/v1/login", Some(body)).await;
+        let first = r.json::<api::CreatedToken>().token;
+        let change = json!({"current": PASSWORD, "new": "a password of my own"});
+        let r = send(&s.app, &first, "PUT", "/v1/me/password", Some(change)).await;
+        assert_eq!(r.status, StatusCode::NO_CONTENT);
+        let body = json!({"username": "alice", "password": "a password of my own"});
+        let r = send(&s.app, "", "POST", "/v1/login", Some(body)).await;
         r.json::<api::CreatedToken>().token
     };
     for (method, uri, body) in [

@@ -108,8 +108,11 @@ limit) and logged in the organization's log as `org_member_added`. Creating, rev
 An administrator can also add an account directly, with `POST /v1/admin/users` and `{username, password}` (`201`, the account as `GET /v1/admin/users` lists it;
 `400 invalid_request` for a bad name or a password under 10 characters, `409 user_exists`). The account is active and has no
 role anywhere. The password is **one-time**: the account is marked as needing a new one, `POST /v1/session` and `GET /v1/session` answer
-`password_change_required: true` for it, and the mark clears when the person changes the password (`PUT /v1/me/password`) or the host recovers the administrator account with `pyn-server recover-admin`. The mark is advisory:
-the server does not refuse other requests until then, so a client (the web app) is the one that sends the person to the password page. The server log has an `account_added_by_admin` entry.
+`password_change_required: true` for it, and the mark clears when the person changes the password (`PUT /v1/me/password`) or the host recovers the administrator account with `pyn-server recover-admin`. The mark is enforced: while it is set, every session, sign-in token and API token of the account is refused on every route
+with `403 password_change_required`, except sign-in and session reads (`POST`, `GET` and `DELETE /v1/session`, `POST /v1/login`),
+`GET /v1/me` (which shows `password_change_required`) and `PUT /v1/me/password`; creating a token is refused too. Service
+credentials carry no mark and are unaffected. Git LFS requests with a token as the Basic password are refused the same way. Administrator [access sessions](tokens.md#administrator-access-sessions) are exempt, because they are not the account's credential. `pyn login` sees the mark, asks for a new password and signs in again with it;
+any other command that meets the error points at `pyn password`. The server log has an `account_added_by_admin` entry.
 
 ## Instance announcements
 

@@ -42,6 +42,9 @@ core (full scope, namespace management, administrator and service scopes, per-re
 | `public_repo_read:<resource>:<level>` | like `repo_scoped`, and a public repository's reads need no credential on a `public` server; a `private` one needs a credential and answers a signed-out caller `404 repo_not_found` |
 | `public_lfs_read:<resource>:<level>` | the Git LFS download routes (`POST .../info/lfs/objects/batch`, `GET .../info/lfs/objects/{oid}`): like `public_repo_read`, answered in the LFS error format, and a signed-out batch is accepted only for `operation: "download"` (an upload batch signed out is `401`); a private server answers a signed-out caller `401` |
 
+A session or token of an account whose password is [one-time](joining.md#joining-a-server) is refused on every route with
+`403 password_change_required`, whatever the reach, except `GET /v1/me` and `PUT /v1/me/password`.
+
 ### What each credential kind reaches
 
 The same rules as a matrix, by reach and credential kind. "Session" is a web session or a sign-in token (full scope), "access session" an [administrator access session](tokens.md#administrator-access-sessions), "dev" the

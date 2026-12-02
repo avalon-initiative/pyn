@@ -502,9 +502,22 @@ fn server_invitations_are_created_listed_and_revoked_and_accounts_are_added() {
         &home,
         "-",
         &["login", "dana", "--password-stdin"],
-        "one-time password\n",
+        "one-time password\nmy own new passphrase\n",
     );
     assert!(login.status.success(), "{}", text(&login));
+    assert!(
+        text(&login).contains("password changed"),
+        "{}",
+        text(&login)
+    );
+    env.ok(&home, "-", &["repo", "list"]);
+    let again = env.run_stdin(
+        &home,
+        "-",
+        &["login", "dana", "--password-stdin"],
+        "one-time password\n",
+    );
+    assert!(!again.status.success(), "the one-time password is spent");
 }
 
 #[test]

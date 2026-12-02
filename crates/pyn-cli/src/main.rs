@@ -2283,7 +2283,16 @@ fn run(cli: Cli) -> Result<()> {
         }) => {
             let api = backend.pyn_server("login")?;
             let password = credentials::read_password("Password: ", password_stdin)?;
-            let made = two_factor::login(api, &username, &password)?;
+            let mut made = two_factor::login(api, &username, &password)?;
+            if one_time_password(api, &made.token)? {
+                made = replace_one_time_password(
+                    api,
+                    &username,
+                    &password,
+                    &made.token,
+                    password_stdin,
+                )?;
+            }
             credentials::save(
                 &api.base,
                 credentials::Entry {
@@ -5634,6 +5643,44 @@ fn warn_stored_server(key: &str, settings: &Settings) {
     if let ("server", Some(server)) = (key, &settings.server) {
         credentials::warn_cleartext(server, true);
     }
+}
+
+/// Whether the account's password is one-time and must be replaced before anything else works.
+fn one_time_password(api: &Api, token: &str) -> Result<bool> {
+    match api.send(api.get("/v1/me").bearer_auth(token)) {
+        Ok(reply) => Ok(reply.json::<api::Account>()?.password_change_required),
+        Err(e)
+            if e.downcast_ref::<client::ApiError>()
+                .is_some_and(|e| e.code == "account_pending_deletion") =>
+        {
+            Ok(false)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Asks for a new password, sets it with the sign-in token and signs in again, since a password change ends the
+/// sign-in tokens.
+fn replace_one_time_password(
+    api: &Api,
+    username: &str,
+    current: &str,
+    token: &str,
+    from_stdin: bool,
+) -> Result<api::CreatedToken> {
+    eprintln!("this password is one-time; choose a new one to finish signing in");
+    let new = credentials::read_new_password(from_stdin)?;
+    let body = api::ChangePasswordRequest {
+        current: Some(current.to_string()),
+        new: new.clone(),
+    };
+    api.send(
+        api.request(Method::PUT, "/v1/me/password")
+            .bearer_auth(token)
+            .json(&body),
+    )?;
+    println!("password changed");
+    two_factor::login(api, username, &new)
 }
 
 /// The server ends the sign-in tokens `pyn login` issued when a password changes. If this CLI's token was one,

@@ -935,6 +935,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::PasswordSignInDisabled
         | PynError::FreshCheckRequired
         | PynError::TwoFactorEnrolmentRequired
+        | PynError::PasswordChangeRequired
         | PynError::CsrfFailed
         | PynError::OriginNotAllowed => StatusCode::FORBIDDEN,
         PynError::PushUnsupported(_) | PynError::DigestMismatch { .. } => {

@@ -350,6 +350,8 @@ pub enum PynError {
     FreshCheckRequired,
     #[error("this account must set up two-factor authentication before it can continue")]
     TwoFactorEnrolmentRequired,
+    #[error("change the one-time password before continuing")]
+    PasswordChangeRequired,
     #[error("no such factor {0}")]
     FactorNotFound(String),
     #[error("no such passkey {0}")]
@@ -632,6 +634,7 @@ impl PynError {
             Self::SecondFactorInvalid => "second_factor_invalid",
             Self::FreshCheckRequired => "fresh_check_required",
             Self::TwoFactorEnrolmentRequired => "two_factor_enrolment_required",
+            Self::PasswordChangeRequired => "password_change_required",
             Self::FactorNotFound(_) => "factor_not_found",
             Self::PasskeyNotFound(_) => "passkey_not_found",
             Self::PasskeysUnavailable => "passkeys_unavailable",
