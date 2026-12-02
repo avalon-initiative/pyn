@@ -3,8 +3,9 @@
 use std::str::FromStr;
 
 use crate::json::Json;
+use crate::two_factor_api::require_fresh;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use pyn_core::{
     AccessMode, AccountDeletion, AccountRecord, AccountStatus, AuditQuery, OrgRole,
     ServiceCredentialLimits, ServiceCredentialRecord, ServiceScope, UserId,
@@ -219,14 +220,16 @@ pub(crate) async fn set_access_mode(
     responses(
     (status = 200, body = api::AccountInfo, description = "the account is now an administrator; granting again changes nothing"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: the account is not active"),
-    (status = 403, body = api::ErrorBody, description = "server_admin_required: also for any service credential"),
+    (status = 403, body = api::ErrorBody, description = "server_admin_required: also for any service credential; or fresh_check_required"),
     (status = 404, body = api::ErrorBody, description = "user_not_found"),
 ))]
 pub(crate) async fn grant_admin(
     State(s): State<AppState>,
+    headers: HeaderMap,
     AdminCaller(who): AdminCaller,
     Path(user): Path<String>,
 ) -> ApiResult<Json<api::AccountInfo>> {
+    require_fresh(&s, &who, &headers).await?;
     let account = s.access.grant_admin(&who, &UserId::new(user)).await?;
     Ok(Json(info(account)))
 }
@@ -235,15 +238,17 @@ pub(crate) async fn grant_admin(
     params(("user" = String, Path, description = "the account's user name")),
     responses(
     (status = 200, body = api::AccountInfo, description = "the account is no longer an administrator; revoking from a non-administrator changes nothing"),
-    (status = 403, body = api::ErrorBody, description = "server_admin_required: also for any service credential"),
+    (status = 403, body = api::ErrorBody, description = "server_admin_required: also for any service credential; or fresh_check_required"),
     (status = 404, body = api::ErrorBody, description = "user_not_found"),
     (status = 409, body = api::ErrorBody, description = "last_server_admin: no other active administrator would remain"),
 ))]
 pub(crate) async fn revoke_admin(
     State(s): State<AppState>,
+    headers: HeaderMap,
     AdminCaller(who): AdminCaller,
     Path(user): Path<String>,
 ) -> ApiResult<Json<api::AccountInfo>> {
+    require_fresh(&s, &who, &headers).await?;
     let account = s.access.revoke_admin(&who, &UserId::new(user)).await?;
     Ok(Json(info(account)))
 }
@@ -348,14 +353,16 @@ fn credential_info(c: ServiceCredentialRecord) -> api::ServiceCredentialInfo {
 #[utoipa::path(post, path = "/v1/admin/service-credentials", request_body = api::CreateServiceCredentialRequest, responses(
     (status = 201, body = api::CreatedServiceCredential, description = "the secret is shown once"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: bad name, no scope, an unknown scope, an expiry not in the future, a malformed source range or a rate limit below 1"),
-    (status = 403, body = api::ErrorBody, description = "server_admin_required: a service credential cannot create credentials"),
+    (status = 403, body = api::ErrorBody, description = "server_admin_required: a service credential cannot create credentials; or fresh_check_required"),
     (status = 409, body = api::ErrorBody, description = "service_credential_exists: names are never reused"),
 ))]
 pub(crate) async fn create_service_credential(
     State(s): State<AppState>,
+    headers: HeaderMap,
     AdminCaller(who): AdminCaller,
     Json(req): Json<api::CreateServiceCredentialRequest>,
 ) -> ApiResult<(StatusCode, Json<api::CreatedServiceCredential>)> {
+    require_fresh(&s, &who, &headers).await?;
     let scopes = req
         .scopes
         .iter()
@@ -397,13 +404,15 @@ pub(crate) async fn list_service_credentials(
 #[utoipa::path(delete, path = "/v1/admin/service-credentials/{name}",
     params(("name" = String, Path, description = "the credential's name")),
     responses((status = 204, description = "revoked at once; revoking again is harmless"),
-              (status = 403, body = api::ErrorBody, description = "server_admin_required"),
+              (status = 403, body = api::ErrorBody, description = "server_admin_required; or fresh_check_required"),
               (status = 404, body = api::ErrorBody, description = "service_credential_not_found")))]
 pub(crate) async fn revoke_service_credential(
     State(s): State<AppState>,
+    headers: HeaderMap,
     AdminCaller(who): AdminCaller,
     Path(name): Path<String>,
 ) -> ApiResult<StatusCode> {
+    require_fresh(&s, &who, &headers).await?;
     s.access.revoke_service_credential(&who, &name).await?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -772,7 +772,7 @@
             }
           },
           "403": {
-            "description": "server_admin_required: also for any service credential or narrower token",
+            "description": "server_admin_required: also for any service credential or narrower token; or fresh_check_required",
             "content": {
               "application/json": {
                 "schema": {
@@ -2054,7 +2054,7 @@
             }
           },
           "403": {
-            "description": "server_admin_required: a service credential cannot create credentials",
+            "description": "server_admin_required: a service credential cannot create credentials; or fresh_check_required",
             "content": {
               "application/json": {
                 "schema": {
@@ -2099,7 +2099,7 @@
             "description": "revoked at once; revoking again is harmless"
           },
           "403": {
-            "description": "server_admin_required",
+            "description": "server_admin_required; or fresh_check_required",
             "content": {
               "application/json": {
                 "schema": {
@@ -2427,7 +2427,7 @@
             }
           },
           "403": {
-            "description": "server_admin_required, or access_session_not_allowed for an access session; account_inactive for an account that is not active",
+            "description": "server_admin_required, or access_session_not_allowed for an access session; account_inactive for an account that is not active; or fresh_check_required",
             "content": {
               "application/json": {
                 "schema": {
@@ -2489,7 +2489,7 @@
             }
           },
           "403": {
-            "description": "server_admin_required: also for any service credential",
+            "description": "server_admin_required: also for any service credential; or fresh_check_required",
             "content": {
               "application/json": {
                 "schema": {
@@ -2539,7 +2539,7 @@
             }
           },
           "403": {
-            "description": "server_admin_required: also for any service credential",
+            "description": "server_admin_required: also for any service credential; or fresh_check_required",
             "content": {
               "application/json": {
                 "schema": {
@@ -3047,7 +3047,7 @@
             }
           },
           "403": {
-            "description": "server_admin_required, or service_scope_required for a service credential without manage_webhooks",
+            "description": "server_admin_required, or service_scope_required for a service credential without manage_webhooks; or fresh_check_required",
             "content": {
               "application/json": {
                 "schema": {
@@ -4350,6 +4350,16 @@
               }
             }
           },
+          "403": {
+            "description": "fresh_check_required: the account has a second factor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "409": {
             "description": "email_unavailable (held by or pending for another account, never says whose), or email_refused",
             "content": {
@@ -4436,6 +4446,16 @@
         ],
         "responses": {
           "204": {},
+          "403": {
+            "description": "fresh_check_required: the account has a second factor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "404": {
             "description": "email_not_found",
             "content": {
@@ -4555,6 +4575,16 @@
         ],
         "responses": {
           "204": {},
+          "403": {
+            "description": "fresh_check_required: the account has a second factor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "404": {
             "description": "external_identity_not_found",
             "content": {
@@ -6036,6 +6066,16 @@
             }
           },
           "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "fresh_check_required: the account has a second factor; the callback checks again",
             "content": {
               "application/json": {
                 "schema": {
@@ -22360,7 +22400,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "`two_factor_reset`: an administrator reset the account's second factors."
+            "description": "`two_factor_reset`: an administrator reset the account's second factors.\n`passkey_clone_suspected`: a passkey was refused as a possible copy. `identity_linked`: a provider identity was linked."
           }
         }
       },

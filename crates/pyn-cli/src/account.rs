@@ -99,7 +99,7 @@ fn email(api: &Api, cmd: EmailCommand) -> Result<()> {
                 address: address.clone(),
             };
             let added: api::AccountEmail = api
-                .send(api.request(Method::POST, "/v1/me/emails").json(&body))?
+                .send_sensitive(api.request(Method::POST, "/v1/me/emails").json(&body))?
                 .json()?;
             println!(
                 "added {}; open the link sent to it to verify it",
@@ -107,7 +107,7 @@ fn email(api: &Api, cmd: EmailCommand) -> Result<()> {
             );
         }
         EmailCommand::Primary { address } => {
-            api.send(api.request(Method::PUT, &route(&address, "/primary")))?;
+            api.send_sensitive(api.request(Method::PUT, &route(&address, "/primary")))?;
             println!("{address} is now your primary address");
         }
         EmailCommand::Remove { address } => {
