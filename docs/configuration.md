@@ -13,7 +13,7 @@ keep needs at least `PYN_DATABASE_URL` and either `PYN_DATA_DIR` or an S3 bucket
 | --- | --- |
 | `PYN_DATABASE_URL` | PostgreSQL connection URL; unset means in-memory metadata |
 | `PYN_CREATE_DATABASE` | `true` creates the database if it does not exist |
-| `PYN_DATA_DIR` | Directory for uploaded content; unset (and no `PYN_S3_BUCKET`) means in-memory. The server keeps nothing else there. Setting it together with `PYN_S3_BUCKET` stops the server |
+| `PYN_DATA_DIR` | Directory for uploaded content; unset (and no `PYN_S3_BUCKET`) means in-memory. The server keeps nothing else there, laid out per owner and repository ([layout](concepts/storage.md#layout)); a directory that holds objects of the earlier flat layout is refused. Setting it together with `PYN_S3_BUCKET` stops the server |
 | `PYN_INSTANCES` | How many server copies share the database, default 1; above 1 the server refuses to start without `PYN_DATABASE_URL` and shared content storage (`PYN_S3_BUCKET`, or `PYN_DATA_DIR` on a shared volume), and every copy needs the same `PYN_SETUP_TOKEN` until set up |
 | `PYN_CONFIG` | Initial policy of every repository created while it is set (stored with the repository), and the fallback of older repositories that have no `.pyn/pyn.toml`; unset means new repositories start shared and older ones are all-exclusive (`make dev` uses `scripts/demo.pyn.toml`) |
 | `RUST_LOG` | Log filter in `tracing` syntax (`debug`, `pyn_server=debug,info`); default `info`. An unparsable value falls back to the default |
@@ -108,7 +108,7 @@ Setting `PYN_S3_BUCKET` keeps file content in a bucket of any S3-compatible serv
 | `PYN_S3_ENDPOINT` | The service address: `https://` (for example `https://nyc3.digitaloceanspaces.com`), or `http://` for a local server. No user name or password in it, and no bucket name unless you use `PYN_S3_PATH_STYLE` |
 | `PYN_S3_REGION` | The region requests are signed for, default `us-east-1`. Spaces and R2 take their own region codes (`nyc3`, `auto`) |
 | `PYN_S3_ACCESS_KEY_ID`, `PYN_S3_SECRET_ACCESS_KEY` | The credentials. Each has a `_FILE` variant (`PYN_S3_ACCESS_KEY_ID_FILE`, `PYN_S3_SECRET_ACCESS_KEY_FILE`) naming a file that holds the value, for Docker and Kubernetes secrets; one trailing newline is dropped. Setting both a variable and its `_FILE` variant, an unreadable file, or an empty one stops the server (the error names the variable and the path, never the contents) |
-| `PYN_S3_PREFIX` | Optional key prefix, so one bucket can hold several installations; a trailing `/` is added when missing |
+| `PYN_S3_PREFIX` | Optional key prefix, so one bucket can hold several installations; a trailing `/` is added when missing. Keys under it are laid out per owner and repository, and a prefix that holds objects of the earlier flat layout is refused ([layout](concepts/storage.md#layout)) |
 | `PYN_S3_PATH_STYLE` | `true` or `false` (default): `false` addresses `https://<bucket>.<host>/<key>` (virtual-host), `true` addresses `https://<host>/<bucket>/<key>`. Use `true` for MinIO and other servers without wildcard DNS |
 | `PYN_S3_SPOOL_DIR` | Where content over the threshold waits while it is hashed before upload. Default: a `pyn-s3-spool` folder in the system temporary directory (`PYN_DATA_DIR` cannot be set with a bucket, so it plays no part). In the Compose image `/tmp` is memory-backed; point this at a volume if large files are expected |
 | `PYN_S3_SPOOL_THRESHOLD` | Bytes held in memory per upload before spilling to the spool directory, default 8388608 (8 MiB) |

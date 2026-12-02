@@ -1,4 +1,4 @@
-//! Behaviour every `ObjectStore` must satisfy, run against the store passed in.
+//! Behaviour every `ObjectBackend` and the `ObjectStore` over each of its spaces must satisfy.
 
 use std::sync::Arc;
 
@@ -6,10 +6,21 @@ use pyn_object::{Kind, hash_object};
 use tokio::io::AsyncReadExt;
 
 use crate::{
-    ChunkedStore, Keying, ObjectId, ObjectStore, PynError, REPO_ALGORITHM, StoredKey, StoredKind,
+    AccountId, Area, ChunkedStore, Keying, ObjectBackend, ObjectId, ObjectStore, PynError,
+    REPO_ALGORITHM, RepoId, RepoScope, Space, StoredKey, StoredKind,
 };
 
 pub type Objects = Arc<dyn ObjectStore>;
+pub type Backend = Arc<dyn ObjectBackend>;
+
+fn scope(owner: &str, repo: &str) -> RepoScope {
+    RepoScope::new(AccountId::new(owner), RepoId::new(repo))
+}
+
+/// The space the per-store cases run in.
+pub fn case_store(backend: &Backend) -> Objects {
+    backend.store(&Space::repo(&scope("ucase", "rcase"), Area::Content))
+}
 
 const HELLO_BLOB: &str = "8aec4e4876f854f688d0ebfc8f37598f38e5fd6903cccc850ca36591175aeb60";
 const HELLO_RAW: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
@@ -312,8 +323,287 @@ pub async fn store_lists_every_key_once_across_pages(store: Objects) {
     assert!(!page.keys.iter().any(|k| k.id == whole));
 }
 
-/// Generates one `#[tokio::test]` per object-store case. `$factory` is an async expression yielding the store as an
-/// `Arc<dyn ObjectStore>` together with a value kept alive for the test (a server, a temporary directory).
+async fn keys_of(store: &Objects) -> Vec<StoredKey> {
+    let mut out = Vec::new();
+    let mut after: Option<String> = None;
+    loop {
+        let page = store.list_keys(after.as_deref(), 100).await.unwrap();
+        out.extend(page.keys);
+        match page.next {
+            Some(next) => after = Some(next),
+            None => return out,
+        }
+    }
+}
+
+pub async fn backend_keeps_spaces_apart(backend: Backend) {
+    let (a, b) = (scope("u1", "r1"), scope("u1", "r2"));
+    let in_a = backend.store(&Space::repo(&a, Area::Content));
+    let in_b = backend.store(&Space::repo(&b, Area::Content));
+    let in_a_lfs = backend.store(&Space::repo(&a, Area::Lfs));
+    let avatars = backend.store(&Space::Avatars(AccountId::new("u1")));
+    let id = in_a.put(b"same bytes".to_vec()).await.unwrap();
+    assert!(in_a.exists(&id).await.unwrap());
+    assert!(!in_b.exists(&id).await.unwrap(), "another repository");
+    assert!(
+        !in_a_lfs.exists(&id).await.unwrap(),
+        "the repository's LFS area"
+    );
+    assert!(!avatars.exists(&id).await.unwrap(), "the owner's avatars");
+    assert_eq!(in_b.put(b"same bytes".to_vec()).await.unwrap(), id);
+    assert!(in_b.delete(&id).await.unwrap());
+    assert!(
+        in_a.exists(&id).await.unwrap(),
+        "the other copy is untouched"
+    );
+    in_a_lfs.put(b"lfs bytes".to_vec()).await.unwrap();
+    let avatar = avatars.put_chunk(b"avatar".to_vec()).await.unwrap();
+    assert!(avatars.exists(&avatar).await.unwrap());
+    assert_eq!(keys_of(&in_a).await.len(), 1);
+    assert_eq!(keys_of(&in_a_lfs).await.len(), 1);
+}
+
+pub async fn backend_lists_every_space_key_once_across_pages(backend: Backend) {
+    let mut expected = std::collections::HashSet::new();
+    let spaces = [
+        Space::repo(&scope("u1", "r1"), Area::Content),
+        Space::repo(&scope("u1", "r1"), Area::Lfs),
+        Space::repo(&scope("u2", "r1"), Area::Content),
+        Space::Avatars(AccountId::new("u1")),
+    ];
+    for (n, space) in spaces.iter().enumerate() {
+        let store = backend.store(space);
+        for k in 0..5 {
+            let id = store
+                .put_chunk(bytes_of(50 + k, (n * 10 + k) as u64 + 1))
+                .await
+                .unwrap();
+            expected.insert((space.clone(), StoredKey::object(id)));
+        }
+        if !matches!(space, Space::Avatars(_)) {
+            let whole = blob_id(format!("whole {n}").as_bytes());
+            store.put_manifest(&whole, b"m".to_vec()).await.unwrap();
+            expected.insert((space.clone(), StoredKey::manifest(whole)));
+        }
+    }
+    for limit in [1, 4, 1000] {
+        let mut seen = Vec::new();
+        let mut after: Option<String> = None;
+        loop {
+            let page = backend.list_all(after.as_deref(), limit).await.unwrap();
+            assert!(page.keys.len() <= limit);
+            seen.extend(page.keys);
+            match page.next {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
+        let unique: std::collections::HashSet<_> = seen.iter().cloned().collect();
+        assert_eq!(unique.len(), seen.len(), "limit {limit}: a key came twice");
+        assert_eq!(unique, expected, "limit {limit}");
+    }
+}
+
+pub async fn backend_copies_keys_between_spaces(backend: Backend) {
+    let (from, to) = (
+        Space::repo(&scope("u1", "src"), Area::Content),
+        Space::repo(&scope("u2", "dst"), Area::Content),
+    );
+    let src = backend.store(&from);
+    let dst = backend.store(&to);
+    let data = bytes_of(70_000, 5);
+    let blob = src.put(data.clone()).await.unwrap();
+    let chunk = src.put_chunk(b"a chunk".to_vec()).await.unwrap();
+    let whole = blob_id(b"owner of the manifest");
+    src.put_manifest(&whole, b"manifest bytes".to_vec())
+        .await
+        .unwrap();
+    let keys = [
+        StoredKey::object(blob),
+        StoredKey::object(chunk),
+        StoredKey::manifest(whole),
+    ];
+    backend.copy_keys(&from, &to, &keys).await.unwrap();
+    assert_eq!(dst.get(&blob).await.unwrap().unwrap(), data);
+    assert!(dst.exists(&chunk).await.unwrap());
+    assert_eq!(
+        dst.get_manifest(&whole).await.unwrap().unwrap(),
+        b"manifest bytes"
+    );
+    let (_, range, part) = read_range(&dst, &blob, Some(100..200)).await;
+    assert_eq!((range, part), (100..200, data[100..200].to_vec()));
+    assert!(
+        src.exists(&blob).await.unwrap(),
+        "the source keeps its copy"
+    );
+    backend.copy_keys(&from, &to, &keys).await.unwrap();
+    assert_eq!(keys_of(&dst).await.len(), 3);
+    let absent = StoredKey::object(unknown());
+    assert!(backend.copy_keys(&from, &to, &[absent]).await.is_err());
+}
+
+pub async fn backend_deletes_a_repository_by_prefix(backend: Backend) {
+    let (gone, kept) = (scope("u1", "gone"), scope("u1", "kept"));
+    let avatars = backend.store(&Space::Avatars(AccountId::new("u1")));
+    let avatar = avatars.put_chunk(b"avatar".to_vec()).await.unwrap();
+    let mut ids = Vec::new();
+    for s in [&gone, &kept] {
+        for area in [Area::Content, Area::Lfs] {
+            let store = backend.store(&Space::repo(s, area));
+            ids.push(
+                store
+                    .put(format!("{s:?} {area:?}").into_bytes())
+                    .await
+                    .unwrap(),
+            );
+            store
+                .put_manifest(&blob_id(b"m"), b"m".to_vec())
+                .await
+                .unwrap();
+        }
+    }
+    backend.delete_repo(&gone).await.unwrap();
+    for area in [Area::Content, Area::Lfs] {
+        let store = backend.store(&Space::repo(&gone, area));
+        assert!(keys_of(&store).await.is_empty(), "{area:?}");
+        let store = backend.store(&Space::repo(&kept, area));
+        assert_eq!(keys_of(&store).await.len(), 2, "{area:?}");
+    }
+    assert!(avatars.exists(&avatar).await.unwrap());
+    backend.delete_repo(&gone).await.unwrap();
+    backend.delete_repo(&scope("u9", "never")).await.unwrap();
+    let rest = backend.list_all(None, 1000).await.unwrap();
+    assert_eq!(rest.keys.len(), 5);
+}
+
+pub async fn backend_moves_a_repository_to_another_owner(backend: Backend) {
+    let (old, new) = (scope("u1", "r1"), scope("u2", "r1"));
+    let data = bytes_of(5_000, 9);
+    let mut expected = Vec::new();
+    for area in [Area::Content, Area::Lfs] {
+        let store = backend.store(&Space::repo(&old, area));
+        let id = store.put(data.clone()).await.unwrap();
+        let whole = blob_id(b"manifest owner");
+        store.put_manifest(&whole, b"m".to_vec()).await.unwrap();
+        expected.push((area, id, whole));
+    }
+    backend.move_repo(&old, &new).await.unwrap();
+    for (area, id, whole) in expected {
+        let moved = backend.store(&Space::repo(&new, area));
+        assert_eq!(moved.get(&id).await.unwrap().unwrap(), data, "{area:?}");
+        assert_eq!(moved.get_manifest(&whole).await.unwrap().unwrap(), b"m");
+        let left = backend.store(&Space::repo(&old, area));
+        assert!(keys_of(&left).await.is_empty(), "{area:?}");
+    }
+    backend.move_repo(&new, &new).await.unwrap();
+    let still = backend.store(&Space::repo(&new, Area::Content));
+    assert_eq!(keys_of(&still).await.len(), 2);
+}
+
+pub async fn backend_writes_its_layout_marker_once_and_refuses_a_flat_store(backend: Backend) {
+    use crate::{Layout, ensure_layout, layout_of, require_layout};
+    assert!(backend.read_marker().await.unwrap().is_none());
+    assert!(!backend.holds_objects().await.unwrap());
+    assert_eq!(layout_of(backend.as_ref()).await.unwrap(), Layout::Empty);
+    require_layout(backend.as_ref()).await.unwrap();
+    assert!(
+        backend.read_marker().await.unwrap().is_none(),
+        "a read-only check writes nothing"
+    );
+    ensure_layout(backend.as_ref()).await.unwrap();
+    let body = backend.read_marker().await.unwrap().unwrap();
+    assert_eq!(body, crate::LAYOUT_BODY);
+    assert!(
+        !backend.holds_objects().await.unwrap(),
+        "the marker is no object"
+    );
+    ensure_layout(backend.as_ref()).await.unwrap();
+    assert_eq!(backend.read_marker().await.unwrap().unwrap(), body);
+    assert_eq!(layout_of(backend.as_ref()).await.unwrap(), Layout::Marked);
+    let store = case_store(&backend);
+    let id = store.put(b"x".to_vec()).await.unwrap();
+    assert!(backend.holds_objects().await.unwrap());
+    ensure_layout(backend.as_ref()).await.unwrap();
+    store.delete(&id).await.unwrap();
+    assert!(!backend.holds_objects().await.unwrap());
+}
+
+pub async fn backend_refuses_objects_without_a_marker(backend: Backend) {
+    use crate::{Layout, ensure_layout, layout_of, require_layout};
+    case_store(&backend).put(b"flat".to_vec()).await.unwrap();
+    assert_eq!(layout_of(backend.as_ref()).await.unwrap(), Layout::Flat);
+    for err in [
+        ensure_layout(backend.as_ref()).await.unwrap_err(),
+        require_layout(backend.as_ref()).await.unwrap_err(),
+    ] {
+        assert!(
+            err.to_string().contains(crate::FLAT_LAYOUT_REFUSAL),
+            "{err}"
+        );
+    }
+    assert!(
+        backend.read_marker().await.unwrap().is_none(),
+        "a refused store gets no marker"
+    );
+}
+
+/// Copies started together all come up with the one marker. Only a backend shared between processes proves a real race.
+pub async fn backend_converges_when_copies_start_together(backend: Backend) {
+    use crate::ensure_layout;
+    let gate = Arc::new(tokio::sync::Barrier::new(4));
+    let starts: Vec<_> = (0..4)
+        .map(|_| {
+            let (backend, gate) = (backend.clone(), gate.clone());
+            tokio::spawn(async move {
+                gate.wait().await;
+                ensure_layout(backend.as_ref()).await
+            })
+        })
+        .collect();
+    for start in starts {
+        start.await.unwrap().unwrap();
+    }
+    assert_eq!(
+        backend.read_marker().await.unwrap().unwrap(),
+        crate::LAYOUT_BODY
+    );
+}
+
+pub async fn backend_prefixes_do_not_collide_and_odd_ids_stay_in_their_space(backend: Backend) {
+    let ids = [
+        "r1", "r10", "a", "ab", "avatars", "%", "%41", "A", ".", "..", "a b", "ünï", "x/y",
+    ];
+    let mut scopes = Vec::new();
+    for (n, id) in ids.iter().enumerate() {
+        scopes.push((n, scope("o", id)));
+        scopes.push((n + 100, scope(id, "r")));
+    }
+    let mut stored = Vec::new();
+    for (n, sc) in &scopes {
+        let store = backend.store(&Space::repo(sc, Area::Content));
+        let id = store.put(format!("object {n}").into_bytes()).await.unwrap();
+        stored.push((sc.clone(), id));
+    }
+    let avatars = backend.store(&Space::Avatars(AccountId::new("o")));
+    let avatar = avatars.put_chunk(b"avatar".to_vec()).await.unwrap();
+    let listed = backend.list_all(None, 1000).await.unwrap().keys;
+    assert_eq!(listed.len(), stored.len() + 1);
+    for (i, (sc, id)) in stored.iter().enumerate() {
+        backend.delete_repo(sc).await.unwrap();
+        for (j, (other, other_id)) in stored.iter().enumerate() {
+            let there = backend
+                .store(&Space::repo(other, Area::Content))
+                .exists(other_id)
+                .await
+                .unwrap();
+            assert_eq!(there, j > i, "{sc:?} deleted, checking {other:?}");
+        }
+        assert!(avatars.exists(&avatar).await.unwrap(), "{sc:?} {id}");
+    }
+}
+
+/// One `#[tokio::test]` per object-store case. `$factory` is an async expression yielding a fresh
+/// `Arc<dyn ObjectBackend>` and a value kept alive for the test; the per-store cases run on one space of it.
 #[macro_export]
 macro_rules! object_store_contract_tests {
     ($factory:expr $(, #[$attr:meta])*) => {
@@ -331,13 +621,30 @@ macro_rules! object_store_contract_tests {
         $crate::object_store_contract_tests!(@one $factory; [$(#[$attr])*]; store_serves_concurrent_puts_of_the_same_content);
         $crate::object_store_contract_tests!(@one $factory; [$(#[$attr])*]; store_serves_chunked_objects_through_chunked_store);
         $crate::object_store_contract_tests!(@one $factory; [$(#[$attr])*]; store_lists_every_key_once_across_pages);
+        $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_keeps_spaces_apart);
+        $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_lists_every_space_key_once_across_pages);
+        $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_copies_keys_between_spaces);
+        $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_deletes_a_repository_by_prefix);
+        $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_moves_a_repository_to_another_owner);
+        $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_writes_its_layout_marker_once_and_refuses_a_flat_store);
+        $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_refuses_objects_without_a_marker);
+        $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_converges_when_copies_start_together);
+        $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_prefixes_do_not_collide_and_odd_ids_stay_in_their_space);
     };
     (@one $factory:expr; [$(#[$attr:meta])*]; $name:ident) => {
         #[tokio::test(flavor = "multi_thread")]
         $(#[$attr])*
         async fn $name() {
-            let (store, _keep): ($crate::contract::Objects, _) = ($factory).await;
-            $crate::contract::$name(store).await;
+            let (backend, _keep): ($crate::contract::Backend, _) = ($factory).await;
+            $crate::contract::$name($crate::contract::case_store(&backend)).await;
+        }
+    };
+    (@backend $factory:expr; [$(#[$attr:meta])*]; $name:ident) => {
+        #[tokio::test(flavor = "multi_thread")]
+        $(#[$attr])*
+        async fn $name() {
+            let (backend, _keep): ($crate::contract::Backend, _) = ($factory).await;
+            $crate::contract::$name(backend).await;
         }
     };
 }
