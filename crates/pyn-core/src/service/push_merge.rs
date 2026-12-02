@@ -2,6 +2,7 @@
 //! with the merged content taken from the pushed tree.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 use pyn_object::{FileMode, ObjectId};
 
@@ -43,7 +44,12 @@ pub(super) struct Chain {
     start: Option<ObjectId>,
     tips: Vec<ObjectId>,
     ours: HashMap<RepoPath, Pointer>,
+    snapshots: HashMap<ObjectId, Arc<Snapshot>>,
+    /// Whether a commit is in the history of `tips`; reset when `tips` grows.
+    known: HashMap<ObjectId, bool>,
 }
+
+type Snapshot = BTreeMap<RepoPath, Revision>;
 
 /// A merge commit's accounting: the paths that get a new revision, and the existing revisions it points at.
 pub(super) struct MergeOutcome {
@@ -66,6 +72,8 @@ impl Chain {
             start,
             tips,
             ours: HashMap::new(),
+            snapshots: HashMap::new(),
+            known: HashMap::new(),
         }
     }
 }
@@ -105,10 +113,33 @@ impl RepoService {
         Ok(())
     }
 
-    async fn snapshot_of(&self, commit: &ObjectId) -> Result<BTreeMap<RepoPath, Revision>> {
+    /// A commit's snapshot, loaded once per push.
+    async fn snapshot_of(&self, chain: &mut Chain, commit: &ObjectId) -> Result<Arc<Snapshot>> {
+        if let Some(s) = chain.snapshots.get(commit) {
+            return Ok(Arc::clone(s));
+        }
         let revisions = self.meta.snapshot(&self.repo, commit).await?;
         revisions.iter().try_for_each(Revision::verify)?;
-        Ok(revisions.into_iter().map(|r| (r.path.clone(), r)).collect())
+        let snap = Arc::new(revisions.into_iter().map(|r| (r.path.clone(), r)).collect());
+        chain.snapshots.insert(*commit, Arc::clone(&snap));
+        Ok(snap)
+    }
+
+    async fn known_to_tips(
+        &self,
+        tips: &[ObjectId],
+        cache: &mut HashMap<ObjectId, bool>,
+        commit: &ObjectId,
+    ) -> Result<bool> {
+        if let Some(&known) = cache.get(commit) {
+            return Ok(known);
+        }
+        let mut known = false;
+        for tip in tips {
+            known |= self.meta.is_ancestor(&self.repo, commit, tip).await?;
+        }
+        cache.insert(*commit, known);
+        Ok(known)
     }
 
     /// Whether the pusher holds a live lock on `path`.
@@ -136,7 +167,8 @@ impl RepoService {
 
     async fn pushed_exclusive_verdict(
         &self,
-        chain: &Chain,
+        tips: &[ObjectId],
+        known: &mut HashMap<ObjectId, bool>,
         ours: &Pointer,
         theirs: &Revision,
         second: &ObjectId,
@@ -148,17 +180,11 @@ impl RepoService {
         {
             return Ok(Verdict::Conflict);
         }
-        if !same && theirs.mode == Some(Mode::Shared) {
-            let mut known = false;
-            for tip in &chain.tips {
-                known |= self
-                    .meta
-                    .is_ancestor(&self.repo, &theirs.commit, tip)
-                    .await?;
-            }
-            if !known {
-                return Ok(Verdict::Conflict);
-            }
+        if !same
+            && theirs.mode == Some(Mode::Shared)
+            && !self.known_to_tips(tips, known, &theirs.commit).await?
+        {
+            return Ok(Verdict::Conflict);
         }
         if same {
             return Ok(match ours {
@@ -205,10 +231,8 @@ impl RepoService {
                 record.id
             )));
         }
-        let (snap_ours, snap_theirs) = (
-            self.snapshot_of(&start).await?,
-            self.snapshot_of(&second).await?,
-        );
+        let snap_ours = self.snapshot_of(chain, &start).await?;
+        let snap_theirs = self.snapshot_of(chain, &second).await?;
         let diff: HashMap<&RepoPath, &TreeChange> = changes.iter().map(|c| (&c.path, c)).collect();
         let paths: BTreeSet<&RepoPath> = snap_ours
             .keys()
@@ -257,7 +281,9 @@ impl RepoService {
                 (None, Some(t)) => (Verdict::Adopt, version_of(t)),
                 (Some(o), Some(t)) => match (mode, o) {
                     (Mode::Exclusive, o) => {
-                        let v = self.pushed_exclusive_verdict(chain, o, t, &second).await?;
+                        let v = self
+                            .pushed_exclusive_verdict(&chain.tips, &mut chain.known, o, t, &second)
+                            .await?;
                         let expected = match v {
                             Verdict::Adopt => version_of(t),
                             _ => o.version(),
@@ -317,6 +343,7 @@ impl RepoService {
         }
         chain.ours.extend(update);
         chain.tips.push(second);
+        chain.known.clear();
         Ok(MergeOutcome { news, adopted })
     }
 }

@@ -396,6 +396,47 @@ pub async fn a_pushed_merge_names_commits_the_server_has(store: Store) {
     assert_eq!(head(&h).await, Some(s1.id));
 }
 
+/// A local commit followed by `n` merges of `s1`, each a child of the one before.
+fn merge_chain(ours: &Files, merged: &Files, base: &Built, s1: &Built, n: usize) -> Vec<Built> {
+    let local = build(ours, Some(base.id), "local", 3);
+    let mut chain = vec![local];
+    for i in 0..n {
+        let prev = chain.last().unwrap().id;
+        let message = format!("Merge {i}");
+        chain.push(build_merge(
+            merged,
+            vec![prev, s1.id],
+            &message,
+            4 + i as i64,
+        ));
+    }
+    chain
+}
+
+pub async fn a_push_holds_at_most_a_bounded_number_of_merge_commits(store: Store) {
+    let h = harness(store);
+    let (files, base) = seeded(&h).await;
+    let (theirs, s1) = server_moved(&h, &files, &base).await;
+    let a1 = blob(&h, "a1\n").await;
+    let mut ours = files.clone();
+    set(&mut ours, "Source/a.cpp", a1);
+    let mut merged = theirs.clone();
+    set(&mut merged, "Source/a.cpp", a1);
+
+    let over = merge_chain(&ours, &merged, &base, &s1, crate::MAX_PUSH_MERGES + 1);
+    let err = push(&h, "alice", &over.iter().collect::<Vec<_>>())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::PushTooLarge(_)), "{err}");
+    assert_eq!(head(&h).await, Some(s1.id));
+
+    let at_cap = merge_chain(&ours, &merged, &base, &s1, crate::MAX_PUSH_MERGES);
+    push(&h, "alice", &at_cap.iter().collect::<Vec<_>>())
+        .await
+        .unwrap();
+    assert_eq!(head(&h).await, Some(at_cap.last().unwrap().id));
+}
+
 pub async fn a_pushed_merge_can_delete_a_path_and_is_one_commit_with_two_parents(store: Store) {
     let h = harness(store);
     let (files, base) = seeded(&h).await;
