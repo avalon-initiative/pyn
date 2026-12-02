@@ -1,0 +1,6 @@
+object 2222222222222222222222222222222222222222
+type commit
+tag v1
+tagger A U Thor <a@example.com> 1700000000 +0000
+
+release

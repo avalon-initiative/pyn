@@ -790,3 +790,84 @@ async fn a_refusal_for_a_wrong_scope_is_audited_without_the_secret() {
     assert!(log[0].contains("manage_limits") && log[0].contains("10.0.0.1"));
     assert!(!log[0].contains(&secret));
 }
+
+#[tokio::test]
+async fn manage_accounts_never_acts_on_an_administrator() {
+    let w = world();
+    let root = admin(&w).await;
+    for name in ["ops", "off"] {
+        w.svc.admin_for_tests(&UserId::new(name)).await.unwrap();
+    }
+    let (ops, off) = (UserId::new("ops"), UserId::new("off"));
+    w.svc.disable_account(&root, &off, None).await.unwrap();
+    let (accounts, _) = service(&w, "accounts", &[ServiceScope::ManageAccounts]).await;
+
+    let refused = [
+        w.svc.disable_account(&accounts, &ops, None).await.map(drop),
+        w.svc.enable_account(&accounts, &off).await.map(drop),
+        w.svc.approve_account(&accounts, &ops).await.map(drop),
+    ];
+    for result in refused {
+        assert!(
+            matches!(result, Err(PynError::ServerAdminRequired)),
+            "{result:?}"
+        );
+    }
+    w.svc.disable_account(&root, &ops, None).await.unwrap();
+    w.svc.enable_account(&root, &ops).await.unwrap();
+}
+
+#[tokio::test]
+async fn manage_accounts_cannot_delete_or_reach_server_settings() {
+    let w = world();
+    let root = admin(&w).await;
+    signup(&w, "alice").await;
+    let alice = UserId::new("alice");
+    w.svc.disable_account(&root, &alice, None).await.unwrap();
+    let (accounts, _) = service(&w, "accounts", &[ServiceScope::ManageAccounts]).await;
+
+    for immediately in [false, true] {
+        let err = w
+            .svc
+            .admin_delete_account(&accounts, &alice, "spam", immediately)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, PynError::ServiceScopeRequired(_)), "{err}");
+    }
+    let err = w
+        .svc
+        .account_deletion_settings(&accounts)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::ServerAdminRequired), "{err}");
+    let err = w.svc.send_test_email(&accounts).await.unwrap_err();
+    assert!(matches!(err, PynError::ServerAdminRequired), "{err}");
+}
+
+#[tokio::test]
+async fn delete_accounts_deletes_ordinary_accounts_only() {
+    let w = world();
+    let root = admin(&w).await;
+    signup(&w, "alice").await;
+    w.svc.admin_for_tests(&UserId::new("ops")).await.unwrap();
+    let (alice, ops) = (UserId::new("alice"), UserId::new("ops"));
+    for user in [&alice, &ops] {
+        w.svc.disable_account(&root, user, None).await.unwrap();
+    }
+    let (deleter, _) = service(&w, "deleter", &[ServiceScope::DeleteAccounts]).await;
+
+    let err = w
+        .svc
+        .admin_delete_account(&deleter, &ops, "spam", true)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::ServerAdminRequired), "{err}");
+    let gone = w
+        .svc
+        .admin_delete_account(&deleter, &alice, "spam", true)
+        .await
+        .unwrap();
+    assert!(gone.is_none());
+    let err = w.svc.enable_account(&deleter, &ops).await.unwrap_err();
+    assert!(matches!(err, PynError::ServiceScopeRequired(_)), "{err}");
+}

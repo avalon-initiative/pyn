@@ -1,0 +1,79 @@
+[package]
+name = "pyn-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Its own workspace: the root workspace and `make check` never build the fuzz targets.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+tempfile = "3.27.0"
+pyn-core = { path = "../crates/pyn-core" }
+pyn-diff = { path = "../crates/pyn-diff" }
+pyn-git = { path = "../crates/pyn-git" }
+pyn-gitwork = { path = "../crates/pyn-gitwork" }
+pyn-merge = { path = "../crates/pyn-merge" }
+pyn-object = { path = "../crates/pyn-object" }
+pyn-pack = { path = "../crates/pyn-pack" }
+
+[[bin]]
+name = "object_parse"
+path = "fuzz_targets/object_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pack_frames"
+path = "fuzz_targets/pack_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "git_pack"
+path = "fuzz_targets/git_pack.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "git_formats"
+path = "fuzz_targets/git_formats.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lfs_pointer"
+path = "fuzz_targets/lfs_pointer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "policy"
+path = "fuzz_targets/policy.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "match_paths"
+path = "fuzz_targets/match_paths.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "diff_merge"
+path = "fuzz_targets/diff_merge.rs"
+test = false
+doc = false
+bench = false

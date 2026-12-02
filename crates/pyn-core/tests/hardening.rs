@@ -8,7 +8,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{TimeZone, Utc};
 use pyn_core::memory::{
-    MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore, MemoryObjectStore,
+    MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore, MemoryObjectStore, MemorySpaceStore,
 };
 use pyn_core::merge::{FastForward, MergeRequest};
 use pyn_core::{
@@ -20,7 +20,7 @@ use pyn_core::{
 const RULES: &str = "[meta]\ndefault = \"shared\"\n";
 
 /// An object store whose reads fail the test: a bounded load must refuse on the length alone.
-struct NoReads(MemoryObjectStore);
+struct NoReads(Arc<dyn ObjectStore>);
 
 #[async_trait]
 impl ObjectStore for NoReads {
@@ -58,6 +58,13 @@ impl ObjectStore for NoReads {
     }
 }
 
+fn no_reads() -> Arc<dyn pyn_core::ObjectBackend> {
+    Arc::new(pyn_core::MappedBackend::new(
+        Arc::new(MemoryObjectStore::new()),
+        |inner| Arc::new(NoReads(inner)),
+    ))
+}
+
 struct Unreadable;
 
 impl tokio::io::AsyncRead for Unreadable {
@@ -74,7 +81,7 @@ fn who(name: &str) -> Principal {
     Principal::unrestricted(UserId::new(name))
 }
 
-fn service(objects: Arc<dyn ObjectStore>) -> Arc<RepoService> {
+fn service(objects: Arc<dyn pyn_core::ObjectBackend>) -> Arc<RepoService> {
     let clock = Arc::new(ManualClock::new(
         Utc.with_ymd_and_hms(2026, 10, 8, 9, 0, 0).unwrap(),
     ));
@@ -96,14 +103,14 @@ fn service(objects: Arc<dyn ObjectStore>) -> Arc<RepoService> {
 
 #[tokio::test]
 async fn get_limited_refuses_a_long_object_without_reading_it() {
-    let store = NoReads(MemoryObjectStore::new());
+    let store = NoReads(Arc::new(MemorySpaceStore::new()));
     let id = store.put(vec![b'x'; 100]).await.unwrap();
     let err = store.get_limited(&id, 99).await.unwrap_err();
     assert!(
         matches!(err, PynError::ObjectTooLarge { limit: 99 }),
         "{err}"
     );
-    let plain = MemoryObjectStore::new();
+    let plain = MemorySpaceStore::new();
     let id = plain.put(vec![b'x'; 100]).await.unwrap();
     assert_eq!(
         plain.get_limited(&id, 100).await.unwrap().unwrap().len(),
@@ -114,7 +121,7 @@ async fn get_limited_refuses_a_long_object_without_reading_it() {
 
 #[tokio::test]
 async fn an_oversize_policy_is_refused_without_reading_it() {
-    let svc = service(Arc::new(NoReads(MemoryObjectStore::new())));
+    let svc = service(no_reads());
     let mut text = String::from(RULES);
     text.push('#');
     text.push_str(&"x".repeat(1 << 20));

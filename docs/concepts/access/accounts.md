@@ -39,7 +39,8 @@ window runs the account is *pending deletion*:
 **Administrators** delete a *disabled* account (`409 account_not_disabled` otherwise) with a reason that goes to the audit log:
 `pyn admin user delete <user> --reason <text>` (`POST /v1/admin/users/{user}/delete {reason, immediately?}`) schedules the purge after
 the same window and `--now` (`immediately`) purges at once. An administrator cannot delete their own account this way, and
-`pyn admin user enable <user>` cancels a scheduled deletion. A service credential with `manage_accounts` may do the same.
+`pyn admin user enable <user>` cancels a scheduled deletion. A service credential with `delete_accounts` may delete, and one with
+`manage_accounts` may enable, accounts that are not server administrators.
 
 An account that owns repositories, or is the only owner of an organization, cannot be deleted (`409 account_owns_resources`). The error
 body carries `blockers: {repositories: ["owner/name"], organizations: ["org"]}` next to the message. The account list at

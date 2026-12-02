@@ -8,12 +8,12 @@ use pyn_core::memory::{
     MemoryRateLimitStore, MemoryWebhookStore,
 };
 use pyn_core::{
-    AccessService, AccessStore, AuditStore, AuthProvider, ChunkedStore, Clock, MetadataStore,
-    ObjectStore, RandomJitter, RateLimitStore, Repositories, ScaledClock, SystemClock,
+    AccessService, AccessStore, AuditStore, AuthProvider, ChunkedBackend, Clock, MetadataStore,
+    ObjectBackend, RandomJitter, RateLimitStore, Repositories, ScaledClock, SystemClock,
     WebhookSettings, WebhookStore, generate_setup_token,
 };
 use pyn_fs::FsObjectStore;
-use pyn_postgres::{PgMetadataStore, TimeSource};
+use pyn_postgres::{PgMetadataStore, PoolSettings, TimeSource};
 use pyn_proto::StorageKind;
 use pyn_server::auth::{BearerAuth, DevHeaderAuth};
 use pyn_server::known_settings::unknown_in_environment;
@@ -22,7 +22,7 @@ use pyn_server::passwords::PooledPasswords;
 use pyn_server::ready::Readiness;
 use pyn_server::settings::{Collector, Database, Problem, Settings, WebhookWorker, parse_logging};
 use pyn_server::shutdown::{self, Drain, Outcome};
-use pyn_server::storage::{ObjectStoreSetting, StorageReport};
+use pyn_server::storage::{ObjectStoreSetting, StorageReport, check_layout};
 use pyn_server::update_check::{GithubReleases, ReleaseSource, UpdateChecker};
 use pyn_server::webhook_delivery::{DeliveryWorker, SafeSender, WorkerConfig};
 use pyn_server::{AppState, router_with_log};
@@ -35,7 +35,6 @@ struct Stores {
     audit: Arc<dyn AuditStore>,
     limits: Arc<dyn RateLimitStore>,
     webhooks: Arc<dyn WebhookStore>,
-    postgres: Option<Arc<PgMetadataStore>>,
     kind: &'static str,
 }
 
@@ -44,7 +43,7 @@ async fn stores(database: Option<&Database>, time: TimeSource) -> anyhow::Result
     Ok(match database {
         Some(db) => {
             let pg = Arc::new(
-                PgMetadataStore::connect(&db.url, db.create)
+                PgMetadataStore::connect_with(&db.url, db.create, db.pool)
                     .await?
                     .with_time_source(time),
             );
@@ -54,7 +53,6 @@ async fn stores(database: Option<&Database>, time: TimeSource) -> anyhow::Result
                 audit: pg.clone(),
                 limits: pg.clone(),
                 webhooks: pg.clone(),
-                postgres: Some(pg),
                 kind: "postgres",
             }
         }
@@ -66,7 +64,6 @@ async fn stores(database: Option<&Database>, time: TimeSource) -> anyhow::Result
                 audit: Arc::new(MemoryAuditStore::new()),
                 limits: Arc::new(MemoryRateLimitStore::new()),
                 webhooks: hooks,
-                postgres: None,
                 kind: "in-memory",
             }
         }
@@ -413,7 +410,6 @@ async fn main() -> anyhow::Result<()> {
         audit,
         limits,
         webhooks,
-        postgres,
         kind: meta_kind,
     } = stores(database.as_ref(), time).await?;
     let audit: Arc<dyn AuditStore> = if logging.audit {
@@ -422,18 +418,20 @@ async fn main() -> anyhow::Result<()> {
         audit
     };
 
-    let (objects, storage): (Arc<dyn ObjectStore>, Arc<StorageReport>) = match content_setting {
+    let (objects, storage): (Arc<dyn ObjectBackend>, Arc<StorageReport>) = match content_setting {
         ObjectStoreSetting::Filesystem(dir) => {
             let fs = FsObjectStore::open(dir).await?;
+            check_layout(&fs, "PYN_DATA_DIR", true).await?;
             tasks.push(fs.spawn_sweeper(Duration::from_secs(900)));
             (
-                Arc::new(ChunkedStore::new(Arc::new(fs))),
+                Arc::new(ChunkedBackend::new(Arc::new(fs))),
                 Arc::new(StorageReport::new(StorageKind::Filesystem, None)),
             )
         }
         ObjectStoreSetting::S3(settings) => {
             let bucket = settings.bucket.clone();
             let store = pyn_server::storage::open_s3(*settings).await?;
+            check_layout(store.as_ref(), "PYN_S3_BUCKET", true).await?;
             let report = Arc::new(StorageReport::new(StorageKind::S3, Some(bucket.clone())));
             tasks.push(pyn_server::storage::spawn_monitor(
                 store.clone(),
@@ -442,25 +440,25 @@ async fn main() -> anyhow::Result<()> {
                 drain.clone(),
             ));
             tracing::info!(bucket, "file content is kept in an S3 bucket");
-            (Arc::new(ChunkedStore::new(store)), report)
+            (Arc::new(ChunkedBackend::new(store)), report)
         }
         ObjectStoreSetting::Memory => (
-            Arc::new(ChunkedStore::new(Arc::new(MemoryObjectStore::new()))),
+            Arc::new(ChunkedBackend::new(Arc::new(MemoryObjectStore::new()))),
             Arc::new(StorageReport::default()),
         ),
     };
-    if let Some(pg) = postgres {
-        let done = pg.migrate_content_ids(objects.as_ref()).await?;
-        if done.migrated > 0 || !done.missing.is_empty() {
-            tracing::info!(
-                migrated = done.migrated,
-                missing = done.missing.len(),
-                "re-keyed stored content to git blob ids"
-            );
-        }
-        for old in &done.missing {
-            tracing::warn!(content = %old, "stored content not found; its revisions keep the SHA-256 content id");
-        }
+    if let Some(db) = database.as_ref() {
+        // Data migrations may run a long statement: they use a pool of their own with no statement timeout.
+        let pg = PgMetadataStore::connect_with(
+            &db.url,
+            false,
+            PoolSettings {
+                max_connections: 2,
+                statement_timeout: None,
+                ..db.pool
+            },
+        )
+        .await?;
         let history = pg.migrate_history().await?;
         if history.commits > 0 {
             tracing::info!(

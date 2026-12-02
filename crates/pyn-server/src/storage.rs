@@ -232,6 +232,21 @@ impl StorageReport {
     }
 }
 
+/// Checks the store's layout marker: `write` puts the marker into an empty store, otherwise nothing is changed. A
+/// store of an earlier flat layout is refused, naming `what` (the setting that selects it).
+pub async fn check_layout(
+    backend: &dyn pyn_core::ObjectBackend,
+    what: &str,
+    write: bool,
+) -> anyhow::Result<()> {
+    let done = if write {
+        pyn_core::ensure_layout(backend).await
+    } else {
+        pyn_core::require_layout(backend).await
+    };
+    done.map_err(|e| anyhow::anyhow!("{what}: {e}"))
+}
+
 /// Opens the store, sweeps stale spool files and probes it once; a failure stops the server at start.
 pub async fn open_s3(settings: S3Settings) -> anyhow::Result<Arc<S3ObjectStore>> {
     let (bucket, host) = (settings.bucket.clone(), settings.endpoint.clone());

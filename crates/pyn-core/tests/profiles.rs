@@ -8,16 +8,16 @@ use pyn_core::memory::{
 };
 use pyn_core::profiles::Profiles;
 use pyn_core::{
-    AccessConfig, AccessService, AccessStore, Credential, Identity, ManualClock, ObjectStore,
+    AccessConfig, AccessService, AccessStore, Credential, Identity, ManualClock, ObjectBackend,
     OrgRole, OwnerProfile, ProfileFields, ProfileVisibility, PynError, Repositories, Role, Rules,
-    UserId, Visibility,
+    Space, UserId, Visibility,
 };
 
 struct World {
     repos: Repositories,
     access: Arc<AccessService>,
     store: Arc<MemoryAccessStore>,
-    objects: Arc<dyn ObjectStore>,
+    objects: Arc<dyn ObjectBackend>,
 }
 
 fn world() -> World {
@@ -35,7 +35,7 @@ fn world() -> World {
         .with_config(AccessConfig::default())
         .with_audit(audit.clone()),
     );
-    let objects: Arc<dyn ObjectStore> = Arc::new(MemoryObjectStore::new());
+    let objects: Arc<dyn ObjectBackend> = Arc::new(MemoryObjectStore::new());
     let repos = Repositories::new(
         Arc::new(MemoryMetadataStore::new()),
         objects.clone(),
@@ -234,7 +234,12 @@ async fn an_avatar_is_stored_by_content_hash_served_and_removed() {
     let avatar = saved.avatar.expect("avatar recorded");
     assert_eq!(avatar.kind.media_type(), "image/png");
     assert_eq!(avatar.size, 64);
-    assert!(w.objects.exists(&avatar.content).await.unwrap());
+    let owner = w.access.account_id(&UserId::new("alice")).await.unwrap();
+    let kept = w.objects.store(&Space::Avatars(owner));
+    assert!(kept.exists(&avatar.content).await.unwrap());
+    let bob = w.access.account_id(&UserId::new("bob")).await.unwrap();
+    let theirs = w.objects.store(&Space::Avatars(bob));
+    assert!(!theirs.exists(&avatar.content).await.unwrap());
 
     let (got, bytes) = p.avatar("alice", None).await.unwrap();
     assert_eq!((got, bytes), (avatar.clone(), png()));
