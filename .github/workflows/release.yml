@@ -4,7 +4,7 @@ name: Release
 # version: binaries, the pyn-core image on ghcr.io and a GitHub Release. See docs/releasing.md.
 #
 # `preflight` is cheap and decides whether `gate` and `live` must run: they are skipped when CI already passed on this
-# exact tree. Builds start at once; `manifest` (the public image tag) and `release` wait for the gate to pass or be skipped.
+# exact tree. Builds start at once; `manifest` (the public image tags) and `release` wait for the gate to pass or be skipped.
 on:
   push:
     tags: ['v*']
@@ -266,13 +266,20 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Publish the multi-arch tag
+      - uses: actions/checkout@v7
+
+      - name: Publish the multi-arch tags
         working-directory: ${{ runner.temp }}/digests
         env:
-          VERSION: ${{ needs.preflight.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          WORKSPACE: ${{ github.workspace }}
         run: |
+          refs="$("$WORKSPACE/scripts/release-image-tags.sh" "$TAG" "$IMAGE")"
+          args=()
+          while read -r ref; do args+=(-t "$ref"); done <<<"$refs"
           # shellcheck disable=SC2046
-          docker buildx imagetools create -t "${IMAGE}:v${VERSION}" \
+          docker buildx imagetools create "${args[@]}" \
             $(printf "${IMAGE}@sha256:%s " *)
 
   # Runs beside `release` and is not a dependency of it: a failed smoke run never blocks the GitHub Release.
