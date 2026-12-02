@@ -1,5 +1,7 @@
 //! Git's glob matching (`wildmatch`): `*`, `?`, bracket classes and `**`, on bytes.
 
+use std::collections::HashMap;
+
 /// Matches `text` against `pattern`. With `pathname`, `*` and `?` stop at `/` and `**` spans folders.
 pub fn matches(pattern: &[u8], text: &[u8], pathname: bool) -> bool {
     matches_fold(pattern, text, pathname, false)
@@ -12,6 +14,9 @@ pub fn matches_fold(pattern: &[u8], text: &[u8], pathname: bool, fold: bool) -> 
 
 /// Most `*` groups one pattern may nest; deeper patterns never match.
 const MAX_STAR_DEPTH: usize = 1024;
+
+/// Steps after which backtracking results are remembered; ordinary matches never allocate for it.
+const MEMO_AFTER: u64 = 10_000;
 
 /// Like git's `WM_*` results: the abort variants say no later backtracking point can succeed.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -28,6 +33,8 @@ struct Matcher<'a> {
     fold: bool,
     depth: usize,
     steps: u64,
+    // Keyed by pattern index and remaining text length, which fix the result.
+    seen: HashMap<(usize, usize), Outcome>,
 }
 
 impl<'a> Matcher<'a> {
@@ -38,6 +45,7 @@ impl<'a> Matcher<'a> {
             fold,
             depth: 0,
             steps: 0,
+            seen: HashMap::new(),
         }
     }
 
@@ -144,9 +152,15 @@ impl<'a> Matcher<'a> {
         if self.depth >= MAX_STAR_DEPTH {
             return Outcome::AbortAll;
         }
+        if let Some(&r) = self.seen.get(&(pi, t.len())) {
+            return r;
+        }
         self.depth += 1;
         let r = self.walk(pi, t);
         self.depth -= 1;
+        if self.steps > MEMO_AFTER {
+            self.seen.insert((pi, t.len()), r);
+        }
         r
     }
 }
@@ -288,6 +302,17 @@ mod tests {
         let (hit, n) = steps(&"**/a".repeat(30), &"a/".repeat(500), true);
         assert!(!hit);
         assert!(n < 5_000_000, "{n} steps");
+    }
+
+    #[test]
+    fn repeated_double_star_folders_stay_polynomial() {
+        let pattern = "**/".repeat(30) + "z";
+        let name = "a/".repeat(60) + "q";
+        let (hit, n) = steps(&pattern, &name, true);
+        assert!(!hit);
+        assert!(n < 5_000_000, "{n} steps");
+        let found = "**/a*/".repeat(8) + "**/a*";
+        assert!(path(&found, "a/".repeat(40).trim_end_matches('/')));
     }
 
     #[test]
