@@ -161,7 +161,7 @@ async fn a_discoverable_sign_in_carries_the_user_handle_the_browser_stored_at_re
         .await
         .unwrap();
 
-    let ask = w.access.begin_passkey_sign_in(None, None).await.unwrap();
+    let ask = w.access.begin_passkey_sign_in(None).await.unwrap();
     let mut reply = answer(&mut device, &ask);
     reply.user_handle = Some(begun.user_handle.clone());
     w.access
@@ -265,7 +265,7 @@ async fn a_server_without_a_usable_public_address_refuses_passkeys_with_a_typed_
             "passkeys_unavailable",
         );
         is(
-            w.access.begin_passkey_sign_in(None, None).await,
+            w.access.begin_passkey_sign_in(None).await,
             "passkeys_unavailable",
         );
         is(
@@ -297,7 +297,7 @@ async fn a_passkey_signs_in_without_a_password_with_the_fresh_check_open() {
 
     let ask = w
         .access
-        .begin_passkey_sign_in(None, Some("1.2.3.4"))
+        .begin_passkey_sign_in(Some("1.2.3.4"))
         .await
         .unwrap();
     assert!(ask.allow.is_empty());
@@ -328,18 +328,8 @@ async fn a_passkey_signs_in_without_a_password_with_the_fresh_check_open() {
         "fresh_check_required",
     );
 
-    let named = w
-        .access
-        .begin_passkey_sign_in(Some("alice"), None)
-        .await
-        .unwrap();
-    assert_eq!(named.allow.len(), 1);
-    let unknown = w
-        .access
-        .begin_passkey_sign_in(Some("nobody"), None)
-        .await
-        .unwrap();
-    assert!(unknown.allow.is_empty());
+    let ask = w.access.begin_passkey_sign_in(None).await.unwrap();
+    assert!(ask.allow.is_empty(), "no account's passkeys are named");
 }
 
 #[tokio::test]
@@ -349,7 +339,7 @@ async fn a_challenge_works_once_and_only_for_a_few_minutes() {
     let mut device = SoftwareAuthenticator::new(1);
     register(&w, "alice", &device, Some(PASSWORD)).await;
 
-    let ask = w.access.begin_passkey_sign_in(None, None).await.unwrap();
+    let ask = w.access.begin_passkey_sign_in(None).await.unwrap();
     let reply = answer(&mut device, &ask);
     w.access
         .finish_passkey_sign_in(&ask.ceremony, &reply, false, None)
@@ -362,7 +352,7 @@ async fn a_challenge_works_once_and_only_for_a_few_minutes() {
         "passkey_ceremony_expired",
     );
 
-    let ask = w.access.begin_passkey_sign_in(None, None).await.unwrap();
+    let ask = w.access.begin_passkey_sign_in(None).await.unwrap();
     let reply = answer(&mut device, &ask);
     w.clock.advance(Duration::minutes(6));
     is(
@@ -372,7 +362,7 @@ async fn a_challenge_works_once_and_only_for_a_few_minutes() {
         "passkey_ceremony_expired",
     );
 
-    let ask = w.access.begin_passkey_sign_in(None, None).await.unwrap();
+    let ask = w.access.begin_passkey_sign_in(None).await.unwrap();
     is(
         w.access
             .finish_passkey_sign_in("not-a-ceremony", &answer(&mut device, &ask), false, None)
@@ -405,7 +395,7 @@ async fn a_bad_answer_is_refused_and_spends_its_challenge() {
     let mut device = SoftwareAuthenticator::new(1);
     register(&w, "alice", &device, Some(PASSWORD)).await;
 
-    let ask = w.access.begin_passkey_sign_in(None, None).await.unwrap();
+    let ask = w.access.begin_passkey_sign_in(None).await.unwrap();
     let mut stranger = SoftwareAuthenticator::new(9);
     is(
         w.access
@@ -414,7 +404,7 @@ async fn a_bad_answer_is_refused_and_spends_its_challenge() {
         "passkey_not_registered",
     );
 
-    let ask = w.access.begin_passkey_sign_in(None, None).await.unwrap();
+    let ask = w.access.begin_passkey_sign_in(None).await.unwrap();
     let mut forged = answer(&mut device, &ask);
     forged.signature[10] ^= 1;
     is(
@@ -424,7 +414,7 @@ async fn a_bad_answer_is_refused_and_spends_its_challenge() {
         "passkey_signature_invalid",
     );
 
-    let ask = w.access.begin_passkey_sign_in(None, None).await.unwrap();
+    let ask = w.access.begin_passkey_sign_in(None).await.unwrap();
     let got = device.get(RP, "https://evil.example", &ask.challenge);
     let wrong_origin = PasskeyAssertion {
         credential_id: device.credential_id.clone(),
@@ -440,7 +430,7 @@ async fn a_bad_answer_is_refused_and_spends_its_challenge() {
         "passkey_origin_not_allowed",
     );
 
-    let ask = w.access.begin_passkey_sign_in(None, None).await.unwrap();
+    let ask = w.access.begin_passkey_sign_in(None).await.unwrap();
     let mut wrong_handle = answer(&mut device, &ask);
     wrong_handle.user_handle = Some(b"someone else".to_vec());
     is(
@@ -450,7 +440,7 @@ async fn a_bad_answer_is_refused_and_spends_its_challenge() {
         "passkey_user_handle_mismatch",
     );
 
-    let ask = w.access.begin_passkey_sign_in(None, None).await.unwrap();
+    let ask = w.access.begin_passkey_sign_in(None).await.unwrap();
     let mut right_handle = answer(&mut device, &ask);
     right_handle.user_handle = Some(
         w.access.list_passkeys(&session("alice")).await.unwrap()[0]
@@ -533,13 +523,13 @@ async fn a_counter_that_does_not_advance_is_refused_reported_and_not_stored() {
     let mut device = SoftwareAuthenticator::new(1);
     register(&w, "alice", &device, Some(PASSWORD)).await;
 
-    let ask = w.access.begin_passkey_sign_in(None, None).await.unwrap();
+    let ask = w.access.begin_passkey_sign_in(None).await.unwrap();
     w.access
         .finish_passkey_sign_in(&ask.ceremony, &answer(&mut device, &ask), false, None)
         .await
         .unwrap();
 
-    let ask = w.access.begin_passkey_sign_in(None, None).await.unwrap();
+    let ask = w.access.begin_passkey_sign_in(None).await.unwrap();
     let got = device.get_with_counter(RP, ORIGIN, &ask.challenge, 1);
     let replayed = PasskeyAssertion {
         credential_id: device.credential_id.clone(),
@@ -586,7 +576,7 @@ async fn an_authenticator_that_keeps_no_counter_signs_in_repeatedly() {
     device.counter = 0;
     register(&w, "alice", &device, Some(PASSWORD)).await;
     for _ in 0..3 {
-        let ask = w.access.begin_passkey_sign_in(None, None).await.unwrap();
+        let ask = w.access.begin_passkey_sign_in(None).await.unwrap();
         let got = device.get_with_counter(RP, ORIGIN, &ask.challenge, 0);
         let reply = PasskeyAssertion {
             credential_id: device.credential_id.clone(),
@@ -823,7 +813,7 @@ async fn a_disabled_account_cannot_sign_in_with_a_passkey() {
         .disable_account(&session("root"), &user("alice"), None)
         .await
         .unwrap();
-    let ask = w.access.begin_passkey_sign_in(None, None).await.unwrap();
+    let ask = w.access.begin_passkey_sign_in(None).await.unwrap();
     is(
         w.access
             .finish_passkey_sign_in(&ask.ceremony, &answer(&mut device, &ask), false, None)
@@ -853,7 +843,7 @@ async fn staying_signed_in_lengthens_a_session_by_the_remember_setting() {
     assert_eq!(kept.expires_at, now + Duration::days(90));
 
     register(&w, "alice", &device, Some(PASSWORD)).await;
-    let ask = w.access.begin_passkey_sign_in(None, None).await.unwrap();
+    let ask = w.access.begin_passkey_sign_in(None).await.unwrap();
     let (by_key, cookie) = w
         .access
         .finish_passkey_sign_in(&ask.ceremony, &answer(&mut device, &ask), true, None)
