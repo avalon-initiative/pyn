@@ -342,7 +342,7 @@ pub(crate) async fn add_key(
 }
 
 #[utoipa::path(get, path = "/v1/keys",
-    params(("user" = Option<String>, Query, description = "another user's keys; needs manage_users")),
+    params(("user" = Option<String>, Query, description = "another user's keys; server administrators only")),
     responses((status = 200, body = Vec<api::SshKeyInfo>),
               (status = 403, body = api::ErrorBody, description = "a token owned by the account lists only its own keys")))]
 pub(crate) async fn list_keys(

@@ -3517,7 +3517,7 @@ impl AccessService {
         Ok(record)
     }
 
-    /// A token owned by the account reaches only the account's own keys; other credentials follow `require_manages`.
+    /// Keys are account-wide: only their account and a server administrator reach them, never a repository role.
     async fn require_key_access(
         &self,
         actor: &Identity,
@@ -3534,11 +3534,18 @@ impl AccessService {
                     Err(PynError::Forbidden(Permission::ManageUsers))
                 }
             }
-            _ => self.require_manages(actor, target).await,
+            _ => {
+                actor.require_full_scope()?;
+                if &actor.user == target || self.is_server_admin(actor).await? {
+                    Ok(())
+                } else {
+                    Err(PynError::Forbidden(Permission::ManageUsers))
+                }
+            }
         }
     }
 
-    /// The actor's own keys; another user's need `manage_users` in a repository that user belongs to.
+    /// The actor's own keys; another user's only for a server administrator.
     pub async fn list_ssh_keys(
         &self,
         actor: &Identity,
