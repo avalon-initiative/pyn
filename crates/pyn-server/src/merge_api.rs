@@ -1,6 +1,7 @@
 //! Merging a branch or commit into a branch: a preview, and the write.
 
 use crate::json::Json;
+use axum::Extension;
 use axum::extract::State;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -12,6 +13,7 @@ use pyn_core::{ObjectId, PynError, REPO_ALGORITHM, RepoPath};
 use pyn_proto as api;
 
 use crate::caller::RepoCaller;
+use crate::request_limits::WriteSlots;
 use crate::{
     ApiResult, AppState, RepoAddress, file_mode_dto, file_mode_from, mode_dto, stranded_dto,
 };
@@ -157,8 +159,10 @@ pub(crate) async fn merge(
         principal: who,
         ..
     }: RepoCaller,
+    Extension(slots): Extension<WriteSlots>,
     Json(req): Json<api::MergeRequest>,
 ) -> ApiResult<Json<api::MergeReport>> {
+    let _slot = slots.acquire().await?;
     let report = repo.service.merge(&who, request_from(req)?).await?;
     let mut report = report_dto(report);
     crate::self_service_api::annotate(&s, &mut report.stranded).await?;
