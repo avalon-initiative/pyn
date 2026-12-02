@@ -13,8 +13,8 @@ use pyn_core::memory::{
     MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore, MemoryObjectStore,
 };
 use pyn_core::{
-    AccessConfig, AccessService, AuthProvider, ChunkedStore, RegistrationMode, Repositories, Rules,
-    SystemClock, UserId,
+    AccessConfig, AccessService, AuthProvider, ChunkedBackend, RegistrationMode, Repositories,
+    Rules, SystemClock, UserId,
 };
 use pyn_proto as api;
 use pyn_server::auth::{BearerAuth, DevHeaderAuth};
@@ -69,7 +69,7 @@ async fn token_for(app: &Router, name: &str) -> String {
 
 async fn world_with(trust_forwarded: bool, visibility: &str) -> World {
     let clock = Arc::new(SystemClock);
-    let objects = Arc::new(ChunkedStore::new(Arc::new(MemoryObjectStore::new())));
+    let objects = Arc::new(ChunkedBackend::new(Arc::new(MemoryObjectStore::new())));
     let audit = Arc::new(MemoryAuditStore::new());
     let meta = Arc::new(MemoryMetadataStore::new());
     let access = Arc::new(

@@ -42,7 +42,7 @@ async fn state_full(
     allowed_origins: Vec<String>,
 ) -> AppState {
     let clock = Arc::new(SystemClock);
-    let objects = Arc::new(pyn_core::ChunkedStore::new(Arc::new(
+    let objects = Arc::new(pyn_core::ChunkedBackend::new(Arc::new(
         MemoryObjectStore::new(),
     )));
     let audit = Arc::new(MemoryAuditStore::new());
