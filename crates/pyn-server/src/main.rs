@@ -207,6 +207,27 @@ async fn mailer_line(settings: &Settings) -> Option<Result<String, String>> {
     })
 }
 
+/// Names only, never a secret or a password.
+fn log_bootstrap(plan: &pyn_core::Bootstrap, report: &pyn_core::BootstrapReport) {
+    match (&plan.administrator, &report.administrator) {
+        (_, Some(user)) => {
+            tracing::info!(%user, "bootstrap: server set up with the first administrator")
+        }
+        (Some(_), None) => {
+            tracing::info!(
+                "bootstrap: the server is already set up; the administrator entry is ignored"
+            )
+        }
+        (None, None) => {}
+    }
+    for name in &report.created {
+        tracing::info!(name, "bootstrap: service credential created");
+    }
+    for name in &report.present {
+        tracing::info!(name, "bootstrap: service credential already present");
+    }
+}
+
 /// Runs every start-up parse without starting anything and prints what it found.
 async fn check_config() -> anyhow::Result<()> {
     let result = Settings::load();
@@ -216,6 +237,13 @@ async fn check_config() -> anyhow::Result<()> {
     let failed = match &result {
         Ok(settings) => {
             println!("configuration ok");
+            if let Some(b) = &settings.bootstrap {
+                println!(
+                    "bootstrap file ok: {} administrator, {} service credential(s)",
+                    usize::from(b.administrator.is_some()),
+                    b.credentials.len()
+                );
+            }
             match mailer_line(settings).await {
                 Some(Ok(line)) => {
                     println!("{line}");
@@ -324,6 +352,7 @@ async fn main() -> anyhow::Result<()> {
         oidc,
         password_hashes: hashes,
         supplied_setup_token: supplied_token,
+        bootstrap,
         webhooks: hook_settings,
         webhook_worker,
         max_locks,
@@ -479,6 +508,13 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
         });
+    }
+    if let Some(plan) = bootstrap.filter(|p| !p.is_empty()) {
+        let report = access
+            .apply_bootstrap(&plan)
+            .await
+            .map_err(|e| anyhow::anyhow!("the bootstrap file cannot be applied: {e}"))?;
+        log_bootstrap(&plan, &report);
     }
     if access.load_setup().await? {
         if supplied_token.is_some() {

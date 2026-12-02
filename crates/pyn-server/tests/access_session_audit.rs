@@ -416,6 +416,7 @@ const UNREACHABLE: &[AuditAction] = &[
     AuditAction::OrgSettingChanged,
     AuditAction::BaseRoleChanged,
     AuditAction::ServiceCredentialCreated,
+    AuditAction::ServiceCredentialBootstrapped,
     AuditAction::ServiceCredentialRevoked,
     AuditAction::ServiceCredentialRefused,
     AuditAction::ServerSetupCompleted,

@@ -69,6 +69,7 @@ pub const SERVER_AUDIT_ID: &str = "@server";
 mod access_sessions;
 mod announcements;
 mod base_role;
+mod bootstrap;
 mod deletion;
 mod external;
 mod freeze;
@@ -92,6 +93,10 @@ mod two_factor;
 mod watches;
 mod webhooks;
 
+pub use bootstrap::{
+    BOOTSTRAP_ACTOR, Bootstrap, BootstrapAdministrator, BootstrapCredential, BootstrapReport,
+    BootstrapServer, Sensitive,
+};
 pub use deletion::ACCOUNT_DELETION_ACTOR;
 pub use external::{ExternalSignIn, OidcBegin, OidcFinish, OidcStart};
 pub use freeze::OwnerFreezeState;
