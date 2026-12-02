@@ -1,13 +1,16 @@
 //! `pyn-server backup-objects`, `restore-objects` and `check-objects`: the object half of a backup whose database is
 //! dumped apart (`scripts/backup-bucket.sh`), and the check that the store holds every object the database names.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use futures_util::stream::BoxStream;
 use futures_util::{StreamExt, TryStreamExt};
-use pyn_core::{AccessStore, ChunkedStore, MetadataStore, ObjectId, ObjectStore};
+use pyn_core::{
+    AccessStore, AccountId, ChunkedBackend, MetadataStore, ObjectBackend, ObjectId, RepoScope,
+    Space, UserId,
+};
 use pyn_fs::FsObjectStore;
 use pyn_s3::{S3ObjectStore, S3Settings};
 
@@ -227,8 +230,9 @@ impl Live {
         }
     }
 
-    /// `write` probes a bucket or creates a directory; otherwise nothing is changed.
-    async fn open(&self, write: bool) -> anyhow::Result<Arc<dyn ObjectStore>> {
+    /// `write` probes a bucket or creates a directory and marks an empty store with the layout; otherwise nothing is
+    /// changed. A store of the flat layout is refused either way.
+    async fn open(&self, write: bool) -> anyhow::Result<Arc<dyn ObjectBackend>> {
         match self {
             Self::Dir(dir) => open_dir(dir, write).await,
             Self::Bucket(settings) => {
@@ -238,13 +242,14 @@ impl Live {
     }
 }
 
-async fn open_dir(dir: &std::path::Path, write: bool) -> anyhow::Result<Arc<dyn ObjectStore>> {
+async fn open_dir(dir: &std::path::Path, write: bool) -> anyhow::Result<Arc<dyn ObjectBackend>> {
     let store = if write {
         FsObjectStore::open(dir).await
     } else {
         FsObjectStore::open_existing(dir).await
     }
     .map_err(|e| anyhow::anyhow!("directory {}: {e}", dir.display()))?;
+    crate::storage::check_layout(&store, &format!("directory {}", dir.display()), write).await?;
     Ok(Arc::new(store))
 }
 
@@ -252,19 +257,21 @@ async fn open_bucket(
     settings: S3Settings,
     write: bool,
     names: &str,
-) -> anyhow::Result<Arc<dyn ObjectStore>> {
-    if write {
-        let bucket = settings.bucket.clone();
-        let store = crate::storage::open_s3(settings)
+) -> anyhow::Result<Arc<dyn ObjectBackend>> {
+    let bucket = settings.bucket.clone();
+    let store: Arc<S3ObjectStore> = if write {
+        crate::storage::open_s3(settings)
             .await
-            .map_err(|e| anyhow::anyhow!("{names} (bucket {bucket}): {e}"))?;
-        return Ok(store);
-    }
-    Ok(Arc::new(
-        S3ObjectStore::open(settings)
-            .await
-            .map_err(|e| anyhow::anyhow!("{names}: {e}"))?,
-    ))
+            .map_err(|e| anyhow::anyhow!("{names} (bucket {bucket}): {e}"))?
+    } else {
+        Arc::new(
+            S3ObjectStore::open(settings)
+                .await
+                .map_err(|e| anyhow::anyhow!("{names}: {e}"))?,
+        )
+    };
+    crate::storage::check_layout(store.as_ref(), &format!("bucket {bucket}"), write).await?;
+    Ok(store)
 }
 
 /// Opens the backup copy, refusing one that is the live store itself.
@@ -272,7 +279,7 @@ async fn open_copy(
     copy: &Copy,
     live: &Live,
     write: bool,
-) -> anyhow::Result<(Arc<dyn ObjectStore>, String)> {
+) -> anyhow::Result<(Arc<dyn ObjectBackend>, String)> {
     match copy {
         Copy::Dir(dir) => {
             if let Live::Dir(own) = live {
@@ -326,14 +333,14 @@ pub async fn backup(args: BackupArgs) -> anyhow::Result<()> {
     finish(&report, args.verify)
 }
 
-/// Refuses a target that already holds a stored key.
-pub async fn ensure_empty(store: &dyn ObjectStore, name: &str) -> anyhow::Result<()> {
-    let page = store
-        .list_keys(None, 1)
+/// Refuses a target that already holds a stored key; the layout marker does not count.
+pub async fn ensure_empty(store: &dyn ObjectBackend, name: &str) -> anyhow::Result<()> {
+    let held = store
+        .holds_objects()
         .await
         .map_err(|e| anyhow::anyhow!("listing the {name}: {e}"))?;
     anyhow::ensure!(
-        page.keys.is_empty(),
+        !held,
         "the {name} already holds objects; restore into an empty one, or pass --into-non-empty to add to it (nothing there is removed or overwritten)"
     );
     Ok(())
@@ -390,43 +397,65 @@ impl CheckReport {
     }
 }
 
+/// What the database names in one space: the space and the object's id.
+type Target = (Space, ObjectId);
+
+/// How a space reads in a report: the repository (or owner) it belongs to and what kind of content it is.
+fn describe(space: &Space) -> String {
+    match space {
+        Space::Repo(scope, area) => {
+            let kind = match area {
+                pyn_core::Area::Content => "content",
+                pyn_core::Area::Lfs => "lfs",
+            };
+            format!("{}/{} {kind}", scope.owner, scope.repo)
+        }
+        Space::Avatars(owner) => format!("{owner} avatar"),
+    }
+}
+
 /// The problems with one referenced object: absent, or a chunk its manifest names is absent. Chunks in `seen` were
 /// checked already and are skipped.
 async fn check_one(
-    store: &ChunkedStore,
-    id: ObjectId,
-    seen: &Mutex<HashSet<ObjectId>>,
+    backend: &dyn ObjectBackend,
+    (space, id): Target,
+    seen: &Mutex<HashSet<Target>>,
 ) -> (u64, Vec<String>) {
+    let store = backend.store(&space);
+    let what = describe(&space);
     match store.exists(&id).await {
         Ok(true) => {}
-        Ok(false) => return (0, vec![format!("{id}: missing")]),
-        Err(e) => return (0, vec![format!("{id}: {e}")]),
+        Ok(false) => return (0, vec![format!("{what} {id}: missing")]),
+        Err(e) => return (0, vec![format!("{what} {id}: {e}")]),
     }
     let chunks = match store.chunks_of(&id).await {
         Ok(chunks) => chunks,
-        Err(e) => return (0, vec![format!("{id}: reading its manifest: {e}")]),
+        Err(e) => return (0, vec![format!("{what} {id}: reading its manifest: {e}")]),
     };
     let (mut checked, mut problems) = (0, Vec::new());
     for chunk in chunks {
-        let fresh = seen.lock().map(|mut s| s.insert(chunk)).unwrap_or(true);
+        let fresh = seen
+            .lock()
+            .map(|mut s| s.insert((space.clone(), chunk)))
+            .unwrap_or(true);
         if !fresh {
             continue;
         }
         checked += 1;
         match store.exists(&chunk).await {
             Ok(true) => {}
-            Ok(false) => problems.push(format!("chunk {chunk} of {id}: missing")),
-            Err(e) => problems.push(format!("chunk {chunk} of {id}: {e}")),
+            Ok(false) => problems.push(format!("{what} chunk {chunk} of {id}: missing")),
+            Err(e) => problems.push(format!("{what} chunk {chunk} of {id}: {e}")),
         }
     }
     (checked, problems)
 }
 
-/// Checks that `store` holds every id in `ids` and every chunk their manifests name. An error reading `ids` stops
-/// the check; a problem with one object is recorded and the check goes on.
+/// Checks that `backend` holds every object in `ids` and every chunk their manifests name. An error reading `ids`
+/// stops the check; a problem with one object is recorded and the check goes on.
 pub async fn check(
-    ids: BoxStream<'_, pyn_core::Result<ObjectId>>,
-    store: &ChunkedStore,
+    ids: BoxStream<'_, pyn_core::Result<Target>>,
+    backend: &dyn ObjectBackend,
     jobs: usize,
     progress: &(dyn Fn(&str) + Sync),
 ) -> anyhow::Result<CheckReport> {
@@ -434,7 +463,7 @@ pub async fn check(
     let mut report = CheckReport::default();
     let mut done = ids
         .map_err(|e| anyhow::anyhow!("reading the referenced objects: {e}"))
-        .map_ok(|id| async move { Ok(check_one(store, id, seen).await) })
+        .map_ok(|target| async move { Ok(check_one(backend, target, seen).await) })
         .try_buffer_unordered(jobs.max(1));
     while let Some((chunks, problems)) = done.try_next().await? {
         report.objects += 1;
@@ -455,23 +484,46 @@ pub async fn check(
 pub async fn check_against(
     meta: &dyn MetadataStore,
     access: &dyn AccessStore,
-    store: &ChunkedStore,
+    backend: &dyn ObjectBackend,
     jobs: usize,
     progress: &(dyn Fn(&str) + Sync),
 ) -> anyhow::Result<CheckReport> {
-    let ids = meta
-        .referenced_objects()
-        .chain(access.avatar_objects())
-        .boxed();
-    check(ids, store, jobs, progress).await
+    let owners: Mutex<HashMap<UserId, AccountId>> = Mutex::new(HashMap::new());
+    let owners = &owners;
+    let repos =
+        meta.referenced_objects(None)
+            .and_then(move |found| async move {
+                let known = owners
+                    .lock()
+                    .ok()
+                    .and_then(|m| m.get(&found.owner).cloned());
+                let owner = match known {
+                    Some(owner) => owner,
+                    None => {
+                        let account = access.account(&found.owner).await?.ok_or_else(|| {
+                            pyn_core::PynError::UserNotFound(found.owner.to_string())
+                        })?;
+                        if let Ok(mut m) = owners.lock() {
+                            m.insert(found.owner.clone(), account.id.clone());
+                        }
+                        account.id
+                    }
+                };
+                let scope = RepoScope::new(owner, found.repo);
+                Ok((Space::repo(&scope, found.area), found.id))
+            });
+    let avatars = access
+        .avatar_objects()
+        .map_ok(|(owner, id)| (Space::Avatars(owner), id));
+    check(repos.chain(avatars).boxed(), backend, jobs, progress).await
 }
 
 pub async fn run_check(args: CheckArgs) -> anyhow::Result<()> {
     let meta = crate::host_admin::connect().await?;
     let live = Live::from_env()?;
-    let store = ChunkedStore::new(live.open(false).await?);
+    let backend = ChunkedBackend::new(live.open(false).await?);
     eprintln!("checking {} against the database", live.name());
-    let report = check_against(meta.as_ref(), meta.as_ref(), &store, args.jobs, &|line| {
+    let report = check_against(meta.as_ref(), meta.as_ref(), &backend, args.jobs, &|line| {
         eprintln!("{line}")
     })
     .await?;
@@ -644,11 +696,24 @@ mod tests {
         assert!(!same_bucket(&live, &s("https://other", "b", "pyn")));
     }
 
+    fn space(owner: &str, repo: &str) -> Space {
+        let scope = RepoScope::new(AccountId::new(owner), pyn_core::RepoId::new(repo));
+        Space::repo(&scope, pyn_core::Area::Content)
+    }
+
     #[tokio::test]
     async fn an_empty_store_passes_and_a_used_one_is_refused() {
         let store = MemoryObjectStore::new();
         ensure_empty(&store, "bucket b").await.unwrap();
-        store.put(b"x".to_vec()).await.unwrap();
+        pyn_core::ensure_layout(&store).await.unwrap();
+        ensure_empty(&store, "bucket b")
+            .await
+            .expect("the layout marker is not an object");
+        store
+            .store(&space("u1", "r1"))
+            .put(b"x".to_vec())
+            .await
+            .unwrap();
         let err = ensure_empty(&store, "bucket b").await.unwrap_err();
         assert!(err.to_string().contains("--into-non-empty"), "{err}");
     }
@@ -656,8 +721,30 @@ mod tests {
     #[tokio::test]
     async fn the_database_side_names_repository_content_and_avatars() {
         let (meta, access) = (MemoryMetadataStore::new(), MemoryAccessStore::new());
-        let store = ChunkedStore::new(Arc::new(MemoryObjectStore::new()));
-        let held = store.put(b"held".to_vec()).await.unwrap();
+        let alice = UserId::new("alice");
+        let now = chrono::Utc::now();
+        access.create_user(&alice, now).await.unwrap();
+        let owner = access.account(&alice).await.unwrap().unwrap().id;
+        let record = pyn_core::RepoRecord {
+            id: pyn_core::RepoId::new("game"),
+            owner: alice.clone(),
+            name: "game".into(),
+            visibility: pyn_core::Visibility::Private,
+            settings: pyn_core::RepoSettings::default(),
+            storage_cap: None,
+            initial_policy: None,
+            created_at: now,
+            about: Default::default(),
+            fork_of: None,
+            restriction: None,
+        };
+        meta.create_repo(record).await.unwrap();
+        let backend = ChunkedBackend::new(Arc::new(MemoryObjectStore::new()));
+        let held = backend
+            .store(&space(owner.as_str(), "game"))
+            .put(b"held".to_vec())
+            .await
+            .unwrap();
         let lost = ObjectId::sha256([3; 32]);
         meta.record_upload(
             &pyn_core::RepoId::new("game"),
@@ -668,26 +755,38 @@ mod tests {
         )
         .await
         .unwrap();
-        let alice = pyn_core::UserId::new("alice");
-        let now = chrono::Utc::now();
-        access.create_user(&alice, now).await.unwrap();
         let avatar = pyn_core::profile::Avatar {
             content: lost,
             kind: pyn_core::profile::ImageKind::Png,
             size: 1,
         };
         access.set_avatar(&alice, Some(&avatar), now).await.unwrap();
-        let report = check_against(&meta, &access, &store, 2, &|_| {})
+        let report = check_against(&meta, &access, &backend, 2, &|_| {})
             .await
             .unwrap();
         assert_eq!(report.objects, 2);
-        assert_eq!(report.problems, [format!("{lost}: missing")]);
+        assert_eq!(report.problems, [format!("{owner} avatar {lost}: missing")]);
+    }
+
+    #[tokio::test]
+    async fn an_object_in_another_repositorys_space_does_not_count() {
+        let backend = ChunkedBackend::new(Arc::new(MemoryObjectStore::new()));
+        let id = backend
+            .store(&space("u1", "other"))
+            .put(b"elsewhere".to_vec())
+            .await
+            .unwrap();
+        let ids = futures_util::stream::iter([Ok((space("u1", "mine"), id))]).boxed();
+        let report = check(ids, &backend, 1, &|_| {}).await.unwrap();
+        assert_eq!(report.problems, [format!("u1/mine content {id}: missing")]);
     }
 
     #[tokio::test]
     async fn every_named_object_and_chunk_must_be_present() {
-        let inner = Arc::new(MemoryObjectStore::new());
-        let store = ChunkedStore::new(inner.clone());
+        let memory = Arc::new(MemoryObjectStore::new());
+        let backend = ChunkedBackend::new(memory.clone());
+        let here = space("u1", "r1");
+        let store = backend.store(&here);
         let small = store.put(b"small".to_vec()).await.unwrap();
         let mut x = 0x9e37_79b9_7f4a_7c15u64;
         let big: Vec<u8> = (0..(3 << 20))
@@ -703,34 +802,43 @@ mod tests {
         assert!(chunks.len() > 1);
         let absent = ObjectId::sha256([9; 32]);
 
-        let ids =
-            |list: Vec<ObjectId>| futures_util::stream::iter(list.into_iter().map(Ok)).boxed();
-        let report = check(ids(vec![small, large]), &store, 2, &|_| {})
+        let ids = |list: Vec<ObjectId>| {
+            let here = here.clone();
+            futures_util::stream::iter(list.into_iter().map(move |id| Ok((here.clone(), id))))
+                .boxed()
+        };
+        let report = check(ids(vec![small, large]), &backend, 2, &|_| {})
             .await
             .unwrap();
         assert!(report.problems.is_empty(), "{:?}", report.problems);
         assert_eq!((report.objects, report.chunks), (2, chunks.len() as u64));
 
-        let report = check(ids(vec![small, absent]), &store, 2, &|_| {})
+        let report = check(ids(vec![small, absent]), &backend, 2, &|_| {})
             .await
             .unwrap();
-        assert_eq!(report.problems, [format!("{absent}: missing")]);
-
-        inner.delete(&chunks[1]).await.unwrap();
-        let report = check(ids(vec![large]), &store, 2, &|_| {}).await.unwrap();
         assert_eq!(
             report.problems,
-            [format!("chunk {} of {large}: missing", chunks[1])]
+            [format!("u1/r1 content {absent}: missing")]
+        );
+
+        memory.store(&here).delete(&chunks[1]).await.unwrap();
+        let report = check(ids(vec![large]), &backend, 2, &|_| {}).await.unwrap();
+        assert_eq!(
+            report.problems,
+            [format!(
+                "u1/r1 content chunk {} of {large}: missing",
+                chunks[1]
+            )]
         );
         assert!(report.summary().contains("missing: 1"));
     }
 
     #[tokio::test]
     async fn an_error_listing_the_references_stops_the_check() {
-        let store = ChunkedStore::new(Arc::new(MemoryObjectStore::new()));
+        let backend = ChunkedBackend::new(Arc::new(MemoryObjectStore::new()));
         let ids =
             futures_util::stream::iter([Err(pyn_core::PynError::Storage("gone".into()))]).boxed();
-        let err = check(ids, &store, 1, &|_| {}).await.unwrap_err();
+        let err = check(ids, &backend, 1, &|_| {}).await.unwrap_err();
         assert!(err.to_string().contains("gone"), "{err}");
     }
 

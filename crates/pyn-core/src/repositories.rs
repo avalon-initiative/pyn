@@ -14,6 +14,7 @@ use crate::error::{PynError, Result};
 use crate::limit_events::DomainEvent;
 use crate::limits::{MAX_LIMIT_VALUE, RepoBreakdown, RepoUsage, StorageCaps, Usage};
 use crate::object::ObjectStore;
+use crate::object_space::{Area, ObjectBackend, RepoScope, Space};
 use crate::paging::{cut, repo_cursor, repo_path_cursor};
 use crate::repo::{
     self, DEFAULT_MAX_LOCKS_PER_USER, ForkLimits, RepoAbout, RepoRecord, RepoSettings, RepoUpdate,
@@ -27,7 +28,7 @@ use crate::types::{Lock, RepoPath, UserId};
 use crate::webhook::OutboxEvent;
 
 mod activity;
-mod forks;
+pub(crate) mod forks;
 mod icon;
 mod owner_locks;
 pub use owner_locks::{
@@ -93,7 +94,7 @@ pub const DEFAULT_LOCK_EXPIRING_MINUTES: u32 = 30;
 
 pub struct Repositories {
     meta: Arc<dyn MetadataStore>,
-    objects: Arc<dyn ObjectStore>,
+    objects: Arc<dyn ObjectBackend>,
     audit: Arc<dyn AuditStore>,
     access: Arc<AccessService>,
     clock: Arc<dyn Clock>,
@@ -137,7 +138,28 @@ fn absent_record(owner: &str, name: &str) -> RepoRecord {
 impl Repositories {
     /// Drops the resumable LFS uploads that lapsed and the pieces they stored; returns how many.
     pub async fn sweep_tus_sessions(&self) -> Result<usize> {
-        crate::sweep_tus_sessions(&self.meta, &self.objects, self.clock.now()).await
+        let lapsed = self.meta.tus_take_expired(None, self.clock.now()).await?;
+        let n = lapsed.len();
+        for session in lapsed {
+            let Some(record) = self.meta.get_repo(&session.repo).await? else {
+                continue;
+            };
+            let scope = self.scope_of(&record).await?;
+            let store = self.objects.store(&Space::repo(&scope, Area::Lfs));
+            crate::service::drop_session_parts(&self.meta, &store, session).await;
+        }
+        Ok(n)
+    }
+
+    /// Where `record`'s objects are kept: its owner's account id and its own id.
+    pub async fn scope_of(&self, record: &RepoRecord) -> Result<RepoScope> {
+        let owner = self.access.account_id(&record.owner).await?;
+        Ok(RepoScope::new(owner, record.id.clone()))
+    }
+
+    async fn content_store(&self, record: &RepoRecord) -> Result<Arc<dyn ObjectStore>> {
+        let scope = self.scope_of(record).await?;
+        Ok(self.objects.store(&Space::repo(&scope, Area::Content)))
     }
 
     /// Removes the leases that ran out and queues `lock.expired` for each; returns how many were removed.
@@ -206,7 +228,7 @@ impl Repositories {
     /// `rules` apply to a repository until it has a `.pyn/pyn.toml`.
     pub fn new(
         meta: Arc<dyn MetadataStore>,
-        objects: Arc<dyn ObjectStore>,
+        objects: Arc<dyn ObjectBackend>,
         audit: Arc<dyn AuditStore>,
         access: Arc<AccessService>,
         clock: Arc<dyn Clock>,
@@ -1147,13 +1169,14 @@ impl Repositories {
         self.access.ensure_owner_writable(&record.owner).await
     }
 
-    /// Removes the repository, its locks, revisions and access. Its audit log and stored content stay.
+    /// Removes the repository, its locks, revisions, access and stored content. Its audit log stays.
     pub async fn delete(&self, actor: &Identity, record: &RepoRecord) -> Result<()> {
         self.require_deletable(actor, record).await?;
         let detail = format!("deleted {}", record.address());
         self.record(record, actor.into(), AuditAction::RepoDeleted, detail)
             .await?;
         let owner_id = self.access.account_id(&record.owner).await?;
+        let scope = RepoScope::new(owner_id.clone(), record.id.clone());
         let deleted = self.access.draft(DomainEvent::RepositoryDeleted {
             repo_id: record.id.clone(),
             owner: record.owner.clone(),
@@ -1165,6 +1188,9 @@ impl Repositories {
             .delete_repo_with_events(&record.id, &[deleted])
             .await?;
         self.services.locked().remove(&record.id);
+        if let Err(e) = self.objects.delete_repo(&scope).await {
+            tracing::warn!(repo = %record.id, error = %e, "the deleted repository's objects could not be removed");
+        }
         self.access.forget_repo(&record.id).await
     }
 }

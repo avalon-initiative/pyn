@@ -18,9 +18,10 @@ mod uploads;
 mod verify;
 pub use lfs::is_lfs_oid;
 pub(crate) use lfs::{LFS_POINTER_MAX_BYTES, lfs_pointer_oid};
+pub(crate) use lfs_tus::drop_session_parts;
 pub use lfs_tus::{
     TUS_APPEND_LEASE_MINUTES, TUS_MAX_SESSIONS_PER_USER, TUS_SESSION_TTL_HOURS, TusAppended,
-    TusError, TusStatus, sweep_tus_sessions,
+    TusError, TusStatus,
 };
 pub use uploads::DEFAULT_UNREFERENCED_UPLOAD_BYTES;
 
@@ -70,6 +71,7 @@ use crate::languages::LanguageShare;
 use crate::limit_events::{DomainEvent, LockChange};
 use crate::limits::{StorageCap, StorageCaps};
 use crate::object::ObjectStore;
+use crate::object_space::{Area, ObjectBackend, RepoScope, Space};
 use crate::read_at::{ReadAt, RefKind};
 use crate::repo::DEFAULT_MAX_LOCKS_PER_USER;
 use crate::rules::{MAX_POLICY_BYTES, Mode, POLICY_PATH, PathFilter, Rules, policy_too_large};
@@ -276,7 +278,10 @@ pub struct RepoService {
     live_exclusive: Mutex<HashMap<ObjectId, LiveCount>>,
     languages: Mutex<Option<(ObjectId, Arc<Vec<LanguageShare>>)>>,
     meta: Arc<dyn MetadataStore>,
+    /// File content (chunks and manifests) of this repository.
     objects: Arc<dyn ObjectStore>,
+    /// Git LFS objects of this repository.
+    lfs: Arc<dyn ObjectStore>,
     audit: Arc<dyn AuditStore>,
     clock: Arc<dyn Clock>,
     config: ServiceConfig,
@@ -295,12 +300,15 @@ impl RepoService {
         repo: RepoId,
         rules: Rules,
         meta: Arc<dyn MetadataStore>,
-        objects: Arc<dyn ObjectStore>,
+        objects: Arc<dyn ObjectBackend>,
         audit: Arc<dyn AuditStore>,
         context: RepoServiceContext,
         config: ServiceConfig,
     ) -> Self {
         let rules = Arc::new(rules);
+        let scope = RepoScope::new(context.owner_id.clone(), repo.clone());
+        let lfs = objects.store(&Space::repo(&scope, Area::Lfs));
+        let objects = objects.store(&Space::repo(&scope, Area::Content));
         Self {
             repo,
             fallback: rules.clone(),
@@ -314,6 +322,7 @@ impl RepoService {
             languages: Mutex::new(None),
             meta,
             objects,
+            lfs,
             audit,
             clock: context.clock,
             config,

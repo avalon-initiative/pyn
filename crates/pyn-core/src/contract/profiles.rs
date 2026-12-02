@@ -5,7 +5,7 @@ use crate::access::SignupStage;
 use crate::profile::{
     Avatar, ImageKind, OrgProfileFields, OwnerProfile, ProfileFields, ProfileVisibility,
 };
-use crate::{AccountDeletion, ObjectId};
+use crate::{AccountDeletion, ObjectId, UserId};
 
 fn fields(name: &str) -> ProfileFields {
     ProfileFields {
@@ -32,14 +32,23 @@ fn avatar(byte: u8) -> Avatar {
     }
 }
 
-pub async fn avatar_objects_list_every_account_and_organization_avatar_once(store: Access) {
+pub async fn avatar_objects_list_every_avatar_with_its_account_once(store: Access) {
     use futures_util::TryStreamExt as _;
     let (acme, alice, bob) = (user("acme"), user("alice"), user("bob"));
     store.create_user(&alice, at(0)).await.unwrap();
     store.create_user(&bob, at(0)).await.unwrap();
     assert!(store.create_org(&acme, &alice, at(1)).await.unwrap());
-    let none: Vec<ObjectId> = store.avatar_objects().try_collect().await.unwrap();
+    let none: Vec<_> = store.avatar_objects().try_collect().await.unwrap();
     assert!(none.is_empty());
+    let id_of = |name: UserId| {
+        let store = store.clone();
+        async move { store.account(&name).await.unwrap().unwrap().id }
+    };
+    let (alice_id, bob_id, acme_id) = (
+        id_of(alice.clone()).await,
+        id_of(bob.clone()).await,
+        id_of(acme.clone()).await,
+    );
 
     store
         .set_avatar(&alice, Some(&avatar(1)), at(2))
@@ -53,22 +62,25 @@ pub async fn avatar_objects_list_every_account_and_organization_avatar_once(stor
         .set_org_avatar(&acme, Some(&avatar(2)), at(3))
         .await
         .unwrap();
-    let mut listed: Vec<String> = store
+    let mut listed: Vec<(String, String)> = store
         .avatar_objects()
-        .map_ok(|id| id.to_hex())
+        .map_ok(|(account, id)| (account.to_string(), id.to_hex()))
         .try_collect()
         .await
         .unwrap();
     listed.sort();
-    assert_eq!(
-        listed,
-        [avatar(1).content.to_hex(), avatar(2).content.to_hex()]
-    );
+    let mut expected = vec![
+        (alice_id.to_string(), avatar(1).content.to_hex()),
+        (bob_id.to_string(), avatar(1).content.to_hex()),
+        (acme_id.to_string(), avatar(2).content.to_hex()),
+    ];
+    expected.sort();
+    assert_eq!(listed, expected);
 
     store.set_avatar(&alice, None, at(4)).await.unwrap();
     store.set_avatar(&bob, None, at(4)).await.unwrap();
-    let left: Vec<ObjectId> = store.avatar_objects().try_collect().await.unwrap();
-    assert_eq!(left, [avatar(2).content]);
+    let left: Vec<_> = store.avatar_objects().try_collect().await.unwrap();
+    assert_eq!(left, [(acme_id, avatar(2).content)]);
 }
 
 pub async fn profiles_store_text_fields_and_an_avatar_apart(store: Access) {

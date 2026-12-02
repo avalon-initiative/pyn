@@ -561,8 +561,10 @@ pub trait AccessStore: Send + Sync {
         now: DateTime<Utc>,
     ) -> Result<()>;
 
-    /// The object ids of every account and organization avatar, each once and in no promised order.
-    fn avatar_objects(&self) -> futures_util::stream::BoxStream<'_, Result<pyn_object::ObjectId>>;
+    /// Every account and organization avatar as its account id and object id, each once and in no promised order.
+    fn avatar_objects(
+        &self,
+    ) -> futures_util::stream::BoxStream<'_, Result<(AccountId, pyn_object::ObjectId)>>;
 
     /// Active user accounts ordered by name, strictly after `after`, whose name or visible display name contains
     /// `query` (lowercase, case-insensitive); none with a pending deletion. A hidden display name never matches.

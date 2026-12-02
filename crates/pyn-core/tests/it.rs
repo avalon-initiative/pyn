@@ -28,6 +28,7 @@ mod invite_scope;
 mod limit_events;
 mod limits;
 mod locks;
+mod object_layout;
 mod object_store_memory;
 mod objects;
 mod org_invitations;

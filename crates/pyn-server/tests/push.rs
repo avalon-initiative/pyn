@@ -31,7 +31,7 @@ const T0: i64 = 1_790_000_000;
 
 fn app() -> Router {
     let clock = Arc::new(SystemClock);
-    let objects = Arc::new(pyn_core::ChunkedStore::new(Arc::new(
+    let objects = Arc::new(pyn_core::ChunkedBackend::new(Arc::new(
         MemoryObjectStore::new(),
     )));
     let audit = Arc::new(MemoryAuditStore::new());

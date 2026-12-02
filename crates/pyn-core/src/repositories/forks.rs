@@ -3,7 +3,10 @@
 use std::collections::BTreeSet;
 
 use super::*;
-use crate::{ForkCopy, RepoId};
+use crate::{ForkCopy, MetadataStore, RepoId, StoredKey};
+
+/// How many objects a fork copies at once.
+const FORK_COPY_JOBS: usize = 8;
 
 impl Repositories {
     /// Forks `source_owner/source_name` into `owner` as `name` (the source's name by default). The caller needs read
@@ -72,7 +75,7 @@ impl Repositories {
             actor: actor.user.clone(),
         })?;
         let copy = if default_branch_only {
-            self.default_branch_copy(&source.id).await?
+            self.default_branch_copy(&source).await?
         } else {
             ForkCopy::All
         };
@@ -84,6 +87,13 @@ impl Repositories {
             .access
             .limit_result(owner, result, self.clock.now())
             .await?;
+        if let Err(e) = self.copy_fork_objects(&source, &record).await {
+            self.undo_create(&record, &actor.user).await;
+            if let Ok(scope) = self.scope_of(&record).await {
+                let _ = self.objects.delete_repo(&scope).await;
+            }
+            return Err(e);
+        }
         let detail = format!(
             "forked {} to {} ({})",
             source.address(),
@@ -94,24 +104,37 @@ impl Repositories {
         Ok(record)
     }
 
+    async fn copy_fork_objects(&self, source: &RepoRecord, fork: &RepoRecord) -> Result<()> {
+        let (from, to) = (self.scope_of(source).await?, self.scope_of(fork).await?);
+        copy_fork_objects(
+            self.meta.as_ref(),
+            self.objects.as_ref(),
+            &from,
+            &to,
+            &fork.id,
+        )
+        .await
+    }
+
     /// The default branch of `source` at its head now, with the LFS objects the pointer files in the history kept name.
-    async fn default_branch_copy(&self, source: &RepoId) -> Result<ForkCopy> {
+    async fn default_branch_copy(&self, source: &RepoRecord) -> Result<ForkCopy> {
         let head = self
             .meta
-            .list_branches(source)
+            .list_branches(&source.id)
             .await?
             .into_iter()
             .find(|b| b.default)
             .and_then(|b| b.head);
         let mut lfs = BTreeSet::new();
+        let source_store = self.content_store(source).await?;
         if let Some(head) = &head
-            && self.meta.lfs_bytes(source).await? > 0
+            && self.meta.lfs_bytes(&source.id).await? > 0
         {
-            for (content, size) in self.meta.fork_contents(source, head).await? {
+            for (content, size) in self.meta.fork_contents(&source.id, head).await? {
                 if size >= crate::service::LFS_POINTER_MAX_BYTES {
                     continue;
                 }
-                if let Some(bytes) = self.objects.get(&content).await?
+                if let Some(bytes) = source_store.get(&content).await?
                     && let Some(oid) = crate::service::lfs_pointer_oid(&bytes)
                 {
                     lfs.insert(oid.to_string());
@@ -205,4 +228,39 @@ impl Repositories {
             _ => Ok(()),
         }
     }
+}
+
+/// Copies the objects `fork`'s records name from the source's prefix to the fork's, on the store's side.
+pub(crate) async fn copy_fork_objects(
+    meta: &dyn MetadataStore,
+    objects: &dyn ObjectBackend,
+    from: &RepoScope,
+    to: &RepoScope,
+    fork: &RepoId,
+) -> Result<()> {
+    use futures_util::TryStreamExt as _;
+    let copy_one = |found: crate::Referenced| {
+        let (src, dst) = (Space::repo(from, found.area), Space::repo(to, found.area));
+        async move {
+            let store = objects.store(&src);
+            if !store.exists(&found.id).await? {
+                return Ok(());
+            }
+            let chunks = store.chunks_of(&found.id).await?;
+            let mut keys = Vec::with_capacity(chunks.len() + 1);
+            if chunks.is_empty() {
+                keys.push(StoredKey::object(found.id));
+            } else {
+                keys.push(StoredKey::manifest(found.id));
+                keys.extend(chunks.into_iter().map(StoredKey::object));
+            }
+            objects.copy_keys(&src, &dst, &keys).await
+        }
+    };
+    meta.referenced_objects(Some(fork))
+        .map_ok(copy_one)
+        .try_buffer_unordered(FORK_COPY_JOBS)
+        .try_collect::<Vec<()>>()
+        .await?;
+    Ok(())
 }
