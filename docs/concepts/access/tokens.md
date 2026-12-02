@@ -257,13 +257,14 @@ stays listed and its name is never reused.
 
 | Scope | Allows |
 | --- | --- |
-| `manage_accounts` | list, approve, disable and enable accounts (`/v1/admin/users*`) |
+| `manage_accounts` | list accounts, and approve, disable and enable those that are not server administrators (`/v1/admin/users*`) |
+| `delete_accounts` | delete a disabled account that is not a server administrator, at once or after the recovery window (`POST /v1/admin/users/{user}/delete`) |
 | `manage_organizations` | create an organization for an existing user and delete an empty one (`/v1/admin/orgs*`) |
 | `manage_limits` | set per-owner [limits](../limits.md) and read any owner's limits and usage (`/v1/admin/limits`, `/v1/admin/owners/{owner}/limits`, `/v1/owners/{owner}/limits`, `/v1/owners/{owner}/usage`) |
 | `manage_freeze` | [freeze](../limits.md#freezing-an-owner) and unfreeze an owner, and read any owner's frozen state (`/v1/admin/owners/{owner}/freeze`, `/v1/owners/{owner}/freeze`); [restrict a repository](roles.md#restricting-a-repository) and lift it (`/v1/admin/repos/{owner}/{name}/restriction`) |
 | `manage_webhooks` | create, change and delete [webhook subscriptions](../webhooks.md) and rotate their secrets (`/v1/admin/webhooks*`) |
 
-Scopes are only ever added, and a credential holds exactly the scopes it was given. Server administrators pass every
+Scope names are only ever added, and a credential holds exactly the scopes it was given. Server administrators pass every
 scope check. A credential is accepted only on the routes its scopes cover (`/v1/admin/*`, and the owner limits, usage and freeze reads); elsewhere it gets
 `403 service_credential_not_allowed`. It can neither manage service credentials nor read the server log
 (`403 server_admin_required`).
@@ -279,6 +280,15 @@ with the actor `@service:<name>`; organization actions also appear in that organ
 | `POST /v1/admin/orgs` | `{name, owner}` gives `201`; the owner must be an existing active user (`404 user_not_found`); `409 user_exists` |
 | `DELETE /v1/admin/orgs/{org}` | `204`; `404 org_not_found`, `409 org_not_empty` |
 
+No scope lets a credential act on a server administrator's account: approve, disable, enable and delete answer
+`403 server_admin_required`. The server settings (`GET /v1/admin/settings`) and the test email (`POST /v1/admin/email/test`)
+are for server administrators only, and answer a credential `403 service_credential_not_allowed`.
+
+`manage_accounts` credentials created before `delete_accounts` existed no longer delete accounts (neither at once nor
+scheduled), read the settings or send the test email, and are not given the new scope. Their other actions on accounts that
+are not administrators are unchanged. Scopes are fixed at creation, so a service that deletes accounts needs a new
+credential.
+
 A credential missing the scope gets `403 service_scope_required`; a revoked, expired or unknown one gets `401 unauthenticated`.
 
 ### Blast radius of each scope
@@ -288,7 +298,8 @@ the fewest scopes a service needs, and use one credential per service so a leak 
 
 | Scope | What an attacker holding the secret can do |
 | --- | --- |
-| `manage_accounts` | list every account with its email and status, approve pending accounts, and disable any account, locking its owner out until it is enabled again, or enable one. It cannot set a password, sign in as anyone, or grant the administrator flag |
+| `manage_accounts` | list every account with its email and status, approve pending accounts, and disable any account that is not an administrator, locking its owner out until it is enabled again, or enable one. It cannot set a password, sign in as anyone, or grant the administrator flag |
+| `delete_accounts` | permanently delete any disabled account that is not an administrator and owns nothing. On its own it cannot disable an account first |
 | `manage_organizations` | create an organization owned by any existing active user, which is how a squatted name or a surprise owner appears, and delete an organization that owns no repositories. It cannot touch an organization's content or members |
 | `manage_limits` | read every owner's limits and usage (the usage report names every repository and its size) and lift or lower any owner's limits, which removes a quota meant to bound storage and cost, or starves an owner |
 | `manage_freeze` | freeze any owner read-only (a denial of service against that owner's writes) or lift a freeze the operator set, and read any owner's frozen state; disable any repository or make it read-only, or lift such a restriction |

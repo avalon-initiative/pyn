@@ -229,7 +229,7 @@ impl AccessService {
     }
 
     /// Deletes a disabled account: at once, or by scheduling it after the recovery window. A reason is recorded.
-    /// Server administrators only, never one's own account. Returns the schedule, or `None` once purged.
+    /// Server administrators or `delete_accounts`, never one's own account. Returns the schedule, or `None` once purged.
     pub async fn admin_delete_account(
         &self,
         actor: &Identity,
@@ -237,7 +237,7 @@ impl AccessService {
         reason: &str,
         immediately: bool,
     ) -> Result<Option<AccountDeletion>> {
-        self.require_admin_scope(actor, ServiceScope::ManageAccounts)
+        self.require_admin_scope(actor, ServiceScope::DeleteAccounts)
             .await?;
         let reason = clean_reason(reason)?;
         if &actor.user == user {
@@ -246,6 +246,7 @@ impl AccessService {
             ));
         }
         let account = self.existing_account(user).await?;
+        Self::refuse_service_on_admin(actor, &account)?;
         if account.disabled_at.is_none() {
             return Err(PynError::AccountNotDisabled(user.to_string()));
         }

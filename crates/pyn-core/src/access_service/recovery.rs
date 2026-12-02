@@ -111,10 +111,9 @@ impl AccessService {
         })
     }
 
-    /// Active administrators, for an administrator (or a `manage_accounts` credential) to read.
+    /// Active administrators, for an administrator to read.
     pub async fn active_admin_count(&self, actor: &Identity) -> Result<u64> {
-        self.require_admin_scope(actor, ServiceScope::ManageAccounts)
-            .await?;
+        self.require_server_admin(actor).await?;
         self.store.active_admin_count().await
     }
 
