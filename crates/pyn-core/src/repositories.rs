@@ -890,32 +890,28 @@ impl Repositories {
         limit: usize,
     ) -> Result<(Vec<(RepoRecord, Option<Role>)>, Option<String>)> {
         let after = after.map(repo_cursor).transpose()?;
-        let all = self.meta.list_repos(owner).await?;
-        let member: HashSet<_> = match &who.credential {
-            Credential::Unrestricted => all.iter().map(|r| r.id.clone()).collect(),
-            Credential::Session | Credential::AccessSession(_) => {
-                self.access.repos_of(&who.user).await?.into_iter().collect()
-            }
-            Credential::Service(_) => HashSet::new(),
-            Credential::Token(t) => {
-                let owners: HashMap<_, _> = all.iter().map(|r| (&r.id, &r.owner)).collect();
-                self.access
-                    .repos_of(&who.user)
+        let mut found: Vec<RepoRecord> = match &who.credential {
+            Credential::Unrestricted => self.meta.list_repos(owner).await?,
+            Credential::Service(_) => Vec::new(),
+            Credential::Session | Credential::AccessSession(_) | Credential::Token(_) => {
+                let ids = self.access.repos_of(&who.user).await?;
+                self.meta
+                    .repos_by_id(&ids)
                     .await?
                     .into_iter()
-                    .filter(|r| owners.get(r).is_some_and(|o| t.covers(r, o)))
+                    .filter(|r| owner.is_none_or(|o| *o == r.owner))
+                    .filter(|r| match &who.credential {
+                        Credential::Token(t) => t.covers(&r.id, &r.owner),
+                        _ => true,
+                    })
                     .collect()
             }
         };
-        let mut found: Vec<RepoRecord> = all
-            .into_iter()
-            .filter(|r| {
-                member.contains(&r.id)
-                    && after
-                        .as_ref()
-                        .is_none_or(|(o, n)| (r.owner.as_str(), r.name.as_str()) > (o.as_str(), *n))
-            })
-            .collect();
+        found.retain(|r| {
+            after
+                .as_ref()
+                .is_none_or(|(o, n)| (r.owner.as_str(), r.name.as_str()) > (o.as_str(), *n))
+        });
         found.sort_by(|a, b| (a.owner.as_str(), &a.name).cmp(&(b.owner.as_str(), &b.name)));
         let (found, next) = cut(found, limit, RepoRecord::address);
         let mut out = Vec::with_capacity(found.len());
