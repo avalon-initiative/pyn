@@ -67,7 +67,7 @@ async fn member(st: &AppState, name: &str, role: Role) -> String {
 
 async fn world() -> World {
     let clock = Arc::new(SystemClock);
-    let objects = Arc::new(pyn_core::ChunkedStore::new(Arc::new(
+    let objects = Arc::new(pyn_core::ChunkedBackend::new(Arc::new(
         MemoryObjectStore::new(),
     )));
     let audit = Arc::new(MemoryAuditStore::new());

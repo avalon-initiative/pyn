@@ -176,7 +176,7 @@ changes the response: past it a sign-up still answers as usual and simply sends 
 connection's peer address; behind a reverse proxy set `PYN_TRUST_FORWARDED_FOR=true` to use `X-Forwarded-For` instead: the last entry, or with several proxies in front of
 the server the entry `PYN_TRUSTED_PROXIES` positions from the right (only when the proxies set it; otherwise anyone could pick their own address). IPv6 addresses are
 limited per /64. Counters are in memory, or in PostgreSQL when `PYN_DATABASE_URL` is set, so restarts and several servers
-do not reset them.
+do not reset them. Ended windows and expired passkey challenges are swept once a minute by a background pass (the stores index their expiry time), so no request scans those tables.
 
 **No user enumeration.** Sign-in answers the same for a wrong password and an unknown user, with the same hashing work.
 Signing up with an email address that already belongs to a verified account gets the same `201` as a fresh one (and the
@@ -196,7 +196,7 @@ reachable, `pyn-server recover-admin <username>` run on the host creates or repa
 API route ([recovery](../../deployment/recovery.md#lost-administrator)).
 
 **Password hashing** runs on a blocking thread pool, at most `PYN_PASSWORD_HASHES` at a time (default: the number of CPUs;
-each argon2id hash uses about 19 MiB), so heavy sign-in or sign-up traffic cannot stall other requests.
+each argon2id hash uses about 19 MiB), so heavy sign-in or sign-up traffic cannot stall other requests. A request that finds every slot taken for 2 seconds is refused with `503 server_busy` and `Retry-After`, never queued behind the others, and a refused attempt is not a wrong password.
 
 **Email delivery.** `PYN_MAILER` chooses the sender: `none` (the default) sends nothing, `smtp` sends through the server in
 `PYN_SMTP_*` (STARTTLS by default; see [configuration](../../configuration.md)), and `log` writes each whole message, links included, to the
@@ -293,6 +293,8 @@ On the command line: `pyn setup <username> [--setup-token T] [--email E] [--serv
 open|invite|closed] [--password-stdin]`. The token also comes from `PYN_SETUP_TOKEN`, or is asked for (hidden) on a terminal; the
 password is asked for twice, or read from standard input. `--registration` defaults to what the server reports. Setup does not
 sign the administrator in: run `pyn login <username>` next. On a server that is already set up it stops before asking anything.
+
+A deployment can also declare the first administrator and the setup choices ahead of time in a [bootstrap file](../../configuration.md#bootstrap-file) (`PYN_BOOTSTRAP_FILE`): while the server is not set up the server performs setup from it, with the password hashed as `POST /v1/setup` does, no setup token is needed, and the entry is ignored once the server is set up. The audit event is `server_setup_completed` with `@bootstrap` as actor.
 
 `make dev` starts a server with a fixed demo `PYN_SETUP_TOKEN`, and the demo script completes setup with it before
 seeding; see the [README](https://github.com/avalon-initiative/pyn/blob/main/README.md#run-it).

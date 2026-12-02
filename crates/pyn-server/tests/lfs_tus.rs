@@ -13,7 +13,7 @@ use pyn_core::memory::{
     MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore, MemoryObjectStore,
 };
 use pyn_core::{
-    AccessConfig, AccessService, AuthProvider, ChunkedStore, ManualClock, RegistrationMode,
+    AccessConfig, AccessService, AuthProvider, ChunkedBackend, ManualClock, RegistrationMode,
     Repositories, Rules, UserId,
 };
 use pyn_proto as api;
@@ -105,7 +105,7 @@ async fn world() -> World {
     let clock = Arc::new(ManualClock::new(
         Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap(),
     ));
-    let objects = Arc::new(ChunkedStore::new(Arc::new(MemoryObjectStore::new())));
+    let objects = Arc::new(ChunkedBackend::new(Arc::new(MemoryObjectStore::new())));
     let audit = Arc::new(MemoryAuditStore::new());
     let meta = Arc::new(MemoryMetadataStore::new());
     let access = Arc::new(

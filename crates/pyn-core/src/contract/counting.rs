@@ -587,10 +587,11 @@ impl MetadataStore for CountingStore {
 
     async fn tus_take_expired(
         &self,
+        repo: Option<&RepoId>,
         now: chrono::DateTime<Utc>,
     ) -> crate::Result<Vec<crate::TusSession>> {
         self.count();
-        self.inner.tus_take_expired(now).await
+        self.inner.tus_take_expired(repo, now).await
     }
 
     async fn tus_held_bytes(&self, repo: &RepoId) -> crate::Result<u64> {
@@ -603,14 +604,22 @@ impl MetadataStore for CountingStore {
         self.inner.tus_held_bytes_by_owner(owner).await
     }
 
-    async fn object_is_recorded(&self, id: &ObjectId) -> crate::Result<bool> {
+    async fn object_is_recorded(
+        &self,
+        repo: &RepoId,
+        area: crate::Area,
+        id: &ObjectId,
+    ) -> crate::Result<bool> {
         self.count();
-        self.inner.object_is_recorded(id).await
+        self.inner.object_is_recorded(repo, area, id).await
     }
 
-    fn referenced_objects(&self) -> futures_util::stream::BoxStream<'_, crate::Result<ObjectId>> {
+    fn referenced_objects(
+        &self,
+        repo: Option<&RepoId>,
+    ) -> futures_util::stream::BoxStream<'_, crate::Result<crate::Referenced>> {
         self.count();
-        self.inner.referenced_objects()
+        self.inner.referenced_objects(repo)
     }
 
     async fn unknown_objects(

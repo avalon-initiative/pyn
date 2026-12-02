@@ -123,6 +123,8 @@ pub use paging::*;
 mod enforcement;
 pub use enforcement::*;
 
+use crate::ObjectBackend as _;
+
 struct Harness {
     store: Store,
     svc: Arc<RepoService>,
@@ -130,6 +132,45 @@ struct Harness {
     audit: Arc<MemoryAuditStore>,
     clock: Arc<ManualClock>,
     writes: Arc<crate::MemoryOwnerWrites>,
+}
+
+impl Harness {
+    fn scope(&self) -> crate::RepoScope {
+        crate::RepoScope::new(crate::AccountId::new("uowner"), self.svc.repo().clone())
+    }
+
+    /// Copies the objects `fork` records name into its space, as forking a repository does.
+    async fn copy_to_fork(&self, fork: &RepoId) {
+        let to = crate::RepoScope::new(crate::AccountId::new("uowner"), fork.clone());
+        crate::repositories::forks::copy_fork_objects(
+            self.store.as_ref(),
+            self.objects.as_ref(),
+            &self.scope(),
+            &to,
+            fork,
+        )
+        .await
+        .unwrap();
+    }
+
+    /// The file content space of another repository of the same owner.
+    fn content_of(&self, repo: &str) -> Arc<dyn crate::ObjectStore> {
+        let scope = crate::RepoScope::new(crate::AccountId::new("uowner"), RepoId::new(repo));
+        self.objects
+            .store(&crate::Space::repo(&scope, crate::Area::Content))
+    }
+
+    /// The repository's file content space.
+    fn content(&self) -> Arc<dyn crate::ObjectStore> {
+        self.objects
+            .store(&crate::Space::repo(&self.scope(), crate::Area::Content))
+    }
+
+    /// The repository's LFS space.
+    fn lfs_store(&self) -> Arc<dyn crate::ObjectStore> {
+        self.objects
+            .store(&crate::Space::repo(&self.scope(), crate::Area::Lfs))
+    }
 }
 
 fn harness(store: Store) -> Harness {
@@ -4033,8 +4074,8 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; upload_reservations_hold_the_budget_until_released_or_expired);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; parallel_uploads_never_pass_the_unreferenced_budget);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_rejected_upload_removes_only_the_bytes_it_wrote);
-        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_failed_upload_keeps_an_object_another_repository_recorded);
-        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_object_is_reported_referenced_once_any_repository_recorded_it);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_failed_upload_removes_what_it_wrote_and_leaves_another_repositorys_copy);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_object_is_recorded_only_for_the_repository_and_area_that_recorded_it);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; every_referenced_object_is_listed_once);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_file_over_the_size_bound_is_refused);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; audit_details_carry_a_bounded_message);
@@ -5272,9 +5313,10 @@ impl MetadataStore for HookedMeta {
 
     async fn tus_take_expired(
         &self,
+        repo: Option<&RepoId>,
         now: chrono::DateTime<Utc>,
     ) -> crate::Result<Vec<crate::TusSession>> {
-        self.inner.tus_take_expired(now).await
+        self.inner.tus_take_expired(repo, now).await
     }
 
     async fn tus_held_bytes(&self, repo: &RepoId) -> crate::Result<u64> {
@@ -5285,12 +5327,20 @@ impl MetadataStore for HookedMeta {
         self.inner.tus_held_bytes_by_owner(owner).await
     }
 
-    async fn object_is_recorded(&self, id: &ObjectId) -> crate::Result<bool> {
-        self.inner.object_is_recorded(id).await
+    async fn object_is_recorded(
+        &self,
+        repo: &RepoId,
+        area: crate::Area,
+        id: &ObjectId,
+    ) -> crate::Result<bool> {
+        self.inner.object_is_recorded(repo, area, id).await
     }
 
-    fn referenced_objects(&self) -> futures_util::stream::BoxStream<'_, crate::Result<ObjectId>> {
-        self.inner.referenced_objects()
+    fn referenced_objects(
+        &self,
+        repo: Option<&RepoId>,
+    ) -> futures_util::stream::BoxStream<'_, crate::Result<crate::Referenced>> {
+        self.inner.referenced_objects(repo)
     }
 
     async fn unknown_objects(
@@ -7985,7 +8035,7 @@ impl crate::PasswordWorker for SlowVerifier {
         crate::InlinePasswords.hash(password).await
     }
 
-    async fn verify(&self, password: &str, hash: &str) -> bool {
+    async fn verify(&self, password: &str, hash: &str) -> crate::Result<bool> {
         self.verifies
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         for _ in 0..20 {
@@ -10783,7 +10833,7 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; racing_unlinks_leave_one_way_to_sign_in);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; sign_in_flows_are_taken_once_and_swept_when_expired);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; profiles_store_text_fields_and_an_avatar_apart);
-        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; avatar_objects_list_every_account_and_organization_avatar_once);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; avatar_objects_list_every_avatar_with_its_account_once);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; profiles_belong_to_one_account_each);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; profile_visibility_defaults_public_and_is_stored_apart);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; save_profile_writes_text_and_visibility_together_or_not_at_all);
