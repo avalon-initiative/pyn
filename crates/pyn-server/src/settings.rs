@@ -309,6 +309,7 @@ pub fn parse_logging(c: &mut Collector) -> Logging {
 pub struct Database {
     pub url: String,
     pub create: bool,
+    pub pool: pyn_postgres::PoolSettings,
 }
 
 pub struct WebhookWorker {
@@ -644,7 +645,36 @@ impl Settings {
         let url = var("PYN_DATABASE_URL")?;
         c.take("PYN_DATABASE_URL", check_database_url(&url));
         let create = flag("PYN_CREATE_DATABASE");
-        Some(Database { url, create })
+        let pool = Self::parse_pool(c);
+        Some(Database { url, create, pool })
+    }
+
+    fn parse_pool(c: &mut Collector) -> pyn_postgres::PoolSettings {
+        let defaults = pyn_postgres::PoolSettings::default();
+        let max = usize::try_from(defaults.max_connections).unwrap_or(usize::MAX);
+        let wait = usize::try_from(defaults.acquire_timeout.as_secs()).unwrap_or(usize::MAX);
+        pyn_postgres::PoolSettings {
+            max_connections: c
+                .take(
+                    "PYN_DB_MAX_CONNECTIONS",
+                    at_least_one("PYN_DB_MAX_CONNECTIONS", max),
+                )
+                .map_or(defaults.max_connections, |n| {
+                    u32::try_from(n).unwrap_or(u32::MAX)
+                }),
+            acquire_timeout: c
+                .take(
+                    "PYN_DB_ACQUIRE_TIMEOUT_SECS",
+                    at_least_one("PYN_DB_ACQUIRE_TIMEOUT_SECS", wait),
+                )
+                .map_or(defaults.acquire_timeout, |n| {
+                    Duration::from_secs(u64::try_from(n).unwrap_or(u64::MAX))
+                }),
+            statement_timeout: c.or(
+                "PYN_DB_STATEMENT_TIMEOUT_SECS",
+                seconds("PYN_DB_STATEMENT_TIMEOUT_SECS", defaults.statement_timeout),
+            ),
+        }
     }
 
     fn parse_hashes(c: &mut Collector) -> usize {

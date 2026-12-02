@@ -250,17 +250,17 @@ fn table() -> Vec<Entry> {
         ),
         post(
             "/v1/admin/users/{user}/delete",
-            Reach::Service(ServiceScope::ManageAccounts),
+            Reach::Service(ServiceScope::DeleteAccounts),
             deletion_api::admin_delete_account,
         ),
         get(
             "/v1/admin/settings",
-            Reach::Service(ServiceScope::ManageAccounts),
+            Reach::AdminOnly,
             deletion_api::admin_settings,
         ),
         post(
             "/v1/admin/email/test",
-            Reach::Service(ServiceScope::ManageAccounts),
+            Reach::AdminOnly,
             deletion_api::send_test_email,
         ),
         get(

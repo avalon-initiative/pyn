@@ -211,7 +211,7 @@ pub enum ServiceCredentialCommand {
     /// Create a credential. Its secret is shown once.
     Create {
         name: String,
-        /// Comma-separated scopes: manage_accounts, manage_organizations, manage_limits, manage_webhooks, manage_freeze.
+        /// Comma-separated scopes: manage_accounts, manage_organizations, manage_limits, manage_webhooks, manage_freeze, delete_accounts.
         #[arg(long, value_delimiter = ',', required = true)]
         scopes: Vec<String>,
         /// Refuse the credential from this instant on (RFC 3339, for example 2027-01-01T00:00:00Z).

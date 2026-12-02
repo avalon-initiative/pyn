@@ -3100,8 +3100,7 @@ impl AccessService {
     /// Sends a test message to the administrator's primary address and reports how it went; the outcome also lands
     /// in the status. A mailer that sends nothing is `invalid_request`.
     pub async fn send_test_email(&self, actor: &Identity) -> Result<TestEmail> {
-        self.require_admin_scope(actor, ServiceScope::ManageAccounts)
-            .await?;
+        self.require_server_admin(actor).await?;
         if !self.email.delivers() {
             return Err(PynError::InvalidRequest(
                 "the server's mailer sends nothing (PYN_MAILER is none or log)".into(),
@@ -3729,6 +3728,14 @@ impl AccessService {
         }
     }
 
+    /// No scope lets a service credential act on a server administrator's account.
+    fn refuse_service_on_admin(who: &Identity, account: &AccountRecord) -> Result<()> {
+        match who.credential {
+            Credential::Service(_) if account.is_admin => Err(PynError::ServerAdminRequired),
+            _ => Ok(()),
+        }
+    }
+
     /// Server administrators pass; a service credential passes only with `scope`.
     async fn require_admin_scope(&self, who: &Identity, scope: ServiceScope) -> Result<()> {
         match &who.credential {
@@ -3784,8 +3791,7 @@ impl AccessService {
 
     /// The effective account-deletion settings.
     pub async fn account_deletion_settings(&self, actor: &Identity) -> Result<(i64, i64)> {
-        self.require_admin_scope(actor, ServiceScope::ManageAccounts)
-            .await?;
+        self.require_server_admin(actor).await?;
         Ok((
             self.config.deletion_window_days,
             self.config.disabled_retention_days,
@@ -3805,6 +3811,7 @@ impl AccessService {
         self.require_admin_scope(actor, ServiceScope::ManageAccounts)
             .await?;
         let account = self.existing_account(user).await?;
+        Self::refuse_service_on_admin(actor, &account)?;
         if account.signup != SignupStage::PendingApproval {
             return Err(PynError::InvalidRequest(
                 "that account is not waiting for approval".into(),
@@ -3843,6 +3850,7 @@ impl AccessService {
             ));
         }
         let account = self.existing_account(user).await?;
+        Self::refuse_service_on_admin(actor, &account)?;
         let reason = reason
             .map(str::trim)
             .filter(|r| !r.is_empty())
@@ -3877,6 +3885,7 @@ impl AccessService {
         self.require_admin_scope(actor, ServiceScope::ManageAccounts)
             .await?;
         let account = self.existing_account(user).await?;
+        Self::refuse_service_on_admin(actor, &account)?;
         if account.disabled_at.is_none() {
             return Err(PynError::InvalidRequest(
                 "that account is not disabled".into(),
