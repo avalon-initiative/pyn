@@ -13,7 +13,7 @@ use pyn_core::{
     WebhookSettings, WebhookStore, generate_setup_token,
 };
 use pyn_fs::FsObjectStore;
-use pyn_postgres::{PgMetadataStore, TimeSource};
+use pyn_postgres::{PgMetadataStore, PoolSettings, TimeSource};
 use pyn_proto::StorageKind;
 use pyn_server::auth::{BearerAuth, DevHeaderAuth};
 use pyn_server::known_settings::unknown_in_environment;
@@ -35,7 +35,6 @@ struct Stores {
     audit: Arc<dyn AuditStore>,
     limits: Arc<dyn RateLimitStore>,
     webhooks: Arc<dyn WebhookStore>,
-    postgres: Option<Arc<PgMetadataStore>>,
     kind: &'static str,
 }
 
@@ -44,7 +43,7 @@ async fn stores(database: Option<&Database>, time: TimeSource) -> anyhow::Result
     Ok(match database {
         Some(db) => {
             let pg = Arc::new(
-                PgMetadataStore::connect(&db.url, db.create)
+                PgMetadataStore::connect_with(&db.url, db.create, db.pool)
                     .await?
                     .with_time_source(time),
             );
@@ -54,7 +53,6 @@ async fn stores(database: Option<&Database>, time: TimeSource) -> anyhow::Result
                 audit: pg.clone(),
                 limits: pg.clone(),
                 webhooks: pg.clone(),
-                postgres: Some(pg),
                 kind: "postgres",
             }
         }
@@ -66,7 +64,6 @@ async fn stores(database: Option<&Database>, time: TimeSource) -> anyhow::Result
                 audit: Arc::new(MemoryAuditStore::new()),
                 limits: Arc::new(MemoryRateLimitStore::new()),
                 webhooks: hooks,
-                postgres: None,
                 kind: "in-memory",
             }
         }
@@ -413,7 +410,6 @@ async fn main() -> anyhow::Result<()> {
         audit,
         limits,
         webhooks,
-        postgres,
         kind: meta_kind,
     } = stores(database.as_ref(), time).await?;
     let audit: Arc<dyn AuditStore> = if logging.audit {
@@ -449,7 +445,18 @@ async fn main() -> anyhow::Result<()> {
             Arc::new(StorageReport::default()),
         ),
     };
-    if let Some(pg) = postgres {
+    if let Some(db) = database.as_ref() {
+        // Data migrations may run a long statement: they use a pool of their own with no statement timeout.
+        let pg = PgMetadataStore::connect_with(
+            &db.url,
+            false,
+            PoolSettings {
+                max_connections: 2,
+                statement_timeout: None,
+                ..db.pool
+            },
+        )
+        .await?;
         let done = pg.migrate_content_ids(objects.as_ref()).await?;
         if done.migrated > 0 || !done.missing.is_empty() {
             tracing::info!(

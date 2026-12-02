@@ -66,8 +66,32 @@ pub struct PgMetadataStore {
     time: TimeSource,
 }
 
+/// A pool with no free connection in time is `ServerBusy`, not an internal error.
 fn db(e: sqlx::Error) -> PynError {
-    PynError::Storage(e.to_string())
+    match e {
+        sqlx::Error::PoolTimedOut => PynError::ServerBusy,
+        e => PynError::Storage(e.to_string()),
+    }
+}
+
+/// How the serving pool is sized and bounded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PoolSettings {
+    pub max_connections: u32,
+    /// How long a request waits for a free connection before it is refused as busy.
+    pub acquire_timeout: std::time::Duration,
+    /// Longest any one statement may run; `None` for no limit.
+    pub statement_timeout: Option<std::time::Duration>,
+}
+
+impl Default for PoolSettings {
+    fn default() -> Self {
+        Self {
+            max_connections: 32,
+            acquire_timeout: std::time::Duration::from_secs(5),
+            statement_timeout: Some(std::time::Duration::from_secs(60)),
+        }
+    }
 }
 
 fn lock_from(row: &PgRow) -> Result<Lock> {
@@ -1280,6 +1304,16 @@ impl PgMetadataStore {
 
     /// Connects and applies migrations, creating the database first when `create_database` is set.
     pub async fn connect(url: &str, create_database: bool) -> Result<Self> {
+        Self::connect_with(url, create_database, PoolSettings::default()).await
+    }
+
+    /// As `connect`, with the serving pool sized and bounded by `settings`. Migrations and backfills run first on a
+    /// pool of their own that has no statement timeout.
+    pub async fn connect_with(
+        url: &str,
+        create_database: bool,
+        settings: PoolSettings,
+    ) -> Result<Self> {
         if create_database && !Postgres::database_exists(url).await.map_err(db)? {
             // Another copy starting at the same time may create it first.
             if let Err(e) = Postgres::create_database(url).await
@@ -1288,12 +1322,36 @@ impl PgMetadataStore {
                 return Err(db(e));
             }
         }
-        let pool = PgPoolOptions::new()
-            .max_connections(10)
+        let setup = PgPoolOptions::new()
+            .max_connections(1)
             .connect(url)
             .await
             .map_err(db)?;
-        Self::from_pool(pool).await
+        Self::prepare(&setup).await?;
+        setup.close().await;
+        let statement = settings.statement_timeout.map_or(0, |t| t.as_millis());
+        let pool = PgPoolOptions::new()
+            .max_connections(settings.max_connections.max(1))
+            .acquire_timeout(settings.acquire_timeout)
+            .after_connect(move |conn, _| {
+                Box::pin(async move {
+                    sqlx::query(AssertSqlSafe(format!(
+                        "SET statement_timeout = {statement}"
+                    )))
+                    .execute(conn)
+                    .await?;
+                    Ok(())
+                })
+            })
+            .connect(url)
+            .await
+            .map_err(db)?;
+        Ok(Self::with_pool(pool))
+    }
+
+    /// The pool, for host tooling and tests.
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
     }
 
     pub fn scratch_schema(&self) -> Option<&str> {
@@ -1301,19 +1359,28 @@ impl PgMetadataStore {
     }
 
     pub async fn from_pool(pool: PgPool) -> Result<Self> {
+        Self::prepare(&pool).await?;
+        Ok(Self::with_pool(pool))
+    }
+
+    async fn prepare(pool: &PgPool) -> Result<()> {
         sqlx::migrate!("./migrations")
-            .run(&pool)
+            .run(pool)
             .await
             .map_err(|e| PynError::Storage(e.to_string()))?;
-        hashing::backfill(&pool).await?;
-        counts::backfill(&pool).await?;
-        backfill_policy(&pool).await?;
-        Ok(Self {
+        hashing::backfill(pool).await?;
+        counts::backfill(pool).await?;
+        backfill_policy(pool).await?;
+        Ok(())
+    }
+
+    fn with_pool(pool: PgPool) -> Self {
+        Self {
             pool,
             scratch_schema: None,
             scratch_url: None,
             time: TimeSource::Database,
-        })
+        }
     }
 
     /// Selects the clock for lease and rate-limit comparisons.
@@ -4242,6 +4309,15 @@ impl MetadataStore for PgMetadataStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pool_that_times_out_is_busy_not_an_internal_error() {
+        assert!(matches!(
+            db(sqlx::Error::PoolTimedOut),
+            PynError::ServerBusy
+        ));
+        assert!(matches!(db(sqlx::Error::RowNotFound), PynError::Storage(_)));
+    }
     use pyn_core::NewRevision;
 
     async fn rewound_store() -> PgMetadataStore {
