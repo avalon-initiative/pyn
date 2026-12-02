@@ -59,6 +59,9 @@ enum Class {
     /// A costly write: an idle limit on the body and no overall time limit. The handler takes the slot itself, once the
     /// caller is authenticated and the body is read, through `WriteSlots`.
     CostlyWrite,
+    /// A read with a time limit until its response starts. The handler takes the slot itself and keeps it for as
+    /// long as the body streams, through `WriteSlots`.
+    Archive,
 }
 
 /// Where a route falls: streamed bodies get an idle limit, reads get a time limit, and some reads are also capped.
@@ -93,10 +96,10 @@ fn classify(method: &Method, path: &str) -> Class {
         (Some("pulls"), Some(_)) if get && third == Some("diff") => Class::Expensive,
         (Some("fetch"), None | Some("packed")) if post => Class::Expensive,
         (Some("merge"), Some("preview")) if post => Class::Expensive,
-        (
-            Some("history" | "verify" | "snapshot" | "summary" | "compare" | "diff" | "archive"),
-            None,
-        ) if get => Class::Expensive,
+        (Some("archive"), None) if get => Class::Archive,
+        (Some("history" | "verify" | "snapshot" | "summary" | "compare" | "diff"), None) if get => {
+            Class::Expensive
+        }
         (Some("policy"), Some("preview")) if post => Class::Timed,
         (Some("objects"), Some("missing")) if post => Class::Timed,
         (_, _) if get => Class::Timed,
@@ -125,9 +128,17 @@ async fn acquire(shared: &Shared) -> Option<OwnedSemaphorePermit> {
 pub(crate) struct WriteSlots(Arc<Shared>);
 
 impl WriteSlots {
-    /// Hold the permit for the database and merge work only; `ServerBusy` when no slot frees in time.
+    /// `ServerBusy` when no slot frees in time. A write holds the permit for its database and merge work only, an
+    /// archive until its last byte is sent.
     pub(crate) async fn acquire(&self) -> Result<OwnedSemaphorePermit, PynError> {
         acquire(&self.0).await.ok_or(PynError::ServerBusy)
+    }
+}
+
+impl WriteSlots {
+    /// How long a streamed answer may wait on a client that reads nothing; `None` for no limit.
+    pub(crate) fn stall_limit(&self) -> Option<Duration> {
+        self.0.limits.body_idle_timeout
     }
 }
 
@@ -159,6 +170,16 @@ async fn limit(State(shared): State<Arc<Shared>>, mut request: Request, next: Ne
             let mut request = idle_limited(request, limits.body_idle_timeout);
             request.extensions_mut().insert(WriteSlots(shared.clone()));
             next.run(request).await
+        }
+        Class::Archive => {
+            request.extensions_mut().insert(WriteSlots(shared.clone()));
+            match limits.request_timeout {
+                Some(t) => match tokio::time::timeout(t, next.run(request)).await {
+                    Ok(response) => response,
+                    Err(_) => refusal("request_timeout", "the request took too long"),
+                },
+                None => next.run(request).await,
+            }
         }
         Class::Timed | Class::Expensive => {
             let _permit = if class == Class::Expensive {
@@ -282,7 +303,7 @@ mod tests {
         assert!(at(Method::GET, "verify") == Class::Expensive);
         assert!(at(Method::GET, "snapshot") == Class::Expensive);
         assert!(at(Method::GET, "summary") == Class::Expensive);
-        assert!(at(Method::GET, "archive") == Class::Expensive);
+        assert!(at(Method::GET, "archive") == Class::Archive);
         assert!(at(Method::GET, "files") == Class::Timed);
         assert!(at(Method::POST, "objects/missing") == Class::Timed);
         assert!(at(Method::POST, "merge") == Class::CostlyWrite);
