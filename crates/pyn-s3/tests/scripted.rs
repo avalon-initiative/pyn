@@ -5,6 +5,8 @@ use std::time::Duration;
 
 use pyn_core::{Keying, ObjectStore, PynError};
 use pyn_s3::{S3ObjectStore, S3Settings};
+
+use crate::common;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -156,11 +158,12 @@ async fn a_new_object_is_one_head_then_one_put_with_only_the_headers_we_choose()
     .await;
     let store = S3ObjectStore::open(settings(fake.port, dir.path()))
         .await
-        .unwrap();
+        .unwrap()
+        .space(&common::space());
     let id = store.put(b"hello".to_vec()).await.unwrap();
     let log = fake.log.lock().unwrap().clone();
     assert_eq!(log.len(), 2, "{log:?}");
-    let target = format!("/bkt/{}/{}", &id.to_hex()[..2], &id.to_hex()[2..]);
+    let target = format!("/bkt/u1/r1/chunks/{}", id.to_hex());
     assert_eq!(
         (log[0].method.as_str(), log[0].target.as_str()),
         ("HEAD", target.as_str())
@@ -200,7 +203,8 @@ async fn an_existing_object_is_not_sent_again() {
     let fake = serve(Arc::new(|_| (200, vec![], Vec::new()))).await;
     let store = S3ObjectStore::open(settings(fake.port, dir.path()))
         .await
-        .unwrap();
+        .unwrap()
+        .space(&common::space());
     let stored = store
         .put_stream_tracked(
             Box::pin(std::io::Cursor::new(b"hello".to_vec())),
@@ -239,7 +243,8 @@ async fn throttling_and_server_errors_are_retried_with_backoff() {
     .await;
     let store = S3ObjectStore::open(settings(fake.port, dir.path()))
         .await
-        .unwrap();
+        .unwrap()
+        .space(&common::space());
     store.put(b"retry me".to_vec()).await.unwrap();
     assert_eq!(*heads.lock().unwrap(), 4);
 }
@@ -250,7 +255,10 @@ async fn retries_stop_at_the_attempt_limit_and_name_the_operation_status_and_cod
     let fake = serve(Arc::new(|_| slow_down())).await;
     let mut s = settings(fake.port, dir.path());
     s.max_attempts = 3;
-    let store = S3ObjectStore::open(s).await.unwrap();
+    let store = S3ObjectStore::open(s)
+        .await
+        .unwrap()
+        .space(&common::space());
     let err = store.size(&unknown()).await.unwrap_err();
     assert_eq!(fake.log.lock().unwrap().len(), 3);
     let PynError::Storage(text) = err else {
@@ -290,7 +298,8 @@ async fn a_refusal_is_not_retried() {
     .await;
     let store = S3ObjectStore::open(settings(fake.port, dir.path()))
         .await
-        .unwrap();
+        .unwrap()
+        .space(&common::space());
     let err = store.put(b"x".to_vec()).await.unwrap_err();
     let text = err.to_string();
     assert!(
@@ -309,7 +318,10 @@ async fn an_unreachable_store_is_a_clear_storage_error_after_the_retries() {
     };
     let mut s = settings(port, dir.path());
     s.max_attempts = 2;
-    let store = S3ObjectStore::open(s).await.unwrap();
+    let store = S3ObjectStore::open(s)
+        .await
+        .unwrap()
+        .space(&common::space());
     let err = store.exists(&unknown()).await.unwrap_err();
     let text = err.to_string();
     assert!(matches!(err, PynError::Storage(_)));
@@ -334,7 +346,8 @@ async fn a_service_that_ignores_range_still_yields_the_range() {
     .await;
     let store = S3ObjectStore::open(settings(fake.port, dir.path()))
         .await
-        .unwrap();
+        .unwrap()
+        .space(&common::space());
     let found = store.read(&unknown(), Some(10..20)).await.unwrap().unwrap();
     assert_eq!((found.total, found.range.clone()), (100, 10..20));
     let mut got = Vec::new();
@@ -362,7 +375,8 @@ async fn an_unsatisfiable_range_asks_for_the_length_and_clamps() {
     .await;
     let store = S3ObjectStore::open(settings(fake.port, dir.path()))
         .await
-        .unwrap();
+        .unwrap()
+        .space(&common::space());
     let found = store
         .read(&unknown(), Some(90..100))
         .await
@@ -402,7 +416,10 @@ async fn multipart_is_create_parts_complete_and_failure_aborts() {
     s.spool_threshold = 10;
     s.multipart_threshold = 100;
     s.part_size = 60;
-    let store = S3ObjectStore::open(s).await.unwrap();
+    let store = S3ObjectStore::open(s)
+        .await
+        .unwrap()
+        .space(&common::space());
     let data = vec![9u8; 150];
 
     let stored = store
@@ -416,11 +433,7 @@ async fn multipart_is_create_parts_complete_and_failure_aborts() {
     let log = fake.log.lock().unwrap().clone();
     let steps: Vec<_> = log.iter().map(|s| s.method.clone()).collect();
     assert_eq!(steps, ["HEAD", "POST", "PUT", "PUT", "PUT", "POST"]);
-    let final_key = format!(
-        "/bkt/{}/{}",
-        &stored.id.to_hex()[..2],
-        &stored.id.to_hex()[2..]
-    );
+    let final_key = format!("/bkt/u1/r1/chunks/{}", stored.id.to_hex());
     assert!(
         log[1].target.starts_with(&format!("{final_key}?")),
         "the final key, not a temporary one"
@@ -457,4 +470,95 @@ async fn multipart_is_create_parts_complete_and_failure_aborts() {
 
 fn unknown() -> pyn_core::ObjectId {
     pyn_core::ObjectId::from_hex(pyn_core::REPO_ALGORITHM, &"ab".repeat(32)).unwrap()
+}
+
+fn key_in(space: &pyn_core::Space, id: &pyn_core::ObjectId) -> String {
+    let at = space.locate(&pyn_core::StoredKey::object(*id)).unwrap();
+    at.flat()
+}
+
+#[tokio::test]
+async fn a_copy_is_one_head_then_a_signed_copy_object_naming_the_source_key() {
+    use pyn_core::{AccountId, Area, ObjectBackend, RepoId, RepoScope, Space};
+    let dir = tempfile::tempdir().unwrap();
+    let heads = Arc::new(Mutex::new(0));
+    let fake = serve(Arc::new({
+        let heads = heads.clone();
+        move |r| match r.method.as_str() {
+            "HEAD" => {
+                *heads.lock().unwrap() += 1;
+                reply(404)
+            }
+            _ => (
+                200,
+                vec![],
+                b"<CopyObjectResult><ETag>x</ETag></CopyObjectResult>".to_vec(),
+            ),
+        }
+    }))
+    .await;
+    let backend = S3ObjectStore::open(settings(fake.port, dir.path()))
+        .await
+        .unwrap();
+    let scope = |owner: &str| RepoScope::new(AccountId::new(owner), RepoId::new("r1"));
+    let (from, to) = (
+        Space::repo(&scope("u1"), Area::Content),
+        Space::repo(&scope("u2"), Area::Content),
+    );
+    let id = pyn_core::ObjectId::from_hex(pyn_core::REPO_ALGORITHM, &"ab".repeat(32)).unwrap();
+    backend
+        .copy_keys(&from, &to, &[pyn_core::StoredKey::object(id)])
+        .await
+        .unwrap();
+    let log = fake.log.lock().unwrap().clone();
+    assert_eq!(
+        log.iter().map(|s| s.method.as_str()).collect::<Vec<_>>(),
+        ["HEAD", "PUT"]
+    );
+    let put = &log[1];
+    assert_eq!(put.target, format!("/bkt/{}", key_in(&to, &id)));
+    assert_eq!(
+        put.header("x-amz-copy-source"),
+        Some(format!("/bkt/{}", key_in(&from, &id)).as_str())
+    );
+    assert!(
+        put.header("authorization")
+            .unwrap()
+            .contains("x-amz-copy-source")
+    );
+}
+
+#[tokio::test]
+async fn a_copy_of_a_missing_source_or_an_error_inside_a_200_is_a_failure() {
+    use pyn_core::{AccountId, Area, ObjectBackend, RepoId, RepoScope, Space};
+    let dir = tempfile::tempdir().unwrap();
+    let scope = |owner: &str| RepoScope::new(AccountId::new(owner), RepoId::new("r1"));
+    let (from, to) = (
+        Space::repo(&scope("u1"), Area::Content),
+        Space::repo(&scope("u2"), Area::Content),
+    );
+    let id = pyn_core::ObjectId::from_hex(pyn_core::REPO_ALGORITHM, &"cd".repeat(32)).unwrap();
+    let keys = [pyn_core::StoredKey::object(id)];
+    for (status, body, text) in [
+        (404u16, "", "is not stored"),
+        (
+            200,
+            "<Error><Code>InternalError</Code></Error>",
+            "InternalError",
+        ),
+    ] {
+        let fake = serve(Arc::new(move |r| {
+            if r.method == "HEAD" {
+                reply(404)
+            } else {
+                (status, vec![], body.as_bytes().to_vec())
+            }
+        }))
+        .await;
+        let backend = S3ObjectStore::open(settings(fake.port, dir.path()))
+            .await
+            .unwrap();
+        let err = backend.copy_keys(&from, &to, &keys).await.unwrap_err();
+        assert!(err.to_string().contains(text), "{err}");
+    }
 }

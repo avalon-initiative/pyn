@@ -5,6 +5,7 @@ use super::RepoService;
 use crate::error::{PynError, Result};
 use crate::object::ObjectStore;
 use crate::object::{Keying, ObjectReader};
+use crate::object_space::Area;
 use crate::store::{MetadataStore, UploadReservation};
 use crate::types::RepoId;
 use pyn_object::ObjectId;
@@ -54,6 +55,8 @@ impl RepoService {
         };
         let mut rollback = Rollback::new(
             self.meta.clone(),
+            self.repo.clone(),
+            Area::Content,
             self.objects.clone(),
             stored.created.clone(),
         );
@@ -141,6 +144,13 @@ impl RepoService {
             .await?
             .ok_or_else(|| PynError::ObjectMissing(id.to_string()))
     }
+
+    pub(super) async fn lfs_stored_size(&self, id: &ObjectId) -> Result<u64> {
+        self.lfs
+            .size(id)
+            .await?
+            .ok_or_else(|| PynError::ObjectMissing(id.to_string()))
+    }
 }
 
 /// Releases an upload's reservation when dropped, including when the upload future is cancelled.
@@ -183,6 +193,8 @@ impl Drop for ReservationGuard {
 /// Removes objects an upload newly created unless kept or recorded by a repository; also runs when cancelled.
 pub(super) struct Rollback {
     meta: Arc<dyn MetadataStore>,
+    repo: RepoId,
+    area: Area,
     objects: Arc<dyn ObjectStore>,
     created: Vec<ObjectId>,
 }
@@ -190,11 +202,15 @@ pub(super) struct Rollback {
 impl Rollback {
     pub(super) fn new(
         meta: Arc<dyn MetadataStore>,
+        repo: RepoId,
+        area: Area,
         objects: Arc<dyn ObjectStore>,
         created: Vec<ObjectId>,
     ) -> Self {
         Self {
             meta,
+            repo,
+            area,
             objects,
             created,
         }
@@ -205,31 +221,35 @@ impl Rollback {
     }
 
     async fn run(&mut self) {
-        remove_unrecorded(&self.meta, &self.objects, std::mem::take(&mut self.created)).await;
+        let created = std::mem::take(&mut self.created);
+        remove_unrecorded(&self.meta, &self.repo, self.area, &self.objects, created).await;
     }
 }
 
 impl Drop for Rollback {
     fn drop(&mut self) {
         let (meta, objects) = (self.meta.clone(), self.objects.clone());
+        let (repo, area) = (self.repo.clone(), self.area);
         let created = std::mem::take(&mut self.created);
         if created.is_empty() {
             return;
         }
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
-            rt.spawn(async move { remove_unrecorded(&meta, &objects, created).await });
+            rt.spawn(async move { remove_unrecorded(&meta, &repo, area, &objects, created).await });
         }
     }
 }
 
-/// Deletes each object no repository has recorded. A failed check leaves the object for garbage collection (#207).
+/// Deletes each object `repo` has not recorded in `area`. A failed check leaves the object for garbage collection (#207).
 pub(super) async fn remove_unrecorded(
     meta: &Arc<dyn MetadataStore>,
+    repo: &RepoId,
+    area: Area,
     objects: &Arc<dyn ObjectStore>,
     ids: Vec<ObjectId>,
 ) {
     for id in ids {
-        if matches!(meta.object_is_recorded(&id).await, Ok(false)) {
+        if matches!(meta.object_is_recorded(repo, area, &id).await, Ok(false)) {
             let _ = objects.delete(&id).await;
         }
     }

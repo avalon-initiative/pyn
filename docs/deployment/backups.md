@@ -10,7 +10,8 @@ Part of [Deployment](../deployment.md). Backing up and restoring a deployment, o
 
 ## Backups
 
-State is the PostgreSQL database plus the object store directory, and `PYN_SECRET_KEY`. Back up all three; the database
+State is the PostgreSQL database plus the object store directory (which holds its [layout marker](../concepts/storage.md#layout-marker) and
+one folder per owner and repository), and `PYN_SECRET_KEY`. Back up all three; the database
 alone is not enough, since file content lives only in the object store. Keep the `.env` file (or `/etc/pyn/pyn.env` on a
 native install) too, in a secret store: it holds the secret key and the database password, and `scripts/backup.sh` never
 copies it, on purpose, so it does not sit next to the dump. See [Recovery](recovery.md#recovery) for what each loss costs.
@@ -62,11 +63,18 @@ and its metadata in any PostgreSQL, Compose or external, is backed up with
 [`scripts/restore-bucket.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/restore-bucket.sh). Provisional:
 the commands they run are tested against an in-process S3 server, not yet against RustFS or Spaces.
 
+Objects are stored per owner and repository (`<owner>/<repo>/chunks/<hash>` and the other
+[keys](../concepts/storage.md#layout)), and the copy keeps that layout, so one repository's objects are one folder of it.
+The commands read and write only stores of this layout and refuse a flat store of an earlier release
+(`flat-layout store from an earlier release; use a new bucket or data directory`); a backup of such a store, a dump with
+its `objects` copy or an `objects.tar` from before this layout, cannot be restored into a server of this release. A restore
+target that is empty gets the marker; a target that already holds objects is refused as before.
+
 A backup directory holds one dump per run and one copy of the objects that every dump shares:
 
 ```text
 /srv/pyn-backups/
-  objects/                  the object copy, in the data directory layout (absent with --to-bucket)
+  objects/                  the object copy, in the data directory layout (absent with --to-bucket), with its own layout marker
   pyn-20260101T040000Z/
     db.dump                 pg_dump --format custom
     OBJECTS                 where this dump's objects went: "directory ../objects" or "bucket <name>"
@@ -141,8 +149,9 @@ pyn-server check-objects [--jobs N]
   never overwrites one that differs.
 - `check-objects` reads `PYN_DATABASE_URL` (and applies pending migrations, as a server start would) and lists every object
   the database names: revision content, recorded uploads, LFS objects, repository icons and account and organization
-  avatars. It checks that the store has each one and every chunk its manifest names, with `HEAD` and the manifest `GET`
-  only, without reading content. The summary on standard output is `checked: N objects, M chunks` and `missing: K`, followed
+  avatars. It checks that the store has each one in the repository's (or owner's) own prefix, and every chunk its manifest
+  names, with `HEAD` and the manifest `GET` only, without reading content. An object that only another repository holds
+  counts as missing. A missing object is listed as `<owner id>/<repository id> content <id>` (or `lfs`, or `<owner id> avatar <id>`). The summary on standard output is `checked: N objects, M chunks` and `missing: K`, followed
   by the first 20 missing ids; the exit status is 1 when anything is missing.
 - The copy commands print progress on standard error and `copied`, `skipped`, `vanished` (when any), `verified` (with
   `--verify`) and `failed` on standard output, exiting 1 when anything failed; a re-run continues where one stopped.

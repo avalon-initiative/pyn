@@ -57,7 +57,7 @@ fn world(limits: Limits, upload_cap: u64) -> World {
     );
     let repos = Repositories::new(
         meta,
-        Arc::new(pyn_core::ChunkedStore::new(Arc::new(
+        Arc::new(pyn_core::ChunkedBackend::new(Arc::new(
             MemoryObjectStore::new(),
         ))),
         audit,

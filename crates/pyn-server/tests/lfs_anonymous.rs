@@ -14,7 +14,7 @@ use pyn_core::memory::{
     MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore, MemoryObjectStore,
 };
 use pyn_core::{
-    AccessConfig, AccessMode, AccessService, AuthProvider, ChunkedStore, Credential, Identity,
+    AccessConfig, AccessMode, AccessService, AuthProvider, ChunkedBackend, Credential, Identity,
     RegistrationMode, Repositories, Rules, SystemClock, UserId, Visibility,
 };
 use pyn_proto as api;
@@ -64,7 +64,7 @@ async fn send(app: &Router, req: Request<Body>) -> Reply {
 
 async fn world(mode: AccessMode) -> World {
     let clock = Arc::new(SystemClock);
-    let objects = Arc::new(ChunkedStore::new(Arc::new(MemoryObjectStore::new())));
+    let objects = Arc::new(ChunkedBackend::new(Arc::new(MemoryObjectStore::new())));
     let audit = Arc::new(MemoryAuditStore::new());
     let meta = Arc::new(MemoryMetadataStore::new());
     let access = Arc::new(

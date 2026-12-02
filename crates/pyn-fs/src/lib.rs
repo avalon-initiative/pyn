@@ -1,16 +1,19 @@
-//! Content-addressed `ObjectStore` on the local filesystem. Compressible objects are stored zstd-compressed.
+//! Content-addressed object storage on the local filesystem, laid out by owner and repository (decision #1393).
+//! Compressible objects are stored zstd-compressed.
 
 mod zstd_blob;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use pyn_core::object::clamp_range;
 use pyn_core::{
-    KeyHasher, KeyPage, Keying, ObjectId, ObjectRead, ObjectReader, ObjectStore, PynError,
-    REPO_ALGORITHM, Result, Stored, StoredKey,
+    Area, KeyHasher, KeyPage, Keying, LAYOUT_MARKER, ObjectBackend, ObjectId, ObjectRead,
+    ObjectReader, ObjectStore, PynError, REPO_ALGORITHM, Result, Space, SpacePage, Stored,
+    StoredKey, StoredKind,
 };
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
@@ -19,10 +22,18 @@ const TEMP_PREFIX: &str = ".tmp-";
 /// Temp files older than this are left by a process that died mid-write.
 pub const STALE_TEMP_AGE: Duration = Duration::from_secs(3600);
 
-/// Objects live at `<root>/<first two hex chars>/<rest>`; writes go through a temp file and rename.
+/// The backend: each space's keys live at `<root>/<owner>/<repo>/<kind>/<first two hex chars>/<rest>` (avatars at
+/// `<root>/<owner>/avatars/...`); writes go through a temp file and a link.
 #[derive(Debug, Clone)]
 pub struct FsObjectStore {
     root: PathBuf,
+}
+
+/// The `ObjectStore` over one space of an `FsObjectStore`.
+#[derive(Debug, Clone)]
+pub struct FsSpaceStore {
+    root: PathBuf,
+    space: Space,
 }
 
 type Chunk = std::io::Result<bytes::Bytes>;
@@ -47,10 +58,6 @@ fn tokio_stream_from(
     mut rx: tokio::sync::mpsc::Receiver<Chunk>,
 ) -> impl futures_core::Stream<Item = Chunk> {
     futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx))
-}
-
-fn manifest_path(raw: &Path) -> PathBuf {
-    raw.with_added_extension("cm")
 }
 
 fn packed_path(raw: &Path) -> PathBuf {
@@ -108,6 +115,91 @@ async fn link_new(from: &Path, to: &Path) -> Result<bool> {
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
         Err(e) => Err(storage(e)),
     }
+}
+
+/// `<root>/<dir>/<first two chars of the name>/<rest>`: the name's shard directory keeps directories small.
+fn shard_path(root: &Path, at: &pyn_core::Location) -> PathBuf {
+    let (shard, rest) = at.name.split_at(2.min(at.name.len()));
+    root.join(&at.dir).join(shard).join(rest)
+}
+
+/// What `walk` found: file paths under the walked directory in name order, and the cursor to continue from.
+struct Walked {
+    paths: Vec<String>,
+    next: Option<String>,
+}
+
+/// Up to `limit` files under `dir` after the path `after` (relative, `/`-separated), in name order. A `.zst` suffix is
+/// dropped, dot names are skipped, and `top` limits the first level to the names it lists.
+fn walk(
+    dir: &Path,
+    after: Option<&str>,
+    limit: usize,
+    top: Option<&[&str]>,
+) -> std::io::Result<Walked> {
+    let after: Vec<&str> = after.map(|a| a.split('/').collect()).unwrap_or_default();
+    let mut paths = Vec::new();
+    walk_into(dir, "", &after, limit, top, &mut paths)?;
+    let next = (paths.len() >= limit)
+        .then(|| paths.last().cloned())
+        .flatten();
+    Ok(Walked { paths, next })
+}
+
+fn walk_into(
+    dir: &Path,
+    prefix: &str,
+    after: &[&str],
+    limit: usize,
+    top: Option<&[&str]>,
+    out: &mut Vec<String>,
+) -> std::io::Result<()> {
+    let mut names = std::collections::BTreeMap::new();
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || top.is_some_and(|t| !t.contains(&name.as_str())) {
+            continue;
+        }
+        let is_dir = entry.file_type()?.is_dir();
+        let name = match name.strip_suffix(".zst") {
+            Some(plain) if !is_dir => plain.to_string(),
+            _ => name,
+        };
+        names.insert(name, is_dir);
+    }
+    for (name, is_dir) in names {
+        if out.len() >= limit {
+            return Ok(());
+        }
+        let (skip, deeper) = match after.split_first() {
+            Some((first, _)) if name.as_str() < *first => (true, &[][..]),
+            Some((first, rest)) if name == *first => (!is_dir, rest),
+            _ => (false, &[][..]),
+        };
+        if skip {
+            continue;
+        }
+        let path = format!("{prefix}{name}");
+        if is_dir {
+            walk_into(
+                &dir.join(&name),
+                &format!("{path}/"),
+                deeper,
+                limit,
+                None,
+                out,
+            )?;
+        } else {
+            out.push(path);
+        }
+    }
+    Ok(())
 }
 
 impl FsObjectStore {
@@ -168,6 +260,48 @@ impl FsObjectStore {
         &self.root
     }
 
+    fn space_store(&self, space: &Space) -> FsSpaceStore {
+        FsSpaceStore {
+            root: self.root.clone(),
+            space: space.clone(),
+        }
+    }
+
+    /// Copies `key` between two spaces' paths through a temp file; an existing destination is left alone.
+    async fn copy_key(&self, src: &FsSpaceStore, dst: &FsSpaceStore, key: StoredKey) -> Result<()> {
+        let missing = || storage(format!("{} is not stored", key.name()));
+        let (Some(from), Some(to)) = (src.locate(key)?, dst.locate(key)?) else {
+            return Err(missing());
+        };
+        let pairs = match key.kind {
+            StoredKind::Object => vec![
+                (from.clone(), to.clone()),
+                (packed_path(&from), packed_path(&to)),
+            ],
+            StoredKind::Manifest => vec![(from, to)],
+        };
+        for (_, to) in &pairs {
+            if tokio::fs::try_exists(to).await.map_err(storage)? {
+                return Ok(());
+            }
+        }
+        for (from, to) in pairs {
+            if !tokio::fs::try_exists(&from).await.map_err(storage)? {
+                continue;
+            }
+            let tmp = TempPath::new(&self.root)?;
+            tokio::fs::copy(&from, &tmp.path).await.map_err(storage)?;
+            tokio::fs::create_dir_all(parent(&to)?)
+                .await
+                .map_err(storage)?;
+            link_new(&tmp.path, &to).await?;
+            return Ok(());
+        }
+        Err(missing())
+    }
+}
+
+impl FsSpaceStore {
     async fn write_temp(
         &self,
         reader: &mut ObjectReader,
@@ -235,18 +369,44 @@ impl FsObjectStore {
         link_new(&staged, &packed).await
     }
 
-    /// Only SHA-256 ids are stored; the hex form cannot escape the root.
+    /// Only SHA-256 ids are stored; the located path stays under the root.
     fn path_for(&self, hash: &ObjectId) -> Result<PathBuf> {
         let h = hash.to_hex();
         if hash.algorithm() != REPO_ALGORITHM {
             return Err(PynError::ObjectMissing(h));
         }
-        Ok(self.root.join(&h[..2]).join(&h[2..]))
+        self.locate(StoredKey::object(*hash))?
+            .ok_or(PynError::ObjectMissing(h))
+    }
+
+    /// The manifest's path; `None` in a space that keeps no manifests.
+    fn manifest_path(&self, key: &ObjectId) -> Result<Option<PathBuf>> {
+        if key.algorithm() != REPO_ALGORITHM {
+            return Err(PynError::ObjectMissing(key.to_hex()));
+        }
+        self.locate(StoredKey::manifest(*key))
+    }
+
+    /// The directory under the root to walk for this space's keys, and the first-level names that belong to it.
+    fn walk_target(&self) -> (String, Option<&'static [&'static str]>) {
+        let dir = self.space.root().trim_end_matches('/').to_string();
+        match &self.space {
+            Space::Repo(_, Area::Content) => (dir, Some(&["chunks", "manifests"])),
+            Space::Repo(_, Area::Lfs) => (dir, Some(&["lfs"])),
+            Space::Avatars(_) => (dir, None),
+        }
+    }
+
+    fn locate(&self, key: StoredKey) -> Result<Option<PathBuf>> {
+        Ok(self
+            .space
+            .locate(&key)
+            .map(|at| shard_path(&self.root, &at)))
     }
 }
 
 #[async_trait]
-impl ObjectStore for FsObjectStore {
+impl ObjectStore for FsSpaceStore {
     async fn put_stream(
         &self,
         reader: ObjectReader,
@@ -317,7 +477,9 @@ impl ObjectStore for FsObjectStore {
     }
 
     async fn put_manifest(&self, key: &ObjectId, bytes: Vec<u8>) -> Result<()> {
-        let dest = manifest_path(&self.path_for(key)?);
+        let dest = self
+            .manifest_path(key)?
+            .ok_or_else(|| storage("this space keeps no chunk manifests"))?;
         tokio::fs::create_dir_all(parent(&dest)?)
             .await
             .map_err(storage)?;
@@ -330,7 +492,10 @@ impl ObjectStore for FsObjectStore {
     }
 
     async fn get_manifest(&self, key: &ObjectId) -> Result<Option<Vec<u8>>> {
-        match tokio::fs::read(manifest_path(&self.path_for(key)?)).await {
+        let Some(path) = self.manifest_path(key)? else {
+            return Ok(None);
+        };
+        match tokio::fs::read(path).await {
             Ok(bytes) => Ok(Some(bytes)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(storage(e)),
@@ -340,7 +505,9 @@ impl ObjectStore for FsObjectStore {
     async fn delete(&self, hash: &ObjectId) -> Result<bool> {
         let path = self.path_for(hash)?;
         let mut removed = false;
-        for target in [path.clone(), packed_path(&path), manifest_path(&path)] {
+        let mut targets = vec![path.clone(), packed_path(&path)];
+        targets.extend(self.manifest_path(hash)?);
+        for target in targets {
             match tokio::fs::remove_file(target).await {
                 Ok(()) => removed = true,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -352,49 +519,34 @@ impl ObjectStore for FsObjectStore {
 
     async fn list_keys(&self, after: Option<&str>, limit: usize) -> Result<KeyPage> {
         let limit = limit.max(1);
-        let mut shards = Vec::new();
-        let mut top = tokio::fs::read_dir(&self.root).await.map_err(storage)?;
-        while let Some(entry) = top.next_entry().await.map_err(storage)? {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.len() == 2 && name.bytes().all(|b| b.is_ascii_hexdigit()) {
-                shards.push(name);
-            }
-        }
-        shards.sort();
-        let mut keys = Vec::new();
-        for shard in shards {
-            if after.is_some_and(|a| a.get(..2).is_some_and(|p| shard.as_str() < p)) {
-                continue;
-            }
-            let mut names = std::collections::BTreeSet::new();
-            let mut dir = tokio::fs::read_dir(self.root.join(&shard))
+        let (dir, top) = self.walk_target();
+        let after = after.map(str::to_owned);
+        let walked = {
+            let root = self.root.join(dir);
+            tokio::task::spawn_blocking(move || walk(&root, after.as_deref(), limit, top))
                 .await
-                .map_err(storage)?;
-            while let Some(entry) = dir.next_entry().await.map_err(storage)? {
-                let file = entry.file_name().to_string_lossy().into_owned();
-                let file = file.strip_suffix(".zst").unwrap_or(&file);
-                names.insert(format!("{shard}{file}"));
-            }
-            for key in names.iter().filter_map(|n| StoredKey::from_name(n)) {
-                if after.is_none_or(|a| key.name().as_str() > a) {
-                    keys.push(key);
-                }
-            }
-            if keys.len() >= limit {
-                break;
-            }
-        }
-        keys.sort_by_cached_key(StoredKey::name);
-        keys.truncate(limit);
-        let next = (keys.len() == limit)
-            .then(|| keys.last().map(StoredKey::name))
-            .flatten();
-        Ok(KeyPage { keys, next })
+                .map_err(storage)?
+                .map_err(storage)?
+        };
+        let root = self.space.root();
+        let keys = walked
+            .paths
+            .iter()
+            .filter_map(|rel| Space::parse(&format!("{root}{rel}")))
+            .filter(|(space, _)| *space == self.space)
+            .map(|(_, key)| key)
+            .collect();
+        Ok(KeyPage {
+            keys,
+            next: walked.next,
+        })
     }
 
     async fn exists(&self, hash: &ObjectId) -> Result<bool> {
         let path = self.path_for(hash)?;
-        for candidate in [path.clone(), packed_path(&path), manifest_path(&path)] {
+        let mut candidates = vec![path.clone(), packed_path(&path)];
+        candidates.extend(self.manifest_path(hash)?);
+        for candidate in candidates {
             if tokio::fs::try_exists(candidate).await.map_err(storage)? {
                 return Ok(true);
             }
@@ -418,5 +570,79 @@ impl ObjectStore for FsObjectStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(storage(e)),
         }
+    }
+}
+
+#[async_trait]
+impl ObjectBackend for FsObjectStore {
+    fn store(&self, space: &Space) -> Arc<dyn ObjectStore> {
+        Arc::new(self.space_store(space))
+    }
+
+    async fn list_all(&self, after: Option<&str>, limit: usize) -> Result<SpacePage> {
+        let limit = limit.max(1);
+        let after = after.map(str::to_owned);
+        let root = self.root.clone();
+        let walked =
+            tokio::task::spawn_blocking(move || walk(&root, after.as_deref(), limit, None))
+                .await
+                .map_err(storage)?
+                .map_err(storage)?;
+        Ok(SpacePage {
+            keys: walked
+                .paths
+                .iter()
+                .filter_map(|p| Space::parse(p))
+                .collect(),
+            next: walked.next,
+        })
+    }
+
+    async fn copy_keys(&self, from: &Space, to: &Space, keys: &[StoredKey]) -> Result<()> {
+        let (src, dst) = (self.space_store(from), self.space_store(to));
+        for key in keys {
+            self.copy_key(&src, &dst, *key).await?;
+        }
+        Ok(())
+    }
+
+    async fn delete_root(&self, space: &Space) -> Result<()> {
+        let dir = self.root.join(space.root().trim_end_matches('/'));
+        match tokio::fs::remove_dir_all(&dir).await {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(storage(e)),
+        }
+        if let Some(owner) = dir.parent() {
+            let _ = tokio::fs::remove_dir(owner).await;
+        }
+        Ok(())
+    }
+
+    async fn read_marker(&self) -> Result<Option<Vec<u8>>> {
+        match tokio::fs::read(self.root.join(LAYOUT_MARKER)).await {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(storage(e)),
+        }
+    }
+
+    async fn write_marker(&self, body: &[u8]) -> Result<()> {
+        let tmp = TempPath::new(&self.root)?;
+        let mut file = create_temp(&tmp.path).await?;
+        file.write_all(body).await.map_err(storage)?;
+        file.sync_all().await.map_err(storage)?;
+        drop(file);
+        link_new(&tmp.path, &self.root.join(LAYOUT_MARKER)).await?;
+        Ok(())
+    }
+
+    async fn holds_objects(&self) -> Result<bool> {
+        let root = self.root.clone();
+        let walked = tokio::task::spawn_blocking(move || walk(&root, None, 1, None))
+            .await
+            .map_err(storage)?
+            .map_err(storage)?;
+        Ok(!walked.paths.is_empty())
     }
 }

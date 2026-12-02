@@ -90,6 +90,7 @@ fn classify(method: &Method, path: &str) -> Class {
         (Some("push"), None | Some("packed")) if post => Class::CostlyWrite,
         (Some("merge"), None) if post => Class::CostlyWrite,
         (Some("pulls"), Some(_)) if post && third == Some("merge") => Class::CostlyWrite,
+        (Some("pulls"), Some(_)) if get && third == Some("diff") => Class::Expensive,
         (Some("fetch"), None | Some("packed")) if post => Class::Expensive,
         (Some("merge"), Some("preview")) if post => Class::Expensive,
         (
@@ -264,6 +265,8 @@ mod tests {
         assert!(at(Method::POST, "push") == Class::CostlyWrite);
         assert!(at(Method::POST, "pulls/7/merge") == Class::CostlyWrite);
         assert!(at(Method::POST, "pulls/7/comments") == Class::Plain);
+        assert!(at(Method::GET, "pulls/7/diff") == Class::Expensive);
+        assert!(at(Method::GET, "pulls/7/commits") == Class::Timed);
         assert!(at(Method::PUT, "info/lfs/objects/abc") == Class::Streaming);
         assert!(at(Method::GET, "info/lfs/objects/abc") == Class::Streaming);
         assert!(at(Method::PATCH, "info/lfs/objects/abc/tus") == Class::Streaming);

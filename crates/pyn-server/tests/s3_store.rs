@@ -322,3 +322,78 @@ async fn an_unreachable_store_turns_the_report_degraded_without_stopping_anythin
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
+
+const FLAT_REFUSAL: &str =
+    "flat-layout store from an earlier release; use a new bucket or data directory";
+
+#[tokio::test]
+async fn the_first_start_writes_the_layout_marker_and_a_restart_keeps_it() {
+    let s3 = Server::start();
+    let marker = s3.root.join(BUCKET).join(".pyn-layout");
+    drop(start(&s3_env(&s3)).await);
+    assert_eq!(std::fs::read(&marker).unwrap(), pyn_core::LAYOUT_BODY);
+    let stamp = std::fs::metadata(&marker).unwrap().modified().unwrap();
+    let again = start(&s3_env(&s3)).await;
+    assert_eq!(storage_of(&again).await.status, api::StorageStatus::Ok);
+    assert_eq!(
+        std::fs::metadata(&marker).unwrap().modified().unwrap(),
+        stamp,
+        "the marker is written once"
+    );
+}
+
+#[tokio::test]
+async fn two_copies_starting_at_once_on_one_bucket_both_come_up() {
+    let s3 = Server::start();
+    let env = s3_env(&s3);
+    let (a, b) = tokio::join!(start(&env), start(&env));
+    assert_eq!(storage_of(&a).await.status, api::StorageStatus::Ok);
+    assert_eq!(storage_of(&b).await.status, api::StorageStatus::Ok);
+    let marker = s3.root.join(BUCKET).join(".pyn-layout");
+    assert_eq!(std::fs::read(marker).unwrap(), pyn_core::LAYOUT_BODY);
+}
+
+#[test]
+fn a_bucket_with_flat_layout_objects_and_no_marker_stops_the_server() {
+    let s3 = Server::start();
+    let flat = s3.root.join(BUCKET).join("old/ab");
+    std::fs::create_dir_all(&flat).unwrap();
+    std::fs::write(flat.join("cdef"), b"flat").unwrap();
+    let env = with(s3_env(&s3), "PYN_S3_PREFIX", "old");
+    let err = refused(&env);
+    assert!(err.contains(FLAT_REFUSAL), "{err}");
+    assert!(
+        err.contains("PYN_S3_BUCKET"),
+        "the message names the setting: {err}"
+    );
+    assert!(!s3.root.join(BUCKET).join("old/.pyn-layout").exists());
+}
+
+#[test]
+fn a_data_directory_with_flat_layout_objects_and_no_marker_stops_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("ab")).unwrap();
+    std::fs::write(dir.path().join("ab/cdef"), b"flat").unwrap();
+    let env = [(
+        "PYN_DATA_DIR".to_string(),
+        dir.path().to_str().unwrap().to_string(),
+    )];
+    let err = refused(&env);
+    assert!(err.contains(FLAT_REFUSAL), "{err}");
+    assert!(err.contains("PYN_DATA_DIR"), "{err}");
+    assert!(!dir.path().join(".pyn-layout").exists());
+}
+
+#[tokio::test]
+async fn an_empty_data_directory_is_marked_on_first_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = [(
+        "PYN_DATA_DIR".to_string(),
+        dir.path().to_str().unwrap().to_string(),
+    )];
+    drop(start(&env).await);
+    assert_eq!(
+        std::fs::read(dir.path().join(".pyn-layout")).unwrap(),
+        pyn_core::LAYOUT_BODY
+    );
+}

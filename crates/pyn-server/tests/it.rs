@@ -30,6 +30,7 @@ mod announcements;
 mod api;
 mod archive;
 mod backup_objects;
+mod bootstrap;
 mod cert_check;
 mod check_config;
 mod credential_kinds;

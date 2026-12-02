@@ -54,7 +54,7 @@ be recorded, leaves no stored bytes behind, apart from bytes that were already s
 user and for the server process. An upload past either is refused with `429 uploads_busy` and a `Retry-After` of 5
 seconds before its body is read. Both must be at least 1, and an invalid value stops the server at start. The counts
 are per process on purpose: they protect one copy's memory, so with several copies each enforces its own and the total
-is the cap times the copies ([scale-out](scale-out.md)). Resumable (LFS) uploads are counted per owner in the database.
+is the cap times the copies ([scale-out](scale-out.md)). A push, JSON or packed, counts as an upload from before its body is read until it is answered. Resumable (LFS) uploads are counted per owner in the database.
 
 ## Where a limit comes from
 
@@ -141,7 +141,7 @@ Each request is bounded in the work it may do, so one request cannot hold the se
 | --- | --- | --- |
 | time for a read route to answer (including fetch and the previews; a packed fetch until its streamed answer starts) | 60 s, `0` is no limit | `PYN_REQUEST_TIMEOUT_SECS` |
 | time an upload body may send nothing (object, chunk, assemble, push, packed push, packed objects) | 30 s, `0` is no limit | `PYN_BODY_IDLE_TIMEOUT_SECS` |
-| fetch (packed or not), history, verify, snapshot, summary, compare, diff, merge-preview and archive requests, and the database and merge work of pushes (packed or not), merges and pull-request merges, at once (an archive until its first byte) | four per CPU | `PYN_MAX_CONCURRENT_EXPENSIVE` |
+| fetch (packed or not), history, verify, snapshot, summary, compare, diff, pull-request diff, merge-preview and archive requests, and the database and merge work of pushes (packed or not), merges and pull-request merges, at once (an archive until its first byte) | four per CPU | `PYN_MAX_CONCURRENT_EXPENSIVE` |
 | lock-event long-polls waiting at once, and per client address (they share one database read every 500 ms while any wait) | 1,000 and 20 | `PYN_MAX_LOCK_WAITERS`, `PYN_MAX_LOCK_WAITERS_PER_CLIENT` |
 | files and content bytes in one downloaded archive | 100,000 and 2 GiB | `PYN_ARCHIVE_MAX_FILES`, `PYN_ARCHIVE_MAX_BYTES` |
 | archive downloads started per account, or per client address when signed out | 10 a minute | `PYN_RATE_ARCHIVE_CALLER` |
@@ -155,7 +155,7 @@ Each request is bounded in the work it may do, so one request cannot hold the se
 
 A late answer is `503 request_timeout` and a request that cannot get a slot in time is `503 server_busy`; both carry
 `Retry-After`. Writes (a push, merge or pull-request merge takes its slot only after the caller is authenticated and the body is read, so an upload that is slow or stalled never holds one; it waits for a slot like a read but, once running, has no overall time limit), the streamed object routes and an archive once it starts sending have no overall time limit. A value that is not a whole number, or a
-concurrency of 0, stops the server at start. They are read at start.
+concurrency of 0, stops the server at start. They are read at start. The line comparison of a diff stops within a step once its request has ended (a timeout or a closed connection), so abandoned work does not keep a thread busy.
 
 A fetch examines commits from the cursor onward and refuses a walk past its bound with `400 invalid_request`. A repository
 history request that examines its bound without filling a page returns what it found with a `next_cursor`, which may arrive
