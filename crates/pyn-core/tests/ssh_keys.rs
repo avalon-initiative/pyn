@@ -201,6 +201,28 @@ async fn other_peoples_keys_are_only_for_administrators() {
 }
 
 #[tokio::test]
+async fn repository_managers_never_reach_account_keys() {
+    let (w, root, alice) = world().await;
+    let key = w.svc.add_ssh_key(&alice, None, ED1).await.unwrap();
+    let bob = w
+        .svc
+        .add_user(&root, &w.repo, "bob", "another long password", Role::Admin)
+        .await
+        .unwrap();
+    let bob = session(bob.as_str());
+    let a = UserId::new("alice");
+    assert!(matches!(
+        w.svc.list_ssh_keys(&bob, &a).await,
+        Err(PynError::Forbidden(_))
+    ));
+    assert!(matches!(
+        w.svc.delete_ssh_key(&bob, &a, &key.id).await,
+        Err(PynError::Forbidden(_))
+    ));
+    assert_eq!(w.svc.list_ssh_keys(&alice, &a).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn a_key_authenticates_as_its_owner_with_their_current_role() {
     let (w, root, alice) = world().await;
     w.svc.add_ssh_key(&alice, None, ED1).await.unwrap();
