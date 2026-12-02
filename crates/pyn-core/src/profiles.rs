@@ -9,6 +9,7 @@ use crate::access::{AccountRecord, Identity, OrgRole, Role};
 use crate::access_service::AccessService;
 use crate::error::{PynError, Result};
 use crate::object::ObjectStore;
+use crate::object_space::{ObjectBackend, Space};
 use crate::profile::{Avatar, OrgProfile, Profile, check_image};
 use crate::repo::RepoRecord;
 use crate::repositories::Repositories;
@@ -39,7 +40,7 @@ fn is_owner(viewer: Option<&Identity>, user: &UserId) -> bool {
 pub struct Profiles<'a> {
     pub access: &'a AccessService,
     pub repos: &'a Repositories,
-    pub objects: &'a Arc<dyn ObjectStore>,
+    pub objects: &'a Arc<dyn ObjectBackend>,
 }
 
 impl Profiles<'_> {
@@ -103,11 +104,12 @@ impl Profiles<'_> {
             .await
     }
 
-    /// Stores the avatar bytes under their SHA-256 and makes them the actor's avatar. Replaced bytes stay in the
-    /// store: it is shared and content-addressed, so another record may use the same object.
+    /// Stores the avatar bytes under their SHA-256 in the actor's avatar space and makes them the actor's avatar.
+    /// Replaced bytes stay there: the space is content-addressed, so the same bytes may be a record's avatar too.
     pub async fn set_avatar(&self, actor: &Identity, bytes: Vec<u8>) -> Result<Profile> {
         actor.require_account_grant(crate::access::needs::ACCOUNT_PROFILE_WRITE)?;
-        let avatar = self.store_avatar(bytes).await?;
+        let owner = self.access.account_id(&actor.user).await?;
+        let avatar = self.store_avatar(&owner, bytes).await?;
         self.access.update_avatar(actor, Some(avatar)).await
     }
 
@@ -127,16 +129,23 @@ impl Profiles<'_> {
             profile.public_view()
         };
         let avatar = profile.avatar.ok_or_else(none)?;
-        let bytes = self.avatar_bytes(&avatar).await?.ok_or_else(none)?;
+        let bytes = self
+            .avatar_bytes(&account.id, &avatar)
+            .await?
+            .ok_or_else(none)?;
         Ok((avatar, bytes))
     }
 
-    async fn avatar_bytes(&self, avatar: &Avatar) -> Result<Option<Vec<u8>>> {
-        image_bytes(self.objects.as_ref(), avatar).await
+    fn avatar_store(&self, owner: &AccountId) -> Arc<dyn ObjectStore> {
+        self.objects.store(&Space::Avatars(owner.clone()))
     }
 
-    async fn store_avatar(&self, bytes: Vec<u8>) -> Result<Avatar> {
-        store_image(self.objects.as_ref(), bytes, "avatar").await
+    async fn avatar_bytes(&self, owner: &AccountId, avatar: &Avatar) -> Result<Option<Vec<u8>>> {
+        image_bytes(self.avatar_store(owner).as_ref(), avatar).await
+    }
+
+    async fn store_avatar(&self, owner: &AccountId, bytes: Vec<u8>) -> Result<Avatar> {
+        store_image(self.avatar_store(owner).as_ref(), bytes, "avatar").await
     }
 
     /// The organization's description and avatar record.
@@ -153,7 +162,8 @@ impl Profiles<'_> {
     ) -> Result<OrgProfile> {
         let org = UserId::new(org);
         self.access.require_org_edit(actor, &org).await?;
-        let avatar = self.store_avatar(bytes).await?;
+        let owner = self.access.account_id(&org).await?;
+        let avatar = self.store_avatar(&owner, bytes).await?;
         self.access
             .update_org_avatar(actor, &org, Some(avatar))
             .await
@@ -175,7 +185,8 @@ impl Profiles<'_> {
             .await?
             .avatar
             .ok_or_else(none)?;
-        let bytes = self.avatar_bytes(&avatar).await?.ok_or_else(none)?;
+        let owner = self.access.account_id(&org).await?;
+        let bytes = self.avatar_bytes(&owner, &avatar).await?.ok_or_else(none)?;
         Ok((avatar, bytes))
     }
 }

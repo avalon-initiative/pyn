@@ -213,13 +213,16 @@ impl PgMetadataStore {
 
     pub(crate) async fn tus_take_expired_rows(
         &self,
+        repo: Option<&RepoId>,
         now: DateTime<Utc>,
     ) -> Result<Vec<TusSession>> {
         let rows = sqlx::query(AssertSqlSafe(format!(
             "DELETE FROM tus_sessions WHERE expires_at <= $1 AND (busy_until IS NULL OR busy_until <= $1)
+               AND ($2::text IS NULL OR repo = $2)
              RETURNING {COLUMNS}"
         )))
         .bind(now)
+        .bind(repo.map(RepoId::as_str))
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;

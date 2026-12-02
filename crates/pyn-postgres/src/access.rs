@@ -1201,16 +1201,26 @@ impl AccessStore for PgMetadataStore {
         self.put_org_avatar(org, avatar, now).await
     }
 
-    fn avatar_objects(&self) -> futures_util::stream::BoxStream<'_, Result<pyn_core::ObjectId>> {
+    fn avatar_objects(
+        &self,
+    ) -> futures_util::stream::BoxStream<'_, Result<(pyn_core::AccountId, pyn_core::ObjectId)>>
+    {
         use futures_util::TryStreamExt as _;
         Box::pin(
-            sqlx::query_scalar::<_, String>(
-                "SELECT avatar_content FROM account_profiles WHERE avatar_content IS NOT NULL
-                 UNION SELECT avatar_content FROM org_profiles WHERE avatar_content IS NOT NULL",
+            sqlx::query_as::<_, (String, String)>(
+                "SELECT u.account_id, p.avatar_content FROM account_profiles p
+                   JOIN users u ON u.id = p.user_id WHERE p.avatar_content IS NOT NULL
+                 UNION SELECT u.account_id, p.avatar_content FROM org_profiles p
+                   JOIN users u ON u.id = p.org_id WHERE p.avatar_content IS NOT NULL",
             )
             .fetch(&self.pool)
             .map_err(db)
-            .and_then(|hex| futures_util::future::ready(crate::object_id(&hex, "an avatar"))),
+            .and_then(|(account, hex)| {
+                futures_util::future::ready(
+                    crate::object_id(&hex, "an avatar")
+                        .map(|id| (pyn_core::AccountId::new(account), id)),
+                )
+            }),
         )
     }
 

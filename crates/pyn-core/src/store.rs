@@ -12,6 +12,7 @@ use crate::history::{HistoryBy, HistoryCursor, HistoryScan};
 use crate::limit_events::LockEventBuilder;
 use crate::limits::{RepoBreakdown, RepoUsage, StorageCap, Usage};
 use crate::merge::{MergeWrite, MergeWritten};
+use crate::object_space::Area;
 use crate::repo::{ForkCopy, ForkLimits, RepoRecord, RepoUpdate};
 use crate::tag::Tag;
 use crate::tree::HeadCounts;
@@ -58,6 +59,15 @@ pub fn renewed_expiry(
 /// A hold on part of a repository's unreferenced-upload budget while an upload streams in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UploadReservation(pub i64);
+
+/// An object repository metadata names, with where it is kept.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Referenced {
+    pub repo: RepoId,
+    pub owner: UserId,
+    pub area: Area,
+    pub id: ObjectId,
+}
 
 /// Persistence for the repository registry, locks and revisions. Each method is one atomic check-and-write; policy lives in
 /// `RepoService`. A lock with `expires_at <= now` counts as absent.
@@ -633,8 +643,12 @@ pub trait MetadataStore: Send + Sync {
         now: DateTime<Utc>,
     ) -> Result<TusCancel>;
 
-    /// Removes and returns every session that expired at `now` and that no append holds.
-    async fn tus_take_expired(&self, now: DateTime<Utc>) -> Result<Vec<TusSession>>;
+    /// Removes and returns every session that expired at `now` and that no append holds; only `repo`'s when given.
+    async fn tus_take_expired(
+        &self,
+        repo: Option<&RepoId>,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<TusSession>>;
 
     /// Bytes stored by the open uploads of `repo`.
     async fn tus_held_bytes(&self, repo: &RepoId) -> Result<u64>;
@@ -642,12 +656,12 @@ pub trait MetadataStore: Send + Sync {
     /// Bytes stored by the open uploads of every repository `owner` owns.
     async fn tus_held_bytes_by_owner(&self, owner: &UserId) -> Result<u64>;
 
-    /// Whether any repository, this one included, has recorded the object `id`.
-    async fn object_is_recorded(&self, id: &ObjectId) -> Result<bool>;
+    /// Whether `repo` has recorded the object `id` in `area`: an upload for content, an LFS object for LFS.
+    async fn object_is_recorded(&self, repo: &RepoId, area: Area, id: &ObjectId) -> Result<bool>;
 
-    /// Every object id repository metadata names (revision content, recorded uploads, LFS objects, repository
-    /// icons), each once and in no promised order.
-    fn referenced_objects(&self) -> BoxStream<'_, Result<ObjectId>>;
+    /// Every object repository metadata names (revision content, recorded uploads, LFS objects, repository
+    /// icons) with its repository, owner and area, each once and in no promised order; only `repo`'s when given.
+    fn referenced_objects(&self, repo: Option<&RepoId>) -> BoxStream<'_, Result<Referenced>>;
 
     /// Like `record_upload` for the object assembled from `chunks`, which must all be known to `repo` (else
     /// `ObjectMissing`); the chunks stop counting as unreferenced uploads.

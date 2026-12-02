@@ -9,11 +9,12 @@ use chrono::Utc;
 use super::push::{Files, build, objects, set};
 use super::{RULES, Store, blob, harness, harness_on, other_repo, path, who};
 use crate::AuditStore as _;
+use crate::ObjectBackend as _;
 use crate::memory::MemoryObjectStore;
 use crate::merge::{FastForward, MergeRequest, Resolution};
 use crate::{
-    ChunkedStore, FileMode, Keying, MetadataStore, ObjectId, ObjectStore, PynError, RepoId,
-    RepoPath, RepoRecord, RepoService, RepoUpdate, RevisionId, Rules, ServiceConfig, UserId,
+    Area, FileMode, Keying, MetadataStore, ObjectId, PynError, RepoId, RepoPath, RepoRecord,
+    RepoService, RepoUpdate, RevisionId, Rules, ServiceConfig, UserId,
 };
 
 async fn chunk(svc: &RepoService, bytes: &'static [u8]) -> crate::Result<ObjectId> {
@@ -174,8 +175,9 @@ pub async fn a_merge_resolution_needs_content_the_repository_knows(store: Store)
 }
 
 pub async fn assembling_needs_chunks_the_repository_uploaded(store: Store) {
-    let shared: Arc<dyn ObjectStore> =
-        Arc::new(ChunkedStore::new(Arc::new(MemoryObjectStore::new())));
+    let shared: Arc<dyn crate::ObjectBackend> = Arc::new(crate::ChunkedBackend::new(Arc::new(
+        MemoryObjectStore::new(),
+    )));
     let make = |repo: &str| {
         let h = harness(store.clone());
         RepoService::new(
@@ -354,7 +356,7 @@ pub async fn a_rejected_upload_removes_only_the_bytes_it_wrote(store: Store) {
         hasher.update(b"fresh").unwrap();
         hasher.finish().unwrap()
     };
-    assert!(!h.objects.exists(&key).await.unwrap());
+    assert!(!h.content_of("rejected").exists(&key).await.unwrap());
 
     let kept = svc
         .upload(reader(b"fresh"), Keying::Raw, None, 5)
@@ -364,82 +366,21 @@ pub async fn a_rejected_upload_removes_only_the_bytes_it_wrote(store: Store) {
     svc.upload(reader(b"fresh"), Keying::Raw, None, 3)
         .await
         .unwrap_err();
-    assert!(h.objects.exists(&key).await.unwrap());
+    assert!(h.content_of("rejected").exists(&key).await.unwrap());
     assert!(svc.missing_objects(&[key]).await.unwrap().is_empty());
 }
 
-/// Runs `then` once after the first `put_stream_tracked`, standing in for another repository winning the race.
-struct RacingStore {
-    inner: Arc<MemoryObjectStore>,
-    then: tokio::sync::Mutex<Option<Arc<RepoService>>>,
-}
-
-#[async_trait::async_trait]
-impl ObjectStore for RacingStore {
-    async fn put_stream(
-        &self,
-        reader: crate::ObjectReader,
-        keying: Keying,
-        max: Option<u64>,
-    ) -> crate::Result<ObjectId> {
-        self.inner.put_stream(reader, keying, max).await
-    }
-
-    async fn put_stream_tracked(
-        &self,
-        reader: crate::ObjectReader,
-        keying: Keying,
-        max: Option<u64>,
-    ) -> crate::Result<crate::Stored> {
-        let stored = self.inner.put_stream_tracked(reader, keying, max).await?;
-        if let Some(other) = self.then.lock().await.take() {
-            other.upload_blob(b"racing bytes".to_vec()).await?;
-        }
-        Ok(stored)
-    }
-
-    async fn read(
-        &self,
-        hash: &ObjectId,
-        range: Option<std::ops::Range<u64>>,
-    ) -> crate::Result<Option<crate::ObjectRead>> {
-        self.inner.read(hash, range).await
-    }
-
-    async fn exists(&self, hash: &ObjectId) -> crate::Result<bool> {
-        self.inner.exists(hash).await
-    }
-
-    async fn size(&self, hash: &ObjectId) -> crate::Result<Option<u64>> {
-        self.inner.size(hash).await
-    }
-
-    async fn delete(&self, hash: &ObjectId) -> crate::Result<bool> {
-        self.inner.delete(hash).await
-    }
-}
-
-pub async fn a_failed_upload_keeps_an_object_another_repository_recorded(store: Store) {
+pub async fn a_failed_upload_removes_what_it_wrote_and_leaves_another_repositorys_copy(
+    store: Store,
+) {
     let h = harness(store.clone());
     let other = other_repo(&h);
-    let racing = Arc::new(RacingStore {
-        inner: h.objects.clone(),
-        then: tokio::sync::Mutex::new(Some(other.svc.clone())),
-    });
-    let failing = RepoService::new(
-        RepoId::new("failing"),
-        Rules::from_toml(RULES).unwrap(),
-        store.clone(),
-        racing,
-        h.audit.clone(),
-        crate::RepoServiceContext {
-            owner: crate::UserId::new("owner"),
-            owner_id: crate::AccountId::new("uowner"),
-            clock: h.clock.clone(),
-            limit_events: Arc::new(crate::MemoryLimitEvents::new()),
-        },
-        ServiceConfig::default(),
-    );
+    let id = other
+        .svc
+        .upload_blob(b"racing bytes".to_vec())
+        .await
+        .unwrap();
+    let failing = capped_service(&h, &store, "failing", 1 << 20);
 
     let err = failing
         .upload(
@@ -451,27 +392,24 @@ pub async fn a_failed_upload_keeps_an_object_another_repository_recorded(store: 
         .await
         .unwrap_err();
     assert!(matches!(err, PynError::LengthMismatch { .. }), "{err}");
-
-    let id = pyn_object::hash_object(
-        pyn_object::Algorithm::Sha256,
-        pyn_object::Kind::Blob,
-        b"racing bytes",
-    )
-    .unwrap();
-    assert!(h.objects.exists(&id).await.unwrap());
+    assert!(other.content().exists(&id).await.unwrap());
     assert!(other.svc.missing_objects(&[id]).await.unwrap().is_empty());
-    other
-        .svc
-        .checkin(&who("alice"), &path("Source/a.cpp"), id, None, "x".into())
-        .await
-        .unwrap();
-    assert!(other.svc.read_blob(&id, None).await.is_ok());
+    let own = h.objects.store(&crate::Space::repo(
+        &crate::RepoScope::new(crate::AccountId::new("uowner"), RepoId::new("failing")),
+        crate::Area::Content,
+    ));
+    assert!(!own.exists(&id).await.unwrap());
+    assert_eq!(failing.missing_objects(&[id]).await.unwrap(), vec![id]);
 }
 
 pub async fn every_referenced_object_is_listed_once(store: Store) {
     use futures_util::TryStreamExt as _;
     use sha2::{Digest, Sha256};
     let h = harness(store.clone());
+    store
+        .create_repo(super::repo_record("game", "alice", "game"))
+        .await
+        .unwrap();
     let map = path("Content/Dungeon.umap");
     h.svc
         .checkout(&map, &super::user("alice"), None)
@@ -515,32 +453,83 @@ pub async fn every_referenced_object_is_listed_once(store: Store) {
         .await
         .unwrap();
 
-    let listed: Vec<ObjectId> = store.referenced_objects().try_collect().await.unwrap();
-    let unique: std::collections::HashSet<ObjectId> = listed.iter().copied().collect();
-    assert_eq!(unique.len(), listed.len(), "each id once: {listed:?}");
-    let expected: std::collections::HashSet<ObjectId> =
-        [checked_in, pending, lfs.object, icon.content]
-            .into_iter()
-            .collect();
-    assert_eq!(unique, expected);
+    let listed: Vec<crate::Referenced> =
+        store.referenced_objects(None).try_collect().await.unwrap();
+    let unique: std::collections::HashSet<_> = listed.iter().cloned().collect();
+    assert_eq!(unique.len(), listed.len(), "each object once: {listed:?}");
+    let seen: std::collections::HashSet<(String, Area, ObjectId)> = unique
+        .iter()
+        .map(|r| (r.owner.to_string(), r.area, r.id))
+        .collect();
+    let expected: std::collections::HashSet<(String, Area, ObjectId)> = [
+        ("alice".to_string(), Area::Content, checked_in),
+        ("alice".to_string(), Area::Content, pending),
+        ("alice".to_string(), Area::Lfs, lfs.object),
+        ("alice".to_string(), Area::Content, icon.content),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(seen, expected);
+    let by_repo: std::collections::HashSet<_> = listed.iter().map(|r| r.repo.clone()).collect();
+    assert!(by_repo.contains(&art.id) && by_repo.len() == 2);
+    let only_art: Vec<crate::Referenced> = store
+        .referenced_objects(Some(&art.id))
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!(only_art.len(), 1);
+    assert_eq!(only_art[0].id, icon.content);
+    let only_game: std::collections::HashSet<_> = store
+        .referenced_objects(Some(&RepoId::new("game")))
+        .try_collect::<Vec<_>>()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.area, r.id))
+        .collect();
+    let want: std::collections::HashSet<_> = [
+        (Area::Content, checked_in),
+        (Area::Content, pending),
+        (Area::Lfs, lfs.object),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(only_game, want, "one repository among several");
 }
 
-pub async fn an_object_is_reported_referenced_once_any_repository_recorded_it(store: Store) {
+pub async fn an_object_is_recorded_only_for_the_repository_and_area_that_recorded_it(store: Store) {
     let id = ObjectId::from_hex(pyn_object::Algorithm::Sha256, &"11".repeat(32)).unwrap();
-    assert!(!store.object_is_recorded(&id).await.unwrap());
+    let (here, elsewhere) = (RepoId::new("here"), RepoId::new("elsewhere"));
+    assert!(
+        !store
+            .object_is_recorded(&elsewhere, Area::Content, &id)
+            .await
+            .unwrap()
+    );
     // No reservation backs this synthetic record; 0 is never a live reservation id (both stores
     // number them from 1), so consuming it removes nothing.
     store
-        .record_upload(
-            &RepoId::new("elsewhere"),
-            &id,
-            1,
-            100,
-            crate::UploadReservation(0),
-        )
+        .record_upload(&elsewhere, &id, 1, 100, crate::UploadReservation(0))
         .await
         .unwrap();
-    assert!(store.object_is_recorded(&id).await.unwrap());
+    assert!(
+        store
+            .object_is_recorded(&elsewhere, Area::Content, &id)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .object_is_recorded(&elsewhere, Area::Lfs, &id)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .object_is_recorded(&here, Area::Content, &id)
+            .await
+            .unwrap()
+    );
 }
 
 pub async fn a_policy_file_over_the_size_bound_is_refused(store: Store) {
@@ -1177,9 +1166,10 @@ impl MetadataStore for BudgetGateStore {
 
     async fn tus_take_expired(
         &self,
+        repo: Option<&RepoId>,
         now: chrono::DateTime<Utc>,
     ) -> crate::Result<Vec<crate::TusSession>> {
-        self.inner.tus_take_expired(now).await
+        self.inner.tus_take_expired(repo, now).await
     }
 
     async fn tus_held_bytes(&self, repo: &RepoId) -> crate::Result<u64> {
@@ -1190,12 +1180,20 @@ impl MetadataStore for BudgetGateStore {
         self.inner.tus_held_bytes_by_owner(owner).await
     }
 
-    async fn object_is_recorded(&self, id: &ObjectId) -> crate::Result<bool> {
-        self.inner.object_is_recorded(id).await
+    async fn object_is_recorded(
+        &self,
+        repo: &RepoId,
+        area: crate::Area,
+        id: &ObjectId,
+    ) -> crate::Result<bool> {
+        self.inner.object_is_recorded(repo, area, id).await
     }
 
-    fn referenced_objects(&self) -> futures_util::stream::BoxStream<'_, crate::Result<ObjectId>> {
-        self.inner.referenced_objects()
+    fn referenced_objects(
+        &self,
+        repo: Option<&RepoId>,
+    ) -> futures_util::stream::BoxStream<'_, crate::Result<crate::Referenced>> {
+        self.inner.referenced_objects(repo)
     }
 
     async fn unknown_objects(
