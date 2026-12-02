@@ -439,6 +439,7 @@ impl PgMetadataStore {
             "UPDATE announcements SET created_by = $2 WHERE created_by = $1",
             "UPDATE org_invitations SET invited_by = $2 WHERE invited_by = $1",
             "UPDATE webhook_subscriptions SET created_by = $2 WHERE created_by = $1",
+            "UPDATE tokens SET owner = $2 WHERE owner = $1",
         ] {
             sqlx::query(sql)
                 .bind(user.as_str())
@@ -532,6 +533,20 @@ impl PgMetadataStore {
         for sql in [
             "UPDATE locks SET owner = $2 WHERE owner = $1",
             "UPDATE branches SET created_by = $2 WHERE created_by = $1",
+            "UPDATE pull_requests SET author = $2 WHERE author = $1",
+            "UPDATE pull_requests SET merged_by = $2 WHERE merged_by = $1",
+            "UPDATE pull_events SET actor = $2 WHERE actor = $1",
+            "UPDATE pull_events SET subject = $2 WHERE subject = $1",
+            "UPDATE pull_reviews SET reviewer = $2 WHERE reviewer = $1",
+            "UPDATE pull_reviews SET dismissed_by = $2 WHERE dismissed_by = $1",
+            "UPDATE pull_threads SET author = $2 WHERE author = $1",
+            "UPDATE pull_threads SET resolved_by = $2 WHERE resolved_by = $1",
+            "UPDATE pull_thread_comments SET author = $2 WHERE author = $1",
+            // A leftover request under the new name would collide with the one moving to it.
+            "DELETE FROM pull_review_requests n USING pull_review_requests o
+              WHERE o.reviewer = $1 AND n.reviewer = $2 AND n.repo = o.repo AND n.number = o.number",
+            "UPDATE pull_review_requests SET reviewer = $2 WHERE reviewer = $1",
+            "UPDATE pull_review_requests SET requested_by = $2 WHERE requested_by = $1",
         ] {
             sqlx::query(sql)
                 .bind(old.as_str())

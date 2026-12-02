@@ -2563,6 +2563,9 @@ impl MetadataStore for MemoryMetadataStore {
                 branch.created_by = new.clone();
             }
         }
+        for data in st.pulls.values_mut() {
+            data.rename_user(old, new);
+        }
         moved.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(moved)
     }

@@ -19,6 +19,22 @@ pub(super) struct ReviewData {
 }
 
 impl ReviewData {
+    pub(super) fn rename_user(&mut self, swap: &impl Fn(&mut UserId)) {
+        for r in &mut self.reviews {
+            swap(&mut r.reviewer);
+            r.dismissed.iter_mut().for_each(|d| swap(&mut d.by));
+        }
+        for t in &mut self.threads {
+            swap(&mut t.author);
+            t.resolved.iter_mut().for_each(|(by, _)| swap(by));
+            t.comments.iter_mut().for_each(|c| swap(&mut c.author));
+        }
+        for (_, request) in &mut self.requests {
+            swap(&mut request.reviewer);
+            swap(&mut request.requested_by);
+        }
+    }
+
     /// The review state a write's guard compares: the rule, and pull request `pull`'s review counts.
     pub(super) fn stamp(&self, pull: Option<u64>) -> crate::enforce::ReviewStamp {
         crate::enforce::ReviewStamp {

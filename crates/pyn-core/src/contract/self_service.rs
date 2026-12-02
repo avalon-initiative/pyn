@@ -289,6 +289,7 @@ pub async fn a_rename_moves_what_names_the_account_and_refuses_a_taken_name(stor
         .unwrap()
         .unwrap();
     assert_eq!(tok.user, user("alicia"), "a token follows the account");
+    assert_eq!(tok.owner, user("alicia"), "and so does its own namespace");
     assert_eq!(
         store.account_emails(&user("alicia")).await.unwrap().len(),
         2
