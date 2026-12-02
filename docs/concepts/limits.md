@@ -120,12 +120,13 @@ Fixed bounds apply to what a request may carry, and a request over one is `400 i
 | paths in one changeset | 10000 |
 | commits in one push | 10000 |
 | file changes (added, changed or removed paths) in one pushed commit | 10000 |
+| merge commits in one push | 50 |
 | file changes across all the commits of one push | 50000 |
 | entries in one tree a push brings or a check-in builds (one folder) | 100000; a push over it is refused with `push_invalid`, a check-in with `invalid_request` |
 | invitation lifetime | 1 to 8760 hours |
 | path | 4096 bytes, 255 per segment, see [the path rules](pyn-toml.md#path-rules-for-new-writes) |
 
-A push over either file-change bound is refused whole with `413 push_too_large`: the diff stops at the first change past
+A push over either file-change bound, or over the merge-commit bound, is refused whole with `413 push_too_large`: the diff stops at the first change past
 the bound, and nothing is stored. The client pushes the commits in smaller batches.
 
 Lowering a limit below current use never deletes anything: existing repositories, members and content stay, and only
@@ -140,7 +141,7 @@ Each request is bounded in the work it may do, so one request cannot hold the se
 | --- | --- | --- |
 | time for a read route to answer (including fetch and the previews; a packed fetch until its streamed answer starts) | 60 s, `0` is no limit | `PYN_REQUEST_TIMEOUT_SECS` |
 | time an upload body may send nothing (object, chunk, assemble, push, packed push, packed objects) | 30 s, `0` is no limit | `PYN_BODY_IDLE_TIMEOUT_SECS` |
-| fetch (packed or not), history, verify, snapshot, summary, compare, diff, merge-preview and archive requests at once (an archive until its first byte) | four per CPU | `PYN_MAX_CONCURRENT_EXPENSIVE` |
+| fetch (packed or not), history, verify, snapshot, summary, compare, diff, merge-preview and archive requests, and pushes (packed or not), merges and pull-request merges, at once (an archive until its first byte) | four per CPU | `PYN_MAX_CONCURRENT_EXPENSIVE` |
 | files and content bytes in one downloaded archive | 100,000 and 2 GiB | `PYN_ARCHIVE_MAX_FILES`, `PYN_ARCHIVE_MAX_BYTES` |
 | archive downloads started per account, or per client address when signed out | 10 a minute | `PYN_RATE_ARCHIVE_CALLER` |
 | commits one fetch request examines | 1,000,000 | fixed |
@@ -152,7 +153,7 @@ Each request is bounded in the work it may do, so one request cannot hold the se
 | files a summary re-counts against the live rules (larger repositories report the stored count) | 100,000 | fixed |
 
 A late answer is `503 request_timeout` and a request that cannot get a slot in time is `503 server_busy`; both carry
-`Retry-After`. Writes, the streamed object routes and an archive once it starts sending have no overall time limit. A value that is not a whole number, or a
+`Retry-After`. Writes (a push, merge or pull-request merge waits for a slot but, once running, has no overall time limit), the streamed object routes and an archive once it starts sending have no overall time limit. A value that is not a whole number, or a
 concurrency of 0, stops the server at start. They are read at start.
 
 A fetch examines commits from the cursor onward and refuses a walk past its bound with `400 invalid_request`. A repository

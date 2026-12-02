@@ -49,6 +49,8 @@ enum Class {
     Timed,
     Expensive,
     Streaming,
+    /// A costly write: a slot like `Expensive` and an idle limit on the body, but no overall time limit.
+    CostlyWrite,
 }
 
 /// Where a route falls: streamed bodies get an idle limit, reads get a time limit, and some reads are also capped.
@@ -58,6 +60,7 @@ fn classify(method: &Method, path: &str) -> Class {
     };
     let mut parts = rest.split('/').skip(2);
     let (first, second) = (parts.next(), parts.next());
+    let third = parts.clone().next();
     let get = method == Method::GET;
     let post = method == Method::POST;
     if (first, second) == (Some("info"), Some("lfs")) {
@@ -76,7 +79,9 @@ fn classify(method: &Method, path: &str) -> Class {
         (Some("objects"), Some("chunk")) if method == Method::PUT => Class::Streaming,
         (Some("objects"), Some("assemble" | "packed")) if post => Class::Streaming,
         (Some("objects"), Some(_)) if get => Class::Streaming,
-        (Some("push"), None | Some("packed")) if post => Class::Streaming,
+        (Some("push"), None | Some("packed")) if post => Class::CostlyWrite,
+        (Some("merge"), None) if post => Class::CostlyWrite,
+        (Some("pulls"), Some(_)) if post && third == Some("merge") => Class::CostlyWrite,
         (Some("fetch"), None | Some("packed")) if post => Class::Expensive,
         (Some("merge"), Some("preview")) if post => Class::Expensive,
         (
@@ -118,8 +123,8 @@ async fn limit(State(shared): State<Arc<Shared>>, request: Request, next: Next) 
             next.run(idle_limited(request, limits.body_idle_timeout))
                 .await
         }
-        Class::Timed | Class::Expensive => {
-            let _permit = if class == Class::Expensive {
+        Class::Timed | Class::Expensive | Class::CostlyWrite => {
+            let _permit = if class != Class::Timed {
                 let wait = shared.expensive.acquire();
                 let permit = match limits.request_timeout {
                     Some(t) => tokio::time::timeout(t, wait).await.ok(),
@@ -134,6 +139,11 @@ async fn limit(State(shared): State<Arc<Shared>>, request: Request, next: Next) 
             } else {
                 None
             };
+            if class == Class::CostlyWrite {
+                return next
+                    .run(idle_limited(request, limits.body_idle_timeout))
+                    .await;
+            }
             match limits.request_timeout {
                 Some(t) => match tokio::time::timeout(t, next.run(request)).await {
                     Ok(response) => response,
@@ -221,7 +231,9 @@ mod tests {
         assert!(at(Method::POST, "objects/assemble") == Class::Streaming);
         assert!(at(Method::POST, "objects/packed") == Class::Streaming);
         assert!(at(Method::GET, "objects/abc") == Class::Streaming);
-        assert!(at(Method::POST, "push") == Class::Streaming);
+        assert!(at(Method::POST, "push") == Class::CostlyWrite);
+        assert!(at(Method::POST, "pulls/7/merge") == Class::CostlyWrite);
+        assert!(at(Method::POST, "pulls/7/comments") == Class::Plain);
         assert!(at(Method::PUT, "info/lfs/objects/abc") == Class::Streaming);
         assert!(at(Method::GET, "info/lfs/objects/abc") == Class::Streaming);
         assert!(at(Method::PATCH, "info/lfs/objects/abc/tus") == Class::Streaming);
@@ -229,7 +241,7 @@ mod tests {
         assert!(at(Method::GET, "info/lfs/locks") == Class::Timed);
         assert!(at(Method::POST, "fetch") == Class::Expensive);
         assert!(at(Method::POST, "fetch/packed") == Class::Expensive);
-        assert!(at(Method::POST, "push/packed") == Class::Streaming);
+        assert!(at(Method::POST, "push/packed") == Class::CostlyWrite);
         assert!(at(Method::POST, "merge/preview") == Class::Expensive);
         assert!(at(Method::GET, "history") == Class::Expensive);
         assert!(at(Method::GET, "compare") == Class::Expensive);
@@ -240,7 +252,7 @@ mod tests {
         assert!(at(Method::GET, "archive") == Class::Expensive);
         assert!(at(Method::GET, "files") == Class::Timed);
         assert!(at(Method::POST, "objects/missing") == Class::Timed);
-        assert!(at(Method::POST, "merge") == Class::Plain);
+        assert!(at(Method::POST, "merge") == Class::CostlyWrite);
         assert!(at(Method::POST, "checkin") == Class::Plain);
         assert!(classify(&Method::GET, "/healthz") == Class::Plain);
     }
@@ -321,6 +333,33 @@ mod tests {
             assert_eq!(s, StatusCode::OK);
         }
         assert_eq!(PEAK.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn costly_writes_share_the_slots_and_are_not_cut_off() {
+        static RUNNING: AtomicUsize = AtomicUsize::new(0);
+        static PEAK: AtomicUsize = AtomicUsize::new(0);
+        async fn counted() -> &'static str {
+            let now = RUNNING.fetch_add(1, Ordering::SeqCst) + 1;
+            PEAK.fetch_max(now, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            RUNNING.fetch_sub(1, Ordering::SeqCst);
+            "ok"
+        }
+        let app = apply(
+            Router::new().route("/v1/repos/o/n/push", post(counted)),
+            limits(30, 2),
+        );
+        let calls = (0..4).map(|_| status(&app, Method::POST, "/v1/repos/o/n/push"));
+        let got = futures_util::future::join_all(calls).await;
+        assert!(PEAK.load(Ordering::SeqCst) <= 2);
+        assert_eq!(got.iter().filter(|s| **s == StatusCode::OK).count(), 2);
+        assert_eq!(
+            got.iter()
+                .filter(|s| **s == StatusCode::SERVICE_UNAVAILABLE)
+                .count(),
+            2
+        );
     }
 
     #[tokio::test]
