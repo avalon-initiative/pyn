@@ -1,4 +1,4 @@
-# Throwaway PostgreSQL and MinIO for the kind test: stand-ins for the external state the chart expects.
+# Throwaway PostgreSQL and RustFS for the kind test: stand-ins for the external state the chart expects.
 apiVersion: v1
 kind: Service
 metadata: {name: postgres}
@@ -30,51 +30,36 @@ spec:
 ---
 apiVersion: v1
 kind: Service
-metadata: {name: minio}
+metadata: {name: rustfs}
 spec:
-  selector: {app: minio}
+  selector: {app: rustfs}
   ports: [{port: 9000}]
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: {name: minio}
+metadata: {name: rustfs}
 spec:
   replicas: 1
-  selector: {matchLabels: {app: minio}}
+  selector: {matchLabels: {app: rustfs}}
   template:
-    metadata: {labels: {app: minio}}
+    metadata: {labels: {app: rustfs}}
     spec:
+      securityContext: {fsGroup: 10001}
       containers:
-        - name: minio
-          image: minio/minio:RELEASE.2025-04-22T22-12-26Z
-          args: [server, /data]
+        - name: rustfs
+          image: rustfs/rustfs:1.0.7
           env:
-            - name: MINIO_ROOT_USER
+            - {name: RUSTFS_VOLUMES, value: /data}
+            - {name: RUSTFS_ADDRESS, value: "0.0.0.0:9000"}
+            - {name: RUSTFS_CONSOLE_ENABLE, value: "false"}
+            - name: RUSTFS_ACCESS_KEY
               valueFrom: {secretKeyRef: {name: pyn-s3, key: access-key-id}}
-            - name: MINIO_ROOT_PASSWORD
+            - name: RUSTFS_SECRET_KEY
               valueFrom: {secretKeyRef: {name: pyn-s3, key: secret-access-key}}
           ports: [{containerPort: 9000}]
           readinessProbe:
-            httpGet: {path: /minio/health/ready, port: 9000}
+            tcpSocket: {port: 9000}
             periodSeconds: 3
           volumeMounts: [{name: data, mountPath: /data}]
       volumes:
         - {name: data, emptyDir: {}}
----
-apiVersion: batch/v1
-kind: Job
-metadata: {name: minio-bucket}
-spec:
-  backoffLimit: 10
-  template:
-    spec:
-      restartPolicy: OnFailure
-      containers:
-        - name: mc
-          image: minio/mc:RELEASE.2025-04-16T18-13-26Z
-          command: [sh, -ec, 'mc alias set local http://minio:9000 "$KEY" "$SECRET" && mc mb --ignore-existing local/pyn']
-          env:
-            - name: KEY
-              valueFrom: {secretKeyRef: {name: pyn-s3, key: access-key-id}}
-            - name: SECRET
-              valueFrom: {secretKeyRef: {name: pyn-s3, key: secret-access-key}}

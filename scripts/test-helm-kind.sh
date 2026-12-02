@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Installs the chart into the current cluster (a kind cluster in CI) against a throwaway PostgreSQL and MinIO, waits for
+# Installs the chart into the current cluster (a kind cluster in CI) against a throwaway PostgreSQL and RustFS, waits for
 # /readyz, then runs blue and green side by side, swaps the router between them and upgrades a slot, and finally
 # upgrades from the chart of the latest earlier release when one exists. Never run it against a cluster you keep.
-set -euo pipefail
+set -Eeuo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 chart="$root/deploy/helm/pyn"
@@ -52,14 +52,32 @@ expect_active() {
   return 1
 }
 
+# Creates the bucket with a signed PUT through a port-forward.
+create_bucket() {
+  k port-forward svc/rustfs 19000:9000 >/dev/null &
+  local pid=$! key secret
+  pf+=("$pid")
+  key=$(k get secret pyn-s3 -o jsonpath='{.data.access-key-id}' | base64 -d)
+  secret=$(k get secret pyn-s3 -o jsonpath='{.data.secret-access-key}' | base64 -d)
+  for _ in $(seq 1 30); do
+    if curl -fsS -X PUT --aws-sigv4 "aws:amz:us-east-1:s3" --user "$key:$secret" "http://127.0.0.1:19000/pyn" >/dev/null 2>&1; then
+      kill "$pid" 2>/dev/null || true
+      return 0
+    fi
+    sleep 1
+  done
+  echo "could not create the bucket" >&2
+  return 1
+}
+
 kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f -
 k create secret generic kind-postgres --from-literal=password="$(rand 16)"
 k create secret generic pyn-database --from-literal=url="postgres://pyn:$(k get secret kind-postgres -o jsonpath='{.data.password}' | base64 -d)@postgres:5432/pyn"
 k create secret generic pyn-secret-key --from-literal=secret-key="$(rand 32)"
 k create secret generic pyn-s3 --from-literal=access-key-id="pyn$(rand 4)" --from-literal=secret-access-key="$(rand 16)"
 k apply -f "$kind_dir/deps.yaml"
-wait_rollout postgres minio
-k wait --for=condition=complete job/minio-bucket --timeout=180s
+wait_rollout postgres rustfs
+create_bucket
 
 common=(-f "$kind_dir/values.yaml")
 

@@ -71,7 +71,7 @@ A server that cannot reach PostgreSQL or the bucket does not become ready, and t
 | Setting | Value |
 | --- | --- |
 | `database.url` | Secret name and key holding the connection URL, read as `PYN_DATABASE_URL`. The database must exist, or add `server.env.PYN_CREATE_DATABASE: "true"` |
-| `objectStore.s3.endpoint`, `region`, `bucket`, `pathStyle`, `prefix` | Plain values for `PYN_S3_*`; `pathStyle: true` for MinIO, RustFS and servers that cannot resolve `<bucket>.<host>`. The defaults are placeholders: set the endpoint and the bucket |
+| `objectStore.s3.endpoint`, `region`, `bucket`, `pathStyle`, `prefix` | Plain values for `PYN_S3_*`; `pathStyle: true` for RustFS, RustFS and servers that cannot resolve `<bucket>.<host>`. The defaults are placeholders: set the endpoint and the bucket |
 | `objectStore.s3.accessKeyId`, `secretAccessKey` | Secret names and keys of the credentials |
 | `objectStore.type: filesystem` | Mounts `objectStore.filesystem.existingClaim` at `/data` instead of a bucket. One copy, or a `ReadWriteMany` claim; two slots need a bucket or such a claim |
 
@@ -183,4 +183,4 @@ The full list, with a comment on each, is [`values.yaml`](https://github.com/ava
 
 ## Checks
 
-`make helm-check` (CI runs it) lints the chart, renders it with each file in `deploy/helm/pyn/ci/` (defaults, an external-state example, both slots and the router, the autoscaler, a claim), validates the manifests with `kubeconform`, and checks that the chart `version` and `appVersion` follow the release version. A kind-cluster workflow installs the chart against a throwaway PostgreSQL and MinIO, waits for `/readyz`, runs both slots, swaps and swaps back, and upgrades from the chart of the previous release once one carries a chart.
+`make helm-check` (CI runs it) lints the chart, renders it with each file in `deploy/helm/pyn/ci/` (defaults, an external-state example, both slots and the router, the autoscaler, a claim), validates the manifests with `kubeconform`, and checks that the chart `version` and `appVersion` follow the release version. A kind-cluster workflow installs the chart against a throwaway PostgreSQL and RustFS, waits for `/readyz`, runs both slots, swaps and swaps back, and upgrades from the chart of the previous release once one carries a chart.

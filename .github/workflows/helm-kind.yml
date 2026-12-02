@@ -1,6 +1,6 @@
 name: Helm kind test
 
-# Installs the chart into a kind cluster against a throwaway PostgreSQL and MinIO, runs two slots side by side, swaps
+# Installs the chart into a kind cluster against a throwaway PostgreSQL and RustFS, runs two slots side by side, swaps
 # them and upgrades from the previous release's chart when one exists. See scripts/test-helm-kind.sh.
 on:
   pull_request:

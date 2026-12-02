@@ -17,7 +17,7 @@ helm install pyn deploy/helm/pyn --namespace pyn -f values.yaml
 | `Chart.yaml` | `version` and `appVersion`, both following the release version (`scripts/check-helm-versions.sh`); `appVersion` is the server image tag |
 | `values.yaml` | Every value, commented. `values.schema.json` validates it |
 | `templates/` | Server and web `Deployment`, `Service`, `PodDisruptionBudget` and autoscaler; the `Ingress`; `NOTES.txt` |
-| `ci/` | Values files the checks render: defaults, external state, both slots, the router, the autoscaler, a claim. `ci/kind/` holds the cluster test's own values and its throwaway PostgreSQL and MinIO |
+| `ci/` | Values files the checks render: defaults, external state, both slots, the router, the autoscaler, a claim. `ci/kind/` holds the cluster test's own values and its throwaway PostgreSQL and RustFS |
 
 ## Modes
 
