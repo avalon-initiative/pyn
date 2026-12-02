@@ -150,7 +150,9 @@ Update remotes and links after renaming. The old profile address is not redirect
 
 What follows the rename: the account id (which is how integrations should key accounts), sessions, tokens (every token
 stays valid), SSH keys, memberships and roles in repositories, organizations and teams, held locks, repository ownership,
-and pending invitations. [Redirects](../repositories.md#renamed-owners-and-address-redirects) are kept per repository.
+pending invitations, the namespace a fine-grained token is limited to, and your part in pull requests (author, reviewer,
+review requests, threads, comments and timeline), so renaming never lets you approve your own pull request and whoever takes
+the old name gets none of it. [Redirects](../repositories.md#renamed-owners-and-address-redirects) are kept per repository.
 Revisions and commits keep the author name they were written with, because their hashes cover it; every history response
 carries the account's name now: `author_current` on revisions, commits and stranded versions (history, tree and folder
 `last_change`, push, fetch, merge and policy responses) and `actor_current` on activity and audit entries, shown by clients so one

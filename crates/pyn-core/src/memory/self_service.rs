@@ -400,6 +400,7 @@ impl AccessState {
         }
         for t in self.tokens.values_mut() {
             swap(&mut t.user);
+            swap(&mut t.owner);
         }
         for s in self.sessions.values_mut() {
             swap(&mut s.user);

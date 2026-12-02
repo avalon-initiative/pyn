@@ -748,3 +748,54 @@ pub async fn deleting_a_repository_removes_its_reviews(store: Store) {
         ReviewRule::default()
     );
 }
+
+pub async fn a_rename_carries_authors_and_reviewers_to_the_new_name(store: Store) {
+    let h = proposed(store.clone()).await;
+    h.svc
+        .request_reviews(&writer("alice"), 1, &[writer("bob"), writer("carol")])
+        .await
+        .unwrap();
+    h.svc
+        .submit_review(
+            &writer("bob"),
+            1,
+            SubmitReview {
+                comments: vec![on_line("Source/a.txt", Side::Right, 2, "why")],
+                ..review(ReviewState::Comment, "hm")
+            },
+        )
+        .await
+        .unwrap();
+    for (old, new) in [("alice", "alicia"), ("bob", "rob"), ("carol", "caz")] {
+        store
+            .rename_owner(&user(old), &user(new), super::at(5))
+            .await
+            .unwrap();
+    }
+
+    let pull = h.svc.get_pull(1).await.unwrap();
+    assert_eq!(pull.author, user("alicia"));
+    let err = h
+        .svc
+        .submit_review(&writer("alicia"), 1, review(ReviewState::Approve, ""))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::InvalidRequest(_)), "{err}");
+    let pulls = store.pulls();
+    let reviews = pulls.reviews(h.svc.repo(), 1).await.unwrap();
+    assert!(reviews.iter().all(|r| r.reviewer == user("rob")));
+    let threads = pulls.threads(h.svc.repo(), 1).await.unwrap();
+    assert_eq!(threads[0].author, user("rob"));
+    assert_eq!(threads[0].comments[0].author, user("rob"));
+    let requests = pulls.review_requests(h.svc.repo(), 1).await.unwrap();
+    assert_eq!(
+        (&requests[0].reviewer, &requests[0].requested_by),
+        (&user("caz"), &user("alicia"))
+    );
+    let events = pulls.pull_events(h.svc.repo(), 1, None, 100).await.unwrap();
+    for e in events {
+        for name in std::iter::once(&e.actor).chain(e.subject.as_ref()) {
+            assert!(["alicia", "rob", "caz"].contains(&name.as_str()), "{name}");
+        }
+    }
+}
