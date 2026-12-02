@@ -54,7 +54,7 @@ for (`audience`), and `_nav.yml` orders the pages for the documentation site.
 - [Configuration: every environment variable](configuration.md)
 - [Deployment and backups: Docker Compose, native systemd install, TLS, upgrades, backup and restore](deployment.md):
   [Docker Compose](deployment/compose.md), [HTTPS and certificates](deployment/https.md),
-  [running and upgrading](deployment/operations.md), [native install](deployment/native.md),
+  [running and upgrading](deployment/operations.md), [native install](deployment/native.md), [Kubernetes with Helm](deployment/kubernetes.md),
   [several copies](deployment/several-copies.md), [backups and restore](deployment/backups.md), [recovery](deployment/recovery.md)
 - [Security model: who can do what, credentials, what the server enforces, secrets at rest, audit](security.md)
 - [Load balancing: layouts, health checks, draining, timeouts, client addresses and a DigitalOcean example](load-balancing.md)

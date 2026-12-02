@@ -7,7 +7,7 @@ LOG_DIR := $(RUN_DIR)/logs
 PID_FILE := $(PID_DIR)/pyn.pid
 LOG_FILE := $(LOG_DIR)/pyn.log
 
-.PHONY: dev demo docs-check boundary-check oracle-text-check test-modules-check openapi cli-docs help build run start stop restart status test test-live e2e docker-build docker-build-cli fmt fmt-check clippy lint check check-fast release release-skip-tests release-publish release-all release-test install-test release-smoke quickstart-smoke bench-transfer clean
+.PHONY: dev demo docs-check boundary-check oracle-text-check test-modules-check helm-check openapi cli-docs help build run start stop restart status test test-live e2e docker-build docker-build-cli fmt fmt-check clippy lint check check-fast release release-skip-tests release-publish release-all release-test install-test release-smoke quickstart-smoke bench-transfer clean
 
 help:
 	@echo "pyn — local dev commands"
@@ -31,6 +31,7 @@ help:
 	@echo "  make boundary-check  fail on private references, secrets, or a git spawn in runtime source"
 	@echo "  make oracle-text-check  fail on tests that compare git's message text or branch on its version"
 	@echo "  make test-modules-check  fail on a tests/*.rs file its crate's one test binary (tests/it.rs) leaves out"
+	@echo "  make helm-check    lint and render the Helm chart and validate it with kubeconform (needs helm, kubeconform)"
 	@echo "  make openapi       regenerate docs/generated/openapi.json"
 	@echo "  make cli-docs      regenerate the CLI reference in docs/cli/"
 	@echo "  make check-fast    fmt-check + lint + test: the quick local gate"
@@ -152,6 +153,9 @@ oracle-text-check:
 
 test-modules-check:
 	python3 scripts/check_test_modules.py
+
+helm-check:
+	scripts/check-helm.sh
 
 openapi:
 	PYN_UPDATE_OPENAPI=1 cargo test -p pyn-server --test it -- openapi::

@@ -1,0 +1,8 @@
+objectStore:
+  type: filesystem
+  filesystem:
+    existingClaim: pyn-objects
+server:
+  replicas: 1
+web:
+  replicas: 1

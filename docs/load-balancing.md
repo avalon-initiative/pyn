@@ -178,7 +178,7 @@ A load balancer with a managed certificate in front of two droplets (or a Kubern
 6. **DNS.** Point the name at the balancer. Then first-run setup through the balancer's address with the shared `PYN_SETUP_TOKEN`.
 7. **Deploys.** For each droplet in turn: remove it from the balancer (or disable its health check path), wait for in-flight requests, stop and update the containers with `docker compose up -d`, wait for `/readyz` to answer `200`, add it back.
 
-On Kubernetes the same settings apply: a Deployment for the servers with `/healthz` as the `livenessProbe` and `startupProbe` and `/readyz` as the `readinessProbe`, the termination settings in [draining](#draining-and-the-stop-grace-period), a Service for the web containers, and a Service of type LoadBalancer or an Ingress whose annotations set the certificate, health check and timeouts (the annotation names are the provider's; check its documentation).
+On Kubernetes the [Helm chart](deployment/kubernetes.md) sets all of this. By hand the same settings apply: a Deployment for the servers with `/healthz` as the `livenessProbe` and `startupProbe` and `/readyz` as the `readinessProbe`, the termination settings in [draining](#draining-and-the-stop-grace-period), a Service for the web containers, and a Service of type LoadBalancer or an Ingress whose annotations set the certificate, health check and timeouts (the annotation names are the provider's; check its documentation).
 
 A Compose file for two servers and one web container is not given here: the web container proxies to one address, so it would fan in to a single server. Balancing servers is the balancer's job.
 

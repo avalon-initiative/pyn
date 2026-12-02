@@ -1,0 +1,31 @@
+PYN {{ .Chart.AppVersion }} installed as release "{{ .Release.Name }}" in namespace "{{ .Release.Namespace }}" (mode: {{ .Values.mode }}).
+{{- if eq .Values.mode "router" }}
+
+This release owns the stable Services and the Ingress and sends traffic to the "{{ .Values.activeSlot }}" slot.
+Swap slots with:  helm upgrade {{ .Release.Name }} <chart> --reuse-values --set activeSlot=<blue|green>
+Before the swap, check that the new slot is ready:  kubectl -n {{ .Release.Namespace }} get deploy -l pyn.io/slot=<slot>
+Migrations are staggered across releases (expand, then contract): rollback is safe only until the contract step has shipped.
+See docs/deployment/kubernetes.md#blue-green-slots.
+{{- else }}
+
+Check the rollout:
+  kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ include "pyn.fullname" . }}-server
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "pyn.serverService" . }} 7878:{{ .Values.server.service.port }}
+  curl -fsS http://127.0.0.1:7878/readyz
+{{- if eq .Values.mode "slot" }}
+
+Slot "{{ .Values.slot }}" runs beside the other slot on the same database and bucket. It serves users only once a router release names it as activeSlot.
+Two releases share one database, so migrations must be staggered (expand in release N, contract in N+1): see docs/deployment/kubernetes.md#blue-green-slots.
+{{- else if .Values.ingress.enabled }}
+
+The app is routed at {{ include "pyn.publicUrl" . | default (printf "host %s" .Values.ingress.host) }}.
+{{- end }}
+{{- end }}
+{{- if not (include "pyn.publicUrl" .) }}
+
+config.publicUrl is not set and there is no ingress host: set config.publicUrl to the address people use, or cookies, links and sign-in origin checks use the server default.
+{{- end }}
+{{- if and (ne .Values.mode "router") (not .Values.setupToken.existingSecret) }}
+
+First-run setup: no setupToken Secret is referenced, so each copy generates its own token. With one copy, read it from the log:  kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "pyn.fullname" . }}-server | grep -i setup
+{{- end }}

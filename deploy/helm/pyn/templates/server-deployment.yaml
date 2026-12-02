@@ -1,0 +1,182 @@
+{{- if ne .Values.mode "router" }}
+{{- $sel := dict "root" . "component" "server" }}
+{{- $fs := eq .Values.objectStore.type "filesystem" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "pyn.fullname" . }}-server
+  labels:
+    {{- include "pyn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+spec:
+  {{- if not .Values.server.autoscaling.enabled }}
+  replicas: {{ .Values.server.replicas }}
+  {{- end }}
+  revisionHistoryLimit: {{ .Values.revisionHistoryLimit }}
+  strategy: {{ toYaml .Values.server.strategy | nindent 4 }}
+  selector:
+    matchLabels: {{ include "pyn.selectorLabels" $sel | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "pyn.commonLabels" . | nindent 8 }}
+        {{- include "pyn.selectorLabels" $sel | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.podAnnotations }}
+      annotations: {{ toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "pyn.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ include "pyn.terminationGrace" . }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext: {{ toYaml .Values.server.podSecurityContext | nindent 8 }}
+      containers:
+        - name: server
+          image: {{ include "pyn.serverImage" . | quote }}
+          imagePullPolicy: {{ .Values.server.image.pullPolicy }}
+          {{- if and .Values.server.unsetDataDir (not $fs) }}
+          command: ["env", "-u", "PYN_DATA_DIR", "pyn-server"]
+          {{- end }}
+          securityContext: {{ toYaml .Values.server.securityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 7878
+          env:
+            {{- include "pyn.secretEnv" (dict "name" "PYN_DATABASE_URL" "ref" .Values.database.url "path" "database.url") | nindent 12 }}
+            {{- include "pyn.secretEnv" (dict "name" "PYN_SECRET_KEY" "ref" .Values.secretKey "path" "secretKey") | nindent 12 }}
+            {{- if .Values.setupToken.existingSecret }}
+            {{- include "pyn.secretEnv" (dict "name" "PYN_SETUP_TOKEN" "ref" .Values.setupToken "path" "setupToken") | nindent 12 }}
+            {{- end }}
+            {{- if $fs }}
+            - name: PYN_DATA_DIR
+              value: /data
+            {{- else }}
+            - name: PYN_S3_BUCKET
+              value: {{ required "objectStore.s3.bucket is required" .Values.objectStore.s3.bucket | quote }}
+            - name: PYN_S3_ENDPOINT
+              value: {{ required "objectStore.s3.endpoint is required" .Values.objectStore.s3.endpoint | quote }}
+            - name: PYN_S3_REGION
+              value: {{ .Values.objectStore.s3.region | quote }}
+            - name: PYN_S3_PATH_STYLE
+              value: {{ .Values.objectStore.s3.pathStyle | quote }}
+            {{- with .Values.objectStore.s3.prefix }}
+            - name: PYN_S3_PREFIX
+              value: {{ . | quote }}
+            {{- end }}
+            {{- include "pyn.secretEnv" (dict "name" "PYN_S3_ACCESS_KEY_ID" "ref" .Values.objectStore.s3.accessKeyId "path" "objectStore.s3.accessKeyId") | nindent 12 }}
+            {{- include "pyn.secretEnv" (dict "name" "PYN_S3_SECRET_ACCESS_KEY" "ref" .Values.objectStore.s3.secretAccessKey "path" "objectStore.s3.secretAccessKey") | nindent 12 }}
+            {{- end }}
+            {{- if gt (int (include "pyn.instances" .)) 1 }}
+            - name: PYN_INSTANCES
+              value: {{ include "pyn.instances" . | quote }}
+            {{- end }}
+            {{- with .Values.slot }}
+            - name: PYN_DEPLOY_SLOT
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with include "pyn.publicUrl" . }}
+            - name: PYN_PUBLIC_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.config.allowedOrigins }}
+            - name: PYN_ALLOWED_ORIGINS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            - name: PYN_TRUST_FORWARDED_FOR
+              value: {{ .Values.config.trustForwardedFor | quote }}
+            - name: PYN_TRUSTED_PROXIES
+              value: {{ .Values.config.trustedProxies | quote }}
+            - name: PYN_SHUTDOWN_DRAIN_DELAY_SECS
+              value: {{ .Values.server.shutdown.drainDelaySecs | quote }}
+            - name: PYN_SHUTDOWN_GRACE_SECS
+              value: {{ .Values.server.shutdown.graceSecs | quote }}
+            - name: PYN_LOG_FORMAT
+              value: {{ .Values.config.logFormat | quote }}
+            {{- if .Values.smtp.enabled }}
+            - name: PYN_MAILER
+              value: smtp
+            - name: PYN_SMTP_HOST
+              value: {{ required "smtp.host is required" .Values.smtp.host | quote }}
+            - name: PYN_SMTP_PORT
+              value: {{ .Values.smtp.port | quote }}
+            - name: PYN_SMTP_FROM
+              value: {{ required "smtp.from is required" .Values.smtp.from | quote }}
+            - name: PYN_SMTP_TLS
+              value: {{ .Values.smtp.tls | quote }}
+            {{- if .Values.smtp.user.existingSecret }}
+            {{- include "pyn.secretEnv" (dict "name" "PYN_SMTP_USER" "ref" .Values.smtp.user "path" "smtp.user") | nindent 12 }}
+            {{- include "pyn.secretEnv" (dict "name" "PYN_SMTP_PASSWORD" "ref" .Values.smtp.password "path" "smtp.password") | nindent 12 }}
+            {{- end }}
+            {{- end }}
+            {{- range $name, $value := .Values.server.env }}
+            - name: {{ $name }}
+              value: {{ $value | quote }}
+            {{- end }}
+            {{- with .Values.server.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          startupProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: {{ .Values.server.probes.startup.periodSeconds }}
+            failureThreshold: {{ .Values.server.probes.startup.failureThreshold }}
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: {{ .Values.server.probes.liveness.periodSeconds }}
+            failureThreshold: {{ .Values.server.probes.liveness.failureThreshold }}
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: {{ .Values.server.probes.readiness.periodSeconds }}
+            failureThreshold: {{ .Values.server.probes.readiness.failureThreshold }}
+            timeoutSeconds: 3
+          resources: {{ toYaml .Values.server.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- if $fs }}
+            - name: data
+              mountPath: /data
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir:
+            {{- with .Values.server.tmpSizeLimit }}
+            sizeLimit: {{ . }}
+            {{- end }}
+        {{- if $fs }}
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ required "objectStore.filesystem.existingClaim is required" .Values.objectStore.filesystem.existingClaim }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      {{- $anti := include "pyn.podAntiAffinity" $sel }}
+      {{- if or $anti .Values.affinity }}
+      affinity:
+        {{- with .Values.affinity }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- if and $anti (not (hasKey (default dict .Values.affinity) "podAntiAffinity")) }}
+        {{- $anti | nindent 8 }}
+        {{- end }}
+      {{- end }}
+      {{- if .Values.topologySpread.enabled }}
+      topologySpreadConstraints:
+        - maxSkew: {{ .Values.topologySpread.maxSkew }}
+          topologyKey: {{ .Values.topologySpread.topologyKey }}
+          whenUnsatisfiable: {{ .Values.topologySpread.whenUnsatisfiable }}
+          labelSelector:
+            matchLabels: {{ include "pyn.selectorLabels" $sel | nindent 14 }}
+      {{- end }}
+{{- end }}

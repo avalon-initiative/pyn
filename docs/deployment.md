@@ -31,6 +31,7 @@ with Docker; a deployment normally pulls a release instead.
 | [HTTPS and certificates](deployment/https.md) | Choosing a recipe, the installer's Caddy option, ports, passkeys and host names, the internal root, public and client addresses, certificate persistence, renewal and watching. |
 | [Running and upgrading](deployment/operations.md) | Request body limits, health and monitoring, stopping and restarting, shipping logs and upgrading. |
 | [Native install with systemd](deployment/native.md) | The release binary as a hardened systemd service with PostgreSQL. |
+| [Kubernetes with Helm](deployment/kubernetes.md) | The Helm chart: install, external PostgreSQL and bucket, secrets by reference, ingress, scale-out, blue/green slots, upgrade. |
 | [Running several copies](deployment/several-copies.md) | Several server copies, on a bucket, and moving the object store. |
 | [Backups and restore](deployment/backups.md) | Backups, restore, and a deployment on a bucket. |
 | [Recovering a server](deployment/recovery.md) | A lost administrator, secret key, database password or `.env`. |
