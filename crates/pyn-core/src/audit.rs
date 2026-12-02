@@ -76,6 +76,7 @@ pub enum AuditAction {
     OrgSettingChanged,
     BaseRoleChanged,
     ServiceCredentialCreated,
+    ServiceCredentialBootstrapped,
     ServiceCredentialRevoked,
     ServiceCredentialRefused,
     ServerSetupCompleted,
@@ -146,7 +147,7 @@ pub enum AuditAction {
 }
 
 impl AuditAction {
-    pub const ALL: [AuditAction; 114] = [
+    pub const ALL: [AuditAction; 115] = [
         AuditAction::Checkout,
         AuditAction::Release,
         AuditAction::Checkin,
@@ -194,6 +195,7 @@ impl AuditAction {
         AuditAction::OrgSettingChanged,
         AuditAction::BaseRoleChanged,
         AuditAction::ServiceCredentialCreated,
+        AuditAction::ServiceCredentialBootstrapped,
         AuditAction::ServiceCredentialRevoked,
         AuditAction::ServiceCredentialRefused,
         AuditAction::ServerSetupCompleted,
@@ -312,6 +314,7 @@ impl AuditAction {
             Self::OrgSettingChanged => "org_setting_changed",
             Self::BaseRoleChanged => "base_role_changed",
             Self::ServiceCredentialCreated => "service_credential_created",
+            Self::ServiceCredentialBootstrapped => "service_credential_bootstrapped",
             Self::ServiceCredentialRevoked => "service_credential_revoked",
             Self::ServiceCredentialRefused => "service_credential_refused",
             Self::ServerSetupCompleted => "server_setup_completed",

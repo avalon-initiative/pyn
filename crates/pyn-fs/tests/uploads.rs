@@ -19,8 +19,8 @@ use std::time::{Duration, SystemTime};
 
 use pyn_core::memory::{MemoryAuditStore, MemoryMetadataStore};
 use pyn_core::{
-    ChunkedStore, Keying, MetadataStore, ObjectStore, PynError, RepoId, RepoService, Rules,
-    ServiceConfig, SystemClock,
+    AccountId, Area, ChunkedBackend, Keying, MetadataStore, ObjectBackend, ObjectStore, PynError,
+    RepoId, RepoScope, RepoService, Rules, ServiceConfig, Space, SystemClock,
 };
 use pyn_fs::FsObjectStore;
 use tokio::io::AsyncWriteExt;
@@ -70,8 +70,8 @@ async fn rig(cap: u64, chunked: bool) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("objects");
     let fs = FsObjectStore::open(&root).await.unwrap();
-    let objects: Arc<dyn ObjectStore> = if chunked {
-        Arc::new(ChunkedStore::new(Arc::new(fs)))
+    let objects: Arc<dyn ObjectBackend> = if chunked {
+        Arc::new(ChunkedBackend::new(Arc::new(fs)))
     } else {
         Arc::new(fs)
     };
@@ -99,6 +99,12 @@ async fn rig(cap: u64, chunked: bool) -> Rig {
         svc,
         _dir: dir,
     }
+}
+
+async fn space_store(root: &Path) -> Arc<dyn ObjectStore> {
+    let scope = RepoScope::new(AccountId::new("u1"), RepoId::new("r1"));
+    let backend = FsObjectStore::open(root).await.unwrap();
+    backend.store(&Space::repo(&scope, Area::Content))
 }
 
 #[tokio::test]
@@ -233,7 +239,7 @@ async fn the_periodic_sweep_removes_stale_temp_files() {
 async fn storing_existing_bytes_never_rewrites_the_object_file() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("objects");
-    let store = FsObjectStore::open(&root).await.unwrap();
+    let store = space_store(&root).await;
     let first = store
         .put_stream_tracked(
             Box::pin(std::io::Cursor::new(b"same bytes".to_vec())),
@@ -266,7 +272,7 @@ async fn storing_existing_bytes_never_rewrites_the_object_file() {
 async fn racing_puts_of_the_same_bytes_report_one_creator() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("objects");
-    let store = Arc::new(FsObjectStore::open(&root).await.unwrap());
+    let store = space_store(&root).await;
     let tasks: Vec<_> = (0..16)
         .map(|_| {
             let store = store.clone();

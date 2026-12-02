@@ -12,7 +12,7 @@ use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use pyn_core::memory::{MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore};
 use pyn_core::{
-    AccessConfig, AccessService, AuthProvider, ChunkedStore, ObjectStore, RegistrationMode,
+    AccessConfig, AccessService, AuthProvider, ChunkedBackend, ObjectBackend, RegistrationMode,
     Repositories, Rules, SystemClock, UserId,
 };
 use pyn_fs::FsObjectStore;
@@ -33,7 +33,7 @@ struct Rig {
 async fn rig(cap: u64, per_user: u32, per_server: u32) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("objects");
-    let objects: Arc<dyn ObjectStore> = Arc::new(ChunkedStore::new(Arc::new(
+    let objects: Arc<dyn ObjectBackend> = Arc::new(ChunkedBackend::new(Arc::new(
         FsObjectStore::open(&root).await.unwrap(),
     )));
     let clock = Arc::new(SystemClock);

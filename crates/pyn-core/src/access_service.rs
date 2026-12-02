@@ -70,6 +70,7 @@ pub const SERVER_AUDIT_ID: &str = "@server";
 mod access_sessions;
 mod announcements;
 mod base_role;
+mod bootstrap;
 mod deletion;
 mod external;
 mod freeze;
@@ -94,6 +95,10 @@ mod two_factor;
 mod watches;
 mod webhooks;
 
+pub use bootstrap::{
+    BOOTSTRAP_ACTOR, Bootstrap, BootstrapAdministrator, BootstrapCredential, BootstrapReport,
+    BootstrapServer, PasswordSource, Sensitive,
+};
 pub use deletion::ACCOUNT_DELETION_ACTOR;
 pub use external::{ExternalSignIn, OidcBegin, OidcFinish, OidcStart};
 pub use freeze::OwnerFreezeState;
@@ -561,8 +566,10 @@ pub trait AccessStore: Send + Sync {
         now: DateTime<Utc>,
     ) -> Result<()>;
 
-    /// The object ids of every account and organization avatar, each once and in no promised order.
-    fn avatar_objects(&self) -> futures_util::stream::BoxStream<'_, Result<pyn_object::ObjectId>>;
+    /// Every account and organization avatar as its account id and object id, each once and in no promised order.
+    fn avatar_objects(
+        &self,
+    ) -> futures_util::stream::BoxStream<'_, Result<(AccountId, pyn_object::ObjectId)>>;
 
     /// Active user accounts ordered by name, strictly after `after`, whose name or visible display name contains
     /// `query` (lowercase, case-insensitive); none with a pending deletion. A hidden display name never matches.
@@ -881,8 +888,11 @@ pub trait AccessStore: Send + Sync {
         now: DateTime<Utc>,
     ) -> Result<bool>;
 
-    /// Stores a challenge, replacing the account's earlier one of the same purpose and dropping the expired ones.
-    async fn put_challenge(&self, challenge: ChallengeRecord, now: DateTime<Utc>) -> Result<()>;
+    /// Stores a challenge, replacing the account's earlier one of the same purpose.
+    async fn put_challenge(&self, challenge: ChallengeRecord) -> Result<()>;
+
+    /// Removes every challenge that expired at or before `now`.
+    async fn delete_expired_challenges(&self, now: DateTime<Utc>) -> Result<()>;
 
     /// Takes a challenge: it is gone after this, whether or not it had expired. `None` when it is unknown or expired.
     async fn take_challenge(&self, id: &str, now: DateTime<Utc>)
@@ -2629,6 +2639,17 @@ impl AccessService {
         DUMMY.get_or_init(|| hash).clone()
     }
 
+    /// Removes what unauthenticated traffic leaves behind: ended rate-limit windows, lapsed sign-ups and expired
+    /// passkey challenges. For the background pass; a request sweeps nothing but the lapsed sign-up it may claim.
+    pub async fn sweep_expired(&self) -> Result<()> {
+        let now = self.clock.now();
+        self.limits.sweep(now).await?;
+        self.store
+            .delete_stale_pending(now, now - self.config.verification_ttl)
+            .await?;
+        self.store.delete_expired_challenges(now).await
+    }
+
     /// Checks a password. Attempts are counted before the check and a success gives its count back, so
     /// attempts past the limit are refused unverified. The window is fixed: refused attempts do not extend it.
     async fn verify_sign_in(
@@ -2653,11 +2674,11 @@ impl AccessService {
 
         let user = UserId::new(account::normalize_name(username));
         let verified = match self.store.password_hash(&user).await? {
-            Some(hash) => self.passwords.verify(password, &hash).await,
+            Some(hash) => self.passwords.verify(password, &hash).await?,
             None => {
                 self.passwords
                     .verify(password, &self.dummy_hash().await)
-                    .await;
+                    .await?;
                 false
             }
         };
@@ -2833,7 +2854,6 @@ impl AccessService {
         self.store
             .delete_stale_pending(now, now - self.config.verification_ttl)
             .await?;
-        self.limits.sweep(now).await?;
         if self.store.user_exists(&user).await? {
             return Err(PynError::UserExists(user));
         }
@@ -3320,7 +3340,7 @@ impl AccessService {
         self.count_limited(&key, self.config.limits.sign_in_per_account, SIGN_IN_WINDOW)
             .await?;
         let ok = match current {
-            Some(current) => self.passwords.verify(current, hash).await,
+            Some(current) => self.passwords.verify(current, hash).await?,
             None => false,
         };
         if !ok {

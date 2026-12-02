@@ -9,7 +9,7 @@ use crate::error::Result;
 pub trait PasswordWorker: Send + Sync {
     async fn hash(&self, password: &str) -> Result<String>;
 
-    async fn verify(&self, password: &str, hash: &str) -> bool;
+    async fn verify(&self, password: &str, hash: &str) -> Result<bool>;
 }
 
 /// Hashes on the calling task.
@@ -22,7 +22,7 @@ impl PasswordWorker for InlinePasswords {
         account::hash_password(password)
     }
 
-    async fn verify(&self, password: &str, hash: &str) -> bool {
-        account::verify_password(password, hash)
+    async fn verify(&self, password: &str, hash: &str) -> Result<bool> {
+        Ok(account::verify_password(password, hash))
     }
 }

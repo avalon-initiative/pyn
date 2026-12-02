@@ -182,7 +182,7 @@ fn every_repository_write_route_is_a_write_path_or_moves_no_branch() {
 
 fn app() -> Router {
     let clock = Arc::new(SystemClock);
-    let objects = Arc::new(pyn_core::ChunkedStore::new(Arc::new(
+    let objects = Arc::new(pyn_core::ChunkedBackend::new(Arc::new(
         MemoryObjectStore::new(),
     )));
     let audit = Arc::new(MemoryAuditStore::new());

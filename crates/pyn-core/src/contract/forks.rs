@@ -147,6 +147,7 @@ pub async fn a_fork_copies_history_but_not_locks_and_checks_its_limits(store: St
         "{err}"
     );
 
+    h.copy_to_fork(&fork.id).await;
     let f = harness_on(store.clone(), h.objects.clone(), fork.id.clone(), RULES);
     let files: Vec<_> = f.svc.files(None, 100).await.unwrap();
     assert_eq!(files.len(), 1);
@@ -327,6 +328,7 @@ pub async fn a_default_branch_fork_copies_only_what_the_default_branch_reaches(s
     assert_eq!(branches[0].head, head, "the head read before the copy");
     let tags = store.list_tags(&fork.id).await.unwrap();
     assert_eq!(names(tags, |t| &t.name).await, ["v1"]);
+    h.copy_to_fork(&fork.id).await;
     let f = harness_on(store.clone(), h.objects.clone(), fork.id.clone(), RULES);
     let files = f.svc.files(None, 100).await.unwrap();
     assert_eq!(files.iter().map(|r| &r.path).collect::<Vec<_>>(), [&a]);

@@ -96,3 +96,21 @@ impl Server {
         s
     }
 }
+
+/// Deletes every key under the store's prefix, the layout marker included; for tests against a real endpoint.
+pub async fn clear(store: &crate::S3ObjectStore) {
+    loop {
+        let (names, _) = store
+            .inner
+            .client
+            .list(&store.inner.prefix, None, 1000)
+            .await
+            .unwrap();
+        if names.is_empty() {
+            return;
+        }
+        for name in names {
+            store.inner.client.delete(&name).await.unwrap();
+        }
+    }
+}

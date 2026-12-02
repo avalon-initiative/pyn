@@ -4,8 +4,8 @@ use crate::common;
 
 use std::time::Duration;
 
-use common::{Server, in_process};
-use pyn_core::{Keying, ObjectId, ObjectStore, PynError, REPO_ALGORITHM};
+use common::{Server, in_process_store, space};
+use pyn_core::{Keying, ObjectBackend, ObjectId, ObjectStore, PynError, REPO_ALGORITHM};
 use pyn_s3::S3ObjectStore;
 
 fn noise(len: usize) -> Vec<u8> {
@@ -30,30 +30,67 @@ fn stream(bytes: Vec<u8>) -> pyn_core::ObjectReader {
 }
 
 #[tokio::test]
-async fn objects_land_at_prefix_shard_and_rest_with_manifests_beside_them() {
+async fn keys_land_under_prefix_owner_repository_and_kind() {
+    use pyn_core::{AccountId, Area, RepoId, RepoScope, Space};
     let server = Server::start();
     let mut settings = server.settings();
     settings.prefix = "repo-a".into();
-    let store = S3ObjectStore::open(settings).await.unwrap();
+    let backend = S3ObjectStore::open(settings).await.unwrap();
+    let store = backend.space(&space());
     let id = store.put(b"hello".to_vec()).await.unwrap();
     let hex = id.to_hex();
-    let at = server
-        .root
-        .join(common::BUCKET)
-        .join("repo-a")
-        .join(&hex[..2])
-        .join(&hex[2..]);
+    let bucket = server.root.join(common::BUCKET).join("repo-a");
+    let at = bucket.join("u1/r1/chunks").join(&hex);
     assert_eq!(std::fs::read(&at).unwrap(), b"hello");
     store.put_manifest(&id, b"m".to_vec()).await.unwrap();
-    let manifest = at.with_file_name(format!("{}.cm", &hex[2..]));
+    let manifest = bucket.join("u1/r1/manifests").join(&hex);
     assert_eq!(std::fs::read(&manifest).unwrap(), b"m");
     assert!(store.delete(&id).await.unwrap());
     assert!(!at.exists() && !manifest.exists());
+
+    let scope = RepoScope::new(AccountId::new("u1"), RepoId::new("r1"));
+    let lfs = backend.store(&Space::repo(&scope, Area::Lfs));
+    let big = lfs.put(b"lfs".to_vec()).await.unwrap();
+    assert!(bucket.join("u1/r1/lfs").join(big.to_hex()).is_file());
+    let avatars = backend.store(&Space::Avatars(AccountId::new("u1")));
+    let avatar = avatars.put_chunk(b"avatar".to_vec()).await.unwrap();
+    assert!(bucket.join("u1/avatars").join(avatar.to_hex()).is_file());
+}
+
+#[tokio::test]
+async fn the_layout_marker_sits_at_the_prefix_and_is_written_once() {
+    let server = Server::start();
+    let mut settings = server.settings();
+    settings.prefix = "repo-a/".into();
+    let backend = S3ObjectStore::open(settings).await.unwrap();
+    let marker = server.root.join(common::BUCKET).join("repo-a/.pyn-layout");
+    pyn_core::ensure_layout(&backend).await.unwrap();
+    assert_eq!(std::fs::read(&marker).unwrap(), pyn_core::LAYOUT_BODY);
+    let first = std::fs::metadata(&marker).unwrap().modified().unwrap();
+    pyn_core::ensure_layout(&backend).await.unwrap();
+    assert_eq!(
+        std::fs::metadata(&marker).unwrap().modified().unwrap(),
+        first
+    );
+    assert!(!backend.holds_objects().await.unwrap());
+
+    let flat = server.root.join(common::BUCKET).join("old");
+    std::fs::create_dir_all(flat.join("ab")).unwrap();
+    std::fs::write(flat.join("ab/cdef"), b"flat").unwrap();
+    let mut settings = server.settings();
+    settings.prefix = "old".into();
+    let old = S3ObjectStore::open(settings).await.unwrap();
+    let err = pyn_core::ensure_layout(&old).await.unwrap_err();
+    assert!(
+        err.to_string().contains(pyn_core::FLAT_LAYOUT_REFUSAL),
+        "{err}"
+    );
+    assert!(!flat.join(".pyn-layout").exists());
 }
 
 #[tokio::test]
 async fn only_sha256_ids_are_stored() {
-    let (store, _server) = in_process().await;
+    let (store, _server) = in_process_store().await;
     let sha1 = ObjectId::from_hex(pyn_object::Algorithm::Sha1, &"ab".repeat(20)).unwrap();
     let err = store.exists(&sha1).await.unwrap_err();
     assert!(matches!(err, PynError::ObjectMissing(_)), "{err}");
@@ -62,7 +99,7 @@ async fn only_sha256_ids_are_stored() {
 
 #[tokio::test]
 async fn a_spooled_put_leaves_no_spool_file_on_any_outcome() {
-    let (store, server) = in_process().await;
+    let (store, server) = in_process_store().await;
     let data = noise(300_000);
     let len = data.len() as u64;
 
@@ -122,7 +159,7 @@ async fn content_over_the_multipart_threshold_goes_up_in_parts_at_the_final_key(
     let mut settings = server.settings();
     settings.multipart_threshold = 1 << 20;
     settings.part_size = 5 << 20;
-    let store = S3ObjectStore::open(settings).await.unwrap();
+    let store = S3ObjectStore::open(settings).await.unwrap().space(&space());
     let data = noise(12 << 20);
     let stored = store
         .put_stream_tracked(stream(data.clone()), Keying::Raw, None)
@@ -148,7 +185,7 @@ async fn wrong_credentials_are_refused_with_the_operation_status_and_code() {
     let server = Server::start();
     let mut settings = server.settings();
     settings.secret_access_key = "not-the-secret".into();
-    let store = S3ObjectStore::open(settings).await.unwrap();
+    let store = S3ObjectStore::open(settings).await.unwrap().space(&space());
     let err = store.put(b"x".to_vec()).await.unwrap_err();
     let text = err.to_string();
     assert!(matches!(err, PynError::Storage(_)), "{text}");
@@ -185,9 +222,10 @@ async fn listing_stays_under_the_prefix_and_skips_strays() {
     let server = Server::start();
     let mut settings = server.settings();
     settings.prefix = "repo-a".into();
-    let store = S3ObjectStore::open(settings.clone()).await.unwrap();
+    let backend = S3ObjectStore::open(settings.clone()).await.unwrap();
+    let store = backend.space(&space());
     settings.prefix = "repo-b".into();
-    let other = S3ObjectStore::open(settings).await.unwrap();
+    let other = S3ObjectStore::open(settings).await.unwrap().space(&space());
     let mine = store.put(b"mine".to_vec()).await.unwrap();
     other.put(b"theirs".to_vec()).await.unwrap();
     store.put_manifest(&mine, b"m".to_vec()).await.unwrap();
@@ -197,7 +235,7 @@ async fn listing_stays_under_the_prefix_and_skips_strays() {
         .join("repo-a")
         .join("notes.txt");
     std::fs::write(stray, b"x").unwrap();
-    store.probe().await.unwrap();
+    backend.probe().await.unwrap();
 
     let page = store.list_keys(None, 1000).await.unwrap();
     let names: Vec<_> = page.keys.iter().map(|k| k.name()).collect();
@@ -207,4 +245,10 @@ async fn listing_stays_under_the_prefix_and_skips_strays() {
     let small = store.list_keys(None, 1).await.unwrap();
     assert_eq!(small.keys.len(), 1);
     assert!(small.next.is_some());
+    let everything = backend.list_all(None, 1000).await.unwrap();
+    assert_eq!(
+        everything.keys.len(),
+        2,
+        "the marker, strays and the other prefix are skipped"
+    );
 }

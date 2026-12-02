@@ -768,8 +768,8 @@ pub async fn a_challenge_is_taken_once_expires_and_is_replaced_per_account_and_p
     active(&store, "alice").await;
     let reg = |id, until| challenge(id, Some("alice"), ChallengePurpose::Register, until);
 
-    store.put_challenge(reg("c1", 10), at(1)).await.unwrap();
-    store.put_challenge(reg("c2", 10), at(2)).await.unwrap();
+    store.put_challenge(reg("c1", 10)).await.unwrap();
+    store.put_challenge(reg("c2", 10)).await.unwrap();
     assert_eq!(
         store.take_challenge("c1", at(3)).await.unwrap(),
         None,
@@ -786,19 +786,16 @@ pub async fn a_challenge_is_taken_once_expires_and_is_replaced_per_account_and_p
     );
 
     store
-        .put_challenge(
-            challenge("v1", Some("alice"), ChallengePurpose::Verify, 10),
-            at(3),
-        )
+        .put_challenge(challenge("v1", Some("alice"), ChallengePurpose::Verify, 10))
         .await
         .unwrap();
-    store.put_challenge(reg("c3", 10), at(3)).await.unwrap();
+    store.put_challenge(reg("c3", 10)).await.unwrap();
     assert!(
         store.take_challenge("v1", at(4)).await.unwrap().is_some(),
         "another purpose is kept"
     );
 
-    store.put_challenge(reg("c4", 5), at(4)).await.unwrap();
+    store.put_challenge(reg("c4", 5)).await.unwrap();
     assert_eq!(
         store.take_challenge("c4", at(6)).await.unwrap(),
         None,
@@ -811,16 +808,21 @@ pub async fn a_challenge_is_taken_once_expires_and_is_replaced_per_account_and_p
     );
 
     let sign_in = |id| challenge(id, None, ChallengePurpose::SignIn, 10);
-    store.put_challenge(sign_in("s1"), at(4)).await.unwrap();
-    store.put_challenge(sign_in("s2"), at(4)).await.unwrap();
+    store.put_challenge(sign_in("s1")).await.unwrap();
+    store.put_challenge(sign_in("s2")).await.unwrap();
     assert!(store.take_challenge("s1", at(5)).await.unwrap().is_some());
     assert!(store.take_challenge("s2", at(5)).await.unwrap().is_some());
 
-    store.put_challenge(reg("c5", 20), at(5)).await.unwrap();
-    store.put_challenge(sign_in("s3"), at(30)).await.unwrap();
+    store.put_challenge(reg("c5", 20)).await.unwrap();
+    store.put_challenge(sign_in("s3")).await.unwrap();
+    store.delete_expired_challenges(at(10)).await.unwrap();
     assert_eq!(
-        store.take_challenge("c5", at(6)).await.unwrap(),
+        store.take_challenge("s3", at(5)).await.unwrap(),
         None,
-        "swept by a later put"
+        "swept once expired"
+    );
+    assert!(
+        store.take_challenge("c5", at(5)).await.unwrap().is_some(),
+        "not yet expired"
     );
 }

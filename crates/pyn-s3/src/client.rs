@@ -30,6 +30,8 @@ pub(crate) struct Call<'a> {
     pub key: &'a str,
     pub query: Vec<(&'a str, String)>,
     pub range: Option<String>,
+    /// `x-amz-copy-source` for a CopyObject: the source key within this bucket.
+    pub copy_source: Option<String>,
     pub body: Body,
     pub payload_sha256: String,
     pub retry: bool,
@@ -44,6 +46,7 @@ impl<'a> Call<'a> {
             key,
             query: Vec::new(),
             range: None,
+            copy_source: None,
             body: Body::Empty,
             payload_sha256: sigv4::EMPTY_SHA256.to_owned(),
             retry: true,
@@ -186,6 +189,13 @@ impl Client {
         if let Some(r) = &call.range {
             headers.push(("range", r.as_str()));
         }
+        let copy_source = call
+            .copy_source
+            .as_ref()
+            .map(|key| format!("/{}/{}", self.settings.bucket, sigv4::uri_encode(key, true)));
+        if let Some(c) = &copy_source {
+            headers.push(("x-amz-copy-source", c.as_str()));
+        }
         let sig = sigv4::sign(
             &self.settings.secret_access_key,
             &self.settings.region,
@@ -225,6 +235,9 @@ impl Client {
             .header("authorization", auth);
         if let Some(r) = &call.range {
             req = req.header("range", r);
+        }
+        if let Some(c) = &copy_source {
+            req = req.header("x-amz-copy-source", c);
         }
         if call.bounded {
             req = req.timeout(self.settings.request_timeout);
@@ -320,6 +333,31 @@ impl Client {
             return Ok(());
         }
         Err(self.refused("PutObject", resp).await)
+    }
+
+    /// Copies `from` to `to` inside the bucket on the service's side. `false` if `from` does not exist.
+    pub async fn copy(&self, from: &str, to: &str) -> Result<bool> {
+        let mut call = Call::new("CopyObject", Method::PUT, to);
+        call.copy_source = Some(from.to_owned());
+        let resp = self.send(&call).await?;
+        let status = resp.status();
+        if status == StatusCode::NOT_FOUND {
+            return Ok(false);
+        }
+        if !status.is_success() {
+            return Err(self.refused("CopyObject", resp).await);
+        }
+        let body = resp.text().await.unwrap_or_default();
+        if xml::tag(&body, "Code").is_some() {
+            let code = xml::tag(&body, "Code").unwrap_or_default();
+            if code == "NoSuchKey" {
+                return Ok(false);
+            }
+            return Err(PynError::Storage(format!(
+                "S3 CopyObject failed: HTTP 200 {code}"
+            )));
+        }
+        Ok(true)
     }
 
     pub async fn delete(&self, key: &str) -> Result<()> {

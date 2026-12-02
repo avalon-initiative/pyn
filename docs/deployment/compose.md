@@ -66,6 +66,27 @@ PYN_SETUP_TOKEN="$TOKEN" pyn --server http://127.0.0.1:7878 setup admin --public
 Pass the token in `PYN_SETUP_TOKEN` or on standard input (`--setup-token -`), not as a plain argument. Remove `PYN_SETUP_TOKEN` from `.env` after setup; the server
 warns while it is still set.
 
+### Bootstrap from secrets
+
+For an install with no manual step, write the [bootstrap file](../configuration.md#bootstrap-file) as a secret, mount it read-only and point `PYN_BOOTSTRAP_FILE` at it. The server then creates the first administrator and its service credentials at start, and the services that use the credentials read the same secret. Start order does not matter, and every copy of the server runs the same idempotent step.
+
+```yaml
+services:
+  server:
+    environment:
+      PYN_BOOTSTRAP_FILE: /run/secrets/pyn-bootstrap.toml
+    secrets: [pyn-bootstrap.toml]
+secrets:
+  pyn-bootstrap.toml:
+    file: ./pyn-bootstrap.toml   # mode 0600, never committed
+```
+
+On Kubernetes the same file is a `Secret` key mounted as a volume (set `defaultMode: 0400`) with `PYN_BOOTSTRAP_FILE` pointing at the mounted path. A Secret is only encrypted at rest when the cluster enables it, so enable that, or draw the Secret from an external secret store, and restrict who can read it. Keep the password and each credential secret in the file or, to rotate them separately, in their own keys referenced by `password_file` and `secret_file`.
+
+- Rotating a service credential: add an entry under a new name, roll the services to the new secret, then run `pyn admin service-credential revoke <old-name>` and remove the old entry. Removing an entry never revokes it.
+- After setup, remove the administrator's password from the secret (and the `[administrator]` entry): it is ignored once the server is set up, and the administrator should change it at first sign-in.
+- A name that exists under a different secret stops the server at start naming the credential; fix the file or use a new name. Run `pyn-server --check-config` with the same mount to validate the file before a rollout.
+
 ### Production settings
 
 | Setting | Why |

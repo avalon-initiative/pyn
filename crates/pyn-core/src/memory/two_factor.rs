@@ -249,12 +249,15 @@ impl TwoFactorState {
         }
     }
 
-    pub(super) fn put_challenge(&mut self, challenge: ChallengeRecord, now: DateTime<Utc>) {
+    pub(super) fn delete_expired_challenges(&mut self, now: DateTime<Utc>) {
+        self.challenges.retain(|c| c.expires_at > now);
+    }
+
+    pub(super) fn put_challenge(&mut self, challenge: ChallengeRecord) {
         self.challenges.retain(|c| {
-            c.expires_at > now
-                && !(challenge.user.is_some()
-                    && c.user == challenge.user
-                    && c.purpose == challenge.purpose)
+            !(challenge.user.is_some()
+                && c.user == challenge.user
+                && c.purpose == challenge.purpose)
         });
         self.challenges.push(challenge);
     }

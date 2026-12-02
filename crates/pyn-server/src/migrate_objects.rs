@@ -1,11 +1,14 @@
 //! `pyn-server migrate-objects`: copies every stored object and chunk manifest from one object store to another,
-//! so an install can move between the data directory and a bucket. It never deletes, and a re-run skips what is there.
+//! space by space, so an install can move between the data directory and a bucket. It never deletes, and a re-run
+//! skips what is there. Both stores use the layout by owner and repository; a flat store is refused.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use futures_util::StreamExt;
-use pyn_core::{KeyHasher, Keying, ObjectId, ObjectStore, StoredKey, StoredKind};
+use pyn_core::{
+    KeyHasher, Keying, ObjectBackend, ObjectId, ObjectStore, Space, StoredKey, StoredKind,
+};
 use pyn_fs::FsObjectStore;
 use tokio::io::AsyncReadExt;
 
@@ -127,8 +130,13 @@ enum Outcome {
     Failed(String),
 }
 
+/// Where a key lives, for the summary: its path under the store root.
+fn path_of(space: &Space, key: &StoredKey) -> String {
+    space.locate(key).map_or_else(|| key.name(), |at| at.flat())
+}
+
 impl Report {
-    fn add(&mut self, key: StoredKey, outcome: Outcome) {
+    fn add(&mut self, key: String, outcome: Outcome) {
         match outcome {
             Outcome::Copied { bytes, verified } => {
                 self.copied += 1;
@@ -140,10 +148,7 @@ impl Report {
                 self.skipped_bytes += bytes;
             }
             Outcome::Vanished => self.vanished += 1,
-            Outcome::Failed(reason) => self.failures.push(Failure {
-                key: key.name(),
-                reason,
-            }),
+            Outcome::Failed(reason) => self.failures.push(Failure { key, reason }),
         }
     }
 
@@ -330,25 +335,26 @@ async fn copy_manifest(
 }
 
 async fn process(
-    src: &Arc<dyn ObjectStore>,
-    dst: &Arc<dyn ObjectStore>,
-    keys: Vec<StoredKey>,
+    src: &Arc<dyn ObjectBackend>,
+    dst: &Arc<dyn ObjectBackend>,
+    keys: Vec<(Space, StoredKey)>,
     opts: &Options,
     report: &mut Report,
 ) {
     let mut done = futures_util::stream::iter(keys)
-        .map(|key| async move {
+        .map(|(space, key)| async move {
+            let (from, to) = (src.store(&space), dst.store(&space));
             let outcome = match key.kind {
-                StoredKind::Object => copy_object(src.as_ref(), dst.as_ref(), key.id, opts).await,
+                StoredKind::Object => copy_object(from.as_ref(), to.as_ref(), key.id, opts).await,
                 StoredKind::Manifest => {
-                    copy_manifest(src.as_ref(), dst.as_ref(), key.id, opts).await
+                    copy_manifest(from.as_ref(), to.as_ref(), key.id, opts).await
                 }
             };
             let outcome = match outcome {
                 Err(reason) if opts.vanished_ok && reason == GONE => Outcome::Vanished,
                 other => other.unwrap_or_else(Outcome::Failed),
             };
-            (key, outcome)
+            (path_of(&space, &key), outcome)
         })
         .buffer_unordered(opts.jobs.max(1));
     while let Some((key, outcome)) = done.next().await {
@@ -359,8 +365,8 @@ async fn process(
 /// Copies every object, then every manifest, so a manifest never lands before the chunks it names.
 /// A listing error stops the run; a failure on one key is recorded and the run goes on.
 pub async fn migrate(
-    src: Arc<dyn ObjectStore>,
-    dst: Arc<dyn ObjectStore>,
+    src: Arc<dyn ObjectBackend>,
+    dst: Arc<dyn ObjectBackend>,
     opts: &Options,
     progress: &(dyn Fn(&str) + Sync),
 ) -> anyhow::Result<Report> {
@@ -369,13 +375,13 @@ pub async fn migrate(
     let mut after: Option<String> = None;
     loop {
         let page = src
-            .list_keys(after.as_deref(), PAGE)
+            .list_all(after.as_deref(), PAGE)
             .await
             .map_err(|e| anyhow::anyhow!("listing the source: {e}"))?;
         let (objects, held): (Vec<_>, Vec<_>) = page
             .keys
             .into_iter()
-            .partition(|k| k.kind == StoredKind::Object);
+            .partition(|(_, k)| k.kind == StoredKind::Object);
         manifests.extend(held);
         process(&src, &dst, objects, opts, &mut report).await;
         progress(&report.progress());
@@ -391,8 +397,9 @@ pub async fn migrate(
     Ok(report)
 }
 
-/// `write` opens a destination for the copy (creates the directory, probes the bucket); otherwise nothing is changed.
-async fn open_side(side: &Side, write: bool) -> anyhow::Result<(Arc<dyn ObjectStore>, String)> {
+/// `write` opens a destination for the copy (creates the directory, probes the bucket, marks an empty store with
+/// the layout); otherwise nothing is changed. A store of the flat layout is refused either way.
+async fn open_side(side: &Side, write: bool) -> anyhow::Result<(Arc<dyn ObjectBackend>, String)> {
     match side {
         Side::DataDir(dir) => {
             let store = if write {
@@ -401,7 +408,9 @@ async fn open_side(side: &Side, write: bool) -> anyhow::Result<(Arc<dyn ObjectSt
                 FsObjectStore::open_existing(dir).await
             }
             .map_err(|e| anyhow::anyhow!("data directory {}: {e}", dir.display()))?;
-            Ok((Arc::new(store), format!("data directory {}", dir.display())))
+            let name = format!("data directory {}", dir.display());
+            crate::storage::check_layout(&store, &name, write).await?;
+            Ok((Arc::new(store), name))
         }
         Side::S3 => {
             let settings = crate::storage::s3_from_env(
@@ -410,7 +419,7 @@ async fn open_side(side: &Side, write: bool) -> anyhow::Result<(Arc<dyn ObjectSt
             )
             .map_err(anyhow::Error::msg)?;
             let bucket = settings.bucket.clone();
-            let store: Arc<dyn ObjectStore> = if write {
+            let store: Arc<pyn_s3::S3ObjectStore> = if write {
                 crate::storage::open_s3(settings).await?
             } else {
                 Arc::new(
@@ -419,7 +428,9 @@ async fn open_side(side: &Side, write: bool) -> anyhow::Result<(Arc<dyn ObjectSt
                         .map_err(|e| anyhow::anyhow!("PYN_S3_*: {e}"))?,
                 )
             };
-            Ok((store, format!("bucket {bucket}")))
+            let name = format!("bucket {bucket}");
+            crate::storage::check_layout(store.as_ref(), &name, write).await?;
+            Ok((store, name))
         }
     }
 }
@@ -468,7 +479,7 @@ pub async fn run(args: Args) -> anyhow::Result<()> {
     let (src, from_name) = open_side(&args.from, false).await?;
     let absent = matches!(&args.to, Side::DataDir(d) if !d.exists());
     let (dst, to_name) = if args.dry_run && absent {
-        let empty: Arc<dyn ObjectStore> = Arc::new(pyn_core::memory::MemoryObjectStore::new());
+        let empty: Arc<dyn ObjectBackend> = Arc::new(pyn_core::memory::MemoryObjectStore::new());
         (empty, "a new data directory".to_string())
     } else {
         open_side(&args.to, !args.dry_run).await?
@@ -501,20 +512,23 @@ mod tests {
 
     use async_trait::async_trait;
     use pyn_core::memory::MemoryObjectStore;
-    use pyn_core::{KeyPage, ObjectRead, ObjectReader};
+    use pyn_core::{
+        AccountId, Area, MappedBackend, ObjectRead, ObjectReader, RepoId, RepoScope, SpacePage,
+    };
 
     use super::*;
 
-    /// A memory store whose reads can be made to lie: some ids read as absent, some as flipped bytes.
-    #[derive(Default)]
-    struct Tamper {
-        inner: MemoryObjectStore,
-        absent: Mutex<HashSet<ObjectId>>,
-        flipped: Mutex<HashSet<ObjectId>>,
+    type Ids = Arc<Mutex<HashSet<ObjectId>>>;
+
+    /// A store whose reads can be made to lie: some ids read as absent, some as flipped bytes.
+    struct Lying {
+        inner: Arc<dyn ObjectStore>,
+        absent: Ids,
+        flipped: Ids,
     }
 
     #[async_trait]
-    impl ObjectStore for Tamper {
+    impl ObjectStore for Lying {
         async fn put_stream(
             &self,
             reader: ObjectReader,
@@ -566,8 +580,51 @@ mod tests {
             self.inner.get_manifest(key).await
         }
 
-        async fn list_keys(&self, after: Option<&str>, limit: usize) -> pyn_core::Result<KeyPage> {
+        async fn list_keys(
+            &self,
+            after: Option<&str>,
+            limit: usize,
+        ) -> pyn_core::Result<pyn_core::KeyPage> {
             self.inner.list_keys(after, limit).await
+        }
+    }
+
+    /// A memory backend whose reads through `backend()` can lie; `store()` is the honest view of the same bytes.
+    struct Tamper {
+        memory: Arc<MemoryObjectStore>,
+        absent: Ids,
+        flipped: Ids,
+    }
+
+    impl Default for Tamper {
+        fn default() -> Self {
+            Self {
+                memory: Arc::new(MemoryObjectStore::new()),
+                absent: Ids::default(),
+                flipped: Ids::default(),
+            }
+        }
+    }
+
+    fn space() -> Space {
+        let scope = RepoScope::new(AccountId::new("u1"), RepoId::new("r1"));
+        Space::repo(&scope, Area::Content)
+    }
+
+    impl Tamper {
+        fn backend(&self) -> Arc<dyn ObjectBackend> {
+            let (absent, flipped) = (self.absent.clone(), self.flipped.clone());
+            Arc::new(MappedBackend::new(self.memory.clone(), move |inner| {
+                Arc::new(Lying {
+                    inner,
+                    absent: absent.clone(),
+                    flipped: flipped.clone(),
+                })
+            }))
+        }
+
+        fn store(&self) -> Arc<dyn ObjectStore> {
+            self.memory.store(&space())
         }
     }
 
@@ -581,23 +638,26 @@ mod tests {
     /// A source with `n` whole objects, a chunk and a manifest.
     async fn populated(n: usize) -> (Arc<Tamper>, Vec<ObjectId>) {
         let src = Arc::new(Tamper::default());
+        let store = src.store();
         let mut ids = Vec::new();
         for i in 0..n {
             ids.push(
-                src.put(format!("object number {i}").into_bytes())
+                store
+                    .put(format!("object number {i}").into_bytes())
                     .await
                     .unwrap(),
             );
         }
-        ids.push(src.put_chunk(b"a chunk".to_vec()).await.unwrap());
-        src.put_manifest(&ids[0], b"manifest bytes".to_vec())
+        ids.push(store.put_chunk(b"a chunk".to_vec()).await.unwrap());
+        store
+            .put_manifest(&ids[0], b"manifest bytes".to_vec())
             .await
             .unwrap();
         (src, ids)
     }
 
     async fn run(src: &Arc<Tamper>, dst: &Arc<Tamper>, opts: &Options) -> Report {
-        migrate(src.clone(), dst.clone(), opts, &|_| {})
+        migrate(src.backend(), dst.backend(), opts, &|_| {})
             .await
             .unwrap()
     }
@@ -610,10 +670,13 @@ mod tests {
         assert_eq!((first.copied, first.skipped), (32, 0));
         assert!(first.failures.is_empty());
         for id in &ids {
-            assert_eq!(dst.size(id).await.unwrap(), src.size(id).await.unwrap());
+            assert_eq!(
+                dst.store().size(id).await.unwrap(),
+                src.store().size(id).await.unwrap()
+            );
         }
         assert_eq!(
-            dst.get_manifest(&ids[0]).await.unwrap().unwrap(),
+            dst.store().get_manifest(&ids[0]).await.unwrap().unwrap(),
             b"manifest bytes"
         );
         let second = run(&src, &dst, &opts(4)).await;
@@ -632,8 +695,8 @@ mod tests {
             (b.copied, b.copied_bytes, b.failures.len())
         );
         let (ka, kb) = (
-            one.list_keys(None, 1000).await.unwrap().keys,
-            many.list_keys(None, 1000).await.unwrap().keys,
+            one.store().list_keys(None, 1000).await.unwrap().keys,
+            many.store().list_keys(None, 1000).await.unwrap().keys,
         );
         assert_eq!(ka.len(), kb.len());
     }
@@ -649,16 +712,26 @@ mod tests {
         let report = run(&src, &dst, &dry).await;
         assert_eq!(report.copied, 7);
         assert!(report.copied_bytes > 0);
-        assert!(dst.list_keys(None, 1000).await.unwrap().keys.is_empty());
+        assert!(
+            dst.store()
+                .list_keys(None, 1000)
+                .await
+                .unwrap()
+                .keys
+                .is_empty()
+        );
         assert!(report.summary(true, false).starts_with("would copy: 7"));
     }
 
     #[tokio::test]
     async fn the_source_is_left_untouched() {
         let (src, _) = populated(5).await;
-        let before = src.list_keys(None, 1000).await.unwrap().keys.len();
+        let before = src.store().list_keys(None, 1000).await.unwrap().keys.len();
         run(&src, &Arc::new(Tamper::default()), &opts(2)).await;
-        assert_eq!(src.list_keys(None, 1000).await.unwrap().keys.len(), before);
+        assert_eq!(
+            src.store().list_keys(None, 1000).await.unwrap().keys.len(),
+            before
+        );
     }
 
     #[tokio::test]
@@ -672,7 +745,7 @@ mod tests {
         };
         let report = run(&src, &dst, &verify).await;
         assert_eq!(report.failures.len(), 1);
-        assert_eq!(report.failures[0].key, ids[2].to_hex());
+        assert!(report.failures[0].key.ends_with(&ids[2].to_hex()));
         assert!(report.failures[0].reason.contains("verification"));
         assert_eq!(report.verified, report.copied);
     }
@@ -685,7 +758,7 @@ mod tests {
         dst.flipped.lock().unwrap().insert(ids[1]);
         let report = run(&src, &dst, &opts(2)).await;
         assert_eq!(report.failures.len(), 1);
-        assert_eq!(report.failures[0].key, ids[1].to_hex());
+        assert!(report.failures[0].key.ends_with(&ids[1].to_hex()));
         assert!(report.failures[0].reason.contains("different content"));
         assert_eq!(report.skipped, 6);
     }
@@ -697,14 +770,14 @@ mod tests {
         let dst = Arc::new(Tamper::default());
         let report = run(&src, &dst, &opts(3)).await;
         assert_eq!(report.failures.len(), 1);
-        assert_eq!(report.failures[0].key, ids[3].to_hex());
+        assert!(report.failures[0].key.ends_with(&ids[3].to_hex()));
         assert!(
             report.failures[0]
                 .reason
                 .contains("missing from the source")
         );
         assert_eq!(report.copied, 6);
-        assert!(dst.size(&ids[3]).await.unwrap().is_none());
+        assert!(dst.store().size(&ids[3]).await.unwrap().is_none());
     }
 
     #[tokio::test]
@@ -747,7 +820,7 @@ mod tests {
         let report = run(&src, &dst, &opts(2)).await;
         assert_eq!(report.failures.len(), 1);
         assert!(report.failures[0].reason.contains("do not hash"));
-        assert!(dst.size(&ids[0]).await.unwrap().is_none());
+        assert!(dst.store().size(&ids[0]).await.unwrap().is_none());
     }
 
     #[test]
@@ -768,36 +841,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_store_that_cannot_list_is_an_error() {
+    async fn a_listing_error_stops_the_run() {
         struct Blind(MemoryObjectStore);
         #[async_trait]
-        impl ObjectStore for Blind {
-            async fn put_stream(
+        impl ObjectBackend for Blind {
+            fn store(&self, space: &Space) -> Arc<dyn ObjectStore> {
+                self.0.store(space)
+            }
+            async fn list_all(&self, _: Option<&str>, _: usize) -> pyn_core::Result<SpacePage> {
+                Err(pyn_core::PynError::Storage("cannot list".into()))
+            }
+            async fn copy_keys(
                 &self,
-                r: ObjectReader,
-                k: Keying,
-                m: Option<u64>,
-            ) -> pyn_core::Result<ObjectId> {
-                self.0.put_stream(r, k, m).await
+                f: &Space,
+                t: &Space,
+                k: &[StoredKey],
+            ) -> pyn_core::Result<()> {
+                self.0.copy_keys(f, t, k).await
             }
-            async fn read(
-                &self,
-                h: &ObjectId,
-                r: Option<Range<u64>>,
-            ) -> pyn_core::Result<Option<ObjectRead>> {
-                self.0.read(h, r).await
+            async fn delete_root(&self, s: &Space) -> pyn_core::Result<()> {
+                self.0.delete_root(s).await
             }
-            async fn exists(&self, h: &ObjectId) -> pyn_core::Result<bool> {
-                self.0.exists(h).await
+            async fn read_marker(&self) -> pyn_core::Result<Option<Vec<u8>>> {
+                self.0.read_marker().await
             }
-            async fn size(&self, h: &ObjectId) -> pyn_core::Result<Option<u64>> {
-                self.0.size(h).await
+            async fn write_marker(&self, b: &[u8]) -> pyn_core::Result<()> {
+                self.0.write_marker(b).await
             }
-            async fn delete(&self, h: &ObjectId) -> pyn_core::Result<bool> {
-                self.0.delete(h).await
+            async fn holds_objects(&self) -> pyn_core::Result<bool> {
+                self.0.holds_objects().await
             }
         }
-        let blind: Arc<dyn ObjectStore> = Arc::new(Blind(MemoryObjectStore::new()));
+        let blind: Arc<dyn ObjectBackend> = Arc::new(Blind(MemoryObjectStore::new()));
         let err = migrate(blind, Arc::new(MemoryObjectStore::new()), &opts(1), &|_| {})
             .await
             .unwrap_err();

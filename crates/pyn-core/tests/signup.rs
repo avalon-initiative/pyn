@@ -5,11 +5,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use chrono::{Duration, TimeZone, Utc};
-use pyn_core::memory::{MemoryAccessStore, MemoryAuditStore};
+use pyn_core::memory::{MemoryAccessStore, MemoryAuditStore, MemoryRateLimitStore};
 use pyn_core::{
     AccessConfig, AccessService, AccountStatus, AuditAction, AuditQuery, AuditStore, Credential,
     Identity, InlinePasswords, ManualClock, MemoryEmailSender, NullEmailSender, PasswordWorker,
-    PynError, RateLimits, Registration, RegistrationMode, UserId,
+    PynError, RateLimitStore, RateLimits, RateState, Registration, RegistrationMode, UserId,
 };
 
 const PASSWORD: &str = "correct horse battery";
@@ -27,7 +27,7 @@ impl PasswordWorker for CountingPasswords {
         InlinePasswords.hash(password).await
     }
 
-    async fn verify(&self, password: &str, hash: &str) -> bool {
+    async fn verify(&self, password: &str, hash: &str) -> pyn_core::Result<bool> {
         self.verifies.fetch_add(1, Ordering::SeqCst);
         InlinePasswords.verify(password, hash).await
     }
@@ -1042,4 +1042,56 @@ async fn a_failing_mailer_never_blocks_sign_up_or_resend() {
     svc.register(taken)
         .await
         .expect("the notice failing is quiet too");
+}
+
+#[derive(Default)]
+struct SweepCounting {
+    inner: MemoryRateLimitStore,
+    sweeps: AtomicUsize,
+}
+
+#[async_trait]
+impl RateLimitStore for SweepCounting {
+    async fn hit(
+        &self,
+        key: &str,
+        window: Duration,
+        now: chrono::DateTime<Utc>,
+    ) -> pyn_core::Result<RateState> {
+        self.inner.hit(key, window, now).await
+    }
+
+    async fn state(
+        &self,
+        key: &str,
+        now: chrono::DateTime<Utc>,
+    ) -> pyn_core::Result<Option<RateState>> {
+        self.inner.state(key, now).await
+    }
+
+    async fn refund(&self, key: &str, now: chrono::DateTime<Utc>) -> pyn_core::Result<()> {
+        self.inner.refund(key, now).await
+    }
+
+    async fn reset(&self, key: &str) -> pyn_core::Result<()> {
+        self.inner.reset(key).await
+    }
+
+    async fn sweep(&self, now: chrono::DateTime<Utc>) -> pyn_core::Result<()> {
+        self.sweeps.fetch_add(1, Ordering::SeqCst);
+        self.inner.sweep(now).await
+    }
+}
+
+#[tokio::test]
+async fn ended_rate_windows_are_swept_by_the_background_pass_not_by_a_registration() {
+    let w = world();
+    let limits = Arc::new(SweepCounting::default());
+    let svc = w.svc.with_rate_limits(limits.clone());
+    svc.register(Registration::new("alice", PASSWORD).email("alice@example.org"))
+        .await
+        .unwrap();
+    assert_eq!(limits.sweeps.load(Ordering::SeqCst), 0);
+    svc.sweep_expired().await.unwrap();
+    assert_eq!(limits.sweeps.load(Ordering::SeqCst), 1);
 }

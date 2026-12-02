@@ -10,7 +10,7 @@ use super::{
     who,
 };
 use crate::object::ObjectReader;
-use crate::{Clock, ObjectStore, PynError};
+use crate::{Clock, PynError};
 
 fn oid(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
@@ -472,26 +472,13 @@ pub async fn the_sweep_drops_lapsed_uploads_and_the_parts_they_stored(store: Sto
         .unwrap()
         .unwrap();
     let part = session.parts[0].0;
-    assert!(h.objects.exists(&part).await.unwrap());
+    assert!(h.lfs_store().exists(&part).await.unwrap());
 
-    let objects: Arc<dyn crate::ObjectStore> = h.objects.clone();
-    let now = h.clock.now();
-    assert_eq!(
-        crate::sweep_tus_sessions(&store, &objects, now)
-            .await
-            .unwrap(),
-        0
-    );
+    assert_eq!(h.svc.sweep_lapsed_uploads().await.unwrap(), 0);
     h.clock.advance(chrono::Duration::hours(25));
-    let now = h.clock.now();
-    assert_eq!(
-        crate::sweep_tus_sessions(&store, &objects, now)
-            .await
-            .unwrap(),
-        1
-    );
+    assert_eq!(h.svc.sweep_lapsed_uploads().await.unwrap(), 1);
     assert!(h.svc.lfs_tus_status(&oid(bytes)).await.unwrap().is_none());
-    assert!(!h.objects.exists(&part).await.unwrap());
+    assert!(!h.lfs_store().exists(&part).await.unwrap());
 }
 
 pub async fn an_append_holds_the_upload_until_it_ends_or_its_lease_lapses(store: Store) {
