@@ -1,6 +1,7 @@
 //! Line diff (Myers' O(ND) algorithm) and unified-diff rendering. No I/O and no dependencies.
 
 use std::fmt::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub mod whitespace;
 
@@ -28,6 +29,11 @@ pub fn split_lines(bytes: &[u8]) -> Vec<&[u8]> {
 
 /// A shortest edit script turning `a` into `b`: one op per element consumed or produced, in order.
 pub fn diff<T: PartialEq>(a: &[T], b: &[T]) -> Vec<Op> {
+    diff_until(a, b, &AtomicBool::new(false)).unwrap_or_default()
+}
+
+/// As `diff`, but `None` once `stop` is set, so abandoned work ends within one round of the search.
+pub fn diff_until<T: PartialEq>(a: &[T], b: &[T], stop: &AtomicBool) -> Option<Vec<Op>> {
     let prefix = a.iter().zip(b).take_while(|(x, y)| x == y).count();
     let (a, b) = (
         a.get(prefix..).unwrap_or_default(),
@@ -45,19 +51,21 @@ pub fn diff<T: PartialEq>(a: &[T], b: &[T]) -> Vec<Op> {
     );
 
     let mut ops = vec![Op::Equal; prefix];
-    match myers(a, b) {
+    match myers(a, b, stop) {
         Some(mid) => ops.extend(mid),
+        None if stop.load(Ordering::Relaxed) => return None,
         None => {
             ops.extend(std::iter::repeat_n(Op::Delete, a.len()));
             ops.extend(std::iter::repeat_n(Op::Insert, b.len()));
         }
     }
     ops.extend(std::iter::repeat_n(Op::Equal, suffix));
-    ops
+    Some(ops)
 }
 
-/// `None` past the edit budget; any index that would fall outside its table also gives up rather than panic.
-fn myers<T: PartialEq>(a: &[T], b: &[T]) -> Option<Vec<Op>> {
+/// `None` past the edit budget or once `stop` is set; any index that would fall outside its table also gives up
+/// rather than panic.
+fn myers<T: PartialEq>(a: &[T], b: &[T], stop: &AtomicBool) -> Option<Vec<Op>> {
     if a.is_empty() || b.is_empty() {
         let mut ops = vec![Op::Delete; a.len()];
         ops.extend(std::iter::repeat_n(Op::Insert, b.len()));
@@ -81,6 +89,9 @@ fn myers<T: PartialEq>(a: &[T], b: &[T]) -> Option<Vec<Op>> {
     };
     let mut found = None;
     'rounds: for d in 0..=cap {
+        if stop.load(Ordering::Relaxed) {
+            return None;
+        }
         let mut k = -d;
         while k <= d {
             let mut x = if k == -d || (k != d && read(&v, k - 1)? < read(&v, k + 1)?) {
@@ -240,11 +251,15 @@ impl Ws {
 
 /// The edit script between two files' lines, comparing them as `ws` says.
 fn line_ops(a: &[&[u8]], b: &[&[u8]], ws: &Ws) -> Vec<Op> {
+    line_ops_until(a, b, ws, &AtomicBool::new(false)).unwrap_or_default()
+}
+
+fn line_ops_until(a: &[&[u8]], b: &[&[u8]], ws: &Ws, stop: &AtomicBool) -> Option<Vec<Op>> {
     if !ws.compares_loosely() {
-        return diff(a, b);
+        return diff_until(a, b, stop);
     }
     let key = |lines: &[&[u8]]| -> Vec<Vec<u8>> { lines.iter().map(|l| ws.key(l)).collect() };
-    diff(&key(a), &key(b))
+    diff_until(&key(a), &key(b), stop)
 }
 
 /// Lines added and deleted going from `old` to `new`.
@@ -769,12 +784,23 @@ pub fn hunks(old: &[u8], new: &[u8], context: usize, ignore_ws: bool) -> Vec<Hun
 
 /// The hunks of `old` against `new` cut as `layout` says, comparing lines as `ws` says.
 pub fn hunks_with(old: &[u8], new: &[u8], layout: &Layout, ws: &Ws) -> Vec<Hunk> {
-    let ops = line_ops(&split_lines(old), &split_lines(new), ws);
+    hunks_until(old, new, layout, ws, &AtomicBool::new(false)).unwrap_or_default()
+}
+
+/// As `hunks_with`, but `None` once `stop` is set.
+pub fn hunks_until(
+    old: &[u8],
+    new: &[u8],
+    layout: &Layout,
+    ws: &Ws,
+    stop: &AtomicBool,
+) -> Option<Vec<Hunk>> {
+    let ops = line_ops_until(&split_lines(old), &split_lines(new), ws, stop)?;
     let script: Vec<Edit> = changes_of(&ops)
         .iter()
         .map(|c| (c.i1, c.chg1, c.i2, c.chg2))
         .collect();
-    hunks_from_script(old, new, layout, ws, &script)
+    Some(hunks_from_script(old, new, layout, ws, &script))
 }
 
 /// One run of changed lines from an edit script: start and length on the old side, then on the new side.
@@ -1013,6 +1039,20 @@ pub fn whitespace_report(path: &str, old: &[u8], new: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stopped_diff_returns_nothing_and_an_unstopped_one_matches_diff() {
+        let a: Vec<String> = (0..300).map(|n| format!("a{n}")).collect();
+        let b: Vec<String> = (0..300).map(|n| format!("b{n}")).collect();
+        let stop = AtomicBool::new(true);
+        assert_eq!(diff_until(&a, &b, &stop), None);
+        let (layout, ws) = (Layout::default(), Ws::default());
+        assert!(hunks_until(b"x\ny\n", b"x\nz\n", &layout, &ws, &stop).is_none());
+        stop.store(false, Ordering::Relaxed);
+        assert_eq!(diff_until(&a, &b, &stop), Some(diff(&a, &b)));
+        let hunks = hunks_until(b"x\ny\n", b"x\nz\n", &layout, &ws, &stop);
+        assert_eq!(hunks.map(|h| h.len()), Some(1));
+    }
 
     #[test]
     fn algorithm_names_parse_as_git_reads_them() {
