@@ -106,14 +106,16 @@ smtp:
     existingSecret: ""
     key: smtp-password
 
-# Declarative bootstrap file (first administrator, setup choices, service credentials).
-# Pending: the server has no setting for it yet, so nothing below is rendered. When it exists, a Secret holding the
-# file will be mounted read-only and its path passed in the setting:
-# bootstrap:
-#   enabled: false
-#   existingSecret: pyn-bootstrap
-#   key: bootstrap.toml
-#   mountPath: /etc/pyn/bootstrap
+# Declarative bootstrap (first administrator, setup choices, service credentials), read at start from PYN_BOOTSTRAP_FILE.
+# The Secret is mounted whole and read-only, so the file's own relative `*_file` entries (the administrator's password,
+# a credential's secret) point at other keys of the same Secret. With an administrator in it the server comes up already
+# set up and prints no setup token. Remove the password key once the server is set up (see the Kubernetes page).
+bootstrap:
+  enabled: false
+  existingSecret: pyn-bootstrap
+  # The key holding the TOML file.
+  file: bootstrap.toml
+  mountPath: /etc/pyn/bootstrap
 
 server:
   image:
