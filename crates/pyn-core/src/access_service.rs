@@ -2660,11 +2660,11 @@ impl AccessService {
 
         let user = UserId::new(account::normalize_name(username));
         let verified = match self.store.password_hash(&user).await? {
-            Some(hash) => self.passwords.verify(password, &hash).await,
+            Some(hash) => self.passwords.verify(password, &hash).await?,
             None => {
                 self.passwords
                     .verify(password, &self.dummy_hash().await)
-                    .await;
+                    .await?;
                 false
             }
         };
@@ -3327,7 +3327,7 @@ impl AccessService {
         self.count_limited(&key, self.config.limits.sign_in_per_account, SIGN_IN_WINDOW)
             .await?;
         let ok = match current {
-            Some(current) => self.passwords.verify(current, hash).await,
+            Some(current) => self.passwords.verify(current, hash).await?,
             None => false,
         };
         if !ok {

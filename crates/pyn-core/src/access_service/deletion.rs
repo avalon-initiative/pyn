@@ -144,7 +144,7 @@ impl AccessService {
                 );
                 self.count_limited(&key, self.config.limits.sign_in_per_account, SIGN_IN_WINDOW)
                     .await?;
-                if !self.passwords.verify(password, &hash).await {
+                if !self.passwords.verify(password, &hash).await? {
                     return Err(PynError::Unauthenticated("the password is wrong".into()));
                 }
                 self.limits.reset(&key).await?;

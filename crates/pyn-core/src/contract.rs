@@ -8035,7 +8035,7 @@ impl crate::PasswordWorker for SlowVerifier {
         crate::InlinePasswords.hash(password).await
     }
 
-    async fn verify(&self, password: &str, hash: &str) -> bool {
+    async fn verify(&self, password: &str, hash: &str) -> crate::Result<bool> {
         self.verifies
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         for _ in 0..20 {
