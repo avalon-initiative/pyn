@@ -3550,8 +3550,17 @@ impl AccessStore for PgMetadataStore {
             .await
     }
 
-    async fn put_challenge(&self, challenge: ChallengeRecord, now: DateTime<Utc>) -> Result<()> {
-        self.put_challenge_row(&challenge, now).await
+    async fn put_challenge(&self, challenge: ChallengeRecord) -> Result<()> {
+        self.put_challenge_row(&challenge).await
+    }
+
+    async fn delete_expired_challenges(&self, now: DateTime<Utc>) -> Result<()> {
+        sqlx::query("DELETE FROM webauthn_challenges WHERE expires_at <= $1")
+            .bind(now)
+            .execute(&self.pool)
+            .await
+            .map_err(db)?;
+        Ok(())
     }
 
     async fn take_challenge(

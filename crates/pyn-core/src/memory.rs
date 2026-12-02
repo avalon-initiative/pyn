@@ -4178,8 +4178,16 @@ impl AccessStore for MemoryAccessStore {
         ))
     }
 
-    async fn put_challenge(&self, challenge: ChallengeRecord, now: DateTime<Utc>) -> Result<()> {
-        self.state.locked().two_factor.put_challenge(challenge, now);
+    async fn put_challenge(&self, challenge: ChallengeRecord) -> Result<()> {
+        self.state.locked().two_factor.put_challenge(challenge);
+        Ok(())
+    }
+
+    async fn delete_expired_challenges(&self, now: DateTime<Utc>) -> Result<()> {
+        self.state
+            .locked()
+            .two_factor
+            .delete_expired_challenges(now);
         Ok(())
     }
 
