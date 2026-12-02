@@ -247,18 +247,21 @@ pub async fn purging_an_account_removes_its_access_and_reserves_its_name(store: 
             .unwrap()
     );
     store
-        .create_invite(InviteRecord {
-            id: InviteId("aaaaaaaaaaaa".into()),
-            secret_hash: "11".repeat(32),
-            repo: RepoId::new("game"),
-            role: Role::Writer,
-            created_by: alice.clone(),
-            created_at: at(1),
-            expires_at: at(600),
-            used_at: None,
-            used_by: None,
-            revoked_at: None,
-        })
+        .create_invite(
+            InviteRecord {
+                id: InviteId("aaaaaaaaaaaa".into()),
+                secret_hash: "11".repeat(32),
+                repo: RepoId::new("game"),
+                role: Role::Writer,
+                created_by: alice.clone(),
+                created_at: at(1),
+                expires_at: at(600),
+                used_at: None,
+                used_by: None,
+                revoked_at: None,
+            },
+            None,
+        )
         .await
         .unwrap();
     store

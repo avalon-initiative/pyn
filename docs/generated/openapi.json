@@ -11641,6 +11641,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "invite_limit_reached: the server caps open and used codes per account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "x-pyn-reach": "repo_scoped:members:write"

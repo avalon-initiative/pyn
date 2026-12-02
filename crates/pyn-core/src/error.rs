@@ -73,6 +73,10 @@ pub enum PynError {
     )]
     OwnedOrgLimitReached { user: String, limit: u64 },
     #[error(
+        "invitation limit reached: {user} may have at most {limit} open or used invitation codes"
+    )]
+    InviteLimitReached { user: String, limit: u64 },
+    #[error(
         "storage limit reached: {owner} may store at most {limit} bytes on this server and uses {used}"
     )]
     StorageLimitReached {
@@ -523,6 +527,7 @@ impl PynError {
             Self::RepoLimitReached { .. } => "repo_limit_reached",
             Self::MemberLimitReached { .. } => "member_limit_reached",
             Self::OwnedOrgLimitReached { .. } => "owned_org_limit_reached",
+            Self::InviteLimitReached { .. } => "invite_limit_reached",
             Self::StorageLimitReached { .. } | Self::ForkStorageLimitReached { .. } => {
                 "storage_limit_reached"
             }
