@@ -381,3 +381,43 @@ async fn a_signed_in_caller_and_a_bad_credential_behave_as_before_on_a_public_se
     is_sign_in_demand(&batch(&w, "open", &bad, "download").await);
     is_sign_in_demand(&get(&w, "open", &bad).await);
 }
+
+#[tokio::test]
+async fn an_authorization_header_without_a_usable_credential_is_refused() {
+    use base64::engine::general_purpose::STANDARD;
+    let headers = [
+        "Basic !!!".to_string(),
+        "Basic".to_string(),
+        format!("Basic {}", STANDARD.encode("no-colon")),
+        format!("Basic {}", STANDARD.encode("alice:")),
+        "Token abc".to_string(),
+    ];
+    for mode in [AccessMode::Private, AccessMode::Public] {
+        let w = world(mode).await;
+        let download =
+            json!({"operation": "download", "objects": [{"oid": oid(), "size": BYTES.len()}]})
+                .to_string();
+        for auth in &headers {
+            for repo in ["open", "game", "ghost"] {
+                let r = plain(
+                    &w,
+                    "POST",
+                    format!("{}/objects/batch", base(repo)),
+                    &[("authorization", auth), ("content-type", LFS)],
+                    &download,
+                )
+                .await;
+                assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{auth:?} batch {repo}");
+                let r = plain(
+                    &w,
+                    "GET",
+                    format!("{}/objects/{}", base(repo), oid()),
+                    &[("authorization", auth)],
+                    "",
+                )
+                .await;
+                assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{auth:?} get {repo}");
+            }
+        }
+    }
+}
