@@ -2,7 +2,9 @@
 
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use axum::Extension;
 use axum::body::{Body, Bytes};
 use axum::extract::{Query, State};
 use axum::http::{HeaderName, HeaderValue, header};
@@ -12,12 +14,13 @@ use pyn_core::{ARCHIVE_PAGE, FileMode, ReadAt, RepoPath, RepoService, Revision};
 use pyn_proto as api;
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, mpsc};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::caller::RepoReader;
 use crate::client::Client;
+use crate::request_limits::WriteSlots;
 use crate::{ApiResult, AppState, RepoAddress, content_type};
 
 const CHUNK: usize = 64 * 1024;
@@ -47,11 +50,13 @@ pub(crate) async fn download_archive(
     State(s): State<AppState>,
     RepoReader { repo, identity, .. }: RepoReader,
     Client(client): Client,
+    Extension(slots): Extension<WriteSlots>,
     Query(q): Query<ArchiveQuery>,
 ) -> ApiResult<Response> {
     s.access
         .limit_archive(identity.as_ref().map(|i| &i.user), client.as_deref())
         .await?;
+    let slot = slots.acquire().await?;
     let at = repo
         .service
         .read_at(q.branch.as_deref(), q.reference.as_deref())
@@ -66,6 +71,8 @@ pub(crate) async fn download_archive(
         at.clone(),
         stem.clone(),
         tx,
+        slot,
+        slots.stall_limit(),
     ));
     let body = futures_util::stream::unfold(rx, |mut rx| async move {
         rx.recv().await.map(|chunk| (chunk, rx))
@@ -193,13 +200,19 @@ async fn write_archive(
     at: ReadAt,
     stem: String,
     tx: mpsc::Sender<io::Result<Bytes>>,
+    _slot: OwnedSemaphorePermit,
+    stall: Option<Duration>,
 ) {
-    if let Err(e) = build(&service, &at, &stem, &tx).await {
+    if let Err(e) = build(&service, &at, &stem, &tx, stall).await {
         if tx.is_closed() {
             return;
         }
         tracing::warn!(error = %e, archive = %stem, "archive download stopped");
-        let _ = tx.send(Err(e)).await;
+        let failure = tx.send(Err(e));
+        match stall {
+            Some(t) => drop(tokio::time::timeout(t, failure).await),
+            None => drop(failure.await),
+        }
     }
 }
 
@@ -208,6 +221,7 @@ async fn build(
     at: &ReadAt,
     stem: &str,
     tx: &mpsc::Sender<io::Result<Bytes>>,
+    stall: Option<Duration>,
 ) -> io::Result<()> {
     let spool = Spool::default();
     let mut zip = ZipWriter::new_stream(spool.clone());
@@ -240,22 +254,32 @@ async fn build(
                     .get(..n)
                     .ok_or_else(|| io::Error::other("a read past its buffer"))?;
                 zip.write_all(chunk)?;
-                send(&spool, tx).await?;
+                send(&spool, tx, stall).await?;
             }
         }
     }
     zip.finish().map_err(io::Error::other)?;
-    send(&spool, tx).await
+    send(&spool, tx, stall).await
 }
 
-async fn send(spool: &Spool, tx: &mpsc::Sender<io::Result<Bytes>>) -> io::Result<()> {
+/// Hands a chunk to the response; a client that takes none for `stall` is cut off so it cannot hold the slot.
+async fn send(
+    spool: &Spool,
+    tx: &mpsc::Sender<io::Result<Bytes>>,
+    stall: Option<Duration>,
+) -> io::Result<()> {
     let bytes = spool.take();
     if bytes.is_empty() {
         return Ok(());
     }
-    tx.send(Ok(Bytes::from(bytes)))
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "the client went away"))
+    let sent = tx.send(Ok(Bytes::from(bytes)));
+    let sent = match stall {
+        Some(t) => tokio::time::timeout(t, sent)
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the client stopped reading"))?,
+        None => sent.await,
+    };
+    sent.map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "the client went away"))
 }
 
 #[cfg(test)]
