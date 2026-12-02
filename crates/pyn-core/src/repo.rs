@@ -187,12 +187,14 @@ impl RepoRestriction {
 }
 
 /// What a fork is checked against, in the same step that creates it; `None` is no limit.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ForkLimits {
     /// Repositories the forking owner may own.
     pub repositories: Option<u64>,
     /// Bytes the forking owner may store, counting the revision and LFS bytes the fork copies in full.
     pub storage_bytes: Option<u64>,
+    /// The forking owner's resource owner ceiling, counting the same bytes across all its members.
+    pub group: Option<crate::limits::GroupCap>,
     /// Forks the source may have.
     pub per_repository: Option<u64>,
     /// Forks the forking owner may own.

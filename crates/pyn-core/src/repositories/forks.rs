@@ -58,6 +58,7 @@ impl Repositories {
         let caps = ForkLimits {
             repositories: limits.repositories,
             storage_bytes: limits.storage_bytes,
+            group: self.access.group_cap(owner).await?,
             per_repository: Some(per_repository),
             per_owner: Some(per_owner),
         };

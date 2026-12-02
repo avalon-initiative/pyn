@@ -359,14 +359,10 @@ async fn append_revision(
         lock_holder,
     } = item;
     let lock_holder = lock_holder.as_ref();
-    if let Some(cap) = cap {
-        // Serializes this owner's capped writes so the usage read below cannot go stale.
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-            .bind(format!("pyn:storage:{}", cap.owner))
-            .execute(&mut **tx)
-            .await
-            .map_err(db)?;
-    }
+    let group = match cap {
+        Some(cap) => lock_storage(tx, cap).await?,
+        None => None,
+    };
 
     if let Some(user) = lock_holder {
         let row = sqlx::query(
@@ -528,6 +524,14 @@ async fn append_revision(
                         limit: max,
                         used: total.saturating_sub(size),
                     });
+                }
+            }
+            if let Some(group) = &group {
+                let total = owners_stored(tx, &group.owners)
+                    .await?
+                    .saturating_add(owners_lfs(tx, &group.owners).await?);
+                if total > group.max_bytes {
+                    return Err(group.refusal(total.saturating_sub(size)));
                 }
             }
             if let Some(max) = cap.repo_max_bytes {
@@ -803,12 +807,25 @@ async fn owner_stored(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     owner: &UserId,
 ) -> Result<u64> {
+    owners_stored(tx, std::slice::from_ref(owner)).await
+}
+
+/// Distinct content across the repositories of `owners`, each counted once per repository.
+async fn owners_stored(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    owners: &[UserId],
+) -> Result<u64> {
     let n: i64 = sqlx::query_scalar(
         "SELECT COALESCE(SUM(size), 0)::bigint FROM (
              SELECT DISTINCT r.repo, r.content, r.size FROM revisions r
-             JOIN repositories p ON p.id = r.repo WHERE p.owner = $1) t",
+             JOIN repositories p ON p.id = r.repo WHERE p.owner = ANY($1)) t",
     )
-    .bind(owner.as_str())
+    .bind(
+        owners
+            .iter()
+            .map(|o| o.as_str().to_string())
+            .collect::<Vec<_>>(),
+    )
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
@@ -816,15 +833,116 @@ async fn owner_stored(
 }
 
 async fn owner_lfs(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, owner: &UserId) -> Result<u64> {
+    owners_lfs(tx, std::slice::from_ref(owner)).await
+}
+
+async fn owners_lfs(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    owners: &[UserId],
+) -> Result<u64> {
     let n: i64 = sqlx::query_scalar(
         "SELECT COALESCE(SUM(l.size), 0)::bigint FROM lfs_objects l
-         JOIN repositories p ON p.id = l.repo WHERE p.owner = $1",
+         JOIN repositories p ON p.id = l.repo WHERE p.owner = ANY($1)",
     )
-    .bind(owner.as_str())
+    .bind(
+        owners
+            .iter()
+            .map(|o| o.as_str().to_string())
+            .collect::<Vec<_>>(),
+    )
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
     stored(n, "lfs bytes")
+}
+
+/// The advisory key membership changes hold exclusively and capped writes of grouped owners hold shared, so an
+/// owner's group cannot change while a write that read it is in flight.
+pub(crate) const MEMBERSHIP_LOCK: &str = "pyn:storage-membership";
+
+/// For an owner a write saw in a resource owner (`hint`): holds membership still, reads the owner's group and its
+/// members in this transaction and takes the group's lock. `None` when the owner is in no group now or the group has
+/// no limit. A hint naming a group this database has no row for is used as given, for a caller that keeps its own
+/// membership; the server's groups always exist here.
+async fn lock_group_storage(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    owner: &UserId,
+    hint: Option<&pyn_core::GroupCap>,
+) -> Result<Option<pyn_core::GroupCap>> {
+    let Some(hint) = hint else {
+        return Ok(None);
+    };
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))")
+        .bind(MEMBERSHIP_LOCK)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    let row = sqlx::query(
+        "SELECT g.id, g.name, g.max_storage_bytes FROM resource_owner_members m
+         JOIN resource_owners g ON g.id = m.resource_owner WHERE m.owner = $1",
+    )
+    .bind(owner.as_str())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?;
+    let Some(row) = row else {
+        let known: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM resource_owners WHERE id = $1)")
+                .bind(&hint.id)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(db)?;
+        if known {
+            return Ok(None);
+        }
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("pyn:storage-group:{}", hint.id))
+            .execute(&mut **tx)
+            .await
+            .map_err(db)?;
+        return Ok(Some(hint.clone()));
+    };
+    let id: String = row.get("id");
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("pyn:storage-group:{id}"))
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    let Some(max_bytes) = row
+        .get::<Option<i64>, _>("max_storage_bytes")
+        .map(|n| stored::<_, u64>(n, "max_storage_bytes"))
+        .transpose()?
+    else {
+        return Ok(None);
+    };
+    let owners: Vec<String> = sqlx::query_scalar(
+        "SELECT owner FROM resource_owner_members WHERE resource_owner = $1 ORDER BY owner",
+    )
+    .bind(&id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(Some(pyn_core::GroupCap {
+        id,
+        name: row.get("name"),
+        max_bytes,
+        owners: owners.into_iter().map(UserId::new).collect(),
+    }))
+}
+
+/// Serializes capped writes of the owner, and of its whole resource owner, so the usage reads cannot go
+/// stale; returns the group as read under the lock. The group lock comes first, then the owner's, everywhere.
+async fn lock_storage(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    cap: &StorageCap,
+) -> Result<Option<pyn_core::GroupCap>> {
+    let group = lock_group_storage(tx, &cap.owner, cap.group.as_ref()).await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("pyn:storage:{}", cap.owner))
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    Ok(group)
 }
 
 async fn repo_lfs<'e>(
@@ -2898,14 +3016,10 @@ impl MetadataStore for PgMetadataStore {
         cap: Option<StorageCap>,
     ) -> Result<bool> {
         let mut tx = self.pool.begin().await.map_err(db)?;
-        if let Some(cap) = &cap {
-            // Same lock as a capped check-in, so the usage read below cannot go stale.
-            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-                .bind(format!("pyn:storage:{}", cap.owner))
-                .execute(&mut *tx)
-                .await
-                .map_err(db)?;
-        }
+        let group = match &cap {
+            Some(cap) => lock_storage(&mut tx, cap).await?,
+            None => None,
+        };
         let inserted = sqlx::query(
             "INSERT INTO lfs_objects (repo, oid, size, object, created_at, created_by)
              VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING",
@@ -2933,6 +3047,14 @@ impl MetadataStore for PgMetadataStore {
                         limit: max,
                         used: total.saturating_sub(object.size),
                     });
+                }
+            }
+            if let Some(group) = &group {
+                let total = owners_stored(&mut tx, &group.owners)
+                    .await?
+                    .saturating_add(owners_lfs(&mut tx, &group.owners).await?);
+                if total > group.max_bytes {
+                    return Err(group.refusal(total.saturating_sub(object.size)));
                 }
             }
             if let Some(max) = cap.repo_max_bytes {
@@ -3491,17 +3613,19 @@ impl MetadataStore for PgMetadataStore {
         let owner = fork.owner.as_str();
         let mut tx = self.pool.begin().await.map_err(db)?;
         // Serializes the counts and usage read below against other creations, forks and capped writes.
-        for key in [
-            format!("pyn:repos:{owner}"),
-            format!("pyn:forks:{source}"),
-            format!("pyn:storage:{owner}"),
-        ] {
+        for key in [format!("pyn:repos:{owner}"), format!("pyn:forks:{source}")] {
             sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
                 .bind(key)
                 .execute(&mut *tx)
                 .await
                 .map_err(db)?;
         }
+        let fork_group = lock_group_storage(&mut tx, &fork.owner, limits.group.as_ref()).await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("pyn:storage:{owner}"))
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
         let row = sqlx::query(
             "SELECT s.owner || '/' || s.name AS address,
                     EXISTS (SELECT 1 FROM repositories WHERE owner = $2 AND lower(name) = lower($3)) AS taken,
@@ -3545,6 +3669,14 @@ impl MetadataStore for PgMetadataStore {
                 owner_stored(&mut tx, &fork.owner)
                     .await?
                     .saturating_add(owner_lfs(&mut tx, &fork.owner).await?),
+            ),
+            None => None,
+        };
+        let group_used = match &fork_group {
+            Some(group) => Some(
+                owners_stored(&mut tx, &group.owners)
+                    .await?
+                    .saturating_add(owners_lfs(&mut tx, &group.owners).await?),
             ),
             None => None,
         };
@@ -3652,7 +3784,7 @@ impl MetadataStore for PgMetadataStore {
                 .await
                 .map_err(db)?;
         }
-        if let (Some(limit), Some(used)) = (limits.storage_bytes, used) {
+        if used.is_some() || group_used.is_some() {
             let bytes: i64 = sqlx::query_scalar(
                 "SELECT COALESCE(SUM(size), 0)::bigint
                  FROM (SELECT DISTINCT content, size FROM revisions WHERE repo = $1) d",
@@ -3663,10 +3795,22 @@ impl MetadataStore for PgMetadataStore {
             .map_err(db)?;
             let needed = stored::<_, u64>(bytes, "stored bytes")?
                 .saturating_add(repo_lfs(&mut *tx, &fork.id).await?);
-            if used.saturating_add(needed) > limit {
+            if let (Some(limit), Some(used)) = (limits.storage_bytes, used)
+                && used.saturating_add(needed) > limit
+            {
                 return Err(PynError::ForkStorageLimitReached {
                     owner: owner.to_string(),
                     limit,
+                    used,
+                    needed,
+                });
+            }
+            if let (Some(group), Some(used)) = (&fork_group, group_used)
+                && used.saturating_add(needed) > group.max_bytes
+            {
+                return Err(PynError::ForkStorageLimitReached {
+                    owner: format!("resource owner {}", group.name),
+                    limit: group.max_bytes,
                     used,
                     needed,
                 });

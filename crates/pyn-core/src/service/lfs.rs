@@ -118,6 +118,19 @@ impl RepoService {
                 });
             }
         }
+        if let Some(group) = &cap.group {
+            let mut used = 0u64;
+            for member in &group.owners {
+                let usage = self.meta.owner_usage(member).await?;
+                used = used
+                    .saturating_add(usage.stored_bytes)
+                    .saturating_add(usage.lfs_bytes)
+                    .saturating_add(self.meta.tus_held_bytes_by_owner(member).await?);
+            }
+            if used.saturating_add(size) > group.max_bytes {
+                return Err(group.refusal(used));
+            }
+        }
         Ok(())
     }
 

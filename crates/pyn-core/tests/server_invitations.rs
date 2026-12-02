@@ -677,3 +677,57 @@ async fn a_grant_into_a_frozen_organization_is_refused_when_made_and_when_used()
     assert!(matches!(err, PynError::OwnerFrozen { .. }), "{err}");
     assert!(!w.store.user_exists(&UserId::new("alice")).await.unwrap());
 }
+
+#[tokio::test]
+async fn an_owner_grant_past_the_owned_organization_limit_leaves_registration_untouched() {
+    let w = world_with(RegistrationMode::InviteOnly, |c| {
+        c.default_limits.owned_orgs = Some(0);
+    });
+    let root = admin(&w).await;
+    let org = w.svc.create_org(&root, "studio").await.unwrap().user;
+    let made = w
+        .svc
+        .create_server_invitation(
+            &root,
+            NewServerInvitation {
+                grant: Some(InvitationGrant::Organization {
+                    org: org.clone(),
+                    role: OrgRole::Owner,
+                }),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let err = w
+        .svc
+        .register(Registration::new("alice", PASSWORD).invite(&made.code))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "owned_org_limit_reached", "{err}");
+    assert!(!w.store.user_exists(&UserId::new("alice")).await.unwrap());
+    let used = server_actions(&w).await;
+    assert!(
+        !used.contains(&AuditAction::ServerInvitationUsed),
+        "{used:?}"
+    );
+
+    let member = w
+        .svc
+        .create_server_invitation(
+            &root,
+            NewServerInvitation {
+                grant: Some(InvitationGrant::Organization {
+                    org,
+                    role: OrgRole::Member,
+                }),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    w.svc
+        .register(Registration::new("alice", PASSWORD).invite(&member.code))
+        .await
+        .unwrap();
+}

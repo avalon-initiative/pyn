@@ -1618,7 +1618,8 @@ impl RepoService {
             return Ok(None);
         };
         let max_bytes = caps.storage_cap(owner).await?;
-        if max_bytes.is_none() && self.repo_storage.is_none() {
+        let group = caps.group_cap(owner).await?;
+        if max_bytes.is_none() && group.is_none() && self.repo_storage.is_none() {
             return Ok(None);
         }
         let (repository, repo_max_bytes) = match &self.repo_storage {
@@ -1627,6 +1628,7 @@ impl RepoService {
         };
         Ok(Some(StorageCap {
             owner: owner.clone(),
+            group,
             max_bytes,
             repository,
             repo_max_bytes,

@@ -742,3 +742,172 @@ async fn owner_usage_and_limits_need_a_full_scope_credential() {
         .collect();
     assert_eq!(names, ["alice/game", "alice/vault"]);
 }
+
+#[tokio::test]
+async fn resource_owners_are_managed_through_the_admin_routes_only() {
+    let app = server(Limits::default()).await;
+    let alice = token_for(&app, "alice").await;
+    let create = Some(json!({"name": "studio"}));
+    let r = send(
+        &app,
+        &alice,
+        "POST",
+        "/v1/admin/resource-owners",
+        create.clone(),
+    )
+    .await;
+    assert!(r.is(StatusCode::FORBIDDEN, "server_admin_required"));
+    let r = send(
+        &app,
+        "root",
+        "POST",
+        "/v1/admin/resource-owners",
+        create.clone(),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED);
+    assert_eq!(r.json::<api::ResourceOwner>().name, "studio");
+    let r = send(&app, "root", "POST", "/v1/admin/resource-owners", create).await;
+    assert!(r.is(StatusCode::CONFLICT, "resource_owner_exists"));
+    let r = send(&app, &alice, "GET", "/v1/admin/resource-owners", None).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let r = send(&app, "root", "GET", "/v1/admin/resource-owners/ghost", None).await;
+    assert!(r.is(StatusCode::NOT_FOUND, "resource_owner_not_found"));
+    let r = send(
+        &app,
+        "root",
+        "PATCH",
+        "/v1/admin/resource-owners/studio/limits",
+        Some(json!({"storage_bytes": -1})),
+    )
+    .await;
+    assert!(r.status.is_client_error());
+}
+
+#[tokio::test]
+async fn members_share_a_storage_limit_and_every_read_says_which_group_applies() {
+    let app = server(Limits::default()).await;
+    let alice = token_for(&app, "alice").await;
+    let bob = token_for(&app, "bob").await;
+    make_repo(&app, &alice, "game").await;
+    make_repo(&app, &bob, "game").await;
+    send(
+        &app,
+        "root",
+        "POST",
+        "/v1/admin/resource-owners",
+        Some(json!({"name": "studio"})),
+    )
+    .await;
+    for owner in ["alice", "bob"] {
+        let uri = format!("/v1/admin/resource-owners/studio/members/{owner}");
+        let r = send(&app, "root", "PUT", &uri, None).await;
+        assert_eq!(
+            r.status,
+            StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&r.body)
+        );
+    }
+    let r = send(
+        &app,
+        "root",
+        "PATCH",
+        "/v1/admin/resource-owners/studio/limits",
+        Some(json!({"storage_bytes": 8})),
+    )
+    .await;
+    assert_eq!(r.json::<api::ResourceOwner>().storage_bytes, Some(8));
+
+    let checkin = |path: &str, content: &str| json!({"path": path, "content": content, "base_revision": null, "message": "m"});
+    let first = put_object(&app, &alice, "alice/game", "12345").await;
+    let r = send(
+        &app,
+        &alice,
+        "POST",
+        "/v1/repos/alice/game/checkin",
+        Some(checkin("a", &first)),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let second = put_object(&app, &bob, "bob/game", "67890").await;
+    let r = send(
+        &app,
+        &bob,
+        "POST",
+        "/v1/repos/bob/game/checkin",
+        Some(checkin("b", &second)),
+    )
+    .await;
+    assert!(r.is(StatusCode::CONFLICT, "storage_limit_reached"));
+    assert!(
+        r.json::<api::ErrorBody>()
+            .message
+            .contains("resource owner studio"),
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+
+    let r = send(&app, &bob, "GET", "/v1/owners/bob/limits", None).await;
+    let group = r.json::<api::OwnerLimits>().resource_owner.unwrap();
+    assert_eq!(
+        (group.name.as_str(), group.storage_bytes),
+        ("studio", Some(8))
+    );
+    let r = send(&app, &bob, "GET", "/v1/owners/bob/usage", None).await;
+    let usage = r.json::<api::OwnerUsage>();
+    assert_eq!(usage.usage.stored_bytes, 0);
+    assert_eq!(usage.resource_owner_usage.unwrap().stored_bytes, 5);
+
+    let r = send(
+        &app,
+        "root",
+        "GET",
+        "/v1/admin/resource-owners/studio/usage",
+        None,
+    )
+    .await;
+    let report = r.json::<api::ResourceOwnerUsage>();
+    assert_eq!(report.usage.stored_bytes, 5);
+    let each: Vec<_> = report
+        .members
+        .iter()
+        .map(|m| (m.owner.as_str(), m.usage.stored_bytes))
+        .collect();
+    assert_eq!(each, [("alice", 5), ("bob", 0)]);
+
+    let r = send(
+        &app,
+        "root",
+        "DELETE",
+        "/v1/admin/resource-owners/studio",
+        None,
+    )
+    .await;
+    assert!(r.is(StatusCode::CONFLICT, "resource_owner_not_empty"));
+    for owner in ["alice", "bob"] {
+        let uri = format!("/v1/admin/resource-owners/studio/members/{owner}");
+        assert_eq!(
+            send(&app, "root", "DELETE", &uri, None).await.status,
+            StatusCode::NO_CONTENT
+        );
+    }
+    let r = send(
+        &app,
+        "root",
+        "DELETE",
+        "/v1/admin/resource-owners/studio",
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let r = send(
+        &app,
+        &bob,
+        "POST",
+        "/v1/repos/bob/game/checkin",
+        Some(checkin("b", &second)),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "out of the group, no limit");
+}

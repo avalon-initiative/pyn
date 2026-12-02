@@ -263,6 +263,12 @@ pub enum PynError {
     InvalidVerification(String),
     #[error("no account {0}")]
     UserNotFound(String),
+    #[error("no resource owner {0}")]
+    ResourceOwnerNotFound(String),
+    #[error("resource owner {0} already exists")]
+    ResourceOwnerExists(String),
+    #[error("resource owner {0} still has members; move them out first")]
+    ResourceOwnerNotEmpty(String),
     #[error("that email address cannot be added")]
     EmailUnavailable,
     #[error("that address is not on this account")]
@@ -585,6 +591,9 @@ impl PynError {
             Self::AccountOwnsResources { .. } => "account_owns_resources",
             Self::InvalidVerification(_) => "invalid_verification",
             Self::UserNotFound(_) => "user_not_found",
+            Self::ResourceOwnerNotFound(_) => "resource_owner_not_found",
+            Self::ResourceOwnerExists(_) => "resource_owner_exists",
+            Self::ResourceOwnerNotEmpty(_) => "resource_owner_not_empty",
             Self::UnsupportedImage(_) => "unsupported_image",
             Self::AvatarNotFound(_) => "avatar_not_found",
             Self::IconNotFound(_) => "icon_not_found",
