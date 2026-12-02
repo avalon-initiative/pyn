@@ -83,6 +83,72 @@ fn check_config_reports_a_malformed_file_a_weak_secret_and_a_missing_file_withou
     assert_eq!(output.status.code(), Some(1), "{}", text(&output));
 }
 
+fn start_with(text: &str) -> (std::process::ExitStatus, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_pyn-server"))
+        .env_clear()
+        .env("PYN_ADDR", "127.0.0.1:0")
+        .env("PYN_BOOTSTRAP_FILE", file(dir.path(), text))
+        .output()
+        .unwrap();
+    (output.status, text_of(&output))
+}
+
+fn text_of(output: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+#[test]
+fn a_non_string_value_is_never_printed_at_start_or_by_check_config() {
+    let digits = ["123456789012", "12345678901234567890", "4242424242", "true"];
+    let files = [
+        "[administrator]\nusername = \"root\"\npassword = 123456789012\n",
+        "[[service_credentials]]\nname = \"a\"\nscopes = [\"manage_accounts\"]\nsecret = 12345678901234567890\n",
+        "[administrator]\nusername = \"root\"\npassword = 4242424242.4242\n",
+        "[administrator]\nusername = \"root\"\npassword = true\n",
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    for body in files {
+        let (status, out) = start_with(body);
+        assert!(!status.success(), "{out}");
+        let checked = check(&file(dir.path(), body));
+        assert_eq!(checked.status.code(), Some(1));
+        for output in [out, text(&checked)] {
+            assert!(output.contains("line "), "{output}");
+            for d in digits {
+                assert!(!output.contains(d), "{d} in {output}");
+            }
+        }
+    }
+}
+
+#[test]
+fn check_config_says_the_administrator_is_only_checked_at_the_first_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = "[administrator]\nusername = \"root\"\npassword_file = \"gone\"\n";
+    let output = check(&file(dir.path(), body));
+    let out = text(&output);
+    assert!(output.status.success(), "{out}");
+    assert!(
+        out.contains("administrator entry is checked at the first start"),
+        "{out}"
+    );
+    let bad = "[administrator]\nusername = \"Not.Valid\"\n";
+    assert_eq!(check(&file(dir.path(), bad)).status.code(), Some(1));
+}
+
+#[test]
+fn a_start_needing_setup_without_its_password_names_the_field() {
+    let (status, out) =
+        start_with("[administrator]\nusername = \"root\"\npassword_file = \"gone\"\n");
+    assert!(!status.success());
+    assert!(out.contains("password_file"), "{out}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_start_sets_the_server_up_and_the_credential_works_with_nothing_logged() {
     let dir = tempfile::tempdir().unwrap();

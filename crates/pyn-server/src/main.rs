@@ -226,6 +226,19 @@ fn log_bootstrap(plan: &pyn_core::Bootstrap, report: &pyn_core::BootstrapReport)
     for name in &report.present {
         tracing::info!(name, "bootstrap: service credential already present");
     }
+    for (name, fields) in &report.differing {
+        tracing::warn!(
+            name,
+            fields = fields.join(", "),
+            "bootstrap: service credential exists with other settings than the file; the stored ones stay (revoke it through the API and add the entry under a new name to change them)"
+        );
+    }
+    for name in &report.revoked {
+        tracing::warn!(
+            name,
+            "bootstrap: service credential exists and is revoked; it stays revoked (add the entry under a new name for a working one)"
+        );
+    }
 }
 
 /// Runs every start-up parse without starting anything and prints what it found.
@@ -234,15 +247,27 @@ async fn check_config() -> anyhow::Result<()> {
     for line in unknown_in_environment() {
         println!("warning: {line}");
     }
+    let mut bootstrap_failed = false;
     let failed = match &result {
         Ok(settings) => {
             println!("configuration ok");
             if let Some(b) = &settings.bootstrap {
-                println!(
-                    "bootstrap file ok: {} administrator, {} service credential(s)",
-                    usize::from(b.administrator.is_some()),
-                    b.credentials.len()
-                );
+                match b.check_setup_entries() {
+                    Ok(()) => println!(
+                        "bootstrap file ok: {} administrator, {} service credential(s)",
+                        usize::from(b.administrator.is_some()),
+                        b.credentials.len()
+                    ),
+                    Err(e) => {
+                        println!("PYN_BOOTSTRAP_FILE: {e}");
+                        bootstrap_failed = true;
+                    }
+                }
+                if b.administrator.is_some() {
+                    println!(
+                        "the administrator entry is checked at the first start only, and its password is not read here"
+                    );
+                }
             }
             match mailer_line(settings).await {
                 Some(Ok(line)) => {
@@ -265,7 +290,7 @@ async fn check_config() -> anyhow::Result<()> {
         }
     };
     println!("{NOT_CHECKED}");
-    if failed {
+    if failed || bootstrap_failed {
         std::process::exit(1);
     }
     Ok(())

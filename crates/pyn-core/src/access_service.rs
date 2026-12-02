@@ -95,7 +95,7 @@ mod webhooks;
 
 pub use bootstrap::{
     BOOTSTRAP_ACTOR, Bootstrap, BootstrapAdministrator, BootstrapCredential, BootstrapReport,
-    BootstrapServer, Sensitive,
+    BootstrapServer, PasswordSource, Sensitive,
 };
 pub use deletion::ACCOUNT_DELETION_ACTOR;
 pub use external::{ExternalSignIn, OidcBegin, OidcFinish, OidcStart};

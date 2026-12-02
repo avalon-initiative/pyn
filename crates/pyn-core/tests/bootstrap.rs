@@ -19,7 +19,7 @@ const OTHER: &str =
     "pyns_ba9876543210_ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100";
 
 struct World {
-    svc: AccessService,
+    svc: Arc<AccessService>,
     store: Arc<MemoryAccessStore>,
     audit: Arc<MemoryAuditStore>,
     clock: Arc<ManualClock>,
@@ -29,18 +29,20 @@ fn copy_over(store: &Arc<MemoryAccessStore>, audit: &Arc<MemoryAuditStore>) -> W
     let clock = Arc::new(ManualClock::new(
         Utc.with_ymd_and_hms(2026, 10, 8, 9, 0, 0).unwrap(),
     ));
-    let svc = AccessService::new(
-        store.clone(),
-        clock.clone(),
-        Arc::new(pyn_core::MemoryLimitEvents::new()),
-    )
-    .with_config(AccessConfig {
-        registration: RegistrationMode::Closed,
-        ..AccessConfig::default()
-    })
-    .with_audit(audit.clone())
-    .with_setup_token(TOKEN)
-    .unwrap();
+    let svc = Arc::new(
+        AccessService::new(
+            store.clone(),
+            clock.clone(),
+            Arc::new(pyn_core::MemoryLimitEvents::new()),
+        )
+        .with_config(AccessConfig {
+            registration: RegistrationMode::Closed,
+            ..AccessConfig::default()
+        })
+        .with_audit(audit.clone())
+        .with_setup_token(TOKEN)
+        .unwrap(),
+    );
     World {
         svc,
         store: store.clone(),
@@ -75,11 +77,11 @@ fn plan(credentials: Vec<BootstrapCredential>) -> Bootstrap {
 }
 
 fn with_admin(mut plan: Bootstrap) -> Bootstrap {
-    plan.administrator = Some(BootstrapAdministrator {
-        username: "root".into(),
-        email: Some("Root@Example.org".into()),
-        password: Sensitive::new(PASSWORD),
-    });
+    plan.administrator = Some(BootstrapAdministrator::with_password(
+        "root",
+        Some("Root@Example.org".into()),
+        Sensitive::new(PASSWORD),
+    ));
     plan
 }
 
@@ -170,7 +172,7 @@ async fn a_revoked_credential_counts_and_is_not_brought_back() {
         .apply_bootstrap(&plan(vec![credential("provisioner", SECRET)]))
         .await
         .unwrap();
-    assert_eq!(report.present, ["provisioner"]);
+    assert_eq!(report.revoked, ["provisioner"]);
     assert!(w.svc.identify(SECRET).await.is_err());
 }
 
@@ -267,7 +269,7 @@ async fn setup_runs_from_the_file_without_the_token_and_only_once() {
     p.server = BootstrapServer {
         name: Some("Studio".into()),
         public_url: Some("https://pyn.example/".into()),
-        registration: Some(RegistrationMode::InviteOnly),
+        registration: Some("invite".into()),
         access: None,
     };
     let report = w.svc.apply_bootstrap(&p).await.unwrap();
@@ -317,34 +319,48 @@ async fn server_settings_without_an_administrator_are_refused() {
     p.server.public_url = Some("https://pyn.example".into());
     assert!(w.svc.apply_bootstrap(&p).await.is_err());
     let mut weak = with_admin(plan(vec![]));
-    weak.administrator.as_mut().unwrap().password = Sensitive::new("short");
+    weak.administrator.as_mut().unwrap().password = Arc::new(|| Ok(Sensitive::new("short")));
     assert!(w.svc.apply_bootstrap(&weak).await.is_err());
     assert!(!w.svc.is_initialised().await.unwrap());
 }
 
-#[tokio::test]
-async fn copies_starting_together_create_each_thing_once() {
-    let store = Arc::new(MemoryAccessStore::new());
-    let audit = Arc::new(MemoryAuditStore::new());
-    let copies: Vec<World> = (0..4).map(|_| copy_over(&store, &audit)).collect();
-    let p = with_admin(plan(vec![credential("a", SECRET), credential("b", OTHER)]));
-    let reports =
-        futures_util::future::join_all(copies.iter().map(|c| c.svc.apply_bootstrap(&p))).await;
-    let mut created: Vec<String> = Vec::new();
-    let mut admins = 0;
-    for report in reports {
-        let report = report.unwrap();
-        created.extend(report.created);
-        admins += usize::from(report.administrator.is_some());
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn copies_racing_on_a_store_create_each_thing_once() {
+    for round in 0..40 {
+        let store = Arc::new(MemoryAccessStore::new());
+        let audit = Arc::new(MemoryAuditStore::new());
+        let copies: Vec<World> = (0..4).map(|_| copy_over(&store, &audit)).collect();
+        let p = Arc::new(with_admin(plan(vec![
+            credential("a", SECRET),
+            credential("b", OTHER),
+        ])));
+        let gate = Arc::new(tokio::sync::Barrier::new(copies.len()));
+        let tasks: Vec<_> = copies
+            .iter()
+            .map(|c| {
+                let (svc, p, gate) = (c.svc.clone(), p.clone(), gate.clone());
+                tokio::spawn(async move {
+                    gate.wait().await;
+                    svc.apply_bootstrap(&p).await
+                })
+            })
+            .collect();
+        let mut created: Vec<String> = Vec::new();
+        let mut admins = 0;
+        for task in tasks {
+            let report = task.await.unwrap().unwrap();
+            created.extend(report.created);
+            admins += usize::from(report.administrator.is_some());
+        }
+        created.sort();
+        assert_eq!(created, ["a", "b"], "round {round}");
+        assert_eq!(admins, 1, "round {round}");
+        assert_eq!(store.list_service_credentials().await.unwrap().len(), 2);
+        let events = log(&copies[0]).await;
+        let count = |a| events.iter().filter(|e| e.1 == a).count();
+        assert_eq!(count(AuditAction::ServiceCredentialBootstrapped), 2);
+        assert_eq!(count(AuditAction::ServerSetupCompleted), 1);
     }
-    created.sort();
-    assert_eq!(created, ["a", "b"]);
-    assert_eq!(admins, 1);
-    assert_eq!(store.list_service_credentials().await.unwrap().len(), 2);
-    let events = log(&copies[0]).await;
-    let count = |a| events.iter().filter(|e| e.1 == a).count();
-    assert_eq!(count(AuditAction::ServiceCredentialBootstrapped), 2);
-    assert_eq!(count(AuditAction::ServerSetupCompleted), 1);
 }
 
 #[tokio::test]
@@ -356,4 +372,144 @@ async fn debug_output_redacts_every_secret() {
         "{shown}"
     );
     assert!(shown.contains("provisioner") && shown.contains("[redacted]"));
+}
+
+fn failing_admin(plan: &mut Bootstrap) {
+    plan.administrator = Some(BootstrapAdministrator {
+        username: "root".into(),
+        email: None,
+        password: Arc::new(
+            || Err("[administrator]: cannot read password_file pw: NotFound".into()),
+        ),
+    });
+}
+
+#[tokio::test]
+async fn a_set_up_server_ignores_an_administrator_that_cannot_be_resolved_or_is_invalid() {
+    let w = world();
+    w.svc
+        .apply_bootstrap(&with_admin(plan(vec![])))
+        .await
+        .unwrap();
+    assert!(w.svc.is_initialised().await.unwrap());
+
+    let mut p = plan(vec![credential("provisioner", SECRET)]);
+    failing_admin(&mut p);
+    p.server.registration = Some("nonsense".into());
+    p.server.public_url = Some("ftp://nope".into());
+    p.administrator.as_mut().unwrap().username = "Not.Valid".into();
+    let report = w.svc.apply_bootstrap(&p).await.unwrap();
+    assert_eq!(report.administrator, None);
+    assert_eq!(report.created, ["provisioner"]);
+}
+
+#[tokio::test]
+async fn setup_that_is_needed_names_the_field_that_cannot_be_resolved() {
+    let w = world();
+    let mut p = plan(vec![]);
+    failing_admin(&mut p);
+    let err = w.svc.apply_bootstrap(&p).await.unwrap_err().to_string();
+    assert!(err.contains("password_file"), "{err}");
+    assert!(!w.svc.is_initialised().await.unwrap());
+
+    let mut bad = with_admin(plan(vec![]));
+    bad.server.registration = Some("nonsense".into());
+    let err = w.svc.apply_bootstrap(&bad).await.unwrap_err().to_string();
+    assert!(err.contains("registration"), "{err}");
+    assert!(!w.svc.is_initialised().await.unwrap());
+}
+
+#[tokio::test]
+async fn the_setup_entries_can_be_checked_without_the_password() {
+    let mut p = plan(vec![]);
+    failing_admin(&mut p);
+    assert!(p.check_setup_entries().is_ok());
+    p.administrator.as_mut().unwrap().username = "Not.Valid".into();
+    assert!(p.check_setup_entries().is_err());
+    let mut q = with_admin(plan(vec![]));
+    q.server.access = Some("everyone".into());
+    assert!(
+        q.check_setup_entries()
+            .unwrap_err()
+            .to_string()
+            .contains("access")
+    );
+}
+
+#[tokio::test]
+async fn an_existing_credential_with_other_settings_is_reported_as_differing() {
+    let w = world();
+    let mut c = credential("provisioner", SECRET);
+    c.allowed_sources = vec!["10.0.0.0/8".into()];
+    w.svc.apply_bootstrap(&plan(vec![c.clone()])).await.unwrap();
+    let report = w.svc.apply_bootstrap(&plan(vec![c.clone()])).await.unwrap();
+    assert_eq!(report.present, ["provisioner"]);
+    assert!(report.differing.is_empty());
+
+    let mut changed = c;
+    changed.scopes = BTreeSet::from([ServiceScope::ManageLimits]);
+    changed.expires_at = Some(w.clock_now() + Duration::days(9));
+    changed.allowed_sources = vec!["192.168.0.0/16".into()];
+    changed.rate_limit_per_minute = Some(5);
+    let report = w.svc.apply_bootstrap(&plan(vec![changed])).await.unwrap();
+    assert!(report.present.is_empty());
+    assert_eq!(
+        report.differing,
+        [(
+            "provisioner".to_string(),
+            vec![
+                "scopes",
+                "expires_at",
+                "allowed_sources",
+                "rate_limit_per_minute"
+            ]
+        )]
+    );
+    let stored = &w.store.list_service_credentials().await.unwrap()[0];
+    assert_eq!(stored.allowed_sources, ["10.0.0.0/8"]);
+}
+
+#[tokio::test]
+async fn a_revoked_credential_is_reported_as_revoked_not_present() {
+    let w = world();
+    let p = plan(vec![credential("provisioner", SECRET)]);
+    w.svc.apply_bootstrap(&p).await.unwrap();
+    w.store
+        .revoke_service_credential("provisioner", w.clock_now())
+        .await
+        .unwrap();
+    let report = w.svc.apply_bootstrap(&p).await.unwrap();
+    assert_eq!(report.revoked, ["provisioner"]);
+    assert!(report.present.is_empty() && report.differing.is_empty());
+}
+
+#[tokio::test]
+async fn degenerate_secrets_are_refused_whatever_their_case_and_real_ones_pass() {
+    let w = world();
+    let patterns = [
+        "0123456789abcdef".repeat(4),
+        "aAbBcCdD".repeat(8),
+        "AbAbAbAb".repeat(8),
+        "0".repeat(64),
+        format!(
+            "{}{}",
+            "0123456789abcdef".repeat(2),
+            "0123456789abcdef".repeat(2).to_uppercase()
+        ),
+    ];
+    for body in patterns {
+        let bad = format!("pyns_0123456789ab_{body}");
+        assert!(
+            w.svc
+                .apply_bootstrap(&plan(vec![credential("x", &bad)]))
+                .await
+                .is_err(),
+            "{body}"
+        );
+    }
+    for i in 0..300 {
+        let (_, full, _) = pyn_core::access::service_credential::generate().unwrap();
+        let p = plan(vec![credential(&format!("real-{i}"), &full)]);
+        assert!(p.validate().is_ok(), "a random secret was refused");
+    }
 }

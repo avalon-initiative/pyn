@@ -3,11 +3,12 @@
 
 use std::path::Path;
 use std::str::FromStr;
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use pyn_core::{
-    AccessMode, Bootstrap, BootstrapAdministrator, BootstrapCredential, BootstrapServer,
-    RegistrationMode, Sensitive, ServiceScope,
+    Bootstrap, BootstrapAdministrator, BootstrapCredential, BootstrapServer, Sensitive,
+    ServiceScope,
 };
 use serde::Deserialize;
 
@@ -72,13 +73,8 @@ pub fn load(path: &Path) -> Result<Bootstrap, String> {
 
 pub fn parse(text: &str, dir: &Path) -> Result<Bootstrap, String> {
     let raw: RawFile = toml::from_str(text).map_err(|e| describe(&e, text))?;
-    let server = raw
-        .server
-        .map_or_else(|| Ok(BootstrapServer::default()), server)?;
-    let administrator = raw
-        .administrator
-        .map(|a| administrator(a, dir))
-        .transpose()?;
+    let server = raw.server.map(server).unwrap_or_default();
+    let administrator = raw.administrator.map(|a| administrator(a, dir));
     let credentials = raw
         .service_credentials
         .into_iter()
@@ -93,56 +89,93 @@ pub fn parse(text: &str, dir: &Path) -> Result<Bootstrap, String> {
     Ok(bootstrap)
 }
 
-/// A parse error as its line and a message that cannot quote a value from the file.
+const FIELDS: &[&str] = &[
+    "server",
+    "administrator",
+    "service_credentials",
+    "name",
+    "public_url",
+    "registration",
+    "access",
+    "username",
+    "email",
+    "password",
+    "password_file",
+    "scopes",
+    "secret",
+    "secret_file",
+    "expires_at",
+    "allowed_sources",
+    "rate_limit_per_minute",
+];
+
+/// A parse error as a line, a known field name and fixed text. The parser's own message can quote the value, so it
+/// is never printed; only a key from the schema's own list is.
 fn describe(e: &toml::de::Error, text: &str) -> String {
-    let line = e.span().map(|s| {
-        text.get(..s.start)
-            .map_or(1, |p| p.matches('\n').count() + 1)
+    let start = e.span().map(|s| s.start);
+    let line = start
+        .and_then(|s| text.get(..s))
+        .map_or(0, |p| p.matches('\n').count() + 1);
+    let key = start.and_then(|s| text.get(..s)).and_then(|before| {
+        let from = before.rfind('\n').map_or(0, |i| i + 1);
+        let row = text.get(from..)?.lines().next()?;
+        let key = row.split('=').next()?.trim();
+        FIELDS.contains(&key).then_some(key)
     });
     let message = e.message();
-    let message = if message.contains('"') {
-        "a value of the wrong type or form"
+    let missing = message
+        .strip_prefix("missing field")
+        .and_then(|rest| rest.split('`').nth(1))
+        .filter(|f| FIELDS.contains(f));
+    let unknown = message
+        .strip_prefix("unknown field")
+        .and_then(|rest| rest.split('`').nth(1))
+        .filter(|f| f.len() <= 40 && f.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));
+    let what = if let Some(f) = unknown {
+        format!("unknown field {f}")
+    } else if let Some(f) = missing {
+        format!("missing field {f}")
+    } else if message.starts_with("invalid type")
+        || message.starts_with("invalid value")
+        || message.starts_with("invalid length")
+    {
+        "a value of the wrong type or form".to_string()
     } else {
-        message
+        "a syntax error".to_string()
     };
-    match line {
-        Some(line) => format!("the bootstrap file is malformed at line {line}: {message}"),
-        None => format!("the bootstrap file is malformed: {message}"),
+    let at = match (line, key) {
+        (0, _) => String::new(),
+        (n, Some(k)) => format!(" at line {n}, field {k}"),
+        (n, None) => format!(" at line {n}"),
+    };
+    format!("the bootstrap file is malformed{at}: {what}")
+}
+
+fn server(raw: RawServer) -> BootstrapServer {
+    BootstrapServer {
+        name: raw.name,
+        public_url: raw.public_url,
+        registration: raw.registration,
+        access: raw.access,
     }
 }
 
-fn server(raw: RawServer) -> Result<BootstrapServer, String> {
-    Ok(BootstrapServer {
-        name: raw.name,
-        public_url: raw.public_url,
-        registration: raw
-            .registration
-            .as_deref()
-            .map(RegistrationMode::from_str)
-            .transpose()
-            .map_err(|e| format!("[server] registration: {e}"))?,
-        access: raw
-            .access
-            .as_deref()
-            .map(AccessMode::from_str)
-            .transpose()
-            .map_err(|e| format!("[server] access: {e}"))?,
-    })
-}
-
-fn administrator(raw: RawAdministrator, dir: &Path) -> Result<BootstrapAdministrator, String> {
-    let password = value_or_file(
-        raw.password,
-        raw.password_file,
-        dir,
-        "[administrator]",
-        "password",
-    )?;
-    Ok(BootstrapAdministrator {
+/// The password is read only when setup needs it, so a set-up server may drop it.
+fn administrator(raw: RawAdministrator, dir: &Path) -> BootstrapAdministrator {
+    let (inline, file, dir) = (raw.password, raw.password_file, dir.to_path_buf());
+    BootstrapAdministrator {
         username: raw.username,
         email: raw.email,
-        password,
-    })
+        password: Arc::new(move || {
+            value_or_file(
+                inline.clone(),
+                file.clone(),
+                &dir,
+                "[administrator]",
+                "password",
+            )
+        }),
+    }
 }
 
 fn credential(raw: RawCredential, dir: &Path) -> Result<BootstrapCredential, String> {
@@ -237,6 +270,49 @@ mod tests {
     }
 
     #[test]
+    fn a_non_string_value_never_reaches_an_error_message() {
+        let cases = [
+            "[administrator]\nusername = \"root\"\npassword = 123456789012\n",
+            "[[service_credentials]]\nname = \"a\"\nscopes = [\"manage_accounts\"]\nsecret = 12345678901234567890\n",
+            "[administrator]\nusername = \"root\"\npassword = 4242424242.4242\n",
+            "[administrator]\nusername = \"root\"\npassword = true\n",
+            "[administrator]\nusername = \"root\"\npassword = 12345678901x\n",
+            "[[service_credentials]]\nname = 987654321\nscopes = []\n",
+            "[[service_credentials]]\nname = \"a\"\nscopes = [\"manage_accounts\"]\nrate_limit_per_minute = \"7654321\"\n",
+        ];
+        for text in cases {
+            let err = parse(text, Path::new(".")).unwrap_err();
+            assert!(err.contains("line "), "{err}");
+            for leaked in [
+                "123456789012",
+                "12345678901234567890",
+                "4242",
+                "true",
+                "987654321",
+                "7654321",
+            ] {
+                assert!(!err.contains(leaked), "{leaked} in {err}");
+            }
+        }
+        let err = parse(
+            "[administrator]\nusername = \"root\"\npassword = 123456789012\n",
+            Path::new("."),
+        )
+        .unwrap_err();
+        assert!(err.contains("password"), "{err}");
+    }
+
+    #[test]
+    fn the_administrator_and_server_entries_are_not_resolved_at_parse_time() {
+        let text = "[server]\nregistration = \"nonsense\"\npublic_url = \"ftp://x\"\n\n\
+                    [administrator]\nusername = \"Not.Valid\"\npassword_file = \"gone\"\n";
+        let parsed = parse(text, Path::new("/nonexistent-dir")).unwrap();
+        assert!(parsed.check_setup_entries().is_err());
+        let admin = parsed.administrator.unwrap();
+        assert!((admin.password)().unwrap_err().contains("password_file"));
+    }
+
+    #[test]
     fn a_weak_or_misshapen_secret_is_refused_without_echoing_it() {
         for weak in [
             secret('a'),
@@ -253,20 +329,17 @@ mod tests {
     }
 
     #[test]
-    fn a_value_is_inline_or_from_a_file_never_both_or_neither() {
+    fn a_password_is_inline_or_from_a_file_never_both_or_neither() {
         let both =
             "[administrator]\nusername = \"root\"\npassword = \"x\"\npassword_file = \"p\"\n";
-        assert!(
-            parse(both, Path::new("."))
-                .unwrap_err()
-                .contains("not both")
-        );
+        let admin = parse(both, Path::new(".")).unwrap().administrator.unwrap();
+        assert!((admin.password)().unwrap_err().contains("not both"));
         let neither = "[administrator]\nusername = \"root\"\n";
-        assert!(
-            parse(neither, Path::new("."))
-                .unwrap_err()
-                .contains("password")
-        );
+        let admin = parse(neither, Path::new("."))
+            .unwrap()
+            .administrator
+            .unwrap();
+        assert!((admin.password)().unwrap_err().contains("password"));
     }
 
     #[test]
@@ -283,9 +356,13 @@ mod tests {
         let text = "[administrator]\nusername = \"root\"\npassword_file = \"pw\"\n";
         let parsed = parse(text, &dir).unwrap();
         let admin = parsed.administrator.unwrap();
-        assert_eq!(admin.password.expose(), "correct horse battery");
+        assert_eq!(
+            (admin.password)().unwrap().expose(),
+            "correct horse battery"
+        );
         let missing = "[administrator]\nusername = \"root\"\npassword_file = \"nope\"\n";
-        assert!(parse(missing, &dir).unwrap_err().contains("password_file"));
+        let admin = parse(missing, &dir).unwrap().administrator.unwrap();
+        assert!((admin.password)().unwrap_err().contains("password_file"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
