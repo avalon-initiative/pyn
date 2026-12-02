@@ -15,6 +15,7 @@
 mod access;
 mod account_deletion;
 mod audit;
+mod bootstrap;
 mod contract;
 mod database_time;
 mod ratelimit;

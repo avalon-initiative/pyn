@@ -18,6 +18,7 @@ mod account_deletion;
 mod account_deletion_memory;
 mod accounts;
 mod audit_memory;
+mod bootstrap;
 mod chunking;
 mod commit_signatures;
 mod external_sign_in;
