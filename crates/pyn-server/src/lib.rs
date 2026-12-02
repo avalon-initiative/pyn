@@ -48,6 +48,7 @@ pub mod known_settings;
 mod lfs_api;
 mod limits_api;
 pub mod lock_stream_api;
+pub mod lock_waiters;
 mod merge_api;
 pub mod migrate_objects;
 pub mod observe;

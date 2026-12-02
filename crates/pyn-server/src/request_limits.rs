@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use crate::lock_waiters::{self, LockWaiters};
 use axum::BoxError;
 use axum::Router;
 use axum::body::{Body, Bytes, HttpBody};
@@ -31,6 +32,9 @@ pub struct RequestLimits {
     pub body_idle_timeout: Option<Duration>,
     /// Requests to the costly read routes that run at once.
     pub max_expensive: usize,
+    /// Lock-event long-polls that wait at once, and per client address.
+    pub max_lock_waiters: usize,
+    pub max_lock_waiters_per_client: usize,
 }
 
 impl Default for RequestLimits {
@@ -40,6 +44,8 @@ impl Default for RequestLimits {
             request_timeout: Some(DEFAULT_REQUEST_TIMEOUT),
             body_idle_timeout: Some(DEFAULT_BODY_IDLE_TIMEOUT),
             max_expensive: cores * 4,
+            max_lock_waiters: lock_waiters::DEFAULT_MAX_WAITERS,
+            max_lock_waiters_per_client: lock_waiters::DEFAULT_MAX_WAITERS_PER_CLIENT,
         }
     }
 }
@@ -100,6 +106,7 @@ fn classify(method: &Method, path: &str) -> Class {
 struct Shared {
     limits: RequestLimits,
     expensive: Arc<Semaphore>,
+    waiters: Arc<LockWaiters>,
 }
 
 /// Waits for a slot, or `None` when the request timeout passes first.
@@ -137,7 +144,8 @@ fn refusal(code: &str, message: &str) -> Response {
     res
 }
 
-async fn limit(State(shared): State<Arc<Shared>>, request: Request, next: Next) -> Response {
+async fn limit(State(shared): State<Arc<Shared>>, mut request: Request, next: Next) -> Response {
+    request.extensions_mut().insert(shared.waiters.clone());
     let class = classify(request.method(), request.uri().path());
     let limits = &shared.limits;
     match class {
@@ -223,6 +231,10 @@ fn idle_limited(request: Request, idle: Option<Duration>) -> Request {
 pub fn apply(router: Router, limits: RequestLimits) -> Router {
     let shared = Arc::new(Shared {
         expensive: Arc::new(Semaphore::new(limits.max_expensive.max(1))),
+        waiters: Arc::new(LockWaiters::new(
+            limits.max_lock_waiters.max(1),
+            limits.max_lock_waiters_per_client.max(1),
+        )),
         limits,
     });
     router.layer(from_fn_with_state(shared, limit))
@@ -280,6 +292,7 @@ mod tests {
             request_timeout: Some(Duration::from_millis(timeout_ms)),
             body_idle_timeout: Some(Duration::from_millis(100)),
             max_expensive: max,
+            ..RequestLimits::default()
         }
     }
 

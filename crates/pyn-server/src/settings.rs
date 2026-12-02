@@ -168,14 +168,17 @@ fn seconds(name: &str, default: Option<Duration>) -> Result<Option<Duration>, St
 }
 
 fn max_expensive(default: usize) -> Result<usize, String> {
-    let value = match var("PYN_MAX_CONCURRENT_EXPENSIVE") {
-        Some(v) => {
-            usize::try_from(whole_number("PYN_MAX_CONCURRENT_EXPENSIVE", &v)?).unwrap_or(usize::MAX)
-        }
+    at_least_one("PYN_MAX_CONCURRENT_EXPENSIVE", default)
+}
+
+/// A count that must be a whole number of at least 1.
+fn at_least_one(name: &str, default: usize) -> Result<usize, String> {
+    let value = match var(name) {
+        Some(v) => usize::try_from(whole_number(name, &v)?).unwrap_or(usize::MAX),
         None => default,
     };
     if value < 1 {
-        return Err("PYN_MAX_CONCURRENT_EXPENSIVE must be at least 1".into());
+        return Err(format!("{name} must be at least 1"));
     }
     Ok(value)
 }
@@ -412,6 +415,21 @@ impl Settings {
                     max_expensive(defaults.max_expensive),
                 )
                 .unwrap_or(defaults.max_expensive),
+            max_lock_waiters: c
+                .take(
+                    "PYN_MAX_LOCK_WAITERS",
+                    at_least_one("PYN_MAX_LOCK_WAITERS", defaults.max_lock_waiters),
+                )
+                .unwrap_or(defaults.max_lock_waiters),
+            max_lock_waiters_per_client: c
+                .take(
+                    "PYN_MAX_LOCK_WAITERS_PER_CLIENT",
+                    at_least_one(
+                        "PYN_MAX_LOCK_WAITERS_PER_CLIENT",
+                        defaults.max_lock_waiters_per_client,
+                    ),
+                )
+                .unwrap_or(defaults.max_lock_waiters_per_client),
         };
         let content = c.take(
             "PYN_S3_BUCKET",

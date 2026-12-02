@@ -142,6 +142,7 @@ Each request is bounded in the work it may do, so one request cannot hold the se
 | time for a read route to answer (including fetch and the previews; a packed fetch until its streamed answer starts) | 60 s, `0` is no limit | `PYN_REQUEST_TIMEOUT_SECS` |
 | time an upload body may send nothing (object, chunk, assemble, push, packed push, packed objects) | 30 s, `0` is no limit | `PYN_BODY_IDLE_TIMEOUT_SECS` |
 | fetch (packed or not), history, verify, snapshot, summary, compare, diff, merge-preview and archive requests, and the database and merge work of pushes (packed or not), merges and pull-request merges, at once (an archive until its first byte) | four per CPU | `PYN_MAX_CONCURRENT_EXPENSIVE` |
+| lock-event long-polls waiting at once, and per client address (they share one database read every 500 ms while any wait) | 1,000 and 20 | `PYN_MAX_LOCK_WAITERS`, `PYN_MAX_LOCK_WAITERS_PER_CLIENT` |
 | files and content bytes in one downloaded archive | 100,000 and 2 GiB | `PYN_ARCHIVE_MAX_FILES`, `PYN_ARCHIVE_MAX_BYTES` |
 | archive downloads started per account, or per client address when signed out | 10 a minute | `PYN_RATE_ARCHIVE_CALLER` |
 | commits one fetch request examines | 1,000,000 | fixed |
