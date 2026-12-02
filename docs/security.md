@@ -50,6 +50,7 @@ lock) is taken on trust. What clients do on their own side is a convenience:
 | Fine-grained token | Automation, CI | One resource owner, a chosen set of repositories and per-resource permissions, never widened after creation | SHA-256 of the secret |
 | Service credential | An operator's service (`pyns_...`) | Server-level scopes only (accounts, organizations, limits, webhooks, freezing); never a person's repositories | SHA-256 of the secret |
 | Administrator access session | A server administrator acting as an account, for one hour | That account's reach, minus managing the account itself or access to it; every action is recorded with `acting_admin` | SHA-256 of the secret |
+| Bootstrap file | The deployment (a mounted secret), read at every start | Declares the first administrator, setup choices and service credentials; its secrets become ordinary service credentials and the first administrator's password | SHA-256 for credentials, argon2id for the password; nothing from the file is kept as written |
 | Setup token | Whoever installs the server, once | Only first-run setup | SHA-256, discarded when setup completes |
 
 A token secret is shown once, when it is made, and compared in constant time. Sessions and access sessions always expire;
@@ -100,6 +101,7 @@ copy gains nothing. See [web sessions](concepts/access/sign-in.md#web-sessions) 
 | Tokens, sessions, service credentials, access sessions, the setup token | SHA-256 of the secret; the secret itself is never stored |
 | Two-factor recovery codes | SHA-256 of the normalised code; each works once |
 | Webhook signing secrets and two-factor (TOTP) seeds | Encrypted with AES-256-GCM under `PYN_SECRET_KEY`, with the key's id stored beside each value so the key can be rotated |
+| The bootstrap file's service-credential secrets and initial password | Stored as above (SHA-256, argon2id) once applied; the file itself is read at start, never logged, redacted from debug output and never printed by `--check-config`; it is as strong as where it lives, so mount it from an encrypted secret store with a restrictive mode and remove the password after setup ([bootstrap file](configuration.md#bootstrap-file), [secrets](deployment/compose.md#bootstrap-from-secrets)) |
 | SMTP password, OpenID Connect client secret | Read from the environment at start, not stored by the server |
 
 `PYN_SECRET_KEY` lives only in the environment (`.env`, or the native install's env file). Keep it in a secret store apart

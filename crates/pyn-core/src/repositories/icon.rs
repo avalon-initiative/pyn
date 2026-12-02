@@ -17,7 +17,10 @@ impl Repositories {
         record.ensure_writable()?;
         self.access.ensure_owner_writable(&record.owner).await?;
         let icon = match bytes {
-            Some(bytes) => Some(store_image(self.objects.as_ref(), bytes, "icon").await?),
+            Some(bytes) => {
+                let store = self.content_store(record).await?;
+                Some(store_image(store.as_ref(), bytes, "icon").await?)
+            }
             None if record.about.icon.is_none() => return Ok(record.clone()),
             None => None,
         };
@@ -33,9 +36,8 @@ impl Repositories {
     pub async fn icon(&self, record: &RepoRecord) -> Result<(Avatar, Vec<u8>)> {
         let none = || PynError::IconNotFound(record.address());
         let icon = record.about.icon.clone().ok_or_else(none)?;
-        let bytes = image_bytes(self.objects.as_ref(), &icon)
-            .await?
-            .ok_or_else(none)?;
+        let store = self.content_store(record).await?;
+        let bytes = image_bytes(store.as_ref(), &icon).await?.ok_or_else(none)?;
         Ok((icon, bytes))
     }
 }

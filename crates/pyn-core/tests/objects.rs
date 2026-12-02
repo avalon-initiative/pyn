@@ -1,10 +1,10 @@
-use pyn_core::memory::MemoryObjectStore;
+use pyn_core::memory::MemorySpaceStore;
 use pyn_core::{Keying, ObjectStore, PynError};
 use tokio::io::AsyncReadExt;
 
 #[tokio::test]
 async fn the_memory_store_streams_ranges_and_deletes() {
-    let s = MemoryObjectStore::new();
+    let s = MemorySpaceStore::new();
     let hash = s
         .put_stream(
             Box::pin(std::io::Cursor::new(b"0123456789".to_vec())),
@@ -25,7 +25,7 @@ async fn the_memory_store_streams_ranges_and_deletes() {
 
 #[tokio::test]
 async fn the_memory_store_refuses_more_than_the_limit() {
-    let s = MemoryObjectStore::new();
+    let s = MemorySpaceStore::new();
     let err = s
         .put_stream(
             Box::pin(std::io::Cursor::new(vec![0u8; 11])),
