@@ -9,6 +9,8 @@ pub struct OwnerLimits {
     pub kind: AccountKind,
     pub own: Limits,
     pub effective: Limits,
+    /// The resource owner whose storage budget the owner shares; `None` while it is in no group.
+    pub resource_owner: Option<ResourceOwner>,
 }
 
 fn show(value: Option<u64>) -> String {
@@ -69,6 +71,7 @@ impl AccessService {
             kind: account.kind,
             own,
             effective,
+            resource_owner: self.store.resource_owner_of(&account.user).await?,
         })
     }
 
@@ -81,7 +84,7 @@ impl AccessService {
         self.limits_account(user).await.map(|a| a.id)
     }
 
-    async fn limits_account(&self, owner: &UserId) -> Result<AccountRecord> {
+    pub(super) async fn limits_account(&self, owner: &UserId) -> Result<AccountRecord> {
         self.store
             .account(owner)
             .await?
@@ -204,5 +207,20 @@ impl AccessService {
 impl StorageCaps for AccessService {
     async fn storage_cap(&self, owner: &UserId) -> Result<Option<u64>> {
         Ok(self.effective_limits(owner).await?.storage_bytes)
+    }
+
+    async fn group_cap(&self, owner: &UserId) -> Result<Option<GroupCap>> {
+        let Some(group) = self.store.resource_owner_of(owner).await? else {
+            return Ok(None);
+        };
+        let Some(max_bytes) = group.storage_bytes else {
+            return Ok(None);
+        };
+        Ok(Some(GroupCap {
+            owners: self.store.resource_owner_members(&group.id).await?,
+            id: group.id,
+            name: group.name,
+            max_bytes,
+        }))
     }
 }

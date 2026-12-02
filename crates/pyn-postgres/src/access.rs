@@ -23,7 +23,7 @@ use pyn_core::{
     SignupStage, SshKeyRecord, SubjectKind, TeamId, TeamRecord, TokenId, TokenRecord,
     TokenResource, UserId, VerificationRecord, WatchLevel,
 };
-use pyn_core::{Notification, OutboxEvent};
+use pyn_core::{Notification, OutboxEvent, ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove};
 use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, Row};
 
@@ -183,19 +183,6 @@ async fn insert_member(
     max_members: Option<u64>,
     max_owned: Option<u64>,
 ) -> Result<bool> {
-    if role == OrgRole::Owner && max_owned.is_some() {
-        let taken: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM org_members WHERE org = $1 AND user_id = $2)",
-        )
-        .bind(org.as_str())
-        .bind(user.as_str())
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(db)?;
-        if !taken {
-            check_owned_cap(tx, user, max_owned).await?;
-        }
-    }
     if let Some(limit) = max_members {
         // The organization row serializes concurrent adds so the count cannot go stale.
         sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
@@ -223,6 +210,19 @@ async fn insert_member(
             });
         }
     }
+    if role == OrgRole::Owner && max_owned.is_some() {
+        let taken: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM org_members WHERE org = $1 AND user_id = $2)",
+        )
+        .bind(org.as_str())
+        .bind(user.as_str())
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)?;
+        if !taken {
+            check_owned_cap(tx, user, max_owned).await?;
+        }
+    }
     let added = sqlx::query(
         "INSERT INTO org_members (org, user_id, role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
     )
@@ -248,6 +248,30 @@ fn limits_from(row: &PgRow) -> Result<Limits> {
         storage_bytes: get("max_storage_bytes")?,
     })
 }
+
+fn resource_owner_from(row: &PgRow) -> Result<ResourceOwner> {
+    Ok(ResourceOwner {
+        id: row.get("id"),
+        name: row.get("name"),
+        storage_bytes: row
+            .get::<Option<i64>, _>("max_storage_bytes")
+            .map(|n| stored(n, "max_storage_bytes"))
+            .transpose()?,
+        created_at: row.get("created_at"),
+    })
+}
+
+/// Waits for capped writes of grouped owners in flight and holds new ones off until the transaction ends.
+async fn lock_membership(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(crate::MEMBERSHIP_LOCK)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    Ok(())
+}
+
+const RESOURCE_OWNER_COLUMNS: &str = "id, name, max_storage_bytes, created_at";
 
 fn team_from(row: &PgRow) -> TeamRecord {
     TeamRecord {
@@ -2220,6 +2244,172 @@ impl AccessStore for PgMetadataStore {
         rows.iter()
             .map(|r| Ok((UserId::new(r.get::<String, _>("owner")), limits_from(r)?)))
             .collect()
+    }
+
+    async fn create_resource_owner(&self, record: &ResourceOwner) -> Result<bool> {
+        let done = sqlx::query(
+            "INSERT INTO resource_owners (id, name, max_storage_bytes, created_at)
+             VALUES ($1, $2, $3, $4) ON CONFLICT (name) DO NOTHING",
+        )
+        .bind(&record.id)
+        .bind(&record.name)
+        .bind(
+            record
+                .storage_bytes
+                .map(|n| column(n, "storage limit"))
+                .transpose()?,
+        )
+        .bind(record.created_at)
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    async fn resource_owner(&self, name: &str) -> Result<Option<ResourceOwner>> {
+        let row = sqlx::query(AssertSqlSafe(format!(
+            "SELECT {RESOURCE_OWNER_COLUMNS} FROM resource_owners WHERE name = $1"
+        )))
+        .bind(name)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)?;
+        row.as_ref().map(resource_owner_from).transpose()
+    }
+
+    async fn list_resource_owners(&self) -> Result<Vec<ResourceOwner>> {
+        let rows = sqlx::query(AssertSqlSafe(format!(
+            "SELECT {RESOURCE_OWNER_COLUMNS} FROM resource_owners ORDER BY name COLLATE \"C\""
+        )))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.iter().map(resource_owner_from).collect()
+    }
+
+    async fn resource_owner_of(&self, owner: &UserId) -> Result<Option<ResourceOwner>> {
+        let row = sqlx::query(
+            "SELECT g.id, g.name, g.max_storage_bytes, g.created_at FROM resource_owner_members m
+             JOIN resource_owners g ON g.id = m.resource_owner WHERE m.owner = $1",
+        )
+        .bind(owner.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)?;
+        row.as_ref().map(resource_owner_from).transpose()
+    }
+
+    async fn resource_owner_members(&self, id: &str) -> Result<Vec<UserId>> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT owner FROM resource_owner_members WHERE resource_owner = $1 ORDER BY owner COLLATE \"C\"",
+        )
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(rows.into_iter().map(UserId::new).collect())
+    }
+
+    async fn set_resource_owner_limit(
+        &self,
+        id: &str,
+        storage_bytes: Option<u64>,
+    ) -> Result<Option<ResourceOwner>> {
+        let row = sqlx::query(AssertSqlSafe(format!(
+            "UPDATE resource_owners SET max_storage_bytes = $2 WHERE id = $1 RETURNING {RESOURCE_OWNER_COLUMNS}"
+        )))
+        .bind(id)
+        .bind(storage_bytes.map(|n| column(n, "storage limit")).transpose()?)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)?;
+        row.as_ref().map(resource_owner_from).transpose()
+    }
+
+    async fn move_into_resource_owner(
+        &self,
+        owner: &UserId,
+        id: &str,
+    ) -> Result<ResourceOwnerMove> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        lock_membership(&mut tx).await?;
+        let target = sqlx::query("SELECT id FROM resource_owners WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?;
+        if target.is_none() {
+            return Ok(ResourceOwnerMove::NoResourceOwner);
+        }
+        let previous = sqlx::query(
+            "SELECT g.id, g.name, g.max_storage_bytes, g.created_at FROM resource_owner_members m
+             JOIN resource_owners g ON g.id = m.resource_owner WHERE m.owner = $1",
+        )
+        .bind(owner.as_str())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?
+        .as_ref()
+        .map(resource_owner_from)
+        .transpose()?;
+        sqlx::query(
+            "INSERT INTO resource_owner_members (owner, resource_owner) VALUES ($1, $2)
+             ON CONFLICT (owner) DO UPDATE SET resource_owner = EXCLUDED.resource_owner",
+        )
+        .bind(owner.as_str())
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(ResourceOwnerMove::Moved(previous))
+    }
+
+    async fn leave_resource_owner(
+        &self,
+        owner: &UserId,
+        id: &str,
+    ) -> Result<Option<ResourceOwner>> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        lock_membership(&mut tx).await?;
+        let row = sqlx::query(
+            "DELETE FROM resource_owner_members m USING resource_owners g
+             WHERE m.owner = $1 AND m.resource_owner = $2 AND g.id = m.resource_owner
+             RETURNING g.id, g.name, g.max_storage_bytes, g.created_at",
+        )
+        .bind(owner.as_str())
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        row.as_ref().map(resource_owner_from).transpose()
+    }
+
+    async fn delete_resource_owner(&self, id: &str) -> Result<ResourceOwnerDelete> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        lock_membership(&mut tx).await?;
+        let members: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM resource_owner_members WHERE resource_owner = $1",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        if members > 0 {
+            return Ok(ResourceOwnerDelete::NotEmpty);
+        }
+        let done = sqlx::query("DELETE FROM resource_owners WHERE id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(if done.rows_affected() == 1 {
+            ResourceOwnerDelete::Deleted
+        } else {
+            ResourceOwnerDelete::NotFound
+        })
     }
 
     async fn set_org_role(

@@ -1,0 +1,43 @@
+name: Helm kind test
+
+# Installs the chart into a kind cluster against a throwaway PostgreSQL and RustFS, runs two slots side by side, swaps
+# them and upgrades from the previous release's chart when one exists. See scripts/test-helm-kind.sh.
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+    paths:
+      - 'deploy/helm/**'
+      - 'scripts/test-helm-kind.sh'
+      - 'scripts/check-helm*.sh'
+      - '.github/workflows/helm-kind.yml'
+  workflow_dispatch:
+  schedule:
+    - cron: '41 4 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: helm-kind-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kind:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: azure/setup-helm@v5
+        with:
+          version: v4.3.2
+
+      - name: Create the kind cluster
+        uses: helm/kind-action@v1
+
+      - name: Install, swap and upgrade
+        run: scripts/test-helm-kind.sh

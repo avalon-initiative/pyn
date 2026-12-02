@@ -12,7 +12,7 @@ use crate::audit::{Actor, AuditAction, AuditDetail, AuditScope, AuditStore, NewA
 use crate::clock::Clock;
 use crate::error::{PynError, Result};
 use crate::limit_events::DomainEvent;
-use crate::limits::{MAX_LIMIT_VALUE, RepoBreakdown, RepoUsage, Usage};
+use crate::limits::{MAX_LIMIT_VALUE, RepoBreakdown, RepoUsage, StorageCaps, Usage};
 use crate::object::ObjectStore;
 use crate::paging::{cut, repo_cursor, repo_path_cursor};
 use crate::repo::{
@@ -50,7 +50,17 @@ fn limit_detail(settings: &RepoSettings) -> String {
 pub struct OwnerReport {
     pub limits: OwnerLimits,
     pub usage: Usage,
+    /// What every member of the owner's resource owner uses together, when it is in one.
+    pub resource_owner_usage: Option<Usage>,
     pub repositories: Vec<(RepoRecord, RepoUsage)>,
+}
+
+/// A resource owner's total use and each member's share.
+#[derive(Debug, Clone)]
+pub struct ResourceOwnerReport {
+    pub resource_owner: crate::ResourceOwner,
+    pub usage: Usage,
+    pub members: Vec<(UserId, AccountKind, Usage)>,
 }
 
 /// What a repository's default branch holds, for its About block.
@@ -591,10 +601,51 @@ impl Repositories {
             (y.stored_bytes + y.lfs_bytes, a.address())
                 .cmp(&(x.stored_bytes + x.lfs_bytes, b.address()))
         });
+        let resource_owner_usage = match &limits.resource_owner {
+            Some(group) => Some(self.group_usage(&group.id).await?.0),
+            None => None,
+        };
         Ok(OwnerReport {
             limits,
             usage,
+            resource_owner_usage,
             repositories,
+        })
+    }
+
+    /// The total use of the resource owner's members, and each member's.
+    async fn group_usage(&self, id: &str) -> Result<(Usage, Vec<(UserId, Usage)>)> {
+        let mut total = Usage::default();
+        let mut each = Vec::new();
+        for member in self.access.resource_owner_member_names(id).await? {
+            let used = self.meta.owner_usage(&member).await?;
+            total.repositories += used.repositories;
+            total.stored_bytes += used.stored_bytes;
+            total.lfs_bytes += used.lfs_bytes;
+            each.push((member, used));
+        }
+        Ok((total, each))
+    }
+
+    /// A resource owner's usage next to each member's. Server administrators and `manage_limits` only.
+    pub async fn resource_owner_report(
+        &self,
+        actor: &Identity,
+        name: &str,
+    ) -> Result<ResourceOwnerReport> {
+        let (resource_owner, kinds) = self.access.resource_owner(actor, name).await?;
+        let (usage, each) = self.group_usage(&resource_owner.id).await?;
+        let members = each
+            .into_iter()
+            .filter_map(|(user, used)| {
+                let kind = kinds.iter().find(|(u, _)| *u == user)?.1;
+                Some((user, kind, used))
+            })
+            .collect();
+        Ok(ResourceOwnerReport {
+            resource_owner,
+            usage,
+            members,
         })
     }
 

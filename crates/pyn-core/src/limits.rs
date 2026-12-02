@@ -113,10 +113,36 @@ pub struct RepoUsage {
     pub revisions: u64,
 }
 
+/// A resource owner's storage ceiling, shared by the owners in `owners`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupCap {
+    /// The resource owner's stable id; capped writes of every member serialize on it.
+    pub id: String,
+    /// The resource owner's name, for the refusal message.
+    pub name: String,
+    pub max_bytes: u64,
+    /// The member owners when the cap was read. A store that can read the membership itself does so under its
+    /// lock and ignores this; the memory store cannot, and counts exactly these.
+    pub owners: Vec<UserId>,
+}
+
+impl GroupCap {
+    /// The refusal for a write that would take the group past its ceiling with `used` bytes held.
+    pub fn refusal(&self, used: u64) -> PynError {
+        PynError::StorageLimitReached {
+            owner: format!("resource owner {}", self.name),
+            limit: self.max_bytes,
+            used,
+        }
+    }
+}
+
 /// A storage ceiling a store enforces together with a revision write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StorageCap {
     pub owner: UserId,
+    /// The ceiling of the owner's resource owner, counting every member's bytes.
+    pub group: Option<GroupCap>,
     /// The owner's ceiling across its repositories.
     pub max_bytes: Option<u64>,
     /// The ceiling on the one repository written to.
@@ -173,4 +199,9 @@ pub fn top_folder(path: &str) -> &str {
 #[async_trait]
 pub trait StorageCaps: Send + Sync {
     async fn storage_cap(&self, owner: &UserId) -> Result<Option<u64>>;
+
+    /// The storage ceiling of the owner's resource owner, when it has one.
+    async fn group_cap(&self, _owner: &UserId) -> Result<Option<GroupCap>> {
+        Ok(None)
+    }
 }

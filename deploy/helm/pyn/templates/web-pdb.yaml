@@ -1,0 +1,14 @@
+{{- if and (ne .Values.mode "router") .Values.web.enabled .Values.web.pdb.enabled }}
+{{- $sel := dict "root" . "component" "web" }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "pyn.fullname" . }}-web
+  labels:
+    {{- include "pyn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: web
+spec:
+  maxUnavailable: {{ .Values.web.pdb.maxUnavailable }}
+  selector:
+    matchLabels: {{ include "pyn.selectorLabels" $sel | nindent 6 }}
+{{- end }}

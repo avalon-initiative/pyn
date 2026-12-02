@@ -180,6 +180,30 @@ fn add_refuses_what_git_refuses() {
     });
 }
 
+#[test]
+fn names_that_escape_the_modules_directory_are_refused() {
+    each(|w| {
+        let sup = made_by_git(w, "sup");
+        run(&sup, &["submodule", "deinit", "-q", "-f", "--all"]);
+        let planted = sup.join("evil");
+        fs::create_dir_all(&planted).unwrap();
+        fs::write(planted.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let modules = read(sup.join(".gitmodules")).replace("\"sub\"", "\"../../evil\"");
+        fs::write(sup.join(".gitmodules"), modules).unwrap();
+        let out = w.pyn(&sup, &["submodule", "update", "--init"]);
+        assert!(String::from_utf8_lossy(&out.stderr).contains("suspicious submodule name"));
+        assert!(!sup.join("sub/.git").exists());
+        assert!(!planted.join("config").exists());
+        let err = w.fails(
+            &sup,
+            &["submodule", "add", "--name", "a/../../b", "../lib", "other"],
+            128,
+        );
+        assert!(err.contains("invalid submodule name"), "{err}");
+        assert!(!sup.join("other").exists());
+    });
+}
+
 /// A superproject git made with `lib` as `sub` (and `lib`'s own `deep` inside it), committed.
 fn made_by_git(w: &World, name: &str) -> PathBuf {
     let sup = w.sup(name);

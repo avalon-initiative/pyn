@@ -53,6 +53,7 @@ pub mod relying_party;
 pub mod repo;
 pub mod repo_policy;
 pub mod repositories;
+pub mod resource_owner;
 pub mod review;
 pub mod rules;
 pub mod service;
@@ -147,8 +148,8 @@ pub use limit_events::{
     MemoryLimitEvents,
 };
 pub use limits::{
-    BREAKDOWN_PATHS, FolderUsage, Limits, LimitsChange, MAX_LIMIT_VALUE, PathUsage, RepoBreakdown,
-    RepoUsage, StorageCap, StorageCaps, Usage, top_folder,
+    BREAKDOWN_PATHS, FolderUsage, GroupCap, Limits, LimitsChange, MAX_LIMIT_VALUE, PathUsage,
+    RepoBreakdown, RepoUsage, StorageCap, StorageCaps, Usage, top_folder,
 };
 pub use merge::{
     Change, Conflict, ConflictKind, FastForward, MergeOutcome, MergeReport, MergeRequest,
@@ -187,6 +188,10 @@ pub use repo_policy::{
 pub use repositories::{
     CodeFacts, DEFAULT_BRANCH_STALE_DAYS, DEFAULT_LOCK_EXPIRING_MINUTES, ExpiringWithin,
     ForcedReleases, OwnerLock, OwnerLockFilter, OwnerLockRefusal, Repositories, StarState,
+};
+pub use resource_owner::{
+    MAX_RESOURCE_OWNER_NAME, ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove,
+    validate_resource_owner_name,
 };
 pub use rules::{Mode, PathFilter, PathMatch, RuleEntry, Rules};
 pub use service::{

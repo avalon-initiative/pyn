@@ -19,7 +19,7 @@ An **owner** is a user or an organization: the namespace in `owner/name`.
 | `repositories` | repositories the owner has | users and organizations |
 | `members` | members of the organization (owners included) | organizations only; a user has no member limit |
 | `owned_orgs` | organizations the user owns (has the owner role in) | users only; an organization has none |
-| `storage_bytes` | bytes of distinct content across the owner's repositories | users and organizations |
+| `storage_bytes` | bytes of distinct content across the owner's repositories | users and organizations; also [resource owners](#resource-owners) |
 
 Unset means unlimited. `0` is a valid limit and blocks growth entirely. Bandwidth is not limited: nothing measures it yet.
 
@@ -81,7 +81,7 @@ overshoot. Each limit has its own error code and answers `409`:
 | `member_limit_reached` | adding a member to an organization at its limit |
 | `owned_org_limit_reached` | creating an organization, or becoming an owner of one, when the user already owns the limit; the message names the user and the cap |
 | `repo_storage_limit_reached` | a check-in, restore, push or merge that would add content past the repository's own [storage cap](#per-repository-storage-cap) |
-| `storage_limit_reached` | a check-in, changeset, restore, push or merge that would add content past the owner's limit, or an upload past the repository's unreferenced-upload ceiling (LFS objects are exempt), or a [fork](repositories.md#forks) whose copied bytes would take the forking owner past its limit |
+| `storage_limit_reached` | a check-in, changeset, restore, push or merge that would add content past the owner's limit or its [resource owner's](#resource-owners), or an upload past the repository's unreferenced-upload ceiling (LFS objects are exempt), or a [fork](repositories.md#forks) whose copied bytes would take the forking owner past its limit |
 | `fork_limit_reached` | a fork past the server's cap on forks of one repository or forks one owner owns ([forks](repositories.md#forks)) |
 
 A frozen owner (below) is refused every write with `403 owner_frozen`, whatever its limits are.
@@ -99,7 +99,7 @@ organization the user already belongs to as owner changes nothing and is never r
 
 The count and the write are one atomic step, so concurrent requests cannot pass the cap together. Organizations the
 user already owns are never touched: lowering the cap, or setting it below the current count, deletes nothing and
-only refuses new ownership. Being a member without the owner role does not count.
+only refuses new ownership. Being a member without the owner role does not count. When both the member limit and this one are exceeded, the member limit is reported. A [server invitation](access/joining.md) that grants the owner role is refused with the same error, before the account is created or the code is used, when the server default is 0.
 
 Server administrators are exempt unless the host sets `PYN_OWNED_ORGS_CAP_ADMINS=true`. The limit is read for the user
 who would gain ownership, not for whoever asked. `GET /v1/owners/{owner}/usage` shows the count as `usage.owned_orgs`
@@ -196,8 +196,8 @@ not an owner gets `403 not_org_owner`. Only an administrator or a `manage_limits
 
 | Route | Returns |
 | --- | --- |
-| `GET /v1/owners/{owner}/limits` | `{owner_id, kind, effective, own}`: the limits in force, and the owner's own; a null field is unlimited |
-| `GET /v1/owners/{owner}/usage` | `{owner, owner_id, limits, usage: {repositories, members, owned_orgs, stored_bytes, lfs_bytes}, repositories: [...]}` with each repository's usage, largest first, then by address |
+| `GET /v1/owners/{owner}/limits` | `{owner_id, kind, effective, own, resource_owner}`: the limits in force, the owner's own and the [resource owner](#resource-owners) it shares a budget with (null if none); a null field is unlimited |
+| `GET /v1/owners/{owner}/usage` | `{owner, owner_id, limits, usage: {repositories, members, owned_orgs, stored_bytes, lfs_bytes}, resource_owner_usage, repositories: [...]}` with each repository's usage, largest first, then by address |
 | `GET /v1/repos/{owner}/{name}/usage` | `{repository, stored_bytes, lfs_bytes, files, revisions, storage_cap}` |
 
 ```bash
@@ -241,6 +241,62 @@ pyn repo storage-cap alice/game 200G     # or `default` to remove it
 pyn repo usage alice/game --breakdown    # repository admins
 pyn usage alice                          # each repository with its cap
 ```
+
+## Resource owners
+
+A limit on one owner does not help a host that runs several owners for the same person or company. A **resource owner**
+is a named group of owners (users and organizations) that share one storage budget. Every owner belongs to exactly one:
+by default a group of its own, which is why a server that creates none sees no change. The server holds no concept of
+what a group means (a plan, a company or a team are all the same to it); a host or an external service decides.
+
+Only `storage_bytes` can be set on a resource owner today. Bandwidth and download limits are not enforced anywhere yet,
+so there is nothing to group; they will join when they exist.
+
+**Usage** is the sum, over every member, of what the member's own usage is: distinct content per repository plus LFS
+objects, counted exactly as in [what can be limited](#what-can-be-limited). Moving an owner into a group adds its bytes
+to the group's total and moving it out takes them away; nothing is ever deleted, and a group already past its limit
+simply refuses growth until use falls under it.
+
+**Which limit applies.** An owner's own limit and its resource owner's limit both apply, so the stricter one refuses a
+write. Both refusals are `409 storage_limit_reached` (a [fork](repositories.md#forks) past either is the same error
+with the copied bytes) and the message names the limit that was hit: `alice may store at most N bytes ...` for the
+owner's own, and `resource owner studio may store at most N bytes ...` for the group's. Only writes that add stored
+bytes are refused; reading, cloning, locking, releasing, deleting and anything that frees space keep working. A
+repository's own [storage cap](#per-repository-storage-cap) still applies on top.
+
+**Atomic across copies.** A write that adds bytes to a grouped owner first holds the membership still, then reads the
+owner's resource owner and its members inside its own transaction and takes a lock named for the group, before the lock
+of its own owner. Concurrent writes by different members, on this server copy or another, queue behind it and cannot
+pass the limit together. Moving an owner in or out, or deleting a resource owner, waits for those writes in flight and
+holds new ones off while the membership changes, so a write always counts the membership it locked. One narrow case
+remains: a write by an owner that was in no group and had no other limit when it started is not checked against a group
+it is moved into while that write is running; the next write counts its bytes. An owner's upload that cannot fit is also
+refused up front (`lfs_admit`), counting the open resumable uploads of every member.
+
+| Route | Notes |
+| --- | --- |
+| `POST /v1/admin/resource-owners` | `{name}` (2 to 64 letters, digits, `-` or `_`, stored lowercase); `201` with `{id, name, storage_bytes, created_at}`; `409 resource_owner_exists` |
+| `GET /v1/admin/resource-owners` | `{resource_owners: [...]}` by name |
+| `GET /v1/admin/resource-owners/{name}` | `{resource_owner, members: [{owner, kind}]}`; `404 resource_owner_not_found` |
+| `PATCH /v1/admin/resource-owners/{name}/limits` | `{storage_bytes?}`: a number sets it, `null` removes it; `400 invalid_request` out of range |
+| `PUT /v1/admin/resource-owners/{name}/members/{owner}` | moves a user or organization in, out of the group it was in; `404 user_not_found` |
+| `DELETE /v1/admin/resource-owners/{name}/members/{owner}` | back to a group of its own; `204` also when it was not a member |
+| `DELETE /v1/admin/resource-owners/{name}` | `204`; `409 resource_owner_not_empty` while it has members |
+| `GET /v1/admin/resource-owners/{name}/usage` | `{resource_owner, usage, members: [{owner, kind, usage}]}` |
+
+Server administrators and service credentials with `manage_limits` may call them (`403 server_admin_required` or
+`service_scope_required` otherwise). Every change is recorded in the server audit log as `resource_owner_created`,
+`resource_owner_deleted`, `resource_owner_limits_changed`, `resource_owner_member_set` or
+`resource_owner_member_removed`, and a member organization's own log records its move too. These are operator
+actions, so they work while an owner is [frozen](#freezing-an-owner).
+
+`GET /v1/owners/{owner}/limits` returns `resource_owner` (`{id, name, storage_bytes, created_at}`, or null while the
+owner is in none) next to `effective` and `own`, and `GET /v1/owners/{owner}/usage` adds `resource_owner_usage`, the
+group's total use, so an owner can see the budget it shares.
+
+**Renames and deletion.** An owner keeps its group when a user renames their account. Deleting an owner (an
+organization, or a user's account when it is purged) takes it out of its group. Deleting a resource owner that still
+has members is refused: move them out first.
 
 ## Freezing an owner
 

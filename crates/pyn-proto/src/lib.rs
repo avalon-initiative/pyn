@@ -3067,6 +3067,11 @@ pub struct OwnerLimits {
     pub effective: Limits,
     /// Limits set for this owner alone; a null field follows the server default.
     pub own: Limits,
+    /// The resource owner whose storage budget this owner shares with the others in it; null while it is in none.
+    /// Its `storage_bytes` applies next to the owner's own, and the stricter one refuses a write.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub resource_owner: Option<ResourceOwner>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -3276,6 +3281,10 @@ pub struct OwnerUsage {
     pub owner_id: String,
     pub limits: OwnerLimits,
     pub usage: Usage,
+    /// What every owner in the resource owner uses together; null while this owner is in none.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub resource_owner_usage: Option<Usage>,
     /// Largest first, then by address.
     pub repositories: Vec<RepoUsage>,
 }
@@ -3308,6 +3317,75 @@ pub struct VerifyReport {
     /// check in one request.
     #[serde(default)]
     pub next_cursor: Option<String>,
+}
+
+/// A named group of owners that share one storage budget. An owner in no group is in one of its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ResourceOwner {
+    /// Stable across renames.
+    pub id: String,
+    /// Lowercase, unique.
+    pub name: String,
+    /// Bytes of distinct content the members may store together; null is unlimited.
+    #[schema(required = true)]
+    pub storage_bytes: Option<u64>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Creates an empty resource owner with no limit.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CreateResourceOwnerRequest {
+    /// 2 to 64 letters, digits, `-` or `_`; stored lowercase.
+    pub name: String,
+}
+
+/// A member of a resource owner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ResourceOwnerMember {
+    pub owner: String,
+    pub kind: OwnerKind,
+}
+
+/// A resource owner with its members, ordered by name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ResourceOwnerDetail {
+    pub resource_owner: ResourceOwner,
+    pub members: Vec<ResourceOwnerMember>,
+}
+
+/// Every resource owner, ordered by name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ResourceOwnerListing {
+    pub resource_owners: Vec<ResourceOwner>,
+}
+
+/// Fields left out stay as they are; a number sets the limit and `null` removes it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct SetResourceOwnerLimitsRequest {
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<u64>)]
+    pub storage_bytes: Option<Option<u64>>,
+}
+
+/// What one member of a resource owner uses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ResourceOwnerMemberUsage {
+    pub owner: String,
+    pub kind: OwnerKind,
+    pub usage: Usage,
+}
+
+/// What a resource owner's members use together, counted like each owner's own usage, and each member's share.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ResourceOwnerUsage {
+    pub resource_owner: ResourceOwner,
+    /// The sum over the members; `members` is always null here.
+    pub usage: Usage,
+    pub members: Vec<ResourceOwnerMemberUsage>,
 }
 
 #[cfg(test)]

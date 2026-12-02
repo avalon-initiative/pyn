@@ -1,0 +1,8 @@
+# Release pyn-blue. Shared with slot-green.yaml except for `slot`.
+mode: slot
+slot: blue
+ingress:
+  host: pyn.example.com
+  tls:
+    - secretName: pyn-tls
+      hosts: [pyn.example.com]

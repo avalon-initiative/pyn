@@ -2921,6 +2921,118 @@ pub async fn racing_checkins_cannot_exceed_the_storage_cap(store: Store) {
     );
 }
 
+struct GroupedCap(u64, Vec<&'static str>);
+
+#[async_trait::async_trait]
+impl crate::StorageCaps for GroupedCap {
+    async fn storage_cap(&self, _owner: &UserId) -> crate::Result<Option<u64>> {
+        Ok(None)
+    }
+
+    async fn group_cap(&self, _owner: &UserId) -> crate::Result<Option<crate::GroupCap>> {
+        Ok(Some(crate::GroupCap {
+            id: "rstudio".into(),
+            name: "studio".into(),
+            max_bytes: self.0,
+            owners: self.1.iter().map(|o| user(o)).collect(),
+        }))
+    }
+}
+
+fn grouped_service(store: &Store, h: &Harness, id: &str, owner: &str, cap: u64) -> RepoService {
+    service_in(store, h, id)
+        .with_storage_caps(user(owner), Arc::new(GroupedCap(cap, vec!["alice", "bob"])))
+}
+
+pub async fn a_resource_owner_cap_counts_every_members_bytes(store: Store) {
+    let h = harness(store.clone());
+    for (id, owner) in [("agame", "alice"), ("bgame", "bob")] {
+        store
+            .create_repo(repo_record(id, owner, "game"))
+            .await
+            .unwrap();
+    }
+    let alice = grouped_service(&store, &h, "agame", "alice", 10);
+    let bob = grouped_service(&store, &h, "bgame", "bob", 10);
+    let put = async |svc: &RepoService, who_: &str, name: &str, body: &str| {
+        let content = svc.upload_blob(body.as_bytes().to_vec()).await.unwrap();
+        svc.checkin(&who(who_), &path(name), content, None, "m".into())
+            .await
+    };
+    put(&alice, "alice", "a", "123456").await.unwrap();
+    let err = put(&bob, "bob", "b", "12345").await.unwrap_err();
+    match err {
+        PynError::StorageLimitReached { owner, limit, used } => {
+            assert_eq!(owner, "resource owner studio");
+            assert_eq!((limit, used), (10, 6));
+        }
+        other => panic!("{other}"),
+    }
+    assert_eq!(
+        store.owner_usage(&user("bob")).await.unwrap().stored_bytes,
+        0
+    );
+    put(&bob, "bob", "b", "1234").await.unwrap();
+    put(&bob, "bob", "same", "123456")
+        .await
+        .expect_err("distinct content is per repository, so bob's copy counts");
+
+    // A write that adds no bytes to the repository is never refused.
+    let again = bob.upload_blob(b"1234".to_vec()).await.unwrap();
+    bob.checkin(&who("bob"), &path("copy"), again, None, "same bytes".into())
+        .await
+        .unwrap();
+}
+
+pub async fn racing_checkins_of_two_owners_cannot_exceed_the_resource_owner_cap(store: Store) {
+    let h = harness(store.clone());
+    for (id, owner) in [("agame", "alice"), ("bgame", "bob")] {
+        store
+            .create_repo(repo_record(id, owner, "game"))
+            .await
+            .unwrap();
+    }
+    let alice = Arc::new(grouped_service(&store, &h, "agame", "alice", 12));
+    let bob = Arc::new(grouped_service(&store, &h, "bgame", "bob", 12));
+    let mut tasks = Vec::new();
+    for i in 0..10 {
+        let (svc, name) = if i % 2 == 0 {
+            (alice.clone(), "alice")
+        } else {
+            (bob.clone(), "bob")
+        };
+        tasks.push(tokio::spawn(async move {
+            let content = svc
+                .upload_blob(format!("{i:04}").into_bytes())
+                .await
+                .unwrap();
+            svc.checkin(
+                &who(name),
+                &path(&format!("Source/{i}")),
+                content,
+                None,
+                "x".into(),
+            )
+            .await
+        }));
+    }
+    let mut won = 0;
+    for task in tasks {
+        match task.await.unwrap() {
+            Ok(_) => won += 1,
+            Err(e) => assert!(matches!(e, PynError::StorageLimitReached { .. }), "{e}"),
+        }
+    }
+    assert_eq!(won, 3);
+    let total = store
+        .owner_usage(&user("alice"))
+        .await
+        .unwrap()
+        .stored_bytes
+        + store.owner_usage(&user("bob")).await.unwrap().stored_bytes;
+    assert_eq!(total, 12);
+}
+
 fn restricted(name: &str, permissions: &[Permission]) -> Principal {
     Principal {
         user: user(name),
@@ -3769,6 +3881,8 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_changeset_past_the_storage_cap_applies_nothing);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; checkin_past_the_storage_cap_is_refused_unless_it_adds_nothing);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; racing_checkins_cannot_exceed_the_storage_cap);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_resource_owner_cap_counts_every_members_bytes);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; racing_checkins_of_two_owners_cannot_exceed_the_resource_owner_cap);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_branch_starts_at_a_commit_and_moves_only_by_committing);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; branch_names_are_validated_unique_and_never_a_folder_of_another);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; deleting_a_branch_needs_it_merged_unless_forced_and_never_the_default);
@@ -8966,6 +9080,42 @@ pub async fn organization_ownership_stops_at_the_owned_cap(store: Access) {
     assert_eq!(owned(&one).await, Some(OrgRole::Owner));
 }
 
+pub async fn the_member_cap_is_reported_before_the_owned_organization_cap(store: Access) {
+    org_with_members(&store, "acme", "alice", &[]).await;
+    let (acme, bob) = (user("acme"), user("bob"));
+    store.create_user(&bob, at(0)).await.unwrap();
+    let err = store
+        .add_org_member_capped(&acme, &bob, OrgRole::Owner, Some(1), Some(0))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::MemberLimitReached { .. }), "{err}");
+    store
+        .create_org_invitation(&OrgInvitation {
+            org: acme.clone(),
+            user: bob.clone(),
+            role: OrgRole::Owner,
+            invited_by: user("alice"),
+            created_at: at(1),
+            expires_at: at(100),
+        })
+        .await
+        .unwrap();
+    let err = store
+        .accept_org_invitation(&acme, &bob, at(2), Some(1), Some(0))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::MemberLimitReached { .. }), "{err}");
+    assert_eq!(store.org_invitations(&acme).await.unwrap().len(), 1);
+    let err = store
+        .add_org_member_capped(&acme, &bob, OrgRole::Owner, None, Some(0))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, PynError::OwnedOrgLimitReached { .. }),
+        "{err}"
+    );
+}
+
 pub async fn racing_ownership_grants_cannot_exceed_the_owned_cap(store: Access) {
     store.create_user(&user("alice"), at(0)).await.unwrap();
     let mut tasks = Vec::new();
@@ -8995,6 +9145,130 @@ pub async fn racing_ownership_grants_cannot_exceed_the_owned_cap(store: Access) 
     assert_eq!(won, 3);
     let owned = store.orgs_of(&user("alice")).await.unwrap();
     assert_eq!(owned.len(), 3);
+}
+
+fn group(id: &str, name: &str) -> crate::ResourceOwner {
+    crate::ResourceOwner {
+        id: id.into(),
+        name: name.into(),
+        storage_bytes: None,
+        created_at: at(0),
+    }
+}
+
+pub async fn resource_owners_hold_members_limits_and_leave_with_their_owner(store: Access) {
+    use crate::{ResourceOwnerDelete, ResourceOwnerMove};
+    let (alice, bob) = (user("alice"), user("bob"));
+    org_with_members(&store, "acme", "alice", &["bob"]).await;
+    let acme = user("acme");
+    assert!(
+        store
+            .create_resource_owner(&group("r2", "beta"))
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .create_resource_owner(&group("r1", "alpha"))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .create_resource_owner(&group("r3", "alpha"))
+            .await
+            .unwrap(),
+        "names are unique"
+    );
+    let listed: Vec<_> = store
+        .list_resource_owners()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.name)
+        .collect();
+    assert_eq!(listed, ["alpha", "beta"]);
+    assert_eq!(store.resource_owner_of(&alice).await.unwrap(), None);
+
+    assert_eq!(
+        store.move_into_resource_owner(&alice, "r1").await.unwrap(),
+        ResourceOwnerMove::Moved(None)
+    );
+    store.move_into_resource_owner(&acme, "r1").await.unwrap();
+    assert_eq!(
+        store.move_into_resource_owner(&bob, "nope").await.unwrap(),
+        ResourceOwnerMove::NoResourceOwner
+    );
+    assert_eq!(
+        store.resource_owner_members("r1").await.unwrap(),
+        [acme.clone(), alice.clone()]
+    );
+    let moved = store.move_into_resource_owner(&alice, "r2").await.unwrap();
+    assert!(matches!(&moved, ResourceOwnerMove::Moved(Some(p)) if p.name == "alpha"));
+    assert_eq!(
+        store.resource_owner_of(&alice).await.unwrap().unwrap().name,
+        "beta"
+    );
+    assert_eq!(
+        store.resource_owner_members("r1").await.unwrap(),
+        std::slice::from_ref(&acme)
+    );
+
+    let limited = store
+        .set_resource_owner_limit("r1", Some(500))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(limited.storage_bytes, Some(500));
+    assert_eq!(
+        store
+            .resource_owner("alpha")
+            .await
+            .unwrap()
+            .unwrap()
+            .storage_bytes,
+        Some(500)
+    );
+    assert_eq!(
+        store.set_resource_owner_limit("zz", Some(1)).await.unwrap(),
+        None
+    );
+
+    assert_eq!(
+        store.delete_resource_owner("r1").await.unwrap(),
+        ResourceOwnerDelete::NotEmpty
+    );
+    assert!(store.resource_owner("alpha").await.unwrap().is_some());
+    assert!(store.delete_org(&acme).await.unwrap());
+    assert!(
+        store.resource_owner_members("r1").await.unwrap().is_empty(),
+        "deleting an owner leaves its group"
+    );
+    assert_eq!(
+        store.delete_resource_owner("r1").await.unwrap(),
+        ResourceOwnerDelete::Deleted
+    );
+    assert_eq!(
+        store.delete_resource_owner("r1").await.unwrap(),
+        ResourceOwnerDelete::NotFound
+    );
+    assert_eq!(
+        store
+            .leave_resource_owner(&alice, "r2")
+            .await
+            .unwrap()
+            .unwrap()
+            .name,
+        "beta"
+    );
+    assert_eq!(
+        store.leave_resource_owner(&alice, "r2").await.unwrap(),
+        None
+    );
+    assert_eq!(
+        store.delete_resource_owner("r2").await.unwrap(),
+        ResourceOwnerDelete::Deleted
+    );
 }
 
 pub async fn owner_limits_are_patched_listed_and_dropped_with_an_organization(store: Access) {
@@ -10499,7 +10773,9 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; racing_member_adds_cannot_exceed_the_cap);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_ownership_stops_at_the_owned_cap);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; racing_ownership_grants_cannot_exceed_the_owned_cap);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; the_member_cap_is_reported_before_the_owned_organization_cap);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; owner_limits_are_patched_listed_and_dropped_with_an_organization);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; resource_owners_hold_members_limits_and_leave_with_their_owner);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; external_accounts_are_created_with_their_link_and_no_password);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; identities_link_once_list_oldest_first_and_record_sign_ins);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; the_last_way_to_sign_in_cannot_be_unlinked);

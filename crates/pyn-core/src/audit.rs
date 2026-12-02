@@ -100,6 +100,11 @@ pub enum AuditAction {
     ServerTwoFactorRequirementChanged,
     OrgTwoFactorRequirementChanged,
     OwnerLimitsChanged,
+    ResourceOwnerCreated,
+    ResourceOwnerDeleted,
+    ResourceOwnerLimitsChanged,
+    ResourceOwnerMemberSet,
+    ResourceOwnerMemberRemoved,
     RepoStorageCapChanged,
     OwnerFrozen,
     OwnerUnfrozen,
@@ -142,7 +147,7 @@ pub enum AuditAction {
 }
 
 impl AuditAction {
-    pub const ALL: [AuditAction; 110] = [
+    pub const ALL: [AuditAction; 115] = [
         AuditAction::Checkout,
         AuditAction::Release,
         AuditAction::Checkin,
@@ -214,6 +219,11 @@ impl AuditAction {
         AuditAction::ServerTwoFactorRequirementChanged,
         AuditAction::OrgTwoFactorRequirementChanged,
         AuditAction::OwnerLimitsChanged,
+        AuditAction::ResourceOwnerCreated,
+        AuditAction::ResourceOwnerDeleted,
+        AuditAction::ResourceOwnerLimitsChanged,
+        AuditAction::ResourceOwnerMemberSet,
+        AuditAction::ResourceOwnerMemberRemoved,
         AuditAction::RepoStorageCapChanged,
         AuditAction::OwnerFrozen,
         AuditAction::OwnerUnfrozen,
@@ -328,6 +338,11 @@ impl AuditAction {
             Self::ServerTwoFactorRequirementChanged => "server_two_factor_requirement_changed",
             Self::OrgTwoFactorRequirementChanged => "org_two_factor_requirement_changed",
             Self::OwnerLimitsChanged => "owner_limits_changed",
+            Self::ResourceOwnerCreated => "resource_owner_created",
+            Self::ResourceOwnerDeleted => "resource_owner_deleted",
+            Self::ResourceOwnerLimitsChanged => "resource_owner_limits_changed",
+            Self::ResourceOwnerMemberSet => "resource_owner_member_set",
+            Self::ResourceOwnerMemberRemoved => "resource_owner_member_removed",
             Self::RepoStorageCapChanged => "repo_storage_cap_changed",
             Self::OwnerFrozen => "owner_frozen",
             Self::OwnerUnfrozen => "owner_unfrozen",

@@ -327,6 +327,9 @@ impl AccessState {
         if let Some(l) = self.limits.remove(user) {
             self.limits.insert(new.clone(), l);
         }
+        if let Some(g) = self.resource_members.remove(user) {
+            self.resource_members.insert(new.clone(), g);
+        }
         self.roles = std::mem::take(&mut self.roles)
             .into_iter()
             .map(|((repo, mut u), r)| {

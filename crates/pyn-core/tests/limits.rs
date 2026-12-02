@@ -1000,3 +1000,260 @@ async fn an_owned_organization_limit_applies_to_users_only() {
         .unwrap();
     assert_eq!(cleared.own.owned_orgs, None);
 }
+
+async fn grouped(w: &World, name: &str, members: &[&str], bytes: Option<u64>) {
+    let root = admin(w).await;
+    w.access.create_resource_owner(&root, name).await.unwrap();
+    for member in members {
+        w.access
+            .add_to_resource_owner(&root, name, &user(member))
+            .await
+            .unwrap();
+    }
+    if bytes.is_some() {
+        w.access
+            .set_resource_owner_limit(&root, name, bytes)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn members_of_a_resource_owner_share_one_storage_limit() {
+    let w = world();
+    for name in ["alice", "bob"] {
+        signup(&w, name).await;
+        create(&w, name, "game").await.unwrap();
+    }
+    grouped(&w, "studio", &["alice", "bob"], Some(10)).await;
+    checkin(&w, "alice", "game", "a", "123456").await.unwrap();
+    let err = checkin(&w, "bob", "game", "b", "12345").await.unwrap_err();
+    assert_eq!(err.code(), "storage_limit_reached");
+    assert!(
+        err.to_string()
+            .contains("resource owner studio may store at most 10 bytes on this server and uses 6"),
+        "{err}"
+    );
+    checkin(&w, "bob", "game", "b", "1234").await.unwrap();
+
+    let root = admin(&w).await;
+    let report = w
+        .repos
+        .resource_owner_report(&root, "Studio")
+        .await
+        .unwrap();
+    assert_eq!(report.usage.stored_bytes, 10);
+    let each: Vec<_> = report
+        .members
+        .iter()
+        .map(|(o, _, u)| (o.to_string(), u.stored_bytes))
+        .collect();
+    assert_eq!(each, [("alice".into(), 6), ("bob".into(), 4)]);
+
+    let view = w
+        .repos
+        .owner_report(&session("bob"), &user("bob"))
+        .await
+        .unwrap();
+    assert_eq!(view.limits.resource_owner.unwrap().name, "studio");
+    assert_eq!(view.resource_owner_usage.unwrap().stored_bytes, 10);
+}
+
+#[tokio::test]
+async fn the_stricter_of_the_owner_and_resource_owner_limit_refuses() {
+    let w = world();
+    let root = admin(&w).await;
+    for name in ["alice", "bob"] {
+        signup(&w, name).await;
+        create(&w, name, "game").await.unwrap();
+    }
+    grouped(&w, "studio", &["alice", "bob"], Some(100)).await;
+    w.access
+        .set_owner_limits(&root, &user("bob"), change(None, None, Some(Some(3))))
+        .await
+        .unwrap();
+    let err = checkin(&w, "bob", "game", "b", "1234").await.unwrap_err();
+    assert!(
+        err.to_string().contains("bob may store at most 3 bytes"),
+        "the owner's own limit is named: {err}"
+    );
+    w.access
+        .set_resource_owner_limit(&root, "studio", Some(2))
+        .await
+        .unwrap();
+    w.access
+        .set_owner_limits(&root, &user("bob"), change(None, None, Some(None)))
+        .await
+        .unwrap();
+    let err = checkin(&w, "bob", "game", "b", "123").await.unwrap_err();
+    assert!(
+        err.to_string().contains("resource owner studio"),
+        "the group's limit is named: {err}"
+    );
+    w.access
+        .set_resource_owner_limit(&root, "studio", None)
+        .await
+        .unwrap();
+    checkin(&w, "bob", "game", "b", "123").await.unwrap();
+}
+
+#[tokio::test]
+async fn a_resource_owner_limit_below_current_use_deletes_nothing() {
+    let w = world();
+    let root = admin(&w).await;
+    for name in ["alice", "bob"] {
+        signup(&w, name).await;
+        create(&w, name, "game").await.unwrap();
+    }
+    checkin(&w, "alice", "game", "a", "123456").await.unwrap();
+    grouped(&w, "studio", &["alice", "bob"], Some(1)).await;
+    let report = w
+        .repos
+        .resource_owner_report(&root, "studio")
+        .await
+        .unwrap();
+    assert_eq!(
+        report.usage.stored_bytes, 6,
+        "moving in counts what is there"
+    );
+    assert!(checkin(&w, "bob", "game", "b", "1").await.is_err());
+    let err = checkin(&w, "alice", "game", "a2", "xyz").await.unwrap_err();
+    assert_eq!(err.code(), "storage_limit_reached");
+}
+
+#[tokio::test]
+async fn resource_owners_are_managed_by_operators_only_and_deletion_needs_an_empty_group() {
+    let w = world();
+    let root = admin(&w).await;
+    signup(&w, "alice").await;
+    w.access
+        .create_org(&session("alice"), "acme")
+        .await
+        .unwrap();
+
+    let err = w
+        .access
+        .create_resource_owner(&session("alice"), "studio")
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "server_admin_required");
+    let narrow = service(&w, &[ServiceScope::ManageFreeze]).await;
+    let err = w.access.list_resource_owners(&narrow).await.unwrap_err();
+    assert_eq!(err.code(), "service_scope_required");
+    w.access
+        .create_resource_owner(&root, "Studio")
+        .await
+        .unwrap();
+    let err = w
+        .access
+        .create_resource_owner(&root, "studio")
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "resource_owner_exists");
+    let err = w
+        .access
+        .create_resource_owner(&root, "a b")
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "invalid_request");
+
+    w.access
+        .add_to_resource_owner(&root, "studio", &user("acme"))
+        .await
+        .unwrap();
+    w.access
+        .add_to_resource_owner(&root, "studio", &user("alice"))
+        .await
+        .unwrap();
+    let err = w
+        .access
+        .add_to_resource_owner(&root, "studio", &user("ghost"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "user_not_found");
+    let err = w
+        .access
+        .delete_resource_owner(&root, "studio")
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "resource_owner_not_empty");
+
+    assert!(
+        w.access
+            .remove_from_resource_owner(&root, "studio", &user("alice"))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !w.access
+            .remove_from_resource_owner(&root, "studio", &user("alice"))
+            .await
+            .unwrap()
+    );
+    w.access
+        .delete_org(&session("alice"), &user("acme"))
+        .await
+        .unwrap();
+    w.access
+        .delete_resource_owner(&root, "studio")
+        .await
+        .unwrap();
+    assert!(
+        w.access
+            .list_resource_owners(&root)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let log = w
+        .audit
+        .list(
+            &AuditScope::Server,
+            &AuditQuery {
+                limit: 50,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let actions: BTreeSet<_> = log.iter().map(|e| e.action.as_str()).collect();
+    for action in [
+        "resource_owner_created",
+        "resource_owner_member_set",
+        "resource_owner_member_removed",
+        "resource_owner_deleted",
+    ] {
+        assert!(actions.contains(action), "{action} in {actions:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_owner_keeps_its_resource_owner_when_the_user_renames() {
+    let w = world();
+    let root = admin(&w).await;
+    signup(&w, "alice").await;
+    grouped(&w, "studio", &["alice"], None).await;
+    w.access
+        .rename_account(&session("alice"), "alicia", Some("correct horse battery"))
+        .await
+        .unwrap();
+    let (_, members) = w.access.resource_owner(&root, "studio").await.unwrap();
+    assert_eq!(members[0].0.as_str(), "alicia");
+}
+
+#[tokio::test]
+async fn an_upload_that_cannot_fit_the_resource_owner_is_refused_before_it_streams() {
+    let w = world();
+    for name in ["alice", "bob"] {
+        signup(&w, name).await;
+        create(&w, name, "game").await.unwrap();
+    }
+    grouped(&w, "studio", &["alice", "bob"], Some(10)).await;
+    checkin(&w, "alice", "game", "a", "123456").await.unwrap();
+    let open = w.repos.open("bob", "game").await.unwrap();
+    let err = open.service.lfs_admit(5).await.unwrap_err();
+    assert_eq!(err.code(), "storage_limit_reached");
+    assert!(err.to_string().contains("resource owner studio"), "{err}");
+    open.service.lfs_admit(4).await.unwrap();
+}

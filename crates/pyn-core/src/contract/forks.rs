@@ -92,6 +92,31 @@ pub async fn a_fork_copies_history_but_not_locks_and_checks_its_limits(store: St
         }
         other => panic!("{other}"),
     }
+    let err = refused(
+        ForkLimits {
+            group: Some(crate::GroupCap {
+                id: "rstudio".into(),
+                name: "studio".into(),
+                max_bytes: 12,
+                owners: vec![user("bob")],
+            }),
+            ..ForkLimits::default()
+        },
+        "bob",
+    )
+    .await;
+    match err {
+        PynError::ForkStorageLimitReached {
+            owner,
+            limit,
+            needed,
+            ..
+        } => assert_eq!(
+            (owner.as_str(), limit, needed),
+            ("resource owner studio", 12, 13)
+        ),
+        other => panic!("{other}"),
+    }
     let err = refused(ForkLimits::default(), "alice").await;
     assert!(
         matches!(err, PynError::RepoExists(_)),
@@ -101,6 +126,7 @@ pub async fn a_fork_copies_history_but_not_locks_and_checks_its_limits(store: St
     let fits = ForkLimits {
         repositories: Some(1),
         storage_bytes: Some(13),
+        group: None,
         per_repository: Some(1),
         per_owner: Some(1),
     };
@@ -108,7 +134,7 @@ pub async fn a_fork_copies_history_but_not_locks_and_checks_its_limits(store: St
         .fork_repo_with_events(
             fork_record("fork1", "bob", "game"),
             &ForkCopy::All,
-            fits,
+            fits.clone(),
             &[],
         )
         .await

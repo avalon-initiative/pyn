@@ -1,0 +1,18 @@
+{{- if and (ne .Values.mode "router") .Values.server.pdb.enabled }}
+{{- $sel := dict "root" . "component" "server" }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "pyn.fullname" . }}-server
+  labels:
+    {{- include "pyn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+spec:
+  {{- if .Values.server.pdb.minAvailable }}
+  minAvailable: {{ .Values.server.pdb.minAvailable }}
+  {{- else }}
+  maxUnavailable: {{ .Values.server.pdb.maxUnavailable }}
+  {{- end }}
+  selector:
+    matchLabels: {{ include "pyn.selectorLabels" $sel | nindent 6 }}
+{{- end }}

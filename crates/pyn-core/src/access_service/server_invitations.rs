@@ -56,6 +56,23 @@ impl AccessService {
         Ok(record)
     }
 
+    /// Refuses an organization-owner grant a new account could not take under the server default, before the
+    /// account is created or the code is used. A new account owns nothing, so only a default of 0 refuses.
+    pub(super) fn check_server_grant_fits(&self, invitation: &ServerInvitation) -> Result<()> {
+        if let Some(InvitationGrant::Organization {
+            role: OrgRole::Owner,
+            ..
+        }) = &invitation.grant
+            && let Some(limit @ 0) = self.config.default_limits.owned_orgs
+        {
+            return Err(PynError::OwnedOrgLimitReached {
+                user: "a new account".into(),
+                limit,
+            });
+        }
+        Ok(())
+    }
+
     /// Records the use and applies the invitation's role to the account it just created.
     pub(super) async fn accept_server_invitation(
         &self,
