@@ -39,6 +39,7 @@ pub mod limits;
 pub mod memory;
 pub mod merge;
 pub mod object;
+pub mod object_space;
 pub mod oidc;
 pub mod org_settings;
 pub mod paging;
@@ -122,7 +123,7 @@ pub use audit::{
 };
 pub use auth::AuthProvider;
 pub use branch::{Branch, DEFAULT_BRANCH, validate_branch_name};
-pub use chunking::ChunkedStore;
+pub use chunking::{ChunkedBackend, ChunkedStore};
 pub use clock::{Clock, ManualClock, ScaledClock, SystemClock};
 pub use deletion::{
     AccountDeletion, AccountPurge, DeletionSchedule, DeletionSweep, NAME_RESERVATION_DAYS,
@@ -158,6 +159,10 @@ pub use merge::{
 pub use object::{
     KeyHasher, KeyPage, Keying, ObjectRead, ObjectReader, ObjectStore, REPO_ALGORITHM, Stored,
     StoredKey, StoredKind, page_of_keys,
+};
+pub use object_space::{
+    Area, FLAT_LAYOUT_REFUSAL, LAYOUT_BODY, LAYOUT_MARKER, Layout, Location, MappedBackend,
+    ObjectBackend, RepoScope, Space, SpacePage, ensure_layout, layout_of, require_layout,
 };
 pub use oidc::{
     AuthorizationRequest, CodeExchange, ExternalClaims, ExternalCreate, ExternalIdentity,
@@ -204,11 +209,12 @@ pub use service::{
     LINES_MAX, LockLimit, LockView, PathChange, PolicyPreview, PushObjects, Pushed, Recorded,
     RepoService, RepoServiceContext, ServiceConfig, Snapshot, SnapshotEntry,
     TUS_APPEND_LEASE_MINUTES, TUS_MAX_SESSIONS_PER_USER, TUS_SESSION_TTL_HOURS, TusAppended,
-    TusError, TusStatus, VERIFY_BUDGET, is_lfs_oid, sweep_tus_sessions,
+    TusError, TusStatus, VERIFY_BUDGET, is_lfs_oid,
 };
 pub use signing::{SignatureCheck, UnverifiedReason, Verification};
 pub use store::{
-    LeaseRenewal, LockBase, MetadataStore, UploadReservation, hold_reached, renewed_expiry,
+    LeaseRenewal, LockBase, MetadataStore, Referenced, UploadReservation, hold_reached,
+    renewed_expiry,
 };
 pub use stranded::{ConversionNote, StrandedVersion};
 pub use tag::{Tag, validate_tag_name};

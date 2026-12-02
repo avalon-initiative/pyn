@@ -8,8 +8,8 @@ use pyn_core::memory::{
     MemoryRateLimitStore, MemoryWebhookStore,
 };
 use pyn_core::{
-    AccessService, AccessStore, AuditStore, AuthProvider, ChunkedStore, Clock, MetadataStore,
-    ObjectStore, RandomJitter, RateLimitStore, Repositories, ScaledClock, SystemClock,
+    AccessService, AccessStore, AuditStore, AuthProvider, ChunkedBackend, Clock, MetadataStore,
+    ObjectBackend, RandomJitter, RateLimitStore, Repositories, ScaledClock, SystemClock,
     WebhookSettings, WebhookStore, generate_setup_token,
 };
 use pyn_fs::FsObjectStore;
@@ -22,7 +22,7 @@ use pyn_server::passwords::PooledPasswords;
 use pyn_server::ready::Readiness;
 use pyn_server::settings::{Collector, Database, Problem, Settings, WebhookWorker, parse_logging};
 use pyn_server::shutdown::{self, Drain, Outcome};
-use pyn_server::storage::{ObjectStoreSetting, StorageReport};
+use pyn_server::storage::{ObjectStoreSetting, StorageReport, check_layout};
 use pyn_server::update_check::{GithubReleases, ReleaseSource, UpdateChecker};
 use pyn_server::webhook_delivery::{DeliveryWorker, SafeSender, WorkerConfig};
 use pyn_server::{AppState, router_with_log};
@@ -422,18 +422,20 @@ async fn main() -> anyhow::Result<()> {
         audit
     };
 
-    let (objects, storage): (Arc<dyn ObjectStore>, Arc<StorageReport>) = match content_setting {
+    let (objects, storage): (Arc<dyn ObjectBackend>, Arc<StorageReport>) = match content_setting {
         ObjectStoreSetting::Filesystem(dir) => {
             let fs = FsObjectStore::open(dir).await?;
+            check_layout(&fs, "PYN_DATA_DIR", true).await?;
             tasks.push(fs.spawn_sweeper(Duration::from_secs(900)));
             (
-                Arc::new(ChunkedStore::new(Arc::new(fs))),
+                Arc::new(ChunkedBackend::new(Arc::new(fs))),
                 Arc::new(StorageReport::new(StorageKind::Filesystem, None)),
             )
         }
         ObjectStoreSetting::S3(settings) => {
             let bucket = settings.bucket.clone();
             let store = pyn_server::storage::open_s3(*settings).await?;
+            check_layout(store.as_ref(), "PYN_S3_BUCKET", true).await?;
             let report = Arc::new(StorageReport::new(StorageKind::S3, Some(bucket.clone())));
             tasks.push(pyn_server::storage::spawn_monitor(
                 store.clone(),
@@ -442,25 +444,14 @@ async fn main() -> anyhow::Result<()> {
                 drain.clone(),
             ));
             tracing::info!(bucket, "file content is kept in an S3 bucket");
-            (Arc::new(ChunkedStore::new(store)), report)
+            (Arc::new(ChunkedBackend::new(store)), report)
         }
         ObjectStoreSetting::Memory => (
-            Arc::new(ChunkedStore::new(Arc::new(MemoryObjectStore::new()))),
+            Arc::new(ChunkedBackend::new(Arc::new(MemoryObjectStore::new()))),
             Arc::new(StorageReport::default()),
         ),
     };
     if let Some(pg) = postgres {
-        let done = pg.migrate_content_ids(objects.as_ref()).await?;
-        if done.migrated > 0 || !done.missing.is_empty() {
-            tracing::info!(
-                migrated = done.migrated,
-                missing = done.missing.len(),
-                "re-keyed stored content to git blob ids"
-            );
-        }
-        for old in &done.missing {
-            tracing::warn!(content = %old, "stored content not found; its revisions keep the SHA-256 content id");
-        }
         let history = pg.migrate_history().await?;
         if history.commits > 0 {
             tracing::info!(

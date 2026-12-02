@@ -32,8 +32,7 @@ struct Group {
 
 impl PgMetadataStore {
     /// Gives every revision that has no commit one: the old commit numbers become the mainline in order, each commit
-    /// carries the tree of the repository as of its number, and the revisions keep their v1 hashes. Run it after
-    /// `migrate_content_ids`, so the trees name blob ids. Idempotent.
+    /// carries the tree of the repository as of its number, and the revisions keep their v1 hashes. Idempotent.
     pub async fn migrate_history(&self) -> Result<HistoryMigration> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         sqlx::query("SELECT pg_advisory_xact_lock($1)")

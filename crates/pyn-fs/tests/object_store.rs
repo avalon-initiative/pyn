@@ -12,10 +12,18 @@
 
 use std::sync::Arc;
 
-use pyn_core::{Keying, ObjectId, ObjectStore, PynError, REPO_ALGORITHM};
+use pyn_core::{
+    AccountId, Area, Keying, ObjectBackend, ObjectId, ObjectStore, PynError, REPO_ALGORITHM,
+    RepoId, RepoScope, Space,
+};
 use pyn_fs::FsObjectStore;
 
-async fn store() -> (FsObjectStore, tempfile::TempDir) {
+fn space() -> Space {
+    let scope = RepoScope::new(AccountId::new("u1"), RepoId::new("r1"));
+    Space::repo(&scope, Area::Content)
+}
+
+async fn backend() -> (FsObjectStore, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     (
         FsObjectStore::open(dir.path().join("objects"))
@@ -23,6 +31,28 @@ async fn store() -> (FsObjectStore, tempfile::TempDir) {
             .unwrap(),
         dir,
     )
+}
+
+async fn store() -> (Arc<dyn ObjectStore>, tempfile::TempDir) {
+    let (backend, dir) = backend().await;
+    (backend.store(&space()), dir)
+}
+
+/// Every file under the store root whose name ends with `suffix`.
+fn files_ending(dir: &std::path::Path, suffix: &str) -> Vec<std::path::PathBuf> {
+    fn visit(at: &std::path::Path, suffix: &str, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(at).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                visit(&path, suffix, out);
+            } else if entry.file_name().to_string_lossy().ends_with(suffix) {
+                out.push(path);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    visit(&dir.join("objects"), suffix, &mut out);
+    out
 }
 
 #[tokio::test]
@@ -45,7 +75,8 @@ async fn put_is_idempotent_and_survives_reopen() {
     assert_eq!(a, b);
     let reopened = FsObjectStore::open(dir.path().join("objects"))
         .await
-        .unwrap();
+        .unwrap()
+        .store(&space());
     assert_eq!(reopened.get(&a).await.unwrap().unwrap(), b"same");
 }
 
@@ -98,9 +129,14 @@ async fn a_body_that_is_not_the_declared_length_is_refused() {
 
 #[tokio::test]
 async fn a_tampered_object_is_reported_not_returned() {
-    let (s, _dir) = store().await;
+    let (s, dir) = store().await;
     let hash = s.put(b"original".to_vec()).await.unwrap();
-    let path = s.root().join(&hash.to_hex()[..2]).join(&hash.to_hex()[2..]);
+    let hex = hash.to_hex();
+    let path = dir
+        .path()
+        .join("objects/u1/r1/chunks")
+        .join(&hex[..2])
+        .join(&hex[2..]);
     std::fs::write(path, b"tampered").unwrap();
     assert!(matches!(s.get(&hash).await, Err(PynError::Storage(_))));
 }
@@ -186,17 +222,7 @@ async fn an_oversized_stream_is_refused_and_leaves_nothing() {
 }
 
 fn files_named(dir: &std::path::Path, suffix: &str) -> usize {
-    let mut n = 0;
-    for shard in std::fs::read_dir(dir.join("objects")).unwrap().flatten() {
-        if shard.path().is_dir() {
-            n += std::fs::read_dir(shard.path())
-                .unwrap()
-                .flatten()
-                .filter(|f| f.file_name().to_string_lossy().ends_with(suffix))
-                .count();
-        }
-    }
-    n
+    files_ending(dir, suffix).len()
 }
 
 #[tokio::test]
@@ -207,11 +233,8 @@ async fn compressible_objects_are_stored_compressed_and_read_back_whole_or_in_ra
         .into_bytes();
     let hash = s.put(text.clone()).await.unwrap();
     assert_eq!(files_named(dir.path(), ".zst"), 1);
-    let on_disk: u64 = std::fs::read_dir(dir.path().join("objects"))
-        .unwrap()
-        .flatten()
-        .filter(|e| e.path().is_dir())
-        .flat_map(|d| std::fs::read_dir(d.path()).unwrap().flatten())
+    let on_disk: u64 = files_ending(dir.path(), "")
+        .iter()
         .map(|f| f.metadata().unwrap().len())
         .sum();
     assert!(on_disk < text.len() as u64 / 10, "{on_disk}");
@@ -262,14 +285,7 @@ async fn a_damaged_compressed_object_is_an_error_not_a_short_read() {
     let (s, dir) = store().await;
     let text = "abc ".repeat(20_000).into_bytes();
     let hash = s.put(text).await.unwrap();
-    let packed = std::fs::read_dir(dir.path().join("objects"))
-        .unwrap()
-        .flatten()
-        .filter(|e| e.path().is_dir())
-        .flat_map(|d| std::fs::read_dir(d.path()).unwrap().flatten())
-        .find(|f| f.file_name().to_string_lossy().ends_with(".zst"))
-        .unwrap()
-        .path();
+    let packed = files_ending(dir.path(), ".zst").pop().unwrap();
     let mut bytes = std::fs::read(&packed).unwrap();
     let keep = bytes.len() / 2;
     bytes.truncate(keep);
@@ -280,12 +296,12 @@ async fn a_damaged_compressed_object_is_an_error_not_a_short_read() {
 #[tokio::test]
 async fn chunked_objects_on_disk_share_chunks_compress_and_delete() {
     let (fs, dir) = store().await;
-    let s = pyn_core::ChunkedStore::new(Arc::new(fs));
+    let s = pyn_core::ChunkedStore::new(fs);
     let text: Vec<u8> = "line of source text that repeats\n"
         .repeat(200_000)
         .into_bytes();
     let hash = s.put(text.clone()).await.unwrap();
-    assert!(files_named(dir.path(), ".cm") == 1);
+    assert_eq!(manifest_files(dir.path()), 1);
     assert!(
         files_named(dir.path(), ".zst") >= 1,
         "chunks are compressed too"
@@ -304,19 +320,29 @@ async fn chunked_objects_on_disk_share_chunks_compress_and_delete() {
     assert_eq!(got, &text[1_500_000..1_500_100]);
     assert!(s.delete(&hash).await.unwrap());
     assert!(!s.exists(&hash).await.unwrap());
-    assert_eq!(files_named(dir.path(), ".cm"), 0);
+    assert_eq!(manifest_files(dir.path()), 0);
+}
+
+fn manifest_files(dir: &std::path::Path) -> usize {
+    files_ending(dir, "")
+        .iter()
+        .filter(|f| f.to_string_lossy().contains("/manifests/"))
+        .count()
 }
 
 #[tokio::test]
 async fn listing_skips_temp_files_and_foreign_names_and_lists_compressed_objects_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = FsObjectStore::open(dir.path()).await.unwrap();
+    let (backend, dir) = backend().await;
+    let root = dir.path().join("objects");
+    let store = backend.store(&space());
     let packed = store.put(vec![b'a'; 100_000]).await.unwrap();
     let plain = store.put(b"plain".to_vec()).await.unwrap();
     store.put_manifest(&packed, b"m".to_vec()).await.unwrap();
-    std::fs::write(dir.path().join(".tmp-abc"), b"x").unwrap();
-    std::fs::create_dir(dir.path().join("zz")).unwrap();
-    std::fs::write(dir.path().join(&packed.to_hex()[..2]).join("junk"), b"x").unwrap();
+    std::fs::write(root.join(".tmp-abc"), b"x").unwrap();
+    std::fs::create_dir(root.join("u1/r1/zz")).unwrap();
+    std::fs::write(root.join("u1/r1/zz/junk"), b"x").unwrap();
+    let shard = root.join("u1/r1/chunks").join(&packed.to_hex()[..2]);
+    std::fs::write(shard.join("junk"), b"x").unwrap();
 
     let page = store.list_keys(None, 1000).await.unwrap();
     let mut names: Vec<_> = page.keys.iter().map(|k| k.name()).collect();
@@ -328,4 +354,63 @@ async fn listing_skips_temp_files_and_foreign_names_and_lists_compressed_objects
     ];
     want.sort();
     assert_eq!(names, want);
+
+    let everything = backend.list_all(None, 1000).await.unwrap();
+    assert_eq!(everything.keys.len(), 3);
+    assert!(everything.keys.iter().all(|(s, _)| *s == space()));
+}
+
+#[tokio::test]
+async fn keys_sit_under_owner_repository_and_kind_on_disk() {
+    let (backend, dir) = backend().await;
+    let root = dir.path().join("objects");
+    let content = backend.store(&space());
+    let id = content.put(b"on disk".to_vec()).await.unwrap();
+    let whole = content.put(b"owner".to_vec()).await.unwrap();
+    content.put_manifest(&whole, b"m".to_vec()).await.unwrap();
+    let scope = RepoScope::new(AccountId::new("u1"), RepoId::new("r1"));
+    let lfs = backend.store(&Space::repo(&scope, Area::Lfs));
+    let big = lfs.put(b"lfs bytes".to_vec()).await.unwrap();
+    let avatars = backend.store(&Space::Avatars(AccountId::new("u1")));
+    let avatar = avatars.put_chunk(b"avatar".to_vec()).await.unwrap();
+    let at = |rel: &str, hex: &str| root.join(rel).join(&hex[..2]).join(&hex[2..]);
+    assert!(at("u1/r1/chunks", &id.to_hex()).is_file());
+    assert!(at("u1/r1/manifests", &whole.to_hex()).is_file());
+    assert!(at("u1/r1/lfs", &big.to_hex()).is_file());
+    assert!(at("u1/avatars", &avatar.to_hex()).is_file());
+    assert!(avatars.put_manifest(&whole, b"m".to_vec()).await.is_err());
+    assert_eq!(
+        std::fs::read_dir(&root).unwrap().count(),
+        1,
+        "only the owner's directory"
+    );
+}
+
+#[tokio::test]
+async fn a_repository_is_removed_by_its_directory_and_the_marker_is_written_once() {
+    let (backend, dir) = backend().await;
+    let root = dir.path().join("objects");
+    let scope = RepoScope::new(AccountId::new("u1"), RepoId::new("r1"));
+    backend.store(&space()).put(b"x".to_vec()).await.unwrap();
+    assert!(root.join("u1/r1").is_dir());
+    backend.delete_repo(&scope).await.unwrap();
+    assert!(!root.join("u1/r1").exists());
+    assert!(
+        !root.join("u1").exists(),
+        "the emptied owner directory goes too"
+    );
+    pyn_core::ensure_layout(&backend).await.unwrap();
+    let marker = std::fs::metadata(root.join(pyn_core::LAYOUT_MARKER)).unwrap();
+    pyn_core::ensure_layout(&backend).await.unwrap();
+    let again = std::fs::metadata(root.join(pyn_core::LAYOUT_MARKER)).unwrap();
+    assert_eq!(marker.modified().unwrap(), again.modified().unwrap());
+    let flat = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(flat.path().join("ab")).unwrap();
+    std::fs::write(flat.path().join("ab/cdef"), b"old").unwrap();
+    let old = FsObjectStore::open(flat.path()).await.unwrap();
+    let err = pyn_core::ensure_layout(&old).await.unwrap_err();
+    assert!(
+        err.to_string().contains(pyn_core::FLAT_LAYOUT_REFUSAL),
+        "{err}"
+    );
 }

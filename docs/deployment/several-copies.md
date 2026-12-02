@@ -49,10 +49,15 @@ PostgreSQL. The example is DigitalOcean Spaces; another provider changes only th
    Use `https://<region>.digitaloceanspaces.com` as the endpoint (without the Space's name: with the default
    virtual-host addressing the server puts the bucket in front of the host itself). Keep `PYN_S3_PATH_STYLE` unset for
    Spaces; set it to `true` for MinIO and other servers that cannot resolve `<bucket>.<host>`. `PYN_S3_PREFIX` lets
-   several installations share one Space.
+   several installations share one Space. Content is laid out per owner and repository under the prefix
+   ([layout](../concepts/storage.md#layout)); use an empty Space or a new prefix, because a bucket that holds objects of
+   the earlier flat layout is refused.
 3. Start the copies. Each one writes, reads back and deletes a marker object before it serves, so a wrong key, an
    unreachable endpoint or a missing Space stops it at start with the failed operation and status in the message
-   (`S3 PutObject failed: HTTP 403 ...`). `GET /v1/admin/settings` (as an administrator) shows `storage` with the kind,
+   (`S3 PutObject failed: HTTP 403 ...`). The first copy to start on an empty bucket writes the layout marker
+   (`.pyn-layout` under the prefix); copies starting together may each write it, with the same content. A bucket with
+   objects and no marker stops the copy with `flat-layout store from an earlier release; use a new bucket or data
+   directory`. `GET /v1/admin/settings` (as an administrator) shows `storage` with the kind,
    the bucket and `ok` or `degraded`; `GET /healthz` stays a plain liveness check so a store outage does not make a load
    balancer drop every copy.
 
@@ -115,4 +120,7 @@ Cutover from a data directory to a bucket:
    (`--from-s3 --to-data-dir /data`) works the same way.
 
 Moving to a bucket needs list permission on it (the command lists keys), and a bucket whose objects were also written by
-something else is copied as it is: only keys in pyn's layout are listed.
+something else is copied as it is: only keys in pyn's layout are listed. Both sides must use the
+[layout by owner and repository](../concepts/storage.md#layout): a flat store of an earlier release is refused on either
+side (`flat-layout store from an earlier release; use a new bucket or data directory`), nothing converts it, and an empty
+destination is marked with the layout marker.

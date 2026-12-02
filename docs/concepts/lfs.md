@@ -200,8 +200,8 @@ There is one upload per oid and repository.
 - A user may hold 32 open uploads (`429`, `uploads_busy`); a `PATCH` takes the same per-user upload slot as a `PUT`.
 - Upload sessions (oid, length, offset, owner, expiry, part list) are recorded in the metadata store, so they survive a restart
   and work with more than one server process. An append holds its upload for at most an hour; after a crash another request can
-  take over once that lease lapses. The parts are stored as chunks in the object store (shared with
-  [chunked transfer](storage.md#chunked-transfer)).
+  take over once that lease lapses. The parts are stored as chunks in the repository's `lfs/` prefix of the object store (see
+  [layout](storage.md#layout) and [chunked transfer](storage.md#chunked-transfer)).
 - The bytes an open upload has stored count against the [storage caps](limits.md#per-repository-storage-cap) when a new upload is
   admitted (a `POST`, a batch, a `PUT`), next to revisions and finished LFS objects. Usage reports still show finished objects only.
   The tus `checksum` extension is not implemented; the sha256 `oid` is checked on completion.
@@ -218,8 +218,7 @@ The client (`pyn lfs push`, a push on a git home) offers `["tus", "basic"]` for 
   its own. The batch response checks them early; the upload checks them again in the same atomic step that records the
   object, and a check-in checks them in its own step, so concurrent uploads and check-ins cannot pass a cap together.
 - Usage reports (`pyn usage`, `pyn repo usage`, the usage routes) show `lfs_bytes` next to `stored_bytes`.
-- Objects are not removed when a repository's other state changes. Deleting the repository removes its LFS records. The bytes
-  stay in the shared object store until [garbage collection](storage.md#planned-provisional), which must treat the
-  object each LFS record names as referenced.
+- Objects are not removed when a repository's other state changes. Deleting the repository removes its LFS records and its
+  `lfs/` prefix in the object store ([layout](storage.md#layout)).
 - A failed upload leaves no record. Chunks of a large body that were already stored stay until garbage collection, and are
   reused if the upload is retried.
