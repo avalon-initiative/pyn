@@ -171,11 +171,11 @@ server:
     readOnlyRootFilesystem: true
     capabilities:
       drop: [ALL]
-  # With a minAvailable, that wins over maxUnavailable.
+  # With a minAvailable, that wins over maxUnavailable; 0 means unset.
   pdb:
     enabled: true
     maxUnavailable: 1
-    minAvailable: 0
+    minAvailable: 1
   autoscaling:
     enabled: false
     minReplicas: 2
@@ -224,9 +224,11 @@ web:
     readOnlyRootFilesystem: true
     capabilities:
       drop: [ALL]
+  # With a minAvailable, that wins over maxUnavailable; 0 means unset.
   pdb:
     enabled: true
     maxUnavailable: 1
+    minAvailable: 1
   autoscaling:
     enabled: false
     minReplicas: 2

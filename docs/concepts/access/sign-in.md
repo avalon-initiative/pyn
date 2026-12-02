@@ -225,10 +225,10 @@ ships, a linked key opens no session and authenticates no request.
 
 As on GitHub, a key belongs to exactly one account: its fingerprint, the same `SHA256:...` that `ssh-keygen -l` prints,
 is unique across the server, and linking a key that another account has is refused. Ed25519, ECDSA, security keys and RSA
-of at least 2048 bits are accepted; DSA and small RSA keys are not. Someone with `manage_users` in a repository can list and
-remove the keys and tokens of its members, except those of a server administrator or of the repository's owner (the owning
-account, or an owner of the owning organization), which only a server administrator can. [Server administrators](joining.md#protecting-open-registration) approve and disable
-accounts but do not gain that.
+of at least 2048 bits are accepted; DSA and small RSA keys are not. Keys belong to the account: only its holder reaches them, and a
+[server administrator](joining.md#protecting-open-registration) can list and remove another account's keys with `?user=`. A
+repository role, `manage_users` included, never reaches an account's keys; with it someone lists and revokes only the
+tokens limited to repositories they manage (below).
 
 Token management for another person is bounded by the same reach. A manager lists and revokes only the `selected` tokens whose
 repositories are all ones where the manager holds `manage_users`, and the repositories shown are those. Any other token

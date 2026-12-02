@@ -31,9 +31,19 @@ impl Repositories {
         let mut repos = HashMap::new();
         let mut outsiders = HashSet::new();
         let (mut readable, mut managed) = (Vec::new(), Vec::new());
-        for record in self.meta.list_repos(query.owner.as_ref()).await? {
-            if !(every || ids.contains(&record.id))
-                || query.name.as_ref().is_some_and(|n| *n != record.name)
+        let candidates = if every {
+            self.meta.list_repos(query.owner.as_ref()).await?
+        } else {
+            let ids: Vec<_> = ids.iter().cloned().collect();
+            self.meta
+                .repos_by_id(&ids)
+                .await?
+                .into_iter()
+                .filter(|r| query.owner.as_ref().is_none_or(|o| *o == r.owner))
+                .collect()
+        };
+        for record in candidates {
+            if query.name.as_ref().is_some_and(|n| *n != record.name)
                 || !self.access.covers(&record.id, who).await?
             {
                 continue;

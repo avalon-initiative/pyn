@@ -18,7 +18,7 @@ Part of [Access](../access.md). Who may do what in a repository: permissions, ro
 | `restore` | make an older revision the head again |
 | `force_unlock` | remove someone else's lock (`unlock --force`) |
 | `edit_policy` | change `.pyn/pyn.toml` |
-| `manage_users` | add members, assign roles, invite people, list or revoke tokens and keys of the repository's members |
+| `manage_users` | add members, assign roles, invite people, list or revoke members' tokens limited to the repository (never their SSH keys) |
 | `manage_roles` | change what a role grants |
 | `view_audit` | read the audit log |
 

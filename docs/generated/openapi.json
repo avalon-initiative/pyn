@@ -689,7 +689,7 @@
             }
           },
           "403": {
-            "description": "server_admin_required, or service_scope_required for a service credential without manage_accounts",
+            "description": "server_admin_required; service_credential_not_allowed for a service credential",
             "content": {
               "application/json": {
                 "schema": {
@@ -699,7 +699,7 @@
             }
           }
         },
-        "x-pyn-reach": "service:manage_accounts"
+        "x-pyn-reach": "admin_only"
       }
     },
     "/v1/admin/invitations": {
@@ -2140,7 +2140,7 @@
             }
           },
           "403": {
-            "description": "server_admin_required, or service_scope_required for a service credential without manage_accounts",
+            "description": "server_admin_required; service_credential_not_allowed for a service credential",
             "content": {
               "application/json": {
                 "schema": {
@@ -2150,7 +2150,7 @@
             }
           }
         },
-        "x-pyn-reach": "service:manage_accounts"
+        "x-pyn-reach": "admin_only"
       }
     },
     "/v1/admin/two-factor": {
@@ -2610,7 +2610,7 @@
             }
           },
           "403": {
-            "description": "server_admin_required, or service_scope_required for a service credential without manage_accounts",
+            "description": "server_admin_required (also a service credential acting on an administrator), or service_scope_required for a service credential without manage_accounts",
             "content": {
               "application/json": {
                 "schema": {
@@ -2681,7 +2681,7 @@
             }
           },
           "403": {
-            "description": "server_admin_required, or service_scope_required for a service credential without manage_accounts",
+            "description": "server_admin_required (also a service credential acting on an administrator), or service_scope_required for a service credential without delete_accounts",
             "content": {
               "application/json": {
                 "schema": {
@@ -2711,7 +2711,7 @@
             }
           }
         },
-        "x-pyn-reach": "service:manage_accounts"
+        "x-pyn-reach": "service:delete_accounts"
       }
     },
     "/v1/admin/users/{user}/disable": {
@@ -2763,7 +2763,7 @@
             }
           },
           "403": {
-            "description": "server_admin_required, or service_scope_required for a service credential without manage_accounts",
+            "description": "server_admin_required (also a service credential acting on an administrator), or service_scope_required for a service credential without manage_accounts",
             "content": {
               "application/json": {
                 "schema": {
@@ -2834,7 +2834,7 @@
             }
           },
           "403": {
-            "description": "server_admin_required, or service_scope_required for a service credential without manage_accounts",
+            "description": "server_admin_required (also a service credential acting on an administrator), or service_scope_required for a service credential without manage_accounts",
             "content": {
               "application/json": {
                 "schema": {
@@ -3721,7 +3721,7 @@
           {
             "name": "user",
             "in": "query",
-            "description": "another user's keys; needs manage_users",
+            "description": "another user's keys; server administrators only",
             "required": false,
             "schema": {
               "type": "string"
@@ -19986,7 +19986,7 @@
             "items": {
               "type": "string"
             },
-            "description": "At least one of `manage_accounts`, `manage_organizations`, `manage_limits`, `manage_webhooks`, `manage_freeze`."
+            "description": "At least one of `manage_accounts`, `manage_organizations`, `manage_limits`, `manage_webhooks`, `manage_freeze`,\n`delete_accounts`."
           }
         }
       },

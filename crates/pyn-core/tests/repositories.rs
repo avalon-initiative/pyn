@@ -20,11 +20,14 @@ struct World {
 }
 
 fn world() -> World {
+    world_on(Arc::new(MemoryMetadataStore::new()))
+}
+
+fn world_on(meta: Arc<dyn pyn_core::MetadataStore>) -> World {
     let clock = Arc::new(ManualClock::new(
         Utc.with_ymd_and_hms(2026, 10, 8, 9, 0, 0).unwrap(),
     ));
     let audit = Arc::new(MemoryAuditStore::new());
-    let meta = Arc::new(MemoryMetadataStore::new());
     let access = Arc::new(
         AccessService::new(
             Arc::new(MemoryAccessStore::new()),
@@ -999,4 +1002,29 @@ async fn the_owner_of_a_personal_repository_cannot_lose_admin() {
         .set_user_role(&root, &rec.id, &user("alice"), Role::Admin)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn listing_and_activity_read_only_the_callers_repositories() {
+    let counting = pyn_core::contract::CountingStore::new(Arc::new(MemoryMetadataStore::new()));
+    let w = world_on(counting.clone());
+    let (alice, bob) = (session("alice"), session("bob"));
+    for name in ["one", "two"] {
+        w.repos
+            .create(&alice, &user("alice"), name, None, None)
+            .await
+            .unwrap();
+    }
+    for name in ["x", "y", "z"] {
+        w.repos
+            .create(&bob, &user("bob"), name, None, None)
+            .await
+            .unwrap();
+    }
+    counting.take_full_scans();
+    let (mine, _) = w.repos.list(&alice, None, None, 200).await.unwrap();
+    assert_eq!(mine.len(), 2);
+    let query = pyn_core::ActivityQuery::default();
+    w.repos.activity(&alice, &query).await.unwrap();
+    assert_eq!(counting.take_full_scans(), 0, "no scan of every repository");
 }

@@ -2084,6 +2084,7 @@ async fn a_stalled_push_upload_holds_no_slot_that_reads_or_other_pushes_use() {
         request_timeout: Some(std::time::Duration::from_millis(400)),
         body_idle_timeout: Some(std::time::Duration::from_secs(30)),
         max_expensive: 1,
+        ..RequestLimits::default()
     }))
     .await;
     let mut stalled = Vec::new();

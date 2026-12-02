@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use crate::lock_waiters::{self, LockWaiters};
 use axum::BoxError;
 use axum::Router;
 use axum::body::{Body, Bytes, HttpBody};
@@ -31,6 +32,9 @@ pub struct RequestLimits {
     pub body_idle_timeout: Option<Duration>,
     /// Requests to the costly read routes that run at once.
     pub max_expensive: usize,
+    /// Lock-event long-polls that wait at once, and per client address.
+    pub max_lock_waiters: usize,
+    pub max_lock_waiters_per_client: usize,
 }
 
 impl Default for RequestLimits {
@@ -40,6 +44,8 @@ impl Default for RequestLimits {
             request_timeout: Some(DEFAULT_REQUEST_TIMEOUT),
             body_idle_timeout: Some(DEFAULT_BODY_IDLE_TIMEOUT),
             max_expensive: cores * 4,
+            max_lock_waiters: lock_waiters::DEFAULT_MAX_WAITERS,
+            max_lock_waiters_per_client: lock_waiters::DEFAULT_MAX_WAITERS_PER_CLIENT,
         }
     }
 }
@@ -53,6 +59,9 @@ enum Class {
     /// A costly write: an idle limit on the body and no overall time limit. The handler takes the slot itself, once the
     /// caller is authenticated and the body is read, through `WriteSlots`.
     CostlyWrite,
+    /// A read with a time limit until its response starts. The handler takes the slot itself and keeps it for as
+    /// long as the body streams, through `WriteSlots`.
+    Archive,
 }
 
 /// Where a route falls: streamed bodies get an idle limit, reads get a time limit, and some reads are also capped.
@@ -84,12 +93,13 @@ fn classify(method: &Method, path: &str) -> Class {
         (Some("push"), None | Some("packed")) if post => Class::CostlyWrite,
         (Some("merge"), None) if post => Class::CostlyWrite,
         (Some("pulls"), Some(_)) if post && third == Some("merge") => Class::CostlyWrite,
+        (Some("pulls"), Some(_)) if get && third == Some("diff") => Class::Expensive,
         (Some("fetch"), None | Some("packed")) if post => Class::Expensive,
         (Some("merge"), Some("preview")) if post => Class::Expensive,
-        (
-            Some("history" | "verify" | "snapshot" | "summary" | "compare" | "diff" | "archive"),
-            None,
-        ) if get => Class::Expensive,
+        (Some("archive"), None) if get => Class::Archive,
+        (Some("history" | "verify" | "snapshot" | "summary" | "compare" | "diff"), None) if get => {
+            Class::Expensive
+        }
         (Some("policy"), Some("preview")) if post => Class::Timed,
         (Some("objects"), Some("missing")) if post => Class::Timed,
         (_, _) if get => Class::Timed,
@@ -100,6 +110,7 @@ fn classify(method: &Method, path: &str) -> Class {
 struct Shared {
     limits: RequestLimits,
     expensive: Arc<Semaphore>,
+    waiters: Arc<LockWaiters>,
 }
 
 /// Waits for a slot, or `None` when the request timeout passes first.
@@ -117,9 +128,17 @@ async fn acquire(shared: &Shared) -> Option<OwnedSemaphorePermit> {
 pub(crate) struct WriteSlots(Arc<Shared>);
 
 impl WriteSlots {
-    /// Hold the permit for the database and merge work only; `ServerBusy` when no slot frees in time.
+    /// `ServerBusy` when no slot frees in time. A write holds the permit for its database and merge work only, an
+    /// archive until its last byte is sent.
     pub(crate) async fn acquire(&self) -> Result<OwnedSemaphorePermit, PynError> {
         acquire(&self.0).await.ok_or(PynError::ServerBusy)
+    }
+}
+
+impl WriteSlots {
+    /// How long a streamed answer may wait on a client that reads nothing; `None` for no limit.
+    pub(crate) fn stall_limit(&self) -> Option<Duration> {
+        self.0.limits.body_idle_timeout
     }
 }
 
@@ -137,7 +156,8 @@ fn refusal(code: &str, message: &str) -> Response {
     res
 }
 
-async fn limit(State(shared): State<Arc<Shared>>, request: Request, next: Next) -> Response {
+async fn limit(State(shared): State<Arc<Shared>>, mut request: Request, next: Next) -> Response {
+    request.extensions_mut().insert(shared.waiters.clone());
     let class = classify(request.method(), request.uri().path());
     let limits = &shared.limits;
     match class {
@@ -150,6 +170,16 @@ async fn limit(State(shared): State<Arc<Shared>>, request: Request, next: Next) 
             let mut request = idle_limited(request, limits.body_idle_timeout);
             request.extensions_mut().insert(WriteSlots(shared.clone()));
             next.run(request).await
+        }
+        Class::Archive => {
+            request.extensions_mut().insert(WriteSlots(shared.clone()));
+            match limits.request_timeout {
+                Some(t) => match tokio::time::timeout(t, next.run(request)).await {
+                    Ok(response) => response,
+                    Err(_) => refusal("request_timeout", "the request took too long"),
+                },
+                None => next.run(request).await,
+            }
         }
         Class::Timed | Class::Expensive => {
             let _permit = if class == Class::Expensive {
@@ -223,6 +253,10 @@ fn idle_limited(request: Request, idle: Option<Duration>) -> Request {
 pub fn apply(router: Router, limits: RequestLimits) -> Router {
     let shared = Arc::new(Shared {
         expensive: Arc::new(Semaphore::new(limits.max_expensive.max(1))),
+        waiters: Arc::new(LockWaiters::new(
+            limits.max_lock_waiters.max(1),
+            limits.max_lock_waiters_per_client.max(1),
+        )),
         limits,
     });
     router.layer(from_fn_with_state(shared, limit))
@@ -252,6 +286,8 @@ mod tests {
         assert!(at(Method::POST, "push") == Class::CostlyWrite);
         assert!(at(Method::POST, "pulls/7/merge") == Class::CostlyWrite);
         assert!(at(Method::POST, "pulls/7/comments") == Class::Plain);
+        assert!(at(Method::GET, "pulls/7/diff") == Class::Expensive);
+        assert!(at(Method::GET, "pulls/7/commits") == Class::Timed);
         assert!(at(Method::PUT, "info/lfs/objects/abc") == Class::Streaming);
         assert!(at(Method::GET, "info/lfs/objects/abc") == Class::Streaming);
         assert!(at(Method::PATCH, "info/lfs/objects/abc/tus") == Class::Streaming);
@@ -267,7 +303,7 @@ mod tests {
         assert!(at(Method::GET, "verify") == Class::Expensive);
         assert!(at(Method::GET, "snapshot") == Class::Expensive);
         assert!(at(Method::GET, "summary") == Class::Expensive);
-        assert!(at(Method::GET, "archive") == Class::Expensive);
+        assert!(at(Method::GET, "archive") == Class::Archive);
         assert!(at(Method::GET, "files") == Class::Timed);
         assert!(at(Method::POST, "objects/missing") == Class::Timed);
         assert!(at(Method::POST, "merge") == Class::CostlyWrite);
@@ -280,6 +316,7 @@ mod tests {
             request_timeout: Some(Duration::from_millis(timeout_ms)),
             body_idle_timeout: Some(Duration::from_millis(100)),
             max_expensive: max,
+            ..RequestLimits::default()
         }
     }
 

@@ -1,4 +1,4 @@
-//! Records the end of access sessions whose hour ran out, so the audit logs show it without anyone asking.
+//! The access-session expiry pass, which also sweeps what unauthenticated traffic leaves in the store.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,8 +8,11 @@ use tokio::task::JoinHandle;
 
 use crate::shutdown::Drain;
 
-/// One pass: records each expiry once.
+/// One pass: records each expiry once and sweeps expired limits, sign-ups and challenges.
 pub async fn run_once(access: &AccessService) {
+    if let Err(e) = access.sweep_expired().await {
+        tracing::error!(error = %e, "expired access state sweep failed");
+    }
     match access.finish_expired_access_sessions().await {
         Ok(0) => {}
         Ok(n) => tracing::info!(count = n, "recorded the end of expired access sessions"),

@@ -16,7 +16,8 @@ use pyn_core::{
 };
 use pyn_proto as api;
 use pyn_server::auth::{BearerAuth, DevHeaderAuth};
-use pyn_server::{AppState, router};
+use pyn_server::request_limits::RequestLimits;
+use pyn_server::{AppState, router_with};
 use serde_json::json;
 use tower::ServiceExt;
 
@@ -27,6 +28,14 @@ async fn server() -> Router {
 }
 
 async fn build(limits: RateLimits, archive: ArchiveLimits) -> Router {
+    build_with(limits, archive, RequestLimits::default()).await
+}
+
+async fn build_with(
+    limits: RateLimits,
+    archive: ArchiveLimits,
+    request_limits: RequestLimits,
+) -> Router {
     let clock = Arc::new(SystemClock);
     let objects = Arc::new(MemoryObjectStore::new());
     let audit = Arc::new(MemoryAuditStore::new());
@@ -59,19 +68,22 @@ async fn build(limits: RateLimits, archive: ArchiveLimits) -> Router {
         )
         .with_archive_limits(archive),
     );
-    router(AppState {
-        repos,
-        objects,
-        access: access.clone(),
-        auth: Arc::new(BearerAuth { access }),
-        dev_auth: Some(Arc::new(DevHeaderAuth) as Arc<dyn AuthProvider>),
-        trust_forwarded: true,
-        trusted_proxies: 1,
-        updates: None,
-        storage: Default::default(),
-        certificate: Default::default(),
-        ready: Default::default(),
-    })
+    router_with(
+        AppState {
+            repos,
+            objects,
+            access: access.clone(),
+            auth: Arc::new(BearerAuth { access }),
+            dev_auth: Some(Arc::new(DevHeaderAuth) as Arc<dyn AuthProvider>),
+            trust_forwarded: true,
+            trusted_proxies: 1,
+            updates: None,
+            storage: Default::default(),
+            certificate: Default::default(),
+            ready: Default::default(),
+        },
+        request_limits,
+    )
 }
 
 struct Reply {
@@ -500,4 +512,50 @@ async fn downloads_are_rate_limited_per_account_and_per_client_address() {
         StatusCode::TOO_MANY_REQUESTS,
         "an account is counted wherever it calls from"
     );
+}
+
+#[tokio::test]
+async fn an_archive_keeps_its_slot_until_the_last_byte_is_sent() {
+    let app = build_with(
+        RateLimits::default(),
+        ArchiveLimits::default(),
+        RequestLimits {
+            request_timeout: Some(std::time::Duration::from_millis(300)),
+            max_expensive: 1,
+            ..RequestLimits::default()
+        },
+    )
+    .await;
+    let alice = token_for(&app, "alice").await;
+    make_repo(&app, &alice, "game", "public").await;
+    commit(
+        &app,
+        &alice,
+        "alice/game",
+        "big.bin",
+        &vec![7u8; 2 << 20],
+        "100644",
+    )
+    .await;
+
+    let request = Request::builder()
+        .uri("/v1/repos/alice/game/archive")
+        .cred(&Cred::who(&alice))
+        .body(Body::empty())
+        .unwrap();
+    let held = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(held.status(), StatusCode::OK);
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let other = call(&app, &alice, "GET", "/v1/repos/alice/game/summary", None).await;
+    assert_eq!(
+        other.status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{}",
+        other.text()
+    );
+
+    let body = held.into_body().collect().await.unwrap().to_bytes();
+    assert!(!body.is_empty());
+    let after = call(&app, &alice, "GET", "/v1/repos/alice/game/summary", None).await;
+    assert_eq!(after.status, StatusCode::OK, "{}", after.text());
 }

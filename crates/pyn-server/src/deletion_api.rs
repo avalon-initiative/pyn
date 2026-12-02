@@ -6,7 +6,7 @@ use axum::http::HeaderMap;
 use pyn_core::{AccountDeletion, MailerKind, UserId};
 use pyn_proto as api;
 
-use crate::caller::{FullScopeCaller, ServiceCaller};
+use crate::caller::{AdminCaller, FullScopeCaller, ServiceCaller};
 use crate::two_factor_api::require_fresh;
 use crate::{ApiResult, AppState};
 
@@ -86,7 +86,7 @@ pub(crate) async fn restore_account_deletion(
     request_body = api::AdminDeleteAccountRequest, responses(
     (status = 200, body = api::AdminDeleteAccountResult),
     (status = 400, body = api::ErrorBody, description = "invalid_request: no reason, or one's own account"),
-    (status = 403, body = api::ErrorBody, description = "server_admin_required, or service_scope_required for a service credential without manage_accounts"),
+    (status = 403, body = api::ErrorBody, description = "server_admin_required (also a service credential acting on an administrator), or service_scope_required for a service credential without delete_accounts"),
     (status = 404, body = api::ErrorBody, description = "user_not_found"),
     (status = 409, body = api::ErrorBody, description = "account_not_disabled, account_owns_resources (the message lists the repositories and organizations), account_frozen or last_server_admin"),
 ))]
@@ -110,11 +110,11 @@ pub(crate) async fn admin_delete_account(
 
 #[utoipa::path(get, path = "/v1/admin/settings", responses(
     (status = 200, body = api::AdminSettings, description = "the effective server settings an administrator can read"),
-    (status = 403, body = api::ErrorBody, description = "server_admin_required, or service_scope_required for a service credential without manage_accounts"),
+    (status = 403, body = api::ErrorBody, description = "server_admin_required; service_credential_not_allowed for a service credential"),
 ))]
 pub(crate) async fn admin_settings(
     State(s): State<AppState>,
-    ServiceCaller(who): ServiceCaller,
+    AdminCaller(who): AdminCaller,
 ) -> ApiResult<Json<api::AdminSettings>> {
     let (window, retention) = s.access.account_deletion_settings(&who).await?;
     let active = s.access.active_admin_count(&who).await?;
@@ -155,11 +155,11 @@ pub(crate) async fn admin_settings(
 #[utoipa::path(post, path = "/v1/admin/email/test", responses(
     (status = 200, body = api::TestEmailResult, description = "a test message went to the administrator's primary verified address; `delivered` says whether the mailer accepted it, and the outcome also shows in the email status of the settings"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: the mailer sends nothing (none or log), or the account has no verified address"),
-    (status = 403, body = api::ErrorBody, description = "server_admin_required, or service_scope_required for a service credential without manage_accounts"),
+    (status = 403, body = api::ErrorBody, description = "server_admin_required; service_credential_not_allowed for a service credential"),
 ))]
 pub(crate) async fn send_test_email(
     State(s): State<AppState>,
-    ServiceCaller(who): ServiceCaller,
+    AdminCaller(who): AdminCaller,
 ) -> ApiResult<Json<api::TestEmailResult>> {
     let sent = s.access.send_test_email(&who).await?;
     Ok(Json(api::TestEmailResult {

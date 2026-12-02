@@ -763,7 +763,7 @@ pub mod token {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServiceScope {
-    /// List, approve, disable and enable accounts.
+    /// List accounts, and approve, disable and enable those that are not administrators.
     ManageAccounts,
     /// Create and delete organizations on behalf of an owner.
     ManageOrganizations,
@@ -773,15 +773,18 @@ pub enum ServiceScope {
     ManageWebhooks,
     /// Freeze and unfreeze owners and read any owner's frozen state.
     ManageFreeze,
+    /// Delete disabled accounts that are not administrators.
+    DeleteAccounts,
 }
 
 impl ServiceScope {
-    pub const ALL: [ServiceScope; 5] = [
+    pub const ALL: [ServiceScope; 6] = [
         ServiceScope::ManageAccounts,
         ServiceScope::ManageOrganizations,
         ServiceScope::ManageLimits,
         ServiceScope::ManageWebhooks,
         ServiceScope::ManageFreeze,
+        ServiceScope::DeleteAccounts,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -791,6 +794,7 @@ impl ServiceScope {
             Self::ManageLimits => "manage_limits",
             Self::ManageWebhooks => "manage_webhooks",
             Self::ManageFreeze => "manage_freeze",
+            Self::DeleteAccounts => "delete_accounts",
         }
     }
 }
