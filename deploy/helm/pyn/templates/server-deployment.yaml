@@ -53,6 +53,10 @@ spec:
             {{- if .Values.setupToken.existingSecret }}
             {{- include "pyn.secretEnv" (dict "name" "PYN_SETUP_TOKEN" "ref" .Values.setupToken "path" "setupToken") | nindent 12 }}
             {{- end }}
+            {{- if .Values.bootstrap.enabled }}
+            - name: PYN_BOOTSTRAP_FILE
+              value: {{ printf "%s/%s" (.Values.bootstrap.mountPath | trimSuffix "/") .Values.bootstrap.file | quote }}
+            {{- end }}
             {{- if $fs }}
             - name: PYN_DATA_DIR
               value: /data
@@ -144,6 +148,11 @@ spec:
             - name: data
               mountPath: /data
             {{- end }}
+            {{- if .Values.bootstrap.enabled }}
+            - name: bootstrap
+              mountPath: {{ .Values.bootstrap.mountPath | quote }}
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir:
@@ -154,6 +163,12 @@ spec:
         - name: data
           persistentVolumeClaim:
             claimName: {{ required "objectStore.filesystem.existingClaim is required" .Values.objectStore.filesystem.existingClaim }}
+        {{- end }}
+        {{- if .Values.bootstrap.enabled }}
+        - name: bootstrap
+          secret:
+            secretName: {{ required "bootstrap.existingSecret is required when bootstrap.enabled" .Values.bootstrap.existingSecret }}
+            defaultMode: 0400
         {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector: {{ toYaml . | nindent 8 }}

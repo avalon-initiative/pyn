@@ -83,6 +83,35 @@ Other settings go in `server.env` as plain values (any `PYN_*` from [configurati
 
 The chart has a place for a declarative bootstrap file (first administrator, setup choices and service credentials mounted from a Secret), disabled and commented in `values.yaml`: the server has no setting for it yet, so it renders nothing.
 
+## Bootstrap from a Secret
+
+A server that reads a [bootstrap file](../configuration.md#bootstrap-file) at start comes up already set up: the first administrator and the setup choices come from the file, no setup token is printed, and there is no setup page to find. With `bootstrap.enabled` the chart mounts a Secret read-only (mode 0400, readable by the pod's group) and sets `PYN_BOOTSTRAP_FILE`. The whole Secret is mounted, so the file's relative `*_file` entries (the administrator's password, a credential's secret) read other keys of the same Secret:
+
+```bash
+kubectl -n pyn create secret generic pyn-bootstrap \
+  --from-file=bootstrap.toml=./bootstrap.toml \
+  --from-file=admin-password=./admin-password
+```
+
+```toml
+[server]
+public_url = "https://pyn.example.com"
+registration = "invite"
+
+[administrator]
+username = "admin"
+email = "admin@example.com"
+password_file = "admin-password"
+```
+
+```yaml
+bootstrap:
+  enabled: true
+  existingSecret: pyn-bootstrap
+```
+
+Every copy applies the file at start and the first one wins, so several replicas and both slots can mount the same Secret. Once the server is set up the administrator and `[server]` entries are ignored, so the `admin-password` key can be removed from the Secret (and its `password_file` line from the file); a service credential is never revoked by removing it from the file, see [rotation](../configuration.md#bootstrap-file). `pyn-server --check-config` validates the file before a rollout.
+
 ## Several copies
 
 `server.replicas` sets the copies. Above one the chart sets `PYN_INSTANCES` for you: the replicas, the autoscaler's `maxReplicas` when it is on, or `instances` when you set it. What is and is not safe with several copies is in [scale-out](../concepts/scale-out.md); the balancer settings are in [load balancing](../load-balancing.md), which the chart follows:

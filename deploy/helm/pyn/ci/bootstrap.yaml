@@ -1,0 +1,6 @@
+# Bootstrap file from a Secret.
+config:
+  publicUrl: https://pyn.example.com
+bootstrap:
+  enabled: true
+  existingSecret: pyn-bootstrap
