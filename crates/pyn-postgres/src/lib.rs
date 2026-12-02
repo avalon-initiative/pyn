@@ -860,16 +860,18 @@ async fn owners_lfs(
 /// owner's group cannot change while a write that read it is in flight.
 pub(crate) const MEMBERSHIP_LOCK: &str = "pyn:storage-membership";
 
-/// For an owner a write saw in a resource owner: holds membership still, reads the owner's group and its members in
-/// this transaction and takes the group's lock. `None` when the owner is in no group now or the group has no limit.
+/// For an owner a write saw in a resource owner (`hint`): holds membership still, reads the owner's group and its
+/// members in this transaction and takes the group's lock. `None` when the owner is in no group now or the group has
+/// no limit. A hint naming a group this database has no row for is used as given, for a caller that keeps its own
+/// membership; the server's groups always exist here.
 async fn lock_group_storage(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     owner: &UserId,
-    grouped: bool,
+    hint: Option<&pyn_core::GroupCap>,
 ) -> Result<Option<pyn_core::GroupCap>> {
-    if !grouped {
+    let Some(hint) = hint else {
         return Ok(None);
-    }
+    };
     sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))")
         .bind(MEMBERSHIP_LOCK)
         .execute(&mut **tx)
@@ -884,7 +886,21 @@ async fn lock_group_storage(
     .await
     .map_err(db)?;
     let Some(row) = row else {
-        return Ok(None);
+        let known: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM resource_owners WHERE id = $1)")
+                .bind(&hint.id)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(db)?;
+        if known {
+            return Ok(None);
+        }
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("pyn:storage-group:{}", hint.id))
+            .execute(&mut **tx)
+            .await
+            .map_err(db)?;
+        return Ok(Some(hint.clone()));
     };
     let id: String = row.get("id");
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
@@ -920,7 +936,7 @@ async fn lock_storage(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     cap: &StorageCap,
 ) -> Result<Option<pyn_core::GroupCap>> {
-    let group = lock_group_storage(tx, &cap.owner, cap.group.is_some()).await?;
+    let group = lock_group_storage(tx, &cap.owner, cap.group.as_ref()).await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
         .bind(format!("pyn:storage:{}", cap.owner))
         .execute(&mut **tx)
@@ -3604,7 +3620,7 @@ impl MetadataStore for PgMetadataStore {
                 .await
                 .map_err(db)?;
         }
-        let fork_group = lock_group_storage(&mut tx, &fork.owner, limits.group.is_some()).await?;
+        let fork_group = lock_group_storage(&mut tx, &fork.owner, limits.group.as_ref()).await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
             .bind(format!("pyn:storage:{owner}"))
             .execute(&mut *tx)

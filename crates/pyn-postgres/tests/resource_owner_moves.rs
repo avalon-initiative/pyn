@@ -77,6 +77,9 @@ async fn a_stale_membership_view_neither_counts_a_departed_member_nor_binds_an_u
         Utc.with_ymd_and_hms(2030, 1, 1, 12, 0, 0).unwrap(),
     ));
     let (alice, bob) = (UserId::new("alice"), UserId::new("bob"));
+    for who in [&alice, &bob] {
+        pg.create_user(who, clock_now()).await.unwrap();
+    }
     for (id, owner) in [("agame", "alice"), ("bgame", "bob")] {
         meta.create_repo(record(id, owner)).await.unwrap();
     }

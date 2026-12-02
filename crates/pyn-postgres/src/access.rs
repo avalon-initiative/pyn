@@ -183,19 +183,6 @@ async fn insert_member(
     max_members: Option<u64>,
     max_owned: Option<u64>,
 ) -> Result<bool> {
-    if role == OrgRole::Owner && max_owned.is_some() {
-        let taken: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM org_members WHERE org = $1 AND user_id = $2)",
-        )
-        .bind(org.as_str())
-        .bind(user.as_str())
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(db)?;
-        if !taken {
-            check_owned_cap(tx, user, max_owned).await?;
-        }
-    }
     if let Some(limit) = max_members {
         // The organization row serializes concurrent adds so the count cannot go stale.
         sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
