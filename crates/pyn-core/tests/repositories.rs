@@ -39,6 +39,7 @@ fn world_on(meta: Arc<dyn pyn_core::MetadataStore>) -> World {
             require_email_verification: false,
             ..AccessConfig::default()
         })
+        .with_registry(meta.clone())
         .with_audit(audit.clone()),
     );
     let repos = Repositories::new(
@@ -972,6 +973,35 @@ async fn a_token_reads_public_repositories_it_does_not_cover_but_never_writes_to
     assert_eq!(held(&selected, "lobby").await, [Permission::Read].into());
     assert_eq!(held(&public, "game").await, [Permission::Read].into());
     assert_eq!(held(&public, "lobby").await, [Permission::Read].into());
+}
+
+#[tokio::test]
+async fn the_owner_of_a_personal_repository_cannot_lose_admin() {
+    let w = world();
+    let alice = session("alice");
+    let rec = w
+        .repos
+        .create(&alice, &user("alice"), "game", None, None)
+        .await
+        .unwrap();
+    let root = w.access.principal_in(&rec.id, &alice).await.unwrap();
+    let err = w
+        .access
+        .set_user_role(&root, &rec.id, &user("alice"), Role::Writer)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::LastAdmin(_)), "{err}");
+    assert_eq!(
+        w.access
+            .effective_role(&rec.id, &user("alice"))
+            .await
+            .unwrap(),
+        Some(Role::Admin)
+    );
+    w.access
+        .set_user_role(&root, &rec.id, &user("alice"), Role::Admin)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
