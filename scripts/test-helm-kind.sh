@@ -34,7 +34,9 @@ check_url() {
     fi
     sleep 1
   done
-  echo "$path on $svc did not answer 200" >&2
+  echo "$path on $svc did not answer 200:" >&2
+  curl -sS -i "http://127.0.0.1:$local_port$path" >&2 || true
+  k logs -l app.kubernetes.io/component=web --tail=20 >&2 || true
   return 1
 }
 

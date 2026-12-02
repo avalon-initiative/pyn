@@ -30,6 +30,7 @@ spec:
     spec:
       serviceAccountName: {{ include "pyn.serviceAccountName" . }}
       automountServiceAccountToken: false
+      enableServiceLinks: false
       terminationGracePeriodSeconds: {{ include "pyn.terminationGrace" . }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets: {{ toYaml . | nindent 8 }}
