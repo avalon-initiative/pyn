@@ -32,6 +32,7 @@ mod announcement_api;
 mod archive_api;
 pub mod auth;
 pub mod backup_objects;
+pub mod bootstrap;
 mod branch_api;
 mod caller;
 pub mod certificate;
@@ -946,7 +947,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::ArchiveTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
         PynError::UnsupportedImage(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
         PynError::PasskeysUnavailable => StatusCode::NOT_IMPLEMENTED,
-        PynError::NotInitialised => StatusCode::SERVICE_UNAVAILABLE,
+        PynError::NotInitialised | PynError::ServerBusy => StatusCode::SERVICE_UNAVAILABLE,
         PynError::Unauthenticated(_)
         | PynError::SecondFactorRequired { .. }
         | PynError::SecondFactorInvalid
@@ -1075,6 +1076,9 @@ impl IntoResponse for ApiError {
         }
         if matches!(self.0, PynError::UploadsBusy { .. }) {
             res.headers_mut().insert(RETRY_AFTER, HeaderValue::from(5));
+        }
+        if matches!(self.0, PynError::ServerBusy) {
+            res.headers_mut().insert(RETRY_AFTER, HeaderValue::from(1));
         }
         res
     }

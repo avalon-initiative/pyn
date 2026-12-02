@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::sync::Arc;
 
+use axum::Extension;
 use axum::body::{Body, Bytes};
 use axum::extract::{Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
@@ -23,6 +24,7 @@ use tokio::task::JoinSet;
 use crate::caller::{RepoCaller, RepoReader};
 use crate::json::Json;
 use crate::push_api::{MAX_PUSH_BYTES, push_response};
+use crate::request_limits::WriteSlots;
 use crate::self_service_api::annotate_held;
 use crate::{
     ApiResult, AppState, MAX_OBJECT_BYTES, RepoAddress, branch_of, file_entry_dto, parse_object_id,
@@ -133,6 +135,7 @@ pub(crate) async fn push_packed(
         principal: who,
         ..
     }: RepoCaller,
+    Extension(slots): Extension<WriteSlots>,
     body: Body,
 ) -> ApiResult<Json<api::PushResponse>> {
     who.require(Permission::Checkin)?;
@@ -147,6 +150,7 @@ pub(crate) async fn push_packed(
             return Err(e.into());
         }
     };
+    let _slot = slots.acquire().await?;
     let pushed = repo
         .service
         .push_commits_recorded(&who, branch, objects)
