@@ -33,7 +33,23 @@ pub(super) fn read_file(path: &Path) -> Result<ConfigFile> {
     }
 }
 
-/// The submodules `.gitmodules` in the work tree declares, in file order.
+/// Whether `name` is safe as a directory under `.git/modules`: no empty, `.`, `..` or `.git` component, no backslash.
+pub(super) fn valid_name(name: &str) -> bool {
+    !name.contains('\\')
+        && name
+            .split('/')
+            .all(|c| !c.is_empty() && c != "." && c != ".." && !c.eq_ignore_ascii_case(".git"))
+}
+
+/// The git dir of submodule `name`, refusing a name that could leave `.git/modules`.
+pub(super) fn module_dir(git: &GitHome, name: &str) -> Result<PathBuf> {
+    if !valid_name(name) {
+        bail!("invalid submodule name '{name}'");
+    }
+    Ok(git.repo.git().git_dir().join("modules").join(name))
+}
+
+/// The submodules `.gitmodules` in the work tree declares, in file order; unsafe names are skipped with a warning.
 pub(super) fn read(git: &GitHome) -> Result<Vec<Module>> {
     let file = read_file(&gitmodules_path(git)?)?;
     let one = |name: &str, key: &str| {
@@ -45,6 +61,10 @@ pub(super) fn read(git: &GitHome) -> Result<Vec<Module>> {
         .subsections("submodule")
         .into_iter()
         .filter_map(|name| {
+            if !valid_name(&name) {
+                eprintln!("warning: ignoring suspicious submodule name: {name}");
+                return None;
+            }
             Some(Module {
                 path: one(&name, "path")?,
                 url: one(&name, "url"),
