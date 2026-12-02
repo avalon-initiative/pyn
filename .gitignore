@@ -81,3 +81,7 @@ Session.vim
 tmp/
 temp/
 scratch/
+
+# Fuzzing run output (seeds are committed under fuzz/seeds)
+fuzz/artifacts/
+fuzz/corpus/

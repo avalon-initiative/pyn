@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::json::Json;
+use axum::Extension;
 use axum::extract::{Query, State};
 use pyn_core::{OutboxEvent, PynError, Repositories};
 use pyn_proto as api;
@@ -11,6 +12,8 @@ use serde::Deserialize;
 use tokio::task::JoinHandle;
 
 use crate::caller::RepoReader;
+use crate::client::Client;
+use crate::lock_waiters::{HeadFn, LockWaiters};
 use crate::outsiders::Hide;
 use crate::shutdown::Drain;
 use crate::{ApiResult, AppState, RepoAddress};
@@ -18,7 +21,6 @@ use crate::{ApiResult, AppState, RepoAddress};
 const MAX_WAIT_SECS: u64 = 25;
 const DEFAULT_LIMIT: u32 = 100;
 const MAX_LIMIT: u32 = 500;
-const POLL_EVERY: Duration = Duration::from_millis(500);
 
 #[derive(Deserialize)]
 pub(crate) struct StreamQuery {
@@ -59,6 +61,8 @@ pub(crate) async fn lock_events(
     RepoReader {
         repo, principal, ..
     }: RepoReader,
+    Extension(waiters): Extension<Arc<LockWaiters>>,
+    Client(client): Client,
     Query(q): Query<StreamQuery>,
 ) -> ApiResult<Json<api::LockStreamPage>> {
     let Some(raw) = q.after.as_deref() else {
@@ -72,15 +76,14 @@ pub(crate) async fn lock_events(
     let limit = q.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
     let deadline =
         tokio::time::Instant::now() + Duration::from_secs(q.wait.unwrap_or(0).min(MAX_WAIT_SECS));
+    let mut waiter: Option<crate::lock_waiters::Waiter> = None;
     loop {
         let found = s
             .repos
             .lock_events_after(&repo.record, after, limit)
             .await?;
-        if !found.is_empty()
-            || tokio::time::Instant::now() >= deadline
-            || s.ready.drain.is_draining()
-        {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if !found.is_empty() || left.is_zero() || s.ready.drain.is_draining() {
             let events = found
                 .into_iter()
                 .map(|e| item(e, principal.outsider))
@@ -90,8 +93,19 @@ pub(crate) async fn lock_events(
                 .map_or_else(|| raw.to_string(), |e| e.cursor.clone());
             return Ok(Json(api::LockStreamPage { events, cursor }));
         }
-        // The wait ends early once the server drains, so the client reconnects instead of holding the shutdown.
-        s.ready.drain.sleep(POLL_EVERY).await;
+        // Joined after the first read and read again before waiting, so no change slips between the two; the wait
+        // ends early once the server drains, so the client reconnects instead of holding the shutdown.
+        match waiter.as_mut() {
+            Some(w) => w.changed(left, &s.ready.drain).await,
+            None => {
+                let repos = s.repos.clone();
+                let head: HeadFn = Arc::new(move || {
+                    let repos = repos.clone();
+                    Box::pin(async move { repos.lock_events_head().await })
+                });
+                waiter = Some(waiters.join(client.as_deref(), head)?);
+            }
+        }
     }
 }
 

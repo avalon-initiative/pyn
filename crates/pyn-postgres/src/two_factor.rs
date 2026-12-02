@@ -405,17 +405,8 @@ impl PgMetadataStore {
         Ok(done.rows_affected() > 0)
     }
 
-    pub(crate) async fn put_challenge_row(
-        &self,
-        c: &ChallengeRecord,
-        now: DateTime<Utc>,
-    ) -> Result<()> {
+    pub(crate) async fn put_challenge_row(&self, c: &ChallengeRecord) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(db)?;
-        sqlx::query("DELETE FROM webauthn_challenges WHERE expires_at <= $1")
-            .bind(now)
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
         if let Some(user) = &c.user {
             sqlx::query("DELETE FROM webauthn_challenges WHERE user_id = $1 AND purpose = $2")
                 .bind(user.as_str())

@@ -199,7 +199,7 @@ async fn a_full_scope_member_below_the_role_cannot_invite_above_their_own_level(
 }
 
 #[tokio::test]
-async fn a_scoped_token_cannot_list_or_revoke_a_members_keys_and_tokens() {
+async fn a_scoped_token_cannot_list_or_revoke_a_members_tokens_and_no_manager_reaches_keys() {
     let w = world(RegistrationMode::Open, false).await;
     let (carol, mine) = (UserId::new("carol"), session("wendy"));
     w.svc
@@ -226,7 +226,10 @@ async fn a_scoped_token_cannot_list_or_revoke_a_members_keys_and_tokens() {
         )
         .await
         .unwrap();
-    assert!(w.svc.list_ssh_keys(&mine, &carol).await.is_ok());
+    assert!(matches!(
+        w.svc.list_ssh_keys(&mine, &carol).await,
+        Err(PynError::Forbidden(_))
+    ));
     assert!(w.svc.list_tokens(&mine, &carol).await.is_ok());
     for err in [
         w.svc.list_ssh_keys(&scoped, &carol).await.unwrap_err(),

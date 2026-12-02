@@ -1270,7 +1270,8 @@ pub struct AdminCreateOrgRequest {
 pub struct CreateServiceCredentialRequest {
     /// 1 to 64 lowercase letters, digits, `-` or `_`; unique, and never reused after revocation.
     pub name: String,
-    /// At least one of `manage_accounts`, `manage_organizations`, `manage_limits`, `manage_webhooks`, `manage_freeze`.
+    /// At least one of `manage_accounts`, `manage_organizations`, `manage_limits`, `manage_webhooks`, `manage_freeze`,
+    /// `delete_accounts`.
     pub scopes: Vec<String>,
     /// The credential is refused from this instant on; it must be in the future. Omit for no expiry.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -888,8 +888,11 @@ pub trait AccessStore: Send + Sync {
         now: DateTime<Utc>,
     ) -> Result<bool>;
 
-    /// Stores a challenge, replacing the account's earlier one of the same purpose and dropping the expired ones.
-    async fn put_challenge(&self, challenge: ChallengeRecord, now: DateTime<Utc>) -> Result<()>;
+    /// Stores a challenge, replacing the account's earlier one of the same purpose.
+    async fn put_challenge(&self, challenge: ChallengeRecord) -> Result<()>;
+
+    /// Removes every challenge that expired at or before `now`.
+    async fn delete_expired_challenges(&self, now: DateTime<Utc>) -> Result<()>;
 
     /// Takes a challenge: it is gone after this, whether or not it had expired. `None` when it is unknown or expired.
     async fn take_challenge(&self, id: &str, now: DateTime<Utc>)
@@ -2636,6 +2639,17 @@ impl AccessService {
         DUMMY.get_or_init(|| hash).clone()
     }
 
+    /// Removes what unauthenticated traffic leaves behind: ended rate-limit windows, lapsed sign-ups and expired
+    /// passkey challenges. For the background pass; a request sweeps nothing but the lapsed sign-up it may claim.
+    pub async fn sweep_expired(&self) -> Result<()> {
+        let now = self.clock.now();
+        self.limits.sweep(now).await?;
+        self.store
+            .delete_stale_pending(now, now - self.config.verification_ttl)
+            .await?;
+        self.store.delete_expired_challenges(now).await
+    }
+
     /// Checks a password. Attempts are counted before the check and a success gives its count back, so
     /// attempts past the limit are refused unverified. The window is fixed: refused attempts do not extend it.
     async fn verify_sign_in(
@@ -2840,7 +2854,6 @@ impl AccessService {
         self.store
             .delete_stale_pending(now, now - self.config.verification_ttl)
             .await?;
-        self.limits.sweep(now).await?;
         if self.store.user_exists(&user).await? {
             return Err(PynError::UserExists(user));
         }
@@ -3087,8 +3100,7 @@ impl AccessService {
     /// Sends a test message to the administrator's primary address and reports how it went; the outcome also lands
     /// in the status. A mailer that sends nothing is `invalid_request`.
     pub async fn send_test_email(&self, actor: &Identity) -> Result<TestEmail> {
-        self.require_admin_scope(actor, ServiceScope::ManageAccounts)
-            .await?;
+        self.require_server_admin(actor).await?;
         if !self.email.delivers() {
             return Err(PynError::InvalidRequest(
                 "the server's mailer sends nothing (PYN_MAILER is none or log)".into(),
@@ -3504,7 +3516,7 @@ impl AccessService {
         Ok(record)
     }
 
-    /// A token owned by the account reaches only the account's own keys; other credentials follow `require_manages`.
+    /// Keys are account-wide: only their account and a server administrator reach them, never a repository role.
     async fn require_key_access(
         &self,
         actor: &Identity,
@@ -3521,11 +3533,18 @@ impl AccessService {
                     Err(PynError::Forbidden(Permission::ManageUsers))
                 }
             }
-            _ => self.require_manages(actor, target).await,
+            _ => {
+                actor.require_full_scope()?;
+                if &actor.user == target || self.is_server_admin(actor).await? {
+                    Ok(())
+                } else {
+                    Err(PynError::Forbidden(Permission::ManageUsers))
+                }
+            }
         }
     }
 
-    /// The actor's own keys; another user's need `manage_users` in a repository that user belongs to.
+    /// The actor's own keys; another user's only for a server administrator.
     pub async fn list_ssh_keys(
         &self,
         actor: &Identity,
@@ -3709,6 +3728,14 @@ impl AccessService {
         }
     }
 
+    /// No scope lets a service credential act on a server administrator's account.
+    fn refuse_service_on_admin(who: &Identity, account: &AccountRecord) -> Result<()> {
+        match who.credential {
+            Credential::Service(_) if account.is_admin => Err(PynError::ServerAdminRequired),
+            _ => Ok(()),
+        }
+    }
+
     /// Server administrators pass; a service credential passes only with `scope`.
     async fn require_admin_scope(&self, who: &Identity, scope: ServiceScope) -> Result<()> {
         match &who.credential {
@@ -3764,8 +3791,7 @@ impl AccessService {
 
     /// The effective account-deletion settings.
     pub async fn account_deletion_settings(&self, actor: &Identity) -> Result<(i64, i64)> {
-        self.require_admin_scope(actor, ServiceScope::ManageAccounts)
-            .await?;
+        self.require_server_admin(actor).await?;
         Ok((
             self.config.deletion_window_days,
             self.config.disabled_retention_days,
@@ -3785,6 +3811,7 @@ impl AccessService {
         self.require_admin_scope(actor, ServiceScope::ManageAccounts)
             .await?;
         let account = self.existing_account(user).await?;
+        Self::refuse_service_on_admin(actor, &account)?;
         if account.signup != SignupStage::PendingApproval {
             return Err(PynError::InvalidRequest(
                 "that account is not waiting for approval".into(),
@@ -3823,6 +3850,7 @@ impl AccessService {
             ));
         }
         let account = self.existing_account(user).await?;
+        Self::refuse_service_on_admin(actor, &account)?;
         let reason = reason
             .map(str::trim)
             .filter(|r| !r.is_empty())
@@ -3857,6 +3885,7 @@ impl AccessService {
         self.require_admin_scope(actor, ServiceScope::ManageAccounts)
             .await?;
         let account = self.existing_account(user).await?;
+        Self::refuse_service_on_admin(actor, &account)?;
         if account.disabled_at.is_none() {
             return Err(PynError::InvalidRequest(
                 "that account is not disabled".into(),

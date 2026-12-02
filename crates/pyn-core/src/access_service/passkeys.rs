@@ -150,7 +150,7 @@ impl AccessService {
             challenge: random_bytes::<32>()?.to_vec(),
             expires_at: now + Duration::minutes(CHALLENGE_MINUTES),
         };
-        self.store.put_challenge(challenge.clone(), now).await?;
+        self.store.put_challenge(challenge.clone()).await?;
         Ok(challenge)
     }
 

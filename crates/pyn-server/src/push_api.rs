@@ -69,6 +69,7 @@ pub(crate) async fn push(
     Extension(slots): Extension<WriteSlots>,
     body: Body,
 ) -> ApiResult<Json<api::PushResponse>> {
+    let _permit = s.repos.upload_permit(&who.user)?;
     let req = read_json::<api::PushRequest>(body, MAX_PUSH_BYTES).await?;
     let branch = branch_of(req.branch.as_deref());
     let objects = PushObjects {

@@ -1,6 +1,8 @@
 //! Line diffs between two revisions, and the lines of a file for the context controls (docs/concepts/diff.md).
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use pyn_diff::{Layout, Op, Ws};
 use pyn_object::{FileMode, ObjectId};
@@ -156,13 +158,22 @@ fn text_of(line: &[u8]) -> (String, bool) {
     (String::from_utf8_lossy(line).into_owned(), no_newline)
 }
 
-/// The hunks of `old` against `new`, with the hidden-line counts the context controls need.
-fn hunks_of(old: &[u8], new: &[u8], context: usize) -> Vec<DiffHunk> {
+/// Sets the flag when dropped, so blocking work whose request was abandoned stops at its next check.
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The hunks of `old` against `new`, with the hidden-line counts the context controls need; `None` once `stop` is set.
+fn hunks_of(old: &[u8], new: &[u8], context: usize, stop: &AtomicBool) -> Option<Vec<DiffHunk>> {
     let layout = Layout {
         context,
         ..Layout::default()
     };
-    let raw = pyn_diff::hunks_with(old, new, &layout, &Ws::default());
+    let raw = pyn_diff::hunks_until(old, new, &layout, &Ws::default(), stop)?;
     let old_total = pyn_diff::split_lines(old).len();
     let mut cursor = 1usize;
     let mut out = Vec::with_capacity(raw.len());
@@ -208,7 +219,7 @@ fn hunks_of(old: &[u8], new: &[u8], context: usize) -> Vec<DiffHunk> {
     if let Some(last) = out.last_mut() {
         last.hidden_after = count((old_total + 1).saturating_sub(cursor));
     }
-    out
+    Some(out)
 }
 
 impl RepoService {
@@ -353,11 +364,14 @@ impl RepoService {
             .acquire()
             .await
             .map_err(|e| PynError::Storage(e.to_string()))?;
-        let hunks = tokio::task::spawn_blocking(move || hunks_of(&old_bytes, &new_bytes, context))
-            .await
-            .map_err(|e| PynError::Storage(e.to_string()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let _abandoned = StopOnDrop(stop.clone());
+        let hunks =
+            tokio::task::spawn_blocking(move || hunks_of(&old_bytes, &new_bytes, context, &stop))
+                .await
+                .map_err(|e| PynError::Storage(e.to_string()));
         drop(permit);
-        file.hunks = hunks?;
+        file.hunks = hunks?.ok_or_else(|| PynError::Storage("the diff was cancelled".into()))?;
         for line in file.hunks.iter().flat_map(|h| &h.lines) {
             match line.kind {
                 DiffLineKind::Add => file.additions += 1,
