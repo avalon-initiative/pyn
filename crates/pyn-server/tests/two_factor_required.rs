@@ -75,7 +75,7 @@ fn server() -> Server {
     Server { app, clock, store }
 }
 
-fn base32_decode(text: &str) -> Vec<u8> {
+pub(crate) fn base32_decode(text: &str) -> Vec<u8> {
     let (mut buffer, mut bits, mut out) = (0u32, 0u32, Vec::new());
     for c in text.bytes() {
         let value = match c {
@@ -93,7 +93,7 @@ fn base32_decode(text: &str) -> Vec<u8> {
     out
 }
 
-fn app_code(seed: &[u8], unix: i64) -> String {
+pub(crate) fn app_code(seed: &[u8], unix: i64) -> String {
     let mut mac = <Hmac<Sha1> as KeyInit>::new_from_slice(seed).unwrap();
     mac.update(&((unix / 30) as u64).to_be_bytes());
     let h = mac.finalize().into_bytes();
@@ -612,4 +612,65 @@ async fn a_reset_account_that_must_enrol_is_let_in_to_enrol() {
     );
     s.enrol_session(&alice).await;
     assert_eq!(status(&s.call(&alice, "GET", "/v1/me", None).await), 200);
+}
+
+#[tokio::test]
+async fn actions_that_grant_lasting_access_need_a_fresh_second_factor() {
+    let s = server();
+    let root = s.admin().await;
+    s.signup("alice").await;
+    let seed = s.enrol_session(&root).await;
+    s.clock.advance(Duration::hours(2));
+    let calls = [
+        ("DELETE", "/v1/me/identities/nope", None),
+        ("PUT", "/v1/admin/users/alice/admin", None),
+        ("DELETE", "/v1/admin/users/alice/admin", None),
+        (
+            "POST",
+            "/v1/admin/service-credentials",
+            Some(json!({"name": "ci", "scopes": ["manage_accounts"]})),
+        ),
+        ("DELETE", "/v1/admin/service-credentials/ci", None),
+        (
+            "POST",
+            "/v1/admin/users/alice/access-sessions",
+            Some(json!({"reason": "support"})),
+        ),
+        ("POST", "/v1/admin/invitations", Some(json!({}))),
+        (
+            "POST",
+            "/v1/admin/webhooks",
+            Some(json!({"name": "hook", "url": "https://hooks.example/in", "event_types": []})),
+        ),
+        (
+            "POST",
+            "/v1/me/emails",
+            Some(json!({"address": "root@corp.example"})),
+        ),
+        ("PUT", "/v1/me/emails/root@corp.example/primary", None),
+    ];
+    for (method, uri, body) in &calls {
+        let r = s.call(&root, method, uri, body.clone()).await;
+        let text = String::from_utf8_lossy(&r.body);
+        assert_eq!(status(&r), 403, "{method} {uri}: {text}");
+        assert_eq!(code_of(&r), "fresh_check_required", "{method} {uri}");
+    }
+    s.clock.advance(Duration::seconds(30));
+    let r = s
+        .call(
+            &root,
+            "POST",
+            "/v1/me/two-factor/verify",
+            Some(json!({"code": s.code(&seed)})),
+        )
+        .await;
+    assert_eq!(status(&r), 200, "{}", String::from_utf8_lossy(&r.body));
+    for (method, uri, body) in &calls {
+        let r = s.call(&root, method, uri, body.clone()).await;
+        let text = String::from_utf8_lossy(&r.body);
+        assert!(
+            !text.contains("fresh_check_required"),
+            "{method} {uri}: {text}"
+        );
+    }
 }

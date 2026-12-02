@@ -83,7 +83,7 @@ pub fn run(api: &Api, cmd: WebhookCommand) -> Result<()> {
                 enabled: !disabled,
             };
             let made: api::CreatedWebhook = api
-                .send(api.request(Method::POST, "/v1/admin/webhooks").json(&body))?
+                .send_sensitive(api.request(Method::POST, "/v1/admin/webhooks").json(&body))?
                 .json()?;
             println!("{}", made.secret);
             eprintln!(

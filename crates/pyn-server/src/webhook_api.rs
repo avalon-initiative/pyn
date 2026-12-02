@@ -1,8 +1,9 @@
 //! Webhook subscriptions: administrators and service credentials with `manage_webhooks`.
 
 use crate::json::Json;
+use crate::two_factor_api::require_fresh;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use pyn_core::{
     CreateWebhook, Delivery, DeliveryStatus, PynError, SubscriptionUpdate, WebhookDetail,
 };
@@ -70,13 +71,15 @@ pub(crate) async fn list_webhook_event_types(
 #[utoipa::path(post, path = "/v1/admin/webhooks", operation_id = "create_webhook", request_body = api::CreateWebhookRequest, responses(
     (status = 201, body = api::CreatedWebhook, description = "the signing secret is shown once"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: bad name, url (https only, no user info or fragment) or an event type outside the known set"),
-    (status = 403, body = api::ErrorBody, description = "server_admin_required, or service_scope_required for a service credential without manage_webhooks"),
+    (status = 403, body = api::ErrorBody, description = "server_admin_required, or service_scope_required for a service credential without manage_webhooks; or fresh_check_required"),
 ))]
 pub(crate) async fn create_webhook(
     State(s): State<AppState>,
+    headers: HeaderMap,
     ServiceCaller(who): ServiceCaller,
     Json(req): Json<api::CreateWebhookRequest>,
 ) -> ApiResult<(StatusCode, Json<api::CreatedWebhook>)> {
+    require_fresh(&s, &who, &headers).await?;
     check_known_types(&req.event_types)?;
     let (detail, issued) = s
         .access

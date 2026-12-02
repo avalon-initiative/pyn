@@ -9692,6 +9692,7 @@ fn flow(hash: &str, expires: i64) -> crate::OidcFlow {
         nonce: format!("nonce-{hash}"),
         code_verifier: format!("verifier-{hash}"),
         link_user: None,
+        link_credential: None,
         return_to: Some("/repos".to_string()),
         expires_at: at(expires),
     }
@@ -9701,6 +9702,7 @@ pub async fn sign_in_flows_are_taken_once_and_swept_when_expired(store: Access) 
     store.ensure_user(&user("alice"), at(0)).await.unwrap();
     let mut linking = flow("link", 20);
     linking.link_user = Some(user("alice"));
+    linking.link_credential = Some("session:abc".to_string());
     linking.return_to = None;
     store.put_oidc_flow(flow("one", 10)).await.unwrap();
     store.put_oidc_flow(linking.clone()).await.unwrap();

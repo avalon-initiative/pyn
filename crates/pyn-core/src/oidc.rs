@@ -76,6 +76,8 @@ pub struct OidcFlow {
     pub code_verifier: String,
     /// Set when a signed-in person is linking the provider to their account rather than signing in.
     pub link_user: Option<UserId>,
+    /// The fresh-check key of the credential that began a link; none when it is never challenged.
+    pub link_credential: Option<String>,
     /// A path in the web app to return to.
     pub return_to: Option<String>,
     pub expires_at: DateTime<Utc>,

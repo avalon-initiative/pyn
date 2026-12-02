@@ -2,10 +2,12 @@
 //! same web session a password sign-in opens.
 
 use super::*;
+use crate::email::identity_linked_message;
 use crate::oidc::{
     AuthorizationRequest, CodeExchange, ExternalClaims, FlowSecrets, username_candidates,
     validate_return_to,
 };
+use crate::two_factor::{NOTICE_IDENTITY_LINKED, NoticeRecord};
 
 const FLOW_TTL: Duration = Duration::minutes(10);
 
@@ -13,6 +15,8 @@ const FLOW_TTL: Duration = Duration::minutes(10);
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OidcStart<'a> {
     pub link: Option<&'a Identity>,
+    /// The session cookie of a linking caller, which carries its fresh check.
+    pub cookie: Option<&'a str>,
     /// A path in the web app to come back to.
     pub return_to: Option<&'a str>,
     /// The caller's network address, for rate limits.
@@ -105,6 +109,7 @@ impl AccessService {
             )
             .await?;
         }
+        let mut link_credential = None;
         let link_user = match start.link {
             Some(actor) => {
                 actor.require_full_scope()?;
@@ -113,6 +118,8 @@ impl AccessService {
                     .await?
                     .ok_or_else(|| PynError::UserNotFound(actor.user.to_string()))?;
                 self.require_active(&actor.user).await?;
+                self.require_fresh(actor, start.cookie).await?;
+                link_credential = Self::fresh_key(actor, start.cookie);
                 Some(actor.user.clone())
             }
             None => None,
@@ -135,6 +142,7 @@ impl AccessService {
                 nonce: secrets.nonce,
                 code_verifier: secrets.code_verifier,
                 link_user,
+                link_credential,
                 return_to: start.return_to.map(str::to_string),
                 expires_at: now + FLOW_TTL,
             })
@@ -174,7 +182,11 @@ impl AccessService {
             return Err(failed("the provider did not identify the person"));
         }
         match flow.link_user {
-            Some(user) => self.link_identity(user, claims, flow.return_to).await,
+            Some(user) => {
+                self.require_still_fresh(&user, flow.link_credential.as_deref())
+                    .await?;
+                self.link_identity(user, claims, flow.return_to).await
+            }
             None => self.sign_in_external(claims, flow.return_to).await,
         }
     }
@@ -222,9 +234,32 @@ impl AccessService {
                 let action = AuditAction::ExternalIdentityLinked;
                 self.record(AuditScope::Server, (&user).into(), action, detail)
                     .await?;
+                self.notify_identity_linked(&user, &claims.issuer).await?;
             }
         }
         Ok(ExternalSignIn::Linked { user, return_to })
+    }
+
+    /// Tells the account that a new way to sign in to it exists.
+    async fn notify_identity_linked(&self, user: &UserId, issuer: &str) -> Result<()> {
+        let detail = format!(
+            "an identity at {issuer} was linked and can now sign in to this account; unlink it if that was not you"
+        );
+        self.store
+            .add_notice(NoticeRecord {
+                id: token::random_hex(6)?,
+                user: user.clone(),
+                kind: NOTICE_IDENTITY_LINKED.to_string(),
+                detail: detail.clone(),
+                created_at: self.clock.now(),
+            })
+            .await?;
+        let emails = self.store.account_emails(user).await?;
+        if let Some(to) = emails.iter().find(|e| e.primary && e.verified_at.is_some()) {
+            self.deliver(identity_linked_message(&to.address, user.as_str(), &detail))
+                .await;
+        }
+        Ok(())
     }
 
     async fn sign_in_external(

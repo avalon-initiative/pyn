@@ -87,6 +87,14 @@ impl EmailSender for MemoryEmailSender {
     }
 }
 
+pub fn identity_linked_message(to: &str, user: &str, detail: &str) -> EmailMessage {
+    EmailMessage {
+        to: to.to_string(),
+        subject: "A sign-in identity was linked to your pyn account".into(),
+        body: format!("Hello {user},\n\n{detail}.\n"),
+    }
+}
+
 /// The message sent when an account is created or its address confirmed. Plain text, no links that track.
 pub fn welcome_message(
     to: &str,
