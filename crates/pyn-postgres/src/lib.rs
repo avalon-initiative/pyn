@@ -35,7 +35,6 @@ const UNIQUE_VIOLATION: &str = "23505";
 mod access;
 mod audit;
 mod branch_migration;
-mod content_ids;
 mod counts;
 mod hashing;
 mod history_migration;
@@ -66,8 +65,32 @@ pub struct PgMetadataStore {
     time: TimeSource,
 }
 
+/// A pool with no free connection in time is `ServerBusy`, not an internal error.
 fn db(e: sqlx::Error) -> PynError {
-    PynError::Storage(e.to_string())
+    match e {
+        sqlx::Error::PoolTimedOut => PynError::ServerBusy,
+        e => PynError::Storage(e.to_string()),
+    }
+}
+
+/// How the serving pool is sized and bounded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PoolSettings {
+    pub max_connections: u32,
+    /// How long a request waits for a free connection before it is refused as busy.
+    pub acquire_timeout: std::time::Duration,
+    /// Longest any one statement may run; `None` for no limit.
+    pub statement_timeout: Option<std::time::Duration>,
+}
+
+impl Default for PoolSettings {
+    fn default() -> Self {
+        Self {
+            max_connections: 32,
+            acquire_timeout: std::time::Duration::from_secs(5),
+            statement_timeout: Some(std::time::Duration::from_secs(60)),
+        }
+    }
 }
 
 fn lock_from(row: &PgRow) -> Result<Lock> {
@@ -1280,6 +1303,16 @@ impl PgMetadataStore {
 
     /// Connects and applies migrations, creating the database first when `create_database` is set.
     pub async fn connect(url: &str, create_database: bool) -> Result<Self> {
+        Self::connect_with(url, create_database, PoolSettings::default()).await
+    }
+
+    /// As `connect`, with the serving pool sized and bounded by `settings`. Migrations and backfills run first on a
+    /// pool of their own that has no statement timeout.
+    pub async fn connect_with(
+        url: &str,
+        create_database: bool,
+        settings: PoolSettings,
+    ) -> Result<Self> {
         if create_database && !Postgres::database_exists(url).await.map_err(db)? {
             // Another copy starting at the same time may create it first.
             if let Err(e) = Postgres::create_database(url).await
@@ -1288,12 +1321,36 @@ impl PgMetadataStore {
                 return Err(db(e));
             }
         }
-        let pool = PgPoolOptions::new()
-            .max_connections(10)
+        let setup = PgPoolOptions::new()
+            .max_connections(1)
             .connect(url)
             .await
             .map_err(db)?;
-        Self::from_pool(pool).await
+        Self::prepare(&setup).await?;
+        setup.close().await;
+        let statement = settings.statement_timeout.map_or(0, |t| t.as_millis());
+        let pool = PgPoolOptions::new()
+            .max_connections(settings.max_connections.max(1))
+            .acquire_timeout(settings.acquire_timeout)
+            .after_connect(move |conn, _| {
+                Box::pin(async move {
+                    sqlx::query(AssertSqlSafe(format!(
+                        "SET statement_timeout = {statement}"
+                    )))
+                    .execute(conn)
+                    .await?;
+                    Ok(())
+                })
+            })
+            .connect(url)
+            .await
+            .map_err(db)?;
+        Ok(Self::with_pool(pool))
+    }
+
+    /// The pool, for host tooling and tests.
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
     }
 
     pub fn scratch_schema(&self) -> Option<&str> {
@@ -1301,19 +1358,28 @@ impl PgMetadataStore {
     }
 
     pub async fn from_pool(pool: PgPool) -> Result<Self> {
+        Self::prepare(&pool).await?;
+        Ok(Self::with_pool(pool))
+    }
+
+    async fn prepare(pool: &PgPool) -> Result<()> {
         sqlx::migrate!("./migrations")
-            .run(&pool)
+            .run(pool)
             .await
             .map_err(|e| PynError::Storage(e.to_string()))?;
-        hashing::backfill(&pool).await?;
-        counts::backfill(&pool).await?;
-        backfill_policy(&pool).await?;
-        Ok(Self {
+        hashing::backfill(pool).await?;
+        counts::backfill(pool).await?;
+        backfill_policy(pool).await?;
+        Ok(())
+    }
+
+    fn with_pool(pool: PgPool) -> Self {
+        Self {
             pool,
             scratch_schema: None,
             scratch_url: None,
             time: TimeSource::Database,
-        })
+        }
     }
 
     /// Selects the clock for lease and rate-limit comparisons.
@@ -3143,8 +3209,12 @@ impl MetadataStore for PgMetadataStore {
         self.tus_cancel_row(repo, oid, owner, now).await
     }
 
-    async fn tus_take_expired(&self, now: DateTime<Utc>) -> Result<Vec<TusSession>> {
-        self.tus_take_expired_rows(now).await
+    async fn tus_take_expired(
+        &self,
+        repo: Option<&RepoId>,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<TusSession>> {
+        self.tus_take_expired_rows(repo, now).await
     }
 
     async fn tus_held_bytes(&self, repo: &RepoId) -> Result<u64> {
@@ -3155,28 +3225,63 @@ impl MetadataStore for PgMetadataStore {
         self.tus_held_by_owner(owner).await
     }
 
-    async fn object_is_recorded(&self, id: &ObjectId) -> Result<bool> {
-        sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM repo_objects WHERE id = $1)
-                 OR EXISTS (SELECT 1 FROM lfs_objects WHERE object = $1)",
-        )
-        .bind(id.to_hex())
-        .fetch_one(&self.pool)
-        .await
-        .map_err(db)
+    async fn object_is_recorded(
+        &self,
+        repo: &RepoId,
+        area: pyn_core::Area,
+        id: &ObjectId,
+    ) -> Result<bool> {
+        let sql = match area {
+            pyn_core::Area::Content => {
+                "SELECT EXISTS (SELECT 1 FROM repo_objects WHERE repo = $1 AND id = $2)"
+            }
+            pyn_core::Area::Lfs => {
+                "SELECT EXISTS (SELECT 1 FROM lfs_objects WHERE repo = $1 AND object = $2)"
+            }
+        };
+        sqlx::query_scalar(sql)
+            .bind(repo.as_str())
+            .bind(id.to_hex())
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db)
     }
 
-    fn referenced_objects(&self) -> futures_util::stream::BoxStream<'_, Result<ObjectId>> {
+    fn referenced_objects(
+        &self,
+        repo: Option<&RepoId>,
+    ) -> futures_util::stream::BoxStream<'_, Result<pyn_core::Referenced>> {
+        let repo = repo.map(|r| r.as_str().to_owned());
         Box::pin(
-            sqlx::query_scalar::<_, String>(
-                "SELECT content FROM revisions
-                 UNION SELECT id FROM repo_objects
-                 UNION SELECT object FROM lfs_objects
-                 UNION SELECT icon_content FROM repositories WHERE icon_content IS NOT NULL",
+            sqlx::query_as::<_, (String, String, String, String)>(
+                "SELECT r.id, r.owner, x.area, x.id FROM (
+                     SELECT repo, 'content' AS area, content AS id FROM revisions
+                      WHERE $1::text IS NULL OR repo = $1
+                     UNION SELECT repo, 'content', id FROM repo_objects
+                      WHERE $1::text IS NULL OR repo = $1
+                     UNION SELECT repo, 'lfs', object FROM lfs_objects
+                      WHERE $1::text IS NULL OR repo = $1
+                     UNION SELECT id, 'content', icon_content FROM repositories
+                      WHERE icon_content IS NOT NULL AND ($1::text IS NULL OR id = $1)
+                 ) x JOIN repositories r ON r.id = x.repo",
             )
+            .bind(repo)
             .fetch(&self.pool)
             .map_err(db)
-            .and_then(|hex| futures_util::future::ready(object_id(&hex, "a referenced object"))),
+            .and_then(|(repo, owner, area, id)| {
+                futures_util::future::ready(object_id(&id, "a referenced object").map(|id| {
+                    pyn_core::Referenced {
+                        repo: RepoId::new(repo),
+                        owner: UserId::new(owner),
+                        area: if area == "lfs" {
+                            pyn_core::Area::Lfs
+                        } else {
+                            pyn_core::Area::Content
+                        },
+                        id,
+                    }
+                }))
+            }),
         )
     }
 
@@ -4242,6 +4347,15 @@ impl MetadataStore for PgMetadataStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pool_that_times_out_is_busy_not_an_internal_error() {
+        assert!(matches!(
+            db(sqlx::Error::PoolTimedOut),
+            PynError::ServerBusy
+        ));
+        assert!(matches!(db(sqlx::Error::RowNotFound), PynError::Storage(_)));
+    }
     use pyn_core::NewRevision;
 
     async fn rewound_store() -> PgMetadataStore {
@@ -4801,104 +4915,6 @@ mod tests {
         let revs = store.history(&repo, &path, None).await.unwrap();
         let found = pyn_core::integrity::verify_revisions(&revs);
         assert_eq!(found, vec![(RevisionId(2), pyn_core::BreakKind::Version)]);
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "needs PYN_DATABASE_URL"]
-    async fn content_ids_are_rekeyed_and_old_hashes_still_verify() {
-        use pyn_core::ObjectStore;
-        use pyn_core::memory::MemoryObjectStore;
-        use sha2::{Digest, Sha256};
-
-        let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
-        let store = PgMetadataStore::connect_in_scratch_schema(&url)
-            .await
-            .unwrap();
-        let objects = MemoryObjectStore::new();
-        let old = objects.put_chunk(b"hello".to_vec()).await.unwrap();
-        assert_eq!(old.to_hex(), hex::encode(Sha256::digest(b"hello")));
-        let ghost = "ab".repeat(32);
-        for content in [old.to_hex(), ghost.clone()] {
-            sqlx::query(
-                "INSERT INTO revisions (repo, path, id, content, author, message, created_at, commit_no, content_v1, hash_version)
-                 VALUES ('r', $1, 1, $2, 'u', 'm', '2026-01-01T00:00:00Z', 1, $2, 1)",
-            )
-            .bind(&content[..4])
-            .bind(&content)
-            .execute(&store.pool)
-            .await
-            .unwrap();
-        }
-        hashing::backfill(&store.pool).await.unwrap();
-        let before = store
-            .history(
-                &RepoId::new("r"),
-                &RepoPath::new(&old.to_hex()[..4]).unwrap(),
-                None,
-            )
-            .await
-            .unwrap();
-
-        let report = store.migrate_content_ids(&objects).await.unwrap();
-        assert_eq!((report.migrated, report.missing), (1, vec![ghost]));
-        let again = store.migrate_content_ids(&objects).await.unwrap();
-        assert_eq!(again.migrated, 0);
-
-        let after = store
-            .history(
-                &RepoId::new("r"),
-                &RepoPath::new(&old.to_hex()[..4]).unwrap(),
-                None,
-            )
-            .await
-            .unwrap();
-        assert_ne!(after[0].content, old);
-        assert_eq!(
-            objects.get(&after[0].content).await.unwrap().unwrap(),
-            b"hello"
-        );
-        assert_eq!(
-            after[0].legacy_content.as_deref(),
-            Some(old.to_hex().as_str())
-        );
-        assert_eq!(after[0].hash, before[0].hash);
-        assert!(pyn_core::integrity::verify_revisions(&after).is_empty());
-
-        store.migrate_history().await.unwrap();
-        let head = store
-            .commits(&RepoId::new("r"), None, None, 1)
-            .await
-            .unwrap()[0]
-            .id;
-        let commit = store
-            .get_commit(&RepoId::new("r"), &head)
-            .await
-            .unwrap()
-            .unwrap();
-        let files = store
-            .snapshot(&RepoId::new("r"), &head)
-            .await
-            .unwrap()
-            .iter()
-            .map(|r| pyn_core::commit_record::TreeChange {
-                path: r.path.clone(),
-                mode: r.file_mode,
-                id: r.content,
-                removed: false,
-            })
-            .collect();
-        assert_eq!(
-            pyn_core::commit_record::tree_of(files).unwrap().root,
-            commit.tree,
-            "the migrated tree names the re-keyed blob ids"
-        );
-        assert!(
-            store
-                .get_tree(&RepoId::new("r"), &commit.tree)
-                .await
-                .unwrap()
-                .is_some()
-        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -18,6 +18,7 @@ mod audit;
 mod bootstrap;
 mod contract;
 mod database_time;
+mod pool;
 mod ratelimit;
 mod resource_owner_moves;
 mod scratch;

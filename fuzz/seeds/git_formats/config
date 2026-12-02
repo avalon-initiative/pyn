@@ -1,0 +1,5 @@
+[core]
+	bare = false
+[remote "origin"]
+	url = https://example.com/r.git
+	fetch = +refs/heads/*:refs/remotes/origin/*

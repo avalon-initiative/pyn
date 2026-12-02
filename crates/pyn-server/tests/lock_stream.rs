@@ -21,7 +21,8 @@ use pyn_core::{
 use pyn_proto as api;
 use pyn_server::auth::{BearerAuth, DevHeaderAuth};
 use pyn_server::events::WebhookLimitEvents;
-use pyn_server::{AppState, router};
+use pyn_server::request_limits::RequestLimits;
+use pyn_server::{AppState, router_with};
 use tower::ServiceExt;
 
 fn t0() -> DateTime<Utc> {
@@ -47,6 +48,10 @@ struct World {
 }
 
 async fn world() -> World {
+    world_with(RequestLimits::default()).await
+}
+
+async fn world_with(limits: RequestLimits) -> World {
     let clock = Arc::new(ManualClock::new(t0()));
     let hooks = Arc::new(MemoryWebhookStore::new());
     let meta = Arc::new(MemoryMetadataStore::new().with_outbox(hooks.clone()));
@@ -93,21 +98,24 @@ async fn world() -> World {
             .await
             .unwrap();
     }
-    let app = router(AppState {
-        repos: repos.clone(),
-        objects,
-        access: access.clone(),
-        auth: Arc::new(BearerAuth {
+    let app = router_with(
+        AppState {
+            repos: repos.clone(),
+            objects,
             access: access.clone(),
-        }),
-        dev_auth: Some(Arc::new(DevHeaderAuth) as Arc<dyn AuthProvider>),
-        trust_forwarded: false,
-        trusted_proxies: 1,
-        updates: None,
-        storage: Default::default(),
-        certificate: Default::default(),
-        ready: Default::default(),
-    });
+            auth: Arc::new(BearerAuth {
+                access: access.clone(),
+            }),
+            dev_auth: Some(Arc::new(DevHeaderAuth) as Arc<dyn AuthProvider>),
+            trust_forwarded: false,
+            trusted_proxies: 1,
+            updates: None,
+            storage: Default::default(),
+            certificate: Default::default(),
+            ready: Default::default(),
+        },
+        limits,
+    );
     World {
         app,
         access,
@@ -454,4 +462,44 @@ async fn a_renewal_past_the_policy_cap_is_refused_with_its_own_code() {
         all.at_limit[0].expires_at,
         Some(lock.acquired_at + Duration::hours(9))
     );
+}
+
+#[tokio::test]
+async fn waiters_past_the_cap_are_refused_and_the_rest_still_wake() {
+    let w = world_with(RequestLimits {
+        max_lock_waiters_per_client: 1,
+        ..RequestLimits::default()
+    })
+    .await;
+    let head = w.page("game", "").await.cursor;
+    let held = tokio::spawn({
+        let (app, head) = (w.app.clone(), head.clone());
+        async move {
+            let req = Request::builder()
+                .uri(format!(
+                    "/v1/repos/alice/game/locks/events?after={head}&wait=10"
+                ))
+                .cred(&Cred::dev("alice"))
+                .body(Body::empty())
+                .unwrap();
+            let r = app.oneshot(req).await.unwrap();
+            let body = r.into_body().collect().await.unwrap().to_bytes();
+            serde_json::from_slice::<api::LockStreamPage>(&body).unwrap()
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let (status, _) = w
+        .get(
+            &Cred::dev("alice"),
+            &format!("/v1/repos/alice/game/locks/events?after={head}&wait=10"),
+        )
+        .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+    w.service("game")
+        .await
+        .checkout(&path("a.bin"), &who("alice").user, None)
+        .await
+        .unwrap();
+    assert_eq!(kinds(&held.await.unwrap()), ["lock.acquired"]);
 }

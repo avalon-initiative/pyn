@@ -5,7 +5,10 @@ use std::net::TcpListener;
 use std::process::{Command, Output};
 use std::sync::Arc;
 
-use pyn_core::{ChunkedStore, MetadataStore, ObjectId, ObjectStore, RepoId, UploadReservation};
+use pyn_core::{
+    AccessStore, AccountId, Area, ChunkedBackend, MetadataStore, ObjectBackend, ObjectId, RepoId,
+    RepoScope, Space, UploadReservation,
+};
 use pyn_fs::FsObjectStore;
 use pyn_s3::S3ObjectStore;
 use pyn_s3::testing::{ACCESS_KEY, BUCKET, SECRET_KEY, Server};
@@ -85,34 +88,76 @@ fn count(text: &str, label: &str) -> u64 {
         .unwrap()
 }
 
-/// Small objects and a chunked file over 1 MiB in the live bucket, as the server writes them.
-async fn populated(s3: &Server) -> Vec<(ObjectId, Vec<u8>)> {
-    let store = ChunkedStore::new(Arc::new(S3ObjectStore::open(s3.settings()).await.unwrap()));
+type Written = (Space, ObjectId, Vec<u8>);
+
+fn space(owner: &str, repo: &str, area: Area) -> Space {
+    Space::repo(
+        &RepoScope::new(AccountId::new(owner), RepoId::new(repo)),
+        area,
+    )
+}
+
+/// Small objects and a chunked file over 1 MiB in two repositories, LFS and avatars of the live bucket, as the
+/// server writes them (layout marker included).
+async fn populated(s3: &Server) -> Vec<Written> {
+    let raw = S3ObjectStore::open(s3.settings()).await.unwrap();
+    pyn_core::ensure_layout(&raw).await.unwrap();
+    let backend = ChunkedBackend::new(Arc::new(raw));
+    let spaces = [
+        space("u1", "game", Area::Content),
+        space("u1", "tools", Area::Content),
+        space("u2", "game", Area::Lfs),
+    ];
     let mut written = Vec::new();
-    for n in 0..6 {
-        let bytes = noise(300 + n * 50, n as u64 + 1);
-        written.push((store.put(bytes.clone()).await.unwrap(), bytes));
+    for (i, sp) in spaces.iter().enumerate() {
+        let store = backend.store(sp);
+        for n in 0..3 {
+            let bytes = noise(300 + n * 50, (i * 10 + n) as u64 + 1);
+            written.push((sp.clone(), store.put(bytes.clone()).await.unwrap(), bytes));
+        }
     }
     let big = noise(3 << 20, 77);
-    written.push((store.put(big.clone()).await.unwrap(), big));
+    let sp = space("u1", "game", Area::Content);
+    let id = backend.store(&sp).put(big.clone()).await.unwrap();
+    written.push((sp, id, big));
+    let avatars = Space::Avatars(AccountId::new("u1"));
+    let png = noise(500, 99);
+    let id = backend
+        .store(&avatars)
+        .put_chunk(png.clone())
+        .await
+        .unwrap();
+    written.push((avatars, id, png));
     written
 }
 
-async fn bucket_at(s3: &Server, bucket: &str, prefix: &str) -> ChunkedStore {
+async fn bucket_at(s3: &Server, bucket: &str, prefix: &str) -> ChunkedBackend {
     let mut settings = s3.settings();
     settings.bucket = bucket.into();
     settings.prefix = prefix.into();
-    ChunkedStore::new(Arc::new(S3ObjectStore::open(settings).await.unwrap()))
+    ChunkedBackend::new(Arc::new(S3ObjectStore::open(settings).await.unwrap()))
 }
 
-async fn holds_all(store: &ChunkedStore, written: &[(ObjectId, Vec<u8>)]) {
-    for (id, bytes) in written {
-        assert_eq!(
-            store.get(id).await.unwrap().as_deref(),
-            Some(bytes.as_slice()),
-            "{id}"
-        );
+async fn holds_all(backend: &ChunkedBackend, written: &[Written]) {
+    for (sp, id, bytes) in written {
+        let store = backend.store(sp);
+        let got = match sp {
+            Space::Avatars(_) => {
+                let read = store.read(id, None).await.unwrap().expect("stored");
+                pyn_core::object::read_limited(read.reader, None)
+                    .await
+                    .unwrap()
+            }
+            _ => store.get(id).await.unwrap().expect("stored"),
+        };
+        assert_eq!(got, *bytes, "{id}");
     }
+}
+
+fn restored_settings(s3: &Server) -> pyn_s3::S3Settings {
+    let mut settings = s3.settings();
+    settings.prefix = "restored".into();
+    settings
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -128,16 +173,21 @@ async fn a_backup_to_a_directory_is_incremental_and_restores_into_an_empty_bucke
     assert!(first.status.success(), "{}", err(&first));
     assert!(count(&out(&first), "copied") > written.len() as u64);
     assert_eq!(count(&out(&first), "failed"), 0);
-    let copied = ChunkedStore::new(Arc::new(FsObjectStore::open_existing(copy).await.unwrap()));
+    let copied = ChunkedBackend::new(Arc::new(FsObjectStore::open_existing(copy).await.unwrap()));
     holds_all(&copied, &written).await;
+    assert!(
+        std::path::Path::new(copy).join(".pyn-layout").is_file(),
+        "the copy is marked with the layout"
+    );
 
     let second = run(&["backup-objects", "--to-dir", copy], &live);
     assert!(second.status.success(), "{}", err(&second));
     assert_eq!(count(&out(&second), "copied"), 0, "{}", out(&second));
 
-    let more = ChunkedStore::new(Arc::new(S3ObjectStore::open(s3.settings()).await.unwrap()));
+    let more = ChunkedBackend::new(Arc::new(S3ObjectStore::open(s3.settings()).await.unwrap()));
     let late = noise(900, 1234);
-    let late_id = more.put(late.clone()).await.unwrap();
+    let late_space = space("u3", "later", Area::Content);
+    let late_id = more.store(&late_space).put(late.clone()).await.unwrap();
     let third = run(&["backup-objects", "--to-dir", copy], &live);
     assert_eq!(count(&out(&third), "copied"), 1, "{}", out(&third));
 
@@ -150,7 +200,10 @@ async fn a_backup_to_a_directory_is_incremental_and_restores_into_an_empty_bucke
     assert_eq!(count(&out(&restored), "failed"), 0);
     let back = bucket_at(&s3, BUCKET, "restored").await;
     holds_all(&back, &written).await;
-    holds_all(&back, &[(late_id, late)]).await;
+    holds_all(&back, &[(late_space, late_id, late)]).await;
+    let restored_store = S3ObjectStore::open(restored_settings(&s3)).await.unwrap();
+    pyn_core::require_layout(&restored_store).await.unwrap();
+    assert!(restored_store.read_marker().await.unwrap().is_some());
 
     let again = run(&["restore-objects", "--from-dir", copy], &target);
     assert!(!again.status.success());
@@ -206,8 +259,42 @@ async fn the_copy_must_be_another_place_than_the_live_store() {
     assert!(err(&o).contains("same store"), "{}", err(&o));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flat_layout_store_is_refused_by_every_command() {
+    let s3 = Server::start();
+    let flat = s3.root.join(BUCKET).join("old/ab");
+    std::fs::create_dir_all(&flat).unwrap();
+    std::fs::write(flat.join("cdef"), b"flat").unwrap();
+    let live = env(&s3, "old");
+    let dir = tempfile::tempdir().unwrap();
+    let copy = dir.path().join("copy");
+    let o = run(
+        &["backup-objects", "--to-dir", copy.to_str().unwrap()],
+        &live,
+    );
+    assert!(!o.status.success());
+    assert!(
+        err(&o).contains("flat-layout store from an earlier release"),
+        "{}",
+        err(&o)
+    );
+    std::fs::create_dir(&copy).unwrap();
+    let o = run(
+        &["restore-objects", "--from-dir", copy.to_str().unwrap()],
+        &live,
+    );
+    assert!(!o.status.success());
+    assert!(
+        err(&o).contains("flat-layout store from an earlier release"),
+        "{}",
+        err(&o)
+    );
+    assert!(!s3.root.join(BUCKET).join("old/.pyn-layout").exists());
+}
+
 #[test]
 fn without_a_configured_store_or_database_the_commands_refuse() {
+    let empty = tempfile::tempdir().unwrap();
     let o = run(
         &["backup-objects", "--to-dir", "/nonexistent/pyn-1550"],
         &[],
@@ -220,7 +307,7 @@ fn without_a_configured_store_or_database_the_commands_refuse() {
     );
     let o = run(
         &["backup-objects", "--to-backup-s3"],
-        &[("PYN_DATA_DIR".into(), "/tmp".into())],
+        &[("PYN_DATA_DIR".into(), empty.path().to_str().unwrap().into())],
     );
     assert!(!o.status.success());
     assert!(err(&o).contains("PYN_BACKUP_S3_BUCKET"), "{}", err(&o));
@@ -245,8 +332,30 @@ async fn check_objects_finds_what_the_database_names_and_the_store_lacks() {
         .await
         .unwrap();
     let db = scoped(&url, meta.scratch_schema().unwrap());
+    let alice = pyn_core::UserId::new("alice");
+    let now = chrono::Utc::now();
+    meta.create_user(&alice, now).await.unwrap();
+    let owner = meta.account(&alice).await.unwrap().unwrap().id;
+    meta.create_repo(pyn_core::RepoRecord {
+        id: RepoId::new("game"),
+        owner: alice.clone(),
+        name: "game".into(),
+        visibility: pyn_core::Visibility::Private,
+        settings: pyn_core::RepoSettings::default(),
+        storage_cap: None,
+        initial_policy: None,
+        created_at: now,
+        about: Default::default(),
+        fork_of: None,
+        restriction: None,
+    })
+    .await
+    .unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let store = ChunkedStore::new(Arc::new(FsObjectStore::open(dir.path()).await.unwrap()));
+    let raw = FsObjectStore::open(dir.path()).await.unwrap();
+    pyn_core::ensure_layout(&raw).await.unwrap();
+    let backend = ChunkedBackend::new(Arc::new(raw));
+    let store = backend.store(&space(owner.as_str(), "game", Area::Content));
     let held = store.put(noise(2 << 20, 5)).await.unwrap();
     let gone = store.put(b"removed later".to_vec()).await.unwrap();
     for id in [held, gone] {
@@ -268,4 +377,12 @@ async fn check_objects_finds_what_the_database_names_and_the_store_lacks() {
     assert!(!bad.status.success());
     assert_eq!(count(&out(&bad), "missing"), 1);
     assert!(out(&bad).contains(&gone.to_hex()), "{}", out(&bad));
+
+    let other = backend.store(&space(owner.as_str(), "elsewhere", Area::Content));
+    other.put(b"removed later".to_vec()).await.unwrap();
+    let still = run(&["check-objects"], &vars);
+    assert!(
+        !still.status.success(),
+        "another repository's copy does not satisfy this one"
+    );
 }

@@ -19,8 +19,9 @@ use http_body_util::BodyExt;
 use pyn_core::commit_record::{TreeChange, tree_of};
 use pyn_core::memory::{MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore};
 use pyn_core::{
-    AccessConfig, AccessService, AuthProvider, ChunkedStore, FileMode, ObjectId, ObjectStore,
-    REPO_ALGORITHM, RegistrationMode, RepoPath, Repositories, Rules, StoredKind, SystemClock,
+    AccessConfig, AccessService, AccountId, Area, AuthProvider, ChunkedBackend, FileMode,
+    ObjectBackend, ObjectId, REPO_ALGORITHM, RegistrationMode, RepoId, RepoPath, RepoScope,
+    Repositories, Rules, Space, StoredKind, SystemClock,
 };
 use pyn_fs::FsObjectStore;
 use pyn_object::{Algorithm, Kind, Signature, hash_object};
@@ -85,16 +86,67 @@ fn err(o: &Output) -> String {
     String::from_utf8_lossy(&o.stderr).into_owned()
 }
 
-/// A populated filesystem store as the server lays it out: small objects, a chunked file over 1 MiB and its manifest.
-async fn populated(dir: &Path) -> (ChunkedStore, Vec<ObjectId>, Vec<u8>) {
-    let store = ChunkedStore::new(Arc::new(FsObjectStore::open(dir).await.unwrap()));
+fn space(owner: &str, repo: &str, area: Area) -> Space {
+    Space::repo(
+        &RepoScope::new(AccountId::new(owner), RepoId::new(repo)),
+        area,
+    )
+}
+
+/// A populated filesystem store as the server lays it out: small objects in three repositories (one of them LFS),
+/// an avatar, a chunked file over 1 MiB and its manifest, and the layout marker.
+async fn populated(dir: &Path) -> (ChunkedBackend, Vec<(Space, ObjectId)>, Vec<u8>) {
+    let raw = FsObjectStore::open(dir).await.unwrap();
+    pyn_core::ensure_layout(&raw).await.unwrap();
+    let backend = ChunkedBackend::new(Arc::new(raw));
+    let spaces = [
+        space("u1", "game", Area::Content),
+        space("u1", "tools", Area::Content),
+        space("u2", "game", Area::Lfs),
+    ];
     let mut ids = Vec::new();
     for n in 0..12 {
-        ids.push(store.put(noise(500 + n * 100, n as u64 + 1)).await.unwrap());
+        let sp = spaces[n % spaces.len()].clone();
+        let id = backend
+            .store(&sp)
+            .put(noise(500 + n * 100, n as u64 + 1))
+            .await
+            .unwrap();
+        ids.push((sp, id));
     }
+    let avatars = Space::Avatars(AccountId::new("u1"));
+    let avatar = backend
+        .store(&avatars)
+        .put_chunk(noise(700, 55))
+        .await
+        .unwrap();
+    ids.push((avatars, avatar));
     let big = noise(3 << 20, 99);
-    ids.push(store.put(big.clone()).await.unwrap());
-    (store, ids, big)
+    let sp = space("u1", "game", Area::Content);
+    let id = backend.store(&sp).put(big.clone()).await.unwrap();
+    ids.push((sp, id));
+    (backend, ids, big)
+}
+
+fn key_path(space: &Space, id: &ObjectId) -> String {
+    space
+        .locate(&pyn_core::StoredKey::object(*id))
+        .unwrap()
+        .flat()
+}
+
+fn files_below(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(files_below(&path));
+        } else if !entry.file_name().to_string_lossy().starts_with('.') {
+            out.push(path);
+        }
+    }
+    out.sort();
+    out
 }
 
 fn bucket_dir(s3: &Server) -> std::path::PathBuf {
@@ -209,18 +261,12 @@ async fn an_interrupted_copy_resumes_and_copies_only_what_is_missing() {
     let all = run(&["--from-data-dir", from, "--to-s3"], &env);
     let total = count(&out(&all), "copied");
 
-    let mut lost = 0;
-    for shard in std::fs::read_dir(bucket_dir(&s3)).unwrap().flatten() {
-        if !shard.path().is_dir() || lost == 3 {
-            continue;
-        }
-        let first = std::fs::read_dir(shard.path()).unwrap().flatten().next();
-        if let Some(file) = first {
-            std::fs::remove_file(file.path()).unwrap();
-            lost += 1;
-        }
+    let files = files_below(&bucket_dir(&s3));
+    let lost: Vec<_> = files.iter().step_by(files.len() / 3).take(3).collect();
+    assert_eq!(lost.len(), 3);
+    for file in lost {
+        std::fs::remove_file(file).unwrap();
     }
-    assert_eq!(lost, 3);
     let resumed = run(&["--from-data-dir", from, "--to-s3"], &env);
     assert!(resumed.status.success(), "{}", err(&resumed));
     assert_eq!(count(&out(&resumed), "copied"), 3);
@@ -241,8 +287,8 @@ async fn verify_and_the_next_run_catch_a_corrupted_destination_object() {
         count(&out(&clean), "copied")
     );
 
-    let hex = ids[2].to_hex();
-    let at = bucket_dir(&s3).join(&hex[..2]).join(&hex[2..]);
+    let hex = ids[2].1.to_hex();
+    let at = bucket_dir(&s3).join(key_path(&ids[2].0, &ids[2].1));
     let len = std::fs::metadata(&at).unwrap().len() as usize;
     std::fs::write(&at, vec![0x55u8; len]).unwrap();
 
@@ -299,16 +345,22 @@ async fn the_copy_back_to_a_data_directory_restores_every_object() {
         &env,
     );
     assert!(down.status.success(), "{}", err(&down));
-    let restored = ChunkedStore::new(Arc::new(FsObjectStore::open(&dest).await.unwrap()));
-    for id in &ids {
-        assert_eq!(
-            restored.get(id).await.unwrap(),
-            original.get(id).await.unwrap()
-        );
+    let restored = ChunkedBackend::new(Arc::new(FsObjectStore::open(&dest).await.unwrap()));
+    for (sp, id) in &ids {
+        let (there, here) = (restored.store(sp), original.store(sp));
+        let read = |store: Arc<dyn pyn_core::ObjectStore>, id: ObjectId| async move {
+            let found = store.read(&id, None).await.unwrap().expect("stored");
+            pyn_core::object::read_limited(found.reader, None)
+                .await
+                .unwrap()
+        };
+        assert_eq!(read(there, *id).await, read(here, *id).await);
     }
-    assert_eq!(
-        restored.get(ids.last().unwrap()).await.unwrap().unwrap(),
-        big
+    let (sp, last) = ids.last().unwrap();
+    assert_eq!(restored.store(sp).get(last).await.unwrap().unwrap(), big);
+    assert!(
+        dest.join(".pyn-layout").is_file(),
+        "the copy is marked with the layout"
     );
 }
 
@@ -399,6 +451,64 @@ async fn a_server_answering_on_its_address_stops_the_run_unless_forced() {
     assert!(stored_files(&s3) > 0);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flat_layout_store_is_refused_on_either_side_and_nothing_is_written() {
+    let (src, s3) = (tempfile::tempdir().unwrap(), Server::start());
+    populated(src.path()).await;
+    let env = s3_env(&s3);
+    let flat = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(flat.path().join("ab")).unwrap();
+    std::fs::write(flat.path().join("ab/cdef"), b"old").unwrap();
+    let flat_dir = flat.path().to_str().unwrap();
+    let refusal = "flat-layout store from an earlier release; use a new bucket or data directory";
+
+    let from_flat = run(&["--from-data-dir", flat_dir, "--to-s3"], &env);
+    assert!(!from_flat.status.success());
+    assert!(err(&from_flat).contains(refusal), "{}", err(&from_flat));
+    assert_eq!(stored_files(&s3), 0);
+
+    let to_flat = run(
+        &[
+            "--from-data-dir",
+            src.path().to_str().unwrap(),
+            "--to-data-dir",
+            flat_dir,
+        ],
+        &env,
+    );
+    assert!(!to_flat.status.success());
+    assert!(err(&to_flat).contains(refusal), "{}", err(&to_flat));
+    assert!(!flat.path().join(".pyn-layout").exists());
+
+    let dry = run(&["--from-data-dir", flat_dir, "--to-s3", "--dry-run"], &env);
+    assert!(!dry.status.success(), "a dry run refuses a flat source too");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_destination_is_marked_and_a_marked_one_is_used_again() {
+    let (src, s3) = (tempfile::tempdir().unwrap(), Server::start());
+    populated(src.path()).await;
+    let env = s3_env(&s3);
+    let from = src.path().to_str().unwrap();
+    assert!(
+        run(&["--from-data-dir", from, "--to-s3"], &env)
+            .status
+            .success()
+    );
+    let marker = bucket_dir(&s3).join(".pyn-layout");
+    assert_eq!(std::fs::read(&marker).unwrap(), pyn_core::LAYOUT_BODY);
+    let stamp = std::fs::metadata(&marker).unwrap().modified().unwrap();
+    assert!(
+        run(&["--from-data-dir", from, "--to-s3"], &env)
+            .status
+            .success()
+    );
+    assert_eq!(
+        std::fs::metadata(&marker).unwrap().modified().unwrap(),
+        stamp
+    );
+}
+
 // The data shape: a repository pushed over the API with a chunked file, moved to the bucket and back.
 
 struct Shared {
@@ -407,7 +517,7 @@ struct Shared {
     audit: Arc<MemoryAuditStore>,
 }
 
-fn app_over(objects: Arc<dyn ObjectStore>, shared: &Shared) -> Router {
+fn app_over(objects: Arc<dyn ObjectBackend>, shared: &Shared) -> Router {
     let clock = Arc::new(SystemClock);
     let access = Arc::new(
         AccessService::new(
@@ -590,7 +700,7 @@ async fn a_pushed_repository_with_a_chunked_file_is_intact_in_the_bucket_and_bac
         audit: Arc::new(MemoryAuditStore::new()),
     };
     let dir = tempfile::tempdir().unwrap();
-    let fs: Arc<dyn ObjectStore> = Arc::new(ChunkedStore::new(Arc::new(
+    let fs: Arc<dyn ObjectBackend> = Arc::new(ChunkedBackend::new(Arc::new(
         FsObjectStore::open(dir.path().join("data")).await.unwrap(),
     )));
     let on_fs = app_over(fs, &shared);
@@ -644,6 +754,7 @@ async fn a_pushed_repository_with_a_chunked_file_is_intact_in_the_bucket_and_bac
         jobs: 4,
         ..Options::default()
     };
+    pyn_core::ensure_layout(bucket.as_ref()).await.unwrap();
     let report = migrate(source.clone(), bucket.clone(), &opts, &|_| {})
         .await
         .unwrap();
@@ -652,7 +763,7 @@ async fn a_pushed_repository_with_a_chunked_file_is_intact_in_the_bucket_and_bac
         let mut keys = Vec::new();
         let mut after = None;
         loop {
-            let page = bucket.list_keys(after.as_deref(), 1000).await.unwrap();
+            let page = bucket.list_all(after.as_deref(), 1000).await.unwrap();
             keys.extend(page.keys);
             match page.next {
                 Some(n) => after = Some(n),
@@ -661,21 +772,22 @@ async fn a_pushed_repository_with_a_chunked_file_is_intact_in_the_bucket_and_bac
         }
     };
     assert!(
-        kinds.iter().any(|k| k.kind == StoredKind::Manifest),
+        kinds.iter().any(|(_, k)| k.kind == StoredKind::Manifest),
         "the big file has a manifest"
     );
     assert_eq!(report.copied as usize, kinds.len());
 
-    let on_bucket = app_over(Arc::new(ChunkedStore::new(bucket.clone())), &shared);
+    let on_bucket = app_over(Arc::new(ChunkedBackend::new(bucket.clone())), &shared);
     assert_intact(&on_bucket, &token, &files).await;
 
     let back_dir = dir.path().join("restored");
     let restored = Arc::new(FsObjectStore::open(&back_dir).await.unwrap());
+    pyn_core::ensure_layout(restored.as_ref()).await.unwrap();
     let report = migrate(bucket, restored.clone(), &opts, &|_| {})
         .await
         .unwrap();
     assert!(report.failures.is_empty(), "{:?}", report.failures);
     assert_eq!(report.copied as usize, kinds.len());
-    let on_restored = app_over(Arc::new(ChunkedStore::new(restored)), &shared);
+    let on_restored = app_over(Arc::new(ChunkedBackend::new(restored)), &shared);
     assert_intact(&on_restored, &token, &files).await;
 }
