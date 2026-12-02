@@ -89,7 +89,7 @@ The chart has a place for a declarative bootstrap file (first administrator, set
 
 - Probes: `/healthz` for liveness, `/readyz` for readiness and start-up. A copy that loses the database or bucket leaves the `Service` without being restarted.
 - Stopping: `server.shutdown.drainDelaySecs` (20) and `graceSecs` (30) become `PYN_SHUTDOWN_DRAIN_DELAY_SECS` and `PYN_SHUTDOWN_GRACE_SECS`, and `terminationGracePeriodSeconds` is their sum plus 15 seconds. An explicit `server.terminationGracePeriodSeconds` at or below the sum fails the render. Keep the delay above the ingress controller's detection time.
-- Spreading: soft pod anti-affinity by node (`podAntiAffinity: hard` requires it) and a topology spread by zone. `server.pdb` keeps at most one copy down during node drains.
+- Spreading: soft pod anti-affinity by node (`podAntiAffinity: hard` requires it) and a topology spread by zone. Each of `server.pdb` and `web.pdb` keeps at least one copy up during node drains and upgrades (`minAvailable: 1`, which wins over `maxUnavailable`), on top of two replicas by default.
 - `server.autoscaling.enabled` adds a `HorizontalPodAutoscaler` on CPU (and memory when set) and stops the chart from pinning `replicas`. Requests and limits are `server.resources`; the limits cap one process, and caps such as the concurrent uploads are per process ([load balancing](../load-balancing.md#sizing-and-what-scales)).
 - `server.tmpSizeLimit` sizes `/tmp`, where the bucket upload spool lives: it must hold the largest object being uploaded.
 
