@@ -248,3 +248,17 @@ jobs:
 
       - name: Build the server and CLI images
         run: make docker-build
+
+  deny:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
+        with:
+          tool: cargo-deny@0.22.2
+
+      - name: Advisories, bans, licenses and sources
+        run: cargo deny --locked check
