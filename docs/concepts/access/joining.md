@@ -196,7 +196,7 @@ reachable, `pyn-server recover-admin <username>` run on the host creates or repa
 API route ([recovery](../../deployment/recovery.md#lost-administrator)).
 
 **Password hashing** runs on a blocking thread pool, at most `PYN_PASSWORD_HASHES` at a time (default: the number of CPUs;
-each argon2id hash uses about 19 MiB), so heavy sign-in or sign-up traffic cannot stall other requests.
+each argon2id hash uses about 19 MiB), so heavy sign-in or sign-up traffic cannot stall other requests. A request that finds every slot taken for 2 seconds is refused with `503 server_busy` and `Retry-After`, never queued behind the others, and a refused attempt is not a wrong password.
 
 **Email delivery.** `PYN_MAILER` chooses the sender: `none` (the default) sends nothing, `smtp` sends through the server in
 `PYN_SMTP_*` (STARTTLS by default; see [configuration](../../configuration.md)), and `log` writes each whole message, links included, to the
