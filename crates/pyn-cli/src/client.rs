@@ -183,7 +183,11 @@ pub struct ApiError {
 
 impl std::fmt::Display for ApiError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} ({}): {}", self.code, self.status, self.message)
+        write!(f, "{} ({}): {}", self.code, self.status, self.message)?;
+        if self.code == "password_change_required" {
+            write!(f, "; run `pyn password` to choose a new one")?;
+        }
+        Ok(())
     }
 }
 

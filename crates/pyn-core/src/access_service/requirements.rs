@@ -65,6 +65,18 @@ impl AccessService {
         }
     }
 
+    /// While the account's one-time password stands, its sessions and tokens are refused (decision #1826). Service
+    /// credentials carry no mark and an access session acts under its administrator's own authority.
+    pub async fn enforce_password_change(&self, who: &Identity) -> Result<()> {
+        if !matches!(who.credential, Credential::Session | Credential::Token(_)) {
+            return Ok(());
+        }
+        match self.store.password_change_required(&who.user).await? {
+            true => Err(PynError::PasswordChangeRequired),
+            false => Ok(()),
+        }
+    }
+
     /// The organization's requirement. Owners only.
     pub async fn org_two_factor_policy(
         &self,

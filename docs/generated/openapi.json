@@ -17864,6 +17864,10 @@
             "type": "string",
             "description": "Stable, never reused: the name can be recycled after a delete, the id cannot."
           },
+          "password_change_required": {
+            "type": "boolean",
+            "description": "True while an administrator-set one-time password stands: every other route answers `403\npassword_change_required` until `PUT /v1/me/password` replaces it."
+          },
           "profile": {
             "$ref": "#/components/schemas/Profile",
             "description": "The account's profile; the email address is never part of it."
@@ -26765,7 +26769,7 @@
           },
           "password_change_required": {
             "type": "boolean",
-            "description": "True when an administrator set the password and the person must replace it (`PUT /v1/me/password`).\nAdvisory: the server does not refuse other requests until it is changed."
+            "description": "True when an administrator set the password and the person must replace it (`PUT /v1/me/password`).\nUntil then the server refuses other routes with `403 password_change_required`."
           },
           "user": {
             "type": "string"

@@ -220,7 +220,24 @@ async fn authenticate(state: &AppState, req: Req<'_>) -> ApiResult<Identity> {
         },
     };
     crate::observe::note_account(&who.user);
+    enforce_password_change(state, &who, req).await?;
     Ok(who)
+}
+
+/// Routes an account with a one-time password may still call: `GET /v1/me` and `PUT /v1/me/password`. Sign-in,
+/// session reads and sign-out never identify through here.
+async fn enforce_password_change(state: &AppState, who: &Identity, req: Req<'_>) -> ApiResult<()> {
+    let open = req.call.is_some_and(|c| {
+        matches!(
+            (c.method.as_str(), c.route),
+            ("GET", "/v1/me") | ("PUT", "/v1/me/password")
+        )
+    });
+    if open {
+        return Ok(());
+    }
+    state.access.enforce_password_change(who).await?;
+    Ok(())
 }
 
 /// Like `identify`, but a request with no credential at all is anonymous; a bad one still fails.
@@ -295,6 +312,7 @@ async fn identify_pending_ok(state: &AppState, req: Req<'_>) -> ApiResult<Identi
         }
         _ => identify_admin(state, req).await?,
     };
+    enforce_password_change(state, &who, req).await?;
     refuse_session(state, &who, req).await?;
     if let Credential::Service(c) = &who.credential {
         return Err(refuse(

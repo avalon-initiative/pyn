@@ -565,6 +565,7 @@ async fn disabling_an_account_ends_its_access_and_enabling_restores_it() {
                 visibility: Some(api::ProfileVisibility::default()),
                 ..Default::default()
             },
+            password_change_required: false,
             two_factor_required: None,
             commit_email: Some(format!("{}+alice@users.noreply.pyn.example", account.id)),
         }

@@ -62,6 +62,7 @@ mod outbox_events;
 mod outsiders;
 mod owner_locks;
 mod passkeys;
+mod password_change_required;
 mod profiles;
 mod push;
 mod reach;
