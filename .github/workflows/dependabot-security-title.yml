@@ -10,4 +10,4 @@ jobs:
     permissions:
       pull-requests: write
       issues: write
-    uses: avalon-initiative/.github/.github/workflows/dependabot-security-title.yml@main
+    uses: avalon-initiative/.github/.github/workflows/dependabot-security-title.yml@caaad5b81328328425b06a079019f163d683d264 # main

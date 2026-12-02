@@ -4033,6 +4033,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_other_branch_adopts_a_resolution_by_a_pushed_merge_without_a_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_with_a_merge_must_still_contain_the_branch_head);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_merge_names_commits_the_server_has);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_holds_at_most_a_bounded_number_of_merge_commits);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_merge_can_delete_a_path_and_is_one_commit_with_two_parents);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_file_a_pushed_merge_adopts_applies_on_the_default_branch);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_path_that_is_not_there_cannot_be_deleted);

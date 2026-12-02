@@ -15,6 +15,10 @@ The action fails the job if the built git is not exactly the pinned version. `ci
 The build keeps libcurl, because the HTTP transport tests need `git-remote-http`; gettext, Tcl/Tk, Perl, Python and expat are
 off.
 
+## Pinned actions
+
+Every `uses:` in the workflows, including the org's reusable workflows, is pinned to a full commit SHA with the tag it was resolved from in a trailing comment. `dtolnay/rust-toolchain` is pinned to a commit of its `stable` branch and takes `toolchain: stable` as an input. Dependabot's `github-actions` ecosystem moves the SHAs.
+
 ## Moving the pin
 
 1. Change `version` (the `default`) in `.github/actions/setup-git/action.yml`. It is the only place the version is written.

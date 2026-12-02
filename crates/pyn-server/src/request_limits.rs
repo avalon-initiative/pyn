@@ -15,8 +15,9 @@ use axum::http::{HeaderValue, Method, StatusCode, header::RETRY_AFTER};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use http_body::{Frame, SizeHint};
+use pyn_core::PynError;
 use pyn_proto as api;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Instant, Sleep};
 
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
@@ -49,6 +50,9 @@ enum Class {
     Timed,
     Expensive,
     Streaming,
+    /// A costly write: an idle limit on the body and no overall time limit. The handler takes the slot itself, once the
+    /// caller is authenticated and the body is read, through `WriteSlots`.
+    CostlyWrite,
 }
 
 /// Where a route falls: streamed bodies get an idle limit, reads get a time limit, and some reads are also capped.
@@ -58,6 +62,7 @@ fn classify(method: &Method, path: &str) -> Class {
     };
     let mut parts = rest.split('/').skip(2);
     let (first, second) = (parts.next(), parts.next());
+    let third = parts.clone().next();
     let get = method == Method::GET;
     let post = method == Method::POST;
     if (first, second) == (Some("info"), Some("lfs")) {
@@ -76,7 +81,9 @@ fn classify(method: &Method, path: &str) -> Class {
         (Some("objects"), Some("chunk")) if method == Method::PUT => Class::Streaming,
         (Some("objects"), Some("assemble" | "packed")) if post => Class::Streaming,
         (Some("objects"), Some(_)) if get => Class::Streaming,
-        (Some("push"), None | Some("packed")) if post => Class::Streaming,
+        (Some("push"), None | Some("packed")) if post => Class::CostlyWrite,
+        (Some("merge"), None) if post => Class::CostlyWrite,
+        (Some("pulls"), Some(_)) if post && third == Some("merge") => Class::CostlyWrite,
         (Some("fetch"), None | Some("packed")) if post => Class::Expensive,
         (Some("merge"), Some("preview")) if post => Class::Expensive,
         (
@@ -92,7 +99,28 @@ fn classify(method: &Method, path: &str) -> Class {
 
 struct Shared {
     limits: RequestLimits,
-    expensive: Semaphore,
+    expensive: Arc<Semaphore>,
+}
+
+/// Waits for a slot, or `None` when the request timeout passes first.
+async fn acquire(shared: &Shared) -> Option<OwnedSemaphorePermit> {
+    let wait = shared.expensive.clone().acquire_owned();
+    let permit = match shared.limits.request_timeout {
+        Some(t) => tokio::time::timeout(t, wait).await.ok()?,
+        None => wait.await,
+    };
+    permit.ok()
+}
+
+/// Handed to a costly write route so it takes a slot after authentication and after its body is read.
+#[derive(Clone)]
+pub(crate) struct WriteSlots(Arc<Shared>);
+
+impl WriteSlots {
+    /// Hold the permit for the database and merge work only; `ServerBusy` when no slot frees in time.
+    pub(crate) async fn acquire(&self) -> Result<OwnedSemaphorePermit, PynError> {
+        acquire(&self.0).await.ok_or(PynError::ServerBusy)
+    }
 }
 
 fn refusal(code: &str, message: &str) -> Response {
@@ -118,18 +146,16 @@ async fn limit(State(shared): State<Arc<Shared>>, request: Request, next: Next) 
             next.run(idle_limited(request, limits.body_idle_timeout))
                 .await
         }
+        Class::CostlyWrite => {
+            let mut request = idle_limited(request, limits.body_idle_timeout);
+            request.extensions_mut().insert(WriteSlots(shared.clone()));
+            next.run(request).await
+        }
         Class::Timed | Class::Expensive => {
             let _permit = if class == Class::Expensive {
-                let wait = shared.expensive.acquire();
-                let permit = match limits.request_timeout {
-                    Some(t) => tokio::time::timeout(t, wait).await.ok(),
-                    None => Some(wait.await),
-                };
-                match permit {
-                    Some(Ok(permit)) => Some(permit),
-                    Some(Err(_)) | None => {
-                        return refusal("server_busy", "the server is busy; retry shortly");
-                    }
+                match acquire(&shared).await {
+                    Some(permit) => Some(permit),
+                    None => return refusal("server_busy", "the server is busy; retry shortly"),
                 }
             } else {
                 None
@@ -196,7 +222,7 @@ fn idle_limited(request: Request, idle: Option<Duration>) -> Request {
 /// Wraps `router` in the limits.
 pub fn apply(router: Router, limits: RequestLimits) -> Router {
     let shared = Arc::new(Shared {
-        expensive: Semaphore::new(limits.max_expensive.max(1)),
+        expensive: Arc::new(Semaphore::new(limits.max_expensive.max(1))),
         limits,
     });
     router.layer(from_fn_with_state(shared, limit))
@@ -206,10 +232,12 @@ pub fn apply(router: Router, limits: RequestLimits) -> Router {
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use axum::Extension;
     use axum::routing::{get, post, put};
     use tower::ServiceExt;
 
     use super::*;
+    use crate::ApiError;
 
     const REPO: &str = "/v1/repos/o/n";
 
@@ -221,7 +249,9 @@ mod tests {
         assert!(at(Method::POST, "objects/assemble") == Class::Streaming);
         assert!(at(Method::POST, "objects/packed") == Class::Streaming);
         assert!(at(Method::GET, "objects/abc") == Class::Streaming);
-        assert!(at(Method::POST, "push") == Class::Streaming);
+        assert!(at(Method::POST, "push") == Class::CostlyWrite);
+        assert!(at(Method::POST, "pulls/7/merge") == Class::CostlyWrite);
+        assert!(at(Method::POST, "pulls/7/comments") == Class::Plain);
         assert!(at(Method::PUT, "info/lfs/objects/abc") == Class::Streaming);
         assert!(at(Method::GET, "info/lfs/objects/abc") == Class::Streaming);
         assert!(at(Method::PATCH, "info/lfs/objects/abc/tus") == Class::Streaming);
@@ -229,7 +259,7 @@ mod tests {
         assert!(at(Method::GET, "info/lfs/locks") == Class::Timed);
         assert!(at(Method::POST, "fetch") == Class::Expensive);
         assert!(at(Method::POST, "fetch/packed") == Class::Expensive);
-        assert!(at(Method::POST, "push/packed") == Class::Streaming);
+        assert!(at(Method::POST, "push/packed") == Class::CostlyWrite);
         assert!(at(Method::POST, "merge/preview") == Class::Expensive);
         assert!(at(Method::GET, "history") == Class::Expensive);
         assert!(at(Method::GET, "compare") == Class::Expensive);
@@ -240,7 +270,7 @@ mod tests {
         assert!(at(Method::GET, "archive") == Class::Expensive);
         assert!(at(Method::GET, "files") == Class::Timed);
         assert!(at(Method::POST, "objects/missing") == Class::Timed);
-        assert!(at(Method::POST, "merge") == Class::Plain);
+        assert!(at(Method::POST, "merge") == Class::CostlyWrite);
         assert!(at(Method::POST, "checkin") == Class::Plain);
         assert!(classify(&Method::GET, "/healthz") == Class::Plain);
     }
@@ -321,6 +351,73 @@ mod tests {
             assert_eq!(s, StatusCode::OK);
         }
         assert_eq!(PEAK.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn costly_writes_share_the_slots_and_are_not_cut_off() {
+        static RUNNING: AtomicUsize = AtomicUsize::new(0);
+        static PEAK: AtomicUsize = AtomicUsize::new(0);
+        async fn counted(
+            Extension(slots): Extension<WriteSlots>,
+        ) -> Result<&'static str, ApiError> {
+            let _slot = slots.acquire().await?;
+            let now = RUNNING.fetch_add(1, Ordering::SeqCst) + 1;
+            PEAK.fetch_max(now, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            RUNNING.fetch_sub(1, Ordering::SeqCst);
+            Ok("ok")
+        }
+        let app = apply(
+            Router::new().route("/v1/repos/o/n/push", post(counted)),
+            limits(30, 2),
+        );
+        let calls = (0..4).map(|_| status(&app, Method::POST, "/v1/repos/o/n/push"));
+        let got = futures_util::future::join_all(calls).await;
+        assert!(PEAK.load(Ordering::SeqCst) <= 2);
+        assert_eq!(got.iter().filter(|s| **s == StatusCode::OK).count(), 2);
+        assert_eq!(
+            got.iter()
+                .filter(|s| **s == StatusCode::SERVICE_UNAVAILABLE)
+                .count(),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn a_costly_write_holds_no_slot_while_its_body_is_pending() {
+        async fn upload(Extension(slots): Extension<WriteSlots>, body: Body) -> StatusCode {
+            let _ = axum::body::to_bytes(body, usize::MAX).await;
+            match slots.acquire().await {
+                Ok(_slot) => StatusCode::OK,
+                Err(_) => StatusCode::SERVICE_UNAVAILABLE,
+            }
+        }
+        let mut cfg = limits(200, 1);
+        cfg.body_idle_timeout = Some(Duration::from_secs(30));
+        let app = apply(
+            Router::new()
+                .route("/v1/repos/o/n/push", post(upload))
+                .route("/v1/repos/o/n/summary", get(|| async { "ok" })),
+            cfg,
+        );
+        let pending = futures_util::stream::pending::<Result<Bytes, std::io::Error>>();
+        let request = Request::post("/v1/repos/o/n/push")
+            .body(Body::from_stream(pending))
+            .unwrap();
+        let stalled = tokio::spawn({
+            let app = app.clone();
+            async move { app.oneshot(request).await }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            status(&app, Method::GET, "/v1/repos/o/n/summary").await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            status(&app, Method::POST, "/v1/repos/o/n/push").await,
+            StatusCode::OK
+        );
+        stalled.abort();
     }
 
     #[tokio::test]

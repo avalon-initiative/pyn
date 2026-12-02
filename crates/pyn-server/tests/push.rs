@@ -21,7 +21,8 @@ use pyn_core::{
 use pyn_object::{Algorithm, Kind, Signature, hash_object};
 use pyn_proto as api;
 use pyn_server::auth::{BearerAuth, DevHeaderAuth};
-use pyn_server::{AppState, router};
+use pyn_server::request_limits::RequestLimits;
+use pyn_server::{AppState, router_with};
 use serde_json::json;
 use tower::ServiceExt;
 
@@ -30,6 +31,10 @@ const RULES: &str = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Conte
 const T0: i64 = 1_790_000_000;
 
 fn app() -> Router {
+    app_with(Default::default())
+}
+
+fn app_with(limits: RequestLimits) -> Router {
     let clock = Arc::new(SystemClock);
     let objects = Arc::new(pyn_core::ChunkedBackend::new(Arc::new(
         MemoryObjectStore::new(),
@@ -59,19 +64,22 @@ fn app() -> Router {
         clock,
         Rules::from_toml(RULES).unwrap(),
     ));
-    router(AppState {
-        repos,
-        objects,
-        access: access.clone(),
-        auth: Arc::new(BearerAuth { access }),
-        dev_auth: Some(Arc::new(DevHeaderAuth) as Arc<dyn AuthProvider>),
-        trust_forwarded: false,
-        trusted_proxies: 1,
-        updates: None,
-        storage: Default::default(),
-        certificate: Default::default(),
-        ready: Default::default(),
-    })
+    router_with(
+        AppState {
+            repos,
+            objects,
+            access: access.clone(),
+            auth: Arc::new(BearerAuth { access }),
+            dev_auth: Some(Arc::new(DevHeaderAuth) as Arc<dyn AuthProvider>),
+            trust_forwarded: false,
+            trusted_proxies: 1,
+            updates: None,
+            storage: Default::default(),
+            certificate: Default::default(),
+            ready: Default::default(),
+        },
+        limits,
+    )
 }
 
 struct Reply {
@@ -149,7 +157,10 @@ struct World {
 }
 
 async fn world() -> World {
-    let app = app();
+    world_on(app()).await
+}
+
+async fn world_on(app: Router) -> World {
     let alice = sign_up(&app, "alice").await;
     let bob = sign_up(&app, "bob").await;
     let rita = sign_up(&app, "rita").await;
@@ -2065,4 +2076,57 @@ async fn a_packed_fetch_follows_the_repositorys_read_access() {
         fetch_packed(&w, &eve, json!({})).await.status,
         StatusCode::NOT_FOUND
     );
+}
+
+#[tokio::test]
+async fn a_stalled_push_upload_holds_no_slot_that_reads_or_other_pushes_use() {
+    let w = world_on(app_with(RequestLimits {
+        request_timeout: Some(std::time::Duration::from_millis(400)),
+        body_idle_timeout: Some(std::time::Duration::from_secs(30)),
+        max_expensive: 1,
+    }))
+    .await;
+    let mut stalled = Vec::new();
+    for (token, repo) in [
+        (w.bob.as_str(), "alice/game"),
+        ("pyn_unknown", "alice/game"),
+    ] {
+        for route in ["push", "push/packed"] {
+            let req = Request::post(format!("/v1/repos/{repo}/{route}"))
+                .cred(&Cred::bearer(token))
+                .header("content-type", "application/json")
+                .body(Body::from_stream(futures_util::stream::pending::<
+                    Result<axum::body::Bytes, std::io::Error>,
+                >()))
+                .unwrap();
+            let app = w.app.clone();
+            stalled.push(tokio::spawn(async move { app.oneshot(req).await }));
+        }
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+    let read = send(
+        &w.app,
+        "GET",
+        "/v1/repos/alice/game/summary",
+        &w.alice,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(read.status, StatusCode::OK);
+
+    let blob = upload(&w, "x").await;
+    let c1 = build(&BTreeMap::from([("a.txt", blob)]), None, "one", 1);
+    let r = push(&w, &w.bob, push_body(&[&c1])).await;
+    assert_eq!(
+        r.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    assert_eq!(commit_count(&w).await, 1);
+    for task in stalled {
+        task.abort();
+    }
 }

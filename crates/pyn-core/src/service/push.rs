@@ -20,7 +20,7 @@ use crate::rules::{Mode, POLICY_PATH, Rules};
 use crate::stranded::StrandedVersion;
 use crate::types::{
     Commit, Lock, MAX_COMMIT_CHANGES, MAX_MESSAGE_BYTES, MAX_PUSH_CHANGES, MAX_PUSH_COMMITS,
-    MAX_TREE_ENTRIES, NewRevision, PushedCommit, RepoPath, Revision,
+    MAX_PUSH_MERGES, MAX_TREE_ENTRIES, NewRevision, PushedCommit, RepoPath, Revision,
 };
 
 /// Raw git objects a push carries: commits oldest first, and the trees they need that the server may not have.
@@ -148,6 +148,11 @@ impl RepoService {
         let mut records = Vec::with_capacity(objects.commits.len());
         for (id, raw) in objects.commits {
             records.push(self.read_pushed_commit(id, raw)?);
+        }
+        if records.iter().filter(|r| r.parents.len() > 1).count() > MAX_PUSH_MERGES {
+            return Err(PynError::PushTooLarge(format!(
+                "a push holds at most {MAX_PUSH_MERGES} merge commits"
+            )));
         }
         let on_default = branch == DEFAULT_BRANCH;
         let created = self.meta.get_branch(&self.repo, branch).await?.is_none() && !on_default;
