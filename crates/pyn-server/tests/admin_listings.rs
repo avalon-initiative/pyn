@@ -107,6 +107,24 @@ async fn token_for(app: &Router, name: &str) -> String {
         Some(json!({"username": name, "password": PASSWORD})),
     )
     .await;
+    let first = r.json::<api::CreatedToken>().token;
+    let r = send(
+        app,
+        &first,
+        "PUT",
+        "/v1/me/password",
+        Some(json!({"current": PASSWORD, "new": "a password of my own"})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let r = send(
+        app,
+        "",
+        "POST",
+        "/v1/login",
+        Some(json!({"username": name, "password": "a password of my own"})),
+    )
+    .await;
     r.json::<api::CreatedToken>().token
 }
 

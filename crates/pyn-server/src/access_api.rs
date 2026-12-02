@@ -70,6 +70,7 @@ pub(crate) async fn me(
             true => Some(s.access.has_password(&who.user).await?),
             false => None,
         },
+        password_change_required: s.access.password_change_required(&who.user).await?,
         profile: crate::profile_api::profile_dto(
             &who.user,
             s.access.profile_for(&who).await?,

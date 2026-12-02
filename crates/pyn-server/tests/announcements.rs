@@ -99,6 +99,12 @@ async fn member(app: &Router, name: &str) -> String {
     let r = send(app, "root", "POST", "/v1/admin/users", Some(body.clone())).await;
     assert_eq!(r.status, StatusCode::CREATED);
     let r = send(app, "", "POST", "/v1/login", Some(body)).await;
+    let first = r.json::<api::CreatedToken>().token;
+    let change = json!({"current": PASSWORD, "new": "a password of my own"});
+    let r = send(app, &first, "PUT", "/v1/me/password", Some(change)).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let body = json!({"username": name, "password": "a password of my own"});
+    let r = send(app, "", "POST", "/v1/login", Some(body)).await;
     r.json::<api::CreatedToken>().token
 }
 
@@ -330,7 +336,7 @@ async fn an_announcement_expires_in_seven_days_by_default_or_as_asked_or_never()
     assert!(r.is(StatusCode::FORBIDDEN, "server_admin_required"));
 
     clock.advance(Duration::days(365));
-    let body = json!({"username": "alice", "password": PASSWORD});
+    let body = json!({"username": "alice", "password": "a password of my own"});
     let again = send(&app, "", "POST", "/v1/login", Some(body)).await;
     assert_eq!(
         live(again.json::<api::CreatedToken>().token).await,

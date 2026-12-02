@@ -1051,6 +1051,10 @@ pub struct Account {
     /// full-scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub has_password: Option<bool>,
+    /// True while an administrator-set one-time password stands: every other route answers `403
+    /// password_change_required` until `PUT /v1/me/password` replaces it.
+    #[serde(default)]
+    pub password_change_required: bool,
     /// The account's profile; the email address is never part of it.
     #[serde(default)]
     pub profile: Profile,
@@ -2981,7 +2985,7 @@ pub const CSRF_HEADER: &str = "x-pyn-csrf";
 pub struct SessionInfo {
     pub user: String,
     /// True when an administrator set the password and the person must replace it (`PUT /v1/me/password`).
-    /// Advisory: the server does not refuse other requests until it is changed.
+    /// Until then the server refuses other routes with `403 password_change_required`.
     #[serde(default)]
     pub password_change_required: bool,
     /// Send as the `X-Pyn-CSRF` header on every POST, PUT and DELETE.
