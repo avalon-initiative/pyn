@@ -102,6 +102,9 @@ keep needs at least `PYN_DATABASE_URL` and either `PYN_DATA_DIR` or an S3 bucket
 
 ## S3-compatible object store
 
+A bucket with versioning on needs a lifecycle rule that expires noncurrent versions, or deleted content stays in it
+([bucket versioning](deployment/backups.md#bucket-versioning)).
+
 Setting `PYN_S3_BUCKET` keeps file content in a bucket of any S3-compatible service (AWS S3, DigitalOcean Spaces, Cloudflare R2, MinIO) instead of `PYN_DATA_DIR`; see [storage](concepts/storage.md#s3-compatible-store) and [several copies on a bucket](deployment/several-copies.md#several-copies-on-a-bucket). Settings are checked at start and a bad one stops the server; an error names the variable and never prints a secret or the endpoint. An empty value counts as unset. Any `PYN_S3_*` variable without `PYN_S3_BUCKET` is an error, and so is `PYN_S3_BUCKET` together with `PYN_DATA_DIR`.
 
 | Variable | Meaning |

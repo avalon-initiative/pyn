@@ -228,6 +228,35 @@ records their time count from the upgrade (repositories) or are not recorded at 
 - Restoring a dump brings back whatever was deleted after it was taken. The restored database does not know of those
   deletions: repeat them. `restore-bucket.sh` removes from the restored store what the dump records as already deleted.
 
+### Bucket versioning
+
+Applies to every bucket that holds content: the one of `PYN_S3_*` and the backup bucket of `PYN_BACKUP_S3_*`. PYN deletes
+objects by key, without a version id. On a bucket with versioning on (or once on, then suspended) that only adds a delete
+marker, and the deleted bytes stay as a noncurrent version. Such a bucket **must** have a lifecycle rule that expires
+noncurrent versions; without one, a deleted repository's content is kept forever.
+
+- The rule acts only on noncurrent versions. Objects are named by the hash of their content and never overwritten with
+  other bytes, so live content does not expire. Add no rule that expires current objects: age or inactivity is never a
+  reason to remove content.
+- Its number of days is added to every retention period on this page.
+- Also let it remove expired delete markers, and abort incomplete multipart uploads after a few days: an upload cut off by
+  a crash leaves parts that are not listed as objects.
+- Leave object lock and legal holds off: they keep versions that the deletion promise requires to go.
+
+With the AWS CLI, which also speaks to other S3-compatible services through `--endpoint-url` (check your provider
+supports these actions):
+
+```bash
+aws s3api put-bucket-lifecycle-configuration --bucket my-pyn-content --lifecycle-configuration '{"Rules":[{
+  "ID":"pyn-deleted-content","Status":"Enabled","Filter":{"Prefix":""},
+  "NoncurrentVersionExpiration":{"NoncurrentDays":7},
+  "Expiration":{"ExpiredObjectDeleteMarker":true},
+  "AbortIncompleteMultipartUpload":{"DaysAfterInitiation":7}}]}'
+```
+
+This call replaces the bucket's whole lifecycle configuration. Provisional: PYN does not set or check these rules, and
+they are not tested against RustFS or Spaces.
+
 ### An interrupted restore
 
 A restore that fails puts the previous data back by itself. One that is killed outright (power loss, `kill -9`) cannot;
