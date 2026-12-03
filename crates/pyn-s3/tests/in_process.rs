@@ -154,6 +154,33 @@ async fn open_sweeps_only_stale_spool_files() {
 }
 
 #[tokio::test]
+async fn the_sweeper_removes_a_file_that_goes_stale_after_open() {
+    let server = Server::start();
+    let settings = server.settings();
+    std::fs::create_dir_all(&settings.spool_dir).unwrap();
+    let stale = settings.spool_dir.join(".s3spool-crashed");
+    std::fs::write(&stale, b"x").unwrap();
+    let store = S3ObjectStore::open(settings).await.unwrap();
+    assert!(stale.exists(), "a fresh file survives the sweep at open");
+
+    let sweeper = store.spawn_sweeper(Duration::from_millis(10));
+    std::fs::File::options()
+        .write(true)
+        .open(&stale)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - 2 * pyn_s3::STALE_SPOOL_AGE)
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while stale.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the sweeper removes it");
+    sweeper.abort();
+}
+
+#[tokio::test]
 async fn content_over_the_multipart_threshold_goes_up_in_parts_at_the_final_key() {
     let server = Server::start();
     let mut settings = server.settings();

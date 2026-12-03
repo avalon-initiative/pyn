@@ -13,17 +13,21 @@ fn storage(e: impl std::fmt::Display) -> PynError {
     PynError::Storage(format!("spool: {e}"))
 }
 
-pub(crate) struct TempFile(PathBuf);
+/// A spool file, locked while in use so that no sweep (in this or another process) removes it.
+pub(crate) struct TempFile {
+    path: PathBuf,
+    lock: Option<std::fs::File>,
+}
 
 impl TempFile {
     pub fn path(&self) -> &Path {
-        &self.0
+        &self.path
     }
 }
 
 impl Drop for TempFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(&self.path);
     }
 }
 
@@ -71,7 +75,12 @@ impl Spool {
                 .open(&path)
                 .await
                 .map_err(storage)?;
-            let temp = TempFile(path);
+            let mut temp = TempFile { path, lock: None };
+            // The duplicate shares the open file, so the lock outlives the writer.
+            let lock = file.try_clone().await.map_err(storage)?.into_std().await;
+            // Best effort: not every filesystem has locks.
+            let _ = lock.try_lock();
+            temp.lock = Some(lock);
             file.write_all(mem).await.map_err(storage)?;
             self.state = State::File { file, temp };
         }
@@ -98,7 +107,7 @@ impl Spool {
     }
 }
 
-/// Removes spool files in `dir` last modified more than `age` ago; returns how many.
+/// Removes unlocked spool files in `dir` last modified more than `age` ago; returns how many.
 pub(crate) async fn sweep(dir: &Path, age: Duration) -> Result<usize> {
     let mut entries = tokio::fs::read_dir(dir).await.map_err(storage)?;
     let mut removed = 0;
@@ -118,9 +127,37 @@ pub(crate) async fn sweep(dir: &Path, age: Duration) -> Result<usize> {
             .ok()
             .and_then(|t| SystemTime::now().duration_since(t).ok())
             .is_some_and(|d| d > age);
-        if meta.is_file() && old && tokio::fs::remove_file(entry.path()).await.is_ok() {
+        if meta.is_file()
+            && old
+            && !in_use(&entry.path())
+            && tokio::fs::remove_file(entry.path()).await.is_ok()
+        {
             removed += 1;
         }
     }
     Ok(removed)
+}
+
+fn in_use(path: &Path) -> bool {
+    std::fs::File::open(path)
+        .is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_sweep_spares_a_spool_file_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut spool = Spool::new(dir.path(), 0);
+        spool.write(b"content").await.unwrap();
+        assert_eq!(sweep(dir.path(), Duration::ZERO).await.unwrap(), 0);
+        let content = spool.finish().await.unwrap();
+        assert_eq!(sweep(dir.path(), Duration::ZERO).await.unwrap(), 0);
+        let Content::File(temp) = content else {
+            panic!("expected a spool file");
+        };
+        assert_eq!(std::fs::read(temp.path()).unwrap(), b"content");
+    }
 }

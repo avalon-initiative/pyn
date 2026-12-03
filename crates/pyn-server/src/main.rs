@@ -432,6 +432,7 @@ async fn main() -> anyhow::Result<()> {
             let bucket = settings.bucket.clone();
             let store = pyn_server::storage::open_s3(*settings).await?;
             check_layout(store.as_ref(), "PYN_S3_BUCKET", true).await?;
+            tasks.push(store.spawn_sweeper(Duration::from_secs(900)));
             let report = Arc::new(StorageReport::new(StorageKind::S3, Some(bucket.clone())));
             tasks.push(pyn_server::storage::spawn_monitor(
                 store.clone(),

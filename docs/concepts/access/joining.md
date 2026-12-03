@@ -101,7 +101,9 @@ credential; a service credential or a narrower token is refused with `403 server
 An address is optional. When one is given and a [mailer](../../deployment/compose.md#email) is configured, the server emails the code
 with the `pyn register` command (plain text, no tracking, limited like other mail to three messages per address and hour: `429 too_many_attempts`), and `emailed` says
 whether a mailer took it. Without an address or a mailer nothing is sent and the administrator passes the code on. The address is kept only
-to tell invitations apart in the list. With the `log` mailer the message goes to the server log, not to a person.
+to tell invitations apart in the list, and [purging](accounts.md#deleting-an-account) an account clears it from every invitation sent to one
+of its addresses or used by it (the code of an unused one still works until it expires or is revoked). With the `log` mailer
+the message goes to the server log, not to a person.
 
 Registering with a code consumes it, so a second use, a revoked code and an expired one are each `400 invalid_invite`
 (`it has already been used`, `it has been revoked`, `it has expired`), the same code as for a repository invitation. The new

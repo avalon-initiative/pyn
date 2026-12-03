@@ -229,7 +229,8 @@ before any request, so a refused put sends nothing. Then one HeadObject on the f
 is uploaded and the put reports nothing created; otherwise one PutObject of the final key, from memory or from the spool
 file. Content over 5 GiB (the single-PUT limit) goes up by multipart upload from the spool file at the final key, in
 parts of 64 MiB or more, never more than 10000; a failed multipart upload is aborted. The spool file is removed on every
-exit, including a dropped connection, and spool files older than an hour, left by a process that died, are removed at start.
+exit, including a dropped connection. Spool files older than an hour, left by a process that died, are removed at start and
+every 15 minutes after; a file in use is locked and is never removed.
 Two servers putting the same new content at once both upload it and both report it created; the bytes are identical, so
 the object is the same.
 
