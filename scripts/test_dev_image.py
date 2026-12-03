@@ -42,13 +42,13 @@ class Names(unittest.TestCase):
 
 
 class Prune(unittest.TestCase):
-    def test_keeps_only_the_newest(self):
+    def test_keeps_the_newest_two(self):
         versions = [version(i, f"ann-dev-000000{i - 10}") for i in (11, 12, 13)]
-        self.assertEqual(ids(plan_prune(versions, "ann", "ann-dev-0000003")), [11, 12])
+        self.assertEqual(ids(plan_prune(versions, "ann", "ann-dev-0000003")), [11])
 
     def test_keeps_current_even_when_oldest(self):
         versions = [version(i, f"ann-dev-000000{i - 10}") for i in (11, 12, 13)]
-        self.assertEqual(ids(plan_prune(versions, "ann", "ann-dev-0000001")), [12, 13])
+        self.assertEqual(ids(plan_prune(versions, "ann", "ann-dev-0000001")), [12])
 
     def test_never_touches_others(self):
         others = [
@@ -57,7 +57,7 @@ class Prune(unittest.TestCase):
             version(22, "ann-dev-0000001", "bob-dev-0000001"),
         ]
         mine = [version(i, f"ann-dev-00000{i}") for i in (23, 24, 25)]
-        self.assertEqual(ids(plan_prune(PROTECTED + others + mine, "ann", "ann-dev-0000025")), [23, 24])
+        self.assertEqual(ids(plan_prune(PROTECTED + others + mine, "ann", "ann-dev-0000025")), [23])
 
 
 if __name__ == "__main__":

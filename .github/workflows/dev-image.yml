@@ -1,7 +1,7 @@
 name: Dev image
 
 # Publishes pyn-core:<contributor>-dev-<short hash> when a pull request to main is opened and on demand, replacing the
-# contributor's previous dev image. Fork pull requests are skipped. Nothing is deployed. See docs/ci.md.
+# contributor's older dev images, keeping two. Fork pull requests are skipped. Nothing is deployed. See docs/ci.md.
 on:
   pull_request:
     types: [opened]
@@ -77,7 +77,7 @@ jobs:
             VERSION=${{ steps.meta.outputs.tag }}
             REVISION=${{ steps.meta.outputs.sha }}
 
-      - name: Keep only the newest dev image per contributor
+      - name: Keep the newest two dev images per contributor
         env:
           GH_TOKEN: ${{ github.token }}
           LOGIN: ${{ github.event.pull_request.user.login || github.actor }}

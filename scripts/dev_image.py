@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 DEV_TAG = re.compile(r"(?P<contributor>[a-z0-9]+(?:-[a-z0-9]+)*)-dev-[0-9a-f]{7}")
-KEEP = 1
+KEEP = 2
 
 
 def contributor_of(login: str) -> str:
