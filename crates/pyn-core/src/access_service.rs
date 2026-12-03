@@ -580,7 +580,8 @@ pub trait AccessStore: Send + Sync {
         limit: usize,
     ) -> Result<Vec<UserId>>;
 
-    async fn create_invite(&self, invite: InviteRecord) -> Result<()>;
+    /// Stores the invitation unless its creator already holds `cap` that were used or are still open at its creation.
+    async fn create_invite(&self, invite: InviteRecord, cap: Option<u64>) -> Result<bool>;
 
     async fn get_invite(&self, id: &InviteId) -> Result<Option<InviteRecord>>;
 
@@ -1290,6 +1291,8 @@ pub struct AccessConfig {
     pub org_invitation_ttl: Duration,
     /// Limits for owners that have none of their own; all unset (unlimited) unless the operator sets them.
     pub default_limits: Limits,
+    /// Most repository invitation codes one account may have open or used; unset is unlimited.
+    pub max_invites_per_account: Option<u64>,
     /// Whether the owned-organization limit also applies to server administrators.
     pub owned_orgs_cap_admins: bool,
     /// How external sign-in behaves; applies only when a provider is configured.
@@ -1341,6 +1344,7 @@ impl Default for AccessConfig {
             org_member_add: OrgMemberAdd::Invite,
             org_invitation_ttl: Duration::days(30),
             default_limits: Limits::default(),
+            max_invites_per_account: None,
             owned_orgs_cap_admins: false,
             external: ExternalPolicy::default(),
             deletion_window_days: 30,
@@ -3450,7 +3454,13 @@ impl AccessService {
             used_by: None,
             revoked_at: None,
         };
-        self.store.create_invite(record.clone()).await?;
+        let cap = self.config.max_invites_per_account;
+        if !self.store.create_invite(record.clone(), cap).await? {
+            return Err(PynError::InviteLimitReached {
+                user: actor.user.to_string(),
+                limit: cap.unwrap_or_default(),
+            });
+        }
         let detail = format!("invitation {} for role {}", record.id, record.role.as_str());
         let detail = AuditDetail::from(detail).time("expires_at", record.expires_at);
         self.record(repo, actor.into(), AuditAction::InviteCreated, detail)

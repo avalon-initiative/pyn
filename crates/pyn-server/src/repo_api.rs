@@ -931,6 +931,7 @@ pub(crate) async fn add_user(
 #[utoipa::path(post, path = "/v1/repos/{owner}/{name}/invites", params(RepoAddress), request_body = api::CreateInviteRequest, responses(
     (status = 200, body = api::CreatedInvite),
     (status = 403, body = api::ErrorBody, description = "needs a full-scope credential, manage_users and every permission the role grants"),
+    (status = 409, body = api::ErrorBody, description = "invite_limit_reached: the server caps open and used codes per account"),
 ))]
 pub(crate) async fn create_invite(
     State(s): State<AppState>,

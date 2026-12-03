@@ -72,11 +72,16 @@ To bring in someone new, register them (`POST .../users`, `pyn user add`) or sen
 is shown once, can be revoked only in the repository it belongs to, and cannot grant a role above the level of the person
 creating it. The new person runs `pyn register <name> --invite <code>` and gets that role in that repository.
 
-An invitation lets someone create an account on the server even when registration is closed, so creating one is not an action
+An invitation lets someone create an account on an `invite` server without any approval (a `closed` server refuses every
+registration, with a code or without), so creating one is not an action
 on the repository: it needs a [full-scope credential](tokens.md#full-scope-credentials) as well as `manage_users`. A token limited to
 repositories or to fewer permissions is refused with `403 forbidden`, even one that holds `manage_users` there and even one
 of a server administrator, and a service credential with `403 service_credential_not_allowed`. Listing and revoking a
 repository's invitations stay `manage_users` actions in that repository.
+
+On a public server, `PYN_MAX_INVITES_PER_ACCOUNT` bounds how many accounts one person can bring in: the codes an account
+created that were used or are still open count, across all its repositories, and past the cap creating one is `409
+invite_limit_reached`. Revoking an unused code, or letting it expire, frees its place. The default is no cap.
 
 ### Server invitations and adding an account
 

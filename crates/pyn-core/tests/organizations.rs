@@ -1058,7 +1058,7 @@ async fn invitations_for_organization_repositories_cannot_be_made_or_redeemed_by
         used_by: None,
         revoked_at: None,
     };
-    w.store.create_invite(old).await.unwrap();
+    w.store.create_invite(old, None).await.unwrap();
     let err = w
         .access
         .register(Registration::new("carol", PASSWORD).invite(&code))

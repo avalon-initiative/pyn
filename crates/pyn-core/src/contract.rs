@@ -6693,7 +6693,7 @@ pub async fn invitations_are_single_use_expire_and_can_be_revoked(store: Access)
         ("cccccccccccc", 3, 10),
     ] {
         store
-            .create_invite(invite(id, created, expires))
+            .create_invite(invite(id, created, expires), None)
             .await
             .unwrap();
     }
@@ -6777,6 +6777,46 @@ fn server_invitation(id: &str, created: i64, expires: i64) -> ServerInvitation {
         used_by: None,
         revoked_at: None,
     }
+}
+
+pub async fn a_creator_cannot_hold_more_invitations_than_the_cap(store: Access) {
+    store.ensure_user(&user("alice"), at(0)).await.unwrap();
+    store.ensure_user(&user("bob"), at(0)).await.unwrap();
+    let put = async |id: &str, creator: &str, created: i64, expires: i64| {
+        let mut i = invite(id, created, expires);
+        i.created_by = user(creator);
+        store.create_invite(i, Some(2)).await.unwrap()
+    };
+    assert!(put("aaaaaaaaaaaa", "alice", 1, 600).await);
+    assert!(put("bbbbbbbbbbbb", "alice", 2, 10).await);
+    assert!(!put("cccccccccccc", "alice", 3, 600).await, "at the cap");
+    assert!(put("dddddddddddd", "bob", 3, 600).await, "per creator");
+    assert!(
+        put("cccccccccccc", "alice", 20, 600).await,
+        "an expired code frees its place"
+    );
+    assert!(!put("eeeeeeeeeeee", "alice", 21, 600).await);
+    assert!(
+        store
+            .revoke_invite(&InviteId("cccccccccccc".into()), at(22))
+            .await
+            .unwrap()
+    );
+    assert!(
+        put("eeeeeeeeeeee", "alice", 23, 600).await,
+        "so does revoking"
+    );
+    assert!(
+        store
+            .use_invite(&InviteId("aaaaaaaaaaaa".into()), &user("bob"), at(24))
+            .await
+            .unwrap()
+    );
+    assert!(put("ffffffffffff", "alice", 700, 900).await);
+    assert!(
+        !put("999999999999", "alice", 701, 900).await,
+        "a used code still counts after it expires"
+    );
 }
 
 pub async fn server_invitations_are_single_use_expire_and_can_be_revoked(store: Access) {
@@ -7102,7 +7142,7 @@ pub async fn repos_of_lists_a_users_roles_and_forgetting_a_repo_clears_its_acces
         .await
         .unwrap();
     store
-        .create_invite(invite("aaaaaaaaaaaa", 1, 60))
+        .create_invite(invite("aaaaaaaaaaaa", 1, 60), None)
         .await
         .unwrap();
 
@@ -10777,6 +10817,7 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; role_definitions_apply_overrides_to_defaults);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; accounts_hold_a_unique_name_and_a_password);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; invitations_are_single_use_expire_and_can_be_revoked);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_creator_cannot_hold_more_invitations_than_the_cap);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; server_invitations_are_single_use_expire_and_can_be_revoked);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; announcements_list_newest_first_in_pages_and_are_deleted_once);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; an_announcement_follows_its_authors_rename);

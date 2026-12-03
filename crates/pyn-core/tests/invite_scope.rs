@@ -17,6 +17,10 @@ struct World {
 }
 
 async fn world(mode: RegistrationMode, require_approval: bool) -> World {
+    world_capped(mode, require_approval, None).await
+}
+
+async fn world_capped(mode: RegistrationMode, require_approval: bool, cap: Option<u64>) -> World {
     let clock = Arc::new(ManualClock::new(
         Utc.with_ymd_and_hms(2026, 10, 8, 9, 0, 0).unwrap(),
     ));
@@ -30,6 +34,7 @@ async fn world(mode: RegistrationMode, require_approval: bool) -> World {
         registration: mode,
         require_approval,
         require_email_verification: false,
+        max_invites_per_account: cap,
         ..AccessConfig::default()
     });
     let w = World {
@@ -238,4 +243,13 @@ async fn a_scoped_token_cannot_list_or_revoke_a_members_tokens_and_no_manager_re
     ] {
         assert!(matches!(err, PynError::Forbidden(_)), "{err}");
     }
+}
+
+#[tokio::test]
+async fn an_account_creates_no_more_invitations_than_the_server_allows() {
+    let w = world_capped(RegistrationMode::InviteOnly, false, Some(1)).await;
+    invite(&w, &session("wendy")).await.unwrap();
+    let err = invite(&w, &session("wendy")).await.unwrap_err();
+    assert_eq!(err.code(), "invite_limit_reached", "{err}");
+    invite(&w, &session("carol")).await.unwrap();
 }
