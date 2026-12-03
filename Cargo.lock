@@ -2639,6 +2639,7 @@ dependencies = [
  "pyn-testkit",
  "pyn-webauthn",
  "reqwest",
+ "rustix",
  "rustls",
  "rustls-platform-verifier",
  "semver",

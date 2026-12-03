@@ -386,3 +386,50 @@ async fn check_objects_finds_what_the_database_names_and_the_store_lacks() {
         "another repository's copy does not satisfy this one"
     );
 }
+
+#[cfg(unix)]
+fn modes(dir: &std::path::Path, seen: &mut (u32, u32)) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(dir), 0o700, "{}", dir.display());
+    seen.0 += 1;
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            modes(&path, seen);
+        } else {
+            assert_eq!(mode(&path), 0o600, "{}", path.display());
+            seen.1 += 1;
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_directory_copy_is_private_whatever_the_callers_umask() {
+    let s3 = Server::start();
+    populated(&s3).await;
+    // Compressible, so the packed form is written too.
+    let backend = bucket_at(&s3, BUCKET, "").await;
+    let text = vec![b'a'; 100_000];
+    backend
+        .store(&space("u1", "game", Area::Content))
+        .put(text)
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let copy = dir.path().join("nested").join("objects");
+    let o = Command::new("sh")
+        .args(["-c", "umask 022; exec \"$0\" \"$@\""])
+        .arg(env!("CARGO_BIN_EXE_pyn-server"))
+        .args(["backup-objects", "--to-dir", copy.to_str().unwrap()])
+        .env_clear()
+        .envs(env(&s3, ""))
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", err(&o));
+    let mut seen = (0, 0);
+    modes(&dir.path().join("nested"), &mut seen);
+    assert!(seen.0 > 5 && seen.1 > 5, "{seen:?}");
+}

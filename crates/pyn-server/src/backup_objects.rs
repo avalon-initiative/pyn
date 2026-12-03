@@ -316,8 +316,15 @@ fn finish(report: &Report, verify: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Makes every directory this process creates 0700 and every file 0600, whatever umask it was started with.
+fn owner_only() {
+    #[cfg(unix)]
+    rustix::process::umask(rustix::fs::Mode::RWXG | rustix::fs::Mode::RWXO);
+}
+
 /// Copies the live store into the backup copy; meant to run after the database dump, with the server running.
 pub async fn backup(args: BackupArgs) -> anyhow::Result<()> {
+    owner_only();
     let live = Live::from_env()?;
     let src = live.open(false).await?;
     let (dst, to_name) = open_copy(&args.to, &live, true).await?;
