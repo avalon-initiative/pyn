@@ -5,7 +5,7 @@
 # PYN_S3_*, or the same PYN_DATA_DIR when there is no bucket: a container image sets its own PYN_DATA_DIR.
 # Reads PYN_DATABASE_URL and PYN_S3_* (and PYN_BACKUP_S3_* with --to-bucket) from the environment, never copies them.
 # Usage: scripts/backup-bucket.sh [--to-bucket] [backup-dir]   (BACKUP_DIR, RETENTION_DAYS=14, SERVER_BIN, PG_DUMP,
-# BACKUP_RECIPIENT, which encrypts the dump but not the object copy, BACKUP_SIGNING_KEY)
+# BACKUP_RECIPIENT, which encrypts the dump only (encrypt the disk or bucket for the object copy), BACKUP_SIGNING_KEY)
 set -Eeuo pipefail
 umask 077
 

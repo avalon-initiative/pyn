@@ -54,7 +54,21 @@ BACKUP_RECIPIENT=ops@example.org scripts/backup.sh /srv/pyn-backups   # db.dump.
 
 Keep the private key off the backup host. Restoring needs it in the restoring account's keyring, with an agent able to
 unlock it; both restore scripts open the backup before replacing anything. For a [bucket deployment](#a-deployment-on-a-bucket)
-only the database dump is encrypted: the object copy is not, so protect it with the bucket's or disk's own encryption.
+only the database dump is encrypted by `BACKUP_RECIPIENT`.
+
+#### Encrypting the object copy
+
+The object copy holds all repository content, and PYN does not encrypt it: encryption of the disk or the bucket it lives
+in is the supported way.
+
+- A directory copy (`<backup-dir>/objects`): put the backup directory on an encrypted volume, for example LUKS, or the
+  encrypted volumes of your provider. Copy it off the host only over an encrypted connection and onto storage that is
+  encrypted too, since the files themselves are plain.
+- A backup bucket (`--to-bucket`): turn on the bucket's default encryption at rest, or confirm your provider always
+  encrypts, and use an `https` endpoint.
+
+Disk and bucket encryption protect lost media and the provider's storage; whoever can read the mounted directory or holds
+the bucket credentials still reads everything, so restrict both.
 
 ### Signing
 
