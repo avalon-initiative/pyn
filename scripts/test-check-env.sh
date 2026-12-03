@@ -291,6 +291,11 @@ printf 'pyn.example.com {\n}\n' >"$d/Caddyfile"
 run --no-ports
 expect "web only with Caddy needs no proxy list and no public address" ok_rc
 
+newdir cad13 docker-compose.yml "${caddy_env[@]}" PYN_BEHIND_PROXY=false
+printf 'pyn.example.com {\n}\n' >"$d/Caddyfile"
+run --no-ports
+expect "PYN_BEHIND_PROXY=false with Caddy on is a problem" has "$out" "PYN_BEHIND_PROXY=false is wrong with Caddy on"
+
 # Proxies and the public address without Caddy
 newdir prox docker-compose.yml "${good[@]}" PYN_TRUSTED_PROXIES=2 PYN_TRUST_FORWARDED_FOR=true
 run

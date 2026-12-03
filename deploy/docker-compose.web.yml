@@ -14,6 +14,8 @@ services:
     logging: *logging
     environment:
       PYN_API_URL: ${PYN_API_URL:?set PYN_API_URL in .env (the server address, for example https://pyn.example.com)}
+      # Keeps the X-Forwarded-Proto and -Host of the proxy in front: on with Caddy (PYN_SITE); set true for a proxy of your own
+      PYN_BEHIND_PROXY: ${PYN_BEHIND_PROXY:-${PYN_SITE:+true}}
     ports:
       - "${PYN_WEB_PUBLISH:-127.0.0.1:8080}:8080"
     networks:

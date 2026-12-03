@@ -38,6 +38,7 @@ KNOWN_NAMES="
   PYN_ADDR
   PYN_ALLOWED_ORIGINS
   PYN_API_URL
+  PYN_BEHIND_PROXY
   PYN_ARCHIVE_MAX_BYTES
   PYN_ARCHIVE_MAX_FILES
   PYN_AUDIT_LOG
@@ -307,10 +308,17 @@ check_url_shape() { # check_url_shape KEY: scheme, host and optional port, no pa
 check_caddy() {
   local site url host cur
   site=$(get_env "$env" PYN_SITE)
+  if [ "$shape" != server ] && has_caddy_profile "$env"; then
+    if [ "$(get_env "$env" PYN_BEHIND_PROXY)" = false ]; then
+      problem "PYN_BEHIND_PROXY=false is wrong with Caddy on (the server would see plain http): delete the line"
+    elif [ -f "$compose" ] && ! grep -q 'PYN_BEHIND_PROXY' "$compose"; then
+      warn "$compose does not set PYN_BEHIND_PROXY, so the web container drops Caddy's X-Forwarded-Proto: refresh it with scripts/install.sh --reuse refresh"
+    fi
+  fi
   if ! has_caddy_profile "$env"; then
     [ -z "$site" ] || [ ! -f "$compose" ] || say "PYN_SITE is set without the caddy profile: Compose still derives https://$site as PYN_PUBLIC_URL, but no HTTPS proxy runs here"
     url=$(get_env "$env" PYN_PUBLIC_URL)
-    case $url in https://*) warn "PYN_PUBLIC_URL is https but Caddy is off: fine behind a TLS proxy of your own (then PYN_TRUSTED_PROXY_ADDRESSES must list the address it connects from, docs/deployment/https.md#public-address-and-client-addresses-per-layout), otherwise browsers will not reach it" ;; esac
+    case $url in https://*) warn "PYN_PUBLIC_URL is https but Caddy is off: fine behind a TLS proxy of your own (then PYN_TRUSTED_PROXY_ADDRESSES must list the address it connects from, docs/deployment/https.md#public-address-and-client-addresses-per-layout, and a web container behind it needs PYN_BEHIND_PROXY=true), otherwise browsers will not reach it" ;; esac
     return 0
   fi
   if [ "$shape" = server ]; then

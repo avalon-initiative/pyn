@@ -100,7 +100,12 @@ for name, plain in (("docker-compose.yml", {"db", "server", "web"}), ("docker-co
           not any(re.search(r":(80|443)(/udp)?$", p) for k, v in svc.items() if "profiles" not in v for p in v.get("ports", [])))
 
     w = web(old_env)
-    check(f"{name}: web is plain HTTP on 8080 and reads only PYN_API_URL", set(w["environment"]) == {"PYN_API_URL"})
+    check(f"{name}: web is plain HTTP on 8080 and reads only PYN_API_URL and PYN_BEHIND_PROXY", set(w["environment"]) == {"PYN_API_URL", "PYN_BEHIND_PROXY"})
+    behind = lambda extra, web=web: web(dict(base, **extra))["environment"]["PYN_BEHIND_PROXY"]
+    check(f"{name}: forwarded headers are replaced without a proxy and kept with Caddy",
+          behind({}) in ("", None) and behind({"PYN_SITE": "pyn.example.com"}) == "true")
+    check(f"{name}: an explicit PYN_BEHIND_PROXY wins",
+          behind({"PYN_BEHIND_PROXY": "true"}) == "true" and behind({"PYN_SITE": "pyn.example.com", "PYN_BEHIND_PROXY": "false"}) == "false")
     check(f"{name}: an existing .env keeps the 8080 mapping", w["ports"] == ["0.0.0.0:8080:8080"])
     check(f"{name}: default 8080 stays on loopback", web(base)["ports"] == ["127.0.0.1:8080:8080"])
     t = web(base)
