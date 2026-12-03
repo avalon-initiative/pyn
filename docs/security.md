@@ -106,8 +106,8 @@ copy gains nothing. See [web sessions](concepts/access/sign-in.md#web-sessions) 
 
 `PYN_SECRET_KEY` lives only in the environment (`.env`, or the native install's env file). Keep it in a secret store apart
 from backups: a backup holds the encrypted values, and the key is what makes them readable
-([backups](deployment/backups.md#backups), [lost secret key](deployment/recovery.md#lost-secret-key)). The server warns at
-startup when it is not set.
+([backups](deployment/backups.md#backups), [lost secret key](deployment/recovery.md#lost-secret-key)). Without it the server
+warns at startup and refuses authenticator-app enrolment and new webhook secrets, so it stores neither unencrypted.
 
 ## Audit and tamper evidence
 

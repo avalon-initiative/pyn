@@ -60,6 +60,7 @@ pub(crate) async fn two_factor_status(
     (status = 401, body = api::ErrorBody, description = "unauthenticated: the password is wrong or missing"),
     (status = 403, body = api::ErrorBody, description = "fresh_check_required: the account already has a factor"),
     (status = 429, body = api::ErrorBody, description = "too_many_attempts"),
+    (status = 501, body = api::ErrorBody, description = "secret_key_required: the server has no PYN_SECRET_KEY"),
 ))]
 pub(crate) async fn begin_totp(
     State(s): State<AppState>,
@@ -92,6 +93,7 @@ pub(crate) async fn begin_totp(
     (status = 401, body = api::ErrorBody, description = "second_factor_invalid"),
     (status = 404, body = api::ErrorBody, description = "factor_not_found: no such pending factor"),
     (status = 429, body = api::ErrorBody, description = "too_many_attempts; Retry-After says how many seconds to wait"),
+    (status = 501, body = api::ErrorBody, description = "secret_key_required: the server has no PYN_SECRET_KEY"),
 ))]
 pub(crate) async fn confirm_totp(
     State(s): State<AppState>,

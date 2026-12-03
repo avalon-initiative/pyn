@@ -14,7 +14,7 @@ Goal: the server POSTs signed events (here the lock events) to a receiver you ru
   Webhooks are server-wide: anyone else is refused with `server_admin_required`.
 - A receiver reachable over `https` at a public address. The sender refuses loopback and private addresses; see
   [what the sender refuses](../concepts/webhooks.md#what-the-sender-refuses).
-- `PYN_SECRET_KEY` set on the server, so the signing secret is stored encrypted ([encryption at rest](../concepts/webhooks.md#encryption-at-rest)).
+- `PYN_SECRET_KEY` set on the server, without which no webhook can be created; the signing secret is stored encrypted ([encryption at rest](../concepts/webhooks.md#encryption-at-rest)).
 
 ## Steps
 

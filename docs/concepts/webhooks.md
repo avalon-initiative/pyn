@@ -76,16 +76,16 @@ A third rotate while two are active is `409 webhook_secret_limit`; retire one fi
 
 ### Encryption at rest
 
-By default secrets are stored as plaintext and the server logs a warning at start. Setting `PYN_SECRET_KEY` to 32 random
-bytes written as 64 hex characters (for example `openssl rand -hex 32`) stores secrets encrypted with AES-256-GCM, each
-with its own random nonce; the stored row records `encrypted` and a `key_id` (the first 4 bytes of the key's SHA-256, in
-hex) that names the key without revealing it. An invalid value stops the server at start. Keep the key outside the
-database it protects.
+New secrets need `PYN_SECRET_KEY`: 32 random bytes written as 64 hex characters (for example `openssl rand -hex 32`).
+They are stored encrypted with AES-256-GCM, each with its own random nonce; the stored row records `encrypted` and a
+`key_id` (the first 4 bytes of the key's SHA-256, in hex) that names the key without revealing it. Without the key the
+server starts and logs a warning, but creating a webhook or rotating its secret answers `501 secret_key_required`. An
+invalid value stops the server at start. Keep the key outside the database it protects.
 
 Changing `PYN_SECRET_KEY` alone does not re-encrypt existing secrets; one stored under a different key cannot be read.
 `pyn-server rotate-secret-key` re-encrypts every stored secret (and the [two-factor](access/sign-in.md#two-factor-authentication) seeds that share the key) under a new key, the secrets in one transaction, and a lost key is
-recovered by rotating each webhook's secret (see [recovery](../deployment/recovery.md#lost-secret-key)). Secrets created while no key
-was set stay plaintext until that command runs.
+recovered by rotating each webhook's secret (see [recovery](../deployment/recovery.md#lost-secret-key)). Secrets that an earlier release stored without a
+key stay plaintext, and are still used for deliveries, until that command runs.
 
 ## Delivery
 

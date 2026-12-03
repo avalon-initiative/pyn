@@ -113,9 +113,14 @@ impl AccessService {
         self.webhook_settings.secret_key.as_ref()
     }
 
+    /// The key new secrets are sealed under; without one the server stores none.
+    pub(crate) fn require_secret_key(&self) -> Result<&SecretKey> {
+        self.webhook_secret_key().ok_or(PynError::SecretKeyRequired)
+    }
+
     async fn issue_secret(&self, subscription_id: i64) -> Result<Option<IssuedSecret>> {
         let value = generate_secret()?;
-        let stored = store_secret(self.webhook_secret_key(), &value)?;
+        let stored = store_secret(Some(self.require_secret_key()?), &value)?;
         Ok(self
             .webhooks
             .add_secret(subscription_id, stored, self.clock.now())
@@ -149,6 +154,7 @@ impl AccessService {
     ) -> Result<(WebhookDetail, IssuedSecret)> {
         self.require_admin_scope(actor, ServiceScope::ManageWebhooks)
             .await?;
+        self.require_secret_key()?;
         let new = NewSubscription {
             name: validate_label("webhook name", &req.name)?,
             url: validate_url(&req.url, self.webhook_settings.allow_http)?,

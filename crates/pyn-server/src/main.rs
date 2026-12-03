@@ -489,7 +489,7 @@ async fn main() -> anyhow::Result<()> {
             "webhook secrets and two-factor seeds are encrypted at rest"
         ),
         None => tracing::warn!(
-            "PYN_SECRET_KEY is not set: webhook signing secrets and two-factor seeds are stored unencrypted"
+            "PYN_SECRET_KEY is not set: two-factor enrollment and new webhook secrets are refused"
         ),
     }
     let setup_token = match &supplied_token {

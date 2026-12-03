@@ -13,6 +13,10 @@ use pyn_core::{
 };
 use sha1::Sha1;
 
+fn test_key() -> SecretKey {
+    SecretKey::from_hex(&"5a".repeat(32)).unwrap()
+}
+
 const PASSWORD: &str = "correct horse battery";
 const KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 
@@ -164,7 +168,7 @@ fn is(e: Result<impl std::fmt::Debug, PynError>, code: &str) {
 
 #[tokio::test]
 async fn an_account_without_a_factor_signs_in_with_the_password_alone() {
-    let w = world(None);
+    let w = world(Some(test_key()));
     signup(&w, "alice").await;
     w.access.login("alice", PASSWORD, None).await.unwrap();
     w.access
@@ -179,7 +183,7 @@ async fn an_account_without_a_factor_signs_in_with_the_password_alone() {
 
 #[tokio::test]
 async fn enrolment_needs_the_password_and_a_code_from_the_app() {
-    let w = world(None);
+    let w = world(Some(test_key()));
     signup(&w, "alice").await;
     let who = session("alice");
     is(
@@ -234,7 +238,7 @@ async fn enrolment_needs_the_password_and_a_code_from_the_app() {
 
 #[tokio::test]
 async fn the_challenge_lists_the_methods_and_a_wrong_password_never_reaches_it() {
-    let w = world(None);
+    let w = world(Some(test_key()));
     signup(&w, "alice").await;
     enrol(&w, "alice").await;
     match w.access.login("alice", PASSWORD, None).await {
@@ -255,7 +259,7 @@ async fn the_challenge_lists_the_methods_and_a_wrong_password_never_reaches_it()
 
 #[tokio::test]
 async fn sign_in_asks_for_the_code_after_a_right_password_and_a_code_works_once() {
-    let w = world(None);
+    let w = world(Some(test_key()));
     signup(&w, "alice").await;
     let e = enrol(&w, "alice").await;
 
@@ -302,7 +306,7 @@ async fn sign_in_asks_for_the_code_after_a_right_password_and_a_code_works_once(
 
 #[tokio::test]
 async fn a_recovery_code_signs_in_once_and_is_audited() {
-    let w = world(None);
+    let w = world(Some(test_key()));
     signup(&w, "alice").await;
     let e = enrol(&w, "alice").await;
     let code = e.codes[3].to_uppercase();
@@ -357,7 +361,7 @@ async fn a_recovery_code_signs_in_once_and_is_audited() {
 
 #[tokio::test]
 async fn failed_codes_lock_the_attempt_for_a_growing_delay_and_not_the_account() {
-    let w = world(None);
+    let w = world(Some(test_key()));
     signup(&w, "alice").await;
     signup(&w, "bob").await;
     let e = enrol(&w, "alice").await;
@@ -416,7 +420,7 @@ async fn failed_codes_lock_the_attempt_for_a_growing_delay_and_not_the_account()
 
 #[tokio::test]
 async fn sensitive_actions_need_a_fresh_check_that_ends_and_is_per_credential() {
-    let w = world(None);
+    let w = world(Some(test_key()));
     signup(&w, "alice").await;
     let e = enrol(&w, "alice").await;
     let who = session("alice");
@@ -464,7 +468,7 @@ async fn sensitive_actions_need_a_fresh_check_that_ends_and_is_per_credential() 
 
 #[tokio::test]
 async fn a_sign_in_that_passed_the_second_factor_is_fresh_and_tokens_are_never_challenged() {
-    let w = world(None);
+    let w = world(Some(test_key()));
     signup(&w, "alice").await;
     let e = enrol(&w, "alice").await;
     let code = w.code_next(&e);
@@ -510,7 +514,7 @@ async fn a_sign_in_that_passed_the_second_factor_is_fresh_and_tokens_are_never_c
 
 #[tokio::test]
 async fn removing_factors_needs_a_fresh_check_and_the_last_one_turns_it_off() {
-    let w = world(None);
+    let w = world(Some(test_key()));
     signup(&w, "alice").await;
     let e = enrol(&w, "alice").await;
     let who = session("alice");
@@ -576,7 +580,7 @@ async fn removing_factors_needs_a_fresh_check_and_the_last_one_turns_it_off() {
 
 #[tokio::test]
 async fn a_second_app_can_be_added_after_a_fresh_check_and_either_signs_in() {
-    let w = world(None);
+    let w = world(Some(test_key()));
     signup(&w, "alice").await;
     let first = enrol(&w, "alice").await;
     let who = session("alice");
@@ -644,18 +648,22 @@ async fn a_server_key_keeps_the_seed_out_of_the_stored_row() {
         .login_with("alice", PASSWORD, Some(&code), None)
         .await
         .unwrap();
+}
 
-    let plain = world(None);
-    signup(&plain, "alice").await;
-    let e = enrol(&plain, "alice").await;
-    let rows = pyn_core::AccessStore::factors_of(plain.store.as_ref(), &user("alice"))
+#[tokio::test]
+async fn without_a_server_key_no_seed_is_stored() {
+    let w = world(None);
+    signup(&w, "alice").await;
+    let err = w
+        .access
+        .begin_totp(&session("alice"), None, None, Some(PASSWORD))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "secret_key_required");
+    let rows = pyn_core::AccessStore::factors_of(w.store.as_ref(), &user("alice"))
         .await
         .unwrap();
-    assert!(!rows[0].encrypted);
-    assert_eq!(
-        rows[0].secret, e.seed,
-        "without a key the seed is stored as is"
-    );
+    assert!(rows.is_empty());
 }
 
 #[tokio::test]
@@ -696,7 +704,7 @@ async fn rotating_the_server_key_keeps_every_factor_working() {
 
 #[tokio::test]
 async fn the_server_audit_log_names_each_factor_change() {
-    let w = world(None);
+    let w = world(Some(test_key()));
     signup(&w, "alice").await;
     let e = enrol(&w, "alice").await;
     let who = session("alice");
@@ -744,7 +752,7 @@ async fn the_server_audit_log_names_each_factor_change() {
 
 #[tokio::test]
 async fn host_recovery_removes_the_factors_so_a_lost_device_cannot_lock_the_administrator_out() {
-    let w = world(None);
+    let w = world(Some(test_key()));
     signup(&w, "root").await;
     let e = enrol(&w, "root").await;
     assert_eq!(e.codes.len(), 10);

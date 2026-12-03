@@ -97,10 +97,12 @@ delay locks the attempt, not the account: the password, tokens and SSH keys keep
 is refused too. A success clears the count, and so does 24 hours without attempts. This is on top of the password limits
 under [accounts and signing in](accounts.md#accounts-and-signing-in).
 
-**Seeds at rest.** A seed has to be readable to check a code, so it cannot be hashed. With `PYN_SECRET_KEY` set it is stored
-encrypted with AES-256-GCM (the same key as webhook secrets, with its own context), so a copy of the database alone does not
-leak the seeds; unset, it is stored as plaintext and the server warns at start. `pyn-server rotate-secret-key` re-encrypts the
-seeds with the webhook secrets. A seed encrypted under a key the server no longer has cannot check codes (a recovery code still
+**Seeds at rest.** A seed has to be readable to check a code, so it cannot be hashed. It is stored encrypted with
+AES-256-GCM under `PYN_SECRET_KEY` (the same key as webhook secrets, with its own context), so a copy of the database alone does
+not leak the seeds. Without the key the server starts and warns, but enrolling an authenticator app (begin and confirm) answers
+`501 secret_key_required`; passkeys, which store only public keys, can still be added. A
+[two-factor requirement](#requiring-two-factor-authentication) on such a server can only be met with a passkey. Seeds an earlier
+release stored without a key keep working. `pyn-server rotate-secret-key` re-encrypts the seeds with the webhook secrets, plaintext ones included. A seed encrypted under a key the server no longer has cannot check codes (a recovery code still
 signs in): see [Lost secret key](../../deployment/recovery.md#lost-secret-key).
 
 **Recovery without email.** A recovery code signs in; so does any other registered factor. `pyn-server recover-admin` on the host

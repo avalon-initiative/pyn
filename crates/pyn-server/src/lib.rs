@@ -951,7 +951,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::PushTooLarge(_)
         | PynError::ArchiveTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
         PynError::UnsupportedImage(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
-        PynError::PasskeysUnavailable => StatusCode::NOT_IMPLEMENTED,
+        PynError::PasskeysUnavailable | PynError::SecretKeyRequired => StatusCode::NOT_IMPLEMENTED,
         PynError::NotInitialised | PynError::ServerBusy => StatusCode::SERVICE_UNAVAILABLE,
         PynError::Unauthenticated(_)
         | PynError::SecondFactorRequired { .. }

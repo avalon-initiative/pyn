@@ -25,6 +25,14 @@ use pyn_server::{AppState, Reach, declarations, openapi, router};
 use serde_json::json;
 use tower::ServiceExt;
 
+/// Two-factor enrolment and webhooks need a server key.
+fn keyed() -> pyn_core::WebhookSettings {
+    pyn_core::WebhookSettings {
+        secret_key: Some(pyn_core::SecretKey::from_hex(&"5a".repeat(32)).unwrap()),
+        ..Default::default()
+    }
+}
+
 const PASSWORD: &str = "correct horse battery";
 
 fn is_lfs(path: &str) -> bool {
@@ -332,6 +340,10 @@ fn state(mode: AccessMode) -> AppState {
             Arc::new(MemoryAccessStore::new()),
             clock.clone(),
             Arc::new(pyn_core::MemoryLimitEvents::new()),
+        )
+        .with_webhooks(
+            Arc::new(pyn_core::memory::MemoryWebhookStore::new()),
+            keyed(),
         )
         .with_config(AccessConfig {
             registration: RegistrationMode::Open,

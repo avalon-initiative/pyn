@@ -18,7 +18,7 @@ use pyn_core::memory::{
 };
 use pyn_core::{
     AccessConfig, AccessService, AuthProvider, Clock, FixedJitter, ManualClock, RegistrationMode,
-    Repositories, Rules, UserId, WebhookSettings, WebhookStore,
+    Repositories, Rules, UserId, WebhookStore,
 };
 use pyn_proto as api;
 use pyn_server::auth::{BearerAuth, DevHeaderAuth};
@@ -27,6 +27,14 @@ use pyn_server::{AppState, router};
 use serde_json::{Value, json};
 use sha2::Sha256;
 use tower::ServiceExt;
+
+/// Two-factor enrolment and webhooks need a server key.
+fn keyed() -> pyn_core::WebhookSettings {
+    pyn_core::WebhookSettings {
+        secret_key: Some(pyn_core::SecretKey::from_hex(&"5a".repeat(32)).unwrap()),
+        ..Default::default()
+    }
+}
 
 const REPLAY_WINDOW: i64 = 300;
 const BODY: &str = r#"{"id":"evt_1","type":"repository.created"}"#;
@@ -176,7 +184,7 @@ async fn world() -> World {
         })
         .with_registry(meta.clone())
         .with_audit(audit.clone())
-        .with_webhooks(store.clone(), WebhookSettings::default()),
+        .with_webhooks(store.clone(), keyed()),
     );
     access.admin_for_tests(&UserId::new("root")).await.unwrap();
     let repos = Arc::new(Repositories::new(
@@ -205,7 +213,7 @@ async fn world() -> World {
         clock.clone(),
         receiver.clone(),
         Arc::new(FixedJitter(0.5)),
-        None,
+        keyed().secret_key,
         "https://pyn.example".into(),
         WorkerConfig::default(),
     );

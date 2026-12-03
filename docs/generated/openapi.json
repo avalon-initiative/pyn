@@ -3055,6 +3055,16 @@
                 }
               }
             }
+          },
+          "501": {
+            "description": "secret_key_required: the server has no PYN_SECRET_KEY",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "x-pyn-reach": "service:manage_webhooks"
@@ -3466,6 +3476,16 @@
           },
           "409": {
             "description": "webhook_secret_limit: two secrets are already active; retire one first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "secret_key_required: the server has no PYN_SECRET_KEY",
             "content": {
               "application/json": {
                 "schema": {
@@ -5604,6 +5624,16 @@
                 }
               }
             }
+          },
+          "501": {
+            "description": "secret_key_required: the server has no PYN_SECRET_KEY",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "x-pyn-reach": "full_scope_enrolment"
@@ -5669,6 +5699,16 @@
           },
           "429": {
             "description": "too_many_attempts; Retry-After says how many seconds to wait",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "secret_key_required: the server has no PYN_SECRET_KEY",
             "content": {
               "application/json": {
                 "schema": {
