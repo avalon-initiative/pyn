@@ -99,11 +99,13 @@ pyn-server migrate-objects (--from-data-dir PATH | --from-s3) (--to-data-dir PAT
   chunk and manifest writes from a live server would interleave with the copy. That check only sees a server reachable on
   that address from this host; stopping every copy, on every host, is up to the operator.
 - Progress lines (counts and bytes, never credentials) go to standard error. The summary goes to standard output:
-  `copied` (or `would copy`), `skipped`, `verified` with `--verify`, and `failed`, followed by the failing keys (the first
+  `copied` (or `would copy`), `skipped`, `verified` with `--verify`, `kept` when any, and `failed`, followed by the failing keys (the first
   20, then a count). The exit status is 0 when nothing failed and 1 otherwise, including a failure to reach either store.
 - The command never deletes from either side. Run again after any failure: what is already in the destination is skipped,
   so a run can be interrupted and resumed, and a run right after a clean one copies nothing. An object that exists in the
-  destination with different content is reported, not overwritten; remove it there by hand and run again.
+  destination with different content is reported, not overwritten; remove it there by hand and run again. A chunk manifest
+  is [checked before it is written](../concepts/storage.md#moving-between-stores) and never overwrites one: a differing
+  intact one is counted as `kept`, a differing damaged one is a failure.
 
 Cutover from a data directory to a bucket:
 

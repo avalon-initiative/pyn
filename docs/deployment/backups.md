@@ -41,8 +41,9 @@ a backup: restore into a throwaway deployment now and then.
 
 ### Permissions and encryption
 
-The scripts run with `umask 077`: a backup is readable only by the account that made it. Backups made by earlier releases
-keep their old modes; tighten them with `chmod -R go= /srv/pyn-backups`.
+The scripts run with `umask 077`: a backup is readable only by the account that made it. `pyn-server backup-objects`
+sets the same itself (directories 0700, files 0600), so a containerised `SERVER_BIN` or a run by hand is covered too.
+Backups made by earlier releases, and directories that already exist, keep their old modes; tighten them with `chmod -R go= /srv/pyn-backups`.
 
 To encrypt, import a GnuPG public key on the backup host and name it in `BACKUP_RECIPIENT`:
 
@@ -159,11 +160,15 @@ pyn-server check-objects [--jobs N]
 - The live store is the one the server uses: the bucket of `PYN_S3_*`, or `PYN_DATA_DIR`. The copy is a directory or the
   bucket of `PYN_BACKUP_S3_*` ([configuration](../configuration.md#s3-compatible-object-store)); the same bucket and prefix as
   the live one, or a directory inside the data directory, is refused.
-- `backup-objects` runs beside a live server and never deletes. `--verify` re-reads each object it copied from the copy
+- `backup-objects` runs beside a live server and never deletes. It creates directories 0700 and files 0600. `--verify` re-reads each object it copied from the copy
   and compares hashes; `--jobs N` (1 to 64, default 4) is the number of objects handled at once.
 - `restore-objects` refuses while a server answers on `PYN_ADDR` (`--force` runs anyway) and refuses a store that already
   holds objects unless `--into-non-empty`. It compares an object already there by size and hash before skipping it, and
   never overwrites one that differs.
+- No copy command overwrites a [chunk manifest](../concepts/storage.md#moving-between-stores) either. One is written only
+  where there is none, after the chunks it names are at the destination and hash to its key; otherwise it is listed under
+  `failed`. A differing manifest already there is counted as `kept` when it is intact, and is a failure when it is not:
+  remove that file or key there and run again.
 - `check-objects` reads `PYN_DATABASE_URL` (and applies pending migrations, as a server start would) and lists every object
   the database names: revision content, recorded uploads, LFS objects, repository icons and account and organization
   avatars. It checks that the store has each one in the repository's (or owner's) own prefix, and every chunk its manifest
@@ -171,4 +176,4 @@ pyn-server check-objects [--jobs N]
   counts as missing. A missing object is listed as `<owner id>/<repository id> content <id>` (or `lfs`, or `<owner id> avatar <id>`). The summary on standard output is `checked: N objects, M chunks` and `missing: K`, followed
   by the first 20 missing ids; the exit status is 1 when anything is missing.
 - The copy commands print progress on standard error and `copied`, `skipped`, `vanished` (when any), `verified` (with
-  `--verify`) and `failed` on standard output, exiting 1 when anything failed; a re-run continues where one stopped.
+  `--verify`), `kept` (when any) and `failed` on standard output, exiting 1 when anything failed; a re-run continues where one stopped.

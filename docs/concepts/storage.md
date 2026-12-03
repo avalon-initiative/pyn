@@ -214,7 +214,13 @@ source, rehashes it to find how its id derives from the bytes (a git blob id for
 chunk; bytes that match neither are a failure, never copied), and skips it when the destination already holds the same
 size and rehashes to the same id. Otherwise it streams the object through `put_stream`, which hashes again at the
 destination. Objects go first and manifests last, so a manifest never lands before its chunks and an interrupted run leaves
-nothing pointing at a missing chunk. An object already present under the same id is never rewritten and an existing
+nothing pointing at a missing chunk.
+
+A manifest is written only where the destination has none, and only when it decodes, none of its chunks failed in the run,
+and the chunks at the destination hash to the manifest's key (one missed by the listing of a live source is copied first).
+A destination manifest that differs from the source's is never overwritten: when its own chunks hash to the key it stays
+and is counted as `kept` (the same content chunked another way), otherwise it is a reported failure. A manifest identical
+on both sides is skipped without reading its chunks. The backup and restore commands use the same copy. An object already present under the same id is never rewritten and an existing
 destination object with different content is a reported failure, not an overwrite (both stores ignore a put of an id they
 hold, and the command deletes nothing on either side). A source or destination of the flat layout is refused, and an empty
 destination gets the layout marker. The full usage is in [deployment](../deployment/several-copies.md#moving-the-object-store).
