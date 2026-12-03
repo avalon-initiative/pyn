@@ -2,7 +2,7 @@
 # Targets: server (default) and cli. `make docker-build` builds the server image, `make docker-build-cli` the CLI.
 
 # Literal FROM lines so Dependabot's docker ecosystem can bump the digests
-FROM rust:1.98.1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS build
+FROM rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94 AS build
 ARG REVISION=
 WORKDIR /src
 COPY . .
@@ -15,7 +15,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     && install -D target/release/pyn-server /out/pyn-server \
     && install -D target/release/pyn /out/pyn
 
-FROM debian:bookworm-slim@sha256:7ff6ba31527b9e336162fa061746c366c4b2032f4d2cff2078bea43f78efe3f8 AS runtime-base
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime-base
 ARG SOURCE_DATE_EPOCH=0
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
