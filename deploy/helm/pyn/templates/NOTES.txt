@@ -8,8 +8,16 @@ Migrations are staggered across releases (expand, then contract): rollback is sa
 See docs/deployment/kubernetes.md#blue-green-slots.
 {{- else }}
 
+{{- if include "pyn.canary" . }}
+
+The server is released by canary (Argo Rollouts). Point your IngressRoute at the TraefikService "{{ include "pyn.canaryName" (dict "root" . "suffix" "weighted") }}".
+  kubectl argo rollouts -n {{ .Release.Namespace }} get rollout {{ include "pyn.fullname" . }}-server --watch
+  kubectl argo rollouts -n {{ .Release.Namespace }} promote {{ include "pyn.fullname" . }}-server   (or: abort)
+Turning the canary on or off on a running install needs extra steps: docs/deployment/kubernetes.md#canary-releases.
+{{- end }}
+
 Check the rollout:
-  kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ include "pyn.fullname" . }}-server
+  {{ if include "pyn.canary" . }}kubectl argo rollouts -n {{ .Release.Namespace }} status {{ include "pyn.fullname" . }}-server{{ else }}kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ include "pyn.fullname" . }}-server{{ end }}
   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "pyn.serverService" . }} 7878:{{ .Values.server.service.port }}
   curl -fsS http://127.0.0.1:7878/readyz
 {{- if eq .Values.mode "slot" }}
@@ -31,5 +39,5 @@ config.publicUrl is not set and there is no ingress host: set config.publicUrl t
 {{- end }}
 {{- if and (ne .Values.mode "router") (not .Values.setupToken.existingSecret) }}
 
-First-run setup: no setupToken Secret is referenced, so each copy generates its own token. With one copy, read it from the log:  kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "pyn.fullname" . }}-server | grep -i setup
+First-run setup: no setupToken Secret is referenced, so each copy generates its own token. With one copy, read it from the log:  kubectl -n {{ .Release.Namespace }} logs {{ if include "pyn.canary" . }}-l app.kubernetes.io/instance={{ .Release.Name }},app.kubernetes.io/component=server{{ else }}deploy/{{ include "pyn.fullname" . }}-server{{ end }} | grep -i setup
 {{- end }}
