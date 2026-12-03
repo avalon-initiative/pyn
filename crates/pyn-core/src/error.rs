@@ -42,6 +42,15 @@ pub enum PynError {
     #[error("invalid rules: {0}")]
     InvalidRules(String),
     #[error(
+        "{path} is the same path as {existing}: they differ only in extension case or Unicode form, and their contents {}. Use the existing path.",
+        if *.identical { "are identical (probably a duplicate)" } else { "differ" }
+    )]
+    PathCollision {
+        path: RepoPath,
+        existing: RepoPath,
+        identical: bool,
+    },
+    #[error(
         "{path} is locked by {owner} until {expires_at}. Ask {owner} to unlock it, or wait for the lease to end."
     )]
     LockHeld {
@@ -521,6 +530,7 @@ impl PynError {
             | Self::ReservedPathComponent { .. }
             | Self::UnwritablePath { .. } => "invalid_path",
             Self::InvalidRules(_) => "invalid_rules",
+            Self::PathCollision { .. } => "path_collision",
             Self::LockHeld { .. } => "lock_held",
             Self::LockLimitReached { .. } => "lock_limit_reached",
             Self::LeaseLimitReached { .. } => "lease_limit_reached",

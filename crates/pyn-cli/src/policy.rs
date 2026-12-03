@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use globset::{GlobBuilder, GlobMatcher};
+use pyn_object::path_key;
 use pyn_proto as api;
 use serde::Deserialize;
 
@@ -36,8 +37,11 @@ pub struct Policy {
     default: api::Mode,
     exclusive_read_only: Option<bool>,
     exact: HashMap<String, api::Mode>,
+    /// Exact entries by `path_key`, `exclusive` winning.
+    exact_keys: HashMap<String, api::Mode>,
     dirs: Vec<(String, api::Mode)>,
-    globs: Vec<(GlobMatcher, api::Mode)>,
+    /// Each glob as written and with its extension folded, for a path and its `path_key`.
+    globs: Vec<(GlobMatcher, GlobMatcher, api::Mode)>,
 }
 
 impl Policy {
@@ -47,6 +51,7 @@ impl Policy {
             default: api::Mode::Exclusive,
             exclusive_read_only: None,
             exact: HashMap::new(),
+            exact_keys: HashMap::new(),
             dirs: Vec::new(),
             globs: Vec::new(),
         }
@@ -67,6 +72,7 @@ impl Policy {
             default: file.meta.default.unwrap_or(api::Mode::Exclusive),
             exclusive_read_only: file.meta.exclusive_read_only,
             exact: HashMap::new(),
+            exact_keys: HashMap::new(),
             dirs: Vec::new(),
             globs: Vec::new(),
         };
@@ -77,14 +83,22 @@ impl Policy {
             for raw in &section.paths {
                 if raw.contains('*') || raw.contains('?') || raw.contains('[') || raw.contains('{')
                 {
-                    let glob = GlobBuilder::new(raw)
-                        .literal_separator(true)
-                        .build()
-                        .map_err(|e| format!("{raw:?}: {e}"))?;
-                    policy.globs.push((glob.compile_matcher(), mode));
+                    let compile = |g: &str| {
+                        GlobBuilder::new(g)
+                            .literal_separator(true)
+                            .build()
+                            .map(|glob| glob.compile_matcher())
+                            .map_err(|e| format!("{raw:?}: {e}"))
+                    };
+                    let by_key = compile(&path_key(raw))?;
+                    policy.globs.push((compile(raw)?, by_key, mode));
                 } else if raw.ends_with('/') {
-                    policy.dirs.push((raw.clone(), mode));
+                    policy.dirs.push((path_key(raw), mode));
                 } else {
+                    let by_key = policy.exact_keys.entry(path_key(raw)).or_insert(mode);
+                    if mode == api::Mode::Exclusive {
+                        *by_key = mode;
+                    }
                     policy.exact.insert(raw.clone(), mode);
                 }
             }
@@ -99,12 +113,13 @@ impl Policy {
     }
 
     pub fn mode_for(&self, path: &str) -> api::Mode {
-        if let Some(mode) = self.exact.get(path) {
+        let key = path_key(path);
+        if let Some(mode) = self.exact.get(path).or_else(|| self.exact_keys.get(&key)) {
             return *mode;
         }
         let mut hit = None;
-        for (matcher, mode) in &self.globs {
-            if matcher.is_match(path) {
+        for (matcher, by_key, mode) in &self.globs {
+            if matcher.is_match(path) || by_key.is_match(&key) {
                 if *mode == api::Mode::Exclusive {
                     return *mode;
                 }
@@ -114,7 +129,7 @@ impl Policy {
         if let Some(mode) = hit {
             return mode;
         }
-        if let Some((_, mode)) = self.dirs.iter().find(|(d, _)| path.starts_with(d.as_str())) {
+        if let Some((_, mode)) = self.dirs.iter().find(|(d, _)| key.starts_with(d.as_str())) {
             return *mode;
         }
         if path == POLICY_PATH {
@@ -128,6 +143,22 @@ impl Policy {
 mod tests {
     use super::*;
     use api::Mode::{Exclusive, Shared};
+
+    #[test]
+    fn extensions_match_whatever_their_case_as_on_the_server() {
+        let policy = Policy::check(
+            "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"**/*.png\", \"Art/Key.PSD\"]\n",
+        )
+        .unwrap();
+        for exclusive in ["Hero.PNG", "Art/Key.psd"] {
+            assert_eq!(
+                policy.mode_for(exclusive),
+                api::Mode::Exclusive,
+                "{exclusive}"
+            );
+        }
+        assert_eq!(policy.mode_for("art/key.psd"), api::Mode::Shared);
+    }
 
     #[test]
     fn a_missing_policy_makes_everything_exclusive() {

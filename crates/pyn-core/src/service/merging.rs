@@ -48,6 +48,7 @@ impl<'a> Via<'a> {
         self,
         branch: &'a str,
         present: Vec<RepoPath>,
+        removed: Vec<RepoPath>,
         exclusive: Vec<RepoPath>,
     ) -> Admission<'a> {
         Admission {
@@ -59,6 +60,7 @@ impl<'a> Via<'a> {
             branch,
             stamp: Some(self.stamp),
             present,
+            removed,
             exclusive,
             pull: self.pull,
         }
@@ -885,8 +887,8 @@ impl RepoService {
         Ok(Vec::new())
     }
 
-    /// The paths a fast-forward of the plan's target leaves present, and the exclusive ones whose revision it moves.
-    async fn fast_forward_paths(&self, plan: &Plan) -> Result<(Vec<RepoPath>, Vec<RepoPath>)> {
+    /// The paths a fast-forward of the plan's target leaves present, those it removes and the exclusive ones it moves.
+    async fn fast_forward_paths(&self, plan: &Plan) -> Result<[Vec<RepoPath>; 3]> {
         let mut moved = Vec::new();
         match self.fast_forward_candidates(plan).await? {
             Some(candidates) => {
@@ -916,19 +918,21 @@ impl RepoService {
                 }
             }
         }
-        let (mut present, mut exclusive) = (Vec::new(), Vec::new());
+        let (mut present, mut removed, mut exclusive) = (Vec::new(), Vec::new(), Vec::new());
         for (path, o, t) in moved {
             if o.as_ref().map(|r| r.id) == t.as_ref().map(|r| r.id) {
                 continue;
             }
             if t.as_ref().is_some_and(|r| !r.deleted) {
                 present.push(path.clone());
+            } else {
+                removed.push(path.clone());
             }
             if plan.rules.mode_for(&path) == Mode::Exclusive {
                 exclusive.push(path);
             }
         }
-        Ok((present, exclusive))
+        Ok([present, removed, exclusive])
     }
 
     /// The paths the commits from the target's head to the source point anew, walking the source's first parents; `None`
@@ -985,9 +989,12 @@ impl RepoService {
                     .await?;
             }
         }
-        let (present, exclusive) = self.fast_forward_paths(plan).await?;
+        let [present, removed, exclusive] = self.fast_forward_paths(plan).await?;
         let guard = self
-            .admit(who, via.admission(&target.name, present, exclusive))
+            .admit(
+                who,
+                via.admission(&target.name, present, removed, exclusive),
+            )
             .await?;
         self.meta
             .fast_forward_branch(
@@ -1089,17 +1096,22 @@ impl RepoService {
             .paths
             .iter()
             .filter(|p| matches!(p.verdict, Verdict::Point(_) | Verdict::Write(..)));
+        let gone = |p: &&PathPlan| matches!(&p.verdict, Verdict::Point(r) if r.deleted);
         let present = moved
             .clone()
-            .filter(|p| !matches!(&p.verdict, Verdict::Point(r) if r.deleted))
+            .filter(|p| !gone(p))
             .map(|p| p.path.clone())
             .collect();
+        let removed = moved.clone().filter(gone).map(|p| p.path.clone()).collect();
         let exclusive = moved
             .filter(|p| p.mode == Mode::Exclusive)
             .map(|p| p.path.clone())
             .collect();
         let guard = self
-            .admit(who, via.admission(&target.name, present, exclusive))
+            .admit(
+                who,
+                via.admission(&target.name, present, removed, exclusive),
+            )
             .await?;
         let cap = self.storage_cap().await?;
         let written = self

@@ -3861,11 +3861,14 @@ fn held_by(api: &client::Api, path: &str, e: anyhow::Error) -> anyhow::Error {
     {
         return e;
     }
-    match api
-        .list_locks()
-        .ok()
-        .and_then(|l| l.into_iter().find(|l| l.path == path))
-    {
+    // The blocking lock may be on another spelling of the path.
+    let held = api.list_locks().ok().and_then(|locks| {
+        let key = pyn_object::fold_key(path);
+        let spelled = |l: &api::Lock| pyn_object::fold_key(&l.path) == key;
+        let exact = locks.iter().find(|l| l.path == path);
+        exact.or_else(|| locks.iter().find(|l| spelled(l))).cloned()
+    });
+    match held {
         Some(lock) => e.context(json_out::HeldBy(lock)),
         None => e,
     }

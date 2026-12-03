@@ -122,6 +122,8 @@ mod paging;
 pub use paging::*;
 mod enforcement;
 pub use enforcement::*;
+mod folding;
+pub use folding::*;
 
 use crate::ObjectBackend as _;
 
@@ -3805,6 +3807,17 @@ pub async fn verify_checks_every_branch_and_a_commit_names_its_parent(store: Sto
 macro_rules! contract_tests {
     ($factory:expr $(, #[$attr:meta])*) => {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; second_user_cannot_take_a_held_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_covers_every_spelling_of_its_path);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_covers_a_normalization_variant);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_stops_writes_to_other_spellings);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_advisory_lock_stops_no_write_of_a_shared_spelling);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; names_that_differ_by_case_stay_separate_paths);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_new_path_differing_only_in_extension_case_is_refused);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_extension_case_rename_needs_the_same_bytes);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_cannot_bring_a_colliding_pair);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_cannot_bring_a_colliding_pair);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; racing_spellings_land_once);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; racing_locks_on_two_spellings_have_one_winner);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_rule_matrix_drives_every_write_path);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; every_write_path_holds_the_review_rule);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_conversion_follows_its_admitted_policy_commit);

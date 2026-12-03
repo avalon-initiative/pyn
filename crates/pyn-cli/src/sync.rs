@@ -125,6 +125,13 @@ pub fn entries_at(backend: &dyn Backend, commit: Option<&str>) -> Result<Vec<api
     Ok(entries)
 }
 
+fn live_paths(entries: &[api::FileEntry]) -> impl Iterator<Item = &str> {
+    entries
+        .iter()
+        .filter(|e| e.revision.is_some())
+        .map(|e| e.path.as_str())
+}
+
 /// Creates a workspace in `root` and downloads every file as of `commit` (the head if `None`).
 pub fn clone_into(
     backend: &dyn Backend,
@@ -205,6 +212,9 @@ fn fill_clone(
         ws.remember_exclusive_read_only(on)?;
     }
     let me = backend.whoami()?;
+    if let Some(entries) = &entries {
+        ws.check_collisions(live_paths(entries))?;
+    }
     let state = match packed {
         Some(api) => {
             let at = commit.map_or_else(|| crate::branch::name(Some(&ws)), str::to_string);
@@ -267,6 +277,7 @@ fn clone_packed(
     for entry in &pinned.files {
         pyn_gitwork::check_path(entry.path.as_bytes())?;
     }
+    ws.check_collisions(live_paths(&pinned.files))?;
     let stored = Stored::at(&store, &pinned)?;
     let mut state = BTreeMap::new();
     let mut large = Vec::new();
@@ -754,6 +765,20 @@ pub(crate) fn update_pinned(
         Some(store) => store.unpublished(&crate::branch::name(Some(ws)))?.paths,
         None => BTreeMap::new(),
     };
+    // What the workspace tracks afterwards: the selected live files, those left alone and uncommitted work.
+    let selected = |p: &String| only.is_empty() || only.contains(p);
+    ws.check_collisions(
+        live_paths(&entries)
+            .filter(|p| only.is_empty() || only.iter().any(|o| o == p))
+            .chain(
+                state
+                    .keys()
+                    .filter(|p| {
+                        !selected(p) || held.contains_key(*p) || index.entries.contains_key(*p)
+                    })
+                    .map(String::as_str),
+            ),
+    )?;
     let merged_in = merged_revisions(backend, ws, &held)?;
     if commit.is_none() {
         let listed: BTreeSet<&str> = entries.iter().map(|e| e.path.as_str()).collect();

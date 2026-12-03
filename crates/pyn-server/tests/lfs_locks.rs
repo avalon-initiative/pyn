@@ -215,6 +215,16 @@ async fn a_held_path_is_a_409_carrying_the_lock() {
 }
 
 #[tokio::test]
+async fn another_spelling_of_a_held_path_is_a_409_carrying_that_lock() {
+    let w = world().await;
+    let (_, first) = lock(&w, &w.wendy, "Content/a.umap").await;
+    let (status, body) = lock(&w, &w.wanda, "Content/A.UMAP").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["lock"]["id"], first["lock"]["id"]);
+    assert_eq!(body["lock"]["path"], "Content/a.umap");
+}
+
+#[tokio::test]
 async fn a_pyn_checkout_is_visible_to_lfs_and_the_reverse() {
     let w = world().await;
     let checkout = json!({"path": "Content/b.umap", "base_revision": null});

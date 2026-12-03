@@ -3,6 +3,7 @@
 //! original bytes (`Raw`), so an object read from a git repository keeps its id. No I/O; git is never invoked. SHA-1 uses collision detection, as git does.
 
 mod commit;
+mod fold;
 mod hasher;
 mod id;
 mod name;
@@ -10,6 +11,7 @@ pub mod safepath;
 mod tree;
 
 pub use commit::{Commit, Raw, Signature, Tag, signed_payload};
+pub use fold::{fold_key, path_key};
 pub use hasher::ObjectHasher;
 pub use id::{Algorithm, Kind, ObjectId, hash_object, hash_object_sha256};
 pub use name::{fold_name, is_git_dir_name, names_dir};

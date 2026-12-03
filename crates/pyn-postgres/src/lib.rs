@@ -36,6 +36,7 @@ mod access;
 mod audit;
 mod branch_migration;
 mod counts;
+mod folds;
 mod hashing;
 mod history_migration;
 mod num;
@@ -450,6 +451,7 @@ async fn append_revision(
     let next = line
         .checked_add(1)
         .ok_or_else(|| PynError::Storage(format!("revision line of {path} is full")))?;
+    folds::record_path(tx, repo, &path).await?;
     let created = revision.create(
         RevisionId(stored(next, "revision id")?),
         previous,
@@ -1392,6 +1394,7 @@ impl PgMetadataStore {
         hashing::backfill(pool).await?;
         counts::backfill(pool).await?;
         backfill_policy(pool).await?;
+        folds::backfill(pool).await?;
         Ok(())
     }
 
@@ -1454,7 +1457,8 @@ impl PgMetadataStore {
             let actual = review_stamp(tx, repo, expected.pull.map(|p| p.number)).await?;
             guard.check_review(actual)?;
         }
-        if guard.lock_checked().is_empty() {
+        let keys: Vec<&str> = guard.fold_keys().collect();
+        if keys.is_empty() {
             return Ok(());
         }
         let paths: Vec<String> = guard
@@ -1462,27 +1466,32 @@ impl PgMetadataStore {
             .iter()
             .map(|p| p.as_str().to_string())
             .collect();
-        let row = sqlx::query(
+        // `path` also matches a lock an older server wrote without a key.
+        let rows = sqlx::query(
             "SELECT path, owner, expires_at FROM locks
-             WHERE repo = $1 AND path = ANY($2) AND owner <> $3
-               AND expires_at > COALESCE($4, clock_timestamp())
-             ORDER BY path COLLATE \"C\" LIMIT 1",
+             WHERE repo = $1 AND (fold_key = ANY($2) OR path = ANY($3)) AND owner <> $4
+               AND expires_at > COALESCE($5, clock_timestamp())
+             ORDER BY path COLLATE \"C\"",
         )
         .bind(repo.as_str())
+        .bind(&keys)
         .bind(&paths)
         .bind(guard.writer().as_str())
         .bind(self.bound_now(now))
-        .fetch_optional(&mut **tx)
+        .fetch_all(&mut **tx)
         .await
         .map_err(db)?;
-        match row {
-            Some(r) => Err(PynError::LockHeld {
-                path: RepoPath::from_stored(r.get::<String, _>("path"))?,
-                owner: UserId::new(r.get::<String, _>("owner")),
-                expires_at: r.get("expires_at"),
-            }),
-            None => Ok(()),
+        for r in rows {
+            let path = RepoPath::from_stored(r.get::<String, _>("path"))?;
+            if guard.blocked_by(&path) {
+                return Err(PynError::LockHeld {
+                    path,
+                    owner: UserId::new(r.get::<String, _>("owner")),
+                    expires_at: r.get("expires_at"),
+                });
+            }
         }
+        Ok(())
     }
 
     /// Lease time inside `tx`: the database's clock, or `now`.
@@ -1586,9 +1595,10 @@ impl MetadataStore for PgMetadataStore {
     ) -> Result<Lock> {
         // The WHERE clause makes the upsert a no-op when a live lock belongs to someone else.
         const UPSERT: &str = "
-            INSERT INTO locks AS l (repo, path, owner, acquired_at, expires_at)
-            VALUES ($1, $2, $3, $4, $5)
+            INSERT INTO locks AS l (repo, path, owner, acquired_at, expires_at, fold_key)
+            VALUES ($1, $2, $3, $4, $5, $6)
             ON CONFLICT (repo, path) DO UPDATE SET
+                fold_key = EXCLUDED.fold_key,
                 acquired_at = CASE WHEN l.owner = EXCLUDED.owner AND l.expires_at > $4
                                    THEN l.acquired_at ELSE EXCLUDED.acquired_at END,
                 expiry_warned_for = CASE WHEN l.owner = EXCLUDED.owner AND l.expires_at > $4
@@ -1603,6 +1613,13 @@ impl MetadataStore for PgMetadataStore {
             if let Some(base) = base {
                 lock_base_holds(&mut tx, repo, path, base).await?;
             }
+            // Serializes the acquisitions of one path's spellings; always taken before the user's.
+            let fold = pyn_object::fold_key(path.as_str());
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                .bind(format!("pyn:fold:{}/{fold}", repo.as_str()))
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
             // Serializes one user's acquisitions in a repository so the count below cannot go stale.
             sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
                 .bind(format!("{}/{}", repo.as_str(), owner.as_str()))
@@ -1611,6 +1628,26 @@ impl MetadataStore for PgMetadataStore {
                 .map_err(db)?;
             let lease = self.lease_now(&mut tx, now).await?;
             let expires_at = lease + (expires_at - now);
+            let spelling = sqlx::query(
+                "SELECT path, owner, expires_at FROM locks
+                 WHERE repo = $1 AND fold_key = $2 AND path <> $3 AND owner <> $4 AND expires_at > $5
+                 ORDER BY path COLLATE \"C\" LIMIT 1",
+            )
+            .bind(repo.as_str())
+            .bind(&fold)
+            .bind(path.as_str())
+            .bind(owner.as_str())
+            .bind(lease)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?;
+            if let Some(r) = spelling {
+                return Err(PynError::LockHeld {
+                    path: RepoPath::from_stored(r.get::<String, _>("path"))?,
+                    owner: UserId::new(r.get::<String, _>("owner")),
+                    expires_at: r.get("expires_at"),
+                });
+            }
             // Row-locked so a concurrent takeover cannot change what the events describe.
             let current = sqlx::query(
                 "SELECT path, owner, acquired_at, expires_at FROM locks WHERE repo = $1 AND path = $2 FOR UPDATE",
@@ -1648,6 +1685,7 @@ impl MetadataStore for PgMetadataStore {
                 .bind(owner.as_str())
                 .bind(lease)
                 .bind(expires_at)
+                .bind(&fold)
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(db)?;
@@ -2084,6 +2122,14 @@ impl MetadataStore for PgMetadataStore {
                 .collect(),
             None => HashMap::new(),
         };
+        let changes = items
+            .iter()
+            .map(|i| {
+                let r = &i.revision;
+                (r.path.clone(), (!r.deleted).then_some(r.content))
+            })
+            .collect();
+        folds::check_spellings(&mut tx, repo, head.as_ref(), None, changes).await?;
         let draft = draft(&mut tx, repo, head.as_ref(), &items).await?;
         let mut out = Vec::with_capacity(items.len());
         let mut released = Vec::new();
@@ -2292,6 +2338,18 @@ impl MetadataStore for PgMetadataStore {
             if i > known {
                 seq = next_commit(&mut tx, repo).await?;
             }
+            let changes = c
+                .items
+                .iter()
+                .map(|r| (r.path.clone(), (!r.deleted).then_some(r.content)))
+                .chain(
+                    c.adopted
+                        .iter()
+                        .map(|r| (r.path.clone(), (!r.deleted).then_some(r.content))),
+                )
+                .collect();
+            let parents = &c.record.parents;
+            folds::check_spellings(&mut tx, repo, parents.first(), parents.get(1), changes).await?;
             let mut revs = Vec::with_capacity(c.items.len());
             for revision in c.items {
                 let item = ChangesetItem {
@@ -2392,6 +2450,23 @@ impl MetadataStore for PgMetadataStore {
                 .await?
                 .into_iter()
                 .collect();
+        let spellings = merge
+            .adopted
+            .iter()
+            .map(|r| (r.path.clone(), (!r.deleted).then_some(r.content)))
+            .chain(merge.items.iter().map(|i| {
+                let r = &i.revision;
+                (r.path.clone(), (!r.deleted).then_some(r.content))
+            }))
+            .collect();
+        folds::check_spellings(
+            &mut tx,
+            repo,
+            Some(&merge.expected_head),
+            Some(&merge.other),
+            spellings,
+        )
+        .await?;
         let changes = merge
             .adopted
             .iter()
@@ -3907,6 +3982,14 @@ impl MetadataStore for PgMetadataStore {
             }
             q.execute(&mut *tx).await.map_err(db)?;
         }
+        sqlx::query(
+            "INSERT INTO path_keys (repo, path, key) SELECT $2, path, key FROM path_keys WHERE repo = $1",
+        )
+        .bind(source.as_str())
+        .bind(fork.id.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
         if let Some((_, _, _, head)) = &picked {
             sqlx::query("UPDATE branches SET head = $2 WHERE repo = $1")
                 .bind(fork.id.as_str())
@@ -4338,6 +4421,7 @@ impl MetadataStore for PgMetadataStore {
         for stmt in [
             "DELETE FROM locks WHERE repo = $1",
             "DELETE FROM revisions WHERE repo = $1",
+            "DELETE FROM path_keys WHERE repo = $1",
             "DELETE FROM repo_commits WHERE repo = $1",
             "DELETE FROM commits WHERE repo = $1",
             "DELETE FROM commit_pointers WHERE repo = $1",
@@ -4418,6 +4502,33 @@ mod tests {
             .run(&store.pool)
             .await
             .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs PYN_DATABASE_URL"]
+    async fn rows_without_path_keys_are_given_them() {
+        let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+        let store = PgMetadataStore::connect_in_scratch_schema(&url)
+            .await
+            .unwrap();
+        for stmt in [
+            "INSERT INTO locks (repo, path, owner, acquired_at, expires_at) VALUES ('r', 'A/Map.UMAP', 'amy', now(), now() + interval '1 hour')",
+            "INSERT INTO revisions (repo, path, id, content, author, message, created_at, size, hash_version, commit_no) VALUES ('r', 'A/Hero.PNG', 1, 'c', 'amy', 'm', now(), 0, 1, 1)",
+        ] {
+            sqlx::query(stmt).execute(&store.pool).await.unwrap();
+        }
+        folds::backfill(&store.pool).await.unwrap();
+        folds::backfill(&store.pool).await.unwrap();
+        let fold: String = sqlx::query_scalar("SELECT fold_key FROM locks WHERE repo = 'r'")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+        assert_eq!(fold, "a/map.umap");
+        let key: String = sqlx::query_scalar("SELECT key FROM path_keys WHERE repo = 'r'")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+        assert_eq!(key, "A/Hero.png");
     }
 
     #[tokio::test(flavor = "multi_thread")]
