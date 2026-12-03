@@ -1053,3 +1053,25 @@ async fn a_repository_starts_under_its_initial_policy_and_an_older_one_under_the
     .unwrap();
     assert_eq!(fresh.mode_for(&path("Source/a.cpp")), Mode::Exclusive);
 }
+
+#[test]
+fn extensions_match_whatever_their_case_and_names_do_not() {
+    let rules = Rules::from_toml(
+        "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"**/*.png\", \"**/*.UASSET\", \"Art/Key.psd\", \"Maps/\"]\n",
+    )
+    .unwrap();
+    let mode = |p: &str| rules.mode_for(&RepoPath::new(p).unwrap());
+    for exclusive in [
+        "Hero.PNG",
+        "a/Hero.Png",
+        "Level.uasset",
+        "Level.UASSET",
+        "Art/Key.PSD",
+        "Maps/a",
+    ] {
+        assert_eq!(mode(exclusive), Mode::Exclusive, "{exclusive}");
+    }
+    for shared in ["art/Key.psd", "Art/key.psd", "maps/a", "Hero.png.bak"] {
+        assert_eq!(mode(shared), Mode::Shared, "{shared}");
+    }
+}

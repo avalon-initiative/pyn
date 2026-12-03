@@ -1,8 +1,14 @@
 //! The one enforcement point every branch write passes (docs/concepts/enforcement.md): the ways a branch moves, the
 //! path rule every write applies, and what a store checks again inside the write's own transaction.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use pyn_object::fold_key;
+
 use crate::error::{PynError, Result};
 use crate::review::{Review, ReviewRule};
+use crate::rules::{Mode, Rules};
 use crate::types::{RepoPath, RevisionId, UserId};
 
 /// Every way a branch moves. `ALL` lists each; the rule matrix (`contract::enforcement`) drives every one.
@@ -84,14 +90,18 @@ impl PullReviews {
 
 /// What a store checks again inside a branch write's transaction, once its own preconditions hold and before it writes
 /// anything: the policy file's pointers are still `stamp` and the review state still `review` (`PolicyChanged`), and
-/// no path of `lock_checked` carries a live lock of anyone but `writer` (`LockHeld`). Only the enforcement point makes
-/// one outside tests.
+/// no live lock of anyone but `writer` blocks a written path (`blocked_by`, `LockHeld`). Only the enforcement point
+/// makes one outside tests.
 #[derive(Debug, Clone)]
 pub struct WriteGuard {
     writer: UserId,
     stamp: Option<PolicyStamp>,
     review: Option<ReviewStamp>,
     lock_checked: Vec<RepoPath>,
+    /// Every written path by fold key.
+    written: HashMap<String, Vec<RepoPath>>,
+    /// The policies under which a lock on another spelling of a written path is enforced.
+    rules: Vec<Arc<Rules>>,
 }
 
 impl WriteGuard {
@@ -104,12 +114,64 @@ impl WriteGuard {
         let mut lock_checked = lock_checked;
         lock_checked.sort();
         lock_checked.dedup();
-        Self {
+        let mut guard = Self {
             writer,
             stamp,
             review,
-            lock_checked,
+            lock_checked: Vec::new(),
+            written: HashMap::new(),
+            rules: Vec::new(),
+        };
+        for path in &lock_checked {
+            guard.note_written(path.clone());
         }
+        guard.lock_checked = lock_checked;
+        guard
+    }
+
+    /// Adds the paths the write changes or removes, and the policies that say which locks are enforced.
+    pub(crate) fn with_written(
+        mut self,
+        written: impl IntoIterator<Item = RepoPath>,
+        rules: Vec<Arc<Rules>>,
+    ) -> Self {
+        for path in written {
+            self.note_written(path);
+        }
+        self.rules = rules;
+        self
+    }
+
+    fn note_written(&mut self, path: RepoPath) {
+        let spellings = self.written.entry(fold_key(path.as_str())).or_default();
+        if !spellings.contains(&path) {
+            spellings.push(path);
+        }
+    }
+
+    /// The fold keys of every path the write touches; only locks with one of these can block it.
+    pub fn fold_keys(&self) -> impl Iterator<Item = &str> {
+        self.written.keys().map(String::as_str)
+    }
+
+    /// Whether another writer's live lock on `locked` stops the write. A lock covers every spelling of its path: it
+    /// blocks them when it is enforced, and any lock blocks an exclusive write.
+    pub fn blocked_by(&self, locked: &RepoPath) -> bool {
+        if self.lock_checked.binary_search(locked).is_ok() {
+            return true;
+        }
+        let key = fold_key(locked.as_str());
+        let Some(spellings) = self.written.get(&key) else {
+            return false;
+        };
+        spellings.iter().any(|p| p != locked)
+            && (spellings
+                .iter()
+                .any(|p| self.lock_checked.binary_search(p).is_ok())
+                || self
+                    .rules
+                    .iter()
+                    .any(|r| r.mode_for(locked) == Mode::Exclusive))
     }
 
     /// A guard that checks nothing, for tests that drive a store directly.

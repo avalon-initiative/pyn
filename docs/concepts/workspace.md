@@ -267,6 +267,11 @@ Names are compared case-insensitively and after the folding that macOS and Windo
 names such as `git~1`, trailing dots and spaces). On Windows, device names such as `con` and the characters `: < > " | ? *` are refused
 too. The same check applies in a git repository.
 
+A command also refuses, before changing anything, a set holding two paths that would be one file on its disk, and names
+both: Unicode composed and decomposed forms on every disk, and names that differ only by case on a disk that ignores case.
+A workspace finds that out once with a probe file and keeps the answer in `.pyn/local_only/state/`; a git repository uses
+`core.ignorecase`. On a case-sensitive disk both case variants are written.
+
 A workspace never writes through a symbolic link. A command stops when a folder above a path is a link or a file, and a file
 that is a link where a new version arrives is replaced rather than followed. A downloaded symbolic link whose target is
 absolute, or climbs above the workspace root, is refused. In a git repository links are made as git makes them, but nothing is written through a link that is already there.

@@ -44,6 +44,10 @@ written. No permission writes over a lock: an account with the `force_unlock` pe
 counts on both sides: renaming a file into an exclusive folder needs the lock on the new path, and renaming one out of it
 needs the lock on the old path.
 
+**Spellings.** A write may not add a path that is another spelling of one the branch has: different only in the case of
+the extension or in Unicode form (`409 path_collision`). A lock covers every case and Unicode spelling of its path. See
+[paths that name one file](pyn-toml.md#paths-that-name-one-file).
+
 **Paths.** A write may not bring a path onto a branch that a client could not write into a work tree on every platform:
 under `.pyn/` only `.pyn/pyn.toml` and `.pyn/ignore`, spelled exactly so (only the `.pyn` component is compared
 ignoring case, so `.PYN/x` and `.pyn/PYN.toml` are refused too), no `.git` or `git~N` component, no Windows

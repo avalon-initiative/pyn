@@ -192,6 +192,7 @@ impl RepoService {
         let mut arrivals = Vec::new();
         let mut commits = Vec::with_capacity(records.len());
         let mut present = Vec::new();
+        let mut removed = Vec::new();
         let mut exclusive = Vec::new();
         let mut previous: Option<Commit> = None;
         let mut total_changes = 0usize;
@@ -252,7 +253,9 @@ impl RepoService {
                 changes = out.news;
                 adopted = out.adopted;
                 for rev in &adopted {
-                    if !rev.deleted {
+                    if rev.deleted {
+                        removed.push(rev.path.clone());
+                    } else {
                         present.push(rev.path.clone());
                     }
                     if rules.mode_for(&rev.path) == Mode::Exclusive {
@@ -308,7 +311,9 @@ impl RepoService {
                 rules = Arc::new(new);
             }
             for item in &items {
-                if !item.deleted {
+                if item.deleted {
+                    removed.push(item.path.clone());
+                } else {
                     present.push(item.path.clone());
                 }
                 if item.mode == Mode::Exclusive {
@@ -352,6 +357,7 @@ impl RepoService {
                     branch,
                     stamp: Some(stamp),
                     present,
+                    removed,
                     exclusive,
                     pull: None,
                 },

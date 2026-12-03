@@ -785,6 +785,7 @@ impl RepoService {
                         branch: DEFAULT_BRANCH,
                         stamp: None,
                         present: Vec::new(),
+                        removed: Vec::new(),
                         exclusive: Vec::new(),
                         pull: None,
                     },
@@ -1311,6 +1312,7 @@ impl RepoService {
                     branch,
                     stamp: Some(stamp),
                     present: vec![path.clone()],
+                    removed: Vec::new(),
                     exclusive: exclusive_of([(path, mode)]),
                     pull: None,
                 },
@@ -1576,6 +1578,11 @@ impl RepoService {
                     present: items
                         .iter()
                         .filter(|i| !i.revision.deleted)
+                        .map(|i| i.revision.path.clone())
+                        .collect(),
+                    removed: items
+                        .iter()
+                        .filter(|i| i.revision.deleted)
                         .map(|i| i.revision.path.clone())
                         .collect(),
                     exclusive: exclusive_of(

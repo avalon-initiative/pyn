@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use globset::{GlobBuilder, GlobMatcher};
+use pyn_object::path_key;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{PynError, Result};
@@ -158,9 +159,13 @@ pub struct Rules {
     max_lease_hours: Option<u32>,
     exclusive_read_only: Option<bool>,
     exact: HashMap<String, (Mode, usize)>,
-    /// Folder entries stored with a trailing `/`.
+    /// Exact entries by `path_key`, `exclusive` winning.
+    exact_keys: HashMap<String, (Mode, usize)>,
+    /// Folder entries stored NFC with a trailing `/`.
     dirs: Vec<(String, Mode, usize)>,
     globs: Vec<(GlobMatcher, Mode, usize)>,
+    /// The globs again with their extension folded, matched against a path's `path_key`.
+    key_globs: Vec<GlobMatcher>,
     /// Every entry as written, exclusive list first; the `usize` in the maps above indexes it.
     entries: Vec<RuleEntry>,
 }
@@ -220,8 +225,10 @@ impl Rules {
             max_lease_hours: None,
             exclusive_read_only: None,
             exact: HashMap::new(),
+            exact_keys: HashMap::new(),
             dirs: Vec::new(),
             globs: Vec::new(),
+            key_globs: Vec::new(),
             entries: Vec::new(),
         }
     }
@@ -278,20 +285,29 @@ impl Rules {
                     return Ok(());
                 }
                 self.exact.insert(p.to_string(), (mode, index));
+                let by_key = self.exact_keys.entry(path_key(p)).or_insert((mode, index));
+                if mode == Mode::Exclusive {
+                    *by_key = (mode, index);
+                }
             }
             Entry::Dir(d) => {
-                if let Some((_, prev, _)) = self.dirs.iter().find(|(x, ..)| x == d) {
+                let d = path_key(d);
+                if let Some((_, prev, _)) = self.dirs.iter().find(|(x, ..)| *x == d) {
                     dup(*prev).map_or(Ok(()), Err)?;
                     return Ok(());
                 }
-                self.dirs.push((d.to_string(), mode, index));
+                self.dirs.push((d, mode, index));
             }
             Entry::Glob(g) => {
-                let glob = GlobBuilder::new(g)
-                    .literal_separator(true)
-                    .build()
-                    .map_err(|e| PynError::InvalidRules(format!("{raw:?}: {e}")))?;
-                self.globs.push((glob.compile_matcher(), mode, index));
+                let compile = |g: &str| {
+                    GlobBuilder::new(g)
+                        .literal_separator(true)
+                        .build()
+                        .map(|glob| glob.compile_matcher())
+                        .map_err(|e| PynError::InvalidRules(format!("{raw:?}: {e}")))
+                };
+                self.globs.push((compile(g)?, mode, index));
+                self.key_globs.push(compile(&path_key(g))?);
             }
         }
         self.entries.push(RuleEntry {
@@ -355,12 +371,13 @@ impl Rules {
                 rule: Some(index),
             })
         };
-        if let Some((mode, index)) = self.exact.get(p) {
+        let key = path_key(p);
+        if let Some((mode, index)) = self.exact.get(p).or_else(|| self.exact_keys.get(&key)) {
             return hit(*mode, *index);
         }
         let mut glob_hit = None;
-        for (matcher, mode, index) in &self.globs {
-            if matcher.is_match(p) {
+        for ((matcher, mode, index), by_key) in self.globs.iter().zip(&self.key_globs) {
+            if matcher.is_match(p) || by_key.is_match(&key) {
                 if *mode == Mode::Exclusive {
                     return hit(*mode, *index);
                 }
@@ -373,7 +390,7 @@ impl Rules {
         // `dirs` is sorted deepest-first.
         self.dirs
             .iter()
-            .find(|(d, ..)| p.starts_with(d.as_str()))
+            .find(|(d, ..)| key.starts_with(d.as_str()))
             .and_then(|(_, mode, index)| hit(*mode, *index))
     }
 }

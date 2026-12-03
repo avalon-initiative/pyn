@@ -250,14 +250,15 @@ impl RepoService {
 
     /// The live locks on paths the diff changes (a lock on a path the pull request does not touch is not listed).
     async fn locks_on_changes(&self, diff: &Diff) -> Result<Vec<Lock>> {
-        let paths: BTreeSet<&RepoPath> = diff
+        let keys: BTreeSet<String> = diff
             .files
             .iter()
             .flat_map(|f| std::iter::once(&f.path).chain(f.old_path.as_ref()))
+            .map(|p| pyn_object::fold_key(p.as_str()))
             .collect();
         let mut held = Vec::new();
         for lock in self.locks().await? {
-            if paths.contains(&lock.path) {
+            if keys.contains(&pyn_object::fold_key(lock.path.as_str())) {
                 held.push(lock);
                 continue;
             }

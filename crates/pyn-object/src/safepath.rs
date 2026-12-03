@@ -4,6 +4,11 @@
 
 use std::fmt;
 
+use std::collections::HashMap;
+
+use unicode_normalization::UnicodeNormalization as _;
+
+use crate::fold::fold_key;
 use crate::name::{fold_name, names_dir};
 
 /// Most `/`-separated components a path may have.
@@ -78,6 +83,52 @@ impl fmt::Display for UnsafePath {
 }
 
 impl std::error::Error for UnsafePath {}
+
+/// Two paths of one set that would be one file in the work tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Collision {
+    pub first: String,
+    pub second: String,
+}
+
+impl fmt::Display for Collision {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "refusing paths {:?} and {:?}: they would be one file on this disk",
+            self.first, self.second
+        )
+    }
+}
+
+impl std::error::Error for Collision {}
+
+/// Names both paths of the first colliding pair: normalization variants always, case variants when the disk ignores case.
+pub fn check_collisions<'a>(
+    paths: impl IntoIterator<Item = &'a [u8]>,
+    case_insensitive: bool,
+) -> Result<(), Collision> {
+    let mut seen: HashMap<String, &[u8]> = HashMap::new();
+    for path in paths {
+        let Ok(text) = std::str::from_utf8(path) else {
+            continue;
+        };
+        let key = if case_insensitive {
+            fold_key(text)
+        } else {
+            text.nfc().collect()
+        };
+        if let Some(other) = seen.insert(key, path)
+            && other != path
+        {
+            return Err(Collision {
+                first: String::from_utf8_lossy(other).into_owned(),
+                second: text.to_string(),
+            });
+        }
+    }
+    Ok(())
+}
 
 /// Checks `path` (`/`-separated, from the work tree root) with this platform's rules.
 pub fn check_path(path: &[u8]) -> Result<(), UnsafePath> {
@@ -362,6 +413,22 @@ mod tests {
         let err = check_paths([&b"a"[..], b"x/.git/y", b"../z"]).unwrap_err();
         assert_eq!(err.path, "x/.git/y");
         assert!(err.to_string().contains("x/.git/y"));
+    }
+
+    #[test]
+    fn colliding_pairs_are_named() {
+        let case: [&[u8]; 3] = [b"a/Arena.png", b"b", b"a/arena.png"];
+        assert!(check_collisions(case, false).is_ok());
+        let err = check_collisions(case, true).unwrap_err();
+        assert_eq!(
+            (err.first.as_str(), err.second.as_str()),
+            ("a/Arena.png", "a/arena.png")
+        );
+        let forms = ["\u{e8}".as_bytes(), "e\u{300}".as_bytes()];
+        for insensitive in [false, true] {
+            assert!(check_collisions(forms, insensitive).is_err());
+            assert!(check_collisions([&b"x"[..], b"x"], insensitive).is_ok());
+        }
     }
 
     #[test]

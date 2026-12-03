@@ -888,6 +888,7 @@ pub(crate) fn plan(
         .chain(wanted.keys().copied())
         .collect();
     ws.check_paths(&paths)?;
+    ws.check_collisions(wanted.keys().copied())?;
     let (mut steps, mut conflicts) = (BTreeMap::new(), Vec::new());
     for path in paths {
         let (known, want) = (state.get(path), wanted.get(path).copied());
@@ -1099,6 +1100,7 @@ fn restore_paths(
         }
     }
     ws.check_paths(&chosen)?;
+    ws.check_collisions(chosen.iter().chain(state.keys()))?;
     let locks = api.list_locks()?;
     let me = backend.whoami()?;
     let mut targets = Vec::new();

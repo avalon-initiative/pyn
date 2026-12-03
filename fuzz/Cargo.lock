@@ -170,6 +170,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
+name = "caseless"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b6fd507454086c8edfd769ca6ada439193cdb209c7681712ef6275cccbfe5d8"
+dependencies = [
+ "unicode-normalization",
+]
+
+[[package]]
 name = "cc"
 version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1000,11 +1009,11 @@ dependencies = [
 
 [[package]]
 name = "pyn-chunk"
-version = "0.3.1"
+version = "0.3.2"
 
 [[package]]
 name = "pyn-core"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -1036,7 +1045,7 @@ dependencies = [
 
 [[package]]
 name = "pyn-diff"
-version = "0.3.1"
+version = "0.3.2"
 
 [[package]]
 name = "pyn-fuzz"
@@ -1055,7 +1064,7 @@ dependencies = [
 
 [[package]]
 name = "pyn-git"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -1067,11 +1076,11 @@ dependencies = [
 
 [[package]]
 name = "pyn-gitattr"
-version = "0.3.1"
+version = "0.3.2"
 
 [[package]]
 name = "pyn-gitwork"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "pyn-git",
  "pyn-gitattr",
@@ -1082,7 +1091,7 @@ dependencies = [
 
 [[package]]
 name = "pyn-hash"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "hex",
  "sha2 0.11.3",
@@ -1090,24 +1099,26 @@ dependencies = [
 
 [[package]]
 name = "pyn-merge"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "pyn-diff",
 ]
 
 [[package]]
 name = "pyn-object"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
+ "caseless",
  "hex",
  "sha1-checked",
  "sha2 0.11.3",
  "thiserror",
+ "unicode-normalization",
 ]
 
 [[package]]
 name = "pyn-pack"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "pyn-object",
  "sha2 0.11.3",
@@ -1117,7 +1128,7 @@ dependencies = [
 
 [[package]]
 name = "pyn-webauthn"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "base64",
  "ciborium",
