@@ -6071,7 +6071,7 @@
         ],
         "responses": {
           "302": {
-            "description": "to the web app: the return_to path (or /) with the session cookie set, or /sign-in?error=<code> on failure"
+            "description": "to the web app: the return_to path (or /) with the session cookie set, or /login?error=<code> on failure"
           }
         },
         "x-pyn-reach": "open"

@@ -149,7 +149,7 @@ pub(crate) struct CallbackQuery {
     ),
     responses((
         status = 302,
-        description = "to the web app: the return_to path (or /) with the session cookie set, or /sign-in?error=<code> on failure",
+        description = "to the web app: the return_to path (or /) with the session cookie set, or /login?error=<code> on failure",
     )))]
 pub(crate) async fn callback(
     State(s): State<AppState>,
@@ -192,7 +192,7 @@ pub(crate) async fn callback(
         Ok(ExternalSignIn::Linked { return_to, .. }) => {
             redirect(&format!("{web}{}", return_to.as_deref().unwrap_or("/")))
         }
-        Err(e) => redirect(&format!("{web}/sign-in?error={}", e.code())),
+        Err(e) => redirect(&format!("{web}/login?error={}", e.code())),
     };
     res.headers_mut()
         .append(SET_COOKIE, binding_cookie("", 0, secure));
