@@ -152,7 +152,7 @@ pub fn run(api: &Api, cmd: WebhookCommand) -> Result<()> {
                 },
             };
             let w: api::Webhook = api
-                .send(
+                .send_sensitive(
                     api.request(Method::PATCH, &format!("/v1/admin/webhooks/{id}"))
                         .json(&body),
                 )?
@@ -165,7 +165,9 @@ pub fn run(api: &Api, cmd: WebhookCommand) -> Result<()> {
         }
         WebhookCommand::Rotate { id } => {
             let made: api::RotatedWebhookSecret = api
-                .send(api.request(Method::POST, &format!("/v1/admin/webhooks/{id}/secrets")))?
+                .send_sensitive(
+                    api.request(Method::POST, &format!("/v1/admin/webhooks/{id}/secrets")),
+                )?
                 .json()?;
             println!("{}", made.secret);
             eprintln!(
@@ -178,7 +180,7 @@ pub fn run(api: &Api, cmd: WebhookCommand) -> Result<()> {
             if secret_id <= 0 {
                 bail!("secret id must be positive");
             }
-            api.send(api.request(
+            api.send_sensitive(api.request(
                 Method::DELETE,
                 &format!("/v1/admin/webhooks/{id}/secrets/{secret_id}"),
             ))?;

@@ -80,13 +80,13 @@ factor and is not challenged, and neither are tokens or SSH keys: they are crede
 changing the password or the factors (adding, removing, new recovery codes), creating or revoking a token, adding or removing
 an SSH key, scheduling the account's deletion, linking or unlinking a provider identity, adding an email address or changing the
 primary one, and, for administrators, granting or revoking administrator, creating or revoking a service credential, starting
-an access session, creating a server invitation and creating a webhook. Linking is checked when it starts and again when the
+an access session, creating a server invitation, creating a webhook, changing its URL or event types and adding or retiring its secrets. Linking is checked when it starts and again when the
 provider sends the browser back (`/sign-in?error=fresh_check_required` if the window has closed). A linked identity signs in
 without a second factor, so the account gets an `identity_linked` notice and a message at its primary address. `POST
 /v1/me/two-factor/verify {code}` takes an app code or a recovery code and keeps those actions open for 15 minutes on the
 credential that sent it, a session or a sign-in token (the window belongs to that credential, not to the account), and answers
 `{fresh_until}`. A sign-in that passed the second factor starts with the window open. Without it the action answers `403
-fresh_check_required` and changes nothing. The CLI handles that answer for `pyn token create` and `revoke`, `pyn key add` and `remove`, `pyn password`, `pyn account delete`, `pyn account email add` and `primary`, `pyn admin webhook create`, `pyn admin grant` and `revoke`, and the administrator's invitation, service credential and access session commands: it asks for a code (one line of standard input), calls `verify` and repeats the command once. An account with no factor is never asked. A fine-grained token is not challenged
+fresh_check_required` and changes nothing. The CLI handles that answer for `pyn token create` and `revoke`, `pyn key add` and `remove`, `pyn password`, `pyn account delete`, `pyn account email add` and `primary`, `pyn admin webhook create`, `update`, `rotate` and `retire`, `pyn admin grant` and `revoke`, and the administrator's invitation, service credential and access session commands: it asks for a code (one line of standard input), calls `verify` and repeats the command once. An account with no factor is never asked. A fine-grained token is not challenged
 (decision #1097 leaves automation alone), but it can only be created by a credential that passed the check, and it never
 reaches the factor routes, which are [full-scope](tokens.md#full-scope-credentials) only like the password.
 

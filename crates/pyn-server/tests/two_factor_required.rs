@@ -643,6 +643,18 @@ async fn actions_that_grant_lasting_access_need_a_fresh_second_factor() {
             Some(json!({"name": "hook", "url": "https://hooks.example/in", "event_types": []})),
         ),
         (
+            "PATCH",
+            "/v1/admin/webhooks/1",
+            Some(json!({"url": "https://elsewhere.example/in"})),
+        ),
+        (
+            "PATCH",
+            "/v1/admin/webhooks/1",
+            Some(json!({"event_types": []})),
+        ),
+        ("POST", "/v1/admin/webhooks/1/secrets", None),
+        ("DELETE", "/v1/admin/webhooks/1/secrets/1", None),
+        (
             "POST",
             "/v1/me/emails",
             Some(json!({"address": "root@corp.example"})),
@@ -655,6 +667,15 @@ async fn actions_that_grant_lasting_access_need_a_fresh_second_factor() {
         assert_eq!(status(&r), 403, "{method} {uri}: {text}");
         assert_eq!(code_of(&r), "fresh_check_required", "{method} {uri}");
     }
+    let rename = s
+        .call(
+            &root,
+            "PATCH",
+            "/v1/admin/webhooks/1",
+            Some(json!({"name": "renamed", "enabled": false})),
+        )
+        .await;
+    assert_eq!(code_of(&rename), "webhook_not_found");
     s.clock.advance(Duration::seconds(30));
     let r = s
         .call(
