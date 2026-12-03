@@ -23,6 +23,16 @@ Every `uses:` in the workflows, including the org's reusable workflows, is pinne
 
 The `deny` job runs `cargo deny check` against [`deny.toml`](https://github.com/avalon-initiative/pyn/blob/main/deny.toml) on every pull request and in the weekly scheduled run, so a new RustSec advisory fails CI without a code change. It checks advisories (a failing check), licenses (an allow-list compatible with Apache-2.0 distribution), duplicate crate versions (a warning) and sources (crates.io only). Every ignored advisory carries a reason, an issue and a review date.
 
+## Dev images
+
+[`dev-image.yml`](https://github.com/avalon-initiative/pyn/blob/main/.github/workflows/dev-image.yml) publishes a server image for trying a change before it is released: `ghcr.io/avalon-initiative/pyn-core:<contributor>-dev-<hash>` (linux/amd64 only), for example `ann-dev-a1b2c3d`. The contributor is the pull request's author, or whoever started the run, in lowercase; the hash is the first 7 characters of the commit built.
+
+It runs when a pull request into `main` is opened from a branch of this repository, and by hand on any branch (Actions, "Dev image", "Run workflow", or `gh workflow run dev-image.yml --ref <branch>`). Later pushes build nothing, so start it by hand for a newer commit. Pull requests from forks never publish. A commit already published under the same tag is not rebuilt.
+
+Each contributor keeps at most two dev images; older ones are deleted after a build. Closing a pull request, merged or not, deletes the images built from its branch. Only package versions whose every tag is a dev tag are ever deleted, so release images, `latest` and untagged versions are untouched. A dev image never moves `latest` or a version tag, and carries no provenance attestation. The naming and deletion rules are in [`scripts/dev_image.py`](https://github.com/avalon-initiative/pyn/blob/main/scripts/dev_image.py) (`make dev-image-test`).
+
+Nothing is deployed. The run summary names the image; deploying it means updating the versions file in the release repository.
+
 ## Moving the pin
 
 1. Change `version` (the `default`) in `.github/actions/setup-git/action.yml`. It is the only place the version is written.
