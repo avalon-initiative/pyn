@@ -21,7 +21,7 @@ use pyn_core::{
     RegistrationMode, RenameOutcome, RepoAccess, RepoId, RepoPolicy, Result, Role, RoleDefinitions,
     ServerInvitation, ServerSettings, ServiceCredentialRecord, ServiceScope, SessionRecord,
     SignupStage, SshKeyRecord, SubjectKind, TeamId, TeamRecord, TokenId, TokenRecord,
-    TokenResource, UserId, VerificationRecord, WatchLevel,
+    TokenResource, UserId, VerificationRecord, WatchLevel, WebhookSecret,
 };
 use pyn_core::{Notification, OutboxEvent, ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove};
 use sqlx::postgres::PgRow;
@@ -3607,6 +3607,18 @@ impl AccessStore for PgMetadataStore {
 
     async fn clear_two_factor(&self, user: &UserId) -> Result<usize> {
         self.clear_two_factor_rows(user).await
+    }
+
+    async fn reseal_all(
+        &self,
+        seed: &(dyn for<'a> Fn(&'a FactorRecord) -> Result<NewSecret> + Send + Sync),
+        secret: &(dyn for<'a> Fn(&'a WebhookSecret) -> Result<Option<NewSecret>> + Send + Sync),
+    ) -> Result<(u64, u64)> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let seeds = crate::two_factor::reseal_seeds_in(&mut tx, seed).await?;
+        let secrets = crate::webhook::reseal_secrets_in(&mut tx, secret).await?;
+        tx.commit().await.map_err(db)?;
+        Ok((seeds, secrets))
     }
 
     async fn reseal_factor_seeds(

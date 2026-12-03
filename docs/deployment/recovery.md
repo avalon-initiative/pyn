@@ -62,8 +62,10 @@ sed -i "s/^PYN_SECRET_KEY=.*/PYN_SECRET_KEY=$new/" .env && docker compose up --d
 ```
 
 Store the new key in your secret store as well. The command
-re-encrypts every stored webhook secret and two-factor seed, retired ones and plaintext ones included, (the seeds first, then the webhook secrets, each kind in one database transaction): either all of a kind are
-rewritten or, if any cannot be decrypted with the current key, none, and it says so; a wrong current key therefore changes nothing. Run it once; afterwards the old key no
+re-encrypts every stored webhook secret and two-factor seed, retired ones and plaintext ones included, in one database
+transaction: either all are rewritten or, if any seed or active webhook secret cannot be decrypted with the current key,
+none, and it says so; a wrong current key therefore changes nothing. A retired webhook secret that cannot be decrypted (one
+sealed under a key you lost) is left as it is, and the command says how many. Run it once; afterwards the old key no
 longer opens anything.
 
 ### Lost database password
