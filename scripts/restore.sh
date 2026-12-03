@@ -98,3 +98,4 @@ db dropdb --username pyn --if-exists --force pyn_previous ||
 volume 'rm -rf /data/.pyn-previous /data/.pyn-moved' ||
 	echo "warning: remove /data/.pyn-previous and /data/.pyn-moved before the next restore" >&2
 echo "restored from $src"
+echo "the restored server delivers pending webhooks unless PYN_WEBHOOK_WORKER=false, and access revoked since the dump works again" >&2

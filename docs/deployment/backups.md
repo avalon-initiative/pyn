@@ -37,7 +37,7 @@ the other order could leave a revision without its content.
 
 Schedule it (for example a daily cron entry or systemd timer), copy the backup directory off the host, and keep
 `PYN_SECRET_KEY` and the `.env` file in a password manager or secret store, never next to the dump. A backup that has not been restored is not
-a backup: restore into a throwaway deployment now and then.
+a backup: restore into a throwaway deployment now and then, as a [restore drill](#restore-drills).
 
 ### Permissions and encryption
 
@@ -75,6 +75,31 @@ a repository to check history integrity ([integrity](../concepts/integrity.md)).
 The scripts target the Compose deployment; for another setup the same two parts apply: `pg_dump --format custom` of the
 database and an archive of `PYN_DATA_DIR`, dump first. A deployment whose content is in a bucket has scripts of its own,
 below.
+
+### What a restored server does
+
+A restored server is the server as it was when the dump was taken, and it acts on that the moment it starts.
+
+- **Webhooks are sent again.** Deliveries pending in the dump go to the real receivers, validly signed, and so do new
+  events: [`PYN_WEBHOOK_WORKER`](../configuration.md) defaults to on. Set `PYN_WEBHOOK_WORKER=false` before a restore
+  whose server must not deliver.
+- **Revoked access returns.** Tokens, sessions and SSH keys removed after the dump work again, accounts disabled or
+  deleted since are active, and so are earlier passwords, roles and memberships. Nothing ends them at restore time
+  ([issue 1552](https://github.com/avalon-initiative/pyn/issues/1552) covers ending every session and token at once).
+  Before opening the restored server to users, repeat every revocation, disable and deletion made since the dump.
+
+### Restore drills
+
+Run a drill on a copy that cannot be mistaken for production, with its own `.env`:
+
+- set `PYN_WEBHOOK_WORKER=false`, and remove the SMTP settings so it sends no mail;
+- keep it unreachable for users, since revoked credentials work on it;
+- for a Compose drill, use another host, or another project name (`COMPOSE_PROJECT_NAME`) and ports: `restore.sh`
+  replaces whatever deployment its Compose file and project name point at;
+- for a bucket deployment, point `PYN_DATABASE_URL` at a throwaway database and `PYN_S3_*` at a throwaway bucket or
+  prefix, never at the live ones.
+
+Afterwards remove the drill's database and objects: they are a full copy of the data.
 
 ### A deployment on a bucket
 
@@ -153,7 +178,7 @@ without their content. With `--replace` it adds to the store, overwriting nothin
 schema to `pyn_before_restore` before loading the dump: it is dropped only after the check passes, and renamed back if
 loading or checking fails. Into an empty database a failed check leaves the loaded rows in place. Then start the server and run `pyn verify` on each repository
 ([integrity](../concepts/integrity.md)): `check-objects` proves the content is there, `pyn verify` that the history is intact. A
-restore drill is the same run into a throwaway database and bucket.
+[restore drill](#restore-drills) is the same run into a throwaway database and bucket.
 
 ### An interrupted restore
 

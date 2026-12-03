@@ -78,7 +78,10 @@ chmod +x scripts/backup.sh scripts/restore.sh
 
    `pyn verify` prints nothing for intact history, and with `-v` ends `... : ok`; a break is printed as a row and exits 1.
 
-4. Restore into a throwaway deployment now and then: a backup that has not been restored is not yet a backup.
+4. Restore into a throwaway deployment now and then: a backup that has not been restored is not yet a backup. Give that
+   deployment its own `.env` with `PYN_WEBHOOK_WORKER=false`: a restored server otherwise sends pending webhooks to the
+   real receivers, and credentials revoked since the dump work on it again
+   ([restore drills](../deployment/backups.md#restore-drills)).
 
 A native (systemd) install has no Compose services for the scripts to use; the same two parts apply by hand:
 `pg_dump --format custom` of the database, then an archive of `PYN_DATA_DIR`, in that order.
