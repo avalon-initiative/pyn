@@ -4057,6 +4057,8 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; assembling_needs_chunks_the_repository_uploaded);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; unreferenced_uploads_are_capped_per_repository);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_lfs_object_is_recorded_once_and_read_back_by_its_oid);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_upload_in_flight_during_deletion_leaves_nothing_behind);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deleted_repository_takes_no_new_records);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; lfs_objects_belong_to_the_repository_that_uploaded_them);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_lfs_upload_that_does_not_hash_to_its_oid_is_refused_and_kept_nowhere);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_lfs_upload_of_another_length_than_declared_is_refused);
@@ -10793,6 +10795,7 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; the_server_requirement_is_stored_with_the_settings);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; an_organization_requirement_is_its_own_and_reaches_only_its_members);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; notices_are_listed_oldest_first_dismissed_once_and_follow_the_account);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; disabling_or_purging_an_account_revokes_the_invitations_it_created);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_rename_keeps_the_factors_and_a_purge_removes_them);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; added_addresses_are_unique_pending_until_verified_and_the_primary_must_be_verified);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; removing_an_address_promotes_a_verified_one_and_can_keep_the_last);

@@ -62,6 +62,7 @@ impl PgMetadataStore {
         max_open: usize,
     ) -> Result<TusSession> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        crate::hold_repo(&mut tx, &new.repo).await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
             .bind(format!("tus:{}", new.owner.as_str()))
             .execute(&mut *tx)

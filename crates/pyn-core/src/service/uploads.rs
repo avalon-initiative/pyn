@@ -102,10 +102,23 @@ impl RepoService {
         }
         let id = self.objects.assemble(chunks, max).await?;
         let size = self.stored_size(&id).await?;
-        self.meta
+        let recorded = self
+            .meta
             .record_assembled(&self.repo, &id, size, chunks, self.unreferenced_cap)
-            .await?;
-        Ok(id)
+            .await;
+        // A deletion may have swept the repository's objects before this one was written.
+        if matches!(recorded, Err(PynError::RepoNotFound(_))) {
+            let created = vec![id];
+            remove_unrecorded(
+                &self.meta,
+                &self.repo,
+                Area::Content,
+                &self.objects,
+                created,
+            )
+            .await;
+        }
+        recorded.map(|()| id)
     }
 
     /// Stores `bytes` as a blob and records it for this repository.
