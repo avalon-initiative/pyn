@@ -1,10 +1,10 @@
 name: Dev image
 
-# Publishes pyn-core:<contributor>-dev-<short hash> when a pull request to main is opened and on demand, and removes a
-# branch's dev images when its pull request closes. Fork pull requests are skipped. Nothing is deployed. See docs/ci.md.
+# Publishes pyn-core:<contributor>-dev-<short hash> when a pull request to main is opened and on demand, replacing the
+# contributor's older dev images, keeping two. Fork pull requests are skipped. Nothing is deployed. See docs/ci.md.
 on:
   pull_request:
-    types: [opened, closed]
+    types: [opened]
     branches: [main]
   workflow_dispatch:
 
@@ -13,10 +13,10 @@ permissions: {}
 env:
   IMAGE: ghcr.io/avalon-initiative/pyn-core
 
-# One group per branch: closing a pull request cancels a build still running for it.
+# One group per contributor: builds on two branches never prune each other's image mid-run.
 concurrency:
-  group: dev-image-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
-  cancel-in-progress: ${{ github.event.action == 'closed' }}
+  group: dev-image-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.user.login || github.actor }}
+  cancel-in-progress: false
 
 jobs:
   publish:
@@ -38,7 +38,6 @@ jobs:
         id: meta
         env:
           LOGIN: ${{ github.event.pull_request.user.login || github.actor }}
-          BRANCH: ${{ github.head_ref || github.ref_name }}
         run: |
           sha=$(git rev-parse HEAD)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
@@ -74,12 +73,11 @@ jobs:
           sbom: false
           push: true
           tags: ${{ env.IMAGE }}:${{ steps.meta.outputs.tag }}
-          labels: dev.pyn.branch=${{ steps.meta.outputs.branch }}
           build-args: |
             VERSION=${{ steps.meta.outputs.tag }}
             REVISION=${{ steps.meta.outputs.sha }}
 
-      - name: Keep two dev images per contributor
+      - name: Keep the newest two dev images per contributor
         env:
           GH_TOKEN: ${{ github.token }}
           LOGIN: ${{ github.event.pull_request.user.login || github.actor }}
@@ -95,31 +93,3 @@ jobs:
             echo
             echo "Nothing was deployed. To deploy it, update the versions file in the release repository."
           } >> "$GITHUB_STEP_SUMMARY"
-
-  cleanup:
-    if: ${{ github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          persist-credentials: false
-
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Remove the branch's dev images
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BRANCH: ${{ github.event.pull_request.head.ref }}
-        run: python3 scripts/dev_image.py remove-branch
