@@ -54,6 +54,7 @@ pub(crate) async fn get_server_requirement(
 
 #[utoipa::path(put, path = "/v1/admin/two-factor", request_body = api::SetTwoFactorRequest, responses(
     (status = 200, body = api::TwoFactorSetting, description = "the requirement now in force; the same one again changes nothing"),
+    (status = 501, body = api::ErrorBody, description = "secret_key_required: it cannot be turned on while the server has no PYN_SECRET_KEY"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: a grace period over 90 days"),
     (status = 403, body = api::ErrorBody, description = "server_admin_required, or fresh_check_required"),
 ))]
@@ -116,6 +117,7 @@ pub(crate) async fn get_org_requirement(
     params(("org" = String, Path, description = "the organization's name")),
     request_body = api::SetTwoFactorRequest, responses(
     (status = 200, body = api::TwoFactorSetting, description = "the requirement now in force; the same one again changes nothing"),
+    (status = 501, body = api::ErrorBody, description = "secret_key_required: it cannot be turned on while the server has no PYN_SECRET_KEY"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: a grace period over 90 days"),
     (status = 403, body = api::ErrorBody, description = "not_org_owner, a token without the organization grant, or fresh_check_required"),
     (status = 404, body = api::ErrorBody, description = "org_not_found"),

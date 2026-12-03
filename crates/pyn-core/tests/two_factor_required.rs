@@ -579,3 +579,63 @@ async fn a_reset_needs_a_server_administrator_a_fresh_check_and_a_non_administra
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn a_requirement_is_not_turned_on_without_a_server_key() {
+    let w = world(None);
+    let root = admin(&w).await;
+    signup(&w, "olga").await;
+    org_with_owner(&w, "acme", "olga").await;
+
+    is(
+        w.access.set_server_two_factor(&root, true, None).await,
+        "secret_key_required",
+    );
+    is(
+        w.access
+            .set_org_two_factor(&session("olga"), &user("acme"), true, None)
+            .await,
+        "secret_key_required",
+    );
+    assert!(w.access.server_two_factor().is_none());
+    assert!(
+        w.access
+            .set_server_two_factor(&root, false, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        w.access.two_factor_without_key_warning().await.unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn a_requirement_left_on_without_a_key_is_warned_about() {
+    let w = world(Some(test_key()));
+    let root = admin(&w).await;
+    signup(&w, "olga").await;
+    org_with_owner(&w, "acme", "olga").await;
+    w.access
+        .set_org_two_factor(&session("olga"), &user("acme"), true, None)
+        .await
+        .unwrap();
+    w.access
+        .set_server_two_factor(&root, true, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        w.access.two_factor_without_key_warning().await.unwrap(),
+        None
+    );
+
+    let restarted = service(&w.store, &w.clock, &w.audit, None);
+    restarted.load_setup().await.unwrap();
+    let warning = restarted
+        .two_factor_without_key_warning()
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(warning.contains("organization acme"), "{warning}");
+}

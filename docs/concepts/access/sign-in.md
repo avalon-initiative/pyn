@@ -12,7 +12,7 @@ Part of [Access](../access.md). How a person proves who they are: web sessions, 
 
 The web signs in with `POST /v1/session` (user name and password, throttled like `pyn login`). The server keeps the session
 (only a hash of its cookie value is stored) and sets an `HttpOnly`, `SameSite=Lax` cookie, `pyn_session`, that page scripts
-cannot read; it is also `Secure` when the request arrived over HTTPS (`X-Forwarded-Proto: https` from a TLS-terminating
+cannot read; it is also `Secure` when the request arrived over HTTPS (`X-Forwarded-Proto: https` from a [trusted](../../deployment/https.md#public-address-and-client-addresses-per-layout) TLS-terminating
 proxy) or when `PYN_PUBLIC_URL` (or the address recorded by setup) is `https://`. The server warns at startup when that address
 is not https and it is bound beyond loopback. A session lasts `PYN_SESSION_DAYS` (30 by default), or `PYN_SESSION_REMEMBER_DAYS` (90 by default, never shorter) when the sign-in sent `"remember": true` ("stay signed in"; `POST /v1/session` and the passkey sign-in finish take it, and absent or false keeps the usual lifetime). The lifetime is fixed when the session starts: using it never extends it, and `SessionInfo.expires_at` and the cookie's `Max-Age` both report it. A session resolves to the user's current role in the repository being
 used on every request, so a role change applies at once. `GET /v1/session` returns the signed-in user and a CSRF token
@@ -101,7 +101,8 @@ under [accounts and signing in](accounts.md#accounts-and-signing-in).
 AES-256-GCM under `PYN_SECRET_KEY` (the same key as webhook secrets, with its own context), so a copy of the database alone does
 not leak the seeds. Without the key the server starts and warns, but enrolling an authenticator app (begin and confirm) answers
 `501 secret_key_required`; passkeys, which store only public keys, can still be added. A
-[two-factor requirement](#requiring-two-factor-authentication) on such a server can only be met with a passkey. Seeds an earlier
+[two-factor requirement](#requiring-two-factor-authentication), for the server or an organization, cannot be turned on there
+(`501 secret_key_required`); one already on is reported by a warning at start, and until the key is set only a passkey can meet it. Seeds an earlier
 release stored without a key keep working. `pyn-server rotate-secret-key` re-encrypts the seeds with the webhook secrets, plaintext ones included. A seed encrypted under a key the server no longer has cannot check codes (a recovery code still
 signs in): see [Lost secret key](../../deployment/recovery.md#lost-secret-key).
 

@@ -91,6 +91,36 @@ impl AccessService {
 
     /// Requires a second factor of the organization's members, or lifts it. Owners only; setting the same
     /// requirement again changes nothing.
+    /// A start-up warning when a requirement is on but no key is set, so no authenticator app can be enrolled.
+    pub async fn two_factor_without_key_warning(&self) -> Result<Option<String>> {
+        if self.webhook_secret_key().is_some() {
+            return Ok(None);
+        }
+        let mut holders = Vec::new();
+        if self.server_two_factor().is_some() {
+            holders.push("the server".to_string());
+        }
+        let mut after: Option<UserId> = None;
+        loop {
+            let page = self.store.list_orgs(None, after.as_ref(), 200).await?;
+            let Some((last, _)) = page.last() else {
+                break;
+            };
+            after = Some(last.user.clone());
+            for (org, _) in page {
+                if self.store.org_two_factor(&org.user).await?.is_some() {
+                    holders.push(format!("organization {}", org.user));
+                }
+            }
+        }
+        Ok((!holders.is_empty()).then(|| {
+            format!(
+                "two-factor authentication is required by {} but PYN_SECRET_KEY is not set: accounts without a second factor can only meet it with a passkey and may be locked out; set the key",
+                holders.join(", ")
+            )
+        }))
+    }
+
     pub async fn set_org_two_factor(
         &self,
         actor: &Identity,
@@ -106,6 +136,9 @@ impl AccessService {
         let previous = self.store.org_two_factor(org).await?;
         if previous.is_some() == required && previous.is_none_or(|p| p.grace_days == grace) {
             return Ok(previous);
+        }
+        if required && previous.is_none() {
+            self.require_secret_key()?;
         }
         let policy = required.then(|| TwoFactorPolicy {
             since: self.clock.now(),

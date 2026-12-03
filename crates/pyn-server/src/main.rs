@@ -576,6 +576,9 @@ async fn main() -> anyhow::Result<()> {
     for warning in access.startup_warnings() {
         tracing::warn!("{warning}");
     }
+    if let Some(warning) = access.two_factor_without_key_warning().await? {
+        tracing::warn!("{warning}");
+    }
     if let Some(warning) = access.single_admin_warning().await? {
         tracing::warn!("{warning}");
     }

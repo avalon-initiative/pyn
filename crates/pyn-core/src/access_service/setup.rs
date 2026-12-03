@@ -359,6 +359,10 @@ impl AccessService {
         self.require_server_admin(actor).await?;
         let grace = crate::two_factor::validate_grace_days(grace_days)?;
         let previous = self.server_two_factor();
+        // Without a key nobody could enroll an authenticator app to meet it.
+        if required && previous.is_none() {
+            self.require_secret_key()?;
+        }
         let policy = required.then(|| TwoFactorPolicy {
             since: self.clock.now(),
             grace_days: grace,
