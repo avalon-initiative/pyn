@@ -464,6 +464,7 @@ pub async fn disabling_or_purging_an_account_revokes_the_invitations_it_created(
         let id = InviteId(format!("{n:012}"));
         let spent = InviteId(format!("f{n:011}"));
         add(&store, name, 0).await;
+        add(&store, &format!("guest-{name}"), 0).await;
         for invite in [&id, &spent] {
             store
                 .create_server_invitation(ServerInvitation {
