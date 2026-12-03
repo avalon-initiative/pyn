@@ -28,8 +28,14 @@ echo "$tool \$*" >>"\$LOG"
 [ "\${FAIL_ON:-}" != "$tool \${1:-}" ] || exit 1
 case "$tool" in
 pg_dump) echo "dump bytes" ;;
-psql) case "\$*" in *"SELECT count(*)"*) echo "\${TABLES:-0}" ;; esac ;;
-pg_restore) cat >/dev/null ;;
+psql) case "\$*" in
+	*pg_stat_activity*) echo "\${SESSIONS:-0}" ;;
+	*pg_namespace*) echo "\${ASIDE:-0}" ;;
+	*"SELECT count(*)"*) echo "\${TABLES:-0}" ;;
+	esac ;;
+pg_restore)
+	cat >/dev/null
+	case "\$*" in *"--file /dev/null"*) [ -z "\${BAD_DUMP:-}" ] || exit 1 ;; *) [ -z "\${BAD_LOAD:-}" ] || exit 1 ;; esac ;;
 esac
 STUB
 	chmod +x "$fake/$tool"
@@ -88,10 +94,10 @@ from=$(one_backup "$work/r")
 restore "$from"
 expect "restore: succeeds into an empty database" ok_rc
 expect "restore: objects come from the shared directory" has "$LOG" "pyn-server restore-objects --from-dir $from/../objects"
-expect "restore: objects before the database" before "$LOG" "pyn-server restore-objects" "pg_restore"
-expect "restore: the database before the check" before "$LOG" "pg_restore" "pyn-server check-objects"
+expect "restore: objects before the database" before "$LOG" "pyn-server restore-objects" "pg_restore --dbname"
+expect "restore: the database before the check" before "$LOG" "pg_restore --dbname" "pyn-server check-objects"
 expect "restore: refuses a non-empty store by default" lacks "$LOG" "--into-non-empty"
-expect "restore: leaves the schema alone" lacks "$LOG" "DROP SCHEMA"
+expect "restore: leaves the schema alone" lacks "$LOG" "ALTER SCHEMA"
 expect "restore: points at pyn verify" has "$work/out" "pyn verify"
 
 TABLES=42 restore "$from"
@@ -102,14 +108,33 @@ expect "non-empty database: writes nothing" lacks "$LOG" "restore-objects"
 TABLES=42 restore --replace "$from"
 expect "replace: succeeds" ok_rc
 expect "replace: adds to a store in use" has "$LOG" "--into-non-empty"
-expect "replace: empties the schema before the restore" before "$LOG" "DROP SCHEMA public CASCADE" "pg_restore"
+expect "replace: sets the old schema aside before the restore" before "$LOG" "ALTER SCHEMA public RENAME" "pg_restore --dbname"
+expect "replace: loads with the same flags" has "$LOG" "--no-owner --exit-on-error --single-transaction"
+expect "replace: drops the old schema only after the check" before "$LOG" "pyn-server check-objects" "DROP SCHEMA pyn_before_restore"
+
+BAD_LOAD=1 TABLES=42 restore --replace "$from"
+expect "failed load: fails" bad_rc
+expect "failed load: puts the old schema back" has "$LOG" "ALTER SCHEMA pyn_before_restore RENAME TO public"
+expect "failed load: keeps the old schema" lacks "$LOG" "DROP SCHEMA pyn_before_restore"
+FAIL_ON="pyn-server check-objects" TABLES=42 restore --replace "$from"
+expect "replace with missing objects: puts the old schema back" has "$LOG" "ALTER SCHEMA pyn_before_restore RENAME TO public"
+
+BAD_DUMP=1 restore --replace "$from"
+expect "unreadable dump: fails" bad_rc
+expect "unreadable dump: writes nothing" lacks "$LOG" "restore-objects"
+SESSIONS=3 restore --replace "$from"
+expect "server connected: refuses" bad_rc
+expect "server connected: writes nothing" lacks "$LOG" "restore-objects"
+ASIDE=1 restore --replace "$from"
+expect "interrupted restore: refuses" bad_rc
+expect "interrupted restore: writes nothing" lacks "$LOG" "restore-objects"
 
 FAIL_ON="pyn-server check-objects" restore "$from"
 expect "missing objects: the restore fails" bad_rc
 
 FAIL_ON="pyn-server restore-objects" restore "$from"
 expect "failed object restore: fails" bad_rc
-expect "failed object restore: leaves the database alone" lacks "$LOG" "pg_restore"
+expect "failed object restore: leaves the database alone" lacks "$LOG" "pg_restore --dbname"
 
 cp -r "$from" "$work/damaged"
 echo tampered >>"$work/damaged/db.dump"
@@ -131,10 +156,16 @@ expect "no argument: usage" bash -c '[ "$0" -eq 2 ]' "$rc"
 cat >"$fake/docker" <<'STUB'
 #!/bin/bash
 echo "docker $*" >>"$LOG"
+[ -z "${DOCKER_FAIL:-}" ] || case "$*" in *"$DOCKER_FAIL"*) exit 1 ;; esac
 case "$*" in
 *pg_dump*) echo "dump bytes" ;;
 *"tar --create"*) echo "tar bytes"; exit "${TAR_RC:-0}" ;;
-*pg_restore* | *"tar --extract"*) cat >>"$LOG" ;;
+*pg_restore* | *"tar --list"* | *"tar --extract"*) cat >>"$LOG" ;;
+*pg_stat_activity*) echo 0 ;;
+*"datname = 'pyn'"*) echo 1 ;;
+*"datname = 'pyn_previous'"*) [ -z "${PREVIOUS:-}" ] && ! grep -q "RENAME TO pyn_previous" "$LOG.sql" 2>/dev/null || echo 1 ;;
+*"ps --status running"*) echo abc123 ;;
+*"--dbname postgres"*) tee -a "$LOG.sql" >>"$LOG" ;;
 esac
 STUB
 cat >"$fake/gpg" <<'STUB'
@@ -149,7 +180,7 @@ STUB
 chmod +x "$fake/docker" "$fake/gpg"
 private() { [ -z "$(find "$1" -perm /077)" ]; }
 compose_backup() { : >"$LOG"; rc=0; (umask 022; COMPOSE_FILE=x "$src/scripts/backup.sh" "$@") >"$work/out" 2>"$work/err" || rc=$?; }
-compose_restore() { : >"$LOG"; rc=0; COMPOSE_FILE=x "$src/scripts/restore.sh" --yes "$@" >"$work/out" 2>"$work/err" || rc=$?; }
+compose_restore() { : >"$LOG"; : >"$LOG.sql"; rc=0; COMPOSE_FILE=x "$src/scripts/restore.sh" --yes "$@" >"$work/out" 2>"$work/err" || rc=$?; }
 
 compose_backup "$work/p1"
 expect "compose backup: succeeds" ok_rc
@@ -167,9 +198,35 @@ compose_restore "$sealed"
 expect "encrypted restore: succeeds" ok_rc
 expect "encrypted restore: feeds the opened dump" has "$LOG" "dump bytes"
 expect "encrypted restore: opens before touching the server" before "$LOG" "--decrypt" "stop server"
+expect "compose restore: loads a new database with the strict flags" has "$LOG" "--dbname pyn_restore --no-owner --exit-on-error --single-transaction"
+expect "compose restore: swaps only after the objects are extracted" before "$LOG" "tar --extract" "RENAME TO pyn_previous"
+expect "compose restore: drops the old database only after the server is up" before "$LOG" "up --detach --wait server" "--force pyn_previous"
 GPG_FAIL=1 compose_restore "$sealed"
 expect "no key: the restore fails" bad_rc
-expect "no key: nothing is dropped" lacks "$LOG" "dropdb"
+expect "no key: nothing is stopped or dropped" lacks "$LOG" "stop server"
+
+for step in "--file /dev/null" "tar --list"; do
+	DOCKER_FAIL="$step" compose_restore "$sealed"
+	expect "unreadable backup ($step): fails" bad_rc
+	expect "unreadable backup ($step): the server is left running" lacks "$LOG" "stop server"
+done
+for step in "--dbname pyn_restore" "tar --extract"; do
+	DOCKER_FAIL="$step" compose_restore "$sealed"
+	expect "failed $step: fails" bad_rc
+	expect "failed $step: nothing is swapped" lacks "$LOG" "RENAME TO"
+	expect "failed $step: the old database is not dropped" lacks "$LOG" "--force pyn_previous"
+	expect "failed $step: the server is started again" has "$LOG" "up --detach --wait server"
+done
+for step in "touch .pyn-moved" "up --detach --wait server"; do
+	DOCKER_FAIL="$step" compose_restore "$sealed"
+	expect "failed $step: fails" bad_rc
+	expect "failed $step: the database is swapped back" has "$LOG" "ALTER DATABASE pyn_previous RENAME TO pyn;"
+	expect "failed $step: the objects are moved back" has "$LOG" "find .pyn-previous"
+	expect "failed $step: the old database is not dropped" lacks "$LOG" "--force pyn_previous"
+done
+PREVIOUS=1 compose_restore "$sealed"
+expect "interrupted compose restore: refuses" bad_rc
+expect "interrupted compose restore: stops nothing" lacks "$LOG" "stop server"
 GPG_FAIL=1 BACKUP_RECIPIENT=ops@example.org compose_backup "$work/p4"
 expect "failed encryption: fails" bad_rc
 expect "failed encryption: leaves no partial backup" test -z "$(one_backup "$work/p4")"

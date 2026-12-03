@@ -29,7 +29,8 @@ trap 'rm -rf "$out"' ERR
 # tar exits 1 when a file changed while it was read (a staging file of a running upload); that is expected.
 archive() {
 	local rc=0
-	"${compose[@]}" exec -T server tar --create --directory /data . || rc=$?
+	"${compose[@]}" exec -T server tar --create --directory /data \
+		--exclude=./.pyn-restore --exclude=./.pyn-previous --exclude=./.pyn-moved . || rc=$?
 	[ "$rc" -le 1 ]
 }
 archive | seal >"$out/objects.tar$sealed"

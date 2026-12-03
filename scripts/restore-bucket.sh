@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Restore a backup made by scripts/backup-bucket.sh: the objects into the store PYN_S3_* names, then the database
 # PYN_DATABASE_URL names, then check that the store holds every object the database names. Stop the server first.
-# Both must be empty unless --replace, which empties the database's public schema and adds to the store.
+# Both must be empty unless --replace, which adds to the store and replaces the database's public schema, keeping the
+# old one aside until the restore has passed. RESTORE_IGNORE_SESSIONS=1 skips the check for other connections.
 # Usage: scripts/restore-bucket.sh [--replace] <backup-dir>/pyn-<timestamp>   (SERVER_BIN, PSQL, PG_RESTORE)
 set -euo pipefail
 umask 077
@@ -29,7 +30,8 @@ sealed=""
 unseal() {
 	if [ -n "$sealed" ]; then gpg --batch --quiet --decrypt "$1"; else cat "$1"; fi
 }
-[ -z "$sealed" ] || unseal "$src/db.dump.gpg" >/dev/null
+# Read the dump to the end before anything changes, so a missing key or a damaged file costs nothing.
+unseal "$src/db.dump$sealed" | "${pg_restore[@]}" --file /dev/null
 read -r kind where <"$src/OBJECTS"
 case "$kind" in
 directory) from=(--from-dir "$src/$where") ;;
@@ -47,8 +49,20 @@ bucket)
 esac
 
 query=(--dbname "$PYN_DATABASE_URL" --no-psqlrc --quiet --set ON_ERROR_STOP=1)
-tables=$("${psql[@]}" "${query[@]}" --tuples-only --no-align --command \
-	"SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')")
+ask() { "${psql[@]}" "${query[@]}" --tuples-only --no-align --command "$1"; }
+
+sessions=$(ask "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND usename = current_user
+	AND pid <> pg_backend_pid() AND backend_type = 'client backend'")
+if [ "$sessions" != 0 ] && [ "${RESTORE_IGNORE_SESSIONS:-}" != 1 ]; then
+	echo "$sessions other connection(s) to the database are open; stop every copy of the server (RESTORE_IGNORE_SESSIONS=1 runs anyway)" >&2
+	exit 1
+fi
+if [ "$(ask "SELECT count(*) FROM pg_namespace WHERE nspname = 'pyn_before_restore'")" != 0 ]; then
+	echo "an earlier restore was interrupted: the schema pyn_before_restore still holds the data from before it" >&2
+	echo "see docs/deployment/backups.md, \"An interrupted restore\"; nothing was changed" >&2
+	exit 1
+fi
+tables=$(ask "SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')")
 into=()
 if [ "$replace" = 1 ]; then
 	into=(--into-non-empty)
@@ -59,9 +73,24 @@ fi
 
 # Objects before rows: an interrupted restore leaves objects nothing names, never rows without their content.
 "${server[@]}" restore-objects "${from[@]}" "${into[@]}"
+
+aside=0
+undo() {
+	[ "$aside" = 1 ] || return 0
+	echo "restore failed; putting the previous database back" >&2
+	ask 'DROP SCHEMA IF EXISTS public CASCADE; ALTER SCHEMA pyn_before_restore RENAME TO public;' ||
+		echo "could not put it back: it is the schema pyn_before_restore; see docs/deployment/backups.md" >&2
+}
+trap undo EXIT
 if [ "$replace" = 1 ]; then
-	"${psql[@]}" "${query[@]}" --command 'DROP SCHEMA public CASCADE; CREATE SCHEMA public;'
+	ask 'ALTER SCHEMA public RENAME TO pyn_before_restore; CREATE SCHEMA public;'
+	aside=1
 fi
 unseal "$src/db.dump$sealed" | "${pg_restore[@]}" --dbname "$PYN_DATABASE_URL" --no-owner --exit-on-error --single-transaction
 "${server[@]}" check-objects
+if [ "$replace" = 1 ]; then
+	aside=0
+	ask 'DROP SCHEMA pyn_before_restore CASCADE;' ||
+		echo "warning: drop the schema pyn_before_restore before the next restore" >&2
+fi
 echo "restored from $src; start the server, then run pyn verify on each repository"

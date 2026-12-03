@@ -64,8 +64,11 @@ only the database dump is encrypted: the object copy is not, so protect it with 
 scripts/restore.sh --yes /srv/pyn-backups/pyn-20260101T040000Z
 ```
 
-It verifies `SHA256SUMS`, stops the server, recreates the database from `db.dump`, empties and refills `/data` from
-`objects.tar`, and starts the server. On a new host, first create `.env` with the original `PYN_SECRET_KEY` and a new
+It verifies `SHA256SUMS` and reads the dump and the archive to the end, then stops the server, restores the dump into a
+new database `pyn_restore` and the archive into `/data/.pyn-restore`, and only when both are complete swaps them in and
+starts the server. The previous database and objects are removed once the new server is healthy; a failure at any step,
+including an unhealthy start, puts them back and starts the server again if it was running. Until then the host needs
+room for two copies of both. It refuses to run while something else is connected to the database. On a new host, first create `.env` with the original `PYN_SECRET_KEY` and a new
 `POSTGRES_PASSWORD`, run `docker compose up --detach --wait db`, then run the script. Afterwards run `pyn verify` against
 a repository to check history integrity ([integrity](../concepts/integrity.md)).
 
@@ -142,12 +145,31 @@ new `PYN_S3_PREFIX`), with `PYN_BACKUP_S3_*` set if the objects went to a backup
 scripts/restore-bucket.sh /srv/pyn-backups/pyn-20260101T040000Z
 ```
 
-It checks `SHA256SUMS`, refuses a database that holds tables or a store that holds objects (`--replace` drops and recreates
-the database's `public` schema and adds to the store, removing nothing there), copies the objects first, restores the dump
-in one transaction, and runs `pyn-server check-objects`. Objects go first so that an interrupted restore leaves objects
-nothing names rather than rows without their content. Then start the server and run `pyn verify` on each repository
+It checks `SHA256SUMS`, reads the dump to the end, refuses while another connection of the same database user is open
+(`RESTORE_IGNORE_SESSIONS=1` skips that check, for example behind a connection pooler), refuses a database that holds
+tables or a store that holds objects, copies the objects first, restores the dump in one transaction, and runs
+`pyn-server check-objects`. Objects go first so that an interrupted restore leaves objects nothing names rather than rows
+without their content. With `--replace` it adds to the store, overwriting nothing, and renames the database's `public`
+schema to `pyn_before_restore` before loading the dump: it is dropped only after the check passes, and renamed back if
+loading or checking fails. Into an empty database a failed check leaves the loaded rows in place. Then start the server and run `pyn verify` on each repository
 ([integrity](../concepts/integrity.md)): `check-objects` proves the content is there, `pyn verify` that the history is intact. A
 restore drill is the same run into a throwaway database and bucket.
+
+### An interrupted restore
+
+A restore that fails puts the previous data back by itself. One that is killed outright (power loss, `kill -9`) cannot;
+the next run then refuses and nothing is lost.
+
+- **Bucket deployment**, schema `pyn_before_restore` present: it holds the previous data. To go back, run
+  `DROP SCHEMA public CASCADE; ALTER SCHEMA pyn_before_restore RENAME TO public;` and start the server, or run the
+  restore again afterwards.
+- **Compose**, database `pyn_previous` or `/data/.pyn-previous` present: stop the server. If `pyn_previous` exists, it is
+  the previous database: connected to the `postgres` database, rename `pyn` to `pyn_restore` and `pyn_previous` to `pyn`,
+  then drop `pyn_restore`. If `/data/.pyn-previous` exists, it holds the previous objects: when `/data/.pyn-moved` also
+  exists, delete everything else in `/data` except `.pyn-previous` and `.pyn-restore`; then move the contents of
+  `.pyn-previous` back into `/data` and remove `.pyn-previous`, `.pyn-restore` and `.pyn-moved`. Run the restore again.
+- If the server had already started healthy on the restored data and only the cleanup was interrupted, keep what is in
+  use instead: drop `pyn_previous` and remove `/data/.pyn-previous` and `/data/.pyn-moved`.
 
 #### The commands
 

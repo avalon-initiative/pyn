@@ -65,8 +65,9 @@ chmod +x scripts/backup.sh scripts/restore.sh
    scripts/restore.sh --yes /srv/pyn-backups/pyn-20260101T040000Z
    ```
 
-   The script checks `SHA256SUMS` first and stops if a file is damaged. Then it stops the server, recreates the database,
-   refills the object store, starts the server, and prints `restored from <folder>`.
+   The script checks `SHA256SUMS` first and stops if a file is damaged. Then it stops the server, restores the database
+   and objects beside the current ones, swaps them in, starts the server, and prints `restored from <folder>`. If any step
+   fails, the current data is kept ([restore](../deployment/backups.md#restore)).
 
 3. Check the server and the history:
 

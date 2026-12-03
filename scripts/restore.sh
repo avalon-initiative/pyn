@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Restore a backup made by scripts/backup.sh into a compose deployment, replacing its database and objects.
-# Usage: scripts/restore.sh --yes <backup-dir>
+# Both are restored beside the current ones and swapped in only when complete; a failure puts the current ones back.
+# Usage: scripts/restore.sh --yes <backup-dir>   (COMPOSE_FILE)
 set -euo pipefail
 umask 077
 
@@ -18,23 +19,82 @@ sealed=""
 unseal() {
 	if [ -n "$sealed" ]; then gpg --batch --quiet --decrypt "$1"; else cat "$1"; fi
 }
-# Open both before anything is replaced, so a missing key costs nothing.
-if [ -n "$sealed" ]; then
-	unseal "$src/db.dump.gpg" >/dev/null
-	unseal "$src/objects.tar.gpg" >/dev/null
-fi
 # The backup holds no .env: the server must run with the PYN_SECRET_KEY the dump was made under.
 
-"${compose[@]}" stop server
+db() { "${compose[@]}" exec -T db "$@"; }
+sql() { db psql --username pyn --dbname postgres --no-psqlrc --quiet --tuples-only --no-align --set ON_ERROR_STOP=1 "$@"; }
+database_exists() { [ -n "$(sql --command "SELECT 1 FROM pg_database WHERE datname = '$1'")" ]; }
+# The server container is stopped meanwhile, so the volume is written through a one-off container, as its own user.
+volume() { "${compose[@]}" run -T --rm --no-deps --entrypoint sh server -c "$1"; }
+
 "${compose[@]}" up --detach --wait db
+# Read both to the end before anything changes, so a missing key or a damaged file costs nothing.
+unseal "$src/db.dump$sealed" | db pg_restore --file /dev/null
+unseal "$src/objects.tar$sealed" | volume 'tar --list >/dev/null'
 
-"${compose[@]}" exec -T db dropdb --username pyn --if-exists --force pyn
-"${compose[@]}" exec -T db createdb --username pyn pyn
-unseal "$src/db.dump$sealed" | "${compose[@]}" exec -T db pg_restore --username pyn --dbname pyn --no-owner
+if database_exists pyn_previous || ! volume '[ ! -e /data/.pyn-previous ]'; then
+	echo "an earlier restore was interrupted: the database pyn_previous or /data/.pyn-previous still holds the data from before it" >&2
+	echo "see docs/deployment/backups.md, \"An interrupted restore\"; nothing was changed" >&2
+	exit 1
+fi
 
-# The server container is stopped, so write the objects through a one-off container on the same volume.
-unseal "$src/objects.tar$sealed" | "${compose[@]}" run -T --rm --no-deps --user root --entrypoint sh server -c \
-	'find /data -mindepth 1 -delete && tar --extract --directory /data && chown -R pyn:pyn /data'
+was_running="$("${compose[@]}" ps --status running --quiet server)"
+done_ok=0
+undo() {
+	[ "$done_ok" = 0 ] || return 0
+	set +e
+	echo "restore failed; keeping the database and objects as they were" >&2
+	local ok=1
+	"${compose[@]}" stop server
+	# .pyn-moved marks that everything now in /data came from the backup.
+	volume 'set -e; cd /data
+		if [ -d .pyn-previous ]; then
+			if [ -e .pyn-moved ]; then
+				find . -mindepth 1 -maxdepth 1 ! -name .pyn-previous ! -name .pyn-restore ! -name .pyn-moved -exec rm -rf {} +
+				rm .pyn-moved
+			fi
+			find .pyn-previous -mindepth 1 -maxdepth 1 -exec mv -t . {} +
+			rmdir .pyn-previous
+		fi
+		rm -rf .pyn-restore' || ok=0
+	if database_exists pyn_previous; then
+		sql <<<'BEGIN; ALTER DATABASE pyn RENAME TO pyn_restore; ALTER DATABASE pyn_previous RENAME TO pyn; COMMIT;' || ok=0
+	fi
+	db dropdb --username pyn --if-exists --force pyn_restore || ok=0
+	if [ "$ok" = 0 ]; then
+		echo "could not put everything back; do not start the server before reading docs/deployment/backups.md, \"An interrupted restore\"" >&2
+	elif [ -n "$was_running" ]; then
+		"${compose[@]}" up --detach --wait server
+	fi
+}
+trap undo EXIT
+
+"${compose[@]}" stop server
+sessions="$(sql --command "SELECT count(*) FROM pg_stat_activity WHERE datname = 'pyn' AND backend_type = 'client backend'")"
+if [ "${sessions:-0}" != 0 ]; then
+	echo "$sessions connection(s) to the database are still open; stop every server and client that uses it" >&2
+	exit 1
+fi
+
+db dropdb --username pyn --if-exists --force pyn_restore
+db createdb --username pyn pyn_restore
+unseal "$src/db.dump$sealed" | db pg_restore --username pyn --dbname pyn_restore --no-owner --exit-on-error --single-transaction
+unseal "$src/objects.tar$sealed" | volume 'rm -rf /data/.pyn-restore && mkdir /data/.pyn-restore && tar --extract --directory /data/.pyn-restore'
+
+database_exists pyn || db createdb --username pyn pyn
+sql <<<'BEGIN; ALTER DATABASE pyn RENAME TO pyn_previous; ALTER DATABASE pyn_restore RENAME TO pyn; COMMIT;'
+volume 'set -e; cd /data
+	mkdir .pyn-previous
+	find . -mindepth 1 -maxdepth 1 ! -name .pyn-previous ! -name .pyn-restore -exec mv -t .pyn-previous {} +
+	touch .pyn-moved
+	find .pyn-restore -mindepth 1 -maxdepth 1 -exec mv -t . {} +
+	rmdir .pyn-restore'
 
 "${compose[@]}" up --detach --wait server
+done_ok=1
+
+db dropdb --username pyn --if-exists --force pyn_previous ||
+	echo "warning: the previous database is still there as pyn_previous; drop it before the next restore" >&2
+volume 'rm -rf /data/.pyn-previous /data/.pyn-moved' ||
+	echo "warning: remove /data/.pyn-previous and /data/.pyn-moved before the next restore" >&2
 echo "restored from $src"
