@@ -19,7 +19,7 @@ With `ingress.enabled`, `config.trustedProxyAddresses` must be set ([client addr
 | `Chart.yaml` | `version` and `appVersion`, both following the release version (`scripts/check-helm-versions.sh`); `appVersion` is the server image tag |
 | `values.yaml` | Every value, commented. `values.schema.json` validates it |
 | `templates/` | Server and web `Deployment`, `Service`, `PodDisruptionBudget` and autoscaler; the `Ingress`; `NOTES.txt` |
-| `ci/` | Values files the checks render: defaults, external state, both slots, the router, the autoscaler, a claim. `ci/kind/` holds the cluster test's own values and its throwaway PostgreSQL and RustFS |
+| `ci/` | Values files the checks render: defaults, external state, both slots, the router, the autoscaler, a claim, a canary. `ci/kind/` holds the cluster test's own values and its throwaway PostgreSQL and RustFS |
 
 ## Modes
 
@@ -28,6 +28,10 @@ With `ingress.enabled`, `config.trustedProxyAddresses` must be set ([client addr
 | `standalone` (default) | Everything in one release |
 | `slot` with `slot: blue` or `green` | Workloads and their own Services, no Ingress; two slot releases run side by side on one database and bucket |
 | `router` with `activeSlot` | The stable Services, selecting the active slot's pods, and the Ingress; the swap changes `activeSlot` and nothing else |
+
+## Canary
+
+`server.canary.enabled` (standalone only, no chart Ingress) renders the server as an Argo Rollouts `Rollout` with `<release>-server-stable` and `-canary` Services and the Traefik `TraefikService` `<release>-server-weighted` that your own `IngressRoute` references. See [canary releases](../../../docs/deployment/kubernetes.md#canary-releases).
 
 ## Secrets
 
@@ -42,7 +46,7 @@ With `ingress.enabled`, `config.trustedProxyAddresses` must be set ([client addr
 ## Checks
 
 ```bash
-make helm-check   # helm lint, helm template over ci/*.yaml, kubeconform, version consistency
+make helm-check   # helm lint, helm template over ci/*.yaml, canary-off goldens (scripts/helm-golden), kubeconform, version consistency
 ```
 
 `scripts/test-helm-kind.sh` is the install, swap and upgrade test CI runs against a kind cluster; do not point it at a

@@ -53,4 +53,57 @@ grep -A1 'name: PYN_TRUSTED_PROXY_ADDRESSES' "$out/external-state.yaml" | grep -
   exit 1
 }
 
+# With the canary off the chart renders what it did before the option existed, whatever its other values say.
+# The goldens drop release-dependent lines; after an intended change run with UPDATE_GOLDEN=1.
+stable_lines() { sed -E '/^ *(helm\.sh\/chart|app\.kubernetes\.io\/version):/d; s/^( *image: "ghcr\.io\/avalon-initiative\/pyn-(core|web)):[^"]*"/\1"/'; }
+golden="$root/scripts/helm-golden"
+off=(--set server.canary.enabled=false --set server.canary.scaleDownDelaySeconds=99 --set 'server.canary.steps[0].smokeCheck=true')
+for name in defaults hpa; do
+  stable_lines <"$out/$name.yaml" >"$out/$name.stable"
+  [ -z "${UPDATE_GOLDEN:-}" ] || cp "$out/$name.stable" "$golden/$name.yaml"
+  diff -u "$golden/$name.yaml" "$out/$name.stable" || { echo "the $name render changed with the canary off" >&2; exit 1; }
+done
+for values in "$chart"/ci/*.yaml; do
+  name=$(basename "$values" .yaml)
+  [ "$name" != canary ] || continue
+  diff -u "$out/$name.yaml" <(helm template "$name" "$chart" -f "$values" --namespace pyn "${off[@]}") || {
+    echo "$name: canary settings change the render while the canary is off" >&2
+    exit 1
+  }
+  if grep -Eq 'argoproj\.io|traefik\.io/v1alpha1|TraefikService' "$out/$name.yaml"; then
+    echo "$name renders canary objects with the canary off" >&2
+    exit 1
+  fi
+done
+
+canary="$out/canary.yaml"
+for kind in Rollout TraefikService AnalysisTemplate HorizontalPodAutoscaler PodDisruptionBudget; do
+  grep -q "^kind: $kind$" "$canary" || { echo "the canary render has no $kind" >&2; exit 1; }
+done
+! grep -q '^kind: Deployment$' "$canary" || { echo "the canary render keeps a Deployment" >&2; exit 1; }
+grep -A3 'scaleTargetRef:' "$canary" | grep -q 'kind: Rollout' || { echo "the autoscaler does not target the Rollout" >&2; exit 1; }
+for name in canary-pyn-server canary-pyn-server-stable canary-pyn-server-canary canary-pyn-server-weighted; do
+  grep -q "^  name: $name$" "$canary" || { echo "the canary render has no object named $name" >&2; exit 1; }
+done
+! grep -Eq '^ +weight: [0-9]+$' <(sed -n '/^kind: TraefikService$/,/^---$/p' "$canary") || {
+  echo "the TraefikService declares weights, which the controller owns" >&2
+  exit 1
+}
+
+rejects() {
+  local want=$1
+  shift
+  if helm template pyn "$chart" --set server.canary.enabled=true "$@" >/dev/null 2>"$out/err"; then
+    echo "rendered although it should fail: $*" >&2
+    exit 1
+  fi
+  grep -q "$want" "$out/err" || { cat "$out/err" >&2; exit 1; }
+}
+rejects 'needs mode standalone' --set mode=slot --set slot=blue
+rejects 'needs mode standalone' --set mode=router
+rejects 'cannot be used with ingress.enabled' --set ingress.enabled=true --set ingress.host=pyn.example.com --set 'config.trustedProxyAddresses={10.42.0.0/16}'
+rejects 'cannot start with smokeCheck' --set-json 'server.canary.steps=[{"smokeCheck":true}]'
+rejects 'canary' --set-json 'server.canary.steps=[]'
+rejects 'canary' --set-json 'server.canary.steps=[{"setHeaderRoute":{}}]'
+
 kubeconform -strict -summary -ignore-missing-schemas -kubernetes-version 1.30.0 "$out"/*.yaml

@@ -67,6 +67,45 @@
       "properties": {
         "replicas": { "type": "integer", "minimum": 1 },
         "unsetDataDir": { "type": "boolean" },
+        "canary": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "steps": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "minProperties": 1,
+                "maxProperties": 1,
+                "properties": {
+                  "setWeight": { "type": "integer", "minimum": 0, "maximum": 100 },
+                  "pause": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": { "duration": { "type": ["integer", "string"] } }
+                  },
+                  "setCanaryScale": { "type": "object" },
+                  "analysis": { "type": "object" },
+                  "smokeCheck": { "const": true }
+                }
+              }
+            },
+            "scaleDownDelaySeconds": { "type": "integer", "minimum": 0 },
+            "abortScaleDownDelaySeconds": { "type": "integer", "minimum": 0 },
+            "smokeCheck": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "image": { "type": "string" },
+                "timeoutSeconds": { "type": "integer", "minimum": 1 },
+                "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^/[A-Za-z0-9._~/-]*$" } }
+              }
+            }
+          }
+        },
         "shutdown": {
           "type": "object",
           "properties": {

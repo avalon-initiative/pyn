@@ -5,8 +5,9 @@
 {{- if ne .Values.mode "router" }}
 {{- $sel := dict "root" . "component" "server" }}
 {{- $fs := eq .Values.objectStore.type "filesystem" }}
-apiVersion: apps/v1
-kind: Deployment
+{{- $canary := include "pyn.canary" . }}
+apiVersion: {{ ternary "argoproj.io/v1alpha1" "apps/v1" (not (empty $canary)) }}
+kind: {{ ternary "Rollout" "Deployment" (not (empty $canary)) }}
 metadata:
   name: {{ include "pyn.fullname" . }}-server
   labels:
@@ -17,7 +18,32 @@ spec:
   replicas: {{ .Values.server.replicas }}
   {{- end }}
   revisionHistoryLimit: {{ .Values.revisionHistoryLimit }}
+  {{- if $canary }}
+  strategy:
+    canary:
+      stableService: {{ include "pyn.canaryName" (dict "root" . "suffix" "stable") }}
+      canaryService: {{ include "pyn.canaryName" (dict "root" . "suffix" "canary") }}
+      trafficRouting:
+        traefik:
+          weightedTraefikServiceName: {{ include "pyn.canaryName" (dict "root" . "suffix" "weighted") }}
+      {{- with .Values.server.strategy.rollingUpdate }}
+      {{- toYaml . | nindent 6 }}
+      {{- end }}
+      scaleDownDelaySeconds: {{ .Values.server.canary.scaleDownDelaySeconds }}
+      abortScaleDownDelaySeconds: {{ .Values.server.canary.abortScaleDownDelaySeconds }}
+      steps:
+        {{- range .Values.server.canary.steps }}
+        {{- if .smokeCheck }}
+        - analysis:
+            templates:
+              - templateName: {{ include "pyn.canaryName" (dict "root" $ "suffix" "smoke") }}
+        {{- else }}
+        - {{- toYaml . | nindent 10 | trimPrefix "\n         " }}
+        {{- end }}
+        {{- end }}
+  {{- else }}
   strategy: {{ toYaml .Values.server.strategy | nindent 4 }}
+  {{- end }}
   selector:
     matchLabels: {{ include "pyn.selectorLabels" $sel | nindent 6 }}
   template:

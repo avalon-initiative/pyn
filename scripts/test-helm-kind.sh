@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Installs the chart into the current cluster (a kind cluster in CI) against a throwaway PostgreSQL and RustFS, waits for
 # /readyz, then runs blue and green side by side, swaps the router between them and upgrades a slot, and finally
-# upgrades from the chart of the latest earlier release when one exists. Never run it against a cluster you keep.
+# upgrades from the chart of the latest earlier release when one exists. Last, it turns the canary on and off again on
+# a running install with a real Argo Rollouts controller. Never run it against a cluster you keep.
 set -Eeuo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -143,5 +144,82 @@ wait_rollout pyn-green-server
 expect_active blue
 check_url pyn-green-server 7878 /readyz 18085
 check_url pyn-web 8080 /readyz 18086
+
+echo "== canary"
+for r in pyn pyn-blue pyn-green; do hx uninstall "$r" --wait; done
+
+# Downloads a pinned manifest and checks it before it reaches the cluster.
+fetch() {
+  curl -fsSL -o "$work/$1" "$2"
+  echo "$3  $work/$1" | sha256sum --check --quiet
+}
+fetch rollouts.yaml https://github.com/argoproj/argo-rollouts/releases/download/v1.10.2/install.yaml \
+  b8280994791eaee7eb91c8b84450efcc6e0292fca5aafc18c1b0ebc5d18dbefe
+# CRDs only: the test reads the weights the controller writes, no Traefik routes them.
+fetch traefik-crds.yaml https://raw.githubusercontent.com/traefik/traefik/v3.5.0/docs/content/reference/dynamic-configuration/kubernetes-crd-definition-v1.yml \
+  77cb52154221904ceecaffd4af8f01ee2fa0f147b2ed5681a20a9bb718c16f9c
+kubectl apply --server-side -f "$work/traefik-crds.yaml"
+kubectl create namespace argo-rollouts
+kubectl -n argo-rollouts apply --server-side -f "$work/rollouts.yaml"
+kubectl -n argo-rollouts rollout status deploy/argo-rollouts --timeout=240s
+
+# Waits until a jsonpath of an object has a value.
+expect() {
+  local object=$1 path=$2 want=$3
+  for _ in $(seq 1 120); do
+    [ "$(k get "$object" -o "jsonpath=$path" 2>/dev/null)" != "$want" ] || return 0
+    sleep 2
+  done
+  echo "$object $path is not $want" >&2
+  k get "$object" -o yaml >&2
+  k get analysisruns,jobs,pods >&2
+  return 1
+}
+weight() { echo "{.spec.weighted.services[?(@.name=='pyn-server-$1')].weight}"; }
+patch_status() { k patch rollout pyn-server --subresource=status --type=merge -p "{\"status\":$1}"; }
+keep() { k annotate "$1" pyn-server helm.sh/resource-policy=keep; }
+
+# Client-side apply: the controller owns the selectors and weights it writes, which server-side apply would conflict on.
+upgrade() { hx upgrade pyn "$chart" --server-side=false "$@"; }
+
+hx install pyn "$chart" "${common[@]}" --set web.enabled=false --server-side=false --wait --timeout 5m
+keep deploy
+upgrade --reuse-values --set server.canary.enabled=true --set server.canary.scaleDownDelaySeconds=5 \
+  --set-json 'server.canary.steps=[{"setWeight":50},{"smokeCheck":true},{"pause":{}}]'
+expect rollout/pyn-server '{.status.phase}' Healthy
+k get deploy pyn-server >/dev/null
+k delete deploy pyn-server --wait
+check_url pyn-server 7878 /readyz 18087
+check_url pyn-server-stable 7878 /readyz 18088
+
+echo "== a new revision passes the smoke check, waits, and is promoted"
+upgrade --reuse-values --set server.env.PYN_WEBHOOKS_CONCURRENCY=4
+expect rollout/pyn-server '{.status.phase}' Paused
+expect rollout/pyn-server '{.status.currentStepIndex}' 2
+expect traefikservice/pyn-server-weighted "$(weight canary)" 50
+expect traefikservice/pyn-server-weighted "$(weight stable)" 50
+check_url pyn-server-canary 7878 /readyz 18089
+patch_status '{"promoteFull":true}'
+expect rollout/pyn-server '{.status.phase}' Healthy
+expect traefikservice/pyn-server-weighted "$(weight stable)" 100
+
+echo "== an upgrade during a pause, then an abort"
+upgrade --reuse-values --set server.env.PYN_WEBHOOKS_CONCURRENCY=5
+expect rollout/pyn-server '{.status.phase}' Paused
+upgrade --reuse-values
+expect traefikservice/pyn-server-weighted "$(weight canary)" 50
+patch_status '{"abort":true}'
+expect rollout/pyn-server '{.status.phase}' Degraded
+expect traefikservice/pyn-server-weighted "$(weight canary)" 0
+check_url pyn-server-stable 7878 /readyz 18090
+upgrade --reuse-values --set server.env.PYN_WEBHOOKS_CONCURRENCY=4
+expect rollout/pyn-server '{.status.phase}' Healthy
+
+echo "== canary off again"
+keep rollout
+upgrade --reuse-values --set server.canary.enabled=false
+wait_rollout pyn-server
+k delete rollout pyn-server --wait
+check_url pyn-server 7878 /readyz 18091
 
 echo "helm kind test passed (previous: ${previous:-none})"
