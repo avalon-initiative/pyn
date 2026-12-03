@@ -47,7 +47,8 @@ chmod +x scripts/backup.sh scripts/restore.sh
    0 4 * * * cd /srv/pyn && scripts/backup.sh /srv/pyn-backups
    ```
 
-3. Copy the backup folder off the host. Keep it apart from `.env`.
+3. Copy the backup folder off the host. Keep it apart from `.env`. The folder is readable only by its owner; to encrypt it as well, see
+   [permissions and encryption](../deployment/backups.md#permissions-and-encryption).
 
 ## Restore
 

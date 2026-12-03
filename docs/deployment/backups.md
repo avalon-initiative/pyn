@@ -38,6 +38,22 @@ Schedule it (for example a daily cron entry or systemd timer), copy the backup d
 `PYN_SECRET_KEY` and the `.env` file in a password manager or secret store, never next to the dump. A backup that has not been restored is not
 a backup: restore into a throwaway deployment now and then.
 
+### Permissions and encryption
+
+The scripts run with `umask 077`: a backup is readable only by the account that made it. Backups made by earlier releases
+keep their old modes; tighten them with `chmod -R go= /srv/pyn-backups`.
+
+To encrypt, import a GnuPG public key on the backup host and name it in `BACKUP_RECIPIENT`:
+
+```bash
+gpg --import ops-public.asc
+BACKUP_RECIPIENT=ops@example.org scripts/backup.sh /srv/pyn-backups   # db.dump.gpg and objects.tar.gpg
+```
+
+Keep the private key off the backup host. Restoring needs it in the restoring account's keyring, with an agent able to
+unlock it; both restore scripts open the backup before replacing anything. For a [bucket deployment](#a-deployment-on-a-bucket)
+only the database dump is encrypted: the object copy is not, so protect it with the bucket's or disk's own encryption.
+
 ### Restore
 
 [`scripts/restore.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/restore.sh) replaces the database and objects of the Compose deployment with a backup:

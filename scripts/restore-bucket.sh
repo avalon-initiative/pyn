@@ -4,6 +4,7 @@
 # Both must be empty unless --replace, which empties the database's public schema and adds to the store.
 # Usage: scripts/restore-bucket.sh [--replace] <backup-dir>/pyn-<timestamp>   (SERVER_BIN, PSQL, PG_RESTORE)
 set -euo pipefail
+umask 077
 
 usage() {
 	echo "usage: $0 [--replace] <backup-dir>/pyn-<timestamp>   (--replace restores over a database and store in use)" >&2
@@ -23,6 +24,12 @@ read -ra pg_restore <<<"${PG_RESTORE:-pg_restore}"
 : "${PYN_DATABASE_URL:?set PYN_DATABASE_URL to the database to restore into}"
 
 (cd "$src" && sha256sum --check --quiet SHA256SUMS)
+sealed=""
+[ ! -f "$src/db.dump.gpg" ] || sealed=.gpg
+unseal() {
+	if [ -n "$sealed" ]; then gpg --batch --quiet --decrypt "$1"; else cat "$1"; fi
+}
+[ -z "$sealed" ] || unseal "$src/db.dump.gpg" >/dev/null
 read -r kind where <"$src/OBJECTS"
 case "$kind" in
 directory) from=(--from-dir "$src/$where") ;;
@@ -55,6 +62,6 @@ fi
 if [ "$replace" = 1 ]; then
 	"${psql[@]}" "${query[@]}" --command 'DROP SCHEMA public CASCADE; CREATE SCHEMA public;'
 fi
-"${pg_restore[@]}" --dbname "$PYN_DATABASE_URL" --no-owner --exit-on-error --single-transaction <"$src/db.dump"
+unseal "$src/db.dump$sealed" | "${pg_restore[@]}" --dbname "$PYN_DATABASE_URL" --no-owner --exit-on-error --single-transaction
 "${server[@]}" check-objects
 echo "restored from $src; start the server, then run pyn verify on each repository"
