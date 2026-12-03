@@ -50,13 +50,9 @@ config:
   # Extra origins (scheme://host[:port]) allowed to sign in, for example the host of a separate ingress.api.host.
   allowedOrigins: []
   # Addresses or CIDR blocks of the proxies whose X-Forwarded-For is believed (PYN_TRUSTED_PROXY_ADDRESSES): the web
-  # pods, the ingress controller and anything in front of it. The default is every private range; narrow it to the pod
-  # network and your edge proxies, because a client inside these ranges is taken for a proxy.
-  trustedProxyAddresses:
-    - 10.0.0.0/8
-    - 172.16.0.0/12
-    - 192.168.0.0/16
-    - fc00::/7
+  # pods, the ingress controller and anything in front of it. Required with ingress.enabled ([] trusts no proxy);
+  # without an ingress, unset trusts none. There is no default, because only you know these addresses.
+  # trustedProxyAddresses: [10.42.0.0/16]
   logFormat: json
 
 # PostgreSQL connection URL, read from a Secret key (PYN_DATABASE_URL).

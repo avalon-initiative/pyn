@@ -21,6 +21,10 @@ Two releases share one database, so migrations must be staggered (expand in rele
 The app is routed at {{ include "pyn.publicUrl" . | default (printf "host %s" .Values.ingress.host) }}.
 {{- end }}
 {{- end }}
+{{- if and (ne .Values.mode "router") (not .Values.ingress.enabled) (kindIs "invalid" .Values.config.trustedProxyAddresses) }}
+
+config.trustedProxyAddresses is not set: the server believes no X-Forwarded-For, so everything behind the web app or another proxy looks like one client. If you route to this release yourself (your own Ingress or IngressRoute, a load balancer), set it: docs/deployment/kubernetes.md#ingress-and-client-addresses.
+{{- end }}
 {{- if not (include "pyn.publicUrl" .) }}
 
 config.publicUrl is not set and there is no ingress host: set config.publicUrl to the address people use, or cookies, links and sign-in origin checks use the server default.

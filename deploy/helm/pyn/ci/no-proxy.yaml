@@ -1,0 +1,6 @@
+# An ingress with an explicitly empty list: no proxy is trusted.
+config:
+  trustedProxyAddresses: []
+ingress:
+  enabled: true
+  host: pyn.example.com

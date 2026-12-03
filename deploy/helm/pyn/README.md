@@ -10,6 +10,8 @@ The guide, with the install steps, scale-out, ingress and the blue/green swap, i
 helm install pyn deploy/helm/pyn --namespace pyn -f values.yaml
 ```
 
+With `ingress.enabled`, `config.trustedProxyAddresses` must be set ([client addresses](../../../docs/deployment/kubernetes.md#ingress-and-client-addresses)).
+
 ## Layout
 
 | Path | Holds |

@@ -1,5 +1,6 @@
 # PostgreSQL and the bucket outside the cluster, everything by reference.
 config:
+  trustedProxyAddresses: [10.42.0.0/16]
   allowedOrigins: [https://api.pyn.example.com]
 database:
   url: {existingSecret: pyn-database, key: url}
