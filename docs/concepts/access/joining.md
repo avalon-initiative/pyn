@@ -196,7 +196,7 @@ acts as one only if it is a [full-scope credential](tokens.md#full-scope-credent
 any account, their own included; the last active administrator cannot be revoked (`409 last_server_admin`), so the server is
 never left without one; disabling the last active administrator is refused the same way. A service credential cannot grant or revoke (`403 server_admin_required`). Grants and revokes are
 recorded with who and whom in the audit log. A disabled account cannot sign in, its sessions end at once, and its tokens
-and SSH keys stop working (403 `account_disabled`) until it is enabled; its email address stays reserved until the account is [deleted](accounts.md#deleting-an-account), which happens on its own after
+and SSH keys stop working (403 `account_disabled`) until it is enabled. The server invitations it created that nobody used are revoked and the organization invitations it sent are removed, and enabling it does not bring them back; its email address stays reserved until the account is [deleted](accounts.md#deleting-an-account), which happens on its own after
 `PYN_DISABLED_ACCOUNT_RETENTION_DAYS` (default 90). Administrators
 cannot disable themselves. Approvals, disables and enables are recorded with the actor and reason in a server-wide audit
 log, read at `GET /v1/admin/audit`. The server warns once at start when only one active administrator exists, `GET /v1/admin/settings` reports it, and `pyn setup` and the installer suggest adding a second one. An administrator's own sign-in has no emailed or self-service recovery beyond the account's [recovery codes](sign-in.md#two-factor-authentication) (decision #968: host control is the only recovery path). If none is

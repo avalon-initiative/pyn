@@ -56,3 +56,10 @@ async fn an_expiring_lease_raises_one_event_across_servers() {
     pyn_core::contract::an_expiring_lease_raises_one_event_across_servers(meta, access, hooks)
         .await;
 }
+
+#[tokio::test]
+async fn a_key_rotation_changes_seeds_and_webhook_secrets_together() {
+    let (_, access, hooks) = memory();
+    pyn_core::contract::a_key_rotation_changes_seeds_and_webhook_secrets_together(access, hooks)
+        .await;
+}

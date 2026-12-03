@@ -61,7 +61,7 @@ use crate::two_factor::{
 use crate::types::{AccountId, MAX_LABEL_BYTES, validate_label};
 use crate::types::{RepoId, UserId};
 use crate::watch::{Notification, WatchLevel};
-use crate::webhook::{EventDraft, NewSecret, WebhookStore};
+use crate::webhook::{EventDraft, NewSecret, WebhookSecret, WebhookStore};
 
 /// Server-wide events (account approvals and disables) are recorded in the audit store under this id, which
 /// no repository can have.
@@ -908,6 +908,14 @@ pub trait AccessStore: Send + Sync {
         &self,
         reseal: &(dyn for<'a> Fn(&'a FactorRecord) -> Result<NewSecret> + Send + Sync),
     ) -> Result<u64>;
+
+    /// Rewrites every seed and webhook secret in one atomic step, failing without a change when either closure
+    /// fails; a secret answered `None` is left alone. Returns how many seeds and secrets were rewritten.
+    async fn reseal_all(
+        &self,
+        seed: &(dyn for<'a> Fn(&'a FactorRecord) -> Result<NewSecret> + Send + Sync),
+        secret: &(dyn for<'a> Fn(&'a WebhookSecret) -> Result<Option<NewSecret>> + Send + Sync),
+    ) -> Result<(u64, u64)>;
 
     /// Renames an account that is not an organization, with its memberships, tokens, keys, sessions and the other
     /// records that name it, and notes the old name's span. `NameTaken` changes nothing.

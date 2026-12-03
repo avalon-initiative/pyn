@@ -1,11 +1,14 @@
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use aes_gcm::aead::consts::U12;
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use sha2::{Digest, Sha256};
 
+use crate::access_service::AccessStore;
 use crate::error::{PynError, Result};
+use crate::two_factor::{reveal_seed, seal_seed};
 use crate::webhook::{NewSecret, WebhookSecret, WebhookStore};
 
 /// Prefix of a generated signing secret, so a leaked one is recognisable.
@@ -160,19 +163,67 @@ pub async fn rotate_secret_key(
     current: Option<&SecretKey>,
     new: &SecretKey,
 ) -> Result<u64> {
+    refuse_same_key(current, new)?;
+    store
+        .reseal_secrets(&|row| reseal_secret(current, new, row))
+        .await
+}
+
+/// What `rotate_keys` rewrote; `unreadable_retired` webhook secrets stayed under whatever key sealed them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyRotation {
+    pub seeds: u64,
+    pub secrets: u64,
+    pub unreadable_retired: u64,
+}
+
+/// Moves two-factor seeds and webhook secrets from `current` to `new` in one atomic store step. Any seed or active
+/// secret `current` cannot open fails it, changing nothing; a retired secret it cannot open is skipped.
+pub async fn rotate_keys(
+    store: &dyn AccessStore,
+    current: Option<&SecretKey>,
+    new: &SecretKey,
+) -> Result<KeyRotation> {
+    refuse_same_key(current, new)?;
+    let skipped = AtomicU64::new(0);
+    let (seeds, secrets) = store
+        .reseal_all(
+            &|row| seal_seed(Some(new), &reveal_seed(current, row)?),
+            &|row| match reseal_secret(current, new, row) {
+                Ok(sealed) => Ok(Some(sealed)),
+                Err(_) if row.retired_at.is_some() => {
+                    skipped.fetch_add(1, Ordering::Relaxed);
+                    Ok(None)
+                }
+                Err(e) => Err(e),
+            },
+        )
+        .await?;
+    Ok(KeyRotation {
+        seeds,
+        secrets,
+        unreadable_retired: skipped.into_inner(),
+    })
+}
+
+fn refuse_same_key(current: Option<&SecretKey>, new: &SecretKey) -> Result<()> {
     if current.is_some_and(|c| c.key_id() == new.key_id()) {
         return Err(PynError::InvalidRequest(
             "the new secret key is the current one".into(),
         ));
     }
-    store
-        .reseal_secrets(&|row| {
-            let plain = reveal_secret(current, row)?;
-            let text = String::from_utf8(plain)
-                .map_err(|_| PynError::Storage("a webhook secret is not text".into()))?;
-            new.seal(&text)
-        })
-        .await
+    Ok(())
+}
+
+fn reseal_secret(
+    current: Option<&SecretKey>,
+    new: &SecretKey,
+    row: &WebhookSecret,
+) -> Result<NewSecret> {
+    let plain = reveal_secret(current, row)?;
+    let text = String::from_utf8(plain)
+        .map_err(|_| PynError::Storage("a webhook secret is not text".into()))?;
+    new.seal(&text)
 }
 
 #[cfg(test)]
