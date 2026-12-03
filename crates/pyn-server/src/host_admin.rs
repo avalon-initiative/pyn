@@ -4,8 +4,7 @@ use std::io::BufRead;
 use std::sync::Arc;
 
 use pyn_core::{
-    AccessService, AccessStore, AdminRecovery, SecretKey, SystemClock, account, rotate_secret_key,
-    rotate_seed_key,
+    AccessService, AccessStore, AdminRecovery, SecretKey, SystemClock, account, rotate_keys,
 };
 use pyn_postgres::PgMetadataStore;
 
@@ -190,12 +189,19 @@ pub async fn run(command: HostCommand) -> anyhow::Result<()> {
             let new = key_from_env("PYN_NEW_SECRET_KEY")?
                 .ok_or_else(|| anyhow::anyhow!("PYN_NEW_SECRET_KEY is not set"))?;
             let store = connect().await?;
-            let seeds = rotate_seed_key(store.as_ref(), current.as_ref(), &new).await?;
-            let rewritten = rotate_secret_key(store.as_ref(), current.as_ref(), &new).await?;
+            let done = rotate_keys(store.as_ref(), current.as_ref(), &new).await?;
             eprintln!(
-                "re-encrypted {rewritten} webhook secret(s) and {seeds} two-factor seed(s) under key {}; set PYN_SECRET_KEY to the new key and restart the server",
+                "re-encrypted {} webhook secret(s) and {} two-factor seed(s) under key {}; set PYN_SECRET_KEY to the new key and restart the server",
+                done.secrets,
+                done.seeds,
                 new.key_id()
             );
+            if done.unreadable_retired > 0 {
+                eprintln!(
+                    "left {} retired webhook secret(s) that the current key cannot decrypt",
+                    done.unreadable_retired
+                );
+            }
         }
     }
     Ok(())

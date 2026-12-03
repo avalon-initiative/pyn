@@ -4179,6 +4179,31 @@ impl AccessStore for MemoryAccessStore {
         Ok(self.state.locked().two_factor.forget(user))
     }
 
+    async fn reseal_all(
+        &self,
+        seed: &(dyn for<'a> Fn(&'a FactorRecord) -> Result<NewSecret> + Send + Sync),
+        secret: &(dyn for<'a> Fn(&'a WebhookSecret) -> Result<Option<NewSecret>> + Send + Sync),
+    ) -> Result<(u64, u64)> {
+        let mut st = self.state.locked();
+        let mut hooks = self.outbox.0.as_ref().map(|h| h.state.locked());
+        let sealed = match &hooks {
+            Some(h) => h.secrets.iter().map(secret).collect::<Result<Vec<_>>>()?,
+            None => Vec::new(),
+        };
+        let seeds = st.two_factor.reseal(seed)?;
+        let mut secrets = 0;
+        if let Some(h) = &mut hooks {
+            for (row, new) in h.secrets.iter_mut().zip(sealed) {
+                if let Some(new) = new {
+                    (row.secret, row.encrypted, row.key_id) =
+                        (new.secret, new.encrypted, new.key_id);
+                    secrets += 1;
+                }
+            }
+        }
+        Ok((seeds, secrets))
+    }
+
     async fn reseal_factor_seeds(
         &self,
         reseal: &(dyn for<'a> Fn(&'a FactorRecord) -> Result<NewSecret> + Send + Sync),

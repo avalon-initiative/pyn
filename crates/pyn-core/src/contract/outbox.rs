@@ -88,6 +88,88 @@ async fn queued(hooks: &Webhooks) -> Vec<String> {
     events.into_iter().map(|e| e.event_type).collect()
 }
 
+pub async fn a_key_rotation_changes_seeds_and_webhook_secrets_together(
+    access_store: Access,
+    hooks: Webhooks,
+) {
+    use crate::webhook_secret::{rotate_keys, store_secret};
+    use crate::{FactorKind, FactorRecord, NewAccount, SecretKey};
+
+    let key = |byte: &str| SecretKey::from_hex(&byte.repeat(32)).unwrap();
+    let (old, new, lost) = (key("01"), key("02"), key("03"));
+    let alice = UserId::new("alice");
+    let account = NewAccount {
+        id: crate::AccountId::new("ualice"),
+        user: alice.clone(),
+        email: None,
+        password_hash: "h".into(),
+        signup: crate::SignupStage::Complete,
+        created_at: t0(),
+    };
+    assert!(access_store.create_account(account).await.unwrap());
+    access_store
+        .create_factor(FactorRecord {
+            id: "f1".into(),
+            user: alice.clone(),
+            kind: FactorKind::Totp,
+            label: "app".into(),
+            secret: b"seed".to_vec(),
+            encrypted: false,
+            key_id: None,
+            created_at: t0(),
+            confirmed_at: None,
+            last_step: None,
+        })
+        .await
+        .unwrap();
+    let hook = hooks
+        .create_subscription(
+            NewSubscription {
+                name: "rotation".into(),
+                url: "https://example.test/hook".into(),
+                event_types: vec![],
+                enabled: true,
+                created_by: alice.clone(),
+            },
+            t0(),
+        )
+        .await
+        .unwrap();
+    let unreadable = hooks
+        .add_secret(hook.id, store_secret(Some(&lost), "whsec_a").unwrap(), t0())
+        .await
+        .unwrap();
+
+    // An active secret nobody can read stops the whole rotation, seeds included.
+    assert!(
+        rotate_keys(access_store.as_ref(), None, &new)
+            .await
+            .is_err()
+    );
+    let factor = &access_store.factors_of(&alice).await.unwrap()[0];
+    assert!(!factor.encrypted, "the seed was left as it was");
+
+    hooks
+        .add_secret(hook.id, store_secret(Some(&old), "whsec_b").unwrap(), t0())
+        .await
+        .unwrap();
+    hooks
+        .retire_secret(hook.id, unreadable.expect("room for a secret").id, t0())
+        .await
+        .unwrap();
+    let done = rotate_keys(access_store.as_ref(), Some(&old), &new)
+        .await
+        .unwrap();
+    assert_eq!(
+        (done.seeds, done.secrets, done.unreadable_retired),
+        (1, 1, 1)
+    );
+    let factor = &access_store.factors_of(&alice).await.unwrap()[0];
+    assert_eq!(factor.key_id.as_deref(), Some(new.key_id()));
+    let active = hooks.list_active_secrets(hook.id).await.unwrap();
+    assert_eq!(active[0].key_id.as_deref(), Some(new.key_id()));
+}
+
 pub async fn lock_changes_queue_their_events(meta: Store, access_store: Access, hooks: Webhooks) {
     let w = world(meta, access_store.clone(), hooks).await;
     let (alice, bob) = (who("alice"), who("bob"));

@@ -629,33 +629,41 @@ impl PgMetadataStore {
         reseal: &(dyn for<'a> Fn(&'a FactorRecord) -> Result<NewSecret> + Send + Sync),
     ) -> Result<u64> {
         let mut tx = self.pool.begin().await.map_err(db)?;
-        sqlx::query("LOCK TABLE account_factors IN EXCLUSIVE MODE")
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
-        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT {FACTOR} FROM account_factors ORDER BY id"
-        )))
-        .fetch_all(&mut *tx)
+        let rewritten = reseal_seeds_in(&mut tx, reseal).await?;
+        tx.commit().await.map_err(db)?;
+        Ok(rewritten)
+    }
+}
+
+pub(crate) async fn reseal_seeds_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    reseal: &(dyn for<'a> Fn(&'a FactorRecord) -> Result<NewSecret> + Send + Sync),
+) -> Result<u64> {
+    sqlx::query("LOCK TABLE account_factors IN EXCLUSIVE MODE")
+        .execute(&mut **tx)
         .await
         .map_err(db)?;
-        for row in &rows {
-            let current = factor_from(row)?;
-            let new = reseal(&current)?;
-            sqlx::query(
-                "UPDATE account_factors SET secret = $2, encrypted = $3, key_id = $4 WHERE id = $1",
-            )
-            .bind(&current.id)
-            .bind(&new.secret)
-            .bind(new.encrypted)
-            .bind(&new.key_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
-        }
-        tx.commit().await.map_err(db)?;
-        Ok(rows.len() as u64)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {FACTOR} FROM account_factors ORDER BY id"
+    )))
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    for row in &rows {
+        let current = factor_from(row)?;
+        let new = reseal(&current)?;
+        sqlx::query(
+            "UPDATE account_factors SET secret = $2, encrypted = $3, key_id = $4 WHERE id = $1",
+        )
+        .bind(&current.id)
+        .bind(&new.secret)
+        .bind(new.encrypted)
+        .bind(&new.key_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
     }
+    Ok(rows.len() as u64)
 }
 
 async fn forget(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, user: &UserId) -> Result<()> {

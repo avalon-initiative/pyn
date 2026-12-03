@@ -238,5 +238,6 @@ pub use webhook::{
     RandomJitter, Subscription, SubscriptionUpdate, WebhookSecret, WebhookStore, retry_delay,
 };
 pub use webhook_secret::{
-    SECRET_PREFIX, SecretKey, generate_secret, reveal_secret, rotate_secret_key,
+    KeyRotation, SECRET_PREFIX, SecretKey, generate_secret, reveal_secret, rotate_keys,
+    rotate_secret_key,
 };
