@@ -146,8 +146,8 @@ left out). A download is always `basic`. Refusals of the whole request: `422` fo
 `409` for a `hash_algo` other than `sha256`; `403` for an upload by a caller without `checkin`, or while the owner is
 [frozen](limits.md); `415` for a content type that is neither `application/vnd.git-lfs+json` nor `application/json`.
 
-The `href` URLs use the scheme and host of the request. When the server runs behind a reverse proxy it trusts
-(`PYN_TRUST_FORWARDED_FOR`), `X-Forwarded-Host` and `X-Forwarded-Proto` take precedence, so a proxy must pass them. Without a `Host`
+The `href` URLs use the scheme and host of the request. When the request comes from a trusted proxy
+(`PYN_TRUSTED_PROXY_ADDRESSES`), `X-Forwarded-Host` and `X-Forwarded-Proto` take precedence, so a proxy must pass them. Without a `Host`
 header the configured public URL is used.
 
 ### `PUT .../objects/{oid}`

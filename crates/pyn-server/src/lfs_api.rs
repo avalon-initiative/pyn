@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
 use crate::caller::{LfsCaller, with_bearer};
+use crate::client::ViaProxy;
 use crate::{
     ApiError, AppState, MAX_OBJECT_BYTES, is_internal, parse_range, public_message,
     range_not_satisfiable, status_for, upload,
@@ -471,8 +472,8 @@ fn object_error(code: StatusCode, message: impl Into<String>) -> ObjectError {
     }
 }
 
-/// `scheme://host` the client reached the server by: the forwarded values when proxies are trusted, else `Host`.
-fn request_origin(s: &AppState, headers: &HeaderMap) -> String {
+/// `scheme://host` the client reached the server by: the forwarded values from a trusted proxy, else `Host`.
+fn request_origin(s: &AppState, headers: &HeaderMap, via_proxy: bool) -> String {
     let named = |name: &str| {
         headers
             .get(name)
@@ -481,8 +482,7 @@ fn request_origin(s: &AppState, headers: &HeaderMap) -> String {
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty() && !v.contains(['/', '@', ' ']))
     };
-    let host = s
-        .trust_forwarded
+    let host = via_proxy
         .then(|| named("x-forwarded-host"))
         .flatten()
         .or_else(|| named("host"));
@@ -491,8 +491,7 @@ fn request_origin(s: &AppState, headers: &HeaderMap) -> String {
     let Some(host) = host else {
         return public.to_string();
     };
-    let scheme = s
-        .trust_forwarded
+    let scheme = via_proxy
         .then(|| named("x-forwarded-proto"))
         .flatten()
         .filter(|p| matches!(p.as_str(), "http" | "https"))
@@ -520,6 +519,7 @@ fn check_size(size: i64) -> Result<u64, LfsError> {
 pub(crate) async fn batch(
     State(s): State<AppState>,
     caller: LfsCaller,
+    ViaProxy(via_proxy): ViaProxy,
     headers: HeaderMap,
     Path((owner, name)): Path<(String, String)>,
     body: Bytes,
@@ -583,7 +583,7 @@ pub(crate) async fn batch(
     }
     let base = format!(
         "{}/v1/repos/{owner}/{name}/info/lfs/objects",
-        request_origin(&s, &headers)
+        request_origin(&s, &headers, via_proxy)
     );
     let mut objects = Vec::with_capacity(req.objects.len());
     let mut pending = 0u64;

@@ -1,16 +1,41 @@
-//! The caller's network address, for rate limits. Behind a reverse proxy the address comes from `X-Forwarded-For`.
+//! The caller's network address. `X-Forwarded-*` headers are believed only from a configured proxy address.
 
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 
 use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::http::request::Parts;
 use axum::http::{Extensions, HeaderMap};
+use pyn_core::source_range::{SourceRange, unmap};
 
 use crate::AppState;
 
+/// The peers whose `X-Forwarded-*` headers are believed; empty believes none.
+#[derive(Debug, Clone, Default)]
+pub struct TrustedProxies(Arc<[SourceRange]>);
+
+impl TrustedProxies {
+    /// A comma-separated list of addresses and CIDR blocks.
+    pub fn parse(list: &str) -> Result<Self, String> {
+        list.split(',')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| SourceRange::parse(entry).map_err(|e| e.to_string()))
+            .collect::<Result<Vec<_>, _>>()
+            .map(|ranges| Self(ranges.into()))
+    }
+
+    fn contains(&self, ip: IpAddr) -> bool {
+        self.0.iter().any(|r| r.contains(ip))
+    }
+}
+
 /// A key for the caller's address; an IPv6 address stands for its whole /64.
 pub(crate) struct Client(pub Option<String>);
+
+/// Whether the connection comes from a trusted proxy.
+pub(crate) struct ViaProxy(pub bool);
 
 fn key(raw: &str) -> String {
     match raw.trim().parse::<IpAddr>() {
@@ -23,32 +48,46 @@ fn key(raw: &str) -> String {
     }
 }
 
-/// The entry `hops` positions from the right of the combined `X-Forwarded-For` lines (1 is the last).
-/// `None` when the list is shorter than `hops`, a line is not text, or the entry is empty.
-fn forwarded_entry(headers: &HeaderMap, hops: usize) -> Option<String> {
-    let mut entries = Vec::new();
-    for line in headers.get_all("x-forwarded-for") {
-        entries.extend(line.to_str().ok()?.split(',').map(str::trim));
-    }
-    let entry = *entries.iter().rev().nth(hops.checked_sub(1)?)?;
-    (!entry.is_empty()).then(|| entry.to_string())
+fn peer(extensions: &Extensions) -> Option<IpAddr> {
+    extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|c| unmap(c.0.ip()))
 }
 
-/// The caller's address as text: the `X-Forwarded-For` entry `trusted_proxies` from the right when forwarded headers
-/// are trusted, else the peer. Rate limits and service credential source checks both start here.
+/// The caller behind a trusted peer: `X-Forwarded-For` from the right past every trusted proxy, to the first other entry.
+/// An empty or unreadable entry stops the walk at the last proxy reached.
+fn forwarded(headers: &HeaderMap, from: IpAddr, trusted: &TrustedProxies) -> String {
+    let mut reached = from.to_string();
+    for line in headers.get_all("x-forwarded-for").iter().rev() {
+        let Ok(line) = line.to_str() else {
+            return reached;
+        };
+        for entry in line.rsplit(',').map(str::trim) {
+            if entry.is_empty() {
+                return reached;
+            }
+            match entry.parse::<IpAddr>().map(unmap) {
+                Ok(ip) if trusted.contains(ip) => reached = ip.to_string(),
+                Ok(ip) => return ip.to_string(),
+                Err(_) => return entry.to_string(),
+            }
+        }
+    }
+    reached
+}
+
+/// The caller's address as text: the peer, or what a trusted peer forwarded.
+/// Rate limits and service credential source checks both start here.
 pub(crate) fn address(
     headers: &HeaderMap,
     extensions: &Extensions,
-    trust_forwarded: bool,
-    trusted_proxies: usize,
+    trusted: &TrustedProxies,
 ) -> Option<String> {
-    let forwarded = trust_forwarded
-        .then(|| forwarded_entry(headers, trusted_proxies))
-        .flatten();
-    forwarded.or_else(|| {
-        extensions
-            .get::<ConnectInfo<SocketAddr>>()
-            .map(|c| c.0.ip().to_string())
+    let from = peer(extensions)?;
+    Some(if trusted.contains(from) {
+        forwarded(headers, from, trusted)
+    } else {
+        from.to_string()
     })
 }
 
@@ -56,12 +95,22 @@ pub(crate) fn address(
 pub(crate) fn source_ip(
     headers: &HeaderMap,
     extensions: &Extensions,
-    trust_forwarded: bool,
-    trusted_proxies: usize,
+    trusted: &TrustedProxies,
 ) -> Option<IpAddr> {
-    address(headers, extensions, trust_forwarded, trusted_proxies)?
-        .parse()
-        .ok()
+    address(headers, extensions, trusted)?.parse().ok()
+}
+
+impl FromRequestParts<AppState> for ViaProxy {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        Ok(ViaProxy(
+            peer(&parts.extensions).is_some_and(|ip| state.trusted_proxies.contains(ip)),
+        ))
+    }
 }
 
 impl FromRequestParts<AppState> for Client {
@@ -72,13 +121,7 @@ impl FromRequestParts<AppState> for Client {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         Ok(Client(
-            address(
-                &parts.headers,
-                &parts.extensions,
-                state.trust_forwarded,
-                state.trusted_proxies,
-            )
-            .map(|a| key(&a)),
+            address(&parts.headers, &parts.extensions, &state.trusted_proxies).map(|a| key(&a)),
         ))
     }
 }
@@ -96,69 +139,85 @@ mod tests {
         map
     }
 
-    fn peer() -> Extensions {
+    fn from(peer: &str) -> Extensions {
         let mut ext = Extensions::new();
-        ext.insert(ConnectInfo(SocketAddr::from(([10, 0, 0, 9], 4000))));
+        ext.insert(ConnectInfo(SocketAddr::new(peer.parse().unwrap(), 4000)));
         ext
     }
 
+    fn proxies() -> TrustedProxies {
+        TrustedProxies::parse("10.0.0.9, 192.168.7.0/24, 2001:db8:ffff::/48").unwrap()
+    }
+
     #[test]
-    fn the_entry_counted_from_the_right_is_the_client() {
-        let cases: &[(&[&str], usize, Option<&str>)] = &[
-            (&["1.1.1.1"], 1, Some("1.1.1.1")),
-            (&["9.9.9.9, 1.1.1.1"], 1, Some("1.1.1.1")),
-            (&["9.9.9.9, 1.1.1.1"], 2, Some("9.9.9.9")),
-            (&["7.7.7.7, 9.9.9.9, 1.1.1.1"], 1, Some("1.1.1.1")),
-            (&["7.7.7.7, 9.9.9.9, 1.1.1.1"], 2, Some("9.9.9.9")),
-            (&["7.7.7.7, 9.9.9.9, 1.1.1.1"], 3, Some("7.7.7.7")),
-            (&["6.6.6.6, 7.7.7.7, 9.9.9.9, 1.1.1.1"], 3, Some("7.7.7.7")),
-            (&["1.1.1.1"], 2, None),
-            (&["9.9.9.9, 1.1.1.1"], 3, None),
-            (&["9.9.9.9, 1.1.1.1"], 16, None),
-            (&["  9.9.9.9 ,\t 1.1.1.1  "], 2, Some("9.9.9.9")),
-            (&["9.9.9.9,"], 1, None),
-            (&["9.9.9.9,,1.1.1.1"], 2, None),
-            (&["9.9.9.9,,1.1.1.1"], 3, Some("9.9.9.9")),
-            (&[""], 1, None),
-            (&["2001:db8::1, 2001:db8::2"], 1, Some("2001:db8::2")),
-            (&["2001:db8::1, 2001:db8::2"], 2, Some("2001:db8::1")),
-            (&["9.9.9.9", "1.1.1.1"], 1, Some("1.1.1.1")),
-            (&["9.9.9.9", "1.1.1.1"], 2, Some("9.9.9.9")),
-            (&["8.8.8.8, 9.9.9.9", "1.1.1.1"], 2, Some("9.9.9.9")),
-            (&["8.8.8.8, 9.9.9.9", "1.1.1.1"], 3, Some("8.8.8.8")),
-            (&["9.9.9.9", "1.1.1.1"], 3, None),
-            (&[], 1, None),
-            (&[], 2, None),
+    fn a_trusted_peer_yields_the_first_untrusted_entry_from_the_right() {
+        let cases: &[(&[&str], &str)] = &[
+            (&["1.1.1.1"], "1.1.1.1"),
+            (&["9.9.9.9, 1.1.1.1"], "1.1.1.1"),
+            (&["9.9.9.9, 1.1.1.1, 192.168.7.4"], "1.1.1.1"),
+            (&["9.9.9.9, 1.1.1.1, 192.168.7.4, 10.0.0.9"], "1.1.1.1"),
+            (&["9.9.9.9", "1.1.1.1", "192.168.7.4"], "1.1.1.1"),
+            (&["  1.1.1.1 ,\t 192.168.7.4  "], "1.1.1.1"),
+            (&["2001:db8::1, 2001:db8:ffff::2"], "2001:db8::1"),
+            (&["::ffff:1.1.1.1, ::ffff:192.168.7.4"], "1.1.1.1"),
+            (&["192.168.7.5, 192.168.7.4"], "192.168.7.5"),
+            (&["1.1.1.1, nonsense"], "nonsense"),
+            (&["1.1.1.1,, 192.168.7.4"], "192.168.7.4"),
+            (&["1.1.1.1,"], "10.0.0.9"),
+            (&[""], "10.0.0.9"),
+            (&[], "10.0.0.9"),
         ];
-        for (lines, hops, want) in cases {
+        for (lines, want) in cases {
             assert_eq!(
-                forwarded_entry(&headers(lines), *hops).as_deref(),
-                *want,
-                "{lines:?} with {hops} proxies"
+                address(&headers(lines), &from("10.0.0.9"), &proxies()).as_deref(),
+                Some(*want),
+                "{lines:?}"
             );
         }
     }
 
     #[test]
-    fn zero_hops_and_a_non_text_line_yield_nothing() {
-        assert_eq!(forwarded_entry(&headers(&["1.1.1.1"]), 0), None);
+    fn a_non_text_line_stops_the_walk() {
         let mut map = headers(&["9.9.9.9"]);
         map.append("x-forwarded-for", HeaderValue::from_bytes(b"\xff").unwrap());
-        assert_eq!(forwarded_entry(&map, 1), None);
+        map.append("x-forwarded-for", HeaderValue::from_static("192.168.7.4"));
+        assert_eq!(
+            address(&map, &from("10.0.0.9"), &proxies()).as_deref(),
+            Some("192.168.7.4")
+        );
     }
 
     #[test]
-    fn the_address_falls_back_to_the_peer_when_untrusted_or_short() {
-        let h = headers(&["9.9.9.9, 1.1.1.1"]);
-        let peer = peer();
-        assert_eq!(address(&h, &peer, true, 2).as_deref(), Some("9.9.9.9"));
-        assert_eq!(address(&h, &peer, true, 3).as_deref(), Some("10.0.0.9"));
-        assert_eq!(address(&h, &peer, false, 1).as_deref(), Some("10.0.0.9"));
+    fn the_header_is_ignored_from_any_other_peer() {
+        let h = headers(&["10.0.0.9, 192.168.7.4"]);
+        for (peer, trusted) in [
+            ("10.0.0.8", proxies()),
+            ("8.8.8.8", proxies()),
+            ("10.0.0.9", TrustedProxies::default()),
+        ] {
+            assert_eq!(
+                address(&h, &from(peer), &trusted).as_deref(),
+                Some(peer),
+                "{peer}"
+            );
+        }
+        assert_eq!(address(&h, &Extensions::new(), &proxies()), None);
+    }
+
+    #[test]
+    fn a_mapped_ipv4_peer_matches_an_ipv4_proxy() {
         assert_eq!(
-            address(&HeaderMap::new(), &peer, true, 1).as_deref(),
-            Some("10.0.0.9")
+            address(&headers(&["1.1.1.1"]), &from("::ffff:10.0.0.9"), &proxies()).as_deref(),
+            Some("1.1.1.1")
         );
-        assert_eq!(address(&h, &Extensions::new(), true, 3), None);
+    }
+
+    #[test]
+    fn a_bad_entry_is_refused() {
+        for bad in ["proxy", "10.0.0.0/33", "10.0.0.1:80"] {
+            assert!(TrustedProxies::parse(bad).is_err(), "{bad}");
+        }
+        assert!(TrustedProxies::parse(" , ").unwrap().0.is_empty());
     }
 
     #[test]

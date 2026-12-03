@@ -183,8 +183,8 @@ is off) the account waits as `pending_approval` until a server administrator app
 
 A refused request is 429 `too_many_attempts` with a `Retry-After` header in seconds. The per-recipient limit never
 changes the response: past it a sign-up still answers as usual and simply sends nothing. The client address is the
-connection's peer address; behind a reverse proxy set `PYN_TRUST_FORWARDED_FOR=true` to use `X-Forwarded-For` instead: the last entry, or with several proxies in front of
-the server the entry `PYN_TRUSTED_PROXIES` positions from the right (only when the proxies set it; otherwise anyone could pick their own address). IPv6 addresses are
+connection's peer address; behind a reverse proxy listed in `PYN_TRUSTED_PROXY_ADDRESSES` it is taken from `X-Forwarded-For`
+([how](../../deployment/https.md#public-address-and-client-addresses-per-layout)). From any other peer the header is ignored. IPv6 addresses are
 limited per /64. Counters are in memory, or in PostgreSQL when `PYN_DATABASE_URL` is set, so restarts and several servers
 do not reset them. Ended windows and expired passkey challenges are swept once a minute by a background pass (the stores index their expiry time), so no request scans those tables.
 

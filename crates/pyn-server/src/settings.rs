@@ -16,6 +16,7 @@ use pyn_core::{
 };
 use pyn_oidc::{HttpOidcProvider, OidcConfig};
 
+use crate::TrustedProxies;
 use crate::email::{MailerSetting, check_log_mailer_bind, email_verification};
 use crate::observe::{LogConfig, LogFormat};
 use crate::request_limits::RequestLimits;
@@ -239,24 +240,6 @@ pub fn drain_delay_value(value: Option<&str>) -> Result<Duration, String> {
     Ok(Duration::from_secs(secs))
 }
 
-/// `PYN_TRUSTED_PROXIES`: how many proxies append to `X-Forwarded-For`, 1 to 16, default 1; needs forwarded headers trusted.
-pub fn trusted_proxies_value(trust_forwarded: bool, value: Option<&str>) -> Result<usize, String> {
-    const NAME: &str = "PYN_TRUSTED_PROXIES";
-    let Some(v) = value else {
-        return Ok(1);
-    };
-    if !trust_forwarded {
-        return Err(format!(
-            "{NAME} only applies with PYN_TRUST_FORWARDED_FOR=true"
-        ));
-    }
-    let hops = whole_number(NAME, v)?;
-    if !(1..=16).contains(&hops) {
-        return Err(format!("{NAME} must be a whole number from 1 to 16"));
-    }
-    usize::try_from(hops).map_err(|_| format!("{NAME} must be a whole number from 1 to 16"))
-}
-
 /// A listen address needs a host and a port number; whether it can be bound is only known at bind time.
 fn check_addr(addr: &str) -> Result<(), String> {
     let ok = addr
@@ -325,8 +308,7 @@ pub struct Settings {
     pub dev_auth: bool,
     pub grace: Duration,
     pub delay: Duration,
-    pub trust_forwarded: bool,
-    pub trusted_proxies: usize,
+    pub trusted_proxies: TrustedProxies,
     pub clock_speed: Option<f64>,
     pub rules: Rules,
     pub initial_policy: String,
@@ -392,13 +374,12 @@ impl Settings {
             "PYN_SHUTDOWN_DRAIN_DELAY_SECS",
             drain_delay_value(var("PYN_SHUTDOWN_DRAIN_DELAY_SECS").as_deref()),
         );
-        let trust_forwarded = flag("PYN_TRUST_FORWARDED_FOR");
-        let trusted_proxies = c
-            .take(
-                "PYN_TRUSTED_PROXIES",
-                trusted_proxies_value(trust_forwarded, var("PYN_TRUSTED_PROXIES").as_deref()),
-            )
-            .unwrap_or(1);
+        let trusted_proxies = c.or_default(
+            "PYN_TRUSTED_PROXY_ADDRESSES",
+            TrustedProxies::parse(&var("PYN_TRUSTED_PROXY_ADDRESSES").unwrap_or_default())
+                .map_err(|e| format!("PYN_TRUSTED_PROXY_ADDRESSES: {e}")),
+            TrustedProxies::default(),
+        );
         let clock_speed = Self::parse_clock_speed(c);
         let (rules, initial_policy) = Self::parse_policy(c);
         let defaults = RequestLimits::default();
@@ -562,7 +543,6 @@ impl Settings {
             dev_auth,
             grace,
             delay,
-            trust_forwarded,
             trusted_proxies,
             clock_speed,
             rules,
@@ -1036,20 +1016,6 @@ mod tests {
                 "{bad:?}: {err}"
             );
         }
-    }
-
-    #[test]
-    fn trusted_proxies_are_one_to_sixteen_and_need_forwarded_headers_trusted() {
-        assert_eq!(trusted_proxies_value(false, None).unwrap(), 1);
-        assert_eq!(trusted_proxies_value(true, None).unwrap(), 1);
-        assert_eq!(trusted_proxies_value(true, Some("2")).unwrap(), 2);
-        assert_eq!(trusted_proxies_value(true, Some("16")).unwrap(), 16);
-        for bad in ["0", "17", "two", "-1", "", "1.5"] {
-            let err = trusted_proxies_value(true, Some(bad)).unwrap_err();
-            assert!(err.contains("PYN_TRUSTED_PROXIES"), "{bad:?}: {err}");
-        }
-        let err = trusted_proxies_value(false, Some("2")).unwrap_err();
-        assert!(err.contains("PYN_TRUST_FORWARDED_FOR=true"), "{err}");
     }
 
     #[test]

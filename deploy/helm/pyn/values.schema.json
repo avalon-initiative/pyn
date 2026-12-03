@@ -14,8 +14,7 @@
       "properties": {
         "publicUrl": { "type": "string", "pattern": "^(https?://[^/]+)?$" },
         "allowedOrigins": { "type": "array", "items": { "type": "string" } },
-        "trustForwardedFor": { "type": "boolean" },
-        "trustedProxies": { "type": "integer", "minimum": 1, "maximum": 16 },
+        "trustedProxyAddresses": { "type": "array", "items": { "type": "string", "pattern": "^[0-9A-Fa-f:.]+(/[0-9]+)?$" } },
         "logFormat": { "enum": ["text", "json"] }
       }
     },

@@ -62,13 +62,19 @@ async fn build(mode: AccessMode, limits: RateLimits, trust_forwarded: bool) -> R
         access: access.clone(),
         auth: Arc::new(BearerAuth { access }),
         dev_auth: Some(Arc::new(DevHeaderAuth) as Arc<dyn AuthProvider>),
-        trust_forwarded,
-        trusted_proxies: 1,
+        trusted_proxies: if trust_forwarded {
+            pyn_server::TrustedProxies::parse("10.0.0.1").unwrap()
+        } else {
+            Default::default()
+        },
         updates: None,
         storage: Default::default(),
         certificate: Default::default(),
         ready: Default::default(),
     })
+    .layer(axum::Extension(axum::extract::ConnectInfo(
+        std::net::SocketAddr::from(([10, 0, 0, 1], 4000)),
+    )))
 }
 
 struct Reply {

@@ -96,7 +96,7 @@ On Kubernetes the same file is a `Secret` key mounted as a volume (set `defaultM
 | `PYN_SECRET_KEY` | Encrypts webhook secrets at rest; compose refuses to start without it |
 | `PYN_ACCESS` | `private` (default) refuses every signed-out request except sign-in, sign-up and setup; `public` lets signed-out visitors read public repositories and profiles. Used by first-run setup and as the default until it; after setup the stored value wins and an administrator changes it at runtime (see [server access mode](../concepts/access/joining.md#server-access-mode)) |
 | `PYN_REGISTRATION` | `invite` (default) or `closed` for a private server; `open` needs the [sign-up protections](../concepts/access/joining.md#protecting-open-registration) |
-| `PYN_TRUST_FORWARDED_FOR=true` | Only behind a proxy that sets `X-Forwarded-For`, so rate limits see client addresses. The Compose files set it. The web container's nginx appends its own hop to the header, so count the proxies with `PYN_TRUSTED_PROXIES`: 1 plus the trusted appending proxies in front of the web container (1 with nothing in front, 2 behind the installer's Caddy): see [the layouts](https.md#public-address-and-client-addresses-per-layout) |
+| `PYN_TRUSTED_PROXY_ADDRESSES` | The proxies whose `X-Forwarded-For` the server believes, so rate limits see client addresses. The files under `deploy/` set it (the web and caddy containers, or this host for a server-only file); add every other proxy: see [the layouts](https.md#public-address-and-client-addresses-per-layout) |
 | `PYN_ALLOWED_ORIGINS` | Required for a web app served from another origin, such as a web-only deployment pointing here (its address, no path) |
 | `PYN_DISABLED_ACCOUNT_RETENTION_DAYS` | Disabled accounts are [deleted](../concepts/access/accounts.md#deleting-an-account) after 90 days by default (`0` keeps them forever); the server runs the task itself (hourly), so nothing is scheduled outside it |
 | never `PYN_DEV_AUTH` | It accepts any user header with every permission |
@@ -110,17 +110,17 @@ Before `docker compose up`, or after editing `.env`, run `scripts/check-env.sh` 
 
 ### Checking your .env before an upgrade
 
-`scripts/check-env.sh [DIR]` (or `scripts/install.sh --check [--dir DIR]`, which is the same check and can be run from a copy of the installer) reads `DIR/.env` (default: the current folder) and the Compose file next to it, and prints every problem and warning with what to change, such as `PYN_TRUSTED_PROXIES=1 is wrong with Caddy on: set PYN_TRUSTED_PROXIES=2`. It exits 0 when there are no problems and 1 when there are; warnings alone do not fail unless you pass `--strict`. Run it before an upgrade, after editing `.env`, and before `docker compose up`; the installer runs it on the `.env` it has written before it starts anything (`--no-check` skips that, and problems stop the install while warnings are shown and it goes on).
+`scripts/check-env.sh [DIR]` (or `scripts/install.sh --check [--dir DIR]`, which is the same check and can be run from a copy of the installer) reads `DIR/.env` (default: the current folder) and the Compose file next to it, and prints every problem and warning with what to change, such as `PYN_TRUSTED_PROXY_ADDRESSES entry proxy.lan is not an IP address or CIDR block`. It exits 0 when there are no problems and 1 when there are; warnings alone do not fail unless you pass `--strict`. Run it before an upgrade, after editing `.env`, and before `docker compose up`; the installer runs it on the `.env` it has written before it starts anything (`--no-check` skips that, and problems stop the install while warnings are shown and it goes on).
 
 It checks, without Docker:
 
 - `.env` exists and is not readable by group or others (a warning, with the `chmod 600` command);
 - the keys the Compose file needs are set: `POSTGRES_PASSWORD`, `PYN_SECRET_KEY`, `PYN_SERVER_VERSION`, `PYN_WEB_VERSION` for the full stack, without the web version for a server-only file, and `PYN_WEB_VERSION` with `PYN_API_URL` for a web-only file; `PYN_PUBLIC_URL` is needed unless `PYN_SITE` supplies it;
 - version tags are written as the image tag, `v` and the version with no title suffix: `v0.2.0`, not `0.2.0` or `v0.2.0-alpha`;
-- renamed or removed keys: `PYN_VERSION` (now `PYN_SERVER_VERSION` and `PYN_WEB_VERSION`), `PYN_IMAGE` and `PYN_WEB_IMAGE` (the same tags), and `PYN_TLS`, `PYN_TRUSTED_PROXY_RANGES`, `PYN_CF_TOKEN_FILE` and `PYN_EMAIL`, which are not settings, each with what to do instead;
+- renamed or removed keys: `PYN_VERSION` (now `PYN_SERVER_VERSION` and `PYN_WEB_VERSION`), `PYN_IMAGE` and `PYN_WEB_IMAGE` (the same tags), and `PYN_TLS`, `PYN_TRUSTED_PROXY_RANGES`, `PYN_TRUSTED_PROXIES`, `PYN_TRUST_FORWARDED_FOR`, `PYN_CF_TOKEN_FILE` and `PYN_EMAIL`, which are not settings, each with what to do instead;
 - a Compose file older than the installer's expectations (it still reads `PYN_VERSION`, or has Caddy without the persistent `caddy-data` volume);
-- with the `caddy` profile on: `./Caddyfile`, `PYN_SITE` as a bare host, a Compose file with the `caddy` service, an https `PYN_PUBLIC_URL` (an https address without Caddy is only a warning, since a TLS proxy elsewhere is valid), `PYN_TRUSTED_PROXIES` of 2 or more, and ports 80 and 443 free (a warning, skipped while this install's own `caddy` container is running);
-- `PYN_TRUSTED_PROXIES` needs `PYN_TRUST_FORWARDED_FOR=true`, as the server also requires;
+- with the `caddy` profile on: `./Caddyfile`, `PYN_SITE` as a bare host, a Compose file with the `caddy` service, an https `PYN_PUBLIC_URL` (an https address without Caddy is only a warning, since a TLS proxy elsewhere is valid), a `PYN_TRUSTED_PROXY_ADDRESSES` of your own that still lists the web and caddy containers (a warning), and ports 80 and 443 free (a warning, skipped while this install's own `caddy` container is running);
+- `PYN_TRUSTED_PROXY_ADDRESSES` entries are addresses or CIDR blocks, and a Compose file that sets no trusted proxies is a warning;
 - `PYN_*` keys the server does not read, with a suggestion for a misspelling. The known names are a list inside the script, kept equal to the server's by a test, so the server's own check stays authoritative.
 
 Then, when Docker and the Compose file are available and `PYN_SERVER_VERSION` is a release that has `--check-config` (0.2.0 or later), it runs `docker compose run --rm --no-deps -T server --check-config` with a 60 second limit and shows its output ([checking a configuration](../configuration.md#checking-a-configuration)); exit 1 from it counts as problems. An older release treats an unknown argument as a start-up request, so the script never calls it there: it says the server-side check needs a newer release and skips it. The server-side check also runs only after the file checks pass, and it pulls the image first if it is missing, so run it after setting the new tag you are upgrading to.
@@ -148,7 +148,7 @@ app and proxies `/v1` and `/healthz` to the server, so people use one address. I
 # in .env
 PYN_WEB_IMAGE=ghcr.io/avalon-initiative/pyn-web:v1.0.0
 PYN_PUBLIC_URL=https://pyn.example.com       # the address people use, in front of the web container
-PYN_TRUST_FORWARDED_FOR=true                 # the web container appends to X-Forwarded-For; PYN_TRUSTED_PROXIES counts it
+PYN_TRUSTED_PROXY_ADDRESSES=172.18.0.5       # the web container, as this server sees it
 docker compose --profile web up -d --wait
 ```
 

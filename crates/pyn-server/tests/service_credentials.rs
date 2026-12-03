@@ -20,19 +20,18 @@ use pyn_server::{AppState, router};
 use serde_json::json;
 use tower::ServiceExt;
 
+const PROXY: [u8; 4] = [10, 0, 0, 1];
+
 fn app() -> Router {
-    build(false)
+    build("", PROXY)
 }
 
 fn app_behind_proxy() -> Router {
-    build(true)
+    build("10.0.0.1", PROXY)
 }
 
-fn build(trust_forwarded: bool) -> Router {
-    build_with(trust_forwarded, 1)
-}
-
-fn build_with(trust_forwarded: bool, trusted_proxies: usize) -> Router {
+/// A server trusting `proxies`, reached from `peer`.
+fn build(proxies: &str, peer: [u8; 4]) -> Router {
     let clock = Arc::new(SystemClock);
     let objects = Arc::new(MemoryObjectStore::new());
     let audit = Arc::new(MemoryAuditStore::new());
@@ -64,13 +63,15 @@ fn build_with(trust_forwarded: bool, trusted_proxies: usize) -> Router {
         access: access.clone(),
         auth: Arc::new(BearerAuth { access }),
         dev_auth: Some(Arc::new(DevHeaderAuth) as Arc<dyn AuthProvider>),
-        trust_forwarded,
-        trusted_proxies,
+        trusted_proxies: pyn_server::TrustedProxies::parse(proxies).unwrap(),
         updates: None,
         storage: Default::default(),
         certificate: Default::default(),
         ready: Default::default(),
     })
+    .layer(axum::Extension(axum::extract::ConnectInfo(
+        std::net::SocketAddr::from((peer, 4000)),
+    )))
 }
 
 struct Reply {
@@ -571,7 +572,7 @@ async fn the_source_comes_from_the_trusted_forwarded_address_and_is_recorded() {
     assert_eq!(
         none.status,
         StatusCode::UNAUTHORIZED,
-        "no known address fails closed"
+        "the proxy's own address is not allowed"
     );
 
     let log = refusal_log(&app).await;
@@ -581,8 +582,8 @@ async fn the_source_comes_from_the_trusted_forwarded_address_and_is_recorded() {
 }
 
 #[tokio::test]
-async fn two_trusted_proxies_take_the_second_entry_from_the_right() {
-    let app = build_with(true, 2);
+async fn every_trusted_proxy_in_the_chain_is_skipped() {
+    let app = build("10.0.0.1, 203.0.113.0/24", PROXY);
     let (secret, _) = mint_with(
         &app,
         "billing",
@@ -595,47 +596,35 @@ async fn two_trusted_proxies_take_the_second_entry_from_the_right() {
         async move { call_from(&app, &svc, "GET", "/v1/admin/users", None, address).await }
     };
 
-    assert_eq!(
-        get("192.0.2.44, 203.0.113.7").await.status,
-        StatusCode::OK,
-        "the client is the entry before the outer proxy's"
-    );
-    assert_eq!(
-        get("198.51.100.1, 192.0.2.44").await.status,
-        StatusCode::UNAUTHORIZED,
-        "the last entry is the outer proxy, not the client"
-    );
+    assert_eq!(get("192.0.2.44, 203.0.113.7").await.status, StatusCode::OK);
     assert_eq!(
         get("192.0.2.44, 198.51.100.1, 203.0.113.7").await.status,
         StatusCode::UNAUTHORIZED,
-        "a spoofed leading entry is never used"
-    );
-    assert_eq!(
-        get("192.0.2.44").await.status,
-        StatusCode::UNAUTHORIZED,
-        "a list shorter than the setting falls back to the peer, unknown here"
+        "an entry the caller wrote is never used"
     );
 }
 
 #[tokio::test]
-async fn without_a_trusted_proxy_the_forwarded_header_is_ignored() {
-    let app = app();
-    let (secret, _) = mint_with(
-        &app,
-        "billing",
-        json!({"allowed_sources": ["192.0.2.0/24"]}),
-    )
-    .await;
-    let r = call_from(
-        &app,
-        &bearer(&secret),
-        "GET",
-        "/v1/admin/users",
-        None,
-        "192.0.2.44",
-    )
-    .await;
-    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+async fn the_forwarded_header_is_ignored_from_a_peer_that_is_not_a_proxy() {
+    for (proxies, peer) in [("", PROXY), ("10.0.0.1", [198, 51, 100, 1])] {
+        let app = build(proxies, peer);
+        let (secret, _) = mint_with(
+            &app,
+            "billing",
+            json!({"allowed_sources": ["192.0.2.0/24"]}),
+        )
+        .await;
+        let r = call_from(
+            &app,
+            &bearer(&secret),
+            "GET",
+            "/v1/admin/users",
+            None,
+            "192.0.2.44",
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{proxies:?}");
+    }
 }
 
 #[tokio::test]

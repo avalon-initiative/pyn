@@ -20,7 +20,7 @@ the release `pyn-server` binary without Docker. To do it by hand, on a Linux hos
 3. Create a role and database in PostgreSQL (`create role pyn login password '...'; create database pyn owner pyn;`).
 4. Write `/etc/pyn/pyn.env`, mode `600`, with `PYN_ADDR` (`0.0.0.0:7878`, or `127.0.0.1:7878` behind a proxy),
    `PYN_DATABASE_URL`, `PYN_SECRET_KEY` (`openssl rand -hex 32`), `PYN_PUBLIC_URL` and `PYN_DATA_DIR=/var/lib/pyn`; add
-   anything else from [configuration](../configuration.md), such as `PYN_TRUST_FORWARDED_FOR=true` behind a proxy.
+   anything else from [configuration](../configuration.md), such as `PYN_TRUSTED_PROXY_ADDRESSES=127.0.0.1` behind a proxy on the same host.
 5. Install the unit below as `/etc/systemd/system/pyn.service`, then `systemctl daemon-reload && systemctl enable --now pyn`.
 
 ```ini

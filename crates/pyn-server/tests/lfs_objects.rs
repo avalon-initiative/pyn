@@ -101,13 +101,19 @@ async fn world_with(trust_forwarded: bool, visibility: &str) -> World {
         access: access.clone(),
         auth: Arc::new(BearerAuth { access }),
         dev_auth: Some(Arc::new(DevHeaderAuth) as Arc<dyn AuthProvider>),
-        trust_forwarded,
-        trusted_proxies: 1,
+        trusted_proxies: if trust_forwarded {
+            pyn_server::TrustedProxies::parse("10.0.0.1").unwrap()
+        } else {
+            Default::default()
+        },
         updates: None,
         storage: Default::default(),
         certificate: Default::default(),
         ready: Default::default(),
-    });
+    })
+    .layer(axum::Extension(axum::extract::ConnectInfo(
+        std::net::SocketAddr::from(([10, 0, 0, 1], 4000)),
+    )));
     let alice = token_for(&app, "alice").await;
     let bob = token_for(&app, "bob").await;
     let carol = token_for(&app, "carol").await;

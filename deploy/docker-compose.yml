@@ -38,9 +38,11 @@ services:
       PYN_DATA_DIR: /data
       # An explicit value in .env wins; otherwise the address follows PYN_SITE (the Caddy option), else the plain trial address
       PYN_PUBLIC_URL: ${PYN_PUBLIC_URL:-${PYN_SITE:+https://}${PYN_SITE:-http://localhost:8080}}
-      PYN_TRUST_FORWARDED_FOR: ${PYN_TRUST_FORWARDED_FOR:-true}
+      # X-Forwarded-For is believed only from these: the web and caddy containers below
+      PYN_TRUSTED_PROXY_ADDRESSES: ${PYN_TRUSTED_PROXY_ADDRESSES:-${PYN_NETWORK_PREFIX:-10.213.119}.130,${PYN_NETWORK_PREFIX:-10.213.119}.131}
     ports:
       - "127.0.0.1:7878:7878"
+    networks: [default, proxy]
     volumes:
       - pyn-objects:/data
     read_only: true
@@ -60,6 +62,9 @@ services:
       PYN_API_URL: http://server:7878
     ports:
       - "${PYN_WEB_PUBLISH:-127.0.0.1:8080}:8080"
+    networks:
+      proxy:
+        ipv4_address: ${PYN_NETWORK_PREFIX:-10.213.119}.130
     read_only: true
     tmpfs:
       - /tmp
@@ -81,6 +86,9 @@ services:
       - "${PYN_WEB_PUBLISH_HTTP:-0.0.0.0:80}:80"
       - "${PYN_WEB_PUBLISH_TLS:-0.0.0.0:443}:443"
       - "${PYN_WEB_PUBLISH_TLS:-0.0.0.0:443}:443/udp"
+    networks:
+      proxy:
+        ipv4_address: ${PYN_NETWORK_PREFIX:-10.213.119}.131
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
@@ -96,6 +104,15 @@ services:
     cap_add: [NET_BIND_SERVICE]
     security_opt:
       - no-new-privileges:true
+
+networks:
+  # A fixed subnet, so the server can name the proxies it believes. The gateway (.1) is this host.
+  proxy:
+    ipam:
+      config:
+        - subnet: ${PYN_NETWORK_PREFIX:-10.213.119}.0/24
+          ip_range: ${PYN_NETWORK_PREFIX:-10.213.119}.0/25
+          gateway: ${PYN_NETWORK_PREFIX:-10.213.119}.1
 
 volumes:
   pyn-db:

@@ -62,13 +62,19 @@ fn server_with(trust_forwarded: bool, config: impl FnOnce(&mut AccessConfig)) ->
         access: access.clone(),
         auth: Arc::new(BearerAuth { access }),
         dev_auth: Some(Arc::new(DevHeaderAuth) as Arc<dyn AuthProvider>),
-        trust_forwarded,
-        trusted_proxies: 1,
+        trusted_proxies: if trust_forwarded {
+            pyn_server::TrustedProxies::parse("10.0.0.1").unwrap()
+        } else {
+            Default::default()
+        },
         updates: None,
         storage: Default::default(),
         certificate: Default::default(),
         ready: Default::default(),
-    });
+    })
+    .layer(axum::Extension(axum::extract::ConnectInfo(
+        std::net::SocketAddr::from(([10, 0, 0, 1], 4000)),
+    )));
     Server { app, mail }
 }
 
@@ -405,20 +411,22 @@ async fn the_forwarded_header_is_ignored_unless_trusted() {
             ..RateLimits::default()
         };
     });
-    for n in ["user1", "user2", "user3"] {
+    for (n, address, want) in [
+        ("user1", "203.0.113.9", StatusCode::CREATED),
+        ("user2", "198.51.100.1", StatusCode::TOO_MANY_REQUESTS),
+    ] {
         let r = send(
             &s.app,
             post(
                 "/v1/register",
                 serde_json::json!({"username": n, "password": PASSWORD}),
-                Some("203.0.113.9"),
+                Some(address),
             ),
         )
         .await;
         assert_eq!(
-            r.status,
-            StatusCode::CREATED,
-            "a spoofed header buys nothing and costs nothing"
+            r.status, want,
+            "both count against the connection's address"
         );
     }
 }

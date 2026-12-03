@@ -234,7 +234,7 @@ expect "a Compose file that still reads PYN_VERSION is stale" has "$out" "is fro
 expect "and says how to refresh it" has "$out" "install.sh --reuse refresh"
 
 # Caddy
-caddy_env=(PYN_SERVER_VERSION=v0.1.5 PYN_WEB_VERSION=v0.1.5 POSTGRES_PASSWORD=pw PYN_SECRET_KEY=sk COMPOSE_PROFILES=caddy PYN_SITE=pyn.example.com PYN_TRUSTED_PROXIES=2)
+caddy_env=(PYN_SERVER_VERSION=v0.1.5 PYN_WEB_VERSION=v0.1.5 POSTGRES_PASSWORD=pw PYN_SECRET_KEY=sk COMPOSE_PROFILES=caddy PYN_SITE=pyn.example.com)
 newdir cad docker-compose.yml "${caddy_env[@]}"
 printf 'pyn.example.com {\n}\n' >"$d/Caddyfile"
 run --no-ports
@@ -242,7 +242,7 @@ expect "the installer's Caddy .env (no public address, no trust key) passes" ok_
 newdir cad1 docker-compose.yml "${caddy_env[@]}"
 run --no-ports
 expect "Caddy on without a Caddyfile is a problem" has "$out" "needs $d/Caddyfile next to the Compose file"
-newdir cad2 docker-compose.yml PYN_SERVER_VERSION=v0.1.5 PYN_WEB_VERSION=v0.1.5 POSTGRES_PASSWORD=pw PYN_SECRET_KEY=sk COMPOSE_PROFILES=caddy PYN_TRUSTED_PROXIES=2 PYN_PUBLIC_URL=https://x.example.com
+newdir cad2 docker-compose.yml PYN_SERVER_VERSION=v0.1.5 PYN_WEB_VERSION=v0.1.5 POSTGRES_PASSWORD=pw PYN_SECRET_KEY=sk COMPOSE_PROFILES=caddy PYN_PUBLIC_URL=https://x.example.com
 touch "$d/Caddyfile"
 run --no-ports
 expect "Caddy on without PYN_SITE is a problem" has "$out" "needs PYN_SITE: set PYN_SITE"
@@ -273,15 +273,15 @@ newdir cad8 docker-compose.yml "${caddy_env[@]}" PYN_PUBLIC_URL=https://other.ex
 printf 'pyn.example.com {\n}\n' >"$d/Caddyfile"
 run --no-ports
 expect "a different https host is only a warning" has "$out" "differs from PYN_SITE=pyn.example.com"
-newdir cad9 docker-compose.yml "${caddy_env[@]}" PYN_TRUSTED_PROXIES=1
+newdir cad9 docker-compose.yml "${caddy_env[@]}" PYN_TRUSTED_PROXY_ADDRESSES=192.0.2.1
 printf 'pyn.example.com {\n}\n' >"$d/Caddyfile"
 run --no-ports
-expect "PYN_TRUSTED_PROXIES=1 with Caddy on is a problem" bad_rc
-expect "and says to set 2" has "$out" "PYN_TRUSTED_PROXIES=1 is wrong with Caddy on: set PYN_TRUSTED_PROXIES=2"
-newdir cad10 docker-compose.yml PYN_SERVER_VERSION=v0.1.5 PYN_WEB_VERSION=v0.1.5 POSTGRES_PASSWORD=pw PYN_SECRET_KEY=sk COMPOSE_PROFILES=caddy PYN_SITE=pyn.example.com
+expect "a proxy list without the containers is a warning with Caddy on" has "$out" "does not list 10.213.119.131"
+newdir cad10 docker-compose.yml "${caddy_env[@]}" "PYN_TRUSTED_PROXY_ADDRESSES=10.213.119.130, 10.213.119.131"
 printf 'pyn.example.com {\n}\n' >"$d/Caddyfile"
 run --no-ports
-expect "Caddy on with no PYN_TRUSTED_PROXIES is a problem" has "$out" "PYN_TRUSTED_PROXIES is not set with Caddy on: set PYN_TRUSTED_PROXIES=2"
+expect "a list with both containers is quiet" lacks "$out" "does not list"
+expect "and passes" ok_rc
 newdir cad11 docker-compose.yml "${caddy_env[@]}"
 printf 'other.example.com {\n}\n' >"$d/Caddyfile"
 run --no-ports
@@ -289,22 +289,24 @@ expect "a Caddyfile for another name is a warning" has "$out" "does not mention 
 newdir cad12 docker-compose.web.yml PYN_WEB_VERSION=v0.1.5 PYN_API_URL=https://pyn.example.com COMPOSE_PROFILES=caddy PYN_SITE=pyn.example.com
 printf 'pyn.example.com {\n}\n' >"$d/Caddyfile"
 run --no-ports
-expect "web only with Caddy needs no proxy count and no public address" ok_rc
+expect "web only with Caddy needs no proxy list and no public address" ok_rc
 
 # Proxies and the public address without Caddy
-newdir prox docker-compose.yml "${good[@]}" PYN_TRUSTED_PROXIES=2 PYN_TRUST_FORWARDED_FOR=false
+newdir prox docker-compose.yml "${good[@]}" PYN_TRUSTED_PROXIES=2 PYN_TRUST_FORWARDED_FOR=true
 run
-expect "PYN_TRUSTED_PROXIES without PYN_TRUST_FORWARDED_FOR=true is a problem" bad_rc
-expect "and says the server refuses it" has "$out" "PYN_TRUSTED_PROXIES is set but PYN_TRUST_FORWARDED_FOR=false: the server refuses that"
-newdir prox2 docker-compose.yml "${good[@]}" PYN_TRUSTED_PROXIES=2 PYN_TRUST_FORWARDED_FOR=true
+expect "the removed proxy settings are warnings" ok_rc
+expect "the hop count is named" has "$out" "PYN_TRUSTED_PROXIES was removed"
+expect "the trust switch is named" has "$out" "PYN_TRUST_FORWARDED_FOR was removed"
+newdir prox2 docker-compose.yml "${good[@]}" PYN_TRUSTED_PROXY_ADDRESSES=10.0.0.0/8,2001:db8::/32
 run
-expect "PYN_TRUSTED_PROXIES with trust on passes" ok_rc
-newdir prox3 docker-compose.yml "${good[@]}" PYN_TRUSTED_PROXIES=abc
+expect "addresses and blocks pass" ok_rc
+newdir prox3 docker-compose.yml "${good[@]}" PYN_TRUSTED_PROXY_ADDRESSES=proxy.example.com
 run
-expect "a non-number proxy count is a problem" has "$out" "must be a whole number from 1 to 16"
-newdir prox4 docker-compose.web.yml PYN_WEB_VERSION=v0.1.5 PYN_API_URL=https://pyn.example.com PYN_TRUSTED_PROXIES=2
+expect "a host name in the proxy list is a problem" bad_rc
+expect "and names the entry" has "$out" "entry proxy.example.com is not an IP address"
+newdir prox4 docker-compose.web.yml PYN_WEB_VERSION=v0.1.5 PYN_API_URL=https://pyn.example.com PYN_TRUSTED_PROXY_ADDRESSES=10.0.0.1
 run
-expect "a proxy count in a web-only .env is a warning" has "$out" "are server settings and do nothing in a web-only .env"
+expect "a proxy list in a web-only .env is a warning" has "$out" "is a server setting and does nothing in a web-only .env"
 newdir tls docker-compose.yml PYN_SERVER_VERSION=v0.1.5 PYN_WEB_VERSION=v0.1.5 POSTGRES_PASSWORD=pw PYN_SECRET_KEY=sk PYN_PUBLIC_URL=https://pyn.example.com
 run
 expect "an https address without Caddy is only a warning" ok_rc

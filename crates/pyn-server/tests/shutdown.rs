@@ -431,13 +431,12 @@ fn a_bad_drain_delay_stops_the_server_at_start() {
 }
 
 #[test]
-fn trusted_proxies_without_trusting_forwarded_for_stops_the_server_at_start() {
+fn an_unreadable_trusted_proxy_stops_the_server_at_start() {
     let out = Command::new(env!("CARGO_BIN_EXE_pyn-server"))
         .env("PYN_ADDR", format!("127.0.0.1:{}", free_port()))
-        .env("PYN_TRUSTED_PROXIES", "2")
-        .env_remove("PYN_TRUST_FORWARDED_FOR")
+        .env("PYN_TRUSTED_PROXY_ADDRESSES", "10.0.0.0/33")
         .output()
         .unwrap();
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("PYN_TRUSTED_PROXIES"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("PYN_TRUSTED_PROXY_ADDRESSES"));
 }

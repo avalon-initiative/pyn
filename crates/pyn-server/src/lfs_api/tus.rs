@@ -9,6 +9,7 @@ use pyn_core::{PynError, TusError, TusStatus};
 
 use super::{LfsError, check_oid, repo_name, request_origin};
 use crate::caller::{LfsCaller, with_bearer};
+use crate::client::ViaProxy;
 use crate::{AppState, MAX_OBJECT_BYTES, upload};
 
 const TUS_VERSION: &str = "1.0.0";
@@ -100,6 +101,7 @@ pub(crate) async fn head(
 pub(crate) async fn create(
     State(s): State<AppState>,
     caller: LfsCaller,
+    ViaProxy(via_proxy): ViaProxy,
     headers: HeaderMap,
     Path((owner, name, oid)): Path<(String, String, String)>,
 ) -> Result<Response, LfsError> {
@@ -123,7 +125,7 @@ pub(crate) async fn create(
     };
     let location = format!(
         "{}/v1/repos/{owner}/{name}/info/lfs/objects/{oid}/tus",
-        request_origin(&s, &headers)
+        request_origin(&s, &headers, via_proxy)
     );
     let mut res = StatusCode::CREATED.into_response();
     status_headers(&mut res, &st);

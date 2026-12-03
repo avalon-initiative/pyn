@@ -140,12 +140,26 @@ check("an IP address site derives the same way", server_env(dict(base, PYN_SITE=
 check("an explicit PYN_PUBLIC_URL wins over PYN_SITE",
       server_env(dict(base, PYN_SITE="pyn.example.com", PYN_PUBLIC_URL="https://other.example.com"))["PYN_PUBLIC_URL"] == "https://other.example.com")
 check("an empty PYN_SITE and PYN_PUBLIC_URL fall back to the plain address", server_env(dict(base, PYN_SITE="", PYN_PUBLIC_URL=""))["PYN_PUBLIC_URL"] == "http://localhost:8080")
-check("PYN_TRUST_FORWARDED_FOR is on by default", server["environment"]["PYN_TRUST_FORWARDED_FOR"] == "true")
-check("an explicit PYN_TRUST_FORWARDED_FOR wins", server_env(dict(base, PYN_TRUST_FORWARDED_FOR="false"))["PYN_TRUST_FORWARDED_FOR"] == "false")
-check("PYN_TRUSTED_PROXIES is not set by the Compose file (the server rejects an empty value)", "PYN_TRUSTED_PROXIES" not in server["environment"])
-check("the server-only file trusts forwarded headers by default and lets .env override",
-      server_env(base, "docker-compose.server.yml")["PYN_TRUST_FORWARDED_FOR"] == "true"
-      and server_env(dict(base, PYN_TRUST_FORWARDED_FOR="false"), "docker-compose.server.yml")["PYN_TRUST_FORWARDED_FOR"] == "false")
+def proxies(env, name=full):
+    return server_env(env, name)["PYN_TRUSTED_PROXY_ADDRESSES"]
+
+
+def address(name, service, env=base):
+    return load(name, env)["services"][service]["networks"]["proxy"]["ipv4_address"]
+
+
+for name in (full, "docker-compose.web.yml"):
+    check(f"{name}: web and caddy have fixed addresses on the proxy network",
+          (address(name, "web"), address(name, "caddy")) == ("10.213.119.130", "10.213.119.131"))
+check("the full file trusts exactly the web and caddy containers", proxies(base) == f'{address(full, "web")},{address(full, "caddy")}')
+check("PYN_NETWORK_PREFIX moves the containers and the trusted list together",
+      proxies(dict(base, PYN_NETWORK_PREFIX="10.9.8")) == "10.9.8.130,10.9.8.131"
+      and address(full, "web", dict(base, PYN_NETWORK_PREFIX="10.9.8")) == "10.9.8.130")
+check("the server-only file trusts the proxy network's gateway", proxies(base, "docker-compose.server.yml") == "10.213.119.1"
+      and load("docker-compose.server.yml", base)["networks"]["proxy"]["ipam"]["config"][0]["gateway"] == "10.213.119.1")
+for name in (full, "docker-compose.server.yml"):
+    check(f"{name}: an explicit PYN_TRUSTED_PROXY_ADDRESSES wins", proxies(dict(base, PYN_TRUSTED_PROXY_ADDRESSES="192.0.2.1"), name) == "192.0.2.1")
+check("the database is not on the proxy network of the full file", "networks" not in load(full, base)["services"]["db"])
 check("the server publish and volumes are as before",
       server["ports"] == ["127.0.0.1:7878:7878"] and "pyn-objects:/data" in server["volumes"])
 check("the full file's volumes are the database, objects and caddy's", set(load(full, base)["volumes"]) == {"pyn-db", "pyn-objects", "caddy-data", "caddy-config"})
@@ -156,7 +170,7 @@ for example in (".env.example", ".env.web.example"):
     check(f"{example}: no TLS-mode settings remain", not re.search(r"PYN_TLS|PYN_TRUSTED_PROXY_RANGES|CF_TOKEN|PYN_ACCESS_LOG|pyn-tls", txt))
     check(f"{example}: the Caddy settings are present and commented", "# COMPOSE_PROFILES=caddy" in txt and "# PYN_CADDY_IMAGE=" in txt)
     check(f"{example}: the Caddy block lists only the profile and the site as settings to write",
-          "# COMPOSE_PROFILES=caddy" in txt and "# PYN_SITE=pyn.example.com" in txt and "PYN_TRUST_FORWARDED_FOR" not in re.sub(r"(?m)^#.*$", "", txt))
+          "# COMPOSE_PROFILES=caddy" in txt and "# PYN_SITE=pyn.example.com" in txt and "PYN_TRUSTED_PROXY_ADDRESSES" not in re.sub(r"(?m)^#.*$", "", txt))
 
 with open(os.path.join(root, "docker-compose.server.yml")) as f:
     check("the server-only file has no web, caddy or nginx settings", not re.search(r"PYN_SITE|caddy|nginx|pyn-web", f.read()))
@@ -193,7 +207,7 @@ for label, extra, want in (
     if got is None:
         print("skip real docker compose config (Docker not available)")
         break
-    check(f"docker compose config ({label}): PYN_PUBLIC_URL is {want}", got.get("PYN_PUBLIC_URL") == want and got.get("PYN_TRUST_FORWARDED_FOR") == "true")
+    check(f"docker compose config ({label}): PYN_PUBLIC_URL is {want}", got.get("PYN_PUBLIC_URL") == want and got.get("PYN_TRUSTED_PROXY_ADDRESSES") == "10.213.119.130,10.213.119.131")
 
 if failures:
     print(f"{failures} test(s) failed", file=sys.stderr)

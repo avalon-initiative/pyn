@@ -28,7 +28,7 @@ async fn server() -> Router {
 }
 
 async fn build(default_limits: Limits, fork_caps: (u64, u64)) -> Router {
-    let (mode, limits, trust_forwarded) = (AccessMode::Public, RateLimits::default(), false);
+    let (mode, limits) = (AccessMode::Public, RateLimits::default());
     let clock = Arc::new(SystemClock);
     let objects = Arc::new(MemoryObjectStore::new());
     let audit = Arc::new(MemoryAuditStore::new());
@@ -68,8 +68,7 @@ async fn build(default_limits: Limits, fork_caps: (u64, u64)) -> Router {
         access: access.clone(),
         auth: Arc::new(BearerAuth { access }),
         dev_auth: Some(Arc::new(DevHeaderAuth) as Arc<dyn AuthProvider>),
-        trust_forwarded,
-        trusted_proxies: 1,
+        trusted_proxies: Default::default(),
         updates: None,
         storage: Default::default(),
         certificate: Default::default(),

@@ -127,7 +127,8 @@ Every copy applies the file at start and the first one wins, so several replicas
 The ingress sends everything to the web app, which proxies the API, so browsers and the `pyn` command meet one origin. Without the web app (`web.enabled: false`) it sends everything to the server.
 
 - `ingress.api.paths` (for example `[/v1]`) and `ingress.api.host` route the API straight to the server, skipping the web hop. A separate API host is another origin: list the web app's origin in `config.allowedOrigins`.
-- Behind an ingress controller and the web container two proxies append to `X-Forwarded-For`, so the chart sets `PYN_TRUST_FORWARDED_FOR=true` and `PYN_TRUSTED_PROXIES=2` and the web container `PYN_BEHIND_PROXY=true`. With direct API routes the header has one hop fewer; read [client addresses](../load-balancing.md#client-addresses) before relying on per-client rate limits there.
+- The server believes `X-Forwarded-For` only from `config.trustedProxyAddresses` (`PYN_TRUSTED_PROXY_ADDRESSES`). It must cover the web pods, the ingress controller's pods and any proxy in front of the cluster, such as a load balancer or a tunnel connector. The default is every private range (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), which works on a usual cluster but takes any peer or client in those ranges for a proxy: narrow it to your pod network and your edge proxies (for example `10.42.0.0/16` on k3s), and never overlap a range a [service credential](../concepts/access/tokens.md#hardening-a-service-credential) is limited to with callers that must not be believed. A cluster whose pod network is outside those ranges, or a load balancer with a public address, must be listed or every client shares one address. The web container gets `PYN_BEHIND_PROXY=true`. Read [client addresses](../load-balancing.md#client-addresses).
+- Upgrading from a chart with `config.trustForwardedFor` and `config.trustedProxies`: those values are gone and ignored. Set `config.trustedProxyAddresses` if the default is not right for you (`[]` believes no header), and upgrade the server image with the chart, since an older server does not read the new setting.
 - Idle and read timeouts of the controller must stay above 30 seconds, and 300 seconds for pushes ([timeouts](../load-balancing.md#timeouts)). They are annotations of your controller, so they are `ingress.annotations`. Traefik takes them from its static configuration instead.
 - `config.publicUrl` is the address people use. Empty, it is `https://` (with `ingress.tls`) or `http://` plus `ingress.host`.
 
@@ -203,7 +204,7 @@ The full list, with a comment on each, is [`values.yaml`](https://github.com/ava
 | Group | Covers |
 | --- | --- |
 | `mode`, `slot`, `activeSlot`, `instances` | Standalone, slot or router, and the copies declared |
-| `config` | Public address, allowed origins, forwarded-address settings, log format |
+| `config` | Public address, allowed origins, trusted proxy addresses, log format |
 | `database`, `secretKey`, `setupToken`, `smtp` | Secrets by reference |
 | `objectStore` | The bucket, or a claim |
 | `server`, `web` | Image, replicas, probes, shutdown, resources, security context, disruption budget, autoscaling, extra settings |
