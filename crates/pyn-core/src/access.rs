@@ -1682,6 +1682,14 @@ pub mod verification {
     }
 }
 
+/// How far behind a stored last-use time may be: a credential in use is written at most this often.
+pub const LAST_USED_RESOLUTION: chrono::Duration = chrono::Duration::seconds(60);
+
+/// Whether a use at `now` is worth recording over the `last` one stored.
+pub fn last_use_is_stale(last: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
+    last.is_none_or(|t| now - t >= LAST_USED_RESOLUTION)
+}
+
 /// A web sign-in. Only a hash of the cookie value is kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionRecord {

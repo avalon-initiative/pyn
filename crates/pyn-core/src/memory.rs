@@ -11,7 +11,7 @@ use crate::access::{
     AccessMode, AccountKind, AccountRecord, AccountStatus, InvitationAccept, InvitationCreate,
     InviteId, InviteRecord, NewAccount, OrgInvitation, OrgRole, Permission, Role, RoleDefinitions,
     ServerInvitation, ServerSettings, ServiceCredentialRecord, SessionRecord, SignupStage,
-    SshKeyRecord, TeamRecord, TokenId, TokenRecord, VerificationRecord,
+    SshKeyRecord, TeamRecord, TokenId, TokenRecord, VerificationRecord, last_use_is_stale,
 };
 use crate::access_service::{
     AccessStore, AccountDisable, AdminRevoke, OrgDeleteMark, OrgMemberChange,
@@ -5267,7 +5267,9 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn touch_token(&self, id: &TokenId, now: DateTime<Utc>) -> Result<()> {
-        if let Some(token) = self.state.locked().tokens.get_mut(id) {
+        if let Some(token) = self.state.locked().tokens.get_mut(id)
+            && last_use_is_stale(token.last_used_at, now)
+        {
             token.last_used_at = Some(now);
         }
         Ok(())
@@ -5324,7 +5326,9 @@ impl AccessStore for MemoryAccessStore {
         now: DateTime<Utc>,
         from: Option<&str>,
     ) -> Result<()> {
-        if let Some(c) = self.state.locked().service_credentials.get_mut(id) {
+        if let Some(c) = self.state.locked().service_credentials.get_mut(id)
+            && last_use_is_stale(c.last_used_at, now)
+        {
             c.last_used_at = Some(now);
             c.last_used_from = from.map(str::to_string);
         }

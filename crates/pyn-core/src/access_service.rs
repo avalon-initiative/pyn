@@ -13,8 +13,8 @@ use crate::access::{
     OrgRole, Permission, Principal, RegistrationMode, RepoAccess, Role, RoleDefinitions,
     RoleSource, ServerInvitation, ServerSettings, ServiceCredentialRecord, ServiceScope,
     SessionRecord, SignupStage, SshKeyRecord, TeamRecord, TokenId, TokenRecord, TokenResource,
-    VerificationRecord, account, grant_delta, invite, server_invite, service_credential, session,
-    ssh, token, verification,
+    VerificationRecord, account, grant_delta, invite, last_use_is_stale, server_invite,
+    service_credential, session, ssh, token, verification,
 };
 use crate::access_session::{
     AccessSessionEnd, AccessSessionReach, AccessSessionReason, AccessSessionRecord,
@@ -1808,7 +1808,9 @@ impl AccessService {
         } else {
             self.require_active(&record.user).await?;
         }
-        self.store.touch_token(&id, now).await?;
+        if last_use_is_stale(record.last_used_at, now) {
+            self.store.touch_token(&id, now).await?;
+        }
         Ok(Identity {
             user: record.user.clone(),
             credential: Credential::Token(record),
@@ -1851,15 +1853,17 @@ impl AccessService {
             self.count_limited(&format!("svc:{}", record.id), max, SERVICE_WINDOW)
                 .await?;
         }
-        self.store
-            .touch_service_credential(
-                &id,
-                now,
-                source
-                    .map(|ip| source_range::unmap(ip).to_string())
-                    .as_deref(),
-            )
-            .await?;
+        if last_use_is_stale(record.last_used_at, now) {
+            self.store
+                .touch_service_credential(
+                    &id,
+                    now,
+                    source
+                        .map(|ip| source_range::unmap(ip).to_string())
+                        .as_deref(),
+                )
+                .await?;
+        }
         Ok(Identity {
             user: record.actor(),
             credential: Credential::Service(record),

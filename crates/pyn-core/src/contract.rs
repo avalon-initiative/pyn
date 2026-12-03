@@ -4217,11 +4217,14 @@ pub async fn touching_a_token_records_last_use(store: Access) {
         .create_token(token("aaaaaaaaaaaa", "alice", 1))
         .await
         .unwrap();
+    let last_used = async || store.get_token(&id).await.unwrap().unwrap().last_used_at;
     store.touch_token(&id, at(30)).await.unwrap();
-    assert_eq!(
-        store.get_token(&id).await.unwrap().unwrap().last_used_at,
-        Some(at(30))
-    );
+    assert_eq!(last_used().await, Some(at(30)));
+    let soon = at(30) + Duration::seconds(59);
+    store.touch_token(&id, soon).await.unwrap();
+    assert_eq!(last_used().await, Some(at(30)), "within the resolution");
+    store.touch_token(&id, at(31)).await.unwrap();
+    assert_eq!(last_used().await, Some(at(31)));
 }
 
 fn service_credential(id: &str, name: &str, created: i64) -> ServiceCredentialRecord {
@@ -4345,6 +4348,17 @@ pub async fn service_credential_restrictions_and_the_last_source_round_trip(stor
         .touch_service_credential(&id, at(30), Some("10.1.2.3"))
         .await
         .unwrap();
+    let soon = at(30) + Duration::seconds(59);
+    store
+        .touch_service_credential(&id, soon, None)
+        .await
+        .unwrap();
+    let got = store.get_service_credential(&id).await.unwrap().unwrap();
+    assert_eq!(
+        (got.last_used_at, got.last_used_from.as_deref()),
+        (Some(at(30)), Some("10.1.2.3")),
+        "within the resolution"
+    );
     store
         .touch_service_credential(&id, at(31), None)
         .await

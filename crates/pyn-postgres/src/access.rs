@@ -13,15 +13,16 @@ use pyn_core::{
     Avatar, CommitEmailChange, CommitEmailChoice, CreationEffect, CreationRule, CreationScope,
     CreationSubject, DeletionSchedule, EmailAdd, EmailRemove, EventDraft, ExternalCreate,
     ExternalIdentity, GrantLevel, IdentityUnlink, InvitationAccept, InvitationCreate,
-    InvitationGrant, InviteId, InviteRecord, Limits, LimitsChange, LimitsEvent, MemberCreation,
-    NameReservation, NewAccount, NewAnnouncement, NewExternalAccount, NewSecret, OVERFLOW_ROUTE,
-    OidcFlow, OrgDeleteMark, OrgInvitation, OrgMemberChange, OrgProfile, OrgProfileFields, OrgRole,
-    OrgSettings, OwnerProfile, Permission, Preferences, PreferencesUpdate, PrimaryChange, Profile,
-    ProfileFields, ProfileVisibility, PynError, RateLimitStore, RateState, ReachNote,
-    RegistrationMode, RenameOutcome, RepoAccess, RepoId, RepoPolicy, Result, Role, RoleDefinitions,
-    ServerInvitation, ServerSettings, ServiceCredentialRecord, ServiceScope, SessionRecord,
-    SignupStage, SshKeyRecord, SubjectKind, TeamId, TeamRecord, TokenId, TokenRecord,
-    TokenResource, UserId, VerificationRecord, WatchLevel, WebhookSecret,
+    InvitationGrant, InviteId, InviteRecord, LAST_USED_RESOLUTION, Limits, LimitsChange,
+    LimitsEvent, MemberCreation, NameReservation, NewAccount, NewAnnouncement, NewExternalAccount,
+    NewSecret, OVERFLOW_ROUTE, OidcFlow, OrgDeleteMark, OrgInvitation, OrgMemberChange, OrgProfile,
+    OrgProfileFields, OrgRole, OrgSettings, OwnerProfile, Permission, Preferences,
+    PreferencesUpdate, PrimaryChange, Profile, ProfileFields, ProfileVisibility, PynError,
+    RateLimitStore, RateState, ReachNote, RegistrationMode, RenameOutcome, RepoAccess, RepoId,
+    RepoPolicy, Result, Role, RoleDefinitions, ServerInvitation, ServerSettings,
+    ServiceCredentialRecord, ServiceScope, SessionRecord, SignupStage, SshKeyRecord, SubjectKind,
+    TeamId, TeamRecord, TokenId, TokenRecord, TokenResource, UserId, VerificationRecord,
+    WatchLevel, WebhookSecret,
 };
 use pyn_core::{Notification, OutboxEvent, ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove};
 use sqlx::postgres::PgRow;
@@ -1765,12 +1766,16 @@ impl AccessStore for PgMetadataStore {
     }
 
     async fn touch_token(&self, id: &TokenId, now: DateTime<Utc>) -> Result<()> {
-        sqlx::query("UPDATE tokens SET last_used_at = $2 WHERE id = $1")
-            .bind(&id.0)
-            .bind(now)
-            .execute(&self.pool)
-            .await
-            .map_err(db)?;
+        sqlx::query(
+            "UPDATE tokens SET last_used_at = $2
+             WHERE id = $1 AND (last_used_at IS NULL OR last_used_at <= $3)",
+        )
+        .bind(&id.0)
+        .bind(now)
+        .bind(now - LAST_USED_RESOLUTION)
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
         Ok(())
     }
 
@@ -1856,11 +1861,13 @@ impl AccessStore for PgMetadataStore {
         from: Option<&str>,
     ) -> Result<()> {
         sqlx::query(
-            "UPDATE service_credentials SET last_used_at = $2, last_used_from = $3 WHERE id = $1",
+            "UPDATE service_credentials SET last_used_at = $2, last_used_from = $3
+             WHERE id = $1 AND (last_used_at IS NULL OR last_used_at <= $4)",
         )
         .bind(&id.0)
         .bind(now)
         .bind(from)
+        .bind(now - LAST_USED_RESOLUTION)
         .execute(&self.pool)
         .await
         .map_err(db)?;
