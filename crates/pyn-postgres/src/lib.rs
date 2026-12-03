@@ -39,6 +39,7 @@ mod counts;
 mod folds;
 mod hashing;
 mod history_migration;
+mod migrate;
 mod num;
 mod profile;
 mod pulls;
@@ -1387,10 +1388,7 @@ impl PgMetadataStore {
     }
 
     async fn prepare(pool: &PgPool) -> Result<()> {
-        sqlx::migrate!("./migrations")
-            .run(pool)
-            .await
-            .map_err(|e| PynError::Storage(e.to_string()))?;
+        migrate::run(pool).await?;
         hashing::backfill(pool).await?;
         counts::backfill(pool).await?;
         backfill_policy(pool).await?;

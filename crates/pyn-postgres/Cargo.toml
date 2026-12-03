@@ -14,6 +14,7 @@ pyn-core = { version = "0.3.3", path = "../pyn-core" }
 pyn-object = { version = "0.3.3", path = "../pyn-object" }
 sqlx = { version = "0.9.0", default-features = false, features = ["postgres", "runtime-tokio", "chrono", "migrate", "macros", "tls-rustls-aws-lc-rs"] }
 tokio = { version = "1.53.2", features = ["rt-multi-thread", "macros"] }
+tracing = "0.1.44"
 
 [dev-dependencies]
 pyn-core = { path = "../pyn-core", features = ["contract", "test-support"] }
