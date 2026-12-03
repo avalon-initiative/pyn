@@ -1,11 +1,13 @@
 //! `pyn-server migrate-objects`: copies every stored object and chunk manifest from one object store to another,
-//! space by space, so an install can move between the data directory and a bucket. It never deletes, and a re-run
-//! skips what is there. Both stores use the layout by owner and repository; a flat store is refused.
+//! space by space, so an install can move between the data directory and a bucket. It never deletes or overwrites, and
+//! a re-run skips what is there. Both stores use the layout by owner and repository; a flat store is refused.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use futures_util::StreamExt;
+use pyn_core::chunking::Manifest;
 use pyn_core::{
     KeyHasher, Keying, ObjectBackend, ObjectId, ObjectStore, Space, StoredKey, StoredKind,
 };
@@ -120,6 +122,8 @@ pub struct Report {
     pub skipped_bytes: u64,
     pub verified: u64,
     pub vanished: u64,
+    /// Manifests left as they were: the destination's differs from the source's and is intact too.
+    pub kept: u64,
     pub failures: Vec<Failure>,
 }
 
@@ -127,6 +131,7 @@ enum Outcome {
     Copied { bytes: u64, verified: bool },
     Skipped { bytes: u64 },
     Vanished,
+    Kept,
     Failed(String),
 }
 
@@ -148,6 +153,7 @@ impl Report {
                 self.skipped_bytes += bytes;
             }
             Outcome::Vanished => self.vanished += 1,
+            Outcome::Kept => self.kept += 1,
             Outcome::Failed(reason) => self.failures.push(Failure { key, reason }),
         }
     }
@@ -177,6 +183,9 @@ impl Report {
         }
         if self.vanished > 0 {
             text.push_str(&format!("vanished: {}\n", self.vanished));
+        }
+        if self.kept > 0 {
+            text.push_str(&format!("kept: {} (differing manifests)\n", self.kept));
         }
         text.push_str(&format!("failed: {}\n", self.failures.len()));
         for f in self.failures.iter().take(FAILURE_LIST_CAP) {
@@ -301,21 +310,104 @@ async fn copy_object(
     })
 }
 
+/// Whether `bytes` is a manifest whose chunks, read from `store` or else `fallback`, hash to `id`.
+async fn reassembles(
+    id: &ObjectId,
+    bytes: &[u8],
+    store: &dyn ObjectStore,
+    fallback: Option<&dyn ObjectStore>,
+) -> Result<bool, String> {
+    let Ok(manifest) = Manifest::decode(bytes) else {
+        return Ok(false);
+    };
+    let mut hasher = KeyHasher::new(Keying::Blob {
+        len: manifest.total,
+    });
+    let mut buf = vec![0u8; 64 * 1024];
+    for (chunk, len) in &manifest.chunks {
+        let mut found = store.read(chunk, None).await.map_err(|e| e.to_string())?;
+        if found.is_none()
+            && let Some(other) = fallback
+        {
+            found = other.read(chunk, None).await.map_err(|e| e.to_string())?;
+        }
+        let Some(found) = found.filter(|f| f.total == *len) else {
+            return Ok(false);
+        };
+        let mut reader = found.reader;
+        loop {
+            let n = reader.read(&mut buf).await.map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            let piece = buf.get(..n).ok_or("a read past its buffer")?;
+            if hasher.update(piece).is_err() {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(hasher.finish().is_ok_and(|h| h == *id))
+}
+
+/// Writes a manifest only where there is none, once its chunks are at the destination and hash to its key.
+/// `failed` holds the objects of this space the run could not copy; chunks copied here are added to `report`.
 async fn copy_manifest(
     src: &dyn ObjectStore,
     dst: &dyn ObjectStore,
     id: ObjectId,
     opts: &Options,
+    failed: Option<&HashSet<ObjectId>>,
+    late: &mut Vec<Outcome>,
 ) -> Result<Outcome, String> {
-    let bytes = src
-        .get_manifest(&id)
-        .await
-        .map_err(|e| e.to_string())?
-        .ok_or(GONE)?;
+    let read_source = || async { src.get_manifest(&id).await.map_err(|e| e.to_string()) };
+    let bytes = read_source().await?.ok_or(GONE)?;
     let len = bytes.len() as u64;
     let there = dst.get_manifest(&id).await.map_err(|e| e.to_string())?;
     if there.as_deref() == Some(bytes.as_slice()) {
         return Ok(Outcome::Skipped { bytes: len });
+    }
+    let manifest = Manifest::decode(&bytes).map_err(|_| "the source manifest is unreadable")?;
+    if manifest
+        .chunks
+        .iter()
+        .any(|(chunk, _)| failed.is_some_and(|f| f.contains(chunk)))
+    {
+        return Err("not copied: a chunk it names failed".into());
+    }
+    // A live source may gain a manifest whose chunks were written after their part of the listing.
+    let mut problem = None;
+    if !opts.dry_run {
+        for (chunk, _) in &manifest.chunks {
+            if dst.size(chunk).await.map_err(|e| e.to_string())?.is_some() {
+                continue;
+            }
+            match copy_object(src, dst, *chunk, opts).await {
+                Ok(outcome) => late.push(outcome),
+                Err(reason) => {
+                    problem = Some(format!("not copied: chunk {chunk}: {reason}"));
+                    break;
+                }
+            }
+        }
+    }
+    let fallback = opts.dry_run.then_some(src);
+    if problem.is_none() && !reassembles(&id, &bytes, dst, fallback).await? {
+        problem =
+            Some("not copied: the source manifest and its chunks do not hash to its key".into());
+    }
+    if let Some(problem) = problem {
+        // A rolled-back upload takes its manifest with it.
+        return Err(match read_source().await? {
+            Some(_) => problem,
+            None => GONE.into(),
+        });
+    }
+    if let Some(there) = there {
+        return if reassembles(&id, &there, dst, None).await? {
+            Ok(Outcome::Kept)
+        } else {
+            Err(DIFFERENT.into())
+        };
     }
     if !opts.dry_run {
         dst.put_manifest(&id, bytes.clone())
@@ -334,31 +426,57 @@ async fn copy_manifest(
     })
 }
 
+type Failed = HashMap<Space, HashSet<ObjectId>>;
+
+/// Copies `keys`, adding the objects that failed to `failed`.
 async fn process(
     src: &Arc<dyn ObjectBackend>,
     dst: &Arc<dyn ObjectBackend>,
     keys: Vec<(Space, StoredKey)>,
     opts: &Options,
+    failed: &mut Failed,
     report: &mut Report,
 ) {
+    let known = &*failed;
+    let mut newly = Vec::new();
     let mut done = futures_util::stream::iter(keys)
         .map(|(space, key)| async move {
             let (from, to) = (src.store(&space), dst.store(&space));
+            let mut late = Vec::new();
             let outcome = match key.kind {
                 StoredKind::Object => copy_object(from.as_ref(), to.as_ref(), key.id, opts).await,
                 StoredKind::Manifest => {
-                    copy_manifest(from.as_ref(), to.as_ref(), key.id, opts).await
+                    copy_manifest(
+                        from.as_ref(),
+                        to.as_ref(),
+                        key.id,
+                        opts,
+                        known.get(&space),
+                        &mut late,
+                    )
+                    .await
                 }
             };
             let outcome = match outcome {
                 Err(reason) if opts.vanished_ok && reason == GONE => Outcome::Vanished,
                 other => other.unwrap_or_else(Outcome::Failed),
             };
-            (path_of(&space, &key), outcome)
+            (space, key, outcome, late)
         })
         .buffer_unordered(opts.jobs.max(1));
-    while let Some((key, outcome)) = done.next().await {
-        report.add(key, outcome);
+    while let Some((space, key, outcome, late)) = done.next().await {
+        let path = path_of(&space, &key);
+        for chunk in late {
+            report.add(path.clone(), chunk);
+        }
+        if key.kind == StoredKind::Object && matches!(outcome, Outcome::Failed(_)) {
+            newly.push((space, key.id));
+        }
+        report.add(path, outcome);
+    }
+    drop(done);
+    for (space, id) in newly {
+        failed.entry(space).or_default().insert(id);
     }
 }
 
@@ -371,6 +489,7 @@ pub async fn migrate(
     progress: &(dyn Fn(&str) + Sync),
 ) -> anyhow::Result<Report> {
     let mut report = Report::default();
+    let mut failed = Failed::new();
     let mut manifests = Vec::new();
     let mut after: Option<String> = None;
     loop {
@@ -383,7 +502,7 @@ pub async fn migrate(
             .into_iter()
             .partition(|(_, k)| k.kind == StoredKind::Object);
         manifests.extend(held);
-        process(&src, &dst, objects, opts, &mut report).await;
+        process(&src, &dst, objects, opts, &mut failed, &mut report).await;
         progress(&report.progress());
         match page.next {
             Some(next) => after = Some(next),
@@ -391,7 +510,7 @@ pub async fn migrate(
         }
     }
     for batch in manifests.chunks(PAGE) {
-        process(&src, &dst, batch.to_vec(), opts, &mut report).await;
+        process(&src, &dst, batch.to_vec(), opts, &mut failed, &mut report).await;
         progress(&report.progress());
     }
     Ok(report)
@@ -635,7 +754,142 @@ mod tests {
         }
     }
 
-    /// A source with `n` whole objects, a chunk and a manifest.
+    fn blob_id(bytes: &[u8]) -> ObjectId {
+        let mut hasher = KeyHasher::new(Keying::Blob {
+            len: bytes.len() as u64,
+        });
+        hasher.update(bytes).unwrap();
+        hasher.finish().unwrap()
+    }
+
+    /// The manifest of `parts` as the chunks of one object, and that object's id.
+    fn manifest_of(parts: &[&[u8]]) -> (ObjectId, Vec<u8>) {
+        let chunks = parts
+            .iter()
+            .map(|p| {
+                let mut raw = KeyHasher::new(Keying::Raw);
+                raw.update(p).unwrap();
+                (raw.finish().unwrap(), p.len() as u64)
+            })
+            .collect();
+        let whole = parts.concat();
+        let manifest = Manifest {
+            total: whole.len() as u64,
+            chunks,
+        };
+        (blob_id(&whole), manifest.encode())
+    }
+
+    /// Two chunks in `store` and the manifest naming them.
+    async fn chunked(store: &Arc<dyn ObjectStore>) -> (ObjectId, Vec<u8>, ObjectId) {
+        let first = store.put_chunk(b"first half ".to_vec()).await.unwrap();
+        store.put_chunk(b"second half".to_vec()).await.unwrap();
+        let (key, bytes) = manifest_of(&[b"first half ", b"second half"]);
+        (key, bytes, first)
+    }
+
+    async fn manifest_at(store: &Arc<dyn ObjectStore>, key: &ObjectId) -> Option<Vec<u8>> {
+        store.get_manifest(key).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_corrupted_source_manifest_never_replaces_or_creates_one() {
+        let (src, dst) = (Arc::new(Tamper::default()), Arc::new(Tamper::default()));
+        let (key, good, _) = chunked(&src.store()).await;
+        src.store().put_manifest(&key, good.clone()).await.unwrap();
+        run(&src, &dst, &opts(2)).await;
+        // Well formed, but naming only one of the chunks.
+        let wrong = manifest_of(&[b"first half "]).1;
+        for corrupt in [b"garbage".to_vec(), wrong] {
+            src.store().put_manifest(&key, corrupt).await.unwrap();
+            let report = run(&src, &dst, &opts(2)).await;
+            assert_eq!(report.failures.len(), 1, "{:?}", report.failures);
+            assert_eq!(manifest_at(&dst.store(), &key).await.unwrap(), good);
+            let empty = Arc::new(Tamper::default());
+            let report = run(&src, &empty, &opts(2)).await;
+            assert_eq!(report.failures.len(), 1);
+            assert!(manifest_at(&empty.store(), &key).await.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_differing_destination_manifest_is_never_overwritten() {
+        let (src, dst) = (Arc::new(Tamper::default()), Arc::new(Tamper::default()));
+        let (key, good, _) = chunked(&src.store()).await;
+        src.store().put_manifest(&key, good).await.unwrap();
+        dst.store()
+            .put_manifest(&key, b"damaged".to_vec())
+            .await
+            .unwrap();
+        for dry_run in [true, false] {
+            let report = run(&src, &dst, &Options { dry_run, ..opts(2) }).await;
+            assert_eq!(report.failures.len(), 1, "{:?}", report.failures);
+            assert!(report.failures[0].reason.contains("different content"));
+            assert_eq!(manifest_at(&dst.store(), &key).await.unwrap(), b"damaged");
+        }
+
+        // Another chunking of the same content is intact, so it stays and is counted.
+        let whole = b"first half second half";
+        dst.store().put_chunk(whole.to_vec()).await.unwrap();
+        let other = manifest_of(&[whole]).1;
+        dst.store().put_manifest(&key, other.clone()).await.unwrap();
+        let report = run(&src, &dst, &opts(2)).await;
+        assert!(report.failures.is_empty(), "{:?}", report.failures);
+        assert_eq!(report.kept, 1);
+        assert!(report.summary(false, false).contains("kept: 1"));
+        assert_eq!(manifest_at(&dst.store(), &key).await.unwrap(), other);
+    }
+
+    #[tokio::test]
+    async fn a_manifest_whose_chunk_failed_is_not_copied() {
+        let (src, dst) = (Arc::new(Tamper::default()), Arc::new(Tamper::default()));
+        let (key, good, first) = chunked(&src.store()).await;
+        src.store().put_manifest(&key, good).await.unwrap();
+        src.flipped.lock().unwrap().insert(first);
+        for dry_run in [true, false] {
+            let report = run(&src, &dst, &Options { dry_run, ..opts(2) }).await;
+            assert_eq!(report.failures.len(), 2, "{:?}", report.failures);
+            assert!(
+                report
+                    .failures
+                    .iter()
+                    .any(|f| f.reason.contains("a chunk it names failed"))
+            );
+            assert!(manifest_at(&dst.store(), &key).await.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn chunks_the_listing_missed_are_copied_before_their_manifest() {
+        let (src, dst) = (Arc::new(Tamper::default()), Arc::new(Tamper::default()));
+        let (key, good, _) = chunked(&src.store()).await;
+        let mut late = Vec::new();
+        let outcome = copy_manifest(
+            src.store().as_ref(),
+            dst.store().as_ref(),
+            key,
+            &opts(1),
+            None,
+            &mut late,
+        )
+        .await;
+        assert_eq!(outcome.err().as_deref(), Some(GONE), "no manifest yet");
+        src.store().put_manifest(&key, good.clone()).await.unwrap();
+        let outcome = copy_manifest(
+            src.store().as_ref(),
+            dst.store().as_ref(),
+            key,
+            &opts(1),
+            None,
+            &mut late,
+        )
+        .await;
+        assert!(matches!(outcome, Ok(Outcome::Copied { .. })));
+        assert_eq!(late.len(), 2);
+        assert_eq!(manifest_at(&dst.store(), &key).await.unwrap(), good);
+    }
+
+    /// A source with `n` whole objects, a chunk and a manifest, whose key comes last.
     async fn populated(n: usize) -> (Arc<Tamper>, Vec<ObjectId>) {
         let src = Arc::new(Tamper::default());
         let store = src.store();
@@ -649,10 +903,9 @@ mod tests {
             );
         }
         ids.push(store.put_chunk(b"a chunk".to_vec()).await.unwrap());
-        store
-            .put_manifest(&ids[0], b"manifest bytes".to_vec())
-            .await
-            .unwrap();
+        let (key, bytes) = manifest_of(&[b"a chunk"]);
+        store.put_manifest(&key, bytes).await.unwrap();
+        ids.push(key);
         (src, ids)
     }
 
@@ -669,16 +922,14 @@ mod tests {
         let first = run(&src, &dst, &opts(4)).await;
         assert_eq!((first.copied, first.skipped), (32, 0));
         assert!(first.failures.is_empty());
-        for id in &ids {
+        let (key, bytes) = manifest_of(&[b"a chunk"]);
+        for id in ids.iter().filter(|id| **id != key) {
             assert_eq!(
                 dst.store().size(id).await.unwrap(),
                 src.store().size(id).await.unwrap()
             );
         }
-        assert_eq!(
-            dst.store().get_manifest(&ids[0]).await.unwrap().unwrap(),
-            b"manifest bytes"
-        );
+        assert_eq!(manifest_at(&dst.store(), &key).await.unwrap(), bytes);
         let second = run(&src, &dst, &opts(4)).await;
         assert_eq!((second.copied, second.skipped), (0, 32));
         assert_eq!(second.skipped_bytes, first.copied_bytes);
