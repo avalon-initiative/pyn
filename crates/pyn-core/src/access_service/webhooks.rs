@@ -195,7 +195,7 @@ impl AccessService {
         self.detail(sub).await
     }
 
-    /// Changes the fields set in `update`; the audit entry names the fields, never a value.
+    /// Changes the fields set in `update`; the audit entry names the fields and a new URL's origin only.
     pub async fn update_webhook(
         &self,
         actor: &Identity,
@@ -235,22 +235,23 @@ impl AccessService {
                 "nothing to change: send at least one of name, url, event_types, enabled".into(),
             ));
         }
+        let origin = update.url.as_deref().map(origin_of);
         let sub = self
             .webhooks
             .update_subscription(id, update, self.clock.now())
             .await?
             .ok_or(PynError::WebhookNotFound(id))?;
-        self.record_server(
-            actor.into(),
-            AuditAction::WebhookUpdated,
-            format!(
-                "webhook {} ({}): changed {}",
-                sub.id,
-                sub.name,
-                changed.join(", ")
-            ),
-        )
-        .await?;
+        let mut detail = format!(
+            "webhook {} ({}): changed {}",
+            sub.id,
+            sub.name,
+            changed.join(", ")
+        );
+        if let Some(origin) = origin {
+            detail.push_str(&format!("; now {origin}"));
+        }
+        self.record_server(actor.into(), AuditAction::WebhookUpdated, detail)
+            .await?;
         self.detail(sub).await
     }
 

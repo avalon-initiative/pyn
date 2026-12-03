@@ -33,10 +33,10 @@ and `pyn admin webhook`. Anyone else gets `403 server_admin_required`, and a ser
 | `POST /v1/admin/webhooks` | `{name, url, event_types?, enabled?}`; `201` with `{webhook, secret}`. The secret is shown here once |
 | `GET /v1/admin/webhooks` | every subscription, oldest first |
 | `GET /v1/admin/webhooks/{id}` | one subscription; `404 webhook_not_found` |
-| `PATCH /v1/admin/webhooks/{id}` | any of `name`, `url`, `event_types`, `enabled`; fields left out stay; an empty body is `400 invalid_request` |
+| `PATCH /v1/admin/webhooks/{id}` | any of `name`, `url`, `event_types`, `enabled`; fields left out stay; an empty body is `400 invalid_request`. Sending `url` or `event_types` needs a [fresh check](access/sign-in.md#two-factor-authentication) |
 | `DELETE /v1/admin/webhooks/{id}` | `204`; its secrets and deliveries go with it |
-| `POST /v1/admin/webhooks/{id}/secrets` | rotate: adds a second active secret; `201` with `{secret_id, created_at, secret}`, the value shown once. `409 webhook_secret_limit` when two are already active |
-| `DELETE /v1/admin/webhooks/{id}/secrets/{secret_id}` | retire one active secret; `204`. `404 webhook_secret_not_found` when it is not an active secret of that subscription, `409 webhook_last_secret` for the only one |
+| `POST /v1/admin/webhooks/{id}/secrets` | rotate (needs a fresh check): adds a second active secret; `201` with `{secret_id, created_at, secret}`, the value shown once. `409 webhook_secret_limit` when two are already active |
+| `DELETE /v1/admin/webhooks/{id}/secrets/{secret_id}` | retire one active secret (needs a fresh check); `204`. `404 webhook_secret_not_found` when it is not an active secret of that subscription, `409 webhook_last_secret` for the only one |
 
 On the command line:
 
@@ -145,5 +145,5 @@ From the CLI: `pyn admin webhook deliveries <id> [--status failed] [--limit N] [
 
 Every change is recorded in the server audit log (`GET /v1/admin/audit`) with the actor: `webhook_created`,
 `webhook_updated` (naming the fields changed, not their values), `webhook_deleted`, `webhook_secret_rotated`,
-`webhook_secret_retired` and `webhook_redelivered` (naming the delivery id). An entry names the subscription's id and name and, for create and delete, the URL's scheme and
+`webhook_secret_retired` and `webhook_redelivered` (naming the delivery id). An entry names the subscription's id and name and, for create, delete and a changed URL, the URL's scheme and
 host only, because a path or query often carries a token.

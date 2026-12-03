@@ -336,6 +336,7 @@ async fn changes_are_audited_and_no_secret_or_url_path_is_recorded() {
             &root,
             id,
             SubscriptionUpdate {
+                url: Some("https://moved.example/hook/token123?k=zzz".into()),
                 enabled: Some(false),
                 ..SubscriptionUpdate::default()
             },
@@ -386,6 +387,15 @@ async fn changes_are_audited_and_no_secret_or_url_path_is_recorded() {
         );
         assert_eq!(e.actor, UserId::new("root"));
     }
+    let updated = events
+        .iter()
+        .find(|e| e.action == AuditAction::WebhookUpdated)
+        .unwrap();
+    assert!(
+        updated.detail.contains("https://moved.example"),
+        "{}",
+        updated.detail
+    );
     let created = events
         .iter()
         .find(|e| e.action == AuditAction::WebhookCreated)
