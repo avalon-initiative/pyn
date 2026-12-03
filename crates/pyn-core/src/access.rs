@@ -1683,6 +1683,14 @@ pub mod verification {
     }
 }
 
+/// How far behind a stored last-use time may be: a credential in use is written at most this often.
+pub const LAST_USED_RESOLUTION: chrono::Duration = chrono::Duration::seconds(60);
+
+/// Whether a use at `now` is worth recording over the `last` one stored.
+pub fn last_use_is_stale(last: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
+    last.is_none_or(|t| now - t >= LAST_USED_RESOLUTION)
+}
+
 /// A web sign-in. Only a hash of the cookie value is kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionRecord {
@@ -1692,6 +1700,33 @@ pub struct SessionRecord {
     pub csrf_token: String,
     pub created_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
+    /// The last request made with it, to within `LAST_USED_RESOLUTION`.
+    pub last_used_at: DateTime<Utc>,
+}
+
+/// A session unused for this long is over, whatever its lifetime.
+pub const SESSION_IDLE: chrono::Duration = chrono::Duration::days(14);
+
+impl SessionRecord {
+    /// The public name of the session, which says nothing usable about its cookie.
+    pub fn id(&self) -> &str {
+        self.id_hash.get(..16).unwrap_or(&self.id_hash)
+    }
+
+    pub fn is_live(&self, now: DateTime<Utc>) -> bool {
+        self.expires_at > now && now - self.last_used_at < SESSION_IDLE
+    }
+}
+
+/// A session as its owner sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionView {
+    pub id: String,
+    pub created_at: DateTime<Utc>,
+    pub last_used_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+    /// The one making the request.
+    pub current: bool,
 }
 
 /// Session cookie values are 64 random hex characters.

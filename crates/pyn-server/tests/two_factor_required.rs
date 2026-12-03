@@ -551,6 +551,9 @@ async fn an_administrator_resets_the_factors_and_the_account_finds_a_notice() {
         .await;
     assert_eq!(status(&r), 204);
 
+    let r = s.call(&alice, "GET", "/v1/me/two-factor", None).await;
+    assert_eq!(status(&r), 401, "the reset ends the account's sessions");
+    let alice = s.session("alice", None).await;
     let st: api::TwoFactorStatus = json(&s.call(&alice, "GET", "/v1/me/two-factor", None).await);
     assert!(!st.enabled);
     let r = send(

@@ -27,3 +27,30 @@ pub trait RateLimitStore: Send + Sync {
     /// Removes every window that ended at or before `now`.
     async fn sweep(&self, now: DateTime<Utc>) -> Result<()>;
 }
+
+/// Holds a request back without refusing it; the server sleeps, tests record.
+#[async_trait]
+pub trait Pause: Send + Sync {
+    async fn pause(&self, time: std::time::Duration);
+}
+
+/// Does not wait.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoPause;
+
+#[async_trait]
+impl Pause for NoPause {
+    async fn pause(&self, _: std::time::Duration) {}
+}
+
+const MAX_SIGN_IN_DELAY_DOUBLINGS: u32 = 3;
+
+/// The delay before checking a password: none for the first `free` attempts, then 1, 2, 4 and at most 8 seconds.
+pub(crate) fn sign_in_delay(attempts: u32, free: u32) -> std::time::Duration {
+    match attempts.checked_sub(free) {
+        None | Some(0) => std::time::Duration::ZERO,
+        Some(over) => {
+            std::time::Duration::from_secs(1 << (over - 1).min(MAX_SIGN_IN_DELAY_DOUBLINGS))
+        }
+    }
+}

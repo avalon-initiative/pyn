@@ -55,7 +55,9 @@ lock) is taken on trust. What clients do on their own side is a convenience:
 
 A token secret is shown once, when it is made, and compared in constant time. Sessions and access sessions always expire;
 a token expires after 30 days unless it was given another date or none.
-A password change ends the person's other web sessions and their sign-in tokens. Details:
+A change to how a person signs in (password, second factor, passkey, linked identity) ends their other web
+sessions, a session idle for 14 days ends, and people can list and end their own sessions. A password change also ends
+their sign-in tokens. Details:
 [tokens and credentials](concepts/access/tokens.md), [web sessions](concepts/access/sign-in.md#web-sessions),
 [first-run setup](concepts/access/joining.md#first-run-setup).
 
@@ -68,8 +70,9 @@ other than loopback unless that is acknowledged with a second setting, and says 
 ## Signing in
 
 - **Passwords** are stored only as argon2id hashes with a random salt per password.
-- **Throttling**: wrong passwords are counted before the check, per user name (five in 15 minutes, whether or not the name
-  exists) and per client address (30 in 15 minutes). An unknown name costs the same work as a known one, and the error never
+- **Throttling**: wrong passwords are counted before the check, per user name and client address (five in 15
+  minutes, whether or not the name exists) and per client address (30 in 15 minutes). A name guessed at from many
+  addresses is only slowed, so nobody can lock another person out. An unknown name costs the same work as a known one, and the error never
   says which part was wrong ([web sessions](concepts/access/sign-in.md#web-sessions)).
 - **Two-factor authentication**: time-based codes, single-use recovery codes, and passkeys or security keys (WebAuthn,
   verified by the in-house `pyn-webauthn` crate). Organizations can require it of their members

@@ -467,6 +467,80 @@ async fn sensitive_actions_need_a_fresh_check_that_ends_and_is_per_credential() 
 }
 
 #[tokio::test]
+async fn changing_a_factor_ends_every_other_session() {
+    let w = world(Some(test_key()));
+    signup(&w, "alice").await;
+    let who = session("alice");
+    let open = async || {
+        let (_, cookie) = w
+            .access
+            .start_session("alice", PASSWORD, None)
+            .await
+            .unwrap();
+        cookie
+    };
+    let live = async |cookie: &str| w.access.find_session(cookie).await.unwrap().is_some();
+    let mine = open().await;
+
+    let other = open().await;
+    let begun = w
+        .access
+        .begin_totp(&who, Some(&mine), None, Some(PASSWORD))
+        .await
+        .unwrap();
+    assert!(live(&other).await, "an unconfirmed factor changes nothing");
+    let seed = base32_decode(&begun.secret);
+    let code = app_code(&seed, w.clock.now().timestamp());
+    w.access
+        .confirm_totp(&who, Some(&mine), &begun.factor.id, &code)
+        .await
+        .unwrap();
+    assert!(live(&mine).await && !live(&other).await, "added");
+
+    let code = w.code_next(&Enrolled {
+        seed: seed.clone(),
+        factor_id: begun.factor.id.clone(),
+        codes: Vec::new(),
+    });
+    let (_, other) = w
+        .access
+        .start_session_with("alice", PASSWORD, Some(&code), false, None)
+        .await
+        .unwrap();
+    w.access
+        .regenerate_recovery_codes(&who, Some(&mine))
+        .await
+        .unwrap();
+    assert!(live(&mine).await && !live(&other).await, "recovery codes");
+
+    let pending = w
+        .access
+        .begin_totp(&who, Some(&mine), Some("spare"), None)
+        .await
+        .unwrap();
+    let code = w.code_next(&Enrolled {
+        seed,
+        factor_id: String::new(),
+        codes: Vec::new(),
+    });
+    let (_, other) = w
+        .access
+        .start_session_with("alice", PASSWORD, Some(&code), false, None)
+        .await
+        .unwrap();
+    w.access
+        .remove_factor(&who, Some(&mine), &pending.factor.id)
+        .await
+        .unwrap();
+    assert!(live(&other).await, "a cancelled enrolment");
+    w.access
+        .remove_factor(&who, Some(&mine), &begun.factor.id)
+        .await
+        .unwrap();
+    assert!(live(&mine).await && !live(&other).await, "removed");
+}
+
+#[tokio::test]
 async fn a_sign_in_that_passed_the_second_factor_is_fresh_and_tokens_are_never_challenged() {
     let w = world(Some(test_key()));
     signup(&w, "alice").await;

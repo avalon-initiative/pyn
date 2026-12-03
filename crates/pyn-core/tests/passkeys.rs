@@ -786,6 +786,53 @@ async fn a_passkey_makes_sensitive_actions_need_a_fresh_check_and_an_administrat
 }
 
 #[tokio::test]
+async fn adding_removing_or_resetting_passkeys_ends_other_sessions() {
+    let w = world();
+    signup(&w, "root").await;
+    w.store.set_admin(&user("root"), true).await.unwrap();
+    signup(&w, "alice").await;
+    let who = session("alice");
+    let open = async || {
+        let (_, cookie) = w
+            .access
+            .start_session("alice", PASSWORD, None)
+            .await
+            .unwrap();
+        cookie
+    };
+    let live = async |cookie: &str| w.access.find_session(cookie).await.unwrap().is_some();
+
+    let other = open().await;
+    let added = register(&w, "alice", &SoftwareAuthenticator::new(1), Some(PASSWORD)).await;
+    assert!(!live(&other).await, "added");
+
+    let mut device = SoftwareAuthenticator::new(2);
+    register(&w, "alice", &device, None).await;
+    let sign_in = async |device: &mut SoftwareAuthenticator| {
+        let ask = w.access.begin_passkey_sign_in(None).await.unwrap();
+        let reply = answer(device, &ask);
+        let done = w
+            .access
+            .finish_passkey_sign_in(&ask.ceremony, &reply, false, None)
+            .await;
+        done.unwrap().1
+    };
+    let mine = sign_in(&mut device).await;
+    let other = sign_in(&mut device).await;
+    w.access
+        .remove_passkey(&who, Some(&mine), &added.passkey.id)
+        .await
+        .unwrap();
+    assert!(live(&mine).await && !live(&other).await, "removed");
+
+    w.access
+        .reset_two_factor(&session("root"), Some("r"), &user("alice"))
+        .await
+        .unwrap();
+    assert!(!live(&mine).await, "reset by an administrator");
+}
+
+#[tokio::test]
 async fn an_account_holds_a_bounded_number_of_passkeys() {
     let w = world();
     signup(&w, "alice").await;
@@ -852,7 +899,10 @@ async fn staying_signed_in_lengthens_a_session_by_the_remember_setting() {
     assert_eq!(by_key.expires_at, now + Duration::days(90));
 
     // Using the session never moves its end.
-    w.clock.advance(Duration::days(40));
+    for _ in 0..4 {
+        w.clock.advance(Duration::days(10));
+        w.access.authenticate_session(&cookie).await.unwrap();
+    }
     let (_, again) = w.access.authenticate_session(&cookie).await.unwrap();
     assert_eq!(again.expires_at, by_key.expires_at);
 }

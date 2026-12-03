@@ -316,6 +316,7 @@ impl AccessService {
             return Err(PynError::FactorNotFound(id.to_string()));
         }
         self.store.clear_factor_attempts(user).await?;
+        self.end_sessions_but_callers(actor, cookie).await?;
         let recovery_codes = if first {
             Some(self.new_recovery_codes(user).await?)
         } else {
@@ -364,6 +365,7 @@ impl AccessService {
         }
         self.require_fresh(actor, cookie).await?;
         let codes = self.new_recovery_codes(&actor.user).await?;
+        self.end_sessions_but_callers(actor, cookie).await?;
         self.record_server(
             actor.into(),
             AuditAction::RecoveryCodesRegenerated,
@@ -383,9 +385,15 @@ impl AccessService {
         actor.require_full_scope()?;
         self.existing_account(&actor.user).await?;
         self.require_fresh(actor, cookie).await?;
+        // Cancelling an enrolment changes nothing about signing in.
+        let confirmed = self.confirmed_factors(&actor.user).await?;
+        let was_confirmed = confirmed.iter().any(|f| f.id == id);
         match self.store.remove_factor(&actor.user, id).await? {
             FactorRemoval::NotFound => Err(PynError::FactorNotFound(id.to_string())),
             FactorRemoval::Removed { second_factor_left } => {
+                if was_confirmed {
+                    self.end_sessions_but_callers(actor, cookie).await?;
+                }
                 let user = &actor.user;
                 let detail = if second_factor_left {
                     format!("{user} removed a second factor")

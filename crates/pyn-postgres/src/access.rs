@@ -13,15 +13,16 @@ use pyn_core::{
     Avatar, CommitEmailChange, CommitEmailChoice, CreationEffect, CreationRule, CreationScope,
     CreationSubject, DeletionSchedule, EmailAdd, EmailRemove, EventDraft, ExternalCreate,
     ExternalIdentity, GrantLevel, IdentityUnlink, InvitationAccept, InvitationCreate,
-    InvitationGrant, InviteId, InviteRecord, Limits, LimitsChange, LimitsEvent, MemberCreation,
-    NameReservation, NewAccount, NewAnnouncement, NewExternalAccount, NewSecret, OVERFLOW_ROUTE,
-    OidcFlow, OrgDeleteMark, OrgInvitation, OrgMemberChange, OrgProfile, OrgProfileFields, OrgRole,
-    OrgSettings, OwnerProfile, Permission, Preferences, PreferencesUpdate, PrimaryChange, Profile,
-    ProfileFields, ProfileVisibility, PynError, RateLimitStore, RateState, ReachNote,
-    RegistrationMode, RenameOutcome, RepoAccess, RepoId, RepoPolicy, Result, Role, RoleDefinitions,
-    ServerInvitation, ServerSettings, ServiceCredentialRecord, ServiceScope, SessionRecord,
-    SignupStage, SshKeyRecord, SubjectKind, TeamId, TeamRecord, TokenId, TokenRecord,
-    TokenResource, UserId, VerificationRecord, WatchLevel, WebhookSecret,
+    InvitationGrant, InviteId, InviteRecord, LAST_USED_RESOLUTION, Limits, LimitsChange,
+    LimitsEvent, MemberCreation, NameReservation, NewAccount, NewAnnouncement, NewExternalAccount,
+    NewSecret, OVERFLOW_ROUTE, OidcFlow, OrgDeleteMark, OrgInvitation, OrgMemberChange, OrgProfile,
+    OrgProfileFields, OrgRole, OrgSettings, OwnerProfile, Permission, Preferences,
+    PreferencesUpdate, PrimaryChange, Profile, ProfileFields, ProfileVisibility, PynError,
+    RateLimitStore, RateState, ReachNote, RegistrationMode, RenameOutcome, RepoAccess, RepoId,
+    RepoPolicy, Result, Role, RoleDefinitions, SESSION_IDLE, ServerInvitation, ServerSettings,
+    ServiceCredentialRecord, ServiceScope, SessionRecord, SignupStage, SshKeyRecord, SubjectKind,
+    TeamId, TeamRecord, TokenId, TokenRecord, TokenResource, UserId, VerificationRecord,
+    WatchLevel, WebhookSecret,
 };
 use pyn_core::{Notification, OutboxEvent, ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove};
 use sqlx::postgres::PgRow;
@@ -384,6 +385,7 @@ fn session_from(row: &PgRow) -> SessionRecord {
         csrf_token: row.get("csrf_token"),
         created_at: row.get("created_at"),
         expires_at: row.get("expires_at"),
+        last_used_at: row.get("last_used_at"),
     }
 }
 
@@ -1649,14 +1651,15 @@ impl AccessStore for PgMetadataStore {
 
     async fn create_session(&self, session: SessionRecord) -> Result<()> {
         sqlx::query(
-            "INSERT INTO sessions (id_hash, user_id, csrf_token, created_at, expires_at)
-             VALUES ($1, $2, $3, $4, $5)",
+            "INSERT INTO sessions (id_hash, user_id, csrf_token, created_at, expires_at, last_used_at)
+             VALUES ($1, $2, $3, $4, $5, $6)",
         )
         .bind(&session.id_hash)
         .bind(session.user.as_str())
         .bind(&session.csrf_token)
         .bind(session.created_at)
         .bind(session.expires_at)
+        .bind(session.last_used_at)
         .execute(&self.pool)
         .await
         .map_err(db)?;
@@ -1665,7 +1668,8 @@ impl AccessStore for PgMetadataStore {
 
     async fn get_session(&self, id_hash: &str) -> Result<Option<SessionRecord>> {
         let row = sqlx::query(
-            "SELECT id_hash, user_id, csrf_token, created_at, expires_at FROM sessions WHERE id_hash = $1",
+            "SELECT id_hash, user_id, csrf_token, created_at, expires_at, last_used_at
+             FROM sessions WHERE id_hash = $1",
         )
         .bind(id_hash)
         .fetch_optional(&self.pool)
@@ -1684,11 +1688,37 @@ impl AccessStore for PgMetadataStore {
     }
 
     async fn delete_expired_sessions(&self, now: DateTime<Utc>) -> Result<()> {
-        sqlx::query("DELETE FROM sessions WHERE expires_at <= $1")
+        sqlx::query("DELETE FROM sessions WHERE expires_at <= $1 OR last_used_at <= $2")
             .bind(now)
+            .bind(now - SESSION_IDLE)
             .execute(&self.pool)
             .await
             .map_err(db)?;
+        Ok(())
+    }
+
+    async fn sessions_of(&self, user: &UserId) -> Result<Vec<SessionRecord>> {
+        let rows = sqlx::query(
+            "SELECT id_hash, user_id, csrf_token, created_at, expires_at, last_used_at
+             FROM sessions WHERE user_id = $1 ORDER BY created_at DESC, id_hash DESC",
+        )
+        .bind(user.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(rows.iter().map(session_from).collect())
+    }
+
+    async fn touch_session(&self, id_hash: &str, now: DateTime<Utc>) -> Result<()> {
+        sqlx::query(
+            "UPDATE sessions SET last_used_at = $2 WHERE id_hash = $1 AND last_used_at <= $3",
+        )
+        .bind(id_hash)
+        .bind(now)
+        .bind(now - LAST_USED_RESOLUTION)
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
         Ok(())
     }
 
@@ -1765,12 +1795,16 @@ impl AccessStore for PgMetadataStore {
     }
 
     async fn touch_token(&self, id: &TokenId, now: DateTime<Utc>) -> Result<()> {
-        sqlx::query("UPDATE tokens SET last_used_at = $2 WHERE id = $1")
-            .bind(&id.0)
-            .bind(now)
-            .execute(&self.pool)
-            .await
-            .map_err(db)?;
+        sqlx::query(
+            "UPDATE tokens SET last_used_at = $2
+             WHERE id = $1 AND (last_used_at IS NULL OR last_used_at <= $3)",
+        )
+        .bind(&id.0)
+        .bind(now)
+        .bind(now - LAST_USED_RESOLUTION)
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
         Ok(())
     }
 
@@ -1856,11 +1890,14 @@ impl AccessStore for PgMetadataStore {
         from: Option<&str>,
     ) -> Result<()> {
         sqlx::query(
-            "UPDATE service_credentials SET last_used_at = $2, last_used_from = $3 WHERE id = $1",
+            "UPDATE service_credentials SET last_used_at = $2, last_used_from = $3
+             WHERE id = $1 AND (last_used_at IS NULL OR last_used_at <= $4
+                                OR last_used_from IS DISTINCT FROM $3)",
         )
         .bind(&id.0)
         .bind(now)
         .bind(from)
+        .bind(now - LAST_USED_RESOLUTION)
         .execute(&self.pool)
         .await
         .map_err(db)?;

@@ -576,6 +576,10 @@ async fn disabling_an_account_ends_its_access_and_enabling_restores_it() {
             password_change_required: false,
             two_factor_required: None,
             commit_email: Some(format!("{}+alice@users.noreply.pyn.example", account.id)),
+            credential: Some(api::CallingCredential {
+                kind: api::CredentialKind::Token,
+                full_scope: true,
+            }),
         }
     );
 

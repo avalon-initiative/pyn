@@ -5516,6 +5516,106 @@
         "x-pyn-reach": "account_scoped:account_profile:write"
       }
     },
+    "/v1/me/sessions": {
+      "get": {
+        "tags": [
+          "session_api"
+        ],
+        "operationId": "list_mine",
+        "responses": {
+          "200": {
+            "description": "the caller's live web sessions, newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/WebSession"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "full_scope"
+      },
+      "delete": {
+        "tags": [
+          "session_api"
+        ],
+        "operationId": "end_all_mine",
+        "responses": {
+          "204": {
+            "description": "signed out everywhere: every web session ended, the calling one included, whose cookie is cleared"
+          },
+          "403": {
+            "description": "csrf_failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "full_scope"
+      }
+    },
+    "/v1/me/sessions/{id}": {
+      "delete": {
+        "tags": [
+          "session_api"
+        ],
+        "operationId": "end_mine",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the session's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "ended; ending the calling session also clears its cookie"
+          },
+          "403": {
+            "description": "csrf_failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "session_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "full_scope"
+      }
+    },
     "/v1/me/two-factor": {
       "get": {
         "tags": [
@@ -17973,6 +18073,17 @@
             ],
             "description": "The email the server records on the commits it makes for the account, and the CLI's default for local commits:\nthe private commit address unless the account chose a verified one. Absent for a caller without an account."
           },
+          "credential": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CallingCredential",
+                "description": "What made this request. Always sent; absent only from an older server, which a client treats as not full scope."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "has_password": {
             "type": [
               "boolean",
@@ -19229,6 +19340,23 @@
           }
         }
       },
+      "CallingCredential": {
+        "type": "object",
+        "description": "The credential behind a request.",
+        "required": [
+          "kind",
+          "full_scope"
+        ],
+        "properties": {
+          "full_scope": {
+            "type": "boolean",
+            "description": "Whether it manages the account: a web session, a sign-in token (`pyn login`) or the development identity."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CredentialKind"
+          }
+        }
+      },
       "CertificateSettings": {
         "type": "object",
         "description": "What the server's periodic TLS handshake against its own public address (`PYN_PUBLIC_URL`) saw.\nOnly public certificate facts and the configured host are reported.",
@@ -20366,6 +20494,15 @@
           "team",
           "user",
           "role"
+        ]
+      },
+      "CredentialKind": {
+        "type": "string",
+        "enum": [
+          "session",
+          "access_session",
+          "token",
+          "development"
         ]
       },
       "DeleteOwnAccountRequest": {
@@ -28701,6 +28838,41 @@
               "$ref": "#/components/schemas/WatchedRepo"
             },
             "description": "Most recently changed first."
+          }
+        }
+      },
+      "WebSession": {
+        "type": "object",
+        "description": "One of the caller's web sessions.",
+        "required": [
+          "id",
+          "created_at",
+          "last_used_at",
+          "expires_at",
+          "current"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "current": {
+            "type": "boolean",
+            "description": "The session that made this request."
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The end of its lifetime; it ends sooner after 14 days without a request."
+          },
+          "id": {
+            "type": "string",
+            "description": "Names the session to `DELETE /v1/me/sessions/{id}`; not a secret."
+          },
+          "last_used_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The latest request made with it, up to a minute behind."
           }
         }
       },

@@ -183,12 +183,40 @@ impl AccessService {
         }
         match flow.link_user {
             Some(user) => {
-                self.require_still_fresh(&user, flow.link_credential.as_deref())
-                    .await?;
-                self.link_identity(user, claims, flow.return_to).await
+                let credential = flow.link_credential.as_deref();
+                if !self.link_credential_live(&user, credential).await? {
+                    return Err(failed(
+                        "the sign-in that started this link has ended; sign in and start again",
+                    ));
+                }
+                self.require_still_fresh(&user, credential).await?;
+                let keep = credential.and_then(|key| key.strip_prefix("session:"));
+                self.link_identity(user, claims, flow.return_to, keep).await
             }
             None => self.sign_in_external(claims, flow.return_to).await,
         }
+    }
+
+    /// Whether the session or sign-in token behind a link flow still works. Only the development identity has none.
+    async fn link_credential_live(&self, user: &UserId, key: Option<&str>) -> Result<bool> {
+        let now = self.clock.now();
+        Ok(match key.map(|k| k.split_once(':')) {
+            None => true,
+            Some(Some(("session", id_hash))) => self
+                .store
+                .get_session(id_hash)
+                .await?
+                .is_some_and(|s| &s.user == user && s.is_live(now)),
+            Some(Some(("token", id))) => {
+                let token = self.store.get_token(&TokenId(id.to_string())).await?;
+                token.is_some_and(|t| {
+                    &t.user == user
+                        && t.revoked_at.is_none()
+                        && t.expires_at.is_none_or(|end| end > now)
+                })
+            }
+            Some(_) => false,
+        })
     }
 
     fn trusted_email(claims: &ExternalClaims) -> Option<String> {
@@ -216,6 +244,7 @@ impl AccessService {
         user: UserId,
         claims: ExternalClaims,
         return_to: Option<String>,
+        keep_session: Option<&str>,
     ) -> Result<ExternalSignIn> {
         self.require_active(&user).await?;
         let existing = self
@@ -231,6 +260,7 @@ impl AccessService {
                 if !self.store.link_external_identity(identity).await? {
                     return Err(PynError::ExternalIdentityTaken);
                 }
+                self.end_other_sessions(&user, keep_session).await?;
                 let action = AuditAction::ExternalIdentityLinked;
                 self.record(AuditScope::Server, (&user).into(), action, detail)
                     .await?;
@@ -374,7 +404,12 @@ impl AccessService {
     }
 
     /// Removes one of the actor's links, unless it is their only way to sign in.
-    pub async fn unlink_external_identity(&self, actor: &Identity, id: &str) -> Result<()> {
+    pub async fn unlink_external_identity(
+        &self,
+        actor: &Identity,
+        cookie: Option<&str>,
+        id: &str,
+    ) -> Result<()> {
         actor.require_full_scope()?;
         let found = self
             .store
@@ -387,6 +422,7 @@ impl AccessService {
             IdentityUnlink::NotFound => return Err(PynError::ExternalIdentityNotFound(id.into())),
             IdentityUnlink::LastCredential => return Err(PynError::LastSignInMethod),
         }
+        self.end_sessions_but_callers(actor, cookie).await?;
         let detail = found.map_or_else(
             || format!("{} unlinked {id}", actor.user),
             |i| format!("{} unlinked {} subject {}", actor.user, i.issuer, i.subject),

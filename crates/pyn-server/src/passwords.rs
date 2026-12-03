@@ -2,8 +2,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use pyn_core::{PasswordWorker, PynError, account};
+use pyn_core::{PasswordWorker, Pause, PynError, account};
 use tokio::sync::Semaphore;
+
+/// Waits on the runtime's timer.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct TokioPause;
+
+#[async_trait]
+impl Pause for TokioPause {
+    async fn pause(&self, time: Duration) {
+        tokio::time::sleep(time).await;
+    }
+}
 
 /// Hashes on tokio's blocking pool, at most `limit` at a time, so sign-in traffic cannot stall the request
 /// threads or exhaust memory (each argon2id hash uses 19 MiB). A request that finds every slot taken for

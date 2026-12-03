@@ -79,12 +79,13 @@ pub use access::fixtures;
 pub use access::{
     AccessMode, AccountKind, AccountRecord, AccountStatus, Credential, GrantLevel, GrantNeed,
     GrantScope, Identity, InvitationAccept, InvitationCreate, InvitationGrant, InviteId,
-    InviteRecord, NewAccount, ORG_DELETE_MARK_SECONDS, OrgCreation, OrgInvitation, OrgMemberAdd,
-    OrgRole, Permission, Principal, RegistrationMode, RepoAccess, Role, RoleDefinitions,
-    RoleSource, ServerInvitation, ServerSettings, ServiceCredentialRecord, ServiceScope,
-    SessionRecord, SignupStage, SshKeyRecord, TeamRecord, TokenId, TokenRecord, TokenResource,
-    VerificationRecord, account, invite, permissions_of, server_invite, service_credential,
-    session, ssh, team, token, verification,
+    InviteRecord, LAST_USED_RESOLUTION, NewAccount, ORG_DELETE_MARK_SECONDS, OrgCreation,
+    OrgInvitation, OrgMemberAdd, OrgRole, Permission, Principal, RegistrationMode, RepoAccess,
+    Role, RoleDefinitions, RoleSource, SESSION_IDLE, ServerInvitation, ServerSettings,
+    ServiceCredentialRecord, ServiceScope, SessionRecord, SessionView, SignupStage, SshKeyRecord,
+    TeamRecord, TokenId, TokenRecord, TokenResource, VerificationRecord, account, invite,
+    last_use_is_stale, permissions_of, server_invite, service_credential, session, ssh, team,
+    token, verification,
 };
 pub use access_service::{
     ACCOUNT_DELETION_ACTOR, AccessConfig, AccessService, AccessStore, AccountDisable, AdminRevoke,
@@ -179,7 +180,7 @@ pub use profile::{
 pub use profiles::{Profiles, PublicProfile};
 pub use pyn_gitattr::lockable::Disagreement;
 pub use pyn_object::{FileMode, ObjectId};
-pub use ratelimit::{RateLimitStore, RateState};
+pub use ratelimit::{NoPause, Pause, RateLimitStore, RateState};
 pub use read_at::{ReadAt, RefKind};
 pub use repo::{
     DEFAULT_MAX_FORKS_PER_OWNER, DEFAULT_MAX_FORKS_PER_REPOSITORY, DEFAULT_MAX_LOCKS_PER_USER,

@@ -1066,6 +1066,30 @@ pub struct Account {
     /// the private commit address unless the account chose a verified one. Absent for a caller without an account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit_email: Option<String>,
+    /// What made this request. Always sent; absent only from an older server, which a client treats as not full scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<CallingCredential>,
+}
+
+/// The credential behind a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CallingCredential {
+    pub kind: CredentialKind,
+    /// Whether it manages the account: a web session, a sign-in token (`pyn login`) or the development identity.
+    pub full_scope: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CredentialKind {
+    /// A web session cookie.
+    Session,
+    /// An administrator acting as the account.
+    AccessSession,
+    /// A bearer token; `full_scope` tells a sign-in token from a fine-grained one.
+    Token,
+    /// The development header, on a server with development auth on.
+    Development,
 }
 
 /// A requirement that the account hold a second factor, and what happens at the deadline.
@@ -2993,6 +3017,20 @@ pub struct SessionInfo {
     /// Send as the `X-Pyn-CSRF` header on every POST, PUT and DELETE.
     pub csrf_token: String,
     pub expires_at: DateTime<Utc>,
+}
+
+/// One of the caller's web sessions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct WebSession {
+    /// Names the session to `DELETE /v1/me/sessions/{id}`; not a secret.
+    pub id: String,
+    pub created_at: DateTime<Utc>,
+    /// The latest request made with it, up to a minute behind.
+    pub last_used_at: DateTime<Utc>,
+    /// The end of its lifetime; it ends sooner after 14 days without a request.
+    pub expires_at: DateTime<Utc>,
+    /// The session that made this request.
+    pub current: bool,
 }
 
 /// Cookie that ties an external sign-in to the browser that started it; only sent to `/v1/oidc`.
