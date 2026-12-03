@@ -117,6 +117,7 @@ if [ "$replace" = 1 ]; then
 		echo "warning: drop the schema pyn_before_restore before the next restore" >&2
 fi
 # The copy still holds what was deleted shortly before the dump; the restored database records it.
-"${server[@]}" prune-deleted-objects
+"${server[@]}" prune-deleted-objects ||
+	echo "warning: deleted content may still be in the store; run pyn-server prune-deleted-objects again" >&2
 echo "restored from $src; start the server, then run pyn verify on each repository"
 echo "a started server delivers pending webhooks unless PYN_WEBHOOK_WORKER=false, and access revoked since the dump works again" >&2
