@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Dev image tags on ghcr.io: naming and removal of old package versions (docs/ci.md)."""
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -9,8 +8,7 @@ import subprocess
 import sys
 
 DEV_TAG = re.compile(r"(?P<contributor>[a-z0-9]+(?:-[a-z0-9]+)*)-dev-[0-9a-f]{7}")
-BRANCH_LABEL = "dev.pyn.branch"
-KEEP = 2
+KEEP = 1
 
 
 def contributor_of(login: str) -> str:
@@ -24,11 +22,6 @@ def tag_for(login: str, sha: str) -> str:
     if not re.fullmatch(r"[0-9a-f]{40,64}", sha):
         raise ValueError("not a full commit id")
     return f"{contributor_of(login)}-dev-{sha[:7]}"
-
-
-def branch_key(branch: str) -> str:
-    """Hashed so that a branch name never reaches an image label or a command."""
-    return hashlib.sha256(branch.encode()).hexdigest()
 
 
 def tags_of(version: dict) -> list[str]:
@@ -51,10 +44,6 @@ def plan_prune(versions: list[dict], contributor: str, current: str) -> list[dic
     return mine[KEEP:]
 
 
-def plan_remove(versions: list[dict], branch: str, labels_of) -> list[dict]:
-    return [v for v in versions if dev_only(v) and labels_of(v).get(BRANCH_LABEL) == branch]
-
-
 def gh(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["gh", "api", *args], capture_output=True, text=True)
 
@@ -71,17 +60,6 @@ def list_versions(image: str) -> list[dict]:
     return [json.loads(line) for line in out.stdout.splitlines() if line]
 
 
-def image_labels(image: str, version: dict) -> dict:
-    ref = f"{image}@{version['name']}"
-    out = subprocess.run(
-        ["docker", "buildx", "imagetools", "inspect", ref, "--format", "{{json .Image}}"],
-        capture_output=True, text=True,
-    )
-    if out.returncode != 0:
-        sys.exit(f"dev-image: cannot inspect {ref}: {out.stderr.strip()}")
-    return (json.loads(out.stdout).get("config") or {}).get("Labels") or {}
-
-
 def delete(image: str, versions: list[dict]) -> None:
     for version in versions:
         out = gh("--method", "DELETE", f"{versions_path(image)}/{version['id']}")
@@ -93,21 +71,14 @@ def delete(image: str, versions: list[dict]) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["meta", "prune", "remove-branch"])
+    parser.add_argument("command", choices=["meta", "prune"])
     command = parser.parse_args().command
     env = os.environ
     if command == "meta":
         print(f"tag={tag_for(env['LOGIN'], env['SHA'])}")
-        print(f"branch={branch_key(env['BRANCH'])}")
         return
     image = env["IMAGE"]
-    versions = list_versions(image)
-    if command == "prune":
-        delete(image, plan_prune(versions, contributor_of(env["LOGIN"]), env["TAG"]))
-        return
-    # Only dev-only versions are inspected.
-    candidates = [v for v in versions if dev_only(v)]
-    delete(image, plan_remove(candidates, branch_key(env["BRANCH"]), lambda v: image_labels(image, v)))
+    delete(image, plan_prune(list_versions(image), contributor_of(env["LOGIN"]), env["TAG"]))
 
 
 if __name__ == "__main__":

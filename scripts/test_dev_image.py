@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from dev_image import BRANCH_LABEL, branch_key, contributor_of, plan_prune, plan_remove, tag_for  # noqa: E402
+from dev_image import contributor_of, plan_prune, tag_for  # noqa: E402
 
 
 def version(ident: int, *tags: str) -> dict:
@@ -42,13 +42,13 @@ class Names(unittest.TestCase):
 
 
 class Prune(unittest.TestCase):
-    def test_keeps_two_newest(self):
-        versions = [version(i, f"ann-dev-000000{i - 10}") for i in (11, 12, 13, 14)]
-        self.assertEqual(ids(plan_prune(versions, "ann", "ann-dev-0000004")), [11, 12])
+    def test_keeps_only_the_newest(self):
+        versions = [version(i, f"ann-dev-000000{i - 10}") for i in (11, 12, 13)]
+        self.assertEqual(ids(plan_prune(versions, "ann", "ann-dev-0000003")), [11, 12])
 
     def test_keeps_current_even_when_oldest(self):
         versions = [version(i, f"ann-dev-000000{i - 10}") for i in (11, 12, 13)]
-        self.assertEqual(ids(plan_prune(versions, "ann", "ann-dev-0000001")), [12])
+        self.assertEqual(ids(plan_prune(versions, "ann", "ann-dev-0000001")), [12, 13])
 
     def test_never_touches_others(self):
         others = [
@@ -57,17 +57,7 @@ class Prune(unittest.TestCase):
             version(22, "ann-dev-0000001", "bob-dev-0000001"),
         ]
         mine = [version(i, f"ann-dev-00000{i}") for i in (23, 24, 25)]
-        self.assertEqual(ids(plan_prune(PROTECTED + others + mine, "ann", "ann-dev-0000025")), [23])
-
-
-class Remove(unittest.TestCase):
-    def test_only_the_branch(self):
-        here, there = branch_key("12-here"), branch_key("13-there")
-        labels = {30: here, 31: there, 32: here}
-        versions = PROTECTED + [version(30, "ann-dev-0000030"), version(31, "ann-dev-0000031"),
-                                version(32, "bob-dev-0000032"), version(33, "ann-dev-0000033")]
-        found = plan_remove(versions, here, lambda v: {BRANCH_LABEL: labels.get(v["id"], here if v["id"] < 30 else "")})
-        self.assertEqual(ids(found), [30, 32])
+        self.assertEqual(ids(plan_prune(PROTECTED + others + mine, "ann", "ann-dev-0000025")), [23, 24])
 
 
 if __name__ == "__main__":
