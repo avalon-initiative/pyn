@@ -3237,7 +3237,7 @@
             }
           },
           "403": {
-            "description": "server_admin_required, or service_scope_required for a service credential without manage_webhooks",
+            "description": "server_admin_required, or service_scope_required for a service credential without manage_webhooks; or fresh_check_required when url or event_types are sent",
             "content": {
               "application/json": {
                 "schema": {
@@ -3445,7 +3445,7 @@
             }
           },
           "403": {
-            "description": "server_admin_required, or service_scope_required for a service credential without manage_webhooks",
+            "description": "server_admin_required, or service_scope_required for a service credential without manage_webhooks; or fresh_check_required",
             "content": {
               "application/json": {
                 "schema": {
@@ -3511,7 +3511,7 @@
             "description": "the secret stops signing deliveries"
           },
           "403": {
-            "description": "server_admin_required, or service_scope_required for a service credential without manage_webhooks",
+            "description": "server_admin_required, or service_scope_required for a service credential without manage_webhooks; or fresh_check_required",
             "content": {
               "application/json": {
                 "schema": {

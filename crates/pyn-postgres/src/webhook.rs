@@ -32,6 +32,43 @@ fn subscription_from(row: &PgRow) -> Subscription {
     }
 }
 
+/// Rewrites each secret `reseal` answers for; returns how many.
+pub(crate) async fn reseal_secrets_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    reseal: &(dyn for<'a> Fn(&'a WebhookSecret) -> Result<Option<NewSecret>> + Send + Sync),
+) -> Result<u64> {
+    // Blocks concurrent additions, so no secret slips in under the old key mid-rotation.
+    sqlx::query("LOCK TABLE webhook_secrets IN EXCLUSIVE MODE")
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {SECRET} FROM webhook_secrets ORDER BY id"
+    )))
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let mut rewritten = 0;
+    for row in &rows {
+        let current = secret_from(row);
+        let Some(new) = reseal(&current)? else {
+            continue;
+        };
+        sqlx::query(
+            "UPDATE webhook_secrets SET secret = $2, encrypted = $3, key_id = $4 WHERE id = $1",
+        )
+        .bind(current.id)
+        .bind(&new.secret)
+        .bind(new.encrypted)
+        .bind(&new.key_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+        rewritten += 1;
+    }
+    Ok(rewritten)
+}
+
 fn secret_from(row: &PgRow) -> WebhookSecret {
     WebhookSecret {
         id: row.get("id"),
@@ -335,33 +372,9 @@ impl WebhookStore for PgMetadataStore {
         reseal: &(dyn for<'a> Fn(&'a WebhookSecret) -> Result<NewSecret> + Send + Sync),
     ) -> Result<u64> {
         let mut tx = self.pool.begin().await.map_err(db)?;
-        // Blocks concurrent additions, so no secret slips in under the old key mid-rotation.
-        sqlx::query("LOCK TABLE webhook_secrets IN EXCLUSIVE MODE")
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
-        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT {SECRET} FROM webhook_secrets ORDER BY id"
-        )))
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(db)?;
-        for row in &rows {
-            let current = secret_from(row);
-            let new = reseal(&current)?;
-            sqlx::query(
-                "UPDATE webhook_secrets SET secret = $2, encrypted = $3, key_id = $4 WHERE id = $1",
-            )
-            .bind(current.id)
-            .bind(&new.secret)
-            .bind(new.encrypted)
-            .bind(&new.key_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
-        }
+        let rewritten = reseal_secrets_in(&mut tx, &|row| reseal(row).map(Some)).await?;
         tx.commit().await.map_err(db)?;
-        Ok(rows.len() as u64)
+        Ok(rewritten)
     }
 
     async fn append_event(
