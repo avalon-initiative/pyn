@@ -16,6 +16,7 @@ for a missing or mistyped field), and the message names the field. The usual one
 | Code | Meaning | What to do |
 | --- | --- | --- |
 | `lock_held` | Someone else holds the lock on that path. The message names them and when their lease ends. | Ask them to unlock, wait for the lease, or have a user with `force_unlock` remove it (`pyn unlock --force --reason "..."`). |
+| `path_collision` | The change adds a path that differs from one on the branch only in extension case or Unicode form. | Use the existing path, or remove the old one in the same change with unchanged bytes ([paths that name one file](concepts/pyn-toml.md#paths-that-name-one-file)). |
 | `lock_required` | The path is exclusive and you committed without a live lock, or your lease lapsed. | `pyn lock <path>`, then commit again. |
 | `not_lock_holder` | You tried to unlock or commit a path locked by someone else, or not locked by you. | `pyn locks` to see the holder. |
 | `lock_limit_reached` | You already hold the per-user maximum of locks in this repository (5 by default). | Unlock one first, or have the limit raised in the policy ([lock limit](concepts/pyn-toml.md#lock-limit)). |

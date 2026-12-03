@@ -1098,6 +1098,7 @@ fn abort(backend: &dyn Backend, api: &Api, ws: &Workspace) -> Result<()> {
     let me = backend.whoami()?;
     let mut files = ws.load_state()?;
     ws.check_paths(state.paths.keys())?;
+    ws.check_collisions(wanted.keys().copied())?;
     for path in state.paths.keys() {
         match wanted.get(path.as_str()) {
             Some(entry) => {

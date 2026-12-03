@@ -303,7 +303,10 @@ pub(crate) async fn create_lock(
             },
         )
         .into_response()),
-        Err(PynError::LockHeld { .. }) => Ok(conflict(repo.service.lock_of(&path).await?)),
+        // The blocking lock may be on another spelling of the path.
+        Err(PynError::LockHeld { path: held, .. }) => {
+            Ok(conflict(repo.service.lock_of(&held).await?))
+        }
         Err(e) => Err(e.into()),
     }
 }

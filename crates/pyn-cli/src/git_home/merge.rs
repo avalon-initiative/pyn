@@ -21,8 +21,8 @@ use super::treemerge::{
 };
 use super::virtual_base::{VIRTUAL_LABEL, virtual_tree};
 use super::worktree::{
-    Blocked, Mode, blocking_path, check_writes, move_tree, remove_entry_file, within, write_bytes,
-    write_entry,
+    Blocked, Mode, blocking_path, check_collisions, check_writes, move_tree, remove_entry_file,
+    within, write_bytes, write_entry,
 };
 use super::{GitHome, Refused, convert, path_string};
 use crate::commit_format::{Context, DateStyle, Pretty, render};
@@ -1281,6 +1281,7 @@ pub(super) fn apply_merge_as(
     let (talk, write) = (run != Run::Silent, run != Run::Rehearse);
     let cone = super::sparse::Cone::of(git, &opened.index)?;
     check_writes(merged.paths.keys())?;
+    check_collisions(git, merged.paths.keys())?;
     let head_leaves = git.repo.flatten(ours_tree, &Pathspec::default())?;
 
     let mut blocked = Blocked::default();

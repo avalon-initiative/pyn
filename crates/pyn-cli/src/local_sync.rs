@@ -958,6 +958,7 @@ pub fn pull(
         .repo()
         .flatten(store.tree_of(Some(theirs))?.as_ref(), &Pathspec::default())?;
     pyn_gitwork::check_paths(incoming.keys().map(Vec::as_slice))?;
+    ws.check_collisions(incoming.keys())?;
     let refs = store.repo().refs();
     if store.ancestors(Some(theirs))?.contains(&local) {
         guard_changes(&store, ws, Some(local), theirs)?;

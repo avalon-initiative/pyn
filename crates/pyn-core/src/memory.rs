@@ -26,6 +26,7 @@ use crate::account_self::{
 use crate::announcement::{Announcement, AnnouncementEdit, NewAnnouncement};
 use crate::audit::{AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent, brief};
 use crate::branch::{Branch, DEFAULT_BRANCH, conflicts};
+use crate::collision;
 use crate::commit_record::{CommitDraft, TreeChange, TreeEdit, draft_commit};
 use crate::deletion::{AccountDeletion, AccountPurge, DeletionSchedule, NameReservation};
 use crate::enforce::{PolicyStamp, WriteGuard};
@@ -67,6 +68,7 @@ use crate::webhook::{
     NewSecret, NewSubscription, OutboxEvent, Subscription, SubscriptionUpdate, WebhookSecret,
     WebhookStore, retry_delay,
 };
+use pyn_object::fold_key;
 
 mod objects;
 pub use objects::{MemoryObjectStore, MemorySpaceStore};
@@ -477,20 +479,49 @@ impl State {
             );
             guard.check_review(actual)?;
         }
-        for path in guard.lock_checked() {
-            if let Some(l) = self
-                .locks
-                .get(&(repo.clone(), path.clone()))
-                .filter(|l| live(l, now) && &l.owner != guard.writer())
-            {
-                return Err(PynError::LockHeld {
-                    path: path.clone(),
-                    owner: l.owner.clone(),
-                    expires_at: l.expires_at,
-                });
-            }
+        let blocking = self
+            .locks
+            .iter()
+            .filter(|((r, _), l)| r == repo && live(l, now) && &l.owner != guard.writer())
+            .filter(|((_, p), _)| guard.blocked_by(p))
+            .min_by(|(a, _), (b, _)| a.1.cmp(&b.1));
+        if let Some(((_, path), l)) = blocking {
+            return Err(PynError::LockHeld {
+                path: path.clone(),
+                owner: l.owner.clone(),
+                expires_at: l.expires_at,
+            });
         }
         Ok(())
+    }
+
+    /// The live content of every path at `commit`.
+    fn contents_at(&self, repo: &RepoId, commit: Option<&ObjectId>) -> collision::Contents {
+        let Some(commit) = commit else {
+            return collision::Contents::new();
+        };
+        self.pointers_at(repo, commit)
+            .into_iter()
+            .filter_map(|(path, id)| self.revision(repo, &path, id))
+            .filter(|r| !r.deleted)
+            .map(|r| (r.path, r.content))
+            .collect()
+    }
+
+    /// `collision::check` for a commit over `parent`, merging `other`.
+    fn check_spellings<'a>(
+        &self,
+        repo: &RepoId,
+        parent: Option<&ObjectId>,
+        other: Option<&ObjectId>,
+        changes: impl IntoIterator<Item = (&'a RepoPath, bool, ObjectId)>,
+    ) -> Result<()> {
+        let changes = changes
+            .into_iter()
+            .map(|(path, deleted, content)| (path.clone(), (!deleted).then_some(content)))
+            .collect();
+        let other = other.map(|c| self.contents_at(repo, Some(c)));
+        collision::check(&changes, &self.contents_at(repo, parent), other.as_ref())
     }
 
     fn repo_locks(&self, repo: &RepoId) -> Vec<(Key, Lock)> {
@@ -683,6 +714,16 @@ impl State {
             self.set_head(repo, branch, id);
         }
         for (i, c) in commits.into_iter().enumerate().skip(known) {
+            let parents = &c.record.parents;
+            self.check_spellings(
+                repo,
+                parents.first(),
+                parents.get(1),
+                c.items
+                    .iter()
+                    .map(|r| (&r.path, r.deleted, r.content))
+                    .chain(c.adopted.iter().map(|r| (&r.path, r.deleted, r.content))),
+            )?;
             let items = c
                 .items
                 .into_iter()
@@ -928,6 +969,21 @@ impl MetadataStore for MemoryMetadataStore {
                     actual,
                 });
             }
+        }
+        let fold = fold_key(path.as_str());
+        let spelling = st
+            .locks
+            .iter()
+            .filter(|((r, p), l)| r == repo && p != path && &l.owner != owner && live(l, now))
+            .filter(|((_, p), _)| fold_key(p.as_str()) == fold)
+            .map(|(_, l)| l)
+            .min_by(|a, b| a.path.cmp(&b.path));
+        if let Some(l) = spelling {
+            return Err(PynError::LockHeld {
+                path: l.path.clone(),
+                owner: l.owner.clone(),
+                expires_at: l.expires_at,
+            });
         }
         let key = (repo.clone(), path.clone());
         if !st.locks.get(&key).is_some_and(|l| live(l, now)) {
@@ -1242,6 +1298,14 @@ impl MetadataStore for MemoryMetadataStore {
         st.guard_holds(repo, branch, guard, now)?;
         let parent = head.and_then(|h| st.commit_record(repo, &h).cloned());
         let at_branch = head.map_or_else(BTreeMap::new, |h| st.pointers_at(repo, &h));
+        st.check_spellings(
+            repo,
+            head.as_ref(),
+            None,
+            items
+                .iter()
+                .map(|i| (&i.revision.path, i.revision.deleted, i.revision.content)),
+        )?;
         let draft = st.draft(repo, parent.as_ref(), &items)?;
         let out = st.apply_items(repo, items, now, cap.as_ref(), &draft.record.id, &at_branch)?;
         if let Some(build) = events {
@@ -1301,6 +1365,21 @@ impl MetadataStore for MemoryMetadataStore {
             .cloned()
             .ok_or_else(|| PynError::CommitNotFound(merge.expected_head.to_string()))?;
         let at_branch = st.pointers_at(repo, &merge.expected_head);
+        st.check_spellings(
+            repo,
+            Some(&merge.expected_head),
+            Some(&merge.other),
+            merge
+                .adopted
+                .iter()
+                .map(|r| (&r.path, r.deleted, r.content))
+                .chain(
+                    merge
+                        .items
+                        .iter()
+                        .map(|i| (&i.revision.path, i.revision.deleted, i.revision.content)),
+                ),
+        )?;
         let changes = merge
             .adopted
             .iter()
