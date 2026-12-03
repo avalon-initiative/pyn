@@ -179,7 +179,7 @@ pub use profile::{
 pub use profiles::{Profiles, PublicProfile};
 pub use pyn_gitattr::lockable::Disagreement;
 pub use pyn_object::{FileMode, ObjectId};
-pub use ratelimit::{RateLimitStore, RateState};
+pub use ratelimit::{NoPause, Pause, RateLimitStore, RateState};
 pub use read_at::{ReadAt, RefKind};
 pub use repo::{
     DEFAULT_MAX_FORKS_PER_OWNER, DEFAULT_MAX_FORKS_PER_REPOSITORY, DEFAULT_MAX_LOCKS_PER_USER,

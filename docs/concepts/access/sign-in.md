@@ -33,11 +33,13 @@ no cookie to abuse. Requests authenticated by a bearer token or the development 
 requests never are. Origins compare by scheme, host and port, ignoring case and a default port.
 The account pages (SSH keys, personal access tokens, password, [profile](../profiles.md)) are the same endpoints used with a session.
 
-Failed sign-ins are throttled twice: five wrong passwords for a user name (which need not exist) lock that name out for
-15 minutes, and 30 failures from one client address lock that address out for the same time, whatever names it tries.
-Every attempt is counted before the password is checked (the address first, so a refused address creates no per-name counter), so attempts past a limit are refused without any password work,
-even when they arrive together. A success clears the name's count and gives the address's count back. The window is fixed:
-attempts made while locked out do not extend it. User names and addresses longer than 64 characters are keyed by their
+Failed sign-ins are throttled by client address: five wrong passwords for a user name (which need not exist) from one
+address stop that address trying that name for 15 minutes, and 30 failures from one address stop it for the same time,
+whatever names it tries. A name is never locked for other addresses. Past five attempts on one name in 15 minutes, counted
+across all addresses, each further attempt on it, a right password included, is delayed before it is checked: 1 second,
+then 2, 4 and at most 8. Every attempt is counted before the password is checked (the address first, so a refused address creates no per-name counter), so attempts past a limit are refused without any password work,
+even when they arrive together. A success clears the count for that name and address and gives its own attempt back to the
+other two counts. The window is fixed: attempts made while refused do not extend it. User names and addresses longer than 64 characters are keyed by their
 SHA-256 digest. The error never says whether the name or the password was wrong, and
 a user name that does not exist costs the same work as one that does. Only a right password learns that the account cannot
 sign in yet (`email_not_verified`, `approval_pending`, `account_disabled`, all 403). `pyn password` changes your own password and ends your other web sessions (the one making the change stays signed in) and the sign-in tokens that `pyn login` issued, including the one the CLI itself was using: the CLI then says so, forgets the saved sign-in and tells you to run `pyn login` again; tokens you created and SSH keys keep working. An operator's password reset ends all sessions and sign-in tokens too. The current password is always required when the account has one, and wrong guesses are limited like sign-in: five per account in 15 minutes (`PYN_RATE_SIGN_IN_ACCOUNT`), counted before the check, cleared by a right password, then `429 too_many_attempts`; an account with no password yet (created through an external provider) can set its first only from a signed-in web session.

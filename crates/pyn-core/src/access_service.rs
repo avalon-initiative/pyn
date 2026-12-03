@@ -47,7 +47,7 @@ use crate::preferences::{Preferences, PreferencesUpdate};
 use crate::profile::{
     Avatar, OrgProfile, OrgProfileFields, OwnerProfile, Profile, ProfileFields, ProfileVisibility,
 };
-use crate::ratelimit::RateLimitStore;
+use crate::ratelimit::{NoPause, Pause, RateLimitStore, sign_in_delay};
 use crate::repo_policy::{
     CreationEffect, CreationRule, CreationScope, CreationSubject, MemberCreation, RepoPolicy,
 };
@@ -1199,7 +1199,8 @@ pub trait AccessStore: Send + Sync {
 /// How many events one key may cause in a window before further ones are refused.
 #[derive(Debug, Clone)]
 pub struct RateLimits {
-    /// Failed sign-ins per user name, existing or not, in 15 minutes.
+    /// Failed sign-ins per user name, existing or not, from one client address in 15 minutes; past this many across all
+    /// addresses, every attempt on the name is delayed instead.
     pub sign_in_per_account: u32,
     /// Failed sign-ins per client address in 15 minutes.
     pub sign_in_per_client: u32,
@@ -1443,6 +1444,7 @@ pub struct AccessService {
     limits: Arc<dyn RateLimitStore>,
     email: Arc<dyn EmailSender>,
     passwords: Arc<dyn PasswordWorker>,
+    pause: Arc<dyn Pause>,
     registry: Option<Arc<dyn MetadataStore>>,
     oidc: Option<Arc<dyn OidcProvider>>,
     setup: setup::SetupState,
@@ -1579,6 +1581,7 @@ impl AccessService {
             limits: Arc::new(MemoryRateLimitStore::new()),
             email: Arc::new(NullEmailSender),
             passwords: Arc::new(InlinePasswords),
+            pause: Arc::new(NoPause),
             registry: None,
             oidc: None,
             setup: setup::SetupState::default(),
@@ -1606,6 +1609,11 @@ impl AccessService {
     }
 
     /// Where passwords are hashed and checked; the default runs on the calling task.
+    pub fn with_pause(mut self, pause: Arc<dyn Pause>) -> Self {
+        self.pause = pause;
+        self
+    }
+
     pub fn with_passwords(mut self, worker: Arc<dyn PasswordWorker>) -> Self {
         self.passwords = worker;
         self
@@ -2684,8 +2692,8 @@ impl AccessService {
         self.store.delete_expired_challenges(now).await
     }
 
-    /// Checks a password. Attempts are counted before the check and a success gives its count back, so
-    /// attempts past the limit are refused unverified. The window is fixed: refused attempts do not extend it.
+    /// Checks a password. Attempts are counted first: refused unverified past the limit for one name from one client,
+    /// only delayed for a name guessed at from many.
     async fn verify_sign_in(
         &self,
         username: &str,
@@ -2693,18 +2701,28 @@ impl AccessService {
         client: Option<&str>,
     ) -> Result<UserId> {
         let limits = &self.config.limits;
-        let account_key = format!(
-            "sign-in:account:{}",
-            bounded_key(&account::normalize_name(username))
-        );
-        let client_key = client.map(|c| format!("sign-in:client:{}", bounded_key(c)));
-        // Client first: a refused client creates no per-account row.
+        let name = bounded_key(&account::normalize_name(username));
+        let client = client.map(bounded_key);
+        let account_key = format!("sign-in:account:{name}");
+        // Client first, so the name leads nowhere: no address holds a `|`.
+        let pair_key = format!("sign-in:pair:{}|{name}", client.as_deref().unwrap_or("-"));
+        let client_key = client.map(|c| format!("sign-in:client:{c}"));
+        // A refused client creates no per-name row, and a refused attempt adds nothing to the name's delay.
         if let Some(key) = &client_key {
             self.count_limited(key, limits.sign_in_per_client, SIGN_IN_WINDOW)
                 .await?;
         }
-        self.count_limited(&account_key, limits.sign_in_per_account, SIGN_IN_WINDOW)
+        self.count_limited(&pair_key, limits.sign_in_per_account, SIGN_IN_WINDOW)
             .await?;
+        let attempts = self
+            .limits
+            .hit(&account_key, SIGN_IN_WINDOW, self.clock.now())
+            .await?
+            .count;
+        let delay = sign_in_delay(attempts, limits.sign_in_per_account);
+        if !delay.is_zero() {
+            self.pause.pause(delay).await;
+        }
 
         let user = UserId::new(account::normalize_name(username));
         let verified = match self.store.password_hash(&user).await? {
@@ -2721,7 +2739,8 @@ impl AccessService {
                 "wrong user name or password".into(),
             ));
         }
-        self.limits.reset(&account_key).await?;
+        self.limits.reset(&pair_key).await?;
+        self.limits.refund(&account_key, self.clock.now()).await?;
         if let Some(key) = &client_key {
             self.limits.refund(key, self.clock.now()).await?;
         }

@@ -8150,6 +8150,48 @@ pub async fn parallel_sign_ins_verify_at_most_the_limit(store: RateLimits) {
     assert!(matches!(err, PynError::TooManyAttempts { .. }), "{err}");
 }
 
+#[derive(Default)]
+struct RecordedPauses(Mutex<Vec<u64>>);
+
+#[async_trait::async_trait]
+impl crate::Pause for RecordedPauses {
+    async fn pause(&self, time: std::time::Duration) {
+        self.0.lock().unwrap().push(time.as_secs());
+    }
+}
+
+pub async fn guessing_delays_a_name_but_locks_out_only_the_guessing_client(store: RateLimits) {
+    let pauses = Arc::new(RecordedPauses::default());
+    let svc = limited_world(store).await.0.with_pause(pauses.clone());
+    let guess = |client: String| {
+        let svc = &svc;
+        async move {
+            svc.login("alice", "wrong password", Some(&client))
+                .await
+                .unwrap_err()
+        }
+    };
+    for _ in 0..5 {
+        let err = guess("203.0.113.9".into()).await;
+        assert!(matches!(err, PynError::Unauthenticated(_)), "{err}");
+    }
+    let err = guess("203.0.113.9".into()).await;
+    assert!(matches!(err, PynError::TooManyAttempts { .. }), "{err}");
+    assert!(pauses.0.lock().unwrap().is_empty(), "free attempts");
+    for i in 0..20 {
+        let err = guess(format!("198.51.100.{i}")).await;
+        assert!(matches!(err, PynError::Unauthenticated(_)), "{err}");
+    }
+    assert_eq!(pauses.0.lock().unwrap()[..5], [1, 2, 4, 8, 8]);
+    for _ in 0..2 {
+        svc.login("alice", "correct horse battery", Some("192.0.2.1"))
+            .await
+            .unwrap();
+    }
+    let seen = pauses.0.lock().unwrap().clone();
+    assert_eq!(seen[seen.len() - 2..], [8, 8], "a success keeps the delay");
+}
+
 pub async fn oversized_user_names_get_fixed_size_limit_keys(store: RateLimits) {
     let (svc, _) = limited_world(store).await;
     let long = "A".repeat(10_000);
@@ -8161,7 +8203,11 @@ pub async fn oversized_user_names_get_fixed_size_limit_keys(store: RateLimits) {
         assert!(matches!(err, PynError::Unauthenticated(_)), "{err}");
     }
     let err = svc
-        .login(&long.to_lowercase(), "wrong password", None)
+        .login(
+            &long.to_lowercase(),
+            "wrong password",
+            Some(&"c".repeat(10_000)),
+        )
         .await
         .unwrap_err();
     assert!(matches!(err, PynError::TooManyAttempts { .. }), "{err}");
@@ -11385,6 +11431,7 @@ macro_rules! rate_limit_contract_tests {
         $crate::rate_limit_contract_tests!(@one $factory; [$(#[$attr])*]; racing_hits_are_all_counted);
         $crate::rate_limit_contract_tests!(@one $factory; [$(#[$attr])*]; refund_takes_one_event_back);
         $crate::rate_limit_contract_tests!(@one $factory; [$(#[$attr])*]; parallel_sign_ins_verify_at_most_the_limit);
+        $crate::rate_limit_contract_tests!(@one $factory; [$(#[$attr])*]; guessing_delays_a_name_but_locks_out_only_the_guessing_client);
         $crate::rate_limit_contract_tests!(@one $factory; [$(#[$attr])*]; oversized_user_names_get_fixed_size_limit_keys);
         $crate::rate_limit_contract_tests!(@one $factory; [$(#[$attr])*]; wrong_current_passwords_are_limited_per_account);
     };

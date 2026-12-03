@@ -68,8 +68,9 @@ other than loopback unless that is acknowledged with a second setting, and says 
 ## Signing in
 
 - **Passwords** are stored only as argon2id hashes with a random salt per password.
-- **Throttling**: wrong passwords are counted before the check, per user name (five in 15 minutes, whether or not the name
-  exists) and per client address (30 in 15 minutes). An unknown name costs the same work as a known one, and the error never
+- **Throttling**: wrong passwords are counted before the check, per user name and client address (five in 15
+  minutes, whether or not the name exists) and per client address (30 in 15 minutes). A name guessed at from many
+  addresses is only slowed, so nobody can lock another person out. An unknown name costs the same work as a known one, and the error never
   says which part was wrong ([web sessions](concepts/access/sign-in.md#web-sessions)).
 - **Two-factor authentication**: time-based codes, single-use recovery codes, and passkeys or security keys (WebAuthn,
   verified by the in-house `pyn-webauthn` crate). Organizations can require it of their members

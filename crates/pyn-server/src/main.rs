@@ -18,7 +18,7 @@ use pyn_proto::StorageKind;
 use pyn_server::auth::{BearerAuth, DevHeaderAuth};
 use pyn_server::known_settings::unknown_in_environment;
 use pyn_server::observe::LoggedAudit;
-use pyn_server::passwords::PooledPasswords;
+use pyn_server::passwords::{PooledPasswords, TokioPause};
 use pyn_server::ready::Readiness;
 use pyn_server::settings::{Collector, Database, Problem, Settings, WebhookWorker, parse_logging};
 use pyn_server::shutdown::{self, Drain, Outcome};
@@ -518,6 +518,7 @@ async fn main() -> anyhow::Result<()> {
             .with_rate_limits(limits)
             .with_email(email)
             .with_passwords(Arc::new(PooledPasswords::new(hashes)))
+            .with_pause(Arc::new(TokioPause))
             .with_setup_token(&setup_token)?,
     );
     if mailer_configured {
