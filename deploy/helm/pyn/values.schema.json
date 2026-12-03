@@ -94,7 +94,7 @@
               }
             },
             "scaleDownDelaySeconds": { "type": "integer", "minimum": 0 },
-            "abortScaleDownDelaySeconds": { "type": "integer", "minimum": 0 },
+            "abortScaleDownDelaySeconds": { "type": "integer", "minimum": 1 },
             "smokeCheck": {
               "type": "object",
               "additionalProperties": false,

@@ -157,9 +157,8 @@ server:
       - pause: {}
     # Seconds the old pods stay after a promotion.
     scaleDownDelaySeconds: 30
-    # Seconds the canary pods stay after an abort; 0 keeps them. Above 0 needs Traefik's allowEmptyServices, or the
-    # emptied canary Service takes the whole TraefikService down.
-    abortScaleDownDelaySeconds: 0
+    # Seconds the canary pods stay after an abort, while the weights and the canary Service move back.
+    abortScaleDownDelaySeconds: 30
     # What a smokeCheck step runs: a Job that requests each path from the canary Service and fails the rollout on an
     # error. An empty image uses the server image, which has curl. Until first-run setup the server answers 503 to
     # everything but /healthz, /readyz and /v1/setup, so add other paths only to a server that is set up.

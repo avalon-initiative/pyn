@@ -104,6 +104,7 @@ rejects 'needs mode standalone' --set mode=router
 rejects 'cannot be used with ingress.enabled' --set ingress.enabled=true --set ingress.host=pyn.example.com --set 'config.trustedProxyAddresses={10.42.0.0/16}'
 rejects 'cannot start with smokeCheck' --set-json 'server.canary.steps=[{"smokeCheck":true}]'
 rejects 'canary' --set-json 'server.canary.steps=[]'
+rejects 'abortScaleDownDelaySeconds' --set server.canary.abortScaleDownDelaySeconds=0
 rejects 'canary' --set-json 'server.canary.steps=[{"setHeaderRoute":{}}]'
 
 kubeconform -strict -summary -ignore-missing-schemas -kubernetes-version 1.30.0 "$out"/*.yaml

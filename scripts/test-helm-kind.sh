@@ -223,8 +223,9 @@ expect traefikservice/pyn-server-weighted "$(weight canary)" 50
 patch_status '{"abort":true}'
 expect rollout/pyn-server '{.status.phase}' Degraded
 expect traefikservice/pyn-server-weighted "$(weight canary)" 0
-sleep 15
-canary_state || true
+expect service/pyn-server-canary '{.spec.selector.rollouts-pod-template-hash}' \
+  "$(k get service pyn-server-stable -o 'jsonpath={.spec.selector.rollouts-pod-template-hash}')"
+check_url pyn-server-canary 7878 /readyz 18092
 check_url pyn-server-stable 7878 /readyz 18090
 upgrade --reuse-values --set server.env.PYN_WEBHOOKS_CONCURRENCY=4
 expect rollout/pyn-server '{.status.phase}' Healthy

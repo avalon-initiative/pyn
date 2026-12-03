@@ -200,7 +200,7 @@ With `server.canary.enabled`, [Argo Rollouts](https://argo-rollouts.readthedocs.
 
 You need the Argo Rollouts controller and Traefik's `traefik.io` custom resources in the cluster; the chart installs neither.
 
-**Set Traefik's `providers.kubernetesCRD.allowEmptyServices` to `true`.** Without it Traefik 3 drops a whole `TraefikService`, and the routes to it, when either `Service` has no ready pod, even one at weight 0. On k3s, set it in a `HelmChartConfig` for the bundled Traefik:
+**Set Traefik's `providers.kubernetesCRD.allowEmptyServices` to `true`.** Without it Traefik 3 drops a whole `TraefikService`, and the routes to it, when either `Service` has no ready pod, even one at weight 0, so canary pods that stop being ready during a release would take every route with them. On k3s, set it in a `HelmChartConfig` for the bundled Traefik:
 
 ```yaml
 apiVersion: helm.cattle.io/v1
@@ -294,7 +294,7 @@ An abort sends all weighted traffic to the old version and leaves the `Rollout` 
 - The old pods stay at full size, and the canary adds pods in proportion to the weight, up to as many again. Size PostgreSQL connections and node room for that; `podAntiAffinity: hard` can leave canary pods unschedulable. `PYN_INSTANCES` is at least 2.
 - The `PodDisruptionBudget` counts both versions together.
 - A filesystem object store needs a `ReadWriteMany` claim.
-- Pods that are scaled down drain as in [several copies](#several-copies). `scaleDownDelaySeconds` keeps the old pods after a promotion. After an abort the canary pods stay (`abortScaleDownDelaySeconds: 0`) until the values describe the old version again; a number of seconds removes them sooner, which leaves the canary `Service` empty.
+- Pods that are scaled down drain as in [several copies](#several-copies). `scaleDownDelaySeconds` keeps the old pods after a promotion. After an abort the controller points the canary `Service` back at the old version and removes the canary pods after `abortScaleDownDelaySeconds`.
 
 ### Upgrading the chart with a canary
 
