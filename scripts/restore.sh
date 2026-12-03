@@ -67,7 +67,7 @@ undo() {
 	[ "$done_ok" = 0 ] || return 0
 	set +e
 	echo "restore failed; keeping the database and objects as they were" >&2
-	local ok=1
+	local ok=1 previous
 	"${compose[@]}" stop server
 	# .pyn-moved marks that everything now in /data came from the backup.
 	volume 'set -e; cd /data
@@ -80,10 +80,15 @@ undo() {
 			rmdir .pyn-previous
 		fi
 		rm -rf .pyn-restore' || ok=0
-	if database_exists pyn_previous; then
-		sql <<<'BEGIN; ALTER DATABASE pyn RENAME TO pyn_restore; ALTER DATABASE pyn_previous RENAME TO pyn; COMMIT;' || ok=0
+	# An unanswered query must not pass for "nothing was swapped".
+	if previous="$(sql --command "SELECT 1 FROM pg_database WHERE datname = 'pyn_previous'")"; then
+		if [ -n "$previous" ]; then
+			sql <<<'BEGIN; ALTER DATABASE pyn RENAME TO pyn_restore; ALTER DATABASE pyn_previous RENAME TO pyn; COMMIT;' || ok=0
+		fi
+		db dropdb --username pyn --if-exists --force pyn_restore || ok=0
+	else
+		ok=0
 	fi
-	db dropdb --username pyn --if-exists --force pyn_restore || ok=0
 	if [ "$ok" = 0 ]; then
 		echo "could not put everything back; do not start the server before reading docs/deployment/backups.md, \"An interrupted restore\"" >&2
 	elif [ -n "$was_running" ]; then
