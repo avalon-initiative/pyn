@@ -4513,7 +4513,7 @@ mod tests {
             .unwrap();
         for stmt in [
             "INSERT INTO locks (repo, path, owner, acquired_at, expires_at) VALUES ('r', 'A/Map.UMAP', 'amy', now(), now() + interval '1 hour')",
-            "INSERT INTO revisions (repo, path, id, content, author, message, created_at, commit_no) VALUES ('r', 'A/Hero.PNG', 1, 'c', 'amy', 'm', now(), 1)",
+            "INSERT INTO revisions (repo, path, id, content, author, message, created_at, size, hash_version, commit_no) VALUES ('r', 'A/Hero.PNG', 1, 'c', 'amy', 'm', now(), 0, 1, 1)",
         ] {
             sqlx::query(stmt).execute(&store.pool).await.unwrap();
         }
