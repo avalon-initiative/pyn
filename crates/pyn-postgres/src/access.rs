@@ -416,6 +416,29 @@ fn deletion_from(row: &PgRow) -> AccountDeletion {
     }
 }
 
+/// Revokes the open server invitations `user` created and drops the organization invitations they sent.
+async fn revoke_invitations_of(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user: &UserId,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE server_invitations SET revoked_at = $2
+         WHERE created_by = $1 AND used_at IS NULL AND revoked_at IS NULL",
+    )
+    .bind(user.as_str())
+    .bind(now)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    sqlx::query("DELETE FROM org_invitations WHERE invited_by = $1")
+        .bind(user.as_str())
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    Ok(())
+}
+
 fn reservation_from(row: &PgRow) -> NameReservation {
     NameReservation {
         name: row.get("name"),
@@ -2938,6 +2961,9 @@ impl AccessStore for PgMetadataStore {
         if done.rows_affected() == 0 {
             return Ok(false);
         }
+        if let Some(at) = at {
+            revoke_invitations_of(&mut tx, user, at).await?;
+        }
         self.queue_events(&mut tx, events).await?;
         tx.commit().await.map_err(db)?;
         Ok(true)
@@ -3007,6 +3033,7 @@ impl AccessStore for PgMetadataStore {
         if done.rows_affected() == 0 {
             return Ok(AccountDisable::NoAccount);
         }
+        revoke_invitations_of(&mut tx, user, at).await?;
         self.queue_events(&mut tx, events).await?;
         tx.commit().await.map_err(db)?;
         Ok(AccountDisable::Disabled)
@@ -3386,6 +3413,7 @@ impl AccessStore for PgMetadataStore {
             return Ok(DeletionSchedule::NoAccount);
         }
         if disable {
+            revoke_invitations_of(&mut tx, &deletion.user, deletion.scheduled_at).await?;
             sqlx::query(
                 "UPDATE users SET disabled_at = $2, disabled_reason = 'account deletion requested' WHERE id = $1",
             )
@@ -3636,6 +3664,7 @@ impl AccessStore for PgMetadataStore {
         if record.disabled_at.is_none() {
             return Ok(AccountPurge::NotDisabled);
         }
+        revoke_invitations_of(&mut tx, user, now).await?;
         for statement in [
             "DELETE FROM memberships WHERE user_id = $1",
             "DELETE FROM tokens WHERE user_id = $1",
