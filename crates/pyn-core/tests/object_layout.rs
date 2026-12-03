@@ -28,6 +28,8 @@ fn world() -> World {
         Utc.with_ymd_and_hms(2026, 10, 8, 9, 0, 0).unwrap(),
     ));
     let audit = Arc::new(MemoryAuditStore::new());
+    let backend: Arc<dyn ObjectBackend> =
+        Arc::new(ChunkedBackend::new(Arc::new(MemoryObjectStore::new())));
     let access = Arc::new(
         AccessService::new(
             Arc::new(MemoryAccessStore::new()),
@@ -39,10 +41,9 @@ fn world() -> World {
             require_email_verification: false,
             ..AccessConfig::default()
         })
+        .with_objects(backend.clone())
         .with_audit(audit.clone()),
     );
-    let backend: Arc<dyn ObjectBackend> =
-        Arc::new(ChunkedBackend::new(Arc::new(MemoryObjectStore::new())));
     let meta = Arc::new(MemoryMetadataStore::new());
     let repos = Repositories::new(
         meta.clone(),
@@ -617,4 +618,61 @@ async fn the_sweep_clears_the_parts_of_every_repositorys_lapsed_uploads() {
     w.clock.advance(chrono::Duration::hours(25));
     assert_eq!(w.repos.sweep_tus_sessions().await.unwrap(), 2);
     assert_eq!(lfs_keys(&w).await, 0);
+}
+
+async fn avatar(w: &World, name: &str) -> (Space, ObjectId) {
+    let owner = w.access.account_id(&UserId::new(name)).await.unwrap();
+    let space = Space::Avatars(owner);
+    let id = w
+        .backend
+        .store(&space)
+        .put(name.as_bytes().to_vec())
+        .await
+        .unwrap();
+    (space, id)
+}
+
+#[tokio::test]
+async fn purging_an_account_and_deleting_an_organization_remove_their_avatars() {
+    let w = world();
+    let token = w
+        .access
+        .admin_for_tests(&UserId::new("root"))
+        .await
+        .unwrap();
+    let root = w.access.identify(&token).await.unwrap();
+    w.access
+        .account_for_tests(&UserId::new("alice"))
+        .await
+        .unwrap();
+    w.access
+        .create_org(&session("alice"), "acme")
+        .await
+        .unwrap();
+    let (org, org_avatar) = avatar(&w, "acme").await;
+    let (_, kept) = avatar(&w, "root").await;
+    w.access
+        .account_for_tests(&UserId::new("bob"))
+        .await
+        .unwrap();
+    let (user, user_avatar) = avatar(&w, "bob").await;
+
+    w.access
+        .delete_org(&session("alice"), &UserId::new("acme"))
+        .await
+        .unwrap();
+    assert!(!w.backend.store(&org).exists(&org_avatar).await.unwrap());
+    assert!(w.backend.store(&user).exists(&user_avatar).await.unwrap());
+
+    w.access
+        .disable_account(&root, &UserId::new("bob"), Some("gone"))
+        .await
+        .unwrap();
+    w.access
+        .admin_delete_account(&root, &UserId::new("bob"), "gone", true)
+        .await
+        .unwrap();
+    assert!(!w.backend.store(&user).exists(&user_avatar).await.unwrap());
+    let left = w.backend.list_all(None, 100).await.unwrap().keys;
+    assert_eq!(left.iter().map(|(_, k)| k.id).collect::<Vec<_>>(), [kept]);
 }

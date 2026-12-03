@@ -513,6 +513,7 @@ async fn main() -> anyhow::Result<()> {
         service
             .with_config(config)
             .with_registry(meta.clone())
+            .with_objects(objects.clone())
             .with_audit(audit.clone())
             .with_rate_limits(limits)
             .with_email(email)
