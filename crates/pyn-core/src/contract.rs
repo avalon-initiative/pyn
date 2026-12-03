@@ -6994,6 +6994,7 @@ pub async fn sessions_are_found_deleted_and_swept_when_expired(store: Access) {
         csrf_token: format!("csrf-{hash}"),
         created_at: at(0),
         expires_at: at(expires),
+        last_used_at: at(0),
     };
     store.create_session(session("one", 10)).await.unwrap();
     store.create_session(session("two", 20)).await.unwrap();
@@ -7031,6 +7032,7 @@ pub async fn expiries_saturated_at_the_calendar_end_are_stored_and_still_live(st
         csrf_token: "csrf".into(),
         created_at: at(0),
         expires_at: end,
+        last_used_at: at(0),
     };
     store.create_session(session.clone()).await.unwrap();
     store.delete_expired_sessions(at(10)).await.unwrap();
@@ -7741,6 +7743,7 @@ pub async fn host_recovery_makes_an_administrator_and_ends_the_accounts_credenti
             csrf_token: "csrf".into(),
             created_at: at(0),
             expires_at: at(600),
+            last_used_at: at(0),
         })
         .await
         .unwrap();
@@ -8000,6 +8003,7 @@ pub async fn deleting_an_accounts_sessions_leaves_others(store: Access) {
                 csrf_token: "csrf".into(),
                 created_at: at(0),
                 expires_at: at(60),
+                last_used_at: at(0),
             })
             .await
             .unwrap();
@@ -8007,6 +8011,46 @@ pub async fn deleting_an_accounts_sessions_leaves_others(store: Access) {
     store.delete_sessions_of(&user("alice")).await.unwrap();
     assert!(store.get_session("s-alice").await.unwrap().is_none());
     assert!(store.get_session("s-bob").await.unwrap().is_some());
+}
+
+pub async fn sessions_are_listed_touched_coarsely_and_swept_when_idle(store: Access) {
+    for name in ["alice", "bob"] {
+        store.ensure_user(&user(name), at(0)).await.unwrap();
+    }
+    let month = at(0) + Duration::days(30);
+    for (id, name, created) in [("old", "alice", 0), ("new", "alice", 5), ("b", "bob", 0)] {
+        store
+            .create_session(SessionRecord {
+                id_hash: id.into(),
+                user: user(name),
+                csrf_token: "csrf".into(),
+                created_at: at(created),
+                expires_at: month,
+                last_used_at: at(created),
+            })
+            .await
+            .unwrap();
+    }
+    let listed = store.sessions_of(&user("alice")).await.unwrap();
+    let ids: Vec<_> = listed.iter().map(|s| s.id_hash.as_str()).collect();
+    assert_eq!(ids, ["new", "old"]);
+
+    let last_used = async || {
+        let got = store.get_session("old").await.unwrap().unwrap();
+        got.last_used_at
+    };
+    let soon = at(0) + Duration::seconds(59);
+    store.touch_session("old", soon).await.unwrap();
+    assert_eq!(last_used().await, at(0), "within the resolution");
+    store.touch_session("old", at(10)).await.unwrap();
+    assert_eq!(last_used().await, at(10));
+    store.touch_session("nope", at(10)).await.unwrap();
+
+    let idle = at(5) + crate::SESSION_IDLE;
+    store.delete_expired_sessions(idle).await.unwrap();
+    assert!(store.get_session("new").await.unwrap().is_none(), "idle");
+    assert!(store.get_session("b").await.unwrap().is_none(), "idle");
+    assert!(store.get_session("old").await.unwrap().is_some());
 }
 
 pub async fn deleting_other_sessions_keeps_the_named_one(store: Access) {
@@ -8021,6 +8065,7 @@ pub async fn deleting_other_sessions_keeps_the_named_one(store: Access) {
                 csrf_token: "csrf".into(),
                 created_at: at(0),
                 expires_at: at(60),
+                last_used_at: at(0),
             })
             .await
             .unwrap();
@@ -9928,7 +9973,7 @@ pub async fn account_routes_need_a_full_scope_credential(store: Access) {
                 .await
                 .err(),
             access.external_identities(who).await.err(),
-            access.unlink_external_identity(who, "x").await.err(),
+            access.unlink_external_identity(who, None, "x").await.err(),
         ];
         for err in refused {
             assert!(
@@ -10924,6 +10969,7 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; unverified_accounts_with_no_live_verification_are_swept);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; deleting_an_accounts_sessions_leaves_others);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; deleting_other_sessions_keeps_the_named_one);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; sessions_are_listed_touched_coarsely_and_swept_when_idle);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organizations_share_the_account_namespace_and_start_with_their_creator_as_owner);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; deleting_an_organization_removes_its_members_and_frees_the_name);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; the_deleting_mark_is_set_once_cleared_and_taken_over_when_stale);

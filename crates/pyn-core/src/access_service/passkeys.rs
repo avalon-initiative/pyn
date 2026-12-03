@@ -269,6 +269,7 @@ impl AccessService {
                 "that authenticator is already registered",
             ));
         }
+        self.end_sessions_but_callers(actor, cookie).await?;
         let recovery_codes = if first {
             Some(self.new_recovery_codes(user).await?)
         } else {
@@ -321,6 +322,7 @@ impl AccessService {
         match self.store.remove_passkey(&actor.user, id).await? {
             FactorRemoval::NotFound => Err(PynError::PasskeyNotFound(id.to_string())),
             FactorRemoval::Removed { second_factor_left } => {
+                self.end_sessions_but_callers(actor, cookie).await?;
                 let user = &actor.user;
                 let detail = if second_factor_left {
                     format!("{user} removed a passkey")

@@ -183,9 +183,10 @@ impl AccessService {
         }
         match flow.link_user {
             Some(user) => {
-                self.require_still_fresh(&user, flow.link_credential.as_deref())
-                    .await?;
-                self.link_identity(user, claims, flow.return_to).await
+                let credential = flow.link_credential.as_deref();
+                self.require_still_fresh(&user, credential).await?;
+                let keep = credential.and_then(|key| key.strip_prefix("session:"));
+                self.link_identity(user, claims, flow.return_to, keep).await
             }
             None => self.sign_in_external(claims, flow.return_to).await,
         }
@@ -216,6 +217,7 @@ impl AccessService {
         user: UserId,
         claims: ExternalClaims,
         return_to: Option<String>,
+        keep_session: Option<&str>,
     ) -> Result<ExternalSignIn> {
         self.require_active(&user).await?;
         let existing = self
@@ -231,6 +233,7 @@ impl AccessService {
                 if !self.store.link_external_identity(identity).await? {
                     return Err(PynError::ExternalIdentityTaken);
                 }
+                self.end_other_sessions(&user, keep_session).await?;
                 let action = AuditAction::ExternalIdentityLinked;
                 self.record(AuditScope::Server, (&user).into(), action, detail)
                     .await?;
@@ -374,7 +377,12 @@ impl AccessService {
     }
 
     /// Removes one of the actor's links, unless it is their only way to sign in.
-    pub async fn unlink_external_identity(&self, actor: &Identity, id: &str) -> Result<()> {
+    pub async fn unlink_external_identity(
+        &self,
+        actor: &Identity,
+        cookie: Option<&str>,
+        id: &str,
+    ) -> Result<()> {
         actor.require_full_scope()?;
         let found = self
             .store
@@ -387,6 +395,7 @@ impl AccessService {
             IdentityUnlink::NotFound => return Err(PynError::ExternalIdentityNotFound(id.into())),
             IdentityUnlink::LastCredential => return Err(PynError::LastSignInMethod),
         }
+        self.end_sessions_but_callers(actor, cookie).await?;
         let detail = found.map_or_else(
             || format!("{} unlinked {id}", actor.user),
             |i| format!("{} unlinked {} subject {}", actor.user, i.issuer, i.subject),

@@ -44,6 +44,7 @@ mod repositories;
 mod self_service;
 mod server_invitations;
 mod service_credentials;
+mod sessions;
 mod setup;
 mod signup;
 mod ssh_keys;

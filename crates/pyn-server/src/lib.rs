@@ -145,6 +145,9 @@ struct RepoAddress {
         session_api::sign_in,
         session_api::current,
         session_api::sign_out,
+        session_api::list_mine,
+        session_api::end_mine,
+        session_api::end_all_mine,
         oidc_api::sign_in_options,
         oidc_api::authorize,
         oidc_api::link,
@@ -567,6 +570,7 @@ struct RepoAddress {
         api::SignInOptions,
         api::ExternalProviderInfo,
         api::ExternalIdentityInfo,
+        api::WebSession,
         api::OidcLink,
         api::ChangePasswordRequest,
         api::AccountEmail,
@@ -983,6 +987,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::NoticeNotFound(_)
         | PynError::OidcNotConfigured
         | PynError::ExternalIdentityNotFound(_)
+        | PynError::SessionNotFound(_)
         | PynError::RepoNotFound(_)
         | PynError::OrgNotFound(_)
         | PynError::OrgMemberNotFound { .. }

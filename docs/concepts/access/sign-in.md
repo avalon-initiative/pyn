@@ -14,7 +14,7 @@ The web signs in with `POST /v1/session` (user name and password, throttled like
 (only a hash of its cookie value is stored) and sets an `HttpOnly`, `SameSite=Lax` cookie, `pyn_session`, that page scripts
 cannot read; it is also `Secure` when the request arrived over HTTPS (`X-Forwarded-Proto: https` from a TLS-terminating
 proxy) or when `PYN_PUBLIC_URL` (or the address recorded by setup) is `https://`. The server warns at startup when that address
-is not https and it is bound beyond loopback. A session lasts `PYN_SESSION_DAYS` (30 by default), or `PYN_SESSION_REMEMBER_DAYS` (90 by default, never shorter) when the sign-in sent `"remember": true` ("stay signed in"; `POST /v1/session` and the passkey sign-in finish take it, and absent or false keeps the usual lifetime). The lifetime is fixed when the session starts: using it never extends it, and `SessionInfo.expires_at` and the cookie's `Max-Age` both report it. A session resolves to the user's current role in the repository being
+is not https and it is bound beyond loopback. A session lasts `PYN_SESSION_DAYS` (30 by default), or `PYN_SESSION_REMEMBER_DAYS` (90 by default, never shorter) when the sign-in sent `"remember": true` ("stay signed in"; `POST /v1/session` and the passkey sign-in finish take it, and absent or false keeps the usual lifetime). The lifetime is fixed when the session starts: using it never extends it, and `SessionInfo.expires_at` and the cookie's `Max-Age` both report it. A session that makes no request for 14 days ends sooner. A session resolves to the user's current role in the repository being
 used on every request, so a role change applies at once. `GET /v1/session` returns the signed-in user and a CSRF token
 (what the user may do in one repository is `GET /v1/repos/{owner}/{name}/me`); `DELETE /v1/session` signs out and removes
 the session on the server.
@@ -48,6 +48,22 @@ A server can also sign people in through an external OpenID Connect provider, an
 administrators keep it); see [signing in with an external provider](../external-sign-in.md).
 
 An account can add a second step to password sign-in; see [two-factor authentication](#two-factor-authentication).
+
+### Listing and ending sessions
+
+These need a [full-scope credential](tokens.md#full-scope-credentials); they cover web sessions, not tokens.
+
+| Route | Notes |
+| --- | --- |
+| `GET /v1/me/sessions` | the live sessions, newest first: `[{id, created_at, last_used_at, expires_at, current}]`. `current` marks the session making the request; `last_used_at` can be up to a minute behind |
+| `DELETE /v1/me/sessions/{id}` | `204`; ends one, clearing the cookie when it is the caller's own. `404 session_not_found`, also for another account's session |
+| `DELETE /v1/me/sessions` | `204`; signs out everywhere, the calling session included |
+
+**Changes to how the account signs in end its other web sessions.** The session that makes the change stays; a change made
+with a sign-in token ends them all. This covers a password change, adding (confirming) or removing an authenticator app,
+new recovery codes, adding or removing a passkey, and linking or unlinking a provider identity. Cancelling an unconfirmed
+enrolment and renaming a passkey change nothing. An administrator's [reset](#requiring-two-factor-authentication) of
+another account's factors ends all of that account's sessions.
 
 ## Two-factor authentication
 
@@ -213,7 +229,7 @@ keys and service credentials are automation and are not challenged: they keep wo
 cannot be made or revoked by a blocked account because token creation is not an enrolment route.
 
 **Reset.** An administrator resets an account that lost its device and recovery codes. The reset removes the factors and
-recovery codes (sessions and tokens stay), is recorded as `two_factor_reset` in the server audit log, and leaves the account a
+recovery codes and ends the account's web sessions (tokens stay), is recorded as `two_factor_reset` in the server audit log, and leaves the account a
 notice (`kind: "two_factor_reset"`, naming the administrator) that its web app shows until dismissed; there is no email. A reset
 does not lift a requirement: an account that must have a factor, past its deadline, signs in and can only enrol again.
 

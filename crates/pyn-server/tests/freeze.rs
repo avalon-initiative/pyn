@@ -677,6 +677,8 @@ const EXEMPT: &[(&str, &str)] = &[
     ("begin_sign_in", "sign-in is unchanged"),
     ("finish_sign_in", "sign-in is unchanged"),
     ("sign_out", "sign-in is unchanged"),
+    ("end_mine", "credentials stay manageable"),
+    ("end_all_mine", "credentials stay manageable"),
     (
         "register",
         "sign-up; an invitation to a frozen owner is refused in core",

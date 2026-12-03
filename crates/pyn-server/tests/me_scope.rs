@@ -386,3 +386,57 @@ async fn a_pending_accounts_own_session_still_reads_the_status() {
         assert_eq!(r.code(), "account_pending_deletion", "{label}");
     }
 }
+
+/// A new web session of alice as a credential that may write.
+async fn web_session(app: &Router) -> Cred {
+    let body = json!({"username": "alice", "password": PASSWORD});
+    let r = call(app, &Cred::SignedOut, "POST", "/v1/session", Some(body)).await;
+    let csrf = r.json::<api::SessionInfo>().csrf_token;
+    let set = r.set_cookie.unwrap();
+    let cookie = set.split(';').next().unwrap().strip_prefix("pyn_session=");
+    Cred::session(cookie.unwrap(), &csrf)
+}
+
+#[tokio::test]
+async fn sessions_are_listed_and_ended_one_or_all_by_a_full_scope_credential() {
+    let w = world().await;
+    let mine = web_session(&w.app).await;
+    let list = async |cred: &Cred| {
+        let r = call(&w.app, cred, "GET", "/v1/me/sessions", None).await;
+        assert_eq!(r.status, StatusCode::OK);
+        r.json::<Vec<api::WebSession>>()
+    };
+    let status = async |cred: &Cred| call(&w.app, cred, "GET", "/v1/session", None).await.status;
+
+    let seen = list(&mine).await;
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen.iter().filter(|s| s.current).count(), 1);
+    assert!(list(&w.full).await.iter().all(|s| !s.current));
+    for cred in [&w.scoped, &w.read_only] {
+        let r = call(&w.app, cred, "GET", "/v1/me/sessions", None).await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN);
+        let r = call(&w.app, cred, "DELETE", "/v1/me/sessions", None).await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN);
+    }
+
+    let other = seen.iter().find(|s| !s.current).unwrap();
+    let uri = format!("/v1/me/sessions/{}", other.id);
+    let r = call(&w.app, &mine, "DELETE", &uri, None).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    assert_eq!(r.set_cookie, None, "another session keeps the cookie");
+    assert_eq!(status(&w.session).await, StatusCode::UNAUTHORIZED);
+    let r = call(&w.app, &mine, "DELETE", &uri, None).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::NOT_FOUND, "session_not_found")
+    );
+
+    let second = web_session(&w.app).await;
+    let r = call(&w.app, &mine, "DELETE", "/v1/me/sessions", None).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    assert!(r.set_cookie.unwrap().contains("Max-Age=0"));
+    for cred in [&mine, &second] {
+        assert_eq!(status(cred).await, StatusCode::UNAUTHORIZED);
+    }
+    assert!(list(&w.full).await.is_empty(), "the sign-in token stays");
+}

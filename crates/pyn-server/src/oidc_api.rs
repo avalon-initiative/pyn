@@ -226,6 +226,8 @@ pub(crate) async fn unlink_identity(
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
     require_fresh(&s, &who, &headers).await?;
-    s.access.unlink_external_identity(&who, &id).await?;
+    s.access
+        .unlink_external_identity(&who, crate::session_api::session_cookie(&headers), &id)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }

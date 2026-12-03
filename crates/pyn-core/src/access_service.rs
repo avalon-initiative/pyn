@@ -12,9 +12,9 @@ use crate::access::{
     InviteRecord, NewAccount, ORG_DELETE_MARK_SECONDS, OrgCreation, OrgInvitation, OrgMemberAdd,
     OrgRole, Permission, Principal, RegistrationMode, RepoAccess, Role, RoleDefinitions,
     RoleSource, ServerInvitation, ServerSettings, ServiceCredentialRecord, ServiceScope,
-    SessionRecord, SignupStage, SshKeyRecord, TeamRecord, TokenId, TokenRecord, TokenResource,
-    VerificationRecord, account, grant_delta, invite, last_use_is_stale, server_invite,
-    service_credential, session, ssh, token, verification,
+    SessionRecord, SessionView, SignupStage, SshKeyRecord, TeamRecord, TokenId, TokenRecord,
+    TokenResource, VerificationRecord, account, grant_delta, invite, last_use_is_stale,
+    server_invite, service_credential, session, ssh, token, verification,
 };
 use crate::access_session::{
     AccessSessionEnd, AccessSessionReach, AccessSessionReason, AccessSessionRecord,
@@ -662,7 +662,14 @@ pub trait AccessStore: Send + Sync {
     async fn delete_session(&self, id_hash: &str) -> Result<bool>;
 
     /// Removes every session that expired at or before `now`.
+    /// Removes sessions past their lifetime or idle for `SESSION_IDLE`.
     async fn delete_expired_sessions(&self, now: DateTime<Utc>) -> Result<()>;
+
+    /// The account's stored sessions, newest first.
+    async fn sessions_of(&self, user: &UserId) -> Result<Vec<SessionRecord>>;
+
+    /// Records a use, unless the stored one is within `LAST_USED_RESOLUTION`.
+    async fn touch_session(&self, id_hash: &str, now: DateTime<Utc>) -> Result<()>;
 
     async fn create_token(&self, token: TokenRecord) -> Result<()>;
 
@@ -2805,17 +2812,18 @@ impl AccessService {
             csrf_token,
             created_at: now,
             expires_at: clock::saturating_add(now, self.session_lifetime(remember)),
+            last_used_at: now,
         };
         self.store.create_session(record.clone()).await?;
         Ok((record, cookie))
     }
 
-    /// The session behind a cookie value, if it exists and has not expired.
+    /// The session behind a cookie value, if it exists and is neither expired nor idle. Not a use of it.
     pub async fn find_session(&self, cookie: &str) -> Result<Option<SessionRecord>> {
         let Some(record) = self.store.get_session(&session::hash(cookie)).await? else {
             return Ok(None);
         };
-        Ok((record.expires_at > self.clock.now()).then_some(record))
+        Ok(record.is_live(self.clock.now()).then_some(record))
     }
 
     /// Resolves a session cookie to its account; roles are read per repository on each request, so a change applies at once.
@@ -2845,6 +2853,10 @@ impl AccessService {
         } else {
             self.require_active(&record.user).await?;
         }
+        let now = self.clock.now();
+        if last_use_is_stale(Some(record.last_used_at), now) {
+            self.store.touch_session(&record.id_hash, now).await?;
+        }
         let who = Identity {
             user: record.user.clone(),
             credential: Credential::Session,
@@ -2858,7 +2870,85 @@ impl AccessService {
         Ok(())
     }
 
-    /// A session's fixed lifetime; it is never extended while in use.
+    /// The actor's live web sessions, newest first; `cookie` marks the one asking.
+    pub async fn list_sessions(
+        &self,
+        actor: &Identity,
+        cookie: Option<&str>,
+    ) -> Result<Vec<SessionView>> {
+        actor.require_full_scope()?;
+        let now = self.clock.now();
+        let current = Self::own_session(actor, cookie);
+        Ok(self
+            .store
+            .sessions_of(&actor.user)
+            .await?
+            .into_iter()
+            .filter(|s| s.is_live(now))
+            .map(|s| SessionView {
+                id: s.id().to_string(),
+                current: current.as_deref() == Some(&s.id_hash),
+                created_at: s.created_at,
+                last_used_at: s.last_used_at,
+                expires_at: s.expires_at,
+            })
+            .collect())
+    }
+
+    /// Ends one of the actor's sessions; true when it was the one asking.
+    pub async fn end_own_session(
+        &self,
+        actor: &Identity,
+        cookie: Option<&str>,
+        id: &str,
+    ) -> Result<bool> {
+        actor.require_full_scope()?;
+        let missing = || PynError::SessionNotFound(id.to_string());
+        let session = self
+            .store
+            .sessions_of(&actor.user)
+            .await?
+            .into_iter()
+            .find(|s| s.id() == id)
+            .ok_or_else(missing)?;
+        if !self.store.delete_session(&session.id_hash).await? {
+            return Err(missing());
+        }
+        Ok(Self::own_session(actor, cookie).as_deref() == Some(&session.id_hash))
+    }
+
+    /// Ends every web session of the actor, the one asking included.
+    pub async fn end_all_sessions(&self, actor: &Identity) -> Result<()> {
+        actor.require_full_scope()?;
+        self.store.delete_sessions_of(&actor.user).await
+    }
+
+    /// The hash of the web session the actor is calling with, if it is one.
+    fn own_session(actor: &Identity, cookie: Option<&str>) -> Option<String> {
+        matches!(actor.credential, Credential::Session)
+            .then(|| cookie.map(session::hash))
+            .flatten()
+    }
+
+    /// After a change to how the account signs in: ends its sessions, keeping the one that made the change.
+    pub(super) async fn end_other_sessions(&self, user: &UserId, keep: Option<&str>) -> Result<()> {
+        match keep {
+            Some(id_hash) => self.store.delete_other_sessions(user, id_hash).await,
+            None => self.store.delete_sessions_of(user).await,
+        }
+    }
+
+    /// `end_other_sessions` for the caller's own account.
+    pub(super) async fn end_sessions_but_callers(
+        &self,
+        actor: &Identity,
+        cookie: Option<&str>,
+    ) -> Result<()> {
+        let keep = Self::own_session(actor, cookie);
+        self.end_other_sessions(&actor.user, keep.as_deref()).await
+    }
+
+    /// A session's longest lifetime; use never extends it, and `SESSION_IDLE` without use ends it sooner.
     pub fn session_lifetime(&self, remember: bool) -> Duration {
         let days = if remember {
             self.config

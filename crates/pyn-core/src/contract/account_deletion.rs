@@ -224,6 +224,7 @@ pub async fn purging_an_account_removes_its_access_and_reserves_its_name(store: 
             csrf_token: "c".into(),
             created_at: at(1),
             expires_at: at(500),
+            last_used_at: at(0),
         })
         .await
         .unwrap();

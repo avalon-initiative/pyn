@@ -2995,6 +2995,20 @@ pub struct SessionInfo {
     pub expires_at: DateTime<Utc>,
 }
 
+/// One of the caller's web sessions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct WebSession {
+    /// Names the session to `DELETE /v1/me/sessions/{id}`; not a secret.
+    pub id: String,
+    pub created_at: DateTime<Utc>,
+    /// The latest request made with it, up to a minute behind.
+    pub last_used_at: DateTime<Utc>,
+    /// The end of its lifetime; it ends sooner after 14 days without a request.
+    pub expires_at: DateTime<Utc>,
+    /// The session that made this request.
+    pub current: bool,
+}
+
 /// Cookie that ties an external sign-in to the browser that started it; only sent to `/v1/oidc`.
 pub const OIDC_BINDING_COOKIE: &str = "pyn_oidc";
 

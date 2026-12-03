@@ -81,10 +81,11 @@ pub use access::{
     GrantScope, Identity, InvitationAccept, InvitationCreate, InvitationGrant, InviteId,
     InviteRecord, LAST_USED_RESOLUTION, NewAccount, ORG_DELETE_MARK_SECONDS, OrgCreation,
     OrgInvitation, OrgMemberAdd, OrgRole, Permission, Principal, RegistrationMode, RepoAccess,
-    Role, RoleDefinitions, RoleSource, ServerInvitation, ServerSettings, ServiceCredentialRecord,
-    ServiceScope, SessionRecord, SignupStage, SshKeyRecord, TeamRecord, TokenId, TokenRecord,
-    TokenResource, VerificationRecord, account, invite, last_use_is_stale, permissions_of,
-    server_invite, service_credential, session, ssh, team, token, verification,
+    Role, RoleDefinitions, RoleSource, SESSION_IDLE, ServerInvitation, ServerSettings,
+    ServiceCredentialRecord, ServiceScope, SessionRecord, SessionView, SignupStage, SshKeyRecord,
+    TeamRecord, TokenId, TokenRecord, TokenResource, VerificationRecord, account, invite,
+    last_use_is_stale, permissions_of, server_invite, service_credential, session, ssh, team,
+    token, verification,
 };
 pub use access_service::{
     ACCOUNT_DELETION_ACTOR, AccessConfig, AccessService, AccessStore, AccountDisable, AdminRevoke,

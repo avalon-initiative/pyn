@@ -1,7 +1,7 @@
 //! Web sessions: an HttpOnly cookie plus a CSRF header on state-changing requests.
 
 use crate::json::Json;
-use axum::extract::{Request, State};
+use axum::extract::{Path, Request, State};
 use axum::http::header::{COOKIE, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Response};
 use pyn_core::{PynError, SessionRecord};
 use pyn_proto as api;
 
-use crate::caller::SessionCaller;
+use crate::caller::{FullScopeCaller, SessionCaller};
 use crate::client::Client;
 use crate::origin::{self, Source};
 use crate::{ApiResult, AppState};
@@ -200,4 +200,75 @@ pub(crate) async fn sign_out(State(s): State<AppState>, headers: HeaderMap) -> A
     res.headers_mut()
         .insert(SET_COOKIE, set_cookie("", 0, is_https(&s, &headers)));
     Ok(res)
+}
+
+#[utoipa::path(get, path = "/v1/me/sessions", responses(
+    (status = 200, body = Vec<api::WebSession>, description = "the caller's live web sessions, newest first"),
+    (status = 401, body = api::ErrorBody),
+))]
+pub(crate) async fn list_mine(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    FullScopeCaller(who): FullScopeCaller,
+) -> ApiResult<Json<Vec<api::WebSession>>> {
+    let sessions = s
+        .access
+        .list_sessions(&who, session_cookie(&headers))
+        .await?;
+    Ok(Json(
+        sessions
+            .into_iter()
+            .map(|v| api::WebSession {
+                id: v.id,
+                created_at: v.created_at,
+                last_used_at: v.last_used_at,
+                expires_at: v.expires_at,
+                current: v.current,
+            })
+            .collect(),
+    ))
+}
+
+#[utoipa::path(delete, path = "/v1/me/sessions/{id}",
+    params(("id" = String, Path, description = "the session's id")),
+    responses(
+    (status = 204, description = "ended; ending the calling session also clears its cookie"),
+    (status = 403, body = api::ErrorBody, description = "csrf_failed"),
+    (status = 404, body = api::ErrorBody, description = "session_not_found"),
+))]
+pub(crate) async fn end_mine(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    FullScopeCaller(who): FullScopeCaller,
+    Path(id): Path<String>,
+) -> ApiResult<Response> {
+    let own = s
+        .access
+        .end_own_session(&who, session_cookie(&headers), &id)
+        .await?;
+    Ok(ended(&s, &headers, own))
+}
+
+#[utoipa::path(delete, path = "/v1/me/sessions", responses(
+    (status = 204, description = "signed out everywhere: every web session ended, the calling one included, whose cookie is cleared"),
+    (status = 403, body = api::ErrorBody, description = "csrf_failed"),
+))]
+pub(crate) async fn end_all_mine(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    FullScopeCaller(who): FullScopeCaller,
+) -> ApiResult<Response> {
+    s.access.end_all_sessions(&who).await?;
+    let own = matches!(who.credential, pyn_core::Credential::Session);
+    Ok(ended(&s, &headers, own))
+}
+
+/// `204`, clearing the cookie when the caller's own session ended.
+fn ended(s: &AppState, headers: &HeaderMap, own: bool) -> Response {
+    let mut res = StatusCode::NO_CONTENT.into_response();
+    if own {
+        res.headers_mut()
+            .insert(SET_COOKIE, set_cookie("", 0, is_https(s, headers)));
+    }
+    res
 }

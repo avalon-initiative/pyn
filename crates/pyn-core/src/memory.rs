@@ -5170,10 +5170,28 @@ impl AccessStore for MemoryAccessStore {
     }
 
     async fn delete_expired_sessions(&self, now: DateTime<Utc>) -> Result<()> {
-        self.state
-            .locked()
+        self.state.locked().sessions.retain(|_, s| s.is_live(now));
+        Ok(())
+    }
+
+    async fn sessions_of(&self, user: &UserId) -> Result<Vec<SessionRecord>> {
+        let st = self.state.locked();
+        let mut out: Vec<_> = st
             .sessions
-            .retain(|_, s| s.expires_at > now);
+            .values()
+            .filter(|s| &s.user == user)
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| (b.created_at, &b.id_hash).cmp(&(a.created_at, &a.id_hash)));
+        Ok(out)
+    }
+
+    async fn touch_session(&self, id_hash: &str, now: DateTime<Utc>) -> Result<()> {
+        if let Some(s) = self.state.locked().sessions.get_mut(id_hash)
+            && last_use_is_stale(Some(s.last_used_at), now)
+        {
+            s.last_used_at = now;
+        }
         Ok(())
     }
 

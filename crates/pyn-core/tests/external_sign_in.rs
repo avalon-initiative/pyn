@@ -526,14 +526,14 @@ async fn linking_and_unlinking_are_audited_and_the_last_way_in_stays() {
     let maya = who("maya");
     let only = w.svc.external_identities(&maya).await.unwrap().remove(0);
 
-    let r = w.svc.unlink_external_identity(&maya, &only.id).await;
+    let r = w.svc.unlink_external_identity(&maya, None, &only.id).await;
     assert!(matches!(r, Err(PynError::LastSignInMethod)));
-    let r = w.svc.unlink_external_identity(&maya, "nope").await;
+    let r = w.svc.unlink_external_identity(&maya, None, "nope").await;
     assert!(matches!(r, Err(PynError::ExternalIdentityNotFound(_))));
 
     w.flow(Some(&maya), claims("s2")).await.unwrap();
     w.svc
-        .unlink_external_identity(&maya, &only.id)
+        .unlink_external_identity(&maya, None, &only.id)
         .await
         .unwrap();
 
@@ -546,6 +546,43 @@ async fn linking_and_unlinking_are_audited_and_the_last_way_in_stays() {
             AuditAction::ExternalIdentityUnlinked
         ]
     );
+}
+
+#[tokio::test]
+async fn linking_or_unlinking_an_identity_ends_other_sessions() {
+    let w = creating();
+    let mut c = claims("s1");
+    c.username_hint = Some("maya".into());
+    let (_, first, _) = signed_in(w.flow(None, c).await.unwrap());
+    let live = async |cookie: &str| w.svc.find_session(cookie).await.unwrap().is_some();
+    let maya = who("maya");
+
+    // `start` links with the cookie "cookie", which names no session: every session ends.
+    w.flow(Some(&maya), claims("s2")).await.unwrap();
+    assert!(!live(&first).await, "linked");
+
+    let (_, mine, _) = signed_in(w.flow(None, claims("s1")).await.unwrap());
+    let (_, other, _) = signed_in(w.flow(None, claims("s2")).await.unwrap());
+    let begin = w
+        .svc
+        .begin_oidc(OidcStart {
+            link: Some(&maya),
+            cookie: Some(&mine),
+            ..OidcStart::default()
+        })
+        .await
+        .unwrap();
+    *w.provider.next.lock().unwrap() = Some(Ok(claims("s3")));
+    w.finish(&begin).await.unwrap();
+    assert!(live(&mine).await && !live(&other).await, "the linker stays");
+
+    let (_, other, _) = signed_in(w.flow(None, claims("s2")).await.unwrap());
+    let added = w.svc.external_identities(&maya).await.unwrap().remove(2);
+    w.svc
+        .unlink_external_identity(&maya, Some(&mine), &added.id)
+        .await
+        .unwrap();
+    assert!(live(&mine).await && !live(&other).await, "unlinked");
 }
 
 #[tokio::test]

@@ -340,6 +340,8 @@ pub enum PynError {
     ExternalNotLinked,
     #[error("that provider identity is already linked to another account")]
     ExternalIdentityTaken,
+    #[error("no session {0}")]
+    SessionNotFound(String),
     #[error("no linked provider identity {0}")]
     ExternalIdentityNotFound(String),
     #[error(
@@ -644,6 +646,7 @@ impl PynError {
             Self::ExternalNotLinked => "external_account_not_linked",
             Self::ExternalIdentityTaken => "external_identity_taken",
             Self::ExternalIdentityNotFound(_) => "external_identity_not_found",
+            Self::SessionNotFound(_) => "session_not_found",
             Self::LastSignInMethod => "last_sign_in_method",
             Self::PasswordSignInDisabled => "password_sign_in_disabled",
             Self::Unauthenticated(_) => "unauthenticated",

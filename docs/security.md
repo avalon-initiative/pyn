@@ -55,7 +55,9 @@ lock) is taken on trust. What clients do on their own side is a convenience:
 
 A token secret is shown once, when it is made, and compared in constant time. Sessions and access sessions always expire;
 a token expires after 30 days unless it was given another date or none.
-A password change ends the person's other web sessions and their sign-in tokens. Details:
+A change to how a person signs in (password, second factor, passkey, linked identity) ends their other web
+sessions, a session idle for 14 days ends, and people can list and end their own sessions. A password change also ends
+their sign-in tokens. Details:
 [tokens and credentials](concepts/access/tokens.md), [web sessions](concepts/access/sign-in.md#web-sessions),
 [first-run setup](concepts/access/joining.md#first-run-setup).
 
