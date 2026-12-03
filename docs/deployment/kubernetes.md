@@ -1,6 +1,6 @@
 ---
 title: "Kubernetes with Helm"
-description: "Install PYN on Kubernetes with the Helm chart: external PostgreSQL and bucket, secrets by reference, scale-out, ingress and blue/green slots."
+description: "Install PYN on Kubernetes with the Helm chart: external PostgreSQL and bucket, secrets by reference, scale-out, ingress, blue/green slots and canary releases."
 audience: operator
 ---
 
@@ -14,7 +14,7 @@ State stays outside the chart: PostgreSQL and the S3-compatible bucket are yours
 
 | Object | Notes |
 | --- | --- |
-| Server `Deployment` and `Service` (port 7878) | Probes on `/healthz` (liveness) and `/readyz` (readiness and startup), a stop grace period above the drain delay plus the shutdown grace, a rolling update that never removes a ready copy first, anti-affinity and topology spread, a `PodDisruptionBudget`, an optional autoscaler. Runs as the image's user `pyn` (uid 10001) with a read-only root filesystem and no capabilities |
+| Server `Deployment` (a `Rollout` with [canary releases](#canary-releases)) and `Service` (port 7878) | Probes on `/healthz` (liveness) and `/readyz` (readiness and startup), a stop grace period above the drain delay plus the shutdown grace, a rolling update that never removes a ready copy first, anti-affinity and topology spread, a `PodDisruptionBudget`, an optional autoscaler. Runs as the image's user `pyn` (uid 10001) with a read-only root filesystem and no capabilities |
 | Web `Deployment` and `Service` (port 8080) | The [web image](https://github.com/avalon-initiative/pyn-web/blob/main/docs/image.md) proxies `/v1`, `/openapi.json`, `/healthz` and `/readyz` to the server `Service` by its full name (`<service>.<namespace>.svc.<clusterDomain>`, because nginx does not use the pod's DNS search domains; set `clusterDomain` if the cluster's is not `cluster.local`), which spreads them over the server copies. Runs as uid 101 |
 | `Ingress` | Optional. `ingressClassName`, annotations and TLS secrets are values; nothing is specific to a cloud provider |
 | `ServiceAccount` | Without a token mounted |
@@ -194,6 +194,141 @@ helm install pyn       deploy/helm/pyn -n pyn -f values.yaml --set mode=router -
 
 Two slots share one database, so a migration runs while the other release is still serving. Every migration must leave the schema usable by the previous release's server (decision #1821): changes are staggered over two releases, **expand** in release N (add only: new columns nullable or with a default, new tables and indexes) and **contract** in N+1 or later (drop or rename what N stopped using). A rollback to the previous release is safe only until its contract step has shipped; the release notes say when that point passes. Never swap back to a slot whose release predates a contract migration that already ran. Restoring a backup is the only way back past it ([backups](backups.md#restore)).
 
+## Canary releases
+
+With `server.canary.enabled`, [Argo Rollouts](https://argo-rollouts.readthedocs.io/) releases a new server version step by step: a weighted [Traefik](https://doc.traefik.io/traefik/) service moves a share of the requests to it, and an abort moves them back. Off by default. Provisional: written against Argo Rollouts 1.10.2 and Traefik 3; CI checks the controller's behaviour in kind, but no Traefik routes traffic there.
+
+You need the Argo Rollouts controller and Traefik's `traefik.io` custom resources in the cluster; the chart installs neither.
+
+**Set Traefik's `providers.kubernetesCRD.allowEmptyServices` to `true`.** Without it Traefik 3 drops a whole `TraefikService`, and the routes to it, when either `Service` has no ready pod, even one at weight 0, so canary pods that stop being ready during a release would take every route with them. On k3s, set it in a `HelmChartConfig` for the bundled Traefik:
+
+```yaml
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    providers:
+      kubernetesCRD:
+        allowEmptyServices: true
+```
+
+It works with `mode: standalone` and without `ingress.enabled`. The render fails with:
+
+- `mode: slot` or `router`: [blue/green slots](#bluegreen-slots) are the other way to release. Use one of the two.
+- `ingress.enabled`: a Kubernetes `Ingress` cannot reach a `TraefikService`, so the canary would get no traffic. Route with your own `IngressRoute`.
+- `steps` that begin with `smokeCheck`: no canary pod exists yet.
+
+### What the chart creates
+
+For a release named `pyn` (any other release name takes the same suffixes after its full name):
+
+| Object | API | Role |
+| --- | --- | --- |
+| `Rollout` `pyn-server` | `argoproj.io/v1alpha1` | Replaces the server `Deployment` |
+| `Service` `pyn-server-stable` | `v1` | The version in service; the controller narrows its selector |
+| `Service` `pyn-server-canary` | `v1` | The version being released; the same |
+| `TraefikService` `pyn-server-weighted` | `traefik.io/v1alpha1` | Splits requests between the two; the controller writes the weights |
+| `AnalysisTemplate` `pyn-server-smoke` | `argoproj.io/v1alpha1` | Only with a `smokeCheck` step |
+| `Service` `pyn-server` | `v1` | Unchanged: every server pod of both versions |
+
+The autoscaler, when on, targets the `Rollout`.
+
+### Routing
+
+Point the routes that serve the API at the `TraefikService`, by name and kind and without a port:
+
+```yaml
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: pyn-api
+  namespace: pyn
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: Host(`pyn.example.com`) && (PathPrefix(`/v1`) || Path(`/healthz`) || Path(`/readyz`) || Path(`/openapi.json`))
+      services:
+        - name: pyn-server-weighted
+          kind: TraefikService
+  tls:
+    secretName: pyn-tls
+```
+
+An `IngressRoute` in the same namespace needs nothing else; from another namespace Traefik must allow cross-namespace references. Routes left on `Service` `pyn-server` ignore the weights.
+
+In-cluster callers choose by `Service` name. `pyn-server` reaches both versions in proportion to their pods, not to the weight; `pyn-server-stable` reaches only the version in service. The chart's web app proxies to `pyn-server` unless `web.apiUrl` says otherwise.
+
+### Steps
+
+```yaml
+server:
+  canary:
+    enabled: true
+    steps:
+      - setWeight: 10
+      - smokeCheck: true
+      - pause: {}              # waits for a person
+      - setWeight: 50
+      - pause: {duration: 10m}
+```
+
+`pause: {}` holds until someone promotes or aborts. `smokeCheck` runs a Job that requests `server.canary.smokeCheck.paths` from the canary `Service` and aborts the release when one fails. The default paths, `/readyz` and `/v1/setup`, answer on any server; until first-run setup nearly every other path returns `503`. It shows that the new version starts and answers, not that it behaves. With monitoring, an `analysis` step can name your own `AnalysisTemplate`. After the last step the new version is promoted. The first install runs no steps.
+
+```bash
+kubectl argo rollouts -n pyn get rollout pyn-server --watch
+kubectl argo rollouts -n pyn promote pyn-server
+kubectl argo rollouts -n pyn abort pyn-server
+```
+
+An abort sends all weighted traffic to the old version and leaves the `Rollout` `Degraded` until the values describe the old version again (or you `retry rollout` it). Every change to the pod template, a setting as much as an image, goes through the steps. Do not upgrade with `--wait` or `--atomic`: a manual pause outlasts the timeout.
+
+### Two versions at once
+
+- Migrations run when the first canary pod starts, while the old version serves all or most requests. An abort does not undo them. They must follow [expand, then contract](#migrations-and-rollback).
+- A change in what the server enforces (a new check on locks, access or limits) is not applied by the old copies. Until promotion a request can reach either version, and the next request of the same client the other one.
+- The weight governs only requests through the `TraefikService`. Canary pods run background work (webhook delivery, sweeps) like any copy, even at weight 0.
+- The old pods stay at full size, and the canary adds pods in proportion to the weight, up to as many again. Size PostgreSQL connections and node room for that; `podAntiAffinity: hard` can leave canary pods unschedulable. `PYN_INSTANCES` is at least 2.
+- The `PodDisruptionBudget` counts both versions together.
+- A filesystem object store needs a `ReadWriteMany` claim.
+- Pods that are scaled down drain as in [several copies](#several-copies). `scaleDownDelaySeconds` keeps the old pods after a promotion. After an abort the controller points the canary `Service` back at the old version and removes the canary pods after `abortScaleDownDelaySeconds`.
+
+### Upgrading the chart with a canary
+
+The controller writes the selectors of the stable and canary `Service`s and the weights. Helm 3 leaves them alone. Helm 4 applies server-side by default and reports a conflict: pass `--server-side=false` on install and upgrade. Do not use `--force-conflicts`, which overwrites what the controller set.
+
+With Argo CD, keep its syncs off the weights, or a sync during a release can reset them:
+
+```yaml
+spec:
+  ignoreDifferences:
+    - group: traefik.io
+      kind: TraefikService
+      jqPathExpressions: [".spec.weighted.services[].weight"]
+  syncPolicy:
+    syncOptions: [RespectIgnoreDifferences=true]
+```
+
+### Turning it on and off
+
+Switching replaces one workload kind with the other. Left alone, the old one is deleted as the new one is created and the server is down until the new pods are ready, so keep the old one until then.
+
+To turn it on:
+
+1. Keep the `Deployment`: `kubectl -n pyn annotate deploy pyn-server helm.sh/resource-policy=keep`. With Argo CD, which renders the chart without Helm releases, use `argocd.argoproj.io/sync-options=Prune=false`.
+2. Upgrade with `server.canary.enabled: true`, leaving the version as it is.
+3. Wait until `kubectl argo rollouts -n pyn status pyn-server` reports it healthy, then `kubectl -n pyn delete deploy pyn-server`.
+4. Move your routes to `pyn-server-weighted`.
+
+To turn it off, with no release in progress:
+
+1. Move your routes back to `Service` `pyn-server`. The upgrade removes the `TraefikService`.
+2. Keep the `Rollout`: the same annotation on `rollout pyn-server`.
+3. Upgrade with `server.canary.enabled: false`, wait for `kubectl -n pyn rollout status deploy/pyn-server`, then `kubectl -n pyn delete rollout pyn-server`.
+
 ## Uninstall
 
 ```bash
@@ -214,9 +349,10 @@ The full list, with a comment on each, is [`values.yaml`](https://github.com/ava
 | `database`, `secretKey`, `setupToken`, `smtp` | Secrets by reference |
 | `objectStore` | The bucket, or a claim |
 | `server`, `web` | Image, replicas, probes, shutdown, resources, security context, disruption budget, autoscaling, extra settings |
+| `server.canary` | [Canary releases](#canary-releases): steps, scale-down delays, smoke check |
 | `ingress` | Class, host, annotations, TLS secrets, direct API routes |
 | `podAntiAffinity`, `topologySpread`, `nodeSelector`, `tolerations`, `affinity` | Placement |
 
 ## Checks
 
-`make helm-check` (CI runs it) lints the chart, renders it with each file in `deploy/helm/pyn/ci/` (defaults, an external-state example, both slots and the router, the autoscaler, a claim), validates the manifests with `kubeconform`, and checks that the chart `version` and `appVersion` follow the release version. A kind-cluster workflow installs the chart against a throwaway PostgreSQL and RustFS, waits for `/readyz`, runs both slots, swaps and swaps back, and upgrades from the chart of the previous release once one carries a chart.
+`make helm-check` (CI runs it) lints the chart, renders it with each file in `deploy/helm/pyn/ci/` (defaults, an external-state example, both slots and the router, the autoscaler, a claim, a canary), checks that the canary option changes nothing while off and rejects invalid combinations, validates the manifests with `kubeconform`, and checks that the chart `version` and `appVersion` follow the release version. A kind-cluster workflow installs the chart against a throwaway PostgreSQL and RustFS, waits for `/readyz`, runs both slots, swaps and swaps back, and upgrades from the chart of the previous release once one carries a chart. It then turns the canary on with Argo Rollouts, promotes one release, aborts another and turns it off.

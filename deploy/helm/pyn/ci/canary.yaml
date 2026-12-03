@@ -1,0 +1,17 @@
+# Canary by Argo Rollouts with routing outside the chart, the autoscaler and a smoke check.
+config:
+  publicUrl: https://pyn.example.com
+  trustedProxyAddresses: [10.42.0.0/16]
+web:
+  enabled: false
+server:
+  autoscaling:
+    enabled: true
+  canary:
+    enabled: true
+    steps:
+      - setWeight: 10
+      - smokeCheck: true
+      - pause: {}
+      - setWeight: 50
+      - pause: {duration: 10m}

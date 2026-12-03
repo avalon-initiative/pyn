@@ -8,8 +8,13 @@ metadata:
     app.kubernetes.io/component: server
 spec:
   scaleTargetRef:
+    {{- if include "pyn.canary" . }}
+    apiVersion: argoproj.io/v1alpha1
+    kind: Rollout
+    {{- else }}
     apiVersion: apps/v1
     kind: Deployment
+    {{- end }}
     name: {{ include "pyn.fullname" . }}-server
   minReplicas: {{ .Values.server.autoscaling.minReplicas }}
   maxReplicas: {{ .Values.server.autoscaling.maxReplicas }}

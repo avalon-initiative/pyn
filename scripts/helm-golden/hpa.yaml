@@ -1,0 +1,407 @@
+---
+# Source: pyn/templates/server-pdb.yaml
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: hpa-pyn-server
+  labels:
+    app.kubernetes.io/name: pyn
+    app.kubernetes.io/instance: hpa
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: pyn
+    app.kubernetes.io/component: server
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: 
+      app.kubernetes.io/name: pyn
+      app.kubernetes.io/instance: hpa
+      app.kubernetes.io/component: server
+
+---
+# Source: pyn/templates/web-pdb.yaml
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: hpa-pyn-web
+  labels:
+    app.kubernetes.io/name: pyn
+    app.kubernetes.io/instance: hpa
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: pyn
+    app.kubernetes.io/component: web
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: 
+      app.kubernetes.io/name: pyn
+      app.kubernetes.io/instance: hpa
+      app.kubernetes.io/component: web
+
+---
+# Source: pyn/templates/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: hpa-pyn
+  labels: 
+    app.kubernetes.io/name: pyn
+    app.kubernetes.io/instance: hpa
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: pyn
+automountServiceAccountToken: false
+
+---
+# Source: pyn/templates/server-service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: hpa-pyn-server
+  labels:
+    app.kubernetes.io/name: pyn
+    app.kubernetes.io/instance: hpa
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: pyn
+    app.kubernetes.io/component: server
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 7878
+      targetPort: http
+  selector: 
+    app.kubernetes.io/name: pyn
+    app.kubernetes.io/instance: hpa
+    app.kubernetes.io/component: server
+
+---
+# Source: pyn/templates/web-service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: hpa-pyn-web
+  labels:
+    app.kubernetes.io/name: pyn
+    app.kubernetes.io/instance: hpa
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: pyn
+    app.kubernetes.io/component: web
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+  selector: 
+    app.kubernetes.io/name: pyn
+    app.kubernetes.io/instance: hpa
+    app.kubernetes.io/component: web
+
+---
+# Source: pyn/templates/server-deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hpa-pyn-server
+  labels:
+    app.kubernetes.io/name: pyn
+    app.kubernetes.io/instance: hpa
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: pyn
+    app.kubernetes.io/component: server
+spec:
+  revisionHistoryLimit: 5
+  strategy: 
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+    type: RollingUpdate
+  selector:
+    matchLabels: 
+      app.kubernetes.io/name: pyn
+      app.kubernetes.io/instance: hpa
+      app.kubernetes.io/component: server
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/part-of: pyn
+        app.kubernetes.io/name: pyn
+        app.kubernetes.io/instance: hpa
+        app.kubernetes.io/component: server
+    spec:
+      serviceAccountName: hpa-pyn
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 65
+      securityContext: 
+        fsGroup: 10001
+        runAsGroup: 10001
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: server
+          image: "ghcr.io/avalon-initiative/pyn-core"
+          imagePullPolicy: IfNotPresent
+          command: ["env", "-u", "PYN_DATA_DIR", "pyn-server"]
+          securityContext: 
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          ports:
+            - name: http
+              containerPort: 7878
+          env:
+            - name: PYN_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: pyn-database
+                  key: url
+            - name: PYN_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: pyn-secret-key
+                  key: secret-key
+            - name: PYN_S3_BUCKET
+              value: "pyn"
+            - name: PYN_S3_ENDPOINT
+              value: "https://s3.example.com"
+            - name: PYN_S3_REGION
+              value: "us-east-1"
+            - name: PYN_S3_PATH_STYLE
+              value: "false"
+            - name: PYN_S3_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: pyn-s3
+                  key: access-key-id
+            - name: PYN_S3_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: pyn-s3
+                  key: secret-access-key
+            - name: PYN_INSTANCES
+              value: "8"
+            - name: PYN_SHUTDOWN_DRAIN_DELAY_SECS
+              value: "20"
+            - name: PYN_SHUTDOWN_GRACE_SECS
+              value: "30"
+            - name: PYN_LOG_FORMAT
+              value: "json"
+          startupProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+            failureThreshold: 60
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+            failureThreshold: 3
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+            failureThreshold: 2
+            timeoutSeconds: 3
+          resources: 
+            limits:
+              memory: 1Gi
+            requests:
+              cpu: 250m
+              memory: 256Mi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 2Gi
+      affinity:
+        
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels: 
+                    app.kubernetes.io/component: server
+                    app.kubernetes.io/instance: hpa
+                    app.kubernetes.io/name: pyn
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: 
+              app.kubernetes.io/name: pyn
+              app.kubernetes.io/instance: hpa
+              app.kubernetes.io/component: server
+
+---
+# Source: pyn/templates/web-deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hpa-pyn-web
+  labels:
+    app.kubernetes.io/name: pyn
+    app.kubernetes.io/instance: hpa
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: pyn
+    app.kubernetes.io/component: web
+spec:
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels: 
+      app.kubernetes.io/name: pyn
+      app.kubernetes.io/instance: hpa
+      app.kubernetes.io/component: web
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/part-of: pyn
+        app.kubernetes.io/name: pyn
+        app.kubernetes.io/instance: hpa
+        app.kubernetes.io/component: web
+    spec:
+      serviceAccountName: hpa-pyn
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: 
+        fsGroup: 101
+        runAsGroup: 101
+        runAsNonRoot: true
+        runAsUser: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: web
+          image: "ghcr.io/avalon-initiative/pyn-web"
+          imagePullPolicy: IfNotPresent
+          securityContext: 
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: PYN_API_URL
+              value: "http://hpa-pyn-server.pyn.svc.cluster.local:7878"
+            - name: PYN_BEHIND_PROXY
+              value: "true"
+            - name: PYN_FONT_SET
+              value: "default"
+            - name: PYN_SUPPORT
+              value: "true"
+          livenessProbe:
+            httpGet: {path: /nginx-health, port: http}
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: {path: /nginx-health, port: http}
+            periodSeconds: 5
+          resources: 
+            limits:
+              memory: 256Mi
+            requests:
+              cpu: 50m
+              memory: 64Mi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: nginx-conf
+              mountPath: /etc/nginx/conf.d
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: nginx-conf
+          emptyDir: {}
+      affinity: 
+        
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels: 
+                    app.kubernetes.io/component: web
+                    app.kubernetes.io/instance: hpa
+                    app.kubernetes.io/name: pyn
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: 
+              app.kubernetes.io/name: pyn
+              app.kubernetes.io/instance: hpa
+              app.kubernetes.io/component: web
+
+---
+# Source: pyn/templates/server-hpa.yaml
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: hpa-pyn-server
+  labels:
+    app.kubernetes.io/name: pyn
+    app.kubernetes.io/instance: hpa
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: pyn
+    app.kubernetes.io/component: server
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: hpa-pyn-server
+  minReplicas: 2
+  maxReplicas: 8
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: 80
+
+---
+# Source: pyn/templates/web-hpa.yaml
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: hpa-pyn-web
+  labels:
+    app.kubernetes.io/name: pyn
+    app.kubernetes.io/instance: hpa
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: pyn
+    app.kubernetes.io/component: web
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: hpa-pyn-web
+  minReplicas: 2
+  maxReplicas: 4
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
