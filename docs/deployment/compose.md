@@ -154,7 +154,7 @@ docker compose --profile web up -d --wait
 ```
 
 The web container listens for plain HTTP on `127.0.0.1:8080` by default (`PYN_WEB_PUBLISH` changes it); put the TLS proxy in front of it ([HTTPS](https.md#https)), not in front of
-the server. `PYN_API_URL` (set to `http://server:7878` in the Compose file) is the only setting the image reads; it must have no path.
+the server. `PYN_API_URL` (set to `http://server-api:7878`, the server's name on the proxy network, in the released Compose file) is the only setting the image reads; it must have no path.
 The two images are set separately (`PYN_IMAGE` and `PYN_WEB_IMAGE` here; `PYN_SERVER_VERSION` and `PYN_WEB_VERSION` in the
 released files under `deploy/`), their tags need not match, and either can be upgraded alone: change its line, then
 `docker compose pull` and `docker compose up -d`.

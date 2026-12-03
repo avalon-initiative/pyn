@@ -12,7 +12,7 @@ use pyn_proto as api;
 use serde::Deserialize;
 
 use crate::caller::FullScopeCaller;
-use crate::client::Client;
+use crate::client::{Client, ViaProxy};
 use crate::session_api::{cookie_value, is_https, session_cookie, set_cookie};
 use crate::{ApiResult, AppState};
 
@@ -65,11 +65,11 @@ pub(crate) struct AuthorizeQuery {
     return_to: Option<String>,
 }
 
-fn started(s: &AppState, begin: OidcBegin, headers: &HeaderMap, body: Response) -> Response {
+fn started(begin: OidcBegin, secure: bool, body: Response) -> Response {
     let mut res = body;
     res.headers_mut().insert(
         SET_COOKIE,
-        binding_cookie(&begin.binding, BINDING_MAX_AGE, is_https(s, headers)),
+        binding_cookie(&begin.binding, BINDING_MAX_AGE, secure),
     );
     res
 }
@@ -86,9 +86,11 @@ fn started(s: &AppState, begin: OidcBegin, headers: &HeaderMap, body: Response) 
 pub(crate) async fn authorize(
     State(s): State<AppState>,
     Client(client): Client,
+    ViaProxy(via_proxy): ViaProxy,
     headers: HeaderMap,
     Query(q): Query<AuthorizeQuery>,
 ) -> ApiResult<Response> {
+    let secure = is_https(&s, &headers, via_proxy);
     let begin = s
         .access
         .begin_oidc(OidcStart {
@@ -99,7 +101,7 @@ pub(crate) async fn authorize(
         })
         .await?;
     let to = begin.url.clone();
-    Ok(started(&s, begin, &headers, redirect(&to)))
+    Ok(started(begin, secure, redirect(&to)))
 }
 
 #[utoipa::path(post, path = "/v1/oidc/link",
@@ -114,10 +116,12 @@ pub(crate) async fn authorize(
 pub(crate) async fn link(
     State(s): State<AppState>,
     Client(client): Client,
+    ViaProxy(via_proxy): ViaProxy,
     headers: HeaderMap,
     FullScopeCaller(who): FullScopeCaller,
     Query(q): Query<AuthorizeQuery>,
 ) -> ApiResult<Response> {
+    let secure = is_https(&s, &headers, via_proxy);
     let begin = s
         .access
         .begin_oidc(OidcStart {
@@ -131,7 +135,7 @@ pub(crate) async fn link(
         url: begin.url.clone(),
     })
     .into_response();
-    Ok(started(&s, begin, &headers, body))
+    Ok(started(begin, secure, body))
 }
 
 #[derive(Deserialize)]
@@ -153,12 +157,13 @@ pub(crate) struct CallbackQuery {
     )))]
 pub(crate) async fn callback(
     State(s): State<AppState>,
+    ViaProxy(via_proxy): ViaProxy,
     headers: HeaderMap,
     Query(q): Query<CallbackQuery>,
 ) -> Response {
     let web = s.access.public_url();
     let web = web.trim_end_matches('/');
-    let secure = is_https(&s, &headers);
+    let secure = is_https(&s, &headers, via_proxy);
     let outcome = match (&q.code, &q.state, &q.error) {
         (Some(code), Some(state), None) => {
             s.access

@@ -13,7 +13,7 @@ use pyn_core::{
 use pyn_proto as api;
 
 use crate::caller::FullScopeCaller;
-use crate::client::Client;
+use crate::client::{Client, ViaProxy};
 use crate::{ApiResult, AppState, session_api};
 
 const TIMEOUT_MS: u64 = CHALLENGE_MINUTES as u64 * 60_000;
@@ -281,6 +281,7 @@ pub(crate) async fn begin_sign_in(
 pub(crate) async fn finish_sign_in(
     State(s): State<AppState>,
     Client(client): Client,
+    ViaProxy(via_proxy): ViaProxy,
     headers: HeaderMap,
     Json(req): Json<api::PasskeyAssertionRequest>,
 ) -> ApiResult<Response> {
@@ -294,6 +295,6 @@ pub(crate) async fn finish_sign_in(
         )
         .await?;
     Ok(session_api::session_response(
-        &s, &headers, &record, &cookie,
+        &s, &headers, via_proxy, &record, &cookie,
     ))
 }

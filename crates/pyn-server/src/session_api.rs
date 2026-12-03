@@ -10,7 +10,7 @@ use pyn_core::{PynError, SessionRecord};
 use pyn_proto as api;
 
 use crate::caller::SessionCaller;
-use crate::client::Client;
+use crate::client::{Client, ViaProxy};
 use crate::origin::{self, Source};
 use crate::{ApiResult, AppState};
 
@@ -30,9 +30,9 @@ pub(crate) fn cookie_value<'a>(headers: &'a HeaderMap, wanted: &str) -> Option<&
         })
 }
 
-/// Whether cookies are marked Secure: the request came over HTTPS or the configured public URL is HTTPS.
-pub(crate) fn is_https(s: &AppState, headers: &HeaderMap) -> bool {
-    forwarded_https(headers)
+/// Whether cookies are marked Secure: a trusted proxy reports HTTPS or the configured public URL is HTTPS.
+pub(crate) fn is_https(s: &AppState, headers: &HeaderMap, via_proxy: bool) -> bool {
+    (via_proxy && forwarded_https(headers))
         || s.access
             .public_url()
             .to_ascii_lowercase()
@@ -131,6 +131,7 @@ pub(crate) async fn csrf_guard(State(s): State<AppState>, req: Request, next: Ne
 pub(crate) async fn sign_in(
     State(s): State<AppState>,
     Client(client): Client,
+    ViaProxy(via_proxy): ViaProxy,
     headers: HeaderMap,
     Json(req): Json<api::LoginRequest>,
 ) -> ApiResult<Response> {
@@ -146,7 +147,7 @@ pub(crate) async fn sign_in(
         .await?;
     let change = s.access.password_change_required(&record.user).await?;
     Ok(session_response_with(
-        &s, &headers, &record, &cookie, change,
+        &s, &headers, via_proxy, &record, &cookie, change,
     ))
 }
 
@@ -154,15 +155,17 @@ pub(crate) async fn sign_in(
 pub(crate) fn session_response(
     s: &AppState,
     headers: &HeaderMap,
+    via_proxy: bool,
     record: &SessionRecord,
     cookie: &str,
 ) -> Response {
-    session_response_with(s, headers, record, cookie, false)
+    session_response_with(s, headers, via_proxy, record, cookie, false)
 }
 
 fn session_response_with(
     s: &AppState,
     headers: &HeaderMap,
+    via_proxy: bool,
     record: &SessionRecord,
     cookie: &str,
     password_change_required: bool,
@@ -171,7 +174,7 @@ fn session_response_with(
     let mut res = Json(info(record, password_change_required)).into_response();
     res.headers_mut().insert(
         SET_COOKIE,
-        set_cookie(cookie, max_age, is_https(s, headers)),
+        set_cookie(cookie, max_age, is_https(s, headers, via_proxy)),
     );
     res
 }
@@ -192,12 +195,18 @@ pub(crate) async fn current(
     (status = 204, description = "clears the cookie"),
     (status = 403, body = api::ErrorBody, description = "csrf_failed"),
 ))]
-pub(crate) async fn sign_out(State(s): State<AppState>, headers: HeaderMap) -> ApiResult<Response> {
+pub(crate) async fn sign_out(
+    State(s): State<AppState>,
+    ViaProxy(via_proxy): ViaProxy,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
     if let Some(cookie) = session_cookie(&headers) {
         s.access.end_session(cookie).await?;
     }
     let mut res = StatusCode::NO_CONTENT.into_response();
-    res.headers_mut()
-        .insert(SET_COOKIE, set_cookie("", 0, is_https(&s, &headers)));
+    res.headers_mut().insert(
+        SET_COOKIE,
+        set_cookie("", 0, is_https(&s, &headers, via_proxy)),
+    );
     Ok(res)
 }

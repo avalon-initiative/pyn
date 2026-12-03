@@ -19,7 +19,8 @@ services:
     ports:
       - "${PYN_WEB_PUBLISH:-127.0.0.1:8080}:8080"
     networks:
-      proxy:
+      default:
+      app-proxy:
         ipv4_address: ${PYN_NETWORK_PREFIX:-10.213.119}.130
     read_only: true
     tmpfs:
@@ -43,7 +44,7 @@ services:
       - "${PYN_WEB_PUBLISH_TLS:-0.0.0.0:443}:443"
       - "${PYN_WEB_PUBLISH_TLS:-0.0.0.0:443}:443/udp"
     networks:
-      proxy:
+      app-proxy:
         ipv4_address: ${PYN_NETWORK_PREFIX:-10.213.119}.131
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
@@ -63,7 +64,8 @@ services:
 
 networks:
   # A fixed subnet, so the server behind this web app can name the caddy container. The gateway (.1) is this host.
-  proxy:
+  # The name sorts before "default", so Docker reaches published ports through this network.
+  app-proxy:
     ipam:
       config:
         - subnet: ${PYN_NETWORK_PREFIX:-10.213.119}.0/24

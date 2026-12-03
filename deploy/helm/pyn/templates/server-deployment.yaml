@@ -1,3 +1,6 @@
+{{- if or (hasKey .Values.config "trustForwardedFor") (hasKey .Values.config "trustedProxies") }}
+{{- fail "config.trustForwardedFor and config.trustedProxies were removed: delete them and use config.trustedProxyAddresses ([] trusts no proxy); do not upgrade with --reuse-values. See docs/deployment/kubernetes.md" }}
+{{- end }}
 {{- if ne .Values.mode "router" }}
 {{- $sel := dict "root" . "component" "server" }}
 {{- $fs := eq .Values.objectStore.type "filesystem" }}

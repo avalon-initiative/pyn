@@ -165,7 +165,7 @@ The web container also replaces `X-Forwarded-Proto` and `X-Forwarded-Host` with 
 
 Each proxy appends the address it saw. The web container is one of them: its nginx sets `X-Forwarded-For` to the incoming value plus the address of whoever connected to it (`$proxy_add_x_forwarded_for`, `docker/nginx/default.conf.template` in `pyn-web`).
 
-The Compose files under `deploy/` give their containers a network with fixed addresses (`PYN_NETWORK_PREFIX`, default `10.213.119`): web `.130`, caddy `.131`, and the gateway `.1`, which is how a process on the host reaches a published port.
+The Compose files under `deploy/` add a network `app-proxy` with fixed addresses (`PYN_NETWORK_PREFIX`, default `10.213.119`): web `.130`, caddy `.131`, and the gateway `.1`, which is how a process on the host reaches a published port. The web and server containers also stay on the project's `default` network, and the web container calls the server over `app-proxy` (as `server-api`).
 
 | Layout | `PYN_TRUSTED_PROXY_ADDRESSES` |
 | --- | --- |
@@ -176,7 +176,22 @@ The Compose files under `deploy/` give their containers a network with fixed add
 | A proxy in another container or on another machine | Its address as the next hop sees it, added to the above |
 | A balancer or CDN in front | Its addresses or published ranges, added to the above |
 
-A `cloudflared` container on the stack's network, or a proxy container of your own, needs a fixed address (or a range that only it uses) to be listed. To see which address the server settles on, set `PYN_ACCESS_LOG_CLIENT=true` and read the server log: if it shows a proxy, add that address. A value in `.env` replaces the default, so keep the default entries you still need. Do not list a whole network that clients can connect from. The Compose subnet must also be free on the host; set `PYN_NETWORK_PREFIX` if it is not.
+**A proxy container of your own** (an override file, recipes 5 and 6) can join `default` and resolve `web`, but its address there is assigned by Docker, so the server does not trust it and every client looks like it. Attach it to `app-proxy` only, with a fixed address from the upper half, and list that address beside the web container's:
+
+```yaml
+# docker-compose.override.yml
+services:
+  cloudflared:
+    networks:
+      app-proxy:
+        ipv4_address: 10.213.119.132
+```
+
+`.env`: `PYN_TRUSTED_PROXY_ADDRESSES=10.213.119.130,10.213.119.132` and `PYN_BEHIND_PROXY=true`.
+
+**Rootless Docker and Docker Desktop.** There, connections to a published port can arrive from the gateway `.1` even when the client is elsewhere. Where the port is reachable by others (not bound to `127.0.0.1`), trusting `.1` then trusts outside clients, who can claim any address, including one a service credential allows. List `.1` only while the published port stays on loopback behind your proxy, or leave it out: the server-only file trusts it by default, so set `PYN_TRUSTED_PROXY_ADDRESSES` to your proxy's real address, or to an address nothing uses, if you publish the port wider.
+
+To see which address the server settles on, set `PYN_ACCESS_LOG_CLIENT=true` and read the server log: if it shows a proxy, add that address. A value in `.env` replaces the default, so keep the default entries you still need. Do not list a whole network that clients can connect from. The Compose subnet must also be free on the host; set `PYN_NETWORK_PREFIX` if it is not.
 
 When another proxy terminates TLS, add the web app's public address to the server's `PYN_ALLOWED_ORIGINS` only for a web app served from another origin.
 
@@ -228,5 +243,7 @@ When it is `expiring` or `unreachable`, follow the renewal checklist above: `doc
 An install whose `.env` has no `COMPOSE_PROFILES=caddy` is unchanged: the web container stays plain HTTP on 8080, the Compose file starts no `caddy` service and publishes nothing on 80 or 443, and `PYN_PUBLIC_URL` and the 8080 mapping are used as before. To turn https on with the Caddy option,
 refresh the Compose file (it adds the `caddy` service and its volumes) and re-run the installer with `--caddy --site NAME` (it writes the Caddyfile, moves `PYN_PUBLIC_URL` and keeps the rest); by hand, write the Caddyfile, add `COMPOSE_PROFILES=caddy` and
 `PYN_SITE` to `.env` (delete any old `PYN_PUBLIC_URL` line, or set it to `https://<name>`), run `scripts/check-env.sh`, then `docker compose up -d`. If your own proxy already serves the name, add its address to `PYN_TRUSTED_PROXY_ADDRESSES` ([layouts](#public-address-and-client-addresses-per-layout)).
+
+A `X-Forwarded-Proto: https` header counts, like `X-Forwarded-For`, only from a trusted proxy; otherwise `Secure` cookies follow `PYN_PUBLIC_URL`.
 
 An install that set `PYN_TRUSTED_PROXIES` or `PYN_TRUST_FORWARDED_FOR`: both are gone and ignored. Delete them, set `PYN_BEHIND_PROXY=true` if a proxy of your own is in front of the web container, refresh the Compose file together with the server version, and set `PYN_TRUSTED_PROXY_ADDRESSES` if a proxy of your own is in the path. Both the server and the web app address people use change when you move to https: update the CLI's saved address (`pyn config set --global server https://<name>`) and any web app that lists this one in `PYN_ALLOWED_ORIGINS`.

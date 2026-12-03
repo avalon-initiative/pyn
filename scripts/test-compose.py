@@ -150,21 +150,34 @@ def proxies(env, name=full):
 
 
 def address(name, service, env=base):
-    return load(name, env)["services"][service]["networks"]["proxy"]["ipv4_address"]
+    return load(name, env)["services"][service]["networks"]["app-proxy"]["ipv4_address"]
 
 
 for name in (full, "docker-compose.web.yml"):
-    check(f"{name}: web and caddy have fixed addresses on the proxy network",
+    check(f"{name}: web and caddy have fixed addresses on the app-proxy network",
           (address(name, "web"), address(name, "caddy")) == ("10.213.119.130", "10.213.119.131"))
 check("the full file trusts exactly the web and caddy containers", proxies(base) == f'{address(full, "web")},{address(full, "caddy")}')
 check("PYN_NETWORK_PREFIX moves the containers and the trusted list together",
       proxies(dict(base, PYN_NETWORK_PREFIX="10.9.8")) == "10.9.8.130,10.9.8.131"
       and address(full, "web", dict(base, PYN_NETWORK_PREFIX="10.9.8")) == "10.9.8.130")
 check("the server-only file trusts the proxy network's gateway", proxies(base, "docker-compose.server.yml") == "10.213.119.1"
-      and load("docker-compose.server.yml", base)["networks"]["proxy"]["ipam"]["config"][0]["gateway"] == "10.213.119.1")
+      and load("docker-compose.server.yml", base)["networks"]["app-proxy"]["ipam"]["config"][0]["gateway"] == "10.213.119.1")
 for name in (full, "docker-compose.server.yml"):
     check(f"{name}: an explicit PYN_TRUSTED_PROXY_ADDRESSES wins", proxies(dict(base, PYN_TRUSTED_PROXY_ADDRESSES="192.0.2.1"), name) == "192.0.2.1")
-check("the database is not on the proxy network of the full file", "networks" not in load(full, base)["services"]["db"])
+def networks(name, service):
+    got = load(name, base)["services"][service].get("networks", ["default"])
+    return set(got)
+
+
+for name in (full, "docker-compose.web.yml", "docker-compose.server.yml"):
+    doc = load(name, base)
+    check(f"{name}: every service a user's proxy may call stays on the default network",
+          all("default" in networks(name, s) for s in doc["services"] if s != "caddy"))
+    check(f"{name}: the fixed network sorts before default", min(["default", "app-proxy"]) == "app-proxy" and "app-proxy" in doc["networks"])
+check("the database is not on the app-proxy network", all(networks(n, "db") == {"default"} for n in (full, "docker-compose.server.yml")))
+check("the web container calls the server by a name only the app-proxy network resolves",
+      load(full, base)["services"]["web"]["environment"]["PYN_API_URL"] == "http://server-api:7878"
+      and load(full, base)["services"]["server"]["networks"]["app-proxy"]["aliases"] == ["server-api"])
 check("the server publish and volumes are as before",
       server["ports"] == ["127.0.0.1:7878:7878"] and "pyn-objects:/data" in server["volumes"])
 check("the full file's volumes are the database, objects and caddy's", set(load(full, base)["volumes"]) == {"pyn-db", "pyn-objects", "caddy-data", "caddy-config"})
