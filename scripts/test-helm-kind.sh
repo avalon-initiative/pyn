@@ -184,7 +184,9 @@ upgrade() { hx upgrade pyn "$chart" --server-side=false "$@"; }
 
 hx install pyn "$chart" "${common[@]}" --set web.enabled=false --server-side=false --wait --timeout 5m
 keep deploy
+# /v1/capabilities answers 503 until first-run setup, which this server never gets.
 upgrade --reuse-values --set server.canary.enabled=true --set server.canary.scaleDownDelaySeconds=5 \
+  --set-json 'server.canary.smokeCheck.paths=["/readyz","/openapi.json"]' \
   --set-json 'server.canary.steps=[{"setWeight":50},{"smokeCheck":true},{"pause":{}}]'
 expect rollout/pyn-server '{.status.phase}' Healthy
 k get deploy pyn-server >/dev/null
