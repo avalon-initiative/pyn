@@ -161,11 +161,12 @@ server:
     # emptied canary Service takes the whole TraefikService down.
     abortScaleDownDelaySeconds: 0
     # What a smokeCheck step runs: a Job that requests each path from the canary Service and fails the rollout on an
-    # error. An empty image uses the server image, which has curl.
+    # error. An empty image uses the server image, which has curl. Until first-run setup the server answers 503 to
+    # everything but /healthz, /readyz and /v1/setup, so add other paths only to a server that is set up.
     smokeCheck:
       image: ""
       timeoutSeconds: 120
-      paths: [/readyz, /v1/capabilities, /openapi.json]
+      paths: [/readyz, /v1/setup]
   # Writable scratch at /tmp (also the S3 upload spool: PYN_S3_SPOOL_DIR defaults there). Size it for the largest object.
   tmpSizeLimit: 2Gi
   probes:

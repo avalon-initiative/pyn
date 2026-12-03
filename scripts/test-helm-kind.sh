@@ -16,7 +16,19 @@ cleanup() {
   rm -rf "$work"
 }
 trap cleanup EXIT
-trap 'echo "--- cluster state" >&2; kubectl -n $ns get pods,svc,endpoints >&2 || true; kubectl -n $ns logs -l app.kubernetes.io/component=server --tail=40 --all-containers --prefix >&2 || true' ERR
+# What a failed or aborted release leaves behind: smoke pods, Service selectors and what the controller did.
+canary_state() {
+  kubectl get crd rollouts.argoproj.io >/dev/null 2>&1 || return 0
+  echo "--- canary state"
+  kubectl -n $ns get rs,pods --show-labels
+  kubectl -n $ns get svc -o wide
+  kubectl -n $ns get endpoints
+  kubectl -n $ns describe pods -l app.kubernetes.io/component=smoke
+  kubectl -n $ns logs -l app.kubernetes.io/component=smoke --tail=60 --prefix
+  kubectl -n argo-rollouts logs deploy/argo-rollouts | grep -E 'pyn-server' | grep -E 'Switched|Scaled|adopting|delaying|Abort|abort' | tail -60
+}
+
+trap 'canary_state >&2 || true; echo "--- cluster state" >&2; kubectl -n $ns get pods,svc,endpoints >&2 || true; kubectl -n $ns logs -l app.kubernetes.io/component=server --tail=40 --all-containers --prefix >&2 || true' ERR
 
 k() { kubectl -n "$ns" "$@"; }
 hx() { helm --namespace "$ns" "$@"; }
@@ -184,9 +196,7 @@ upgrade() { hx upgrade pyn "$chart" --server-side=false "$@"; }
 
 hx install pyn "$chart" "${common[@]}" --set web.enabled=false --server-side=false --wait --timeout 5m
 keep deploy
-# /v1/capabilities answers 503 until first-run setup, which this server never gets.
 upgrade --reuse-values --set server.canary.enabled=true --set server.canary.scaleDownDelaySeconds=5 \
-  --set-json 'server.canary.smokeCheck.paths=["/readyz","/openapi.json"]' \
   --set-json 'server.canary.steps=[{"setWeight":50},{"smokeCheck":true},{"pause":{}}]'
 expect rollout/pyn-server '{.status.phase}' Healthy
 k get deploy pyn-server >/dev/null
@@ -213,6 +223,8 @@ expect traefikservice/pyn-server-weighted "$(weight canary)" 50
 patch_status '{"abort":true}'
 expect rollout/pyn-server '{.status.phase}' Degraded
 expect traefikservice/pyn-server-weighted "$(weight canary)" 0
+sleep 15
+canary_state || true
 check_url pyn-server-stable 7878 /readyz 18090
 upgrade --reuse-values --set server.env.PYN_WEBHOOKS_CONCURRENCY=4
 expect rollout/pyn-server '{.status.phase}' Healthy

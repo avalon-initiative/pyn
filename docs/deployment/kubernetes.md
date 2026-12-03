@@ -276,7 +276,7 @@ server:
       - pause: {duration: 10m}
 ```
 
-`pause: {}` holds until someone promotes or aborts. `smokeCheck` runs a Job that requests `server.canary.smokeCheck.paths` from the canary `Service` and aborts the release when one fails. It shows that the new version starts and answers, not that it behaves. With monitoring, an `analysis` step can name your own `AnalysisTemplate`. After the last step the new version is promoted. The first install runs no steps.
+`pause: {}` holds until someone promotes or aborts. `smokeCheck` runs a Job that requests `server.canary.smokeCheck.paths` from the canary `Service` and aborts the release when one fails. The default paths, `/readyz` and `/v1/setup`, answer on any server; until first-run setup nearly every other path returns `503`. It shows that the new version starts and answers, not that it behaves. With monitoring, an `analysis` step can name your own `AnalysisTemplate`. After the last step the new version is promoted. The first install runs no steps.
 
 ```bash
 kubectl argo rollouts -n pyn get rollout pyn-server --watch
