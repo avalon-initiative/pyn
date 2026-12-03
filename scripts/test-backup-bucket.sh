@@ -127,6 +127,63 @@ expect "bucket backup: restores from the backup bucket" has "$LOG" "pyn-server r
 restore
 expect "no argument: usage" bash -c '[ "$0" -eq 2 ]' "$rc"
 
+# Permissions and encryption, for the Compose scripts as well; docker and gpg are stubs.
+cat >"$fake/docker" <<'STUB'
+#!/bin/bash
+echo "docker $*" >>"$LOG"
+case "$*" in
+*pg_dump*) echo "dump bytes" ;;
+*"tar --create"*) echo "tar bytes"; exit "${TAR_RC:-0}" ;;
+*pg_restore* | *"tar --extract"*) cat >>"$LOG" ;;
+esac
+STUB
+cat >"$fake/gpg" <<'STUB'
+#!/bin/bash
+echo "gpg $*" >>"$LOG"
+[ -z "${GPG_FAIL:-}" ] || exit 2
+case "$*" in
+*--encrypt*) echo "SEALED"; cat ;;
+*--decrypt*) sed 1d "${!#}" ;;
+esac
+STUB
+chmod +x "$fake/docker" "$fake/gpg"
+private() { [ -z "$(find "$1" -perm /077)" ]; }
+compose_backup() { : >"$LOG"; rc=0; (umask 022; COMPOSE_FILE=x "$src/scripts/backup.sh" "$@") >"$work/out" 2>"$work/err" || rc=$?; }
+compose_restore() { : >"$LOG"; rc=0; COMPOSE_FILE=x "$src/scripts/restore.sh" --yes "$@" >"$work/out" 2>"$work/err" || rc=$?; }
+
+compose_backup "$work/p1"
+expect "compose backup: succeeds" ok_rc
+expect "compose backup: only the owner can read it" private "$work/p1"
+(umask 022; "$src/scripts/backup-bucket.sh" "$work/p2" >/dev/null 2>&1)
+expect "bucket backup: only the owner can read it" private "$work/p2"
+
+BACKUP_RECIPIENT=ops@example.org TAR_RC=1 compose_backup "$work/p3"
+sealed=$(one_backup "$work/p3")
+expect "encrypted: succeeds although tar saw a file change" ok_rc
+expect "encrypted: to the recipient" has "$LOG" "--recipient ops@example.org"
+expect "encrypted: no plain dump or archive" test ! -e "$sealed/db.dump" -a ! -e "$sealed/objects.tar"
+expect "encrypted: checksums cover the sealed files" bash -c 'cd "$0" && grep -q objects.tar.gpg SHA256SUMS && sha256sum --check --quiet SHA256SUMS' "$sealed"
+compose_restore "$sealed"
+expect "encrypted restore: succeeds" ok_rc
+expect "encrypted restore: feeds the opened dump" has "$LOG" "dump bytes"
+expect "encrypted restore: opens before touching the server" before "$LOG" "--decrypt" "stop server"
+GPG_FAIL=1 compose_restore "$sealed"
+expect "no key: the restore fails" bad_rc
+expect "no key: nothing is dropped" lacks "$LOG" "dropdb"
+GPG_FAIL=1 BACKUP_RECIPIENT=ops@example.org compose_backup "$work/p4"
+expect "failed encryption: fails" bad_rc
+expect "failed encryption: leaves no partial backup" test -z "$(one_backup "$work/p4")"
+TAR_RC=2 BACKUP_RECIPIENT=ops@example.org compose_backup "$work/p5"
+expect "failed archive: fails when encrypting too" bad_rc
+
+BACKUP_RECIPIENT=ops@example.org backup "$work/p6"
+sealed=$(one_backup "$work/p6")
+expect "encrypted bucket dump: sealed" test -s "$sealed/db.dump.gpg" -a ! -e "$sealed/db.dump"
+restore "$sealed"
+expect "encrypted bucket restore: succeeds" ok_rc
+GPG_FAIL=1 restore "$sealed"
+expect "encrypted bucket restore: no key, nothing is written" lacks "$LOG" "restore-objects"
+
 if [ "$fails" -gt 0 ]; then
 	echo "$fails failed" >&2
 	exit 1

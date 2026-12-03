@@ -2,8 +2,10 @@
 # Back up a deployment whose file content is in an S3 bucket (PYN_S3_*) and whose database is any PostgreSQL:
 # a pg_dump, then a copy of the bucket's objects into a directory every backup shares, or into a second bucket.
 # Reads PYN_DATABASE_URL and PYN_S3_* (and PYN_BACKUP_S3_* with --to-bucket) from the environment, never copies them.
-# Usage: scripts/backup-bucket.sh [--to-bucket] [backup-dir]   (BACKUP_DIR, RETENTION_DAYS=14, SERVER_BIN, PG_DUMP)
+# Usage: scripts/backup-bucket.sh [--to-bucket] [backup-dir]   (BACKUP_DIR, RETENTION_DAYS=14, SERVER_BIN, PG_DUMP,
+# BACKUP_RECIPIENT, which encrypts the dump; the object copy is not encrypted)
 set -euo pipefail
+umask 077
 
 to_bucket=0
 if [ "${1:-}" = "--to-bucket" ]; then
@@ -16,14 +18,22 @@ read -ra server <<<"${SERVER_BIN:-pyn-server}"
 read -ra pg_dump <<<"${PG_DUMP:-pg_dump}"
 : "${PYN_DATABASE_URL:?set PYN_DATABASE_URL to the database the server uses}"
 
+# With BACKUP_RECIPIENT, what holds data is encrypted to that GnuPG public key.
+sealed=""
+[ -z "${BACKUP_RECIPIENT:-}" ] || sealed=.gpg
+seal() {
+	if [ -n "$sealed" ]; then gpg --batch --trust-model always --encrypt --recipient "$BACKUP_RECIPIENT"; else cat; fi
+}
+
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 out="$dir/pyn-$stamp"
 mkdir -p "$out"
+chmod 700 "$out"
 trap 'rm -rf "$out"' ERR
 
 # Database first: objects are written before the rows that name them and are never changed, so a copy taken after
 # the dump holds everything the dump refers to. The reverse order could leave a revision without its content.
-"${pg_dump[@]}" --format custom --dbname "$PYN_DATABASE_URL" >"$out/db.dump"
+"${pg_dump[@]}" --format custom --dbname "$PYN_DATABASE_URL" | seal >"$out/db.dump$sealed"
 if [ "$to_bucket" = 1 ]; then
 	"${server[@]}" backup-objects --to-backup-s3
 	echo "bucket ${PYN_BACKUP_S3_BUCKET:-}" >"$out/OBJECTS"
@@ -32,7 +42,7 @@ else
 	echo "directory ../objects" >"$out/OBJECTS"
 fi
 
-(cd "$out" && sha256sum db.dump OBJECTS >SHA256SUMS)
+(cd "$out" && sha256sum "db.dump$sealed" OBJECTS >SHA256SUMS)
 trap - ERR
 echo "backup written to $out"
 echo "not included: the environment file and PYN_SECRET_KEY; without the key, webhook secrets in this dump cannot be read" >&2
