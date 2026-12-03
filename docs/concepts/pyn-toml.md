@@ -133,6 +133,26 @@ on the files in a work tree; modes, locks and what the server accepts are unchan
 
 Paths are repository-relative with `/` separators: no leading `/` or `./`, no `.` or `..` segments.
 
+The extension of a file name matches whatever its case: `**/*.png` covers `Hero.PNG`, and `Art/Key.psd` covers
+`Art/Key.PSD`. Everything else is case-sensitive, so `Art/` does not cover `art/`. Unicode composed and decomposed forms
+(NFC and NFD) of a name match alike.
+
+## Paths that name one file
+
+Windows and macOS usually ignore case, and macOS also treats NFC and NFD forms as one name. PYN handles this in three ways:
+
+- **Same path.** Two paths that differ only in the case of the extension (`Hero.png`, `Hero.PNG`) or only in Unicode form
+  are one path. A write that would give a branch both, also by merge, is refused with `409 path_collision`; the message says
+  whether the contents are identical (probably a duplicate) or differ. Renaming one to the other is accepted when the same
+  change removes the old spelling and the bytes are unchanged.
+- **Separate paths.** Paths whose names differ by case (`Arena.png`, `arena.png`, or `Art/` and `art/`) stay separate files
+  with their own history.
+- **One lock.** A lock covers every path that differs from it only by case or Unicode form: holding `Arena.umap` refuses
+  another account's lock on `ARENA.umap`, and its writes to it (`409 lock_held`, naming the locked path). A lock on a
+  shared path (an advisory LFS lock) still stops no write. Writing an exclusive path needs the lock on that exact path.
+
+A repository that already holds a colliding pair keeps it: history is not rewritten.
+
 ### Path rules for new writes
 
 A path written by a check-in, changeset, push or lock is at most 4096 bytes, each segment at most 255 bytes, and holds no

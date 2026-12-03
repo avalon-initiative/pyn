@@ -318,6 +318,7 @@ fn materialize(
     );
     let names: Vec<String> = keys.iter().map(|k| name(k)).collect();
     ws.check_paths(&names)?;
+    ws.check_collisions(to.keys())?;
     let mut state = ws.load_state()?;
     let dirty = dirty_paths(ws)?;
     let blocked: Vec<&String> = names

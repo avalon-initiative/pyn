@@ -1,7 +1,7 @@
 //! Git LFS locking on a git repository: `lockable` files stay read-only until locked, `lock`, `unlock` and `locks`
 //! against the LFS server's Locks API, and the pre-push check for files locked by someone else.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -13,7 +13,7 @@ use pyn_gittransport::lfs::Client;
 use pyn_gittransport::lfs_locks::Lock;
 use pyn_gittransport::{Env, Error as TransportError};
 use pyn_gitwork::{Head, Pathspec, fs_path};
-use pyn_object::ObjectId;
+use pyn_object::{ObjectId, fold_key};
 
 use super::{GitHome, lfs_net};
 use crate::policy::{POLICY_PATH, Policy};
@@ -309,7 +309,13 @@ pub(super) fn push_blocked(
         else {
             return Ok(false);
         };
-        for l in v.theirs.into_iter().filter(|l| changed.contains(&l.path)) {
+        // A lock covers every spelling of its path.
+        let keys: BTreeSet<String> = changed.iter().map(|p| fold_key(p)).collect();
+        for l in v
+            .theirs
+            .into_iter()
+            .filter(|l| keys.contains(&fold_key(&l.path)))
+        {
             blocked.insert(l.path.clone(), l);
         }
     }

@@ -29,6 +29,8 @@ pub(super) struct Admission<'a> {
     pub stamp: Option<PolicyStamp>,
     /// Paths the write leaves present on the branch: new, changed or adopted.
     pub present: Vec<RepoPath>,
+    /// Paths the write removes from the branch.
+    pub removed: Vec<RepoPath>,
     /// Exclusive paths whose pointer the write moves.
     pub exclusive: Vec<RepoPath>,
     /// Only for `WritePath::PullMerge`.
@@ -71,18 +73,34 @@ impl RepoService {
             }
             a.present.iter().try_for_each(check_writable_path)?;
         }
-        let exclusive = if a.path == WritePath::Conversion {
+        let (exclusive, written) = if a.path == WritePath::Conversion {
+            (Vec::new(), Vec::new())
+        } else {
+            let written: Vec<_> = a.present.into_iter().chain(a.removed).collect();
+            (a.exclusive, written)
+        };
+        let rules = if written.is_empty() {
             Vec::new()
         } else {
-            a.exclusive
+            self.enforcing_rules(a.branch).await?
         };
         self.run_interleave(a.path).await;
-        Ok(WriteGuard::new(
-            who.user.clone(),
-            a.stamp,
-            review,
-            exclusive,
-        ))
+        Ok(
+            WriteGuard::new(who.user.clone(), a.stamp, review, exclusive)
+                .with_written(written, rules),
+        )
+    }
+
+    /// The policies under which a lock is enforced on a write to `branch`: the default branch's and the branch's own.
+    async fn enforcing_rules(&self, branch: &str) -> Result<Vec<Arc<Rules>>> {
+        let mut rules = vec![self.current_policy().await?.0];
+        // A branch the write creates has no head yet.
+        if branch != DEFAULT_BRANCH
+            && let Ok(Some(head)) = self.head_of(branch).await
+        {
+            rules.push(self.rules_at(Some(&head)).await?);
+        }
+        Ok(rules)
     }
 
     /// The default branch takes direct writes only from a repository administrator once the review rule requires

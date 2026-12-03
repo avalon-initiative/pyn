@@ -324,6 +324,34 @@ impl Workspace {
             .try_for_each(|p| self.dest(p.as_ref()).map(drop))
     }
 
+    /// Whether the work tree's disk ignores case: probed once, then kept in `.pyn/local_only/`.
+    pub fn case_insensitive(&self) -> Result<bool> {
+        let local = self.dir.join(LOCAL_ONLY);
+        let kept = local.join("state").join("case_insensitive");
+        match std::fs::read_to_string(&kept).as_deref() {
+            Ok("true") => return Ok(true),
+            Ok("false") => return Ok(false),
+            _ => {}
+        }
+        std::fs::create_dir_all(local.join("state"))?;
+        let probe = local.join("state").join("case-probe");
+        std::fs::write(&probe, "").with_context(|| format!("writing {}", probe.display()))?;
+        let found = local.join("state").join("CASE-PROBE").exists();
+        std::fs::remove_file(&probe)?;
+        std::fs::write(&kept, found.to_string())?;
+        Ok(found)
+    }
+
+    /// Refuses files holding two paths that would be one on this disk; call before the first change.
+    pub fn check_collisions<'a, P: AsRef<[u8]> + 'a + ?Sized>(
+        &self,
+        paths: impl IntoIterator<Item = &'a P>,
+    ) -> Result<()> {
+        let paths = paths.into_iter().map(AsRef::as_ref);
+        pyn_gitwork::check_collisions(paths, self.case_insensitive()?)
+            .map_err(|e| anyhow::anyhow!("{e}; nothing was changed"))
+    }
+
     /// Writes `bytes` as the file at `repo_path` through a temporary file renamed into place, so a link already
     /// there is replaced and never followed.
     pub fn write_file(&self, repo_path: &str, bytes: &[u8]) -> Result<PathBuf> {

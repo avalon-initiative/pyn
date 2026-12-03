@@ -115,6 +115,20 @@ pub(super) fn check_writes<P: AsRef<[u8]>>(paths: impl IntoIterator<Item = P>) -
         .map_err(|e| Unsafe(e).into())
 }
 
+/// Refuses a tree holding two paths that would be one file here: `core.ignorecase`, else whether the git directory
+/// answers to another case.
+pub(super) fn check_collisions<'a>(
+    git: &GitHome,
+    paths: impl IntoIterator<Item = &'a Vec<u8>>,
+) -> Result<()> {
+    let ignores_case = match git.config().get_bool("core.ignorecase").ok().flatten() {
+        Some(set) => set,
+        None => git.repo.git().git_dir().join("hEaD").exists(),
+    };
+    pyn_gitwork::check_collisions(paths.into_iter().map(Vec::as_slice), ignores_case)
+        .map_err(|e| anyhow::anyhow!("{e}; nothing was changed"))
+}
+
 /// A path the work tree must not receive; nothing has been written.
 #[derive(Debug)]
 pub(super) struct Unsafe(pub pyn_gitwork::UnsafePath);
@@ -555,6 +569,7 @@ pub(super) fn move_tree(
     let old = git.repo.flatten(old, &spec)?;
     let new = git.repo.flatten(new, &spec)?;
     check_writes(new.keys())?;
+    check_collisions(git, new.keys())?;
     let acts = match plan(git, opened, &old, &new, mode, sparse.as_ref())? {
         Ok(acts) => acts,
         Err(blocked) => return Ok(Err(blocked)),

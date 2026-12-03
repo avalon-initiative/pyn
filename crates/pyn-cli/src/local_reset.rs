@@ -250,6 +250,9 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
         Index::default()
     };
     let wanted = repo.flatten(t_tree.as_ref(), &Pathspec::default())?;
+    if kind == Kind::Hard {
+        ws.check_collisions(wanted.keys())?;
+    }
     let mut paths: BTreeMap<String, (Option<Entry>, Option<Entry>)> = BTreeMap::new();
     for c in repo.diff_trees(t_tree.as_ref(), tip_tree.as_ref(), &Pathspec::default())? {
         paths.insert(
