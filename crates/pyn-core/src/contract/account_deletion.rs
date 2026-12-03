@@ -3,7 +3,8 @@
 
 use super::{Access, Audit, Store, at, blob, harness, new_account, ssh_key, token, user, who};
 use crate::access::{
-    InviteId, InviteRecord, OrgInvitation, OrgRole, Role, SessionRecord, SignupStage,
+    InviteId, InviteRecord, OrgInvitation, OrgRole, Role, ServerInvitation, SessionRecord,
+    SignupStage,
 };
 use crate::repo_policy::{CreationEffect, CreationRule, CreationScope, CreationSubject};
 use crate::{
@@ -451,6 +452,102 @@ pub async fn purging_an_account_removes_its_access_and_reserves_its_name(store: 
         Some(Preferences::default()),
         "a new account under the name starts from the defaults"
     );
+}
+
+pub async fn disabling_or_purging_an_account_revokes_the_invitations_it_created(store: Access) {
+    let (root, acme) = (user("root"), user("acme"));
+    add(&store, "root", 0).await;
+    add(&store, "target", 0).await;
+    assert!(store.create_org(&acme, &root, at(0)).await.unwrap());
+    let names = ["a", "b", "c", "d"];
+    for (n, name) in names.iter().enumerate() {
+        let id = InviteId(format!("{n:012}"));
+        let spent = InviteId(format!("f{n:011}"));
+        add(&store, name, 0).await;
+        for invite in [&id, &spent] {
+            store
+                .create_server_invitation(ServerInvitation {
+                    id: invite.clone(),
+                    secret_hash: "11".repeat(32),
+                    email: None,
+                    grant: None,
+                    created_by: user(name),
+                    created_at: at(1),
+                    expires_at: at(600),
+                    used_at: None,
+                    used_by: None,
+                    revoked_at: None,
+                })
+                .await
+                .unwrap();
+        }
+        assert!(
+            store
+                .use_server_invitation(&spent, &user("target"), at(2))
+                .await
+                .unwrap()
+        );
+        store
+            .create_org_invitation(&OrgInvitation {
+                org: acme.clone(),
+                user: user(&format!("guest-{name}")),
+                role: OrgRole::Member,
+                invited_by: user(name),
+                created_at: at(1),
+                expires_at: at(600),
+            })
+            .await
+            .unwrap();
+    }
+
+    store
+        .disable_account_with_events(&user("a"), at(5), None, &[])
+        .await
+        .unwrap();
+    store
+        .schedule_account_deletion_with_events(deletion("b", true, 5, 100), true, &[])
+        .await
+        .unwrap();
+    store
+        .set_disabled(&user("c"), Some((at(5), None)))
+        .await
+        .unwrap();
+    // An account disabled before its invitation was made: the purge still revokes it.
+    store
+        .set_disabled(&user("d"), Some((at(0), None)))
+        .await
+        .unwrap();
+    let late = InviteId("eeeeeeeeeeee".into());
+    store
+        .create_server_invitation(ServerInvitation {
+            id: late.clone(),
+            secret_hash: "11".repeat(32),
+            email: None,
+            grant: None,
+            created_by: user("d"),
+            created_at: at(3),
+            expires_at: at(600),
+            used_at: None,
+            used_by: None,
+            revoked_at: None,
+        })
+        .await
+        .unwrap();
+    store
+        .purge_account_with_events(&user("d"), at(6), at(900), &[])
+        .await
+        .unwrap();
+
+    for invitation in store.list_server_invitations().await.unwrap() {
+        assert_eq!(
+            invitation.revoked_at.is_some(),
+            invitation.used_at.is_none(),
+            "{} by {}",
+            invitation.id,
+            invitation.created_by
+        );
+    }
+    assert_eq!(store.org_invitations(&acme).await.unwrap(), Vec::new());
 }
 
 pub async fn name_reservations_expire_become_permanent_and_release_ignoring_case(store: Access) {

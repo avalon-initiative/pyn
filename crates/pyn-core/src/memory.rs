@@ -2809,6 +2809,16 @@ struct AccessState {
 }
 
 impl AccessState {
+    /// Revokes the open server invitations `user` created and drops the organization invitations they sent.
+    fn revoke_invitations_of(&mut self, user: &UserId, now: DateTime<Utc>) {
+        for invitation in self.server_invitations.values_mut() {
+            if &invitation.created_by == user && invitation.used_at.is_none() {
+                invitation.revoked_at.get_or_insert(now);
+            }
+        }
+        self.org_invitations.retain(|_, i| &i.invited_by != user);
+    }
+
     fn owner_count(&self, org: &UserId) -> usize {
         self.org_roles
             .iter()
@@ -4240,6 +4250,9 @@ impl AccessStore for MemoryAccessStore {
             Some((at, reason)) => (Some(at), reason),
             None => (None, None),
         };
+        if let Some(at) = account.disabled_at {
+            st.revoke_invitations_of(user, at);
+        }
         Ok(true)
     }
 
@@ -4288,6 +4301,7 @@ impl AccessStore for MemoryAccessStore {
         };
         self.outbox.queue(events)?;
         (account.disabled_at, account.disabled_reason) = (Some(at), reason);
+        st.revoke_invitations_of(user, at);
         Ok(AccountDisable::Disabled)
     }
 
@@ -4555,6 +4569,9 @@ impl AccessStore for MemoryAccessStore {
             account.disabled_at = Some(deletion.scheduled_at);
             account.disabled_reason = Some("account deletion requested".into());
         }
+        if disable {
+            st.revoke_invitations_of(&deletion.user, deletion.scheduled_at);
+        }
         st.deletions.insert(deletion.user.clone(), deletion);
         Ok(DeletionSchedule::Scheduled)
     }
@@ -4650,6 +4667,7 @@ impl AccessStore for MemoryAccessStore {
         st.passwords.remove(user);
         st.password_change.remove(user);
         st.verifications.retain(|_, v| &v.user != user);
+        st.revoke_invitations_of(user, now);
         st.invites.retain(|_, i| &i.created_by != user);
         st.ssh_keys.retain(|k| &k.user != user);
         st.roles.retain(|(_, u), _| u != user);
