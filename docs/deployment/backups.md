@@ -56,6 +56,27 @@ Keep the private key off the backup host. Restoring needs it in the restoring ac
 unlock it; both restore scripts open the backup before replacing anything. For a [bucket deployment](#a-deployment-on-a-bucket)
 only the database dump is encrypted: the object copy is not, so protect it with the bucket's or disk's own encryption.
 
+### Signing
+
+`SHA256SUMS` catches damage, not tampering: whoever can write to backup storage can replace a dump and rewrite the sums,
+and encryption to a public key does not say who encrypted. To authenticate backups, sign them with a GnuPG key whose
+secret half the backup host holds, and name the key to trust when restoring:
+
+```bash
+BACKUP_SIGNING_KEY=backups@example.org scripts/backup.sh /srv/pyn-backups           # writes SHA256SUMS.sig too
+BACKUP_VERIFY_KEY=<full fingerprint of that key> scripts/restore.sh --yes /srv/pyn-backups/pyn-20260101T040000Z
+```
+
+Both backup scripts and both restore scripts take them. Signing is optional; a signing failure fails the backup, and the
+signing key must be usable unattended (an agent, or a key without a passphrase) for a scheduled one. With
+`BACKUP_VERIFY_KEY` set, a restore refuses, before changing anything, a backup without a good signature by exactly that
+key; without it nothing is verified, so set it from your own records, not from the backup storage. Keep the public key in
+the restoring account's keyring. The signature covers `SHA256SUMS` and through it the dump, `objects.tar` and `OBJECTS`.
+A bucket backup's object copy is not signed: each object is stored under the hash of its content and the copy command
+refuses bytes that do not match, but check restored history with `pyn verify`. A signature also does not date a backup:
+an older, genuinely signed backup put in a newer one's place is accepted, so check the folder's timestamp is the one you
+mean. Whoever controls the backup host can sign anything.
+
 ### Restore
 
 [`scripts/restore.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/restore.sh) replaces the database and objects of the Compose deployment with a backup:

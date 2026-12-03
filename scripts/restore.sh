@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Restore a backup made by scripts/backup.sh into a compose deployment, replacing its database and objects.
 # Both are restored beside the current ones and swapped in only when complete; a failure puts the current ones back.
-# Usage: scripts/restore.sh --yes <backup-dir>   (COMPOSE_FILE)
+# Usage: scripts/restore.sh --yes <backup-dir>   (COMPOSE_FILE, BACKUP_VERIFY_KEY)
 set -euo pipefail
 umask 077
 
@@ -13,9 +13,32 @@ src="$2"
 compose=(docker compose)
 [ -n "${COMPOSE_FILE:-}" ] || compose+=(-f "$(dirname "$0")/../docker-compose.yml")
 
+# With BACKUP_VERIFY_KEY (a full key fingerprint), SHA256SUMS must carry a good signature made by that key.
+signed_by_trusted_key() {
+	local want status
+	want="$(printf '%s' "$BACKUP_VERIFY_KEY" | tr -d ' ' | tr 'a-f' 'A-F')"
+	status="$(gpg --batch --status-fd 1 --verify "$src/SHA256SUMS.sig" "$src/SHA256SUMS" 2>/dev/null)" || return 1
+	grep -q '^\[GNUPG:\] GOODSIG ' <<<"$status" &&
+		awk -v key="$want" '$2 == "VALIDSIG" && ($3 == key || $NF == key) { found = 1 } END { exit !found }' <<<"$status"
+}
+if [ -n "${BACKUP_VERIFY_KEY:-}" ]; then
+	signed_by_trusted_key || {
+		echo "$src is not signed by $BACKUP_VERIFY_KEY; nothing was changed" >&2
+		exit 1
+	}
+elif [ -f "$src/SHA256SUMS.sig" ]; then
+	echo "warning: this backup is signed but the signature is not checked; set BACKUP_VERIFY_KEY" >&2
+fi
 ( cd "$src" && sha256sum --check --quiet SHA256SUMS )
 sealed=""
 [ ! -f "$src/db.dump.gpg" ] || sealed=.gpg
+# Every file the restore reads must be one SHA256SUMS covers.
+for file in "db.dump$sealed" "objects.tar$sealed"; do
+	awk -v file="$file" '$2 == file { found = 1 } END { exit !found }' "$src/SHA256SUMS" || {
+		echo "$src/SHA256SUMS does not cover $file" >&2
+		exit 1
+	}
+done
 unseal() {
 	if [ -n "$sealed" ]; then gpg --batch --quiet --decrypt "$1"; else cat "$1"; fi
 }

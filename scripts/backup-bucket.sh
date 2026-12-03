@@ -3,8 +3,8 @@
 # a pg_dump, then a copy of the bucket's objects into a directory every backup shares, or into a second bucket.
 # Reads PYN_DATABASE_URL and PYN_S3_* (and PYN_BACKUP_S3_* with --to-bucket) from the environment, never copies them.
 # Usage: scripts/backup-bucket.sh [--to-bucket] [backup-dir]   (BACKUP_DIR, RETENTION_DAYS=14, SERVER_BIN, PG_DUMP,
-# BACKUP_RECIPIENT, which encrypts the dump; the object copy is not encrypted)
-set -euo pipefail
+# BACKUP_RECIPIENT, which encrypts the dump but not the object copy, BACKUP_SIGNING_KEY)
+set -Eeuo pipefail
 umask 077
 
 to_bucket=0
@@ -25,6 +25,12 @@ seal() {
 	if [ -n "$sealed" ]; then gpg --batch --trust-model always --encrypt --recipient "$BACKUP_RECIPIENT"; else cat; fi
 }
 
+# With BACKUP_SIGNING_KEY, SHA256SUMS is signed with that GnuPG secret key, so a restore can tell who made the backup.
+sign() {
+	[ -z "${BACKUP_SIGNING_KEY:-}" ] ||
+		gpg --batch --local-user "$BACKUP_SIGNING_KEY" --output "$1/SHA256SUMS.sig" --detach-sign "$1/SHA256SUMS"
+}
+
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 out="$dir/pyn-$stamp"
 mkdir -p "$out"
@@ -43,6 +49,7 @@ else
 fi
 
 (cd "$out" && sha256sum "db.dump$sealed" OBJECTS >SHA256SUMS)
+sign "$out"
 trap - ERR
 echo "backup written to $out"
 echo "not included: the environment file and PYN_SECRET_KEY; without the key, webhook secrets in this dump cannot be read" >&2

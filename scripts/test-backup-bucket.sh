@@ -152,6 +152,48 @@ expect "bucket backup: restores from the backup bucket" has "$LOG" "pyn-server r
 restore
 expect "no argument: usage" bash -c '[ "$0" -eq 2 ]' "$rc"
 
+# Signing, with a real gpg and throwaway keys.
+export GNUPGHOME="$work/gnupg"
+mkdir -m 700 "$GNUPGHOME"
+fingerprint() { # fingerprint <user id>: makes the key and prints its fingerprint
+	gpg --batch --quiet --passphrase '' --quick-generate-key "$1" ed25519 sign never 2>/dev/null
+	gpg --batch --with-colons --list-keys "$1" | awk -F: '$1 == "fpr" { print $10; exit }'
+}
+ops=$(fingerprint ops@example.org)
+other=$(fingerprint other@example.org)
+
+BACKUP_SIGNING_KEY=$ops backup "$work/s1"
+signed=$(one_backup "$work/s1")
+expect "signed: succeeds" ok_rc
+expect "signed: the signature verifies" gpg --batch --verify "$signed/SHA256SUMS.sig" "$signed/SHA256SUMS"
+BACKUP_VERIFY_KEY=$ops restore "$signed"
+expect "signed restore: succeeds" ok_rc
+BACKUP_VERIFY_KEY=$other restore "$signed"
+expect "another signer: refuses" bad_rc
+expect "another signer: touches nothing" test ! -s "$LOG"
+
+cp -r "$signed" "$work/forged"
+echo tampered >>"$work/forged/db.dump"
+(cd "$work/forged" && sha256sum db.dump OBJECTS >SHA256SUMS)
+BACKUP_VERIFY_KEY=$ops restore "$work/forged"
+expect "rewritten sums: refuses" bad_rc
+expect "rewritten sums: touches nothing" test ! -s "$LOG"
+rm "$work/forged/SHA256SUMS.sig"
+BACKUP_VERIFY_KEY=$ops restore "$work/forged"
+expect "signature removed: refuses" bad_rc
+
+cp -r "$signed" "$work/planted"
+echo planted >"$work/planted/db.dump.gpg"
+BACKUP_VERIFY_KEY=$ops restore "$work/planted"
+expect "unlisted file: refuses" bad_rc
+expect "unlisted file: touches nothing" test ! -s "$LOG"
+
+BACKUP_SIGNING_KEY=nobody@example.org backup "$work/s2"
+expect "no signing key: the backup fails" bad_rc
+expect "no signing key: leaves no partial backup" test -z "$(one_backup "$work/s2")"
+gpgconf --kill all 2>/dev/null || true
+unset GNUPGHOME
+
 # Permissions and encryption, for the Compose scripts as well; docker and gpg are stubs.
 cat >"$fake/docker" <<'STUB'
 #!/bin/bash

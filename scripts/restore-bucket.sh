@@ -3,7 +3,7 @@
 # PYN_DATABASE_URL names, then check that the store holds every object the database names. Stop the server first.
 # Both must be empty unless --replace, which adds to the store and replaces the database's public schema, keeping the
 # old one aside until the restore has passed. RESTORE_IGNORE_SESSIONS=1 skips the check for other connections.
-# Usage: scripts/restore-bucket.sh [--replace] <backup-dir>/pyn-<timestamp>   (SERVER_BIN, PSQL, PG_RESTORE)
+# Usage: scripts/restore-bucket.sh [--replace] <backup-dir>/pyn-<timestamp>   (SERVER_BIN, PSQL, PG_RESTORE, BACKUP_VERIFY_KEY)
 set -euo pipefail
 umask 077
 
@@ -24,9 +24,32 @@ read -ra psql <<<"${PSQL:-psql}"
 read -ra pg_restore <<<"${PG_RESTORE:-pg_restore}"
 : "${PYN_DATABASE_URL:?set PYN_DATABASE_URL to the database to restore into}"
 
+# With BACKUP_VERIFY_KEY (a full key fingerprint), SHA256SUMS must carry a good signature made by that key.
+signed_by_trusted_key() {
+	local want status
+	want="$(printf '%s' "$BACKUP_VERIFY_KEY" | tr -d ' ' | tr 'a-f' 'A-F')"
+	status="$(gpg --batch --status-fd 1 --verify "$src/SHA256SUMS.sig" "$src/SHA256SUMS" 2>/dev/null)" || return 1
+	grep -q '^\[GNUPG:\] GOODSIG ' <<<"$status" &&
+		awk -v key="$want" '$2 == "VALIDSIG" && ($3 == key || $NF == key) { found = 1 } END { exit !found }' <<<"$status"
+}
+if [ -n "${BACKUP_VERIFY_KEY:-}" ]; then
+	signed_by_trusted_key || {
+		echo "$src is not signed by $BACKUP_VERIFY_KEY; nothing was changed" >&2
+		exit 1
+	}
+elif [ -f "$src/SHA256SUMS.sig" ]; then
+	echo "warning: this backup is signed but the signature is not checked; set BACKUP_VERIFY_KEY" >&2
+fi
 (cd "$src" && sha256sum --check --quiet SHA256SUMS)
 sealed=""
 [ ! -f "$src/db.dump.gpg" ] || sealed=.gpg
+# Every file the restore reads must be one SHA256SUMS covers.
+for file in "db.dump$sealed" OBJECTS; do
+	awk -v file="$file" '$2 == file { found = 1 } END { exit !found }' "$src/SHA256SUMS" || {
+		echo "$src/SHA256SUMS does not cover $file" >&2
+		exit 1
+	}
+done
 unseal() {
 	if [ -n "$sealed" ]; then gpg --batch --quiet --decrypt "$1"; else cat "$1"; fi
 }
