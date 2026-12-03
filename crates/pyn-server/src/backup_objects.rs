@@ -900,7 +900,13 @@ mod tests {
             ];
             let mut ids = Vec::new();
             for (n, space) in spaces.iter().enumerate() {
-                ids.push(store.store(space).put(vec![n as u8; 8]).await.unwrap());
+                ids.push(
+                    store
+                        .store(space)
+                        .put(format!("object {n}").into_bytes())
+                        .await
+                        .unwrap(),
+                );
             }
             let nothing = prune(store, &Deleted::default()).await.unwrap();
             assert!(nothing.is_empty());
