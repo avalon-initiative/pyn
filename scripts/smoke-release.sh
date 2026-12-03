@@ -178,7 +178,8 @@ plain_pass() {
   # The quickstart's administrator, with open registration so its second user can sign up
   complete_setup "$server_url/v1/setup" "$web_url" ana open
   if [[ -n ${SMOKE_PYN:-} ]]; then
-    quickstart_pass "$web_url" "$admin_password" "$SMOKE_PYN"
+    # The blocks run from a temporary directory, so a relative path would not resolve
+    quickstart_pass "$web_url" "$admin_password" "$(realpath -e "$SMOKE_PYN")"
   else
     step "SMOKE_PYN is not set: the quickstart pass is skipped"
   fi
