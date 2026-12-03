@@ -242,6 +242,17 @@ records their time count from the upgrade (repositories) or are not recorded at 
 - Restoring a dump brings back whatever was deleted after it was taken. The restored database does not know of those
   deletions: repeat them. `restore-bucket.sh` removes from the restored store what the dump records as already deleted.
 
+What deletion removes from the live store at once, and what it leaves:
+
+| Removed | Kept until [garbage collection](https://github.com/avalon-initiative/pyn/issues/207) |
+| --- | --- |
+| a deleted repository's content, chunks, manifests, LFS objects and icon | files, history and LFS objects dropped inside a repository (deleted branches and tags, force deletes) |
+| a purged account's or deleted organization's avatars | replaced or removed avatars and icons |
+| the parts of a lapsed, cancelled or failed upload | uploads that were stored and recorded but never committed |
+
+Archives are built as they are downloaded and not kept. A removal the store refuses is logged as a warning and not
+retried: the bytes stay until removed by hand.
+
 ### Bucket versioning
 
 Applies to every bucket that holds content: the one of `PYN_S3_*` and the backup bucket of `PYN_BACKUP_S3_*`. PYN deletes

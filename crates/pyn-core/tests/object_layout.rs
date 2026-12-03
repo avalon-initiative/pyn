@@ -676,3 +676,13 @@ async fn purging_an_account_and_deleting_an_organization_remove_their_avatars() 
     let left = w.backend.list_all(None, 100).await.unwrap().keys;
     assert_eq!(left.iter().map(|(_, k)| k.id).collect::<Vec<_>>(), [kept]);
 }
+
+#[tokio::test]
+async fn deleting_a_repository_leaves_none_of_its_objects() {
+    let w = world();
+    let game = w.public_repo("alice", "game").await;
+    fill(&w, &game).await;
+    assert!(!w.backend.list_all(None, 100).await.unwrap().keys.is_empty());
+    w.repos.delete(&session("alice"), &game).await.unwrap();
+    assert!(w.backend.list_all(None, 100).await.unwrap().keys.is_empty());
+}

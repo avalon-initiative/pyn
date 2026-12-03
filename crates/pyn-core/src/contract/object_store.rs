@@ -602,6 +602,32 @@ pub async fn backend_prefixes_do_not_collide_and_odd_ids_stay_in_their_space(bac
     }
 }
 
+pub async fn backend_deletes_an_owners_avatars_by_prefix(backend: Backend) {
+    let gone = Space::Avatars(AccountId::new("o1"));
+    let others = [
+        Space::Avatars(AccountId::new("o2")),
+        Space::repo(&scope("o1", "r1"), Area::Content),
+    ];
+    let id = backend
+        .store(&gone)
+        .put_chunk(b"avatar".to_vec())
+        .await
+        .unwrap();
+    for space in &others {
+        backend
+            .store(space)
+            .put_chunk(b"avatar".to_vec())
+            .await
+            .unwrap();
+    }
+    backend.delete_root(&gone).await.unwrap();
+    assert!(!backend.store(&gone).exists(&id).await.unwrap());
+    for space in &others {
+        assert!(backend.store(space).exists(&id).await.unwrap(), "{space:?}");
+    }
+    backend.delete_root(&gone).await.unwrap();
+}
+
 /// One `#[tokio::test]` per object-store case. `$factory` is an async expression yielding a fresh
 /// `Arc<dyn ObjectBackend>` and a value kept alive for the test; the per-store cases run on one space of it.
 #[macro_export]
@@ -625,6 +651,7 @@ macro_rules! object_store_contract_tests {
         $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_lists_every_space_key_once_across_pages);
         $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_copies_keys_between_spaces);
         $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_deletes_a_repository_by_prefix);
+        $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_deletes_an_owners_avatars_by_prefix);
         $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_moves_a_repository_to_another_owner);
         $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_writes_its_layout_marker_once_and_refuses_a_flat_store);
         $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_refuses_objects_without_a_marker);
