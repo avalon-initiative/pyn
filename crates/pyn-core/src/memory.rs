@@ -4780,6 +4780,7 @@ impl AccessStore for MemoryAccessStore {
         }
         self.outbox.queue(events)?;
         self.watches.locked().drop_user(user);
+        st.forget_addresses(user);
         let Some(record) = st.accounts.remove(user) else {
             return Ok(AccountPurge::NoAccount);
         };

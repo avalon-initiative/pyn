@@ -126,7 +126,7 @@ The backup commands name a second bucket with the same settings under `PYN_BACKU
 | `PYN_BACKUP_S3_ACCESS_KEY_ID`, `PYN_BACKUP_S3_SECRET_ACCESS_KEY`, `PYN_BACKUP_S3_ACCESS_KEY_ID_FILE`, `PYN_BACKUP_S3_SECRET_ACCESS_KEY_FILE` | Its credentials, with the same `_FILE` variants |
 | `PYN_BACKUP_S3_SPOOL_DIR`, `PYN_BACKUP_S3_SPOOL_THRESHOLD`, `PYN_BACKUP_S3_REQUEST_TIMEOUT_SECS`, `PYN_BACKUP_S3_MAX_RETRIES` | Spooling and request limits while writing to it |
 
-At start the server also sweeps spool files left by a process that died and runs a check: it writes, reads back and deletes a small marker object under the prefix, and stops with a message naming the failed operation and its status if any step fails. While running, the check repeats every 30 seconds, and `GET /v1/admin/settings` reports `storage.status` as `degraded` while it fails; the server keeps running and `GET /healthz` is unchanged (it is a liveness check).
+At start and every 15 minutes the server sweeps spool files older than an hour, left by a process that died. At start it also runs a check: it writes, reads back and deletes a small marker object under the prefix, and stops with a message naming the failed operation and its status if any step fails. While running, the check repeats every 30 seconds, and `GET /v1/admin/settings` reports `storage.status` as `degraded` while it fails; the server keeps running and `GET /healthz` is unchanged (it is a liveness check).
 
 ## Bootstrap file
 

@@ -53,6 +53,24 @@ impl AccessState {
         })
     }
 
+    /// Clears the account's addresses from server invitations and drops its added addresses.
+    pub(super) fn forget_addresses(&mut self, user: &UserId) {
+        let mut addresses: Vec<String> = self
+            .emails_of(user)
+            .into_iter()
+            .map(|e| e.address)
+            .collect();
+        addresses.extend(self.accounts.get(user).and_then(|a| a.email.clone()));
+        for i in self.server_invitations.values_mut() {
+            if i.used_by.as_ref() == Some(user)
+                || i.email.as_ref().is_some_and(|e| addresses.contains(e))
+            {
+                i.email = None;
+            }
+        }
+        self.emails.retain(|r| &r.user != user);
+    }
+
     pub(super) fn add_email(
         &mut self,
         user: &UserId,

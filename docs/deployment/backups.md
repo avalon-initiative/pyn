@@ -31,8 +31,9 @@ scripts/backup.sh /srv/pyn-backups           # or BACKUP_DIR=... RETENTION_DAYS=
 
 It works on a running server. The dump is taken first and the objects after: content is uploaded before the revision that
 names it, and objects are never changed once written, so the object copy always holds everything the dump refers to (it
-may hold a few unreferenced uploads, which the server sweeps later). Taking them in the other order could leave a revision
-without its content.
+may hold a few unreferenced uploads, which nothing removes yet: the server sweeps only temporary files and lapsed upload
+sessions, and general cleanup is [garbage collection](https://github.com/avalon-initiative/pyn/issues/207)). Taking them in
+the other order could leave a revision without its content.
 
 Schedule it (for example a daily cron entry or systemd timer), copy the backup directory off the host, and keep
 `PYN_SECRET_KEY` and the `.env` file in a password manager or secret store, never next to the dump. A backup that has not been restored is not

@@ -41,7 +41,7 @@ use spool::{Content, Spool};
 
 pub use settings::{MAX_SINGLE_PUT, S3Settings};
 
-/// Spool files older than this are left by a process that died mid-put.
+/// Unlocked spool files older than this are left by a process that died mid-put.
 pub const STALE_SPOOL_AGE: Duration = Duration::from_secs(3600);
 
 const MAX_PARTS: u64 = 10_000;
@@ -100,6 +100,21 @@ impl S3ObjectStore {
     /// Removes spool files last modified more than `age` ago; returns how many.
     pub async fn sweep_stale_spool(&self, age: Duration) -> Result<usize> {
         spool::sweep(&self.inner.spool_dir, age).await
+    }
+
+    /// Sweeps stale spool files every `every` until the returned task is aborted.
+    pub fn spawn_sweeper(&self, every: Duration) -> tokio::task::JoinHandle<()> {
+        let dir = self.inner.spool_dir.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(every);
+            tick.tick().await;
+            loop {
+                tick.tick().await;
+                if let Err(e) = spool::sweep(&dir, STALE_SPOOL_AGE).await {
+                    tracing::warn!(error = %e, "spool sweep failed");
+                }
+            }
+        })
     }
 
     /// The `ObjectStore` over one space.

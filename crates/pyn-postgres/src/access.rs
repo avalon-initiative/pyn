@@ -3677,6 +3677,17 @@ impl AccessStore for PgMetadataStore {
             return Ok(AccountPurge::NotDisabled);
         }
         revoke_invitations_of(&mut tx, user, now).await?;
+        // Before the delete: it cascades to account_emails.
+        sqlx::query(
+            "UPDATE server_invitations SET email = NULL
+             WHERE used_by = $1 OR email IN (
+                 SELECT email FROM users WHERE id = $1
+                 UNION ALL SELECT address FROM account_emails WHERE user_id = $1)",
+        )
+        .bind(user.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
         for statement in [
             "DELETE FROM memberships WHERE user_id = $1",
             "DELETE FROM tokens WHERE user_id = $1",

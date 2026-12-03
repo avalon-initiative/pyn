@@ -8,8 +8,8 @@ use crate::access::{
 };
 use crate::repo_policy::{CreationEffect, CreationRule, CreationScope, CreationSubject};
 use crate::{
-    AccountDeletion, AccountPurge, AuditAction, AuditScope, CommentOrder, DeletionSchedule, Limits,
-    LimitsChange, Preferences, PreferencesUpdate, RepoId, RepoPath,
+    AccountDeletion, AccountPurge, AuditAction, AuditScope, CommentOrder, DeletionSchedule,
+    EmailAdd, Limits, LimitsChange, Preferences, PreferencesUpdate, RepoId, RepoPath,
 };
 
 fn deletion(name: &str, by_owner: bool, scheduled: i64, purge: i64) -> AccountDeletion {
@@ -549,6 +549,83 @@ pub async fn disabling_or_purging_an_account_revokes_the_invitations_it_created(
         );
     }
     assert_eq!(store.org_invitations(&acme).await.unwrap(), Vec::new());
+}
+
+pub async fn a_purge_clears_its_addresses_from_server_invitations(store: Access) {
+    for name in ["root", "gone", "kept"] {
+        add(&store, name, 0).await;
+    }
+    assert_eq!(
+        store
+            .add_email(&user("gone"), "gone-too@example.org", at(1))
+            .await
+            .unwrap(),
+        EmailAdd::Added
+    );
+    // (address, used by)
+    let invitations = [
+        (Some("gone@example.org"), None),
+        (Some("gone-too@example.org"), None),
+        (Some("old@example.org"), Some("gone")),
+        (Some("kept@example.org"), None),
+        (Some("new@example.org"), Some("kept")),
+    ];
+    for (n, (email, used_by)) in invitations.iter().enumerate() {
+        let id = InviteId(format!("{n:012}"));
+        store
+            .create_server_invitation(ServerInvitation {
+                id: id.clone(),
+                secret_hash: "11".repeat(32),
+                email: email.map(str::to_string),
+                grant: None,
+                created_by: user("root"),
+                created_at: at(1),
+                expires_at: at(600),
+                used_at: None,
+                used_by: None,
+                revoked_at: None,
+            })
+            .await
+            .unwrap();
+        if let Some(by) = used_by {
+            assert!(
+                store
+                    .use_server_invitation(&id, &user(by), at(2))
+                    .await
+                    .unwrap()
+            );
+        }
+    }
+    store
+        .set_disabled(&user("gone"), Some((at(3), None)))
+        .await
+        .unwrap();
+    store
+        .purge_account_with_events(&user("gone"), at(4), at(900), &[])
+        .await
+        .unwrap();
+
+    let mut left = store.list_server_invitations().await.unwrap();
+    left.sort_by(|a, b| a.id.0.cmp(&b.id.0));
+    let emails: Vec<_> = left.iter().map(|i| i.email.as_deref()).collect();
+    assert_eq!(
+        emails,
+        [
+            None,
+            None,
+            None,
+            Some("kept@example.org"),
+            Some("new@example.org")
+        ]
+    );
+    assert_eq!(
+        store
+            .add_email(&user("kept"), "gone-too@example.org", at(5))
+            .await
+            .unwrap(),
+        EmailAdd::Added,
+        "an added address is released"
+    );
 }
 
 pub async fn name_reservations_expire_become_permanent_and_release_ignoring_case(store: Access) {
