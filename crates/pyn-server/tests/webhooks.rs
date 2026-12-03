@@ -21,6 +21,14 @@ use pyn_server::{AppState, router};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+/// Two-factor enrolment and webhooks need a server key.
+fn keyed() -> pyn_core::WebhookSettings {
+    pyn_core::WebhookSettings {
+        secret_key: Some(pyn_core::SecretKey::from_hex(&"5a".repeat(32)).unwrap()),
+        ..Default::default()
+    }
+}
+
 const PASSWORD: &str = "correct horse battery";
 const KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 
@@ -59,8 +67,7 @@ async fn server(settings: WebhookSettings) -> Router {
         access: access.clone(),
         auth: Arc::new(BearerAuth { access }),
         dev_auth: Some(Arc::new(DevHeaderAuth) as Arc<dyn AuthProvider>),
-        trust_forwarded: false,
-        trusted_proxies: 1,
+        trusted_proxies: Default::default(),
         updates: None,
         storage: Default::default(),
         certificate: Default::default(),
@@ -142,7 +149,7 @@ async fn create(app: &Router, who: &str) -> api::CreatedWebhook {
 
 #[tokio::test]
 async fn the_lifecycle_works_over_http_and_the_secret_is_shown_once() {
-    let app = server(WebhookSettings::default()).await;
+    let app = server(keyed()).await;
     let made = create(&app, "root").await;
     assert!(made.secret.starts_with("whsec_") && made.secret.len() == 6 + 64);
     let id = made.webhook.id;
@@ -214,7 +221,7 @@ async fn the_lifecycle_works_over_http_and_the_secret_is_shown_once() {
 
 #[tokio::test]
 async fn rotation_keeps_two_secrets_refuses_a_third_and_retires_one() {
-    let app = server(WebhookSettings::default()).await;
+    let app = server(keyed()).await;
     let made = create(&app, "root").await;
     let id = made.webhook.id;
     let first = made.webhook.secrets[0].id;
@@ -285,7 +292,7 @@ async fn rotation_keeps_two_secrets_refuses_a_third_and_retires_one() {
 
 #[tokio::test]
 async fn access_follows_the_scope_rules() {
-    let app = server(WebhookSettings::default()).await;
+    let app = server(keyed()).await;
     let alice = token_for(&app, "alice").await;
     let wrong = service(&app, "limits", &["manage_limits"]).await;
     let scoped = service(&app, "hooks", &["manage_webhooks"]).await;
@@ -341,7 +348,7 @@ async fn access_follows_the_scope_rules() {
 
 #[tokio::test]
 async fn urls_are_validated_and_http_needs_the_operator_setting() {
-    let app = server(WebhookSettings::default()).await;
+    let app = server(keyed()).await;
     for url in [
         "http://example.com/hook",
         "https://u:p@example.com/hook",
@@ -381,7 +388,7 @@ async fn urls_are_validated_and_http_needs_the_operator_setting() {
 
     let lax = server(WebhookSettings {
         allow_http: true,
-        ..WebhookSettings::default()
+        ..keyed()
     })
     .await;
     let r = send(
@@ -454,7 +461,7 @@ async fn changes_reach_the_server_audit_log_without_secrets() {
 
 #[tokio::test]
 async fn event_types_are_a_closed_set_with_descriptions() {
-    let app = server(WebhookSettings::default()).await;
+    let app = server(keyed()).await;
     let r = send(&app, "root", "GET", "/v1/admin/webhooks/event-types", None).await;
     assert_eq!(r.status, StatusCode::OK);
     let types: Vec<api::WebhookEventTypeInfo> = r.json();

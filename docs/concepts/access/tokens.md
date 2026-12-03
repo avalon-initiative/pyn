@@ -327,9 +327,10 @@ for every request, after the secret itself.
 | Last use | The listing shows `last_used_at` and `last_used_from`, the address of the last accepted request (absent when the address is unknown). A request from the same address is recorded at most once a minute, so `last_used_at` can be up to a minute behind; a change of address is recorded at once. A token's `last_used_at` can likewise be up to a minute behind |
 | Audit | A refused request of an identified credential (revoked, expired, from a disallowed source, a missing scope, or a route a service credential cannot reach) adds a `service_credential_refused` entry to the server audit log with actor `@service:<name>`, the reason and the address. It never contains the secret. A wrong or unknown secret identifies nobody and is not logged, and rate-limit refusals are not logged either, so a flood cannot fill the log |
 
-The address is the one used for every other rate limit: the connection's peer, or the `X-Forwarded-For` entry `PYN_TRUSTED_PROXIES` positions from the right (default 1, the last) when
-`PYN_TRUST_FORWARDED_FOR=true` (only behind a proxy that sets it). Source restriction is only as good as that setting, so
-behind a proxy that does not overwrite the header it must not be relied on, and without one that the header is ignored.
+The address is the one used for every other rate limit: the connection's peer, or, when that peer is listed in
+`PYN_TRUSTED_PROXY_ADDRESSES`, the first `X-Forwarded-For` entry from the right that is not itself listed. Set `allowed_sources`
+(`--allow-from`) with that setting in mind: list only your proxies in it, and never a range the service or other clients call from,
+because a listed address is taken for a proxy and its header is believed.
 
 ### Recommended deployment
 
@@ -337,8 +338,7 @@ Keep the hosted service and the core on a private network path, so the core's AP
 all for that traffic:
 
 - Give the service its own address range (a private network, VPN or peering link) and set `allowed_sources` to exactly
-  that range; if the core sits behind a reverse proxy, let the proxy overwrite `X-Forwarded-For` and turn on
-  `PYN_TRUST_FORWARDED_FOR`.
+  that range; if the core sits behind a reverse proxy, list the proxy in `PYN_TRUSTED_PROXY_ADDRESSES`.
 - Expose `/v1/admin/*` only on that path where the proxy can route it separately, and keep TLS on the link.
 - One credential per service and per environment, only the scopes it uses, an `expires_at` (a quarter or a year) with a
   reminder to replace it, and a `rate_limit_per_minute` a little above its real peak.

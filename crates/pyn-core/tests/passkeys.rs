@@ -48,7 +48,7 @@ fn world_at(public_url: &str, rp_id: Option<&str>) -> World {
         .with_webhooks(
             Arc::new(pyn_core::memory::MemoryWebhookStore::new()),
             WebhookSettings {
-                secret_key: None,
+                secret_key: Some(pyn_core::SecretKey::from_hex(&"5a".repeat(32)).unwrap()),
                 allow_http: false,
             },
         )

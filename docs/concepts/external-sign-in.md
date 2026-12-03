@@ -46,7 +46,7 @@ The provider is contacted lazily, so a server starts even when the provider is d
    EdDSA, chosen by the key, never by the token), `iss`, `aud` (and `azp` when there are several), `exp`, `nbf`, the
    nonce and a present subject.
 4. It then redirects the browser to the web app: `{PYN_PUBLIC_URL}{return_to}` (default `/`) with the `pyn_session`
-   cookie set, or `{PYN_PUBLIC_URL}/sign-in?error=<code>` when anything failed. `return_to` must be a path in the web
+   cookie set, or `{PYN_PUBLIC_URL}/login?error=<code>` when anything failed. `return_to` must be a path in the web
    app; anything else is refused with `400 invalid_request`.
 
 Error codes on the sign-in page: `external_sign_in_failed` (a bad, expired or replayed callback, an invalid ID token, or
@@ -101,5 +101,5 @@ set one with `PUT /v1/me/password` (no current password needed), which only matt
 | `GET /v1/me/identities` | `[{id, issuer, subject, email, created_at, last_sign_in_at}]`, oldest first |
 | `DELETE /v1/me/identities/{id}` | `204`; `404 external_identity_not_found`, `409 last_sign_in_method` |
 
-`pyn-web` needs a `/sign-in` page that reads `?error=`, a button for `external.name`, and an account-settings list of
+`pyn-web` needs a `/login` page that reads `?error=`, a button for `external.name`, and an account-settings list of
 linked identities. The CLI has no provider flow: sign in on the web, then create a personal access token.

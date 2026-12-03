@@ -1,6 +1,8 @@
 # Values of every release in the kind test; the slot and router releases add their own.
 config:
   publicUrl: http://pyn.test
+  # kind's pod network; the router release turns the ingress on, which requires the list.
+  trustedProxyAddresses: [10.244.0.0/16]
 database:
   url: {existingSecret: pyn-database, key: url}
 objectStore:

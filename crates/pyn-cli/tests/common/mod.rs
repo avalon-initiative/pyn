@@ -247,7 +247,14 @@ fn build_full(
     .with_config(config)
     .with_registry(meta.clone())
     .with_audit(audit.clone())
-    .with_webhooks(hooks, pyn_core::WebhookSettings::default());
+    .with_webhooks(
+        hooks,
+        pyn_core::WebhookSettings {
+            // Two-factor enrolment and webhooks need a server key.
+            secret_key: Some(pyn_core::SecretKey::from_hex(&"5a".repeat(32)).unwrap()),
+            ..Default::default()
+        },
+    );
     if let Some(token) = setup_token {
         service = service.with_setup_token(token).unwrap();
     }
@@ -290,8 +297,7 @@ fn build_full(
             access: access.clone(),
         }),
         dev_auth: Some(Arc::new(DevHeaderAuth) as Arc<dyn AuthProvider>),
-        trust_forwarded: false,
-        trusted_proxies: 1,
+        trusted_proxies: Default::default(),
         updates,
         storage: Default::default(),
         certificate: Default::default(),

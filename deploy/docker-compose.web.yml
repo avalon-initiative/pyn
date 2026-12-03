@@ -14,8 +14,14 @@ services:
     logging: *logging
     environment:
       PYN_API_URL: ${PYN_API_URL:?set PYN_API_URL in .env (the server address, for example https://pyn.example.com)}
+      # Keeps the X-Forwarded-Proto and -Host of the proxy in front: on with Caddy (PYN_SITE); set true for a proxy of your own
+      PYN_BEHIND_PROXY: ${PYN_BEHIND_PROXY:-${PYN_SITE:+true}}
     ports:
       - "${PYN_WEB_PUBLISH:-127.0.0.1:8080}:8080"
+    networks:
+      default:
+      app-proxy:
+        ipv4_address: ${PYN_NETWORK_PREFIX:-10.213.119}.130
     read_only: true
     tmpfs:
       - /tmp
@@ -37,6 +43,9 @@ services:
       - "${PYN_WEB_PUBLISH_HTTP:-0.0.0.0:80}:80"
       - "${PYN_WEB_PUBLISH_TLS:-0.0.0.0:443}:443"
       - "${PYN_WEB_PUBLISH_TLS:-0.0.0.0:443}:443/udp"
+    networks:
+      app-proxy:
+        ipv4_address: ${PYN_NETWORK_PREFIX:-10.213.119}.131
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
@@ -52,6 +61,16 @@ services:
     cap_add: [NET_BIND_SERVICE]
     security_opt:
       - no-new-privileges:true
+
+networks:
+  # A fixed subnet, so the server behind this web app can name the caddy container. The gateway (.1) is this host.
+  # The name sorts before "default", so Docker reaches published ports through this network.
+  app-proxy:
+    ipam:
+      config:
+        - subnet: ${PYN_NETWORK_PREFIX:-10.213.119}.0/24
+          ip_range: ${PYN_NETWORK_PREFIX:-10.213.119}.0/25
+          gateway: ${PYN_NETWORK_PREFIX:-10.213.119}.1
 
 volumes:
   caddy-data:

@@ -375,6 +375,10 @@ pub enum PynError {
         "this server has no public address usable for passkeys; set PYN_PUBLIC_URL to an https:// address with a host name"
     )]
     PasskeysUnavailable,
+    #[error(
+        "this server has no PYN_SECRET_KEY, so it cannot store two-factor seeds or webhook secrets; ask the operator to set one"
+    )]
+    SecretKeyRequired,
     #[error("the passkey was not accepted: {detail}")]
     PasskeyInvalid {
         reason: PasskeyReason,
@@ -658,6 +662,7 @@ impl PynError {
             Self::FactorNotFound(_) => "factor_not_found",
             Self::PasskeyNotFound(_) => "passkey_not_found",
             Self::PasskeysUnavailable => "passkeys_unavailable",
+            Self::SecretKeyRequired => "secret_key_required",
             Self::PasskeyInvalid { reason, .. } => reason.code(),
             Self::NoticeNotFound(_) => "notice_not_found",
             Self::CsrfFailed => "csrf_failed",

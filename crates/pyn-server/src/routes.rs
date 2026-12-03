@@ -1544,8 +1544,7 @@ async fn enforce_access_mode(
         source: crate::client::source_ip(
             request.headers(),
             request.extensions(),
-            state.trust_forwarded,
-            state.trusted_proxies,
+            &state.trusted_proxies,
         ),
         call: None,
     };

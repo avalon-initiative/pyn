@@ -90,6 +90,8 @@ pub mod update_check;
 mod webhook_api;
 pub mod webhook_delivery;
 
+pub use client::TrustedProxies;
+
 pub use routes::{Declaration, Reach, declarations, openapi};
 
 /// The largest object one upload may carry.
@@ -104,10 +106,8 @@ pub struct AppState {
     pub auth: Arc<dyn AuthProvider>,
     /// Accepts the `X-Pyn-User` header; present only when development auth is switched on.
     pub dev_auth: Option<Arc<dyn AuthProvider>>,
-    /// Takes the caller's address from `X-Forwarded-For`, for a server behind a trusted proxy.
-    pub trust_forwarded: bool,
-    /// How many proxies append to `X-Forwarded-For`: the address is that many entries from the right (1 to 16).
-    pub trusted_proxies: usize,
+    /// The proxy addresses whose `X-Forwarded-*` headers are believed.
+    pub trusted_proxies: TrustedProxies,
     /// The release lookup; `None` when `PYN_UPDATE_CHECK` is off.
     pub updates: Option<Arc<update_check::UpdateChecker>>,
     /// Which object store is in use and its last probe result.
@@ -957,7 +957,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::PushTooLarge(_)
         | PynError::ArchiveTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
         PynError::UnsupportedImage(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
-        PynError::PasskeysUnavailable => StatusCode::NOT_IMPLEMENTED,
+        PynError::PasskeysUnavailable | PynError::SecretKeyRequired => StatusCode::NOT_IMPLEMENTED,
         PynError::NotInitialised | PynError::ServerBusy => StatusCode::SERVICE_UNAVAILABLE,
         PynError::Unauthenticated(_)
         | PynError::SecondFactorRequired { .. }

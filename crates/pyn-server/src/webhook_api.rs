@@ -71,6 +71,7 @@ pub(crate) async fn list_webhook_event_types(
 #[utoipa::path(post, path = "/v1/admin/webhooks", operation_id = "create_webhook", request_body = api::CreateWebhookRequest, responses(
     (status = 201, body = api::CreatedWebhook, description = "the signing secret is shown once"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: bad name, url (https only, no user info or fragment) or an event type outside the known set"),
+    (status = 501, body = api::ErrorBody, description = "secret_key_required: the server has no PYN_SECRET_KEY"),
     (status = 403, body = api::ErrorBody, description = "server_admin_required, or service_scope_required for a service credential without manage_webhooks; or fresh_check_required"),
 ))]
 pub(crate) async fn create_webhook(
@@ -173,7 +174,8 @@ pub(crate) async fn delete_webhook(
 #[utoipa::path(post, path = "/v1/admin/webhooks/{id}/secrets", operation_id = "rotate_webhook_secret",
     params(("id" = i64, Path, description = "the subscription's id")),
     responses((status = 201, body = api::RotatedWebhookSecret, description = "adds a second active secret, shown once; deliveries carry a signature for each active secret until the old one is retired"),
-              (status = 403, body = api::ErrorBody, description = "server_admin_required, or service_scope_required for a service credential without manage_webhooks; or fresh_check_required"),
+              (status = 501, body = api::ErrorBody, description = "secret_key_required: the server has no PYN_SECRET_KEY"),
+    (status = 403, body = api::ErrorBody, description = "server_admin_required, or service_scope_required for a service credential without manage_webhooks; or fresh_check_required"),
               (status = 404, body = api::ErrorBody, description = "webhook_not_found"),
               (status = 409, body = api::ErrorBody, description = "webhook_secret_limit: two secrets are already active; retire one first")))]
 pub(crate) async fn rotate_webhook_secret(

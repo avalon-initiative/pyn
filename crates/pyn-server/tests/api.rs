@@ -93,8 +93,7 @@ async fn state_full(
         access: access.clone(),
         auth: Arc::new(BearerAuth { access }),
         dev_auth: dev.then(|| Arc::new(DevHeaderAuth) as Arc<dyn AuthProvider>),
-        trust_forwarded: true,
-        trusted_proxies: 1,
+        trusted_proxies: pyn_server::TrustedProxies::parse("10.0.0.1").unwrap(),
         updates: None,
         storage: Default::default(),
         certificate: Default::default(),
@@ -1816,6 +1815,11 @@ async fn web_sign_in(
     if let Some(proto) = forwarded_proto {
         req.headers_mut()
             .insert("x-forwarded-proto", proto.parse().unwrap());
+        req.extensions_mut()
+            .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                [10, 0, 0, 1],
+                4000,
+            ))));
     }
     let res = app.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
@@ -6156,6 +6160,28 @@ async fn the_session_cookie_is_not_secure_for_an_http_public_url_without_a_forwa
     assert!(!set.contains("Secure"), "{set}");
     let (set, _, _) = web_sign_in(&app, Some("https")).await;
     assert!(set.contains("; Secure"), "{set}");
+}
+
+#[tokio::test]
+async fn a_forwarded_scheme_from_an_untrusted_peer_is_ignored() {
+    let app = router(state_at(false, RegistrationMode::Open, Some("http://127.0.0.1:7878")).await);
+    registered_alice(&app).await;
+    let mut req = anon(
+        "POST",
+        "/v1/session",
+        serde_json::json!({"username": "alice", "password": PASSWORD}),
+    );
+    req.headers_mut()
+        .insert("x-forwarded-proto", "https".parse().unwrap());
+    req.extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [192, 0, 2, 1],
+            4000,
+        ))));
+    let res = app.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let set = res.headers()["set-cookie"].to_str().unwrap();
+    assert!(!set.contains("Secure"), "{set}");
 }
 
 #[tokio::test]

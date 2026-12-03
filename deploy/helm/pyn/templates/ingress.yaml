@@ -1,4 +1,5 @@
 {{- if and .Values.ingress.enabled (ne .Values.mode "slot") }}
+{{- include "pyn.requireTrustedProxies" . }}
 {{- $web := .Values.web.enabled }}
 {{- $main := ternary (include "pyn.webService" .) (include "pyn.serverService" .) $web }}
 {{- $mainPort := ternary .Values.web.service.port .Values.server.service.port $web }}

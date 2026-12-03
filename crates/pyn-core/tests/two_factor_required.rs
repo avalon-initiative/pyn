@@ -13,6 +13,10 @@ use pyn_core::{
 };
 use sha1::Sha1;
 
+fn test_key() -> SecretKey {
+    SecretKey::from_hex(&"5a".repeat(32)).unwrap()
+}
+
 const PASSWORD: &str = "correct horse battery";
 
 struct World {
@@ -194,7 +198,7 @@ async fn member(w: &World, org: &str, name: &str) {
 
 #[tokio::test]
 async fn a_required_account_without_a_factor_is_let_in_during_the_grace_period_then_shut_out() {
-    let w = world(None);
+    let w = world(Some(test_key()));
     let root = admin(&w).await;
     signup(&w, "alice").await;
     w.access
@@ -235,7 +239,7 @@ async fn a_required_account_without_a_factor_is_let_in_during_the_grace_period_t
 
 #[tokio::test]
 async fn enrolling_a_factor_meets_the_requirement_at_any_time() {
-    let w = world(None);
+    let w = world(Some(test_key()));
     let root = admin(&w).await;
     signup(&w, "alice").await;
     w.access
@@ -263,7 +267,7 @@ async fn enrolling_a_factor_meets_the_requirement_at_any_time() {
 
 #[tokio::test]
 async fn a_new_account_gets_the_full_grace_period() {
-    let w = world(None);
+    let w = world(Some(test_key()));
     let root = admin(&w).await;
     w.access
         .set_server_two_factor(&root, true, Some(7))
@@ -282,7 +286,7 @@ async fn a_new_account_gets_the_full_grace_period() {
 
 #[tokio::test]
 async fn tokens_and_service_credentials_are_not_challenged_by_the_requirement() {
-    let w = world(None);
+    let w = world(Some(test_key()));
     let root = admin(&w).await;
     signup(&w, "alice").await;
     w.access
@@ -304,7 +308,7 @@ async fn tokens_and_service_credentials_are_not_challenged_by_the_requirement() 
 
 #[tokio::test]
 async fn lifting_the_requirement_lets_everyone_back_in() {
-    let w = world(None);
+    let w = world(Some(test_key()));
     let root = admin(&w).await;
     signup(&w, "alice").await;
     w.access
@@ -328,7 +332,7 @@ async fn lifting_the_requirement_lets_everyone_back_in() {
 
 #[tokio::test]
 async fn only_a_server_administrator_sets_the_server_requirement_and_the_grace_is_bounded() {
-    let w = world(None);
+    let w = world(Some(test_key()));
     let root = admin(&w).await;
     signup(&w, "alice").await;
     is(
@@ -353,7 +357,7 @@ async fn only_a_server_administrator_sets_the_server_requirement_and_the_grace_i
 
 #[tokio::test]
 async fn an_owner_requires_two_factor_of_their_own_members_only() {
-    let w = world(None);
+    let w = world(Some(test_key()));
     signup(&w, "owner1").await;
     signup(&w, "owner2").await;
     org_with_owner(&w, "acme", "owner1").await;
@@ -407,7 +411,7 @@ async fn an_owner_requires_two_factor_of_their_own_members_only() {
 
 #[tokio::test]
 async fn the_earliest_deadline_among_requirements_decides() {
-    let w = world(None);
+    let w = world(Some(test_key()));
     let root = admin(&w).await;
     signup(&w, "owner1").await;
     org_with_owner(&w, "acme", "owner1").await;
@@ -432,7 +436,7 @@ async fn the_earliest_deadline_among_requirements_decides() {
 
 #[tokio::test]
 async fn requirement_changes_are_audited_where_they_belong() {
-    let w = world(None);
+    let w = world(Some(test_key()));
     let root = admin(&w).await;
     signup(&w, "owner1").await;
     org_with_owner(&w, "acme", "owner1").await;
@@ -475,7 +479,7 @@ async fn requirement_changes_are_audited_where_they_belong() {
 
 #[tokio::test]
 async fn an_administrator_reset_removes_the_factors_audits_and_leaves_a_notice() {
-    let w = world(None);
+    let w = world(Some(test_key()));
     let root = admin(&w).await;
     signup(&w, "alice").await;
     enrol(&w, "alice").await;
@@ -538,7 +542,7 @@ async fn an_administrator_reset_removes_the_factors_audits_and_leaves_a_notice()
 
 #[tokio::test]
 async fn a_reset_needs_a_server_administrator_a_fresh_check_and_a_non_administrator_target() {
-    let w = world(None);
+    let w = world(Some(test_key()));
     let root = admin(&w).await;
     signup(&w, "alice").await;
     signup(&w, "bob").await;
@@ -574,4 +578,64 @@ async fn a_reset_needs_a_server_administrator_a_fresh_check_and_a_non_administra
         .reset_two_factor(&root, Some("fresh?"), &user("alice"))
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn a_requirement_is_not_turned_on_without_a_server_key() {
+    let w = world(None);
+    let root = admin(&w).await;
+    signup(&w, "olga").await;
+    org_with_owner(&w, "acme", "olga").await;
+
+    is(
+        w.access.set_server_two_factor(&root, true, None).await,
+        "secret_key_required",
+    );
+    is(
+        w.access
+            .set_org_two_factor(&session("olga"), &user("acme"), true, None)
+            .await,
+        "secret_key_required",
+    );
+    assert!(w.access.server_two_factor().is_none());
+    assert!(
+        w.access
+            .set_server_two_factor(&root, false, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        w.access.two_factor_without_key_warning().await.unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn a_requirement_left_on_without_a_key_is_warned_about() {
+    let w = world(Some(test_key()));
+    let root = admin(&w).await;
+    signup(&w, "olga").await;
+    org_with_owner(&w, "acme", "olga").await;
+    w.access
+        .set_org_two_factor(&session("olga"), &user("acme"), true, None)
+        .await
+        .unwrap();
+    w.access
+        .set_server_two_factor(&root, true, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        w.access.two_factor_without_key_warning().await.unwrap(),
+        None
+    );
+
+    let restarted = service(&w.store, &w.clock, &w.audit, None);
+    restarted.load_setup().await.unwrap();
+    let warning = restarted
+        .two_factor_without_key_warning()
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(warning.contains("organization acme"), "{warning}");
 }

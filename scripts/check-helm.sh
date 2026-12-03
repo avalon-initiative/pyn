@@ -34,4 +34,23 @@ if grep -q '^kind: Ingress' "$out/own-blue.yaml" "$out/own-green.yaml"; then
   exit 1
 fi
 
+# An ingress needs the trusted proxy list; [] counts, and without an ingress none is set.
+for mode in standalone router slot; do
+  args=(--set ingress.enabled=true --set ingress.host=pyn.example.com --set "mode=$mode")
+  [ "$mode" != slot ] || args+=(--set slot=blue)
+  if helm template pyn "$chart" "${args[@]}" >/dev/null 2>"$out/err"; then
+    echo "mode $mode renders an ingress install without config.trustedProxyAddresses" >&2
+    exit 1
+  fi
+  grep -q 'config.trustedProxyAddresses is required' "$out/err" || { cat "$out/err" >&2; exit 1; }
+done
+if grep -q PYN_TRUSTED_PROXY_ADDRESSES "$out/defaults.yaml" "$out/no-proxy.yaml"; then
+  echo "an unset or empty trusted proxy list renders PYN_TRUSTED_PROXY_ADDRESSES" >&2
+  exit 1
+fi
+grep -A1 'name: PYN_TRUSTED_PROXY_ADDRESSES' "$out/external-state.yaml" | grep -q '10.42.0.0/16' || {
+  echo "the trusted proxy list does not reach the server" >&2
+  exit 1
+}
+
 kubeconform -strict -summary -ignore-missing-schemas -kubernetes-version 1.30.0 "$out"/*.yaml

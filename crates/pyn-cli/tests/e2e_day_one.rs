@@ -408,7 +408,11 @@ fn a_git_project_moves_to_a_pyn_server_is_locked_and_returns_to_git() {
 /// The delivery worker refuses loopback receivers by design; this checks the refusal is visible and nothing is sent.
 #[test]
 fn a_webhook_to_a_loopback_receiver_is_refused_and_shows_in_the_delivery_list() {
-    let server = Server::with_game_env(&[("PYN_WEBHOOKS_ALLOW_HTTP", "true")]);
+    let key = "5a".repeat(32);
+    let server = Server::with_game_env(&[
+        ("PYN_WEBHOOKS_ALLOW_HTTP", "true"),
+        ("PYN_SECRET_KEY", &key),
+    ]);
     let receiver = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     receiver.set_nonblocking(true).unwrap();
     let url = format!("http://{}/hook", receiver.local_addr().unwrap());

@@ -1,6 +1,8 @@
 # Release pyn: the stable Services and the Ingress.
 mode: router
 activeSlot: green
+config:
+  trustedProxyAddresses: [10.42.0.0/16]
 ingress:
   enabled: true
   className: traefik

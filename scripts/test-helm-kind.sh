@@ -124,9 +124,9 @@ check_url pyn-web 8080 /readyz 18083
 echo "== upgrade both slots to this chart"
 if [ -n "$previous" ]; then
   for slot in blue green; do
-    hx upgrade "pyn-$slot" "$chart" --reuse-values
+    hx upgrade "pyn-$slot" "$chart" --reset-then-reuse-values
   done
-  hx upgrade pyn "$chart" --reuse-values
+  hx upgrade pyn "$chart" --reset-then-reuse-values
   wait_rollout pyn-blue-server pyn-green-server pyn-blue-web pyn-green-web
 fi
 

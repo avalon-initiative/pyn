@@ -100,6 +100,7 @@ PYN_SERVER_VERSION=v$version
 PYN_WEB_VERSION=v$web_version
 POSTGRES_PASSWORD=$(openssl rand -hex 24)
 PYN_SECRET_KEY=$(openssl rand -hex 32)
+PYN_NETWORK_PREFIX=${SMOKE_NETWORK_PREFIX:-10.213.120}
 ENV
   printf '%s\n' "$@" >>"$pdir/.env"
 }
@@ -325,7 +326,7 @@ tls_pass() {
   # with X-Forwarded-Proto: https from caddy, kept by the web container, which is what this pass checks.
   printf '%s\n' '{' $'\tskip_install_trust' $'\tdefault_sni 127.0.0.1' '}' '' '127.0.0.1 {' $'\ttls internal' \
     $'\treverse_proxy web:8080 {' $'\t\tflush_interval -1' $'\t}' '}' >"$pdir/Caddyfile"
-  write_env "COMPOSE_PROFILES=caddy" "PYN_SITE=127.0.0.1" "PYN_TRUSTED_PROXIES=2" "PYN_PUBLIC_URL=http://127.0.0.1:$tls_port" \
+  write_env "COMPOSE_PROFILES=caddy" "PYN_SITE=127.0.0.1" "PYN_PUBLIC_URL=http://127.0.0.1:$tls_port" \
     "PYN_WEB_PUBLISH=127.0.0.1:$web_port" "PYN_WEB_PUBLISH_HTTP=127.0.0.1:$http_port" "PYN_WEB_PUBLISH_TLS=127.0.0.1:$tls_port"
 
   step "starting the stack (caddy with an internal certificate, http on 127.0.0.1:$http_port, https on 127.0.0.1:$tls_port)"

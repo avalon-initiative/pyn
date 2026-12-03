@@ -38,6 +38,7 @@ KNOWN_NAMES="
   PYN_ADDR
   PYN_ALLOWED_ORIGINS
   PYN_API_URL
+  PYN_BEHIND_PROXY
   PYN_ARCHIVE_MAX_BYTES
   PYN_ARCHIVE_MAX_FILES
   PYN_AUDIT_LOG
@@ -146,6 +147,7 @@ KNOWN_NAMES="
   PYN_SETUP_TOKEN
   PYN_SHUTDOWN_DRAIN_DELAY_SECS
   PYN_SHUTDOWN_GRACE_SECS
+  PYN_NETWORK_PREFIX
   PYN_SITE
   PYN_SMTP_FROM
   PYN_SMTP_HOST
@@ -154,8 +156,7 @@ KNOWN_NAMES="
   PYN_SMTP_TLS
   PYN_SMTP_USER
   PYN_TOKEN
-  PYN_TRUSTED_PROXIES
-  PYN_TRUST_FORWARDED_FOR
+  PYN_TRUSTED_PROXY_ADDRESSES
   PYN_UPDATE_CHECK
   PYN_USER
   PYN_WEBAUTHN_RP_ID
@@ -259,7 +260,7 @@ check_renamed() {
     problem "$k is no longer read: set PYN_SERVER_VERSION (server) and PYN_WEB_VERSION (web) to the image tag, for example v0.2.0, and delete $k"
   done
   grep -q '^PYN_TLS=' "$env" && warn "PYN_TLS was never part of a release and is ignored: delete it; HTTPS is the Caddy option now (scripts/install.sh --caddy --site NAME, docs/deployment/https.md#https)"
-  grep -q '^PYN_TRUSTED_PROXY_RANGES=' "$env" && warn "PYN_TRUSTED_PROXY_RANGES was removed and is ignored: delete it; the proxy count is PYN_TRUSTED_PROXIES (2 with Caddy)"
+  grep -q '^PYN_TRUSTED_PROXY_RANGES=' "$env" && warn "PYN_TRUSTED_PROXY_RANGES was removed and is ignored: delete it; the proxy list is PYN_TRUSTED_PROXY_ADDRESSES"
   grep -q '^PYN_CF_TOKEN_FILE=' "$env" && warn "PYN_CF_TOKEN_FILE was removed and is ignored: delete it; a DNS challenge token goes to the caddy service through docker-compose.override.yml (docs/deployment/https.md#choosing-a-recipe)"
   grep -q '^PYN_EMAIL=' "$env" && warn "PYN_EMAIL is not a setting: for email use PYN_MAILER=smtp with PYN_SMTP_HOST and PYN_SMTP_FROM, and PYN_EMAIL_VERIFICATION to require verified addresses (docs/deployment/compose.md#email)"
   return 0
@@ -307,10 +308,17 @@ check_url_shape() { # check_url_shape KEY: scheme, host and optional port, no pa
 check_caddy() {
   local site url host cur
   site=$(get_env "$env" PYN_SITE)
+  if [ "$shape" != server ] && has_caddy_profile "$env"; then
+    if [ "$(get_env "$env" PYN_BEHIND_PROXY)" = false ]; then
+      problem "PYN_BEHIND_PROXY=false is wrong with Caddy on (the server would see plain http): delete the line"
+    elif [ -f "$compose" ] && ! grep -q 'PYN_BEHIND_PROXY' "$compose"; then
+      warn "$compose does not set PYN_BEHIND_PROXY, so the web container drops Caddy's X-Forwarded-Proto: refresh it with scripts/install.sh --reuse refresh"
+    fi
+  fi
   if ! has_caddy_profile "$env"; then
     [ -z "$site" ] || [ ! -f "$compose" ] || say "PYN_SITE is set without the caddy profile: Compose still derives https://$site as PYN_PUBLIC_URL, but no HTTPS proxy runs here"
     url=$(get_env "$env" PYN_PUBLIC_URL)
-    case $url in https://*) warn "PYN_PUBLIC_URL is https but Caddy is off: fine behind a TLS proxy of your own (then PYN_TRUSTED_PROXIES must count it, docs/deployment/https.md#public-address-and-client-addresses-per-layout), otherwise browsers will not reach it" ;; esac
+    case $url in https://*) warn "PYN_PUBLIC_URL is https but Caddy is off: fine behind a TLS proxy of your own (then PYN_TRUSTED_PROXY_ADDRESSES must list the address it connects from, docs/deployment/https.md#public-address-and-client-addresses-per-layout, and a web container behind it needs PYN_BEHIND_PROXY=true), otherwise browsers will not reach it" ;; esac
     return 0
   fi
   if [ "$shape" = server ]; then
@@ -340,33 +348,39 @@ check_caddy() {
       *) problem "PYN_PUBLIC_URL=$url is wrong with Caddy on (browsers arrive over https): set PYN_PUBLIC_URL=https://${site:-<name>}, or delete the line and let Compose derive it from PYN_SITE" ;;
     esac
   fi
-  [ "$shape" = web ] && return 0
-  cur=$(get_env "$env" PYN_TRUSTED_PROXIES)
-  if [ -z "$cur" ]; then
-    problem "PYN_TRUSTED_PROXIES is not set with Caddy on: set PYN_TRUSTED_PROXIES=2 (Caddy and the web container are two proxies)"
-  elif [ "$cur" = 1 ]; then
-    problem "PYN_TRUSTED_PROXIES=1 is wrong with Caddy on: set PYN_TRUSTED_PROXIES=2 (Caddy, then the web container)"
-  fi
   return 0
 }
 
 check_proxies() {
-  local trust cur
-  cur=$(get_env "$env" PYN_TRUSTED_PROXIES)
-  trust=$(get_env "$env" PYN_TRUST_FORWARDED_FOR)
+  local list prefix k entry n
+  for k in PYN_TRUSTED_PROXIES PYN_TRUST_FORWARDED_FOR; do
+    grep -q "^$k=" "$env" && warn "$k was removed and is ignored: delete it; the server believes X-Forwarded-For only from PYN_TRUSTED_PROXY_ADDRESSES (docs/deployment/https.md#public-address-and-client-addresses-per-layout)"
+  done
+  list=$(get_env "$env" PYN_TRUSTED_PROXY_ADDRESSES)
   if [ "$shape" = web ]; then
-    [ -z "$cur$trust" ] || warn "PYN_TRUSTED_PROXIES and PYN_TRUST_FORWARDED_FOR are server settings and do nothing in a web-only .env: set them in the .env of the server behind this web app"
+    [ -z "$list" ] || warn "PYN_TRUSTED_PROXY_ADDRESSES is a server setting and does nothing in a web-only .env: set it in the .env of the server behind this web app"
     return 0
   fi
-  [ -n "$cur" ] || return 0
-  if [[ ! $cur =~ ^[0-9]+$ ]] || [ "$cur" -lt 1 ] || [ "$cur" -gt 16 ]; then
-    problem "PYN_TRUSTED_PROXIES=$cur must be a whole number from 1 to 16: set the number of proxies that append to X-Forwarded-For (2 with Caddy)"
+  if [ -z "$list" ]; then
+    [ ! -f "$compose" ] || grep -q 'PYN_TRUSTED_PROXY_ADDRESSES' "$compose" || warn "$compose sets no trusted proxies, so every client looks like the proxy in front: refresh it with scripts/install.sh --reuse refresh"
+    return 0
   fi
-  case $trust in
-    true) ;;
-    "") ;;
-    *) problem "PYN_TRUSTED_PROXIES is set but PYN_TRUST_FORWARDED_FOR=$trust: the server refuses that; set PYN_TRUST_FORWARDED_FOR=true, or delete PYN_TRUSTED_PROXIES" ;;
-  esac
+  local IFS=', '
+  for entry in $list; do
+    if [[ ! $entry =~ ^([0-9]{1,3}(\.[0-9]{1,3}){3}|[0-9A-Fa-f]*:[0-9A-Fa-f:.]*)(/[0-9]{1,3})?$ ]]; then
+      problem "PYN_TRUSTED_PROXY_ADDRESSES entry $entry is not an IP address or CIDR block: list the addresses of your proxies, for example 10.213.119.130,10.213.119.131"
+    fi
+  done
+  if [ "$shape" = full ] && has_caddy_profile "$env"; then
+    prefix=$(get_env "$env" PYN_NETWORK_PREFIX)
+    prefix=${prefix:-10.213.119}
+    for n in 130 131; do
+      case ", $list," in
+        *[\ ,]"$prefix.$n",*) ;;
+        *) warn "PYN_TRUSTED_PROXY_ADDRESSES does not list $prefix.$n (the web and caddy containers are .130 and .131): unless a CIDR block covers it, every client looks like a proxy" ;;
+      esac
+    done
+  fi
   return 0
 }
 

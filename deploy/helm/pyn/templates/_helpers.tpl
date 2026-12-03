@@ -106,6 +106,13 @@ pyn.io/slot: {{ .root.Values.activeSlot }}
 {{- end -}}
 {{- end }}
 
+{{/* An ingress puts a proxy in front of the server, so the trusted list must be stated; [] counts. */}}
+{{- define "pyn.requireTrustedProxies" -}}
+{{- if and .Values.ingress.enabled (kindIs "invalid" .Values.config.trustedProxyAddresses) -}}
+{{- fail "config.trustedProxyAddresses is required when ingress.enabled is true: list the addresses of your web pods, ingress controller and any proxy in front, or set [] to trust no proxy. See docs/deployment/kubernetes.md#ingress-and-client-addresses" -}}
+{{- end -}}
+{{- end }}
+
 {{/* An env entry that reads a Secret key. Call with (dict "name" "PYN_X" "ref" .Values.x "path" "x"). */}}
 {{- define "pyn.secretEnv" -}}
 - name: {{ .name }}

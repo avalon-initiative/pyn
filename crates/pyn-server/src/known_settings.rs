@@ -110,8 +110,7 @@ pub const KNOWN: &[&str] = &[
     "PYN_SMTP_PORT",
     "PYN_SMTP_TLS",
     "PYN_SMTP_USER",
-    "PYN_TRUSTED_PROXIES",
-    "PYN_TRUST_FORWARDED_FOR",
+    "PYN_TRUSTED_PROXY_ADDRESSES",
     "PYN_UPDATE_CHECK",
     "PYN_WEBAUTHN_RP_ID",
     "PYN_WEBHOOKS_ALLOWED_HOSTS",
@@ -125,6 +124,7 @@ pub const KNOWN: &[&str] = &[
 /// `env_file: .env` hands the whole file to the server container, so these do reach it and must not be reported.
 pub const OTHER_COMPONENTS: &[&str] = &[
     "PYN_API_URL",
+    "PYN_BEHIND_PROXY",
     "PYN_CADDY_IMAGE",
     "PYN_CLI_CONFIG",
     "PYN_CONFIG_DIR",
@@ -132,6 +132,7 @@ pub const OTHER_COMPONENTS: &[&str] = &[
     "PYN_DIR",
     "PYN_EDITOR",
     "PYN_IMAGE",
+    "PYN_NETWORK_PREFIX",
     "PYN_PUBLISH",
     "PYN_REPO",
     "PYN_REVISION",
@@ -181,6 +182,8 @@ pub fn suggestion(name: &str) -> Option<&'static str> {
         .map(|(_, known)| known)
 }
 
+const REMOVED: &[&str] = &["PYN_TRUSTED_PROXIES", "PYN_TRUST_FORWARDED_FOR"];
+
 /// One line per `PYN_` name that is neither a setting nor owned by another component.
 pub fn unknown_variables(names: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut unknown: Vec<String> = names
@@ -191,6 +194,9 @@ pub fn unknown_variables(names: impl IntoIterator<Item = String>) -> Vec<String>
     unknown
         .into_iter()
         .map(|name| match suggestion(&name) {
+            _ if REMOVED.contains(&name.as_str()) => format!(
+                "{name} was removed and is ignored; list your proxies in PYN_TRUSTED_PROXY_ADDRESSES"
+            ),
             Some(near) => {
                 format!("{name} is not a setting this server reads; did you mean {near}?")
             }
@@ -250,6 +256,17 @@ mod tests {
 
     fn root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    #[test]
+    fn a_removed_proxy_setting_names_its_replacement() {
+        for name in REMOVED {
+            let lines = unknown_variables([name.to_string()]);
+            assert!(
+                lines[0].contains("PYN_TRUSTED_PROXY_ADDRESSES"),
+                "{lines:?}"
+            );
+        }
     }
 
     #[test]
@@ -338,8 +355,8 @@ mod tests {
         assert_eq!(suggestion("PYN_PUBLIC_UR"), Some("PYN_PUBLIC_URL"));
         assert_eq!(suggestion("PYN_REGISTRTION"), Some("PYN_REGISTRATION"));
         assert_eq!(
-            suggestion("PYN_TRUSTED_PROXIE"),
-            Some("PYN_TRUSTED_PROXIES")
+            suggestion("PYN_TRUSTED_PROXY_ADDRESS"),
+            Some("PYN_TRUSTED_PROXY_ADDRESSES")
         );
         assert_eq!(suggestion("PYN_NOTHING_LIKE_IT"), None);
     }

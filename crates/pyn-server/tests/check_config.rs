@@ -53,7 +53,7 @@ fn every_problem_is_reported_not_only_the_first() {
     let output = check(&[
         ("PYN_SESSION_DAYS", "many"),
         ("PYN_SESSION_REMEMBER_DAYS", "forever"),
-        ("PYN_TRUSTED_PROXIES", "3"),
+        ("PYN_TRUSTED_PROXY_ADDRESSES", "proxy"),
         ("PYN_S3_REGION", "eu-west-1"),
         ("PYN_MAILER", "console"),
         ("PYN_SHUTDOWN_DRAIN_DELAY_SECS", "7200"),
@@ -64,7 +64,7 @@ fn every_problem_is_reported_not_only_the_first() {
     for name in [
         "PYN_SESSION_DAYS",
         "PYN_SESSION_REMEMBER_DAYS",
-        "PYN_TRUSTED_PROXIES",
+        "PYN_TRUSTED_PROXY_ADDRESSES",
         "PYN_S3_REGION",
         "PYN_MAILER",
         "PYN_SHUTDOWN_DRAIN_DELAY_SECS",
@@ -104,10 +104,10 @@ fn day_settings_outside_their_range_are_problems_not_a_panic() {
 
 #[test]
 fn the_messages_match_the_real_start() {
-    let env = [("PYN_TRUSTED_PROXIES", "3")];
+    let env = [("PYN_TRUSTED_PROXY_ADDRESSES", "proxy")];
     let output = check(&env);
-    let expected = "PYN_TRUSTED_PROXIES only applies with PYN_TRUST_FORWARDED_FOR=true";
-    assert!(lines(&output).contains(&expected.to_string()));
+    let expected = "PYN_TRUSTED_PROXY_ADDRESSES: invalid source range \"proxy\"";
+    assert!(lines(&output).iter().any(|l| l.contains(expected)));
     let start = Command::new(env!("CARGO_BIN_EXE_pyn-server"))
         .env_clear()
         .envs(env)
@@ -121,7 +121,7 @@ fn the_messages_match_the_real_start() {
 fn a_real_start_with_several_problems_points_at_the_check() {
     let start = Command::new(env!("CARGO_BIN_EXE_pyn-server"))
         .env_clear()
-        .env("PYN_TRUSTED_PROXIES", "3")
+        .env("PYN_TRUSTED_PROXY_ADDRESSES", "proxy")
         .env("PYN_SHUTDOWN_GRACE_SECS", "soon")
         .output()
         .unwrap();
@@ -284,7 +284,10 @@ fn compose_environment() -> Vec<(String, String)> {
     for (k, v) in [
         ("PYN_DATABASE_URL", "postgres://pyn:pw@db:5432/pyn"),
         ("PYN_DATA_DIR", "/data"),
-        ("PYN_TRUST_FORWARDED_FOR", "true"),
+        (
+            "PYN_TRUSTED_PROXY_ADDRESSES",
+            "10.213.119.130,10.213.119.131",
+        ),
     ] {
         env.push((k.into(), v.into()));
     }

@@ -49,7 +49,7 @@ It asks:
 5. **Caddy for HTTPS** (web app, Docker): "Put Caddy in front for HTTPS? (adds a caddy container on the official image)". Press Enter for plain HTTP on this host's port 8080, the right choice for a trial on one computer.
    With yes it asks only for the domain name or address people use, and picks the certificate kind and says why in one sentence: a public name gets Let's Encrypt certificates (ports 80 and 443 must be
    reachable from the internet, and it says so), an IP address or a private name gets Caddy's own local authority (each device trusts its root once, and it copies the root to `pyn-root.crt` and prints how). It checks that ports 80 and 443 are free on this host,
-   refuses a Compose file without the persistent `caddy-data` volume, writes `./Caddyfile`, and sets only `COMPOSE_PROFILES=caddy`, `PYN_SITE` and `PYN_TRUSTED_PROXIES=2` in `.env`: the Compose file derives `PYN_PUBLIC_URL` (`https://<name>`) from `PYN_SITE`, and trusts forwarded headers by default.
+   refuses a Compose file without the persistent `caddy-data` volume, writes `./Caddyfile`, and sets only `COMPOSE_PROFILES=caddy` and `PYN_SITE` in `.env`: the Compose file derives `PYN_PUBLIC_URL` (`https://<name>`) from `PYN_SITE`, and already trusts its own proxies.
    With an IP address it says that passkeys need a host name over https. Details and the other layouts (your own proxy, a managed balancer, a tunnel): [HTTPS](deployment/https.md#https).
 6. **The address people will use** (`PYN_PUBLIC_URL`), asked only when Caddy was not chosen (with Caddy it is `https://<name>`). The browser's address must match it exactly.
 
@@ -185,7 +185,7 @@ On macOS use `sed -i ''` instead of `sed -i`. Then edit `.env` for your network:
 | --- | --- |
 | `PYN_PUBLIC_URL` | The address you will type in the browser, for example `http://192.168.1.20:8080` or `https://pyn.example.com`. Keep `http://localhost:8080` if you only use this computer. |
 | `POSTGRES_VERSION` | Optional. The PostgreSQL major version, `16` unless set. A database created on one major version cannot be opened by another, so change it only with a [dump and restore](deployment/backups.md#backups). |
-| `COMPOSE_PROFILES`, `PYN_SITE` | Optional, to put Caddy in front for https: `COMPOSE_PROFILES=caddy`, with `PYN_SITE` the host name or address people use (no scheme or port), a `./Caddyfile` and `PYN_TRUSTED_PROXIES=2`; delete the `PYN_PUBLIC_URL` line then, because Compose uses `https://<PYN_SITE>`. The installer does all of it ([HTTPS](deployment/https.md#https)). Ports 80 and 443 must be free on this computer. Leave them unset for plain HTTP. |
+| `COMPOSE_PROFILES`, `PYN_SITE` | Optional, to put Caddy in front for https: `COMPOSE_PROFILES=caddy`, with `PYN_SITE` the host name or address people use (no scheme or port) and a `./Caddyfile`; delete the `PYN_PUBLIC_URL` line then, because Compose uses `https://<PYN_SITE>`. The installer does all of it ([HTTPS](deployment/https.md#https)). Ports 80 and 443 must be free on this computer. Leave them unset for plain HTTP. |
 | `PYN_WEB_PUBLISH` | Remove the `#` and set `0.0.0.0:8080` so other computers can reach it. Leave it commented to keep the server on this computer only. |
 
 `.env` holds secrets and must not be committed or shared. Copy `PYN_SECRET_KEY` somewhere safe: webhook secrets stored in

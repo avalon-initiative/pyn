@@ -1037,8 +1037,7 @@ expect "--caddy --site with a public name succeeds" ok_rc
 expect "--site: PYN_SITE is written" has "$c/pyn/.env" "PYN_SITE=Pyn.Example.com"
 expect "the caddy profile is switched on in .env" has "$c/pyn/.env" "COMPOSE_PROFILES=caddy"
 expect "the address is derived from PYN_SITE, so no PYN_PUBLIC_URL is written" lacks "$c/pyn/.env" "PYN_PUBLIC_URL="
-expect "forwarded headers are trusted by the Compose default, so the key is not written" lacks "$c/pyn/.env" "PYN_TRUST_FORWARDED_FOR"
-expect "two proxies are counted (Caddy and the web container)" has "$c/pyn/.env" "PYN_TRUSTED_PROXIES=2"
+expect "the proxies are trusted by the Compose default, so no key is written" lacks "$c/pyn/.env" "PYN_TRUSTED_PROXY"
 expect "PYN_CADDY_IMAGE is left as a comment" has "$c/pyn/.env" "# PYN_CADDY_IMAGE="
 expect "a public name: one plain sentence says why" has "$c/out" "Pyn.Example.com is a public name, so Caddy gets them from Let's Encrypt"
 expect "a public name: says the ports must be reachable from the internet" has "$c/out" "must be reachable from the internet"
@@ -1110,7 +1109,7 @@ expect "unattended without --caddy keeps plain HTTP" lacks "$c/pyn/.env" "PYN_SI
 expect "unattended plain: no caddy profile" lacks "$c/pyn/.env" "COMPOSE_PROFILES"
 expect "unattended plain: no Caddyfile" test ! -e "$c/pyn/Caddyfile"
 expect "unattended plain: no https talk" lacks "$c/out" "https: "
-expect "unattended plain: no TRUSTED_PROXIES" lacks "$c/pyn/.env" "PYN_TRUSTED_PROXIES"
+expect "unattended plain: no TRUSTED_PROXIES" lacks "$c/pyn/.env" "PYN_TRUSTED_PROXY"
 dock s_plain2 --shape full --public-url https://pyn.example.com
 expect "--public-url alone does not turn Caddy on" lacks "$c/pyn/.env" "COMPOSE_PROFILES"
 expect "--public-url alone keeps the address" has "$c/pyn/.env" "PYN_PUBLIC_URL=https://pyn.example.com"
@@ -1127,8 +1126,8 @@ case_start s_web; extra_env=("${probe[@]}"); run_install --dir "$c/pyn" --yes --
 expect "the web-only shape takes --site too" has "$c/pyn/.env" "PYN_SITE=pyn.example.com"
 expect "web-only: the Caddyfile is written" has "$c/pyn/Caddyfile" "reverse_proxy web:8080 {"
 expect "web-only: the web address is named for PYN_ALLOWED_ORIGINS" has "$c/out" "https://pyn.example.com"
-expect "web-only: the server is told to count two proxies" has "$c/out" "PYN_TRUSTED_PROXIES=2"
-expect "web-only: its own .env does not carry the server's settings" lacks "$c/pyn/.env" "PYN_TRUSTED_PROXIES"
+expect "web-only: the server is told which proxies to list" has "$c/out" "PYN_TRUSTED_PROXY_ADDRESSES"
+expect "web-only: its own .env does not carry the server's settings" lacks "$c/pyn/.env" "PYN_TRUSTED_PROXY"
 
 case_start s_e1; run_install --dir "$c/pyn" --yes --shape full --site "https://x.example.com"
 expect "--site with a scheme fails" bad_rc
@@ -1192,7 +1191,7 @@ cp "$c/pyn/.env" "$work/before.env"
 run_install --dir "$c/pyn" --yes --shape full
 expect "an existing .env without the new keys stays plain" lacks "$c/pyn/.env" "PYN_SITE="
 expect "an existing .env gets no caddy profile" lacks "$c/pyn/.env" "COMPOSE_PROFILES"
-expect "an existing .env gets no TRUSTED_PROXIES" lacks "$c/pyn/.env" "PYN_TRUSTED_PROXIES"
+expect "an existing .env gets no proxy list" lacks "$c/pyn/.env" "PYN_TRUSTED_PROXY"
 expect "an existing .env gets no Caddyfile" test ! -e "$c/pyn/Caddyfile"
 expect "an existing .env keeps its public address" has "$c/pyn/.env" "PYN_PUBLIC_URL=http://10.0.0.5:8080"
 expect "an existing .env keeps its web publish" has "$c/pyn/.env" "PYN_WEB_PUBLISH=0.0.0.0:8080"
@@ -1222,16 +1221,9 @@ expect "a Caddyfile for another site is replaced" has "$c/pyn/Caddyfile" "pyn.ex
 expect "and backed up first" bash -c 'ls "$0"/Caddyfile.bak.* >/dev/null' "$c/pyn"
 
 case_start s_pr; extra_env=("${probe[@]}"); mkdir -p "$c/pyn"
-printf 'PYN_SERVER_VERSION=v0.1.2\nPYN_WEB_VERSION=v0.2.0\nPOSTGRES_PASSWORD=pw\nPYN_SECRET_KEY=sk\nPYN_PUBLIC_URL=http://h:8080\nCOMPOSE_PROFILES=web\nPYN_TRUSTED_PROXIES=1\n' >"$c/pyn/.env"; chmod 600 "$c/pyn/.env"
+printf 'PYN_SERVER_VERSION=v0.1.2\nPYN_WEB_VERSION=v0.2.0\nPOSTGRES_PASSWORD=pw\nPYN_SECRET_KEY=sk\nPYN_PUBLIC_URL=http://h:8080\nCOMPOSE_PROFILES=web\n' >"$c/pyn/.env"; chmod 600 "$c/pyn/.env"
 run_install --dir "$c/pyn" --yes --shape full --site pyn.example.com
 expect "an existing profile list gains caddy" has "$c/pyn/.env" "COMPOSE_PROFILES=web,caddy"
-expect "a proxy count of 1 becomes 2" has "$c/pyn/.env" "PYN_TRUSTED_PROXIES=2"
-printf 'PYN_SERVER_VERSION=v0.1.2\nPYN_WEB_VERSION=v0.2.0\nPOSTGRES_PASSWORD=pw\nPYN_SECRET_KEY=sk\nPYN_PUBLIC_URL=http://h:8080\nPYN_TRUSTED_PROXIES=3\n' >"$c/pyn/.env"
-rm -f "$c/pyn/Caddyfile"
-run_install --dir "$c/pyn" --yes --shape full --site pyn.example.com
-expect "a larger proxy count is kept" has "$c/pyn/.env" "PYN_TRUSTED_PROXIES=3"
-expect "and says so" has "$c/out" "keeping PYN_TRUSTED_PROXIES=3"
-
 # Smaller .env with Caddy, and the configuration check
 case_start d_old; extra_env=("${probe[@]}"); mkdir -p "$c/pyn"
 printf '# old compose\nservices:\n  server:\n    image: ghcr.io/avalon-initiative/pyn-core:x\n  web:\n    image: x\n  caddy:\n    profiles: [caddy]\n    volumes:\n      - caddy-data:/data\nvolumes:\n  caddy-data:\n' >"$c/pyn/docker-compose.yml"
@@ -1240,10 +1232,10 @@ run_install --dir "$c/pyn" --yes --shape full --reuse use --site pyn.example.com
 expect "a Compose file that cannot derive the address still gets it written" has "$c/pyn/.env" "PYN_PUBLIC_URL=https://pyn.example.com"
 
 case_start d_keep; extra_env=("${probe[@]}"); mkdir -p "$c/pyn"
-printf 'PYN_SERVER_VERSION=v0.1.2\nPYN_WEB_VERSION=v0.2.0\nPOSTGRES_PASSWORD=pw\nPYN_SECRET_KEY=sk\nPYN_PUBLIC_URL=https://pyn.example.com\nPYN_TRUST_FORWARDED_FOR=true\nPYN_TRUSTED_PROXIES=2\nCOMPOSE_PROFILES=caddy\nPYN_SITE=pyn.example.com\n' >"$c/pyn/.env"; chmod 600 "$c/pyn/.env"
+printf 'PYN_SERVER_VERSION=v0.1.2\nPYN_WEB_VERSION=v0.2.0\nPOSTGRES_PASSWORD=pw\nPYN_SECRET_KEY=sk\nPYN_PUBLIC_URL=https://pyn.example.com\nPYN_TRUSTED_PROXY_ADDRESSES=192.0.2.1\nCOMPOSE_PROFILES=caddy\nPYN_SITE=pyn.example.com\n' >"$c/pyn/.env"; chmod 600 "$c/pyn/.env"
 run_install --dir "$c/pyn" --yes --shape full --reuse refresh
 expect "an .env with the explicit keys keeps them" has "$c/pyn/.env" "PYN_PUBLIC_URL=https://pyn.example.com"
-expect "and keeps the explicit trust key" has "$c/pyn/.env" "PYN_TRUST_FORWARDED_FOR=true"
+expect "and keeps the explicit proxy list" has "$c/pyn/.env" "PYN_TRUSTED_PROXY_ADDRESSES=192.0.2.1"
 
 case_start c_run; extra_env=("${probe[@]}")
 run_install --dir "$c/pyn" --yes --shape full --caddy --site pyn.example.com
@@ -1253,10 +1245,10 @@ expect "the check runs before the images are pulled" bash -c 'grep -n "Checking 
 expect "the port probe is left to the installer's own step" lacks "$c/out" "already in use"
 
 case_start c_bad; extra_env=(); mkdir -p "$c/pyn"
-printf 'PYN_SERVER_VERSION=v0.1.2\nPYN_WEB_VERSION=v0.2.0\nPOSTGRES_PASSWORD=pw\nPYN_SECRET_KEY=sk\nPYN_PUBLIC_URL=http://h:8080\nPYN_TRUSTED_PROXIES=3\nPYN_TRUST_FORWARDED_FOR=false\n' >"$c/pyn/.env"; chmod 600 "$c/pyn/.env"
+printf 'PYN_SERVER_VERSION=v0.1.2\nPYN_WEB_VERSION=v0.2.0\nPOSTGRES_PASSWORD=pw\nPYN_SECRET_KEY=sk\nPYN_PUBLIC_URL=http://h:8080\nPYN_TRUSTED_PROXY_ADDRESSES=proxy\n' >"$c/pyn/.env"; chmod 600 "$c/pyn/.env"
 run_install --dir "$c/pyn" --yes --shape full --reuse use
 expect "a problem in .env stops the install" bad_rc
-expect "the problem says what to change" has "$c/out" "PYN_TRUSTED_PROXIES is set but PYN_TRUST_FORWARDED_FOR=false"
+expect "the problem says what to change" has "$c/out" "entry proxy is not an IP address"
 expect "the stop says nothing was started" has "$c/err" "nothing was started"
 expect "nothing is pulled or started" lacks "$c/log" "compose pull"
 run_install --dir "$c/pyn" --yes --shape full --reuse use --no-check

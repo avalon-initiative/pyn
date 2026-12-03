@@ -49,9 +49,10 @@ config:
   publicUrl: ""
   # Extra origins (scheme://host[:port]) allowed to sign in, for example the host of a separate ingress.api.host.
   allowedOrigins: []
-  # Behind an ingress and the web container the client is the third hop from the server: two proxies append to X-Forwarded-For.
-  trustForwardedFor: true
-  trustedProxies: 2
+  # Addresses or CIDR blocks of the proxies whose X-Forwarded-For is believed (PYN_TRUSTED_PROXY_ADDRESSES): the web
+  # pods, the ingress controller and anything in front of it. Required with ingress.enabled ([] trusts no proxy);
+  # without an ingress, unset trusts none. There is no default, because only you know these addresses.
+  # trustedProxyAddresses: [10.42.0.0/16]
   logFormat: json
 
 # PostgreSQL connection URL, read from a Secret key (PYN_DATABASE_URL).
@@ -248,7 +249,7 @@ ingress:
   tls: []
   # Optional direct routes to the server, skipping the web hop. host serves the API on its own host name (add that
   # origin to config.allowedOrigins); paths are prefixes on the main host, for example [/v1]. With direct paths the
-  # client address has one hop fewer: revisit config.trustedProxies.
+  # server sees the ingress controller itself, which config.trustedProxyAddresses must cover.
   api:
     enabled: false
     host: ""

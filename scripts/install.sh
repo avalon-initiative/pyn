@@ -943,14 +943,6 @@ write_caddy_env() { # write_caddy_env ENVFILE
     set_env "$f" PYN_PUBLIC_URL "$public_url"; say "set PYN_PUBLIC_URL $public_url"
   fi
   grep -q '^#* *PYN_CADDY_IMAGE=' "$f" || printf '# PYN_CADDY_IMAGE=\n' >>"$f"
-  if [ "$shape" = full ]; then
-    cur=$(get_env "$f" PYN_TRUSTED_PROXIES)
-    case $cur in
-      "" | 1) set_env "$f" PYN_TRUSTED_PROXIES 2 ;;
-      2) ;;
-      *) say "keeping PYN_TRUSTED_PROXIES=$cur (Caddy and the web container are two proxies, so it must be at least 2)" ;;
-    esac
-  fi
 }
 
 # What to do next once the stack is up
@@ -960,7 +952,7 @@ caddy_after_up() {
   say "open $public_url (the first request can take a few seconds while a certificate is obtained)"
   say "if https does not answer: cd $dir && docker compose logs caddy"
   if [ "$shape" = web ]; then
-    say "the server at $(get_env "$dir/.env" PYN_API_URL) needs PYN_TRUST_FORWARDED_FOR=true and PYN_TRUSTED_PROXIES=2 (Caddy and the web container are two proxies); set them there and restart it"
+    say "the server at $(get_env "$dir/.env" PYN_API_URL) must list this host's address and the caddy container (<PYN_NETWORK_PREFIX, default 10.213.119>.131) in PYN_TRUSTED_PROXY_ADDRESSES; set it there and restart it"
   fi
   if [ "$cert" = internal ]; then
     for i in 1 2 3; do

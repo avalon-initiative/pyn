@@ -42,8 +42,15 @@ fn world_with(settings: WebhookSettings) -> World {
     }
 }
 
+fn keyed() -> WebhookSettings {
+    WebhookSettings {
+        secret_key: Some(SecretKey::from_hex(KEY).unwrap()),
+        ..WebhookSettings::default()
+    }
+}
+
 fn world() -> World {
-    world_with(WebhookSettings::default())
+    world_with(keyed())
 }
 
 async fn admin(w: &World) -> Identity {
@@ -188,7 +195,7 @@ async fn urls_must_be_https_unless_the_operator_allows_http() {
 
     let lax = world_with(WebhookSettings {
         allow_http: true,
-        ..WebhookSettings::default()
+        ..keyed()
     });
     let root = admin(&lax).await;
     lax.access
@@ -262,24 +269,22 @@ async fn rotation_allows_two_active_secrets_and_a_third_is_refused() {
 }
 
 #[tokio::test]
-async fn secrets_are_stored_plain_without_a_key_and_encrypted_with_one() {
-    let plain = world();
-    let root = admin(&plain).await;
-    let (d, issued) = plain
+async fn secrets_are_stored_encrypted_and_never_without_a_key() {
+    let keyless = world_with(WebhookSettings::default());
+    let root = admin(&keyless).await;
+    let err = keyless
         .access
         .create_webhook(&root, req("https://example.com/hook"))
         .await
-        .unwrap();
-    assert!(!d.secrets[0].encrypted);
-    let stored = plain
-        .store
-        .list_active_secrets(d.subscription.id)
-        .await
-        .unwrap();
-    assert!(!stored[0].encrypted && stored[0].key_id.is_none());
-    assert_eq!(
-        reveal_secret(None, &stored[0]).unwrap(),
-        issued.value.as_bytes()
+        .unwrap_err();
+    assert_eq!(err.code(), "secret_key_required");
+    assert!(
+        keyless
+            .access
+            .list_webhooks(&root)
+            .await
+            .unwrap()
+            .is_empty()
     );
 
     let key = SecretKey::from_hex(KEY).unwrap();

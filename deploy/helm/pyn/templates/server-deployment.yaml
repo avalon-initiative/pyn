@@ -1,3 +1,7 @@
+{{- if or (hasKey .Values.config "trustForwardedFor") (hasKey .Values.config "trustedProxies") }}
+{{- fail "config.trustForwardedFor and config.trustedProxies were removed: delete them and use config.trustedProxyAddresses ([] trusts no proxy); do not upgrade with --reuse-values. See docs/deployment/kubernetes.md" }}
+{{- end }}
+{{- include "pyn.requireTrustedProxies" . }}
 {{- if ne .Values.mode "router" }}
 {{- $sel := dict "root" . "component" "server" }}
 {{- $fs := eq .Values.objectStore.type "filesystem" }}
@@ -92,10 +96,10 @@ spec:
             - name: PYN_ALLOWED_ORIGINS
               value: {{ join "," . | quote }}
             {{- end }}
-            - name: PYN_TRUST_FORWARDED_FOR
-              value: {{ .Values.config.trustForwardedFor | quote }}
-            - name: PYN_TRUSTED_PROXIES
-              value: {{ .Values.config.trustedProxies | quote }}
+            {{- with .Values.config.trustedProxyAddresses }}
+            - name: PYN_TRUSTED_PROXY_ADDRESSES
+              value: {{ join "," . | quote }}
+            {{- end }}
             - name: PYN_SHUTDOWN_DRAIN_DELAY_SECS
               value: {{ .Values.server.shutdown.drainDelaySecs | quote }}
             - name: PYN_SHUTDOWN_GRACE_SECS

@@ -23,6 +23,14 @@ use pyn_server::auth::BearerAuth;
 use pyn_server::{AppState, router};
 use tower::ServiceExt;
 
+/// Two-factor enrolment and webhooks need a server key.
+fn keyed() -> pyn_core::WebhookSettings {
+    pyn_core::WebhookSettings {
+        secret_key: Some(pyn_core::SecretKey::from_hex(&"5a".repeat(32)).unwrap()),
+        ..Default::default()
+    }
+}
+
 const PASSWORD: &str = "correct horse battery";
 const WEB: &str = "https://pyn.example";
 
@@ -57,6 +65,10 @@ fn build(
         clock.clone(),
         Arc::new(pyn_core::MemoryLimitEvents::new()),
     )
+    .with_webhooks(
+        Arc::new(pyn_core::memory::MemoryWebhookStore::new()),
+        keyed(),
+    )
     .with_config(AccessConfig {
         registration: RegistrationMode::Open,
         require_email_verification: false,
@@ -83,8 +95,7 @@ fn build(
         access: access.clone(),
         auth: Arc::new(BearerAuth { access }),
         dev_auth: None,
-        trust_forwarded: false,
-        trusted_proxies: 1,
+        trusted_proxies: Default::default(),
         updates: None,
         storage: Default::default(),
         certificate: Default::default(),
@@ -283,7 +294,7 @@ async fn a_server_without_a_provider_is_unchanged() {
     assert_eq!(r.status, StatusCode::FOUND);
     assert_eq!(
         r.location.as_deref(),
-        Some("https://pyn.example/sign-in?error=oidc_not_configured")
+        Some("https://pyn.example/login?error=oidc_not_configured")
     );
     register(&s, "alice").await;
     b.password_sign_in(&s, "alice").await;
@@ -392,7 +403,7 @@ async fn a_callback_from_another_browser_or_with_no_code_signs_nobody_in() {
     let r = other.get(&s.app, path).await;
     assert_eq!(
         r.location.as_deref(),
-        Some("https://pyn.example/sign-in?error=external_sign_in_failed")
+        Some("https://pyn.example/login?error=external_sign_in_failed")
     );
     assert!(other.signed_in_user(&s).await.is_none());
     assert!(
@@ -414,7 +425,7 @@ async fn a_callback_from_another_browser_or_with_no_code_signs_nobody_in() {
         let r = Browser::default().get(&s.app, path).await;
         assert_eq!(
             r.location.as_deref(),
-            Some("https://pyn.example/sign-in?error=external_sign_in_failed"),
+            Some("https://pyn.example/login?error=external_sign_in_failed"),
             "{path}"
         );
     }
@@ -428,7 +439,7 @@ async fn a_provider_identity_with_no_account_is_refused_unless_accounts_are_crea
         .await;
     assert_eq!(
         r.location.as_deref(),
-        Some("https://pyn.example/sign-in?error=external_account_not_linked")
+        Some("https://pyn.example/login?error=external_account_not_linked")
     );
     assert!(!r.set_cookies.iter().any(|c| c.starts_with("pyn_session=")));
     assert!(s.store.list_accounts(None, 10).await.unwrap().is_empty());
@@ -447,7 +458,7 @@ async fn bad_tokens_and_provider_outages_end_on_the_sign_in_page_with_a_code() {
         let r = Browser::default().sign_in_with(&s, &person, "/").await;
         assert_eq!(
             r.location.as_deref(),
-            Some(format!("https://pyn.example/sign-in?error={code}").as_str()),
+            Some(format!("https://pyn.example/login?error={code}").as_str()),
             "{fault:?}"
         );
     }
@@ -456,7 +467,7 @@ async fn bad_tokens_and_provider_outages_end_on_the_sign_in_page_with_a_code() {
     let r = Browser::default().sign_in_with(&s, &person, "/").await;
     assert_eq!(
         r.location.as_deref(),
-        Some("https://pyn.example/sign-in?error=external_provider_unavailable")
+        Some("https://pyn.example/login?error=external_provider_unavailable")
     );
     assert!(s.store.list_accounts(None, 10).await.unwrap().is_empty());
 }

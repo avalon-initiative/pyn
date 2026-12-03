@@ -359,7 +359,6 @@ async fn main() -> anyhow::Result<()> {
         dev_auth,
         grace,
         delay,
-        trust_forwarded,
         trusted_proxies,
         clock_speed,
         rules,
@@ -490,7 +489,7 @@ async fn main() -> anyhow::Result<()> {
             "webhook secrets and two-factor seeds are encrypted at rest"
         ),
         None => tracing::warn!(
-            "PYN_SECRET_KEY is not set: webhook signing secrets and two-factor seeds are stored unencrypted"
+            "PYN_SECRET_KEY is not set: two-factor enrollment and new webhook secrets are refused"
         ),
     }
     let setup_token = match &supplied_token {
@@ -578,6 +577,9 @@ async fn main() -> anyhow::Result<()> {
     for warning in access.startup_warnings() {
         tracing::warn!("{warning}");
     }
+    if let Some(warning) = access.two_factor_without_key_warning().await? {
+        tracing::warn!("{warning}");
+    }
     if let Some(warning) = access.single_admin_warning().await? {
         tracing::warn!("{warning}");
     }
@@ -663,7 +665,6 @@ async fn main() -> anyhow::Result<()> {
             access: access.clone(),
             auth: Arc::new(BearerAuth { access }),
             dev_auth,
-            trust_forwarded,
             trusted_proxies,
             updates,
             storage,

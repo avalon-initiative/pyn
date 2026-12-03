@@ -75,8 +75,7 @@ async fn build_with(
             access: access.clone(),
             auth: Arc::new(BearerAuth { access }),
             dev_auth: Some(Arc::new(DevHeaderAuth) as Arc<dyn AuthProvider>),
-            trust_forwarded: true,
-            trusted_proxies: 1,
+            trusted_proxies: pyn_server::TrustedProxies::parse("10.0.0.1").unwrap(),
             updates: None,
             storage: Default::default(),
             certificate: Default::default(),
@@ -84,6 +83,9 @@ async fn build_with(
         },
         request_limits,
     )
+    .layer(axum::Extension(axum::extract::ConnectInfo(
+        std::net::SocketAddr::from(([10, 0, 0, 1], 4000)),
+    )))
 }
 
 struct Reply {

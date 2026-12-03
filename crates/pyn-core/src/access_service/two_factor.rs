@@ -247,6 +247,7 @@ impl AccessService {
         password: Option<&str>,
     ) -> Result<TotpEnrolment> {
         actor.require_full_scope()?;
+        self.require_secret_key()?;
         self.existing_account(&actor.user).await?;
         self.require_enrolment_proof(actor, cookie, password)
             .await?;
@@ -258,7 +259,7 @@ impl AccessService {
         }
         let label = two_factor::validate_label(label.unwrap_or("Authenticator app"))?;
         let seed = totp::generate_secret()?;
-        let sealed = two_factor::seal_seed(self.webhook_settings.secret_key.as_ref(), &seed)?;
+        let sealed = two_factor::seal_seed(Some(self.require_secret_key()?), &seed)?;
         let factor = FactorRecord {
             id: token::random_hex(6)?,
             user: actor.user.clone(),
@@ -296,6 +297,7 @@ impl AccessService {
         code: &str,
     ) -> Result<TotpConfirmed> {
         actor.require_full_scope()?;
+        self.require_secret_key()?;
         let user = &actor.user;
         let factors = self.store.factors_of(user).await?;
         let pending = factors

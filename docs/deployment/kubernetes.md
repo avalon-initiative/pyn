@@ -39,6 +39,8 @@ The server image is `ghcr.io/avalon-initiative/pyn-core:<appVersion>` and the we
    ```yaml
    config:
      publicUrl: https://pyn.example.com
+     # Required with the ingress: your pod network and any proxy in front of the cluster.
+     trustedProxyAddresses: [10.42.0.0/16]
    objectStore:
      s3:
        endpoint: https://nyc3.digitaloceanspaces.com
@@ -127,7 +129,12 @@ Every copy applies the file at start and the first one wins, so several replicas
 The ingress sends everything to the web app, which proxies the API, so browsers and the `pyn` command meet one origin. Without the web app (`web.enabled: false`) it sends everything to the server.
 
 - `ingress.api.paths` (for example `[/v1]`) and `ingress.api.host` route the API straight to the server, skipping the web hop. A separate API host is another origin: list the web app's origin in `config.allowedOrigins`.
-- Behind an ingress controller and the web container two proxies append to `X-Forwarded-For`, so the chart sets `PYN_TRUST_FORWARDED_FOR=true` and `PYN_TRUSTED_PROXIES=2` and the web container `PYN_BEHIND_PROXY=true`. With direct API routes the header has one hop fewer; read [client addresses](../load-balancing.md#client-addresses) before relying on per-client rate limits there.
+- The server believes `X-Forwarded-For` only from `config.trustedProxyAddresses` (`PYN_TRUSTED_PROXY_ADDRESSES`). **With `ingress.enabled` it is required** and the chart does not render without it, in every mode; there is no default. List the web pods, the ingress controller's pods and any proxy in front of the cluster, such as a load balancer or a tunnel connector, for example the pod network (`10.42.0.0/16` on k3s) and those addresses. `[]` is accepted and believes no header, so everyone behind the ingress shares one address. Every listed address is taken for a proxy, so list nothing that clients connect from.
+- Without `ingress.enabled`, unset means no proxy is trusted. That is right when clients reach the server directly. It is **not** enough when the chart's web app is on and you route to it yourself (your own Ingress, IngressRoute or Gateway, or a `LoadBalancer` Service), or route to the server through your own proxy: set the list to the web pods and every proxy in front, or all callers look like the web pod or your proxy. They then share rate limits, and a [service credential](../concepts/access/tokens.md#hardening-a-service-credential) whose allowed sources cover that proxy's address accepts callers from anywhere. A `kubectl port-forward` needs nothing.
+- The web container gets `PYN_BEHIND_PROXY=true`. Read [client addresses](../load-balancing.md#client-addresses).
+- Upgrading from a chart with `config.trustForwardedFor` and `config.trustedProxies`: both are removed, and the chart refuses to render while either is set. Delete them, set `config.trustedProxyAddresses`, and upgrade the server image with the chart, since an older server does not read the new setting.
+  - If you had `config.trustForwardedFor: false`, set `config.trustedProxyAddresses: []`.
+  - Do not upgrade with `--reuse-values`: it keeps the old chart's values, including the removed keys. Use `-f` with your values file, or `--reset-then-reuse-values` (Helm 3.14 or newer) when what you had set holds none of the removed keys, adding `--set 'config.trustedProxyAddresses={10.42.0.0/16}'` with your own addresses.
 - Idle and read timeouts of the controller must stay above 30 seconds, and 300 seconds for pushes ([timeouts](../load-balancing.md#timeouts)). They are annotations of your controller, so they are `ingress.annotations`. Traefik takes them from its static configuration instead.
 - `config.publicUrl` is the address people use. Empty, it is `https://` (with `ingress.tls`) or `http://` plus `ingress.host`.
 
@@ -203,7 +210,7 @@ The full list, with a comment on each, is [`values.yaml`](https://github.com/ava
 | Group | Covers |
 | --- | --- |
 | `mode`, `slot`, `activeSlot`, `instances` | Standalone, slot or router, and the copies declared |
-| `config` | Public address, allowed origins, forwarded-address settings, log format |
+| `config` | Public address, allowed origins, trusted proxy addresses, log format |
 | `database`, `secretKey`, `setupToken`, `smtp` | Secrets by reference |
 | `objectStore` | The bucket, or a claim |
 | `server`, `web` | Image, replicas, probes, shutdown, resources, security context, disruption budget, autoscaling, extra settings |
