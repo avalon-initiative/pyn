@@ -766,6 +766,28 @@ async fn next_commit(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, repo: &Repo
     stored(n, "commit number")
 }
 
+/// Holds off deletion of `repo` until the transaction ends; a repository already deleted is `RepoNotFound`.
+pub(crate) async fn hold_repo(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    repo: &RepoId,
+) -> Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))")
+        .bind(format!("repo-live:{repo}"))
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    let deleted: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM deleted_repositories WHERE id = $1)")
+            .bind(repo.as_str())
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(db)?;
+    match deleted {
+        true => Err(PynError::RepoNotFound(repo.to_string())),
+        false => Ok(()),
+    }
+}
+
 /// Bytes of distinct content across the owner's repositories.
 async fn unreferenced<'e>(
     exec: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
@@ -3059,6 +3081,7 @@ impl MetadataStore for PgMetadataStore {
         reservation: UploadReservation,
     ) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         // Keep the transfer between budget terms outside a reservation check's two reads.
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
             .bind(format!("upload-budget:{repo}"))
@@ -3082,6 +3105,7 @@ impl MetadataStore for PgMetadataStore {
         cap: Option<StorageCap>,
     ) -> Result<bool> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         let group = match &cap {
             Some(cap) => lock_storage(&mut tx, cap).await?,
             None => None,
@@ -3294,6 +3318,7 @@ impl MetadataStore for PgMetadataStore {
         cap: u64,
     ) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         let hex: Vec<String> = chunks.iter().map(|c| c.to_hex()).collect();
         let known: Vec<String> = sqlx::query_scalar(
             "SELECT c FROM unnest($2::text[]) AS c WHERE EXISTS
@@ -3328,6 +3353,7 @@ impl MetadataStore for PgMetadataStore {
         ttl_secs: i64,
     ) -> Result<UploadReservation> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        hold_repo(&mut tx, repo).await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
             .bind(format!("upload-budget:{repo}"))
             .execute(&mut *tx)
@@ -4303,6 +4329,12 @@ impl MetadataStore for PgMetadataStore {
 
     async fn delete_repo_with_events(&self, id: &RepoId, events: &[EventDraft]) -> Result<bool> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        // Waits out recorders holding the repository, so none records after the rows below are gone.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("repo-live:{id}"))
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
         for stmt in [
             "DELETE FROM locks WHERE repo = $1",
             "DELETE FROM revisions WHERE repo = $1",
@@ -4337,6 +4369,11 @@ impl MetadataStore for PgMetadataStore {
             .map_err(db)?;
         let removed = removed.rows_affected() > 0;
         if removed {
+            sqlx::query("INSERT INTO deleted_repositories (id) VALUES ($1) ON CONFLICT DO NOTHING")
+                .bind(id.as_str())
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
             self.queue_events(&mut tx, events).await?;
         }
         tx.commit().await.map_err(db)?;

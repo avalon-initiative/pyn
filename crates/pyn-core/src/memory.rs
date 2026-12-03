@@ -107,6 +107,8 @@ struct State {
     /// Old `owner/name` addresses left by a rename of the owner, by lowercase name, to the repository's id.
     redirects: HashMap<(UserId, String), RepoId>,
     pulls: HashMap<RepoId, pulls::PullData>,
+    /// Ids of deleted repositories: nothing new is recorded for them.
+    deleted: HashSet<RepoId>,
 }
 
 /// See `State::branch_pick`; `contents` are those of the revisions kept.
@@ -118,6 +120,13 @@ struct BranchPick {
 }
 
 impl State {
+    fn ensure_not_deleted(&self, repo: &RepoId) -> Result<()> {
+        match self.deleted.contains(repo) {
+            true => Err(PynError::RepoNotFound(repo.to_string())),
+            false => Ok(()),
+        }
+    }
+
     fn stored_by(&self, owner: &UserId) -> u64 {
         self.sizes
             .iter()
@@ -1734,6 +1743,7 @@ impl MetadataStore for MemoryMetadataStore {
         reservation: UploadReservation,
     ) -> Result<()> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         st.record(repo, id, size, cap)?;
         // One budget count per byte: the hold leaves the reservation set in the same lock hold
         // that lands the bytes in `unreferenced`; a failed record keeps the hold releasable.
@@ -1748,6 +1758,7 @@ impl MetadataStore for MemoryMetadataStore {
         cap: Option<StorageCap>,
     ) -> Result<bool> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         let key = (repo.clone(), object.oid.clone());
         if st.lfs.contains_key(&key) {
             return Ok(false);
@@ -1800,6 +1811,7 @@ impl MetadataStore for MemoryMetadataStore {
 
     async fn tus_open(&self, session: &TusSession, max_open: usize) -> Result<TusSession> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(&session.repo)?;
         let key = (session.repo.clone(), session.oid.clone());
         if let Some(have) = st.tus.get(&key) {
             return Ok(have.clone());
@@ -1999,6 +2011,7 @@ impl MetadataStore for MemoryMetadataStore {
         cap: u64,
     ) -> Result<()> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         if let Some(c) = chunks.iter().find(|c| !st.knows(repo, c)) {
             return Err(PynError::ObjectMissing(c.to_string()));
         }
@@ -2024,6 +2037,7 @@ impl MetadataStore for MemoryMetadataStore {
         ttl_secs: i64,
     ) -> Result<UploadReservation> {
         let mut st = self.state.locked();
+        st.ensure_not_deleted(repo)?;
         st.reservations.retain(|_, (_, _, until)| *until > now);
         let held: u64 = st
             .reservations
@@ -2679,6 +2693,7 @@ impl MetadataStore for MemoryMetadataStore {
         st.reservations.retain(|_, (r, _, _)| r != id);
         st.redirects.retain(|_, r| r != id);
         st.pulls.remove(id);
+        st.deleted.insert(id.clone());
         for repo in st.repos.values_mut() {
             if repo.fork_of.as_ref() == Some(id) {
                 repo.fork_of = None;

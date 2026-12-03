@@ -532,6 +532,137 @@ pub async fn an_object_is_recorded_only_for_the_repository_and_area_that_recorde
     );
 }
 
+/// Deletes the repository once the upload's bytes are read, before it records them.
+struct DeleteAtEof {
+    store: Store,
+    repo: RepoId,
+    data: std::io::Cursor<Vec<u8>>,
+    delete: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl tokio::io::AsyncRead for DeleteAtEof {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        use std::future::Future;
+        let before = buf.filled().len();
+        let read = std::pin::Pin::new(&mut self.data).poll_read(cx, buf);
+        if buf.filled().len() > before {
+            return read;
+        }
+        if self.delete.is_none() {
+            let (store, repo) = (self.store.clone(), self.repo.clone());
+            self.delete = Some(tokio::spawn(async move {
+                assert!(store.delete_repo(&repo).await.unwrap());
+            }));
+        }
+        let delete = self.delete.as_mut().expect("spawned above");
+        std::pin::Pin::new(delete).poll(cx).map(|r| {
+            r.unwrap();
+            Ok(())
+        })
+    }
+}
+
+pub async fn an_upload_in_flight_during_deletion_leaves_nothing_behind(store: Store) {
+    let h = harness(store.clone());
+    store
+        .create_repo(super::repo_record("game", "alice", "game"))
+        .await
+        .unwrap();
+    let bytes = b"arrives while the repository goes".to_vec();
+    let len = bytes.len() as u64;
+    let reader = DeleteAtEof {
+        store: store.clone(),
+        repo: RepoId::new("game"),
+        data: std::io::Cursor::new(bytes.clone()),
+        delete: None,
+    };
+    let err = h
+        .svc
+        .upload(Box::pin(reader), Keying::Blob { len }, None, len)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::RepoNotFound(_)), "{err}");
+    let id = ObjectId::sha256(pyn_object::hash_object_sha256(
+        pyn_object::Kind::Blob,
+        &bytes,
+    ));
+    assert_eq!(h.content().size(&id).await.unwrap(), None);
+    assert!(
+        !store
+            .object_is_recorded(&RepoId::new("game"), Area::Content, &id)
+            .await
+            .unwrap()
+    );
+}
+
+pub async fn a_deleted_repository_takes_no_new_records(store: Store) {
+    let repo = RepoId::new("gone");
+    store
+        .create_repo(super::repo_record("gone", "alice", "gone"))
+        .await
+        .unwrap();
+    let id = ObjectId::from_hex(pyn_object::Algorithm::Sha256, &"22".repeat(32)).unwrap();
+    store
+        .record_upload(&repo, &id, 1, 100, crate::UploadReservation(0))
+        .await
+        .unwrap();
+    assert!(store.delete_repo(&repo).await.unwrap());
+
+    let now = Utc::now();
+    let lfs = crate::LfsObject {
+        oid: "33".repeat(32),
+        size: 1,
+        object: id,
+        created_at: now,
+        created_by: UserId::new("alice"),
+    };
+    let session = crate::TusSession {
+        repo: repo.clone(),
+        oid: lfs.oid.clone(),
+        owner: UserId::new("alice"),
+        size: 1,
+        offset: 0,
+        parts: Vec::new(),
+        created: Vec::new(),
+        expires: now + chrono::Duration::hours(1),
+        busy_until: None,
+    };
+    let refusals = [
+        store
+            .record_upload(&repo, &id, 1, 100, crate::UploadReservation(0))
+            .await
+            .unwrap_err(),
+        store
+            .record_assembled(&repo, &id, 1, &[], 100)
+            .await
+            .unwrap_err(),
+        store
+            .record_lfs_object(&repo, &lfs, None)
+            .await
+            .unwrap_err(),
+        store
+            .reserve_upload(&repo, 1, 100, now, 60)
+            .await
+            .unwrap_err(),
+        store.tus_open(&session, 4).await.unwrap_err(),
+    ];
+    for err in refusals {
+        assert!(matches!(err, PynError::RepoNotFound(_)), "{err}");
+    }
+    assert!(
+        !store
+            .object_is_recorded(&repo, Area::Content, &id)
+            .await
+            .unwrap()
+    );
+    assert_eq!(store.lfs_object(&repo, &lfs.oid).await.unwrap(), None);
+    assert_eq!(store.tus_session(&repo, &lfs.oid).await.unwrap(), None);
+}
+
 pub async fn a_policy_file_over_the_size_bound_is_refused(store: Store) {
     let h = harness(store);
     let policy = path(".pyn/pyn.toml");
