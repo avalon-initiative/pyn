@@ -3,14 +3,42 @@
 use chrono::{DateTime, Utc};
 use pyn_core::{
     AccountEmail, AccountId, CommentOrder, CommitEmailChange, CommitEmailChoice, EmailAdd,
-    EmailRemove, EventDraft, Preferences, PreferencesUpdate, PrimaryChange, RenameOutcome, Result,
-    UserId,
+    EmailRemove, EventDraft, Preferences, PreferencesUpdate, PrimaryChange, RenameOutcome, RepoId,
+    Result, UserId,
 };
 use sqlx::Row;
 
 use crate::{PgMetadataStore, db};
 
 impl PgMetadataStore {
+    /// Ids of the repositories and accounts (organizations included) that were deleted, only those deleted before
+    /// `before` when given, and none that exists now.
+    pub async fn deleted_owners_and_repositories(
+        &self,
+        before: Option<DateTime<Utc>>,
+    ) -> Result<(Vec<RepoId>, Vec<AccountId>)> {
+        let repos: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM deleted_repositories d WHERE ($1::timestamptz IS NULL OR d.deleted_at < $1)
+                AND NOT EXISTS (SELECT 1 FROM repositories r WHERE r.id = d.id)",
+        )
+        .bind(before)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        let accounts: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM deleted_accounts d WHERE ($1::timestamptz IS NULL OR d.deleted_at < $1)
+                AND NOT EXISTS (SELECT 1 FROM users u WHERE u.account_id = d.id)",
+        )
+        .bind(before)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok((
+            repos.into_iter().map(RepoId::new).collect(),
+            accounts.into_iter().map(AccountId::new).collect(),
+        ))
+    }
+
     pub(crate) async fn emails_of(&self, user: &UserId) -> Result<Vec<AccountEmail>> {
         let rows = sqlx::query(
             "SELECT address, verified_at, created_at, primary_slot FROM (

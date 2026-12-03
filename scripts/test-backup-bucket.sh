@@ -66,6 +66,7 @@ b="$work/b2"
 PYN_BACKUP_S3_BUCKET=copies backup --to-bucket "$b"
 expect "to bucket: succeeds" ok_rc
 expect "to bucket: objects go to the backup bucket" has "$LOG" "pyn-server backup-objects --to-backup-s3"
+expect "to bucket: the backup bucket is pruned" has "$LOG" "pyn-server prune-backup-objects --in-backup-s3 --oldest-dump"
 expect "to bucket: the bucket is recorded" has "$(one_backup "$b")/OBJECTS" "bucket copies"
 
 b="$work/b3"
@@ -82,6 +83,13 @@ touch -d '2020-01-02' "$b/pyn-20200101T000000Z" "$b/objects"
 RETENTION_DAYS=14 backup "$b"
 expect "retention: an old dump is removed" test ! -e "$b/pyn-20200101T000000Z"
 expect "retention: the shared object copy is kept" test -d "$b/objects/keep"
+now=$(one_backup "$b")
+expect "retention: the copy is pruned against the oldest kept dump" has "$LOG" "pyn-server prune-backup-objects --in-dir $b/objects --oldest-dump ${now##*/pyn-}"
+mkdir -p "$b/pyn-20250101T000000Z"
+RETENTION_DAYS=14 backup "$b"
+expect "retention: an older dump still kept holds pruning back" has "$LOG" "--oldest-dump 20250101T000000Z"
+FAIL_ON="pyn-server backup-objects" backup "$b"
+expect "failed copy: prunes nothing" lacks "$LOG" "prune-backup-objects"
 
 rc=0
 env -u PYN_DATABASE_URL "$src/scripts/backup-bucket.sh" "$work/b5" >/dev/null 2>"$work/err" || rc=$?
@@ -98,6 +106,7 @@ expect "restore: objects before the database" before "$LOG" "pyn-server restore-
 expect "restore: the database before the check" before "$LOG" "pg_restore --dbname" "pyn-server check-objects"
 expect "restore: refuses a non-empty store by default" lacks "$LOG" "--into-non-empty"
 expect "restore: leaves the schema alone" lacks "$LOG" "ALTER SCHEMA"
+expect "restore: deleted content is removed again after the check" before "$LOG" "pyn-server check-objects" "pyn-server prune-deleted-objects"
 expect "restore: points at pyn verify" has "$work/out" "pyn verify"
 
 TABLES=42 restore "$from"

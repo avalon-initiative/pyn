@@ -1,15 +1,17 @@
-//! `pyn-server backup-objects`, `restore-objects` and `check-objects`: the object half of a backup whose database is
-//! dumped apart (`scripts/backup-bucket.sh`), and the check that the store holds every object the database names.
+//! `pyn-server backup-objects`, `restore-objects`, `check-objects` and the prune commands: the object half of a backup
+//! whose database is dumped apart (`scripts/backup-bucket.sh`), the check that the store holds every object the
+//! database names, and the removal of content its owner deleted.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
 use futures_util::stream::BoxStream;
 use futures_util::{StreamExt, TryStreamExt};
 use pyn_core::{
-    AccessStore, AccountId, ChunkedBackend, MetadataStore, ObjectBackend, ObjectId, RepoScope,
-    Space, UserId,
+    AccessStore, AccountId, Area, ChunkedBackend, MetadataStore, ObjectBackend, ObjectId, RepoId,
+    RepoScope, Space, UserId,
 };
 use pyn_fs::FsObjectStore;
 use pyn_s3::{S3ObjectStore, S3Settings};
@@ -22,6 +24,9 @@ const MAX_JOBS: usize = 64;
 /// Problems printed in the summary; the rest are only counted.
 const PROBLEM_LIST_CAP: usize = 20;
 const PROGRESS_EVERY: u64 = 10_000;
+const PAGE: usize = 500;
+/// Allowed difference between the backup host's clock and the database's.
+const CLOCK_SKEW: TimeDelta = TimeDelta::hours(1);
 
 /// Each bucket setting and its twin naming the backup bucket.
 const BACKUP_S3: [(&str, &str); 13] = [
@@ -79,6 +84,53 @@ pub struct RestoreArgs {
 #[derive(Debug, PartialEq, Eq)]
 pub struct CheckArgs {
     pub jobs: usize,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct PruneBackupArgs {
+    pub copy: Copy,
+    /// When the oldest dump still kept was started.
+    pub oldest_dump: DateTime<Utc>,
+}
+
+impl PruneBackupArgs {
+    pub fn parse(args: &[String]) -> anyhow::Result<Self> {
+        let (mut copy, mut oldest) = (None, None);
+        let mut it = args.iter();
+        while let Some(arg) = it.next() {
+            let mut value = || {
+                it.next()
+                    .filter(|v| !v.is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("{arg} needs a value\n{USAGE}"))
+            };
+            match arg.as_str() {
+                "--in-dir" => copy = Some(Copy::Dir(value()?.into())),
+                "--in-backup-s3" => copy = Some(Copy::Bucket),
+                "--oldest-dump" => {
+                    let stamp = value()?;
+                    let at = NaiveDateTime::parse_from_str(stamp, "%Y%m%dT%H%M%SZ")
+                        .map_err(|_| {
+                            anyhow::anyhow!(
+                                "--oldest-dump takes a UTC stamp such as 20260101T040000Z, not {stamp}"
+                            )
+                        })?;
+                    oldest = Some(at.and_utc());
+                }
+                other => anyhow::bail!("unknown option {other}\n{USAGE}"),
+            }
+        }
+        match (copy, oldest) {
+            (Some(copy), Some(oldest_dump)) => Ok(Self { copy, oldest_dump }),
+            _ => anyhow::bail!(
+                "name the copy with --in-dir PATH or --in-backup-s3, and the oldest kept dump with --oldest-dump\n{USAGE}"
+            ),
+        }
+    }
+
+    /// Only what was deleted before this is named by no kept dump.
+    pub fn deleted_before(&self) -> DateTime<Utc> {
+        self.oldest_dump - CLOCK_SKEW
+    }
 }
 
 #[derive(Default)]
@@ -538,6 +590,88 @@ pub async fn check_against(
     Ok(report)
 }
 
+/// Repositories and accounts their owners deleted.
+#[derive(Debug, Default)]
+pub struct Deleted {
+    pub repos: HashSet<RepoId>,
+    pub accounts: HashSet<AccountId>,
+}
+
+/// Removes from `store` everything of the repositories (under any owner) and the avatars of the accounts in
+/// `deleted`, and nothing else; returns the prefixes removed.
+pub async fn prune(store: &dyn ObjectBackend, deleted: &Deleted) -> anyhow::Result<Vec<String>> {
+    if deleted.repos.is_empty() && deleted.accounts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut gone = BTreeSet::new();
+    let mut after: Option<String> = None;
+    loop {
+        let page = store
+            .list_all(after.as_deref(), PAGE)
+            .await
+            .map_err(|e| anyhow::anyhow!("listing the store: {e}"))?;
+        for (space, _) in page.keys {
+            match space {
+                Space::Repo(scope, _) if deleted.repos.contains(&scope.repo) => {
+                    gone.insert(Space::repo(&scope, Area::Content));
+                }
+                Space::Avatars(owner) if deleted.accounts.contains(&owner) => {
+                    gone.insert(Space::Avatars(owner));
+                }
+                _ => {}
+            }
+        }
+        match page.next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    let mut removed = Vec::with_capacity(gone.len());
+    for space in gone {
+        let root = space.root();
+        store
+            .delete_root(&space)
+            .await
+            .map_err(|e| anyhow::anyhow!("removing {root}: {e}"))?;
+        removed.push(root);
+    }
+    Ok(removed)
+}
+
+async fn deleted_since(before: Option<DateTime<Utc>>) -> anyhow::Result<Deleted> {
+    let meta = crate::host_admin::connect().await?;
+    let (repos, accounts) = meta.deleted_owners_and_repositories(before).await?;
+    Ok(Deleted {
+        repos: repos.into_iter().collect(),
+        accounts: accounts.into_iter().collect(),
+    })
+}
+
+fn report_pruned(removed: &[String], from: &str) {
+    for root in removed {
+        eprintln!("removed {root} from the {from}");
+    }
+    println!("pruned: {}", removed.len());
+}
+
+/// Removes from the backup copy what was deleted before the oldest kept dump was taken.
+pub async fn prune_backup(args: PruneBackupArgs) -> anyhow::Result<()> {
+    let live = Live::from_env()?;
+    let deleted = deleted_since(Some(args.deleted_before())).await?;
+    let (copy, name) = open_copy(&args.copy, &live, false).await?;
+    report_pruned(&prune(copy.as_ref(), &deleted).await?, &name);
+    Ok(())
+}
+
+/// Removes from the live store what the database records as deleted: for after a restore, whose copy may still hold it.
+pub async fn prune_live() -> anyhow::Result<()> {
+    let live = Live::from_env()?;
+    let deleted = deleted_since(None).await?;
+    let store = live.open(false).await?;
+    report_pruned(&prune(store.as_ref(), &deleted).await?, &live.name());
+    Ok(())
+}
+
 pub async fn run_check(args: CheckArgs) -> anyhow::Result<()> {
     let meta = crate::host_admin::connect().await?;
     let live = Live::from_env()?;
@@ -719,6 +853,73 @@ mod tests {
     fn space(owner: &str, repo: &str) -> Space {
         let scope = RepoScope::new(AccountId::new(owner), pyn_core::RepoId::new(repo));
         Space::repo(&scope, pyn_core::Area::Content)
+    }
+
+    #[test]
+    fn pruning_a_copy_needs_the_copy_and_a_dump_stamp() {
+        let parsed = PruneBackupArgs::parse(&args(&[
+            "--in-dir",
+            "/b",
+            "--oldest-dump",
+            "20260102T040000Z",
+        ]))
+        .unwrap();
+        assert_eq!(parsed.copy, Copy::Dir("/b".into()));
+        assert_eq!(
+            parsed.deleted_before().to_rfc3339(),
+            "2026-01-02T03:00:00+00:00"
+        );
+        for bad in [
+            &["--in-backup-s3"][..],
+            &["--oldest-dump", "20260102T040000Z"],
+            &["--in-backup-s3", "--oldest-dump", ""],
+            &["--in-backup-s3", "--oldest-dump", "yesterday"],
+        ] {
+            assert!(PruneBackupArgs::parse(&args(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn only_deleted_repositories_and_accounts_leave_a_copy() {
+        let dir = std::env::temp_dir().join(format!("pyn-prune-{}", std::process::id()));
+        let on_disk = FsObjectStore::open(&dir).await.unwrap();
+        let memory = MemoryObjectStore::new();
+        for store in [&memory as &dyn ObjectBackend, &on_disk] {
+            let lfs = Space::repo(
+                &RepoScope::new(AccountId::new("u1"), RepoId::new("gone")),
+                Area::Lfs,
+            );
+            let spaces = [
+                space("u1", "gone"),
+                lfs,
+                // A transfer leaves the old owner's keys in a copy.
+                space("u2", "gone"),
+                space("u1", "kept"),
+                Space::Avatars(AccountId::new("u2")),
+                Space::Avatars(AccountId::new("u1")),
+            ];
+            let mut ids = Vec::new();
+            for (n, space) in spaces.iter().enumerate() {
+                ids.push(store.store(space).put(vec![n as u8; 8]).await.unwrap());
+            }
+            let nothing = prune(store, &Deleted::default()).await.unwrap();
+            assert!(nothing.is_empty());
+            let removed = prune(
+                store,
+                &Deleted {
+                    repos: [RepoId::new("gone")].into(),
+                    accounts: [AccountId::new("u2")].into(),
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(removed.len(), 3, "{removed:?}");
+            for (n, (space, id)) in spaces.iter().zip(ids).enumerate() {
+                let held = store.store(space).exists(&id).await.unwrap();
+                assert_eq!(held, n == 3 || n == 5, "{space:?}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]

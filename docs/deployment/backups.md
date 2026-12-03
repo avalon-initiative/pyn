@@ -156,15 +156,17 @@ scripts/backup-bucket.sh --to-bucket /srv/pyn-backups  # objects into the bucket
 
 It runs on a live server. Each run dumps the database, then copies only the objects the copy lacks: an object already
 there at the same size is skipped without being read, since its key is the hash of its content. Dumps older than
-`RETENTION_DAYS` (default 14) are removed; the object copy is never pruned, because any kept dump may name what is in it
-(removing what no kept dump names needs the reachability walk of garbage collection, below). With `--to-bucket` the dumps
+`RETENTION_DAYS` (default 14) are removed; the object copy then loses what was
+[deleted](#deleted-content-and-retention) before the oldest dump still there. With `--to-bucket` the dumps
 still land in the backup directory: copy them off the host. The scripts need `pyn-server` from the server's release
-(`SERVER_BIN`, which may be a command such as `docker run --rm --env-file ... <image>` with the backup directory mounted) and
+(`SERVER_BIN`, which may be a command such as `docker run --rm --env-file ... <image>` with the backup directory mounted;
+the release image sets `PYN_DATA_DIR=/data`, so a deployment keeping content in a directory rather than a bucket must
+mount that directory there or pass its own value) and
 the PostgreSQL client tools of the server's major version or newer (`PG_DUMP`, `PG_RESTORE`, `PSQL`). `pg_dump` and `psql`
 receive `PYN_DATABASE_URL` on their command line; on a host other users can inspect, keep the password in a `~/.pgpass`
 file instead of the URL.
 
-On the bucket side the commands use only listing, `GET`, `HEAD` and `PUT` (multipart above the multipart threshold, as the
+On the bucket side the commands use only listing, `GET`, `HEAD`, single-key `DELETE` (pruning) and `PUT` (multipart above the multipart threshold, as the
 server writes), plus the start-up check the server also runs on a bucket it writes to (write, read back and delete a marker
 object). No versioning, replication, lifecycle or batch feature is involved, so RustFS, Spaces and other S3-compatible
 services behave the same.
@@ -180,7 +182,7 @@ running backup's dump still names could become unreferenced after the dump and b
 leaving that backup without it. The rule for collection: an object may be deleted only when it was already unreferenced
 before the dump of every backup still running started. In practice a grace period longer than the longest backup run (dump
 plus copy), counted from the moment the object stopped being referenced, or never collecting while a backup runs. The
-backup itself never deletes, so an object collected later stays in every copy that holds it.
+backup removes from the copy only what its owner deleted, so an object collected later stays in every copy that holds it.
 
 #### Restore a bucket backup
 
@@ -200,6 +202,31 @@ schema to `pyn_before_restore` before loading the dump: it is dropped only after
 loading or checking fails. Into an empty database a failed check leaves the loaded rows in place. Then start the server and run `pyn verify` on each repository
 ([integrity](../concepts/integrity.md)): `check-objects` proves the content is there, `pyn verify` that the history is intact. A
 [restore drill](#restore-drills) is the same run into a throwaway database and bucket.
+
+### Deleted content and retention
+
+Content leaves backups because its owner deleted it (a repository, an account or an organization), never because it is
+old or unused.
+
+| Backup | How long deleted content stays in it |
+| --- | --- |
+| `backup.sh` | each folder is a whole copy, removed after `RETENTION_DAYS` (default 14) |
+| `backup-bucket.sh` | the database dumps for `RETENTION_DAYS`; the shared object copy until the first run after every dump taken before the deletion has been removed |
+
+Both remove expired folders only when a backup runs, so the bound is about `RETENTION_DAYS` plus two days with a daily
+backup, and nothing expires while backups are not running. The bucket copy is pruned by
+`pyn-server prune-backup-objects`: it removes a deleted repository's prefix, under every owner it had, and a deleted
+account's or organization's avatars, only on the database's own record of the deletion and only when it happened at least
+an hour before the oldest dump in the backup folder was started. A replaced avatar or icon, and files or history removed
+inside a repository that still exists, are not pruned
+([garbage collection](https://github.com/avalon-initiative/pyn/issues/207)). Deletions made before the release that
+records their time count from the upgrade (repositories) or are not recorded at all (accounts and organizations).
+
+- Use one backup folder per object copy, above all per backup bucket: pruning sees only the dumps in the folder it runs
+  on. A dump kept elsewhere for longer needs its own object copy kept with it, or its restore reports the pruned objects
+  as missing.
+- Restoring a dump brings back whatever was deleted after it was taken. The restored database does not know of those
+  deletions: repeat them. `restore-bucket.sh` removes from the restored store what the dump records as already deleted.
 
 ### An interrupted restore
 
@@ -223,11 +250,16 @@ the next run then refuses and nothing is lost.
 pyn-server backup-objects (--to-dir PATH | --to-backup-s3) [--verify] [--jobs N]
 pyn-server restore-objects (--from-dir PATH | --from-backup-s3) [--into-non-empty] [--verify] [--jobs N] [--force]
 pyn-server check-objects [--jobs N]
+pyn-server prune-backup-objects (--in-dir PATH | --in-backup-s3) --oldest-dump STAMP
+pyn-server prune-deleted-objects
 ```
 
 - The live store is the one the server uses: the bucket of `PYN_S3_*`, or `PYN_DATA_DIR`. The copy is a directory or the
   bucket of `PYN_BACKUP_S3_*` ([configuration](../configuration.md#s3-compatible-object-store)); the same bucket and prefix as
   the live one, or a directory inside the data directory, is refused.
+- The two prune commands read the deletions `PYN_DATABASE_URL` records (applying pending migrations) and remove only
+  those from the backup copy or, `prune-deleted-objects`, from the live store; `STAMP` is the UTC time in a backup
+  folder's name, `20260101T040000Z`. See [deleted content](#deleted-content-and-retention).
 - `backup-objects` runs beside a live server and never deletes. It creates directories 0700 and files 0600. `--verify` re-reads each object it copied from the copy
   and compares hashes; `--jobs N` (1 to 64, default 4) is the number of objects handled at once.
 - `restore-objects` refuses while a server answers on `PYN_ADDR` (`--force` runs anyway) and refuses a store that already
