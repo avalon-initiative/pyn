@@ -153,6 +153,12 @@ restoring a deletion (a pending account's own session and sign-in tokens are ful
 to every credential because a CI token may ask who it is, but a narrower one gets only the account name and id and the public profile
 view, never the owner's hidden fields, visibility settings or `has_password` ([profiles](../profiles.md)).
 
+A service that signs its own users in through `GET /v1/me` must check what they presented: `credential` is `{kind,
+full_scope}`, with `kind` one of `session`, `access_session`, `token` or `development` (a server with development auth).
+`full_scope` is true for a web session, a sign-in token and the development identity, and false for a fine-grained token
+and an access session. Require it before an account-level action; treat a response without `credential` (an older server)
+as not full scope.
+
 A fine-grained token may still read any public repository, but it learns nothing of the owner's standing outside its grant:
 the `role` on `GET /v1/repos/{owner}/{name}`, `GET /v1/explore/repos` and `GET /v1/users/{user}` is absent for a repository the
 token does not name (as for a stranger), the `role` on `GET /v1/orgs/{org}` is absent unless the credential is full-scope (the lookup itself still

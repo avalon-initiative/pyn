@@ -1066,6 +1066,30 @@ pub struct Account {
     /// the private commit address unless the account chose a verified one. Absent for a caller without an account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit_email: Option<String>,
+    /// What made this request. Always sent; absent only from an older server, which a client treats as not full scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<CallingCredential>,
+}
+
+/// The credential behind a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CallingCredential {
+    pub kind: CredentialKind,
+    /// Whether it manages the account: a web session, a sign-in token (`pyn login`) or the development identity.
+    pub full_scope: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CredentialKind {
+    /// A web session cookie.
+    Session,
+    /// An administrator acting as the account.
+    AccessSession,
+    /// A bearer token; `full_scope` tells a sign-in token from a fine-grained one.
+    Token,
+    /// The development header, on a server with development auth on.
+    Development,
 }
 
 /// A requirement that the account hold a second factor, and what happens at the deadline.

@@ -18013,6 +18013,17 @@
             ],
             "description": "The email the server records on the commits it makes for the account, and the CLI's default for local commits:\nthe private commit address unless the account chose a verified one. Absent for a caller without an account."
           },
+          "credential": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CallingCredential",
+                "description": "What made this request. Always sent; absent only from an older server, which a client treats as not full scope."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "has_password": {
             "type": [
               "boolean",
@@ -19269,6 +19280,23 @@
           }
         }
       },
+      "CallingCredential": {
+        "type": "object",
+        "description": "The credential behind a request.",
+        "required": [
+          "kind",
+          "full_scope"
+        ],
+        "properties": {
+          "full_scope": {
+            "type": "boolean",
+            "description": "Whether it manages the account: a web session, a sign-in token (`pyn login`) or the development identity."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CredentialKind"
+          }
+        }
+      },
       "CertificateSettings": {
         "type": "object",
         "description": "What the server's periodic TLS handshake against its own public address (`PYN_PUBLIC_URL`) saw.\nOnly public certificate facts and the configured host are reported.",
@@ -20406,6 +20434,15 @@
           "team",
           "user",
           "role"
+        ]
+      },
+      "CredentialKind": {
+        "type": "string",
+        "enum": [
+          "session",
+          "access_session",
+          "token",
+          "development"
         ]
       },
       "DeleteOwnAccountRequest": {

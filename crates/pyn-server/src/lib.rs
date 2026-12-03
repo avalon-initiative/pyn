@@ -571,6 +571,8 @@ struct RepoAddress {
         api::ExternalProviderInfo,
         api::ExternalIdentityInfo,
         api::WebSession,
+        api::CallingCredential,
+        api::CredentialKind,
         api::OidcLink,
         api::ChangePasswordRequest,
         api::AccountEmail,

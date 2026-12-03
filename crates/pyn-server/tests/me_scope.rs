@@ -387,6 +387,38 @@ async fn a_pending_accounts_own_session_still_reads_the_status() {
     }
 }
 
+#[tokio::test]
+async fn me_says_what_made_the_call_and_whether_it_is_full_scope() {
+    use api::CredentialKind::{Development, Session, Token};
+    let w = world().await;
+    let dev = Cred::dev("alice");
+    for (cred, kind, full_scope) in [
+        (&w.session, Session, true),
+        (&w.full, Token, true),
+        (&w.scoped, Token, false),
+        (&w.read_only, Token, false),
+        (&dev, Development, true),
+    ] {
+        let r = call(&w.app, cred, "GET", "/v1/me", None).await;
+        let said = r.json::<api::Account>().credential;
+        assert_eq!(
+            said,
+            Some(api::CallingCredential { kind, full_scope }),
+            "{}",
+            r.raw()
+        );
+    }
+
+    let uri = "/v1/admin/users/alice/access-sessions";
+    let body = json!({"reason": "abuse_report"});
+    let r = call(&w.app, &Cred::dev("root"), "POST", uri, Some(body)).await;
+    let secret = r.raw()["secret"].as_str().unwrap().to_string();
+    let acting = Cred::access_session(&secret);
+    let r = call(&w.app, &acting, "GET", "/v1/me", None).await;
+    assert_eq!(r.raw()["credential"]["kind"], "access_session");
+    assert_eq!(r.raw()["credential"]["full_scope"], false);
+}
+
 /// A new web session of alice as a credential that may write.
 async fn web_session(app: &Router) -> Cred {
     let body = json!({"username": "alice", "password": PASSWORD});
