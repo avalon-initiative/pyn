@@ -7,9 +7,9 @@ use chrono::{Duration, TimeZone, Utc};
 use pyn_core::memory::{MemoryAccessStore, MemoryAuditStore};
 use pyn_core::{
     AccessConfig, AccessService, AccessStore, AuditAction, AuditQuery, AuditScope, AuditStore,
-    AuthorizationRequest, CodeExchange, Credential, ExternalClaims, ExternalPolicy, ExternalSignIn,
-    Identity, ManualClock, OidcBegin, OidcFinish, OidcProvider, OidcStart, PynError, Registration,
-    RegistrationMode, UserId, pkce_challenge,
+    AuthorizationRequest, Clock, CodeExchange, Credential, ExternalClaims, ExternalPolicy,
+    ExternalSignIn, Identity, ManualClock, OidcBegin, OidcFinish, OidcProvider, OidcStart,
+    PynError, Registration, RegistrationMode, SessionRecord, UserId, pkce_challenge, session,
 };
 
 const ISSUER: &str = "https://idp.example";
@@ -124,7 +124,22 @@ impl World {
         self.svc.register(request).await.unwrap();
     }
 
+    /// Starts a flow; a linker calls with the live session of the cookie "cookie".
     async fn start(&self, link: Option<&Identity>) -> OidcBegin {
+        if let Some(who) = link {
+            let now = self.clock.now();
+            self.store
+                .create_session(SessionRecord {
+                    id_hash: session::hash("cookie"),
+                    user: who.user.clone(),
+                    csrf_token: "csrf".into(),
+                    created_at: now,
+                    expires_at: now + Duration::days(1),
+                    last_used_at: now,
+                })
+                .await
+                .unwrap();
+        }
         self.svc
             .begin_oidc(OidcStart {
                 link,
@@ -557,7 +572,7 @@ async fn linking_or_unlinking_an_identity_ends_other_sessions() {
     let live = async |cookie: &str| w.svc.find_session(cookie).await.unwrap().is_some();
     let maya = who("maya");
 
-    // `start` links with the cookie "cookie", which names no session: every session ends.
+    // `start` links from its own session, so the earlier one ends.
     w.flow(Some(&maya), claims("s2")).await.unwrap();
     assert!(!live(&first).await, "linked");
 

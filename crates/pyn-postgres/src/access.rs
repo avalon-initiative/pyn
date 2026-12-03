@@ -1891,7 +1891,8 @@ impl AccessStore for PgMetadataStore {
     ) -> Result<()> {
         sqlx::query(
             "UPDATE service_credentials SET last_used_at = $2, last_used_from = $3
-             WHERE id = $1 AND (last_used_at IS NULL OR last_used_at <= $4)",
+             WHERE id = $1 AND (last_used_at IS NULL OR last_used_at <= $4
+                                OR last_used_from IS DISTINCT FROM $3)",
         )
         .bind(&id.0)
         .bind(now)

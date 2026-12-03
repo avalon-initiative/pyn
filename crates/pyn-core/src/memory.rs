@@ -5345,7 +5345,7 @@ impl AccessStore for MemoryAccessStore {
         from: Option<&str>,
     ) -> Result<()> {
         if let Some(c) = self.state.locked().service_credentials.get_mut(id)
-            && last_use_is_stale(c.last_used_at, now)
+            && (last_use_is_stale(c.last_used_at, now) || c.last_used_from.as_deref() != from)
         {
             c.last_used_at = Some(now);
             c.last_used_from = from.map(str::to_string);

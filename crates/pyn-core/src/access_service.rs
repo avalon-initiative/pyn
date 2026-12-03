@@ -661,7 +661,6 @@ pub trait AccessStore: Send + Sync {
     /// Removes the session; false if there is none.
     async fn delete_session(&self, id_hash: &str) -> Result<bool>;
 
-    /// Removes every session that expired at or before `now`.
     /// Removes sessions past their lifetime or idle for `SESSION_IDLE`.
     async fn delete_expired_sessions(&self, now: DateTime<Utc>) -> Result<()>;
 
@@ -1615,12 +1614,13 @@ impl AccessService {
         self
     }
 
-    /// Where passwords are hashed and checked; the default runs on the calling task.
+    /// How a delayed sign-in waits; the default does not.
     pub fn with_pause(mut self, pause: Arc<dyn Pause>) -> Self {
         self.pause = pause;
         self
     }
 
+    /// Where passwords are hashed and checked; the default runs on the calling task.
     pub fn with_passwords(mut self, worker: Arc<dyn PasswordWorker>) -> Self {
         self.passwords = worker;
         self
@@ -1860,15 +1860,10 @@ impl AccessService {
             self.count_limited(&format!("svc:{}", record.id), max, SERVICE_WINDOW)
                 .await?;
         }
-        if last_use_is_stale(record.last_used_at, now) {
+        let from = source.map(|ip| source_range::unmap(ip).to_string());
+        if last_use_is_stale(record.last_used_at, now) || record.last_used_from != from {
             self.store
-                .touch_service_credential(
-                    &id,
-                    now,
-                    source
-                        .map(|ip| source_range::unmap(ip).to_string())
-                        .as_deref(),
-                )
+                .touch_service_credential(&id, now, from.as_deref())
                 .await?;
         }
         Ok(Identity {

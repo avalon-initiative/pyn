@@ -4348,17 +4348,31 @@ pub async fn service_credential_restrictions_and_the_last_source_round_trip(stor
         .touch_service_credential(&id, at(30), Some("10.1.2.3"))
         .await
         .unwrap();
-    let soon = at(30) + Duration::seconds(59);
+    let used = async || {
+        let got = store.get_service_credential(&id).await.unwrap().unwrap();
+        (got.last_used_at, got.last_used_from)
+    };
+    let soon = |seconds: i64| at(30) + Duration::seconds(seconds);
     store
-        .touch_service_credential(&id, soon, None)
+        .touch_service_credential(&id, soon(10), Some("10.1.2.3"))
         .await
         .unwrap();
-    let got = store.get_service_credential(&id).await.unwrap().unwrap();
     assert_eq!(
-        (got.last_used_at, got.last_used_from.as_deref()),
-        (Some(at(30)), Some("10.1.2.3")),
-        "within the resolution"
+        used().await,
+        (Some(at(30)), Some("10.1.2.3".into())),
+        "same source within the resolution"
     );
+    for (seconds, from) in [(20, Some("10.9.9.9")), (30, None), (40, Some("10.1.2.3"))] {
+        store
+            .touch_service_credential(&id, soon(seconds), from)
+            .await
+            .unwrap();
+        assert_eq!(
+            used().await,
+            (Some(soon(seconds)), from.map(str::to_string)),
+            "a change of source"
+        );
+    }
     store
         .touch_service_credential(&id, at(31), None)
         .await
@@ -8053,6 +8067,110 @@ pub async fn sessions_are_listed_touched_coarsely_and_swept_when_idle(store: Acc
     assert!(store.get_session("old").await.unwrap().is_some());
 }
 
+/// A provider whose authorization URL is the flow's state, and that vouches for the subject sent as the code.
+struct EchoProvider;
+
+#[async_trait::async_trait]
+impl crate::OidcProvider for EchoProvider {
+    fn display_name(&self) -> &str {
+        "echo"
+    }
+
+    async fn authorization_url(
+        &self,
+        request: &crate::AuthorizationRequest<'_>,
+    ) -> crate::Result<String> {
+        Ok(request.state.to_string())
+    }
+
+    async fn exchange(
+        &self,
+        exchange: &crate::CodeExchange<'_>,
+    ) -> crate::Result<crate::ExternalClaims> {
+        Ok(crate::ExternalClaims {
+            issuer: "https://id.example".into(),
+            subject: exchange.code.to_string(),
+            email: None,
+            email_verified: false,
+            username_hint: None,
+        })
+    }
+}
+
+pub async fn a_pending_link_dies_with_the_credential_that_began_it(store: Access) {
+    use crate::{Credential, Identity};
+    store.ensure_user(&user("alice"), at(0)).await.unwrap();
+    let svc = AccessService::new(
+        store.clone(),
+        Arc::new(ManualClock::new(at(0))),
+        Arc::new(crate::MemoryLimitEvents::new()),
+    )
+    .with_oidc(Arc::new(EchoProvider));
+    let open = async |cookie: &str| {
+        store
+            .create_session(SessionRecord {
+                id_hash: crate::session::hash(cookie),
+                user: user("alice"),
+                csrf_token: "csrf".into(),
+                created_at: at(0),
+                expires_at: at(60),
+                last_used_at: at(0),
+            })
+            .await
+            .unwrap();
+    };
+    let web = Identity {
+        user: user("alice"),
+        credential: Credential::Session,
+    };
+    let mut sign_in = token("aaaaaaaaaaaa", "alice", 0);
+    sign_in.sign_in = true;
+    store.create_token(sign_in.clone()).await.unwrap();
+    let cli = Identity {
+        user: user("alice"),
+        credential: Credential::Token(sign_in.clone()),
+    };
+    let begin = async |who: &Identity, cookie: Option<&str>| {
+        svc.begin_oidc(crate::OidcStart {
+            link: Some(who),
+            cookie,
+            ..crate::OidcStart::default()
+        })
+        .await
+        .unwrap()
+    };
+    let finish = async |begun: crate::OidcBegin, subject: &str| {
+        svc.finish_oidc(crate::OidcFinish {
+            code: subject,
+            state: &begun.url,
+            binding: Some(&begun.binding),
+        })
+        .await
+    };
+    let linked = async || {
+        let all = store.list_external_identities(&user("alice")).await;
+        all.unwrap().len()
+    };
+
+    open("stolen").await;
+    open("owner").await;
+    let from_session = begin(&web, Some("stolen")).await;
+    let from_token = begin(&cli, None).await;
+    svc.end_all_sessions(&web).await.unwrap();
+    store.revoke_token(&sign_in.id, at(0)).await.unwrap();
+    for (begun, subject) in [(from_session, "intruder"), (from_token, "other")] {
+        let r = finish(begun, subject).await;
+        assert!(matches!(r, Err(PynError::ExternalSignInFailed(_))), "{r:?}");
+    }
+    assert_eq!(linked().await, 0);
+
+    open("owner").await;
+    let begun = begin(&web, Some("owner")).await;
+    finish(begun, "mine").await.unwrap();
+    assert_eq!(linked().await, 1);
+    assert!(svc.find_session("owner").await.unwrap().is_some());
+}
+
 pub async fn deleting_other_sessions_keeps_the_named_one(store: Access) {
     for name in ["alice", "bob"] {
         store.ensure_user(&user(name), at(0)).await.unwrap();
@@ -10969,6 +11087,7 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; unverified_accounts_with_no_live_verification_are_swept);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; deleting_an_accounts_sessions_leaves_others);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; deleting_other_sessions_keeps_the_named_one);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_pending_link_dies_with_the_credential_that_began_it);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; sessions_are_listed_touched_coarsely_and_swept_when_idle);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organizations_share_the_account_namespace_and_start_with_their_creator_as_owner);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; deleting_an_organization_removes_its_members_and_frees_the_name);

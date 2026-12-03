@@ -184,12 +184,39 @@ impl AccessService {
         match flow.link_user {
             Some(user) => {
                 let credential = flow.link_credential.as_deref();
+                if !self.link_credential_live(&user, credential).await? {
+                    return Err(failed(
+                        "the sign-in that started this link has ended; sign in and start again",
+                    ));
+                }
                 self.require_still_fresh(&user, credential).await?;
                 let keep = credential.and_then(|key| key.strip_prefix("session:"));
                 self.link_identity(user, claims, flow.return_to, keep).await
             }
             None => self.sign_in_external(claims, flow.return_to).await,
         }
+    }
+
+    /// Whether the session or sign-in token behind a link flow still works. Only the development identity has none.
+    async fn link_credential_live(&self, user: &UserId, key: Option<&str>) -> Result<bool> {
+        let now = self.clock.now();
+        Ok(match key.map(|k| k.split_once(':')) {
+            None => true,
+            Some(Some(("session", id_hash))) => self
+                .store
+                .get_session(id_hash)
+                .await?
+                .is_some_and(|s| &s.user == user && s.is_live(now)),
+            Some(Some(("token", id))) => {
+                let token = self.store.get_token(&TokenId(id.to_string())).await?;
+                token.is_some_and(|t| {
+                    &t.user == user
+                        && t.revoked_at.is_none()
+                        && t.expires_at.is_none_or(|end| end > now)
+                })
+            }
+            Some(_) => false,
+        })
     }
 
     fn trusted_email(claims: &ExternalClaims) -> Option<String> {
