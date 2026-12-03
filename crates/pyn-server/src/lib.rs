@@ -861,6 +861,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::RepoLimitReached { .. }
         | PynError::MemberLimitReached { .. }
         | PynError::OwnedOrgLimitReached { .. }
+        | PynError::InviteLimitReached { .. }
         | PynError::StorageLimitReached { .. }
         | PynError::ForkStorageLimitReached { .. }
         | PynError::ForkLimitReached { .. }

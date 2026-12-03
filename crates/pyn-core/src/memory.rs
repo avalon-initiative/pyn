@@ -4813,12 +4813,21 @@ impl AccessStore for MemoryAccessStore {
         Ok(self.state.locked().passwords.get(user).cloned())
     }
 
-    async fn create_invite(&self, invite: InviteRecord) -> Result<()> {
-        self.state
-            .locked()
+    async fn create_invite(&self, invite: InviteRecord, cap: Option<u64>) -> Result<bool> {
+        let mut st = self.state.locked();
+        let held = st
             .invites
-            .insert(invite.id.clone(), invite);
-        Ok(())
+            .values()
+            .filter(|i| i.created_by == invite.created_by)
+            .filter(|i| {
+                i.used_at.is_some() || (i.revoked_at.is_none() && i.expires_at > invite.created_at)
+            })
+            .count();
+        if cap.is_some_and(|cap| u64::try_from(held).unwrap_or(u64::MAX) >= cap) {
+            return Ok(false);
+        }
+        st.invites.insert(invite.id.clone(), invite);
+        Ok(true)
     }
 
     async fn get_invite(&self, id: &InviteId) -> Result<Option<InviteRecord>> {

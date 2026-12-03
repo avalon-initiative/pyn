@@ -911,6 +911,10 @@ impl Settings {
             org_member_add,
             org_invitation_ttl: invitation,
             default_limits,
+            max_invites_per_account: c.or(
+                "PYN_MAX_INVITES_PER_ACCOUNT",
+                optional_number("PYN_MAX_INVITES_PER_ACCOUNT"),
+            ),
             owned_orgs_cap_admins: flag("PYN_OWNED_ORGS_CAP_ADMINS"),
             external: ExternalPolicy {
                 create_accounts: flag("PYN_OIDC_CREATE_ACCOUNTS"),

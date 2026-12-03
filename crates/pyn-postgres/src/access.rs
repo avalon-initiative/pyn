@@ -1267,7 +1267,28 @@ impl AccessStore for PgMetadataStore {
         Ok(hash.flatten())
     }
 
-    async fn create_invite(&self, invite: InviteRecord) -> Result<()> {
+    async fn create_invite(&self, invite: InviteRecord, cap: Option<u64>) -> Result<bool> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        if let Some(cap) = cap {
+            // Serializes one creator's invitations, so two requests cannot both take the last place.
+            sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
+                .bind(invite.created_by.as_str())
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+            let held: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM invites WHERE created_by = $1
+                  AND (used_at IS NOT NULL OR (revoked_at IS NULL AND expires_at > $2))",
+            )
+            .bind(invite.created_by.as_str())
+            .bind(invite.created_at)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?;
+            if u64::try_from(held).unwrap_or(u64::MAX) >= cap {
+                return Ok(false);
+            }
+        }
         sqlx::query(
             "INSERT INTO invites (id, secret_hash, repo, role, created_by, created_at, expires_at, used_at, used_by, revoked_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
@@ -1282,10 +1303,11 @@ impl AccessStore for PgMetadataStore {
         .bind(invite.used_at)
         .bind(invite.used_by.as_ref().map(UserId::as_str))
         .bind(invite.revoked_at)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(db)?;
-        Ok(())
+        tx.commit().await.map_err(db)?;
+        Ok(true)
     }
 
     async fn get_invite(&self, id: &InviteId) -> Result<Option<InviteRecord>> {
