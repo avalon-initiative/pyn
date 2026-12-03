@@ -173,7 +173,8 @@ is off) the account waits as `pending_approval` until a server administrator app
 
 | What | Limit | Setting |
 | --- | --- | --- |
-| failed sign-ins per user name | 5 per 15 minutes | `PYN_RATE_SIGN_IN_ACCOUNT` |
+| failed sign-ins per user name and client address | 5 per 15 minutes | `PYN_RATE_SIGN_IN_ACCOUNT` |
+| sign-in attempts per user name, all addresses together | past 5 in 15 minutes each attempt is delayed 1, 2, 4, then 8 seconds; never refused | `PYN_RATE_SIGN_IN_ACCOUNT` |
 | failed sign-ins per client address | 30 per 15 minutes | `PYN_RATE_SIGN_IN_CLIENT` |
 | wrong current passwords in `PUT /v1/me/password`, per account | 5 per 15 minutes | `PYN_RATE_SIGN_IN_ACCOUNT` |
 | second-factor code attempts, per account | the fifth attempt on starts a delay of 30 seconds that doubles up to an hour | fixed, see [two-factor authentication](sign-in.md#two-factor-authentication) |

@@ -153,6 +153,12 @@ restoring a deletion (a pending account's own session and sign-in tokens are ful
 to every credential because a CI token may ask who it is, but a narrower one gets only the account name and id and the public profile
 view, never the owner's hidden fields, visibility settings or `has_password` ([profiles](../profiles.md)).
 
+A service that signs its own users in through `GET /v1/me` must check what they presented: `credential` is `{kind,
+full_scope}`, with `kind` one of `session`, `access_session`, `token` or `development` (a server with development auth).
+`full_scope` is true for a web session, a sign-in token and the development identity, and false for a fine-grained token
+and an access session. Require it before an account-level action; treat a response without `credential` (an older server)
+as not full scope.
+
 A fine-grained token may still read any public repository, but it learns nothing of the owner's standing outside its grant:
 the `role` on `GET /v1/repos/{owner}/{name}`, `GET /v1/explore/repos` and `GET /v1/users/{user}` is absent for a repository the
 token does not name (as for a stranger), the `role` on `GET /v1/orgs/{org}` is absent unless the credential is full-scope (the lookup itself still
@@ -318,7 +324,7 @@ for every request, after the secret itself.
 | Expiry | `expires_at` is an absolute RFC 3339 time that must be in the future; from that instant the credential is refused with `401 unauthenticated`. An expired credential stays in the listing with its `expires_at` (the CLI shows `expired`); it is not revoked and cannot be extended, so make a new one (rotation in place is tracked separately) |
 | Source restriction | `allowed_sources` lists addresses or CIDR blocks, IPv4 or IPv6, at most 64 (`10.0.0.0/8`, `192.0.2.7`, `2001:db8::/32`), stored in canonical form. A request from another address is refused with `401 unauthenticated`. A restricted credential is also refused when the server cannot tell the address, so it fails closed. Empty or omitted allows any address |
 | Rate limit | A credential may make `rate_limit_per_minute` requests a minute (a fixed window, like the other [rate limits](joining.md#protecting-open-registration)); the next gets `429 too_many_attempts` with `Retry-After`. Without its own value the server default applies, `PYN_RATE_SERVICE_CREDENTIAL` (default `0`: no limit). Requests refused for their source do not count, so a thief elsewhere cannot use up the real service's allowance |
-| Last use | The listing shows `last_used_at` and `last_used_from`, the address of the last accepted request (absent when the address is unknown) |
+| Last use | The listing shows `last_used_at` and `last_used_from`, the address of the last accepted request (absent when the address is unknown). A request from the same address is recorded at most once a minute, so `last_used_at` can be up to a minute behind; a change of address is recorded at once. A token's `last_used_at` can likewise be up to a minute behind |
 | Audit | A refused request of an identified credential (revoked, expired, from a disallowed source, a missing scope, or a route a service credential cannot reach) adds a `service_credential_refused` entry to the server audit log with actor `@service:<name>`, the reason and the address. It never contains the secret. A wrong or unknown secret identifies nobody and is not logged, and rate-limit refusals are not logged either, so a flood cannot fill the log |
 
 The address is the one used for every other rate limit: the connection's peer, or the `X-Forwarded-For` entry `PYN_TRUSTED_PROXIES` positions from the right (default 1, the last) when

@@ -4217,11 +4217,14 @@ pub async fn touching_a_token_records_last_use(store: Access) {
         .create_token(token("aaaaaaaaaaaa", "alice", 1))
         .await
         .unwrap();
+    let last_used = async || store.get_token(&id).await.unwrap().unwrap().last_used_at;
     store.touch_token(&id, at(30)).await.unwrap();
-    assert_eq!(
-        store.get_token(&id).await.unwrap().unwrap().last_used_at,
-        Some(at(30))
-    );
+    assert_eq!(last_used().await, Some(at(30)));
+    let soon = at(30) + Duration::seconds(59);
+    store.touch_token(&id, soon).await.unwrap();
+    assert_eq!(last_used().await, Some(at(30)), "within the resolution");
+    store.touch_token(&id, at(31)).await.unwrap();
+    assert_eq!(last_used().await, Some(at(31)));
 }
 
 fn service_credential(id: &str, name: &str, created: i64) -> ServiceCredentialRecord {
@@ -4345,6 +4348,31 @@ pub async fn service_credential_restrictions_and_the_last_source_round_trip(stor
         .touch_service_credential(&id, at(30), Some("10.1.2.3"))
         .await
         .unwrap();
+    let used = async || {
+        let got = store.get_service_credential(&id).await.unwrap().unwrap();
+        (got.last_used_at, got.last_used_from)
+    };
+    let soon = |seconds: i64| at(30) + Duration::seconds(seconds);
+    store
+        .touch_service_credential(&id, soon(10), Some("10.1.2.3"))
+        .await
+        .unwrap();
+    assert_eq!(
+        used().await,
+        (Some(at(30)), Some("10.1.2.3".into())),
+        "same source within the resolution"
+    );
+    for (seconds, from) in [(20, Some("10.9.9.9")), (30, None), (40, Some("10.1.2.3"))] {
+        store
+            .touch_service_credential(&id, soon(seconds), from)
+            .await
+            .unwrap();
+        assert_eq!(
+            used().await,
+            (Some(soon(seconds)), from.map(str::to_string)),
+            "a change of source"
+        );
+    }
     store
         .touch_service_credential(&id, at(31), None)
         .await
@@ -6980,6 +7008,7 @@ pub async fn sessions_are_found_deleted_and_swept_when_expired(store: Access) {
         csrf_token: format!("csrf-{hash}"),
         created_at: at(0),
         expires_at: at(expires),
+        last_used_at: at(0),
     };
     store.create_session(session("one", 10)).await.unwrap();
     store.create_session(session("two", 20)).await.unwrap();
@@ -7017,6 +7046,7 @@ pub async fn expiries_saturated_at_the_calendar_end_are_stored_and_still_live(st
         csrf_token: "csrf".into(),
         created_at: at(0),
         expires_at: end,
+        last_used_at: at(0),
     };
     store.create_session(session.clone()).await.unwrap();
     store.delete_expired_sessions(at(10)).await.unwrap();
@@ -7727,6 +7757,7 @@ pub async fn host_recovery_makes_an_administrator_and_ends_the_accounts_credenti
             csrf_token: "csrf".into(),
             created_at: at(0),
             expires_at: at(600),
+            last_used_at: at(0),
         })
         .await
         .unwrap();
@@ -7986,6 +8017,7 @@ pub async fn deleting_an_accounts_sessions_leaves_others(store: Access) {
                 csrf_token: "csrf".into(),
                 created_at: at(0),
                 expires_at: at(60),
+                last_used_at: at(0),
             })
             .await
             .unwrap();
@@ -7993,6 +8025,150 @@ pub async fn deleting_an_accounts_sessions_leaves_others(store: Access) {
     store.delete_sessions_of(&user("alice")).await.unwrap();
     assert!(store.get_session("s-alice").await.unwrap().is_none());
     assert!(store.get_session("s-bob").await.unwrap().is_some());
+}
+
+pub async fn sessions_are_listed_touched_coarsely_and_swept_when_idle(store: Access) {
+    for name in ["alice", "bob"] {
+        store.ensure_user(&user(name), at(0)).await.unwrap();
+    }
+    let month = at(0) + Duration::days(30);
+    for (id, name, created) in [("old", "alice", 0), ("new", "alice", 5), ("b", "bob", 0)] {
+        store
+            .create_session(SessionRecord {
+                id_hash: id.into(),
+                user: user(name),
+                csrf_token: "csrf".into(),
+                created_at: at(created),
+                expires_at: month,
+                last_used_at: at(created),
+            })
+            .await
+            .unwrap();
+    }
+    let listed = store.sessions_of(&user("alice")).await.unwrap();
+    let ids: Vec<_> = listed.iter().map(|s| s.id_hash.as_str()).collect();
+    assert_eq!(ids, ["new", "old"]);
+
+    let last_used = async || {
+        let got = store.get_session("old").await.unwrap().unwrap();
+        got.last_used_at
+    };
+    let soon = at(0) + Duration::seconds(59);
+    store.touch_session("old", soon).await.unwrap();
+    assert_eq!(last_used().await, at(0), "within the resolution");
+    store.touch_session("old", at(10)).await.unwrap();
+    assert_eq!(last_used().await, at(10));
+    store.touch_session("nope", at(10)).await.unwrap();
+
+    let idle = at(5) + crate::SESSION_IDLE;
+    store.delete_expired_sessions(idle).await.unwrap();
+    assert!(store.get_session("new").await.unwrap().is_none(), "idle");
+    assert!(store.get_session("b").await.unwrap().is_none(), "idle");
+    assert!(store.get_session("old").await.unwrap().is_some());
+}
+
+/// A provider whose authorization URL is the flow's state, and that vouches for the subject sent as the code.
+struct EchoProvider;
+
+#[async_trait::async_trait]
+impl crate::OidcProvider for EchoProvider {
+    fn display_name(&self) -> &str {
+        "echo"
+    }
+
+    async fn authorization_url(
+        &self,
+        request: &crate::AuthorizationRequest<'_>,
+    ) -> crate::Result<String> {
+        Ok(request.state.to_string())
+    }
+
+    async fn exchange(
+        &self,
+        exchange: &crate::CodeExchange<'_>,
+    ) -> crate::Result<crate::ExternalClaims> {
+        Ok(crate::ExternalClaims {
+            issuer: "https://id.example".into(),
+            subject: exchange.code.to_string(),
+            email: None,
+            email_verified: false,
+            username_hint: None,
+        })
+    }
+}
+
+pub async fn a_pending_link_dies_with_the_credential_that_began_it(store: Access) {
+    use crate::{Credential, Identity};
+    store.ensure_user(&user("alice"), at(0)).await.unwrap();
+    let svc = AccessService::new(
+        store.clone(),
+        Arc::new(ManualClock::new(at(0))),
+        Arc::new(crate::MemoryLimitEvents::new()),
+    )
+    .with_oidc(Arc::new(EchoProvider));
+    let open = async |cookie: &str| {
+        store
+            .create_session(SessionRecord {
+                id_hash: crate::session::hash(cookie),
+                user: user("alice"),
+                csrf_token: "csrf".into(),
+                created_at: at(0),
+                expires_at: at(60),
+                last_used_at: at(0),
+            })
+            .await
+            .unwrap();
+    };
+    let web = Identity {
+        user: user("alice"),
+        credential: Credential::Session,
+    };
+    let mut sign_in = token("aaaaaaaaaaaa", "alice", 0);
+    sign_in.sign_in = true;
+    store.create_token(sign_in.clone()).await.unwrap();
+    let cli = Identity {
+        user: user("alice"),
+        credential: Credential::Token(sign_in.clone()),
+    };
+    let begin = async |who: &Identity, cookie: Option<&str>| {
+        svc.begin_oidc(crate::OidcStart {
+            link: Some(who),
+            cookie,
+            ..crate::OidcStart::default()
+        })
+        .await
+        .unwrap()
+    };
+    let finish = async |begun: crate::OidcBegin, subject: &str| {
+        svc.finish_oidc(crate::OidcFinish {
+            code: subject,
+            state: &begun.url,
+            binding: Some(&begun.binding),
+        })
+        .await
+    };
+    let linked = async || {
+        let all = store.list_external_identities(&user("alice")).await;
+        all.unwrap().len()
+    };
+
+    open("stolen").await;
+    open("owner").await;
+    let from_session = begin(&web, Some("stolen")).await;
+    let from_token = begin(&cli, None).await;
+    svc.end_all_sessions(&web).await.unwrap();
+    store.revoke_token(&sign_in.id, at(0)).await.unwrap();
+    for (begun, subject) in [(from_session, "intruder"), (from_token, "other")] {
+        let r = finish(begun, subject).await;
+        assert!(matches!(r, Err(PynError::ExternalSignInFailed(_))), "{r:?}");
+    }
+    assert_eq!(linked().await, 0);
+
+    open("owner").await;
+    let begun = begin(&web, Some("owner")).await;
+    finish(begun, "mine").await.unwrap();
+    assert_eq!(linked().await, 1);
+    assert!(svc.find_session("owner").await.unwrap().is_some());
 }
 
 pub async fn deleting_other_sessions_keeps_the_named_one(store: Access) {
@@ -8007,6 +8183,7 @@ pub async fn deleting_other_sessions_keeps_the_named_one(store: Access) {
                 csrf_token: "csrf".into(),
                 created_at: at(0),
                 expires_at: at(60),
+                last_used_at: at(0),
             })
             .await
             .unwrap();
@@ -8150,6 +8327,48 @@ pub async fn parallel_sign_ins_verify_at_most_the_limit(store: RateLimits) {
     assert!(matches!(err, PynError::TooManyAttempts { .. }), "{err}");
 }
 
+#[derive(Default)]
+struct RecordedPauses(Mutex<Vec<u64>>);
+
+#[async_trait::async_trait]
+impl crate::Pause for RecordedPauses {
+    async fn pause(&self, time: std::time::Duration) {
+        self.0.lock().unwrap().push(time.as_secs());
+    }
+}
+
+pub async fn guessing_delays_a_name_but_locks_out_only_the_guessing_client(store: RateLimits) {
+    let pauses = Arc::new(RecordedPauses::default());
+    let svc = limited_world(store).await.0.with_pause(pauses.clone());
+    let guess = |client: String| {
+        let svc = &svc;
+        async move {
+            svc.login("alice", "wrong password", Some(&client))
+                .await
+                .unwrap_err()
+        }
+    };
+    for _ in 0..5 {
+        let err = guess("203.0.113.9".into()).await;
+        assert!(matches!(err, PynError::Unauthenticated(_)), "{err}");
+    }
+    let err = guess("203.0.113.9".into()).await;
+    assert!(matches!(err, PynError::TooManyAttempts { .. }), "{err}");
+    assert!(pauses.0.lock().unwrap().is_empty(), "free attempts");
+    for i in 0..20 {
+        let err = guess(format!("198.51.100.{i}")).await;
+        assert!(matches!(err, PynError::Unauthenticated(_)), "{err}");
+    }
+    assert_eq!(pauses.0.lock().unwrap()[..5], [1, 2, 4, 8, 8]);
+    for _ in 0..2 {
+        svc.login("alice", "correct horse battery", Some("192.0.2.1"))
+            .await
+            .unwrap();
+    }
+    let seen = pauses.0.lock().unwrap().clone();
+    assert_eq!(seen[seen.len() - 2..], [8, 8], "a success keeps the delay");
+}
+
 pub async fn oversized_user_names_get_fixed_size_limit_keys(store: RateLimits) {
     let (svc, _) = limited_world(store).await;
     let long = "A".repeat(10_000);
@@ -8161,7 +8380,11 @@ pub async fn oversized_user_names_get_fixed_size_limit_keys(store: RateLimits) {
         assert!(matches!(err, PynError::Unauthenticated(_)), "{err}");
     }
     let err = svc
-        .login(&long.to_lowercase(), "wrong password", None)
+        .login(
+            &long.to_lowercase(),
+            "wrong password",
+            Some(&"c".repeat(10_000)),
+        )
         .await
         .unwrap_err();
     assert!(matches!(err, PynError::TooManyAttempts { .. }), "{err}");
@@ -9868,7 +10091,7 @@ pub async fn account_routes_need_a_full_scope_credential(store: Access) {
                 .await
                 .err(),
             access.external_identities(who).await.err(),
-            access.unlink_external_identity(who, "x").await.err(),
+            access.unlink_external_identity(who, None, "x").await.err(),
         ];
         for err in refused {
             assert!(
@@ -10864,6 +11087,8 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; unverified_accounts_with_no_live_verification_are_swept);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; deleting_an_accounts_sessions_leaves_others);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; deleting_other_sessions_keeps_the_named_one);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_pending_link_dies_with_the_credential_that_began_it);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; sessions_are_listed_touched_coarsely_and_swept_when_idle);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organizations_share_the_account_namespace_and_start_with_their_creator_as_owner);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; deleting_an_organization_removes_its_members_and_frees_the_name);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; the_deleting_mark_is_set_once_cleared_and_taken_over_when_stale);
@@ -11385,6 +11610,7 @@ macro_rules! rate_limit_contract_tests {
         $crate::rate_limit_contract_tests!(@one $factory; [$(#[$attr])*]; racing_hits_are_all_counted);
         $crate::rate_limit_contract_tests!(@one $factory; [$(#[$attr])*]; refund_takes_one_event_back);
         $crate::rate_limit_contract_tests!(@one $factory; [$(#[$attr])*]; parallel_sign_ins_verify_at_most_the_limit);
+        $crate::rate_limit_contract_tests!(@one $factory; [$(#[$attr])*]; guessing_delays_a_name_but_locks_out_only_the_guessing_client);
         $crate::rate_limit_contract_tests!(@one $factory; [$(#[$attr])*]; oversized_user_names_get_fixed_size_limit_keys);
         $crate::rate_limit_contract_tests!(@one $factory; [$(#[$attr])*]; wrong_current_passwords_are_limited_per_account);
     };

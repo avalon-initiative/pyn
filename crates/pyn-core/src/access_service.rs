@@ -12,9 +12,9 @@ use crate::access::{
     InviteRecord, NewAccount, ORG_DELETE_MARK_SECONDS, OrgCreation, OrgInvitation, OrgMemberAdd,
     OrgRole, Permission, Principal, RegistrationMode, RepoAccess, Role, RoleDefinitions,
     RoleSource, ServerInvitation, ServerSettings, ServiceCredentialRecord, ServiceScope,
-    SessionRecord, SignupStage, SshKeyRecord, TeamRecord, TokenId, TokenRecord, TokenResource,
-    VerificationRecord, account, grant_delta, invite, server_invite, service_credential, session,
-    ssh, token, verification,
+    SessionRecord, SessionView, SignupStage, SshKeyRecord, TeamRecord, TokenId, TokenRecord,
+    TokenResource, VerificationRecord, account, grant_delta, invite, last_use_is_stale,
+    server_invite, service_credential, session, ssh, token, verification,
 };
 use crate::access_session::{
     AccessSessionEnd, AccessSessionReach, AccessSessionReason, AccessSessionRecord,
@@ -47,7 +47,7 @@ use crate::preferences::{Preferences, PreferencesUpdate};
 use crate::profile::{
     Avatar, OrgProfile, OrgProfileFields, OwnerProfile, Profile, ProfileFields, ProfileVisibility,
 };
-use crate::ratelimit::RateLimitStore;
+use crate::ratelimit::{NoPause, Pause, RateLimitStore, sign_in_delay};
 use crate::repo_policy::{
     CreationEffect, CreationRule, CreationScope, CreationSubject, MemberCreation, RepoPolicy,
 };
@@ -661,8 +661,14 @@ pub trait AccessStore: Send + Sync {
     /// Removes the session; false if there is none.
     async fn delete_session(&self, id_hash: &str) -> Result<bool>;
 
-    /// Removes every session that expired at or before `now`.
+    /// Removes sessions past their lifetime or idle for `SESSION_IDLE`.
     async fn delete_expired_sessions(&self, now: DateTime<Utc>) -> Result<()>;
+
+    /// The account's stored sessions, newest first.
+    async fn sessions_of(&self, user: &UserId) -> Result<Vec<SessionRecord>>;
+
+    /// Records a use, unless the stored one is within `LAST_USED_RESOLUTION`.
+    async fn touch_session(&self, id_hash: &str, now: DateTime<Utc>) -> Result<()>;
 
     async fn create_token(&self, token: TokenRecord) -> Result<()>;
 
@@ -1199,7 +1205,8 @@ pub trait AccessStore: Send + Sync {
 /// How many events one key may cause in a window before further ones are refused.
 #[derive(Debug, Clone)]
 pub struct RateLimits {
-    /// Failed sign-ins per user name, existing or not, in 15 minutes.
+    /// Failed sign-ins per user name, existing or not, from one client address in 15 minutes; past this many across all
+    /// addresses, every attempt on the name is delayed instead.
     pub sign_in_per_account: u32,
     /// Failed sign-ins per client address in 15 minutes.
     pub sign_in_per_client: u32,
@@ -1443,6 +1450,7 @@ pub struct AccessService {
     limits: Arc<dyn RateLimitStore>,
     email: Arc<dyn EmailSender>,
     passwords: Arc<dyn PasswordWorker>,
+    pause: Arc<dyn Pause>,
     registry: Option<Arc<dyn MetadataStore>>,
     oidc: Option<Arc<dyn OidcProvider>>,
     setup: setup::SetupState,
@@ -1579,6 +1587,7 @@ impl AccessService {
             limits: Arc::new(MemoryRateLimitStore::new()),
             email: Arc::new(NullEmailSender),
             passwords: Arc::new(InlinePasswords),
+            pause: Arc::new(NoPause),
             registry: None,
             oidc: None,
             setup: setup::SetupState::default(),
@@ -1602,6 +1611,12 @@ impl AccessService {
 
     pub fn with_email(mut self, sender: Arc<dyn EmailSender>) -> Self {
         self.email = sender;
+        self
+    }
+
+    /// How a delayed sign-in waits; the default does not.
+    pub fn with_pause(mut self, pause: Arc<dyn Pause>) -> Self {
+        self.pause = pause;
         self
     }
 
@@ -1800,7 +1815,9 @@ impl AccessService {
         } else {
             self.require_active(&record.user).await?;
         }
-        self.store.touch_token(&id, now).await?;
+        if last_use_is_stale(record.last_used_at, now) {
+            self.store.touch_token(&id, now).await?;
+        }
         Ok(Identity {
             user: record.user.clone(),
             credential: Credential::Token(record),
@@ -1843,15 +1860,12 @@ impl AccessService {
             self.count_limited(&format!("svc:{}", record.id), max, SERVICE_WINDOW)
                 .await?;
         }
-        self.store
-            .touch_service_credential(
-                &id,
-                now,
-                source
-                    .map(|ip| source_range::unmap(ip).to_string())
-                    .as_deref(),
-            )
-            .await?;
+        let from = source.map(|ip| source_range::unmap(ip).to_string());
+        if last_use_is_stale(record.last_used_at, now) || record.last_used_from != from {
+            self.store
+                .touch_service_credential(&id, now, from.as_deref())
+                .await?;
+        }
         Ok(Identity {
             user: record.actor(),
             credential: Credential::Service(record),
@@ -2684,8 +2698,8 @@ impl AccessService {
         self.store.delete_expired_challenges(now).await
     }
 
-    /// Checks a password. Attempts are counted before the check and a success gives its count back, so
-    /// attempts past the limit are refused unverified. The window is fixed: refused attempts do not extend it.
+    /// Checks a password. Attempts are counted first: refused unverified past the limit for one name from one client,
+    /// only delayed for a name guessed at from many.
     async fn verify_sign_in(
         &self,
         username: &str,
@@ -2693,18 +2707,28 @@ impl AccessService {
         client: Option<&str>,
     ) -> Result<UserId> {
         let limits = &self.config.limits;
-        let account_key = format!(
-            "sign-in:account:{}",
-            bounded_key(&account::normalize_name(username))
-        );
-        let client_key = client.map(|c| format!("sign-in:client:{}", bounded_key(c)));
-        // Client first: a refused client creates no per-account row.
+        let name = bounded_key(&account::normalize_name(username));
+        let client = client.map(bounded_key);
+        let account_key = format!("sign-in:account:{name}");
+        // Client first, so the name leads nowhere: no address holds a `|`.
+        let pair_key = format!("sign-in:pair:{}|{name}", client.as_deref().unwrap_or("-"));
+        let client_key = client.map(|c| format!("sign-in:client:{c}"));
+        // A refused client creates no per-name row, and a refused attempt adds nothing to the name's delay.
         if let Some(key) = &client_key {
             self.count_limited(key, limits.sign_in_per_client, SIGN_IN_WINDOW)
                 .await?;
         }
-        self.count_limited(&account_key, limits.sign_in_per_account, SIGN_IN_WINDOW)
+        self.count_limited(&pair_key, limits.sign_in_per_account, SIGN_IN_WINDOW)
             .await?;
+        let attempts = self
+            .limits
+            .hit(&account_key, SIGN_IN_WINDOW, self.clock.now())
+            .await?
+            .count;
+        let delay = sign_in_delay(attempts, limits.sign_in_per_account);
+        if !delay.is_zero() {
+            self.pause.pause(delay).await;
+        }
 
         let user = UserId::new(account::normalize_name(username));
         let verified = match self.store.password_hash(&user).await? {
@@ -2721,7 +2745,8 @@ impl AccessService {
                 "wrong user name or password".into(),
             ));
         }
-        self.limits.reset(&account_key).await?;
+        self.limits.reset(&pair_key).await?;
+        self.limits.refund(&account_key, self.clock.now()).await?;
         if let Some(key) = &client_key {
             self.limits.refund(key, self.clock.now()).await?;
         }
@@ -2782,17 +2807,18 @@ impl AccessService {
             csrf_token,
             created_at: now,
             expires_at: clock::saturating_add(now, self.session_lifetime(remember)),
+            last_used_at: now,
         };
         self.store.create_session(record.clone()).await?;
         Ok((record, cookie))
     }
 
-    /// The session behind a cookie value, if it exists and has not expired.
+    /// The session behind a cookie value, if it exists and is neither expired nor idle. Not a use of it.
     pub async fn find_session(&self, cookie: &str) -> Result<Option<SessionRecord>> {
         let Some(record) = self.store.get_session(&session::hash(cookie)).await? else {
             return Ok(None);
         };
-        Ok((record.expires_at > self.clock.now()).then_some(record))
+        Ok(record.is_live(self.clock.now()).then_some(record))
     }
 
     /// Resolves a session cookie to its account; roles are read per repository on each request, so a change applies at once.
@@ -2822,6 +2848,10 @@ impl AccessService {
         } else {
             self.require_active(&record.user).await?;
         }
+        let now = self.clock.now();
+        if last_use_is_stale(Some(record.last_used_at), now) {
+            self.store.touch_session(&record.id_hash, now).await?;
+        }
         let who = Identity {
             user: record.user.clone(),
             credential: Credential::Session,
@@ -2835,7 +2865,85 @@ impl AccessService {
         Ok(())
     }
 
-    /// A session's fixed lifetime; it is never extended while in use.
+    /// The actor's live web sessions, newest first; `cookie` marks the one asking.
+    pub async fn list_sessions(
+        &self,
+        actor: &Identity,
+        cookie: Option<&str>,
+    ) -> Result<Vec<SessionView>> {
+        actor.require_full_scope()?;
+        let now = self.clock.now();
+        let current = Self::own_session(actor, cookie);
+        Ok(self
+            .store
+            .sessions_of(&actor.user)
+            .await?
+            .into_iter()
+            .filter(|s| s.is_live(now))
+            .map(|s| SessionView {
+                id: s.id().to_string(),
+                current: current.as_deref() == Some(&s.id_hash),
+                created_at: s.created_at,
+                last_used_at: s.last_used_at,
+                expires_at: s.expires_at,
+            })
+            .collect())
+    }
+
+    /// Ends one of the actor's sessions; true when it was the one asking.
+    pub async fn end_own_session(
+        &self,
+        actor: &Identity,
+        cookie: Option<&str>,
+        id: &str,
+    ) -> Result<bool> {
+        actor.require_full_scope()?;
+        let missing = || PynError::SessionNotFound(id.to_string());
+        let session = self
+            .store
+            .sessions_of(&actor.user)
+            .await?
+            .into_iter()
+            .find(|s| s.id() == id)
+            .ok_or_else(missing)?;
+        if !self.store.delete_session(&session.id_hash).await? {
+            return Err(missing());
+        }
+        Ok(Self::own_session(actor, cookie).as_deref() == Some(&session.id_hash))
+    }
+
+    /// Ends every web session of the actor, the one asking included.
+    pub async fn end_all_sessions(&self, actor: &Identity) -> Result<()> {
+        actor.require_full_scope()?;
+        self.store.delete_sessions_of(&actor.user).await
+    }
+
+    /// The hash of the web session the actor is calling with, if it is one.
+    fn own_session(actor: &Identity, cookie: Option<&str>) -> Option<String> {
+        matches!(actor.credential, Credential::Session)
+            .then(|| cookie.map(session::hash))
+            .flatten()
+    }
+
+    /// After a change to how the account signs in: ends its sessions, keeping the one that made the change.
+    pub(super) async fn end_other_sessions(&self, user: &UserId, keep: Option<&str>) -> Result<()> {
+        match keep {
+            Some(id_hash) => self.store.delete_other_sessions(user, id_hash).await,
+            None => self.store.delete_sessions_of(user).await,
+        }
+    }
+
+    /// `end_other_sessions` for the caller's own account.
+    pub(super) async fn end_sessions_but_callers(
+        &self,
+        actor: &Identity,
+        cookie: Option<&str>,
+    ) -> Result<()> {
+        let keep = Self::own_session(actor, cookie);
+        self.end_other_sessions(&actor.user, keep.as_deref()).await
+    }
+
+    /// A session's longest lifetime; use never extends it, and `SESSION_IDLE` without use ends it sooner.
     pub fn session_lifetime(&self, remember: bool) -> Duration {
         let days = if remember {
             self.config

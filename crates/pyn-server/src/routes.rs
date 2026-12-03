@@ -551,6 +551,17 @@ fn table() -> Vec<Entry> {
             Reach::FullScope,
             oidc_api::unlink_identity,
         ),
+        get("/v1/me/sessions", Reach::FullScope, session_api::list_mine),
+        delete(
+            "/v1/me/sessions",
+            Reach::FullScope,
+            session_api::end_all_mine,
+        ),
+        delete(
+            "/v1/me/sessions/{id}",
+            Reach::FullScope,
+            session_api::end_mine,
+        ),
         put(
             "/v1/me/password",
             Reach::FullScope,

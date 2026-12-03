@@ -7,8 +7,8 @@ use crate::json::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use pyn_core::{
-    GrantLevel, NewToken, Permission, PynError, Registration, RepoAccess, RepoId, SignUp,
-    SshKeyRecord, TokenExpiry, TokenId, TokenRecord, TokenResource, UserId,
+    Credential, GrantLevel, Identity, NewToken, Permission, PynError, Registration, RepoAccess,
+    RepoId, SignUp, SshKeyRecord, TokenExpiry, TokenId, TokenRecord, TokenResource, UserId,
 };
 use pyn_proto as api;
 use serde::Deserialize;
@@ -87,7 +87,23 @@ pub(crate) async fn me(
             false => None,
         },
         commit_email: s.access.commit_address(&who.user).await?,
+        credential: calling_credential(&who),
     }))
+}
+
+fn calling_credential(who: &Identity) -> Option<api::CallingCredential> {
+    let kind = match who.credential {
+        Credential::Session => api::CredentialKind::Session,
+        Credential::AccessSession(_) => api::CredentialKind::AccessSession,
+        Credential::Token(_) => api::CredentialKind::Token,
+        Credential::Unrestricted => api::CredentialKind::Development,
+        // Refused by the route's extractor.
+        Credential::Service(_) => return None,
+    };
+    Some(api::CallingCredential {
+        kind,
+        full_scope: who.is_full_scope(),
+    })
 }
 
 #[utoipa::path(post, path = "/v1/tokens", request_body = api::CreateTokenRequest, responses(

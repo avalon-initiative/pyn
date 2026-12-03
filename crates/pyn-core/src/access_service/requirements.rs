@@ -147,6 +147,9 @@ impl AccessService {
             ));
         }
         let removed = self.store.clear_two_factor(user).await?;
+        if removed > 0 {
+            self.store.delete_sessions_of(user).await?;
+        }
         let now = self.clock.now();
         self.store
             .add_notice(NoticeRecord {
