@@ -15720,7 +15720,17 @@
         "responses": {
           "204": {},
           "403": {
-            "description": "needs manage_roles",
+            "description": "needs manage_roles and, unless exempt from the rank check, every permission the role holds or gains",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "role_changed: the role changed while the edit was checked",
             "content": {
               "application/json": {
                 "schema": {
