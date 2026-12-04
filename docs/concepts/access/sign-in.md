@@ -35,14 +35,32 @@ The account pages (SSH keys, personal access tokens, password, [profile](../prof
 
 Failed sign-ins are throttled by client address: five wrong passwords for a user name (which need not exist) from one
 address stop that address trying that name for 15 minutes, and 30 failures from one address stop it for the same time,
-whatever names it tries. A name is never locked for other addresses. Past five attempts on one name in 15 minutes, counted
-across all addresses, each further attempt on it, a right password included, is delayed before it is checked: 1 second,
+whatever names it tries. A [known device](#known-devices) is not affected by other devices. Past five attempts on one name in 15 minutes from unfamiliar devices, counted
+across all addresses, each further such attempt on it, a right password included, is delayed before it is checked: 1 second,
 then 2, 4 and at most 8. Every attempt is counted before the password is checked (the address first, so a refused address creates no per-name counter), so attempts past a limit are refused without any password work,
 even when they arrive together. A success clears the count for that name and address and gives its own attempt back to the
 other two counts. The window is fixed: attempts made while refused do not extend it. User names and addresses longer than 64 characters are keyed by their
 SHA-256 digest. The error never says whether the name or the password was wrong, and
 a user name that does not exist costs the same work as one that does. Only a right password learns that the account cannot
 sign in yet (`email_not_verified`, `approval_pending`, `account_disabled`, all 403). `pyn password` changes your own password and ends your other web sessions (the one making the change stays signed in) and the sign-in tokens that `pyn login` issued, including the one the CLI itself was using: the CLI then says so, forgets the saved sign-in and tells you to run `pyn login` again; tokens you created and SSH keys keep working. An operator's password reset ends all sessions and sign-in tokens too. The current password is always required when the account has one, and wrong guesses are limited like sign-in: five per account in 15 minutes (`PYN_RATE_SIGN_IN_ACCOUNT`), counted before the check, cleared by a right password, then `429 too_many_attempts`; an account with no password yet (created through an external provider) can set its first only from a signed-in web session.
+
+### Known devices
+
+Guessing spread over many addresses has a ceiling: all devices that have not signed in to an account share a cap of 20
+failed password sign-ins per 15 minutes on that name (`PYN_RATE_SIGN_IN_UNFAMILIAR`, `0` turns it off). Past it, a
+password sign-in from such a device is refused with `429 too_many_attempts`, a right password included. So during an
+attack, signing in with a password from a new device can be refused; use a device that signed in before, a passkey or
+the external provider.
+
+A successful sign-in leaves a device proof that lasts 90 days and is renewed by every later one. The web keeps it in an
+HttpOnly cookie, one per account; `pyn login` receives it as `device_proof`, keeps it with its saved credentials (a
+sign-out keeps it) and sends it with the next sign-in. A proof belongs to one account name and stops working when the
+password changes, by the owner, an operator or host recovery, or when the account is renamed. The device that changes
+its own password gets a new one: `PUT /v1/me/password` sets the cookie, which `pyn password` and the one-time password
+step of `pyn login` keep too. See [recovery](../../deployment/recovery.md#signing-in-during-a-password-guessing-attack)
+for an administrator locked out by an attack. A known device is outside
+the cap and the delay; the per-address limits still apply, and each proof has its own limit of five wrong passwords per
+15 minutes across addresses. Passkey and provider sign-ins are never capped.
 
 A server can also sign people in through an external OpenID Connect provider, and turn password sign-in off (server
 administrators keep it); see [signing in with an external provider](../external-sign-in.md).

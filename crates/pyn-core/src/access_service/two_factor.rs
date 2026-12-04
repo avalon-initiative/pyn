@@ -176,7 +176,24 @@ impl AccessService {
         code: Option<&str>,
         client: Option<&str>,
     ) -> Result<(TokenRecord, String)> {
-        let user = self.verify_sign_in(username, password, client).await?;
+        let (record, token, _) = self
+            .login_from(username, password, code, client, None)
+            .await?;
+        Ok((record, token))
+    }
+
+    /// Like `login_with`, with the proof the device holds; also returns its next proof.
+    pub async fn login_from(
+        &self,
+        username: &str,
+        password: &str,
+        code: Option<&str>,
+        client: Option<&str>,
+        device: Option<&str>,
+    ) -> Result<(TokenRecord, String, Option<String>)> {
+        let (user, hash) = self
+            .verify_sign_in(username, password, client, device)
+            .await?;
         let passed = self.sign_in_second_factor(&user, code).await?;
         let (record, token) = self.issue_sign_in_token(&user).await?;
         if passed {
@@ -186,7 +203,8 @@ impl AccessService {
                 .mark_fresh(&format!("token:{}", record.id), &user, until, now)
                 .await?;
         }
-        Ok((record, token))
+        let proof = self.device_proof_for(&user, &hash);
+        Ok((record, token, proof))
     }
 
     /// Like `start_session`, with the second factor's code and whether to stay signed in for longer.
@@ -198,7 +216,25 @@ impl AccessService {
         remember: bool,
         client: Option<&str>,
     ) -> Result<(SessionRecord, String)> {
-        let user = self.verify_sign_in(username, password, client).await?;
+        let (record, cookie, _) = self
+            .start_session_from(username, password, code, remember, client, None)
+            .await?;
+        Ok((record, cookie))
+    }
+
+    /// Like `start_session_with`, with the proof the device holds; also returns its next proof.
+    pub async fn start_session_from(
+        &self,
+        username: &str,
+        password: &str,
+        code: Option<&str>,
+        remember: bool,
+        client: Option<&str>,
+        device: Option<&str>,
+    ) -> Result<(SessionRecord, String, Option<String>)> {
+        let (user, hash) = self
+            .verify_sign_in(username, password, client, device)
+            .await?;
         let passed = self.sign_in_second_factor(&user, code).await?;
         let (record, cookie) = self.open_session(user.clone(), remember).await?;
         if passed {
@@ -208,7 +244,8 @@ impl AccessService {
                 .mark_fresh(&format!("session:{}", record.id_hash), &user, until, now)
                 .await?;
         }
-        Ok((record, cookie))
+        let proof = self.device_proof_for(&user, &hash);
+        Ok((record, cookie, proof))
     }
 
     pub async fn two_factor_status(&self, actor: &Identity) -> Result<TwoFactorStatus> {

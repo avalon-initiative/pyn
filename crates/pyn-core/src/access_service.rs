@@ -34,6 +34,7 @@ use crate::deletion::{
     NameReservation, PurgeBlockers,
 };
 use crate::deletion::{QueuedRemoval, Removal};
+use crate::device_proof;
 use crate::email::{EmailMessage, EmailSender, MailerKind, NullEmailSender, welcome_message};
 use crate::error::{PynError, Result};
 use crate::limit_events::{DomainEvent, LimitsEvent};
@@ -1235,6 +1236,9 @@ pub struct RateLimits {
     pub sign_in_per_account: u32,
     /// Failed sign-ins per client address in 15 minutes.
     pub sign_in_per_client: u32,
+    /// Failed sign-ins per user name in 15 minutes from devices that have not signed in to it, across all
+    /// addresses; `0` means no cap.
+    pub sign_in_unfamiliar: u32,
     /// Sign-up attempts per client address in an hour.
     pub register_per_client: u32,
     /// Verification emails per recipient address in an hour.
@@ -1252,6 +1256,7 @@ impl Default for RateLimits {
         Self {
             sign_in_per_account: 5,
             sign_in_per_client: 30,
+            sign_in_unfamiliar: 20,
             register_per_client: 10,
             mail_per_email: 3,
             people_per_client: 60,
@@ -2763,14 +2768,15 @@ impl AccessService {
         self.store.delete_expired_challenges(now).await
     }
 
-    /// Checks a password. Attempts are counted first: refused unverified past the limit for one name from one client,
-    /// only delayed for a name guessed at from many.
+    /// Checks a password. Attempts are counted first and refused unverified past a limit. A `device` proof for the
+    /// account stands outside the delay and the cap that all other devices share.
     async fn verify_sign_in(
         &self,
         username: &str,
         password: &str,
         client: Option<&str>,
-    ) -> Result<UserId> {
+        device: Option<&str>,
+    ) -> Result<(UserId, String)> {
         let limits = &self.config.limits;
         let name = bounded_key(&account::normalize_name(username));
         let client = client.map(bounded_key);
@@ -2785,39 +2791,70 @@ impl AccessService {
         }
         self.count_limited(&pair_key, limits.sign_in_per_account, SIGN_IN_WINDOW)
             .await?;
-        let attempts = self
-            .limits
-            .hit(&account_key, SIGN_IN_WINDOW, self.clock.now())
-            .await?
-            .count;
-        let delay = sign_in_delay(attempts, limits.sign_in_per_account);
-        if !delay.is_zero() {
-            self.pause.pause(delay).await;
+        let user = UserId::new(account::normalize_name(username));
+        let stored = self.store.password_hash(&user).await?;
+        let known = match (&stored, device) {
+            (Some(hash), Some(proof)) => device_proof::verify(hash, &user, proof, self.clock.now()),
+            _ => None,
+        };
+        // A known device is counted by its proof, so a copied one is no way round the limits.
+        let unfamiliar_key = format!("sign-in:unfamiliar:{name}");
+        let device_key = known.map(|nonce| format!("sign-in:device:{}", bounded_key(nonce)));
+        if let Some(key) = &device_key {
+            self.count_limited(key, limits.sign_in_per_account, SIGN_IN_WINDOW)
+                .await?;
+        } else {
+            if limits.sign_in_unfamiliar > 0 {
+                self.count_limited(&unfamiliar_key, limits.sign_in_unfamiliar, SIGN_IN_WINDOW)
+                    .await?;
+            }
+            let attempts = self
+                .limits
+                .hit(&account_key, SIGN_IN_WINDOW, self.clock.now())
+                .await?
+                .count;
+            let delay = sign_in_delay(attempts, limits.sign_in_per_account);
+            if !delay.is_zero() {
+                self.pause.pause(delay).await;
+            }
         }
 
-        let user = UserId::new(account::normalize_name(username));
-        let verified = match self.store.password_hash(&user).await? {
-            Some(hash) => self.passwords.verify(password, &hash).await?,
+        // Read again: the password may have changed during the delay.
+        let current = self.store.password_hash(&user).await?;
+        let verified = match current {
+            Some(hash) => self
+                .passwords
+                .verify(password, &hash)
+                .await?
+                .then_some(hash),
             None => {
                 self.passwords
                     .verify(password, &self.dummy_hash().await)
                     .await?;
-                false
+                None
             }
         };
-        if !verified {
+        let Some(verified) = verified else {
             return Err(PynError::Unauthenticated(
                 "wrong user name or password".into(),
             ));
-        }
+        };
         self.limits.reset(&pair_key).await?;
-        self.limits.refund(&account_key, self.clock.now()).await?;
+        match &device_key {
+            Some(key) => self.limits.reset(key).await?,
+            None => {
+                self.limits.refund(&account_key, self.clock.now()).await?;
+                self.limits
+                    .refund(&unfamiliar_key, self.clock.now())
+                    .await?;
+            }
+        }
         if let Some(key) = &client_key {
             self.limits.refund(key, self.clock.now()).await?;
         }
         self.require_may_sign_in(&user).await?;
         self.require_password_sign_in(&user).await?;
-        Ok(user)
+        Ok((user, verified))
     }
 
     /// Checks a password and returns a token for every repository the user can reach, capped by their roles at
@@ -2860,6 +2897,26 @@ impl AccessService {
     ) -> Result<(SessionRecord, String)> {
         self.start_session_with(username, password, None, false, client)
             .await
+    }
+
+    /// A fresh proof for a device that signed in to `user` without a password; none for an account that has
+    /// none. A failure only leaves the device unfamiliar, so it is logged.
+    pub async fn device_proof(&self, user: &UserId) -> Option<String> {
+        match self.store.password_hash(user).await {
+            Ok(hash) => self.device_proof_for(user, &hash?),
+            Err(error) => {
+                tracing::warn!(%error, "could not issue a device proof");
+                None
+            }
+        }
+    }
+
+    /// The proof tied to `hash`, the password the device has just shown or set.
+    pub(super) fn device_proof_for(&self, user: &UserId, hash: &str) -> Option<String> {
+        device_proof::issue(hash, user, self.clock.now()).unwrap_or_else(|error| {
+            tracing::warn!(%error, "could not issue a device proof");
+            None
+        })
     }
 
     async fn open_session(&self, user: UserId, remember: bool) -> Result<(SessionRecord, String)> {
@@ -3558,14 +3615,14 @@ impl AccessService {
     }
 
     /// Changes the actor's own password, ends their other sessions (keeping `keep_session`, a cookie) and
-    /// their sign-in tokens. An existing password must be given; with none yet, only a web session may set one.
+    /// their sign-in tokens. Returns a new device proof. An existing password must be given; with none yet, only a web session may set one.
     pub async fn change_password(
         &self,
         actor: &Identity,
         current: Option<&str>,
         new: &str,
         keep_session: Option<&str>,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         actor.require_full_scope()?;
         account::validate_password(new)?;
         if let Some(hash) = self.store.password_hash(&actor.user).await? {
@@ -3587,10 +3644,12 @@ impl AccessService {
             Some(cookie) => {
                 self.store
                     .delete_other_sessions(&actor.user, &session::hash(cookie))
-                    .await
+                    .await?
             }
-            None => self.store.delete_sessions_of(&actor.user).await,
+            None => self.store.delete_sessions_of(&actor.user).await?,
         }
+        // The change revoked every proof; the device that made it gets a new one.
+        Ok(self.device_proof_for(&actor.user, &hash))
     }
 
     /// Creates a one-time invitation for `role`. The code is returned once and not stored.

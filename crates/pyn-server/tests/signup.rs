@@ -786,3 +786,69 @@ async fn the_development_identity_is_reported_as_an_administrator() {
     let r = send(&s.app, as_user("root", "GET", "/v1/me", None)).await;
     assert!(r.json::<api::Account>().admin, "the development identity");
 }
+
+#[tokio::test]
+async fn a_device_that_signed_in_is_outside_the_cap_on_unfamiliar_ones() {
+    let s = server_with(true, |c| {
+        c.require_email_verification = false;
+        c.limits = RateLimits {
+            sign_in_unfamiliar: 2,
+            ..RateLimits::default()
+        };
+    });
+    let good = serde_json::json!({"username": "alice", "password": PASSWORD});
+    send(&s.app, post("/v1/register", good.clone(), None)).await;
+    let web = s
+        .app
+        .clone()
+        .oneshot(post("/v1/session", good.clone(), Some("198.51.100.1")))
+        .await
+        .unwrap();
+    let cookie = web
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .map(|v| v.to_str().unwrap())
+        .find(|v| v.starts_with(api::DEVICE_COOKIE_PREFIX))
+        .unwrap()
+        .to_string();
+    assert!(cookie.contains("; HttpOnly"), "{cookie}");
+    let cookie = cookie.split(';').next().unwrap();
+    let cli = send(
+        &s.app,
+        post("/v1/login", good.clone(), Some("198.51.100.2")),
+    )
+    .await;
+    let proof = cli.json::<api::CreatedToken>().device_proof.unwrap();
+
+    for from in ["203.0.113.1", "203.0.113.2"] {
+        let bad = serde_json::json!({"username": "alice", "password": "not the password"});
+        send(&s.app, post("/v1/session", bad, Some(from))).await;
+    }
+    let r = send(&s.app, post("/v1/login", good.clone(), Some("203.0.113.3"))).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+
+    let mut with_proof = good.clone();
+    with_proof["device_proof"] = proof.into();
+    let r = send(&s.app, post("/v1/login", with_proof, Some("203.0.113.4"))).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let mut with_cookie = post("/v1/session", good, Some("203.0.113.5"));
+    with_cookie
+        .headers_mut()
+        .insert("cookie", cookie.parse().unwrap());
+    with_cookie
+        .headers_mut()
+        .insert("origin", "https://pyn.example".parse().unwrap());
+    assert_eq!(send(&s.app, with_cookie).await.status, StatusCode::OK);
+
+    let change = serde_json::json!({"current": PASSWORD, "new": "another long password"});
+    let changed = s
+        .app
+        .clone()
+        .oneshot(as_user("alice", "PUT", "/v1/me/password", Some(change)))
+        .await
+        .unwrap();
+    assert_eq!(changed.status(), StatusCode::NO_CONTENT);
+    let set = changed.headers()["set-cookie"].to_str().unwrap();
+    assert!(set.starts_with(api::DEVICE_COOKIE_PREFIX), "{set}");
+}

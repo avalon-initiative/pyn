@@ -6,8 +6,10 @@ use axum::http::header::{COOKIE, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use pyn_core::{PynError, SessionRecord};
+use pyn_core::device_proof::DEVICE_PROOF_DAYS;
+use pyn_core::{PynError, SessionRecord, UserId, account};
 use pyn_proto as api;
+use sha2::{Digest, Sha256};
 
 use crate::caller::{FullScopeCaller, SessionCaller};
 use crate::client::{Client, ViaProxy};
@@ -47,12 +49,33 @@ fn forwarded_https(headers: &HeaderMap) -> bool {
 }
 
 pub(crate) fn set_cookie(value: &str, max_age_secs: i64, secure: bool) -> HeaderValue {
+    cookie(api::SESSION_COOKIE, value, max_age_secs, secure)
+}
+
+fn cookie(name: &str, value: &str, max_age_secs: i64, secure: bool) -> HeaderValue {
     let secure = if secure { "; Secure" } else { "" };
-    let cookie = format!(
-        "{}={value}; Path=/; Max-Age={max_age_secs}; HttpOnly; SameSite=Lax{secure}",
-        api::SESSION_COOKIE
-    );
+    let cookie =
+        format!("{name}={value}; Path=/; Max-Age={max_age_secs}; HttpOnly; SameSite=Lax{secure}");
     crate::content_type::ascii_header(&cookie)
+}
+
+/// One cookie per account, so accounts sharing a browser keep their own proofs.
+fn device_cookie_name(username: &str) -> String {
+    let digest = Sha256::digest(account::normalize_name(username).as_bytes());
+    let short = hex::encode(digest);
+    format!(
+        "{}{}",
+        api::DEVICE_COOKIE_PREFIX,
+        short.get(..16).unwrap_or(&short)
+    )
+}
+
+/// Adds the cookie holding this browser's proof for `user`.
+pub(crate) fn remember_device(secure: bool, user: &UserId, proof: &str, res: &mut Response) {
+    let max_age = DEVICE_PROOF_DAYS * 24 * 60 * 60;
+    let name = device_cookie_name(user.as_str());
+    res.headers_mut()
+        .append(SET_COOKIE, cookie(&name, proof, max_age, secure));
 }
 
 fn info(session: &SessionRecord, password_change_required: bool) -> api::SessionInfo {
@@ -135,20 +158,24 @@ pub(crate) async fn sign_in(
     headers: HeaderMap,
     Json(req): Json<api::LoginRequest>,
 ) -> ApiResult<Response> {
-    let (record, cookie) = s
+    let (record, cookie, proof) = s
         .access
-        .start_session_with(
+        .start_session_from(
             &req.username,
             &req.password,
             req.code.as_deref(),
             req.remember,
             client.as_deref(),
+            cookie_value(&headers, &device_cookie_name(&req.username)),
         )
         .await?;
     let change = s.access.password_change_required(&record.user).await?;
-    Ok(session_response_with(
-        &s, &headers, via_proxy, &record, &cookie, change,
-    ))
+    let mut res = session_response_with(&s, &headers, via_proxy, &record, &cookie, change);
+    if let Some(proof) = proof {
+        let secure = is_https(&s, &headers, via_proxy);
+        remember_device(secure, &record.user, &proof, &mut res);
+    }
+    Ok(res)
 }
 
 /// The session's info with its cookie set.

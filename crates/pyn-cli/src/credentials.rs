@@ -20,6 +20,9 @@ struct File {
     cleartext_warned: Vec<String>,
     #[serde(default)]
     servers: BTreeMap<String, Entry>,
+    /// Device proofs by server and user name, kept through a sign-out.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    devices: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 const FILE_NAME: &str = "credentials.toml";
@@ -189,6 +192,36 @@ fn save_in(dir: &Path, server: &str, entry: Entry) -> Result<()> {
     write_in(dir, &file)
 }
 
+/// The proof an earlier sign-in of `user` on `server` returned.
+pub fn device_proof(server: &str, user: &str) -> Result<Option<String>> {
+    let Ok(dir) = dir() else {
+        return Ok(None);
+    };
+    device_proof_in(&dir, server, user)
+}
+
+fn device_proof_in(dir: &Path, server: &str, user: &str) -> Result<Option<String>> {
+    let file = read_in(dir)?;
+    let users = file.devices.get(server);
+    Ok(users.and_then(|u| u.get(&user.to_lowercase())).cloned())
+}
+
+/// Keeps a proof; a failure is only warned about, since the sign-in or change it came with stands.
+pub fn remember_device_proof(server: &str, user: &str, proof: &str) {
+    if let Err(e) = dir().and_then(|dir| save_device_proof_in(&dir, server, user, proof)) {
+        eprintln!("warning: could not remember this device for {user}: {e:#}");
+    }
+}
+
+fn save_device_proof_in(dir: &Path, server: &str, user: &str, proof: &str) -> Result<()> {
+    create_private_dir(dir)?;
+    let _lock = Lock::acquire(dir)?;
+    let mut file = read_in(dir)?;
+    let users = file.devices.entry(server.to_string()).or_default();
+    users.insert(user.to_lowercase(), proof.to_string());
+    write_in(dir, &file)
+}
+
 /// Forgets the sign-in for `server`; false if there was none.
 pub fn remove(server: &str) -> Result<bool> {
     remove_in(&dir()?, server)
@@ -354,6 +387,19 @@ pub fn read_new_password(from_stdin: bool) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_device_proof_is_kept_per_server_and_user_through_a_sign_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("cfg");
+        save_in(&dir, "https://a", entry("t")).unwrap();
+        save_device_proof_in(&dir, "https://a", "Alice", "p1").unwrap();
+        assert!(remove_in(&dir, "https://a").unwrap());
+        let proof = |server, user| device_proof_in(&dir, server, user).unwrap();
+        assert_eq!(proof("https://a", "alice").as_deref(), Some("p1"));
+        assert_eq!(proof("https://a", "bob"), None);
+        assert_eq!(proof("https://b", "alice"), None);
+    }
 
     fn entry(token: &str) -> Entry {
         Entry {

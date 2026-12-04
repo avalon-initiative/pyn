@@ -823,6 +823,10 @@ impl Settings {
                 limit_defaults.sign_in_per_account,
             ),
             sign_in_per_client: rate("PYN_RATE_SIGN_IN_CLIENT", limit_defaults.sign_in_per_client),
+            sign_in_unfamiliar: rate(
+                "PYN_RATE_SIGN_IN_UNFAMILIAR",
+                limit_defaults.sign_in_unfamiliar,
+            ),
             register_per_client: rate(
                 "PYN_RATE_REGISTER_CLIENT",
                 limit_defaults.register_per_client,

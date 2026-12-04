@@ -13,7 +13,7 @@ use serde::Deserialize;
 
 use crate::caller::FullScopeCaller;
 use crate::client::{Client, ViaProxy};
-use crate::session_api::{cookie_value, is_https, session_cookie, set_cookie};
+use crate::session_api::{cookie_value, is_https, remember_device, session_cookie, set_cookie};
 use crate::{ApiResult, AppState};
 
 const BINDING_PATH: &str = "/v1/oidc";
@@ -192,6 +192,9 @@ pub(crate) async fn callback(
             let mut res = redirect(&format!("{web}{}", return_to.as_deref().unwrap_or("/")));
             res.headers_mut()
                 .append(SET_COOKIE, set_cookie(&cookie, max_age, secure));
+            if let Some(proof) = s.access.device_proof(&session.user).await {
+                remember_device(secure, &session.user, &proof, &mut res);
+            }
             res
         }
         Ok(ExternalSignIn::Linked { return_to, .. }) => {

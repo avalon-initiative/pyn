@@ -27,6 +27,7 @@ pub mod commit_record;
 )]
 pub mod contract;
 pub mod deletion;
+pub mod device_proof;
 pub mod email;
 pub mod enforce;
 pub mod error;

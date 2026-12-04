@@ -5361,7 +5361,9 @@
           "required": true
         },
         "responses": {
-          "204": {},
+          "204": {
+            "description": "changed; sets the caller's new device proof cookie, as a sign-in does"
+          },
           "401": {
             "description": "the current password is wrong",
             "content": {
@@ -20420,6 +20422,13 @@
           "info"
         ],
         "properties": {
+          "device_proof": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`POST /v1/login` only: proof that this device signed in to the account; keep it and send it as\n`device_proof` at the next sign-in."
+          },
           "info": {
             "$ref": "#/components/schemas/TokenInfo"
           },
@@ -21926,6 +21935,13 @@
               "null"
             ],
             "description": "The authenticator-app code (or a recovery code) of an account with a second factor. Without it such an\naccount gets `401 second_factor_required` after a right password."
+          },
+          "device_proof": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`POST /v1/login` only: the proof an earlier sign-in from this device returned. A web session uses a\ncookie instead."
           },
           "password": {
             "type": "string"
