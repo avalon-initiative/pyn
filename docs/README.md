@@ -89,8 +89,8 @@ needs its own decision issue.
 
 ### Public boundary
 
-`pyn` builds and runs with no private dependency. Hosted-service code lives in a separate closed-source
-application that uses only the documented API. `make boundary-check` (part of `make lint`, and a CI step) fails on
-submodules, git or alternate-registry dependencies, path dependencies outside the repository, references to private
-code, and files or content that look like secrets. Do not add any of these, and keep credentials out of the tree
-(`.env` is ignored; `.env.example` holds placeholders only).
+`pyn` builds and runs with no private dependency, and anything built on top of a server uses only the documented API.
+`make boundary-check` (part of `make lint`, and a CI step) fails on submodules, git or alternate-registry
+dependencies, path dependencies outside the repository, references to private code, files or content that look like
+secrets, and wording in `docs/` about one particular hosted offering. Do not add any of these, and keep credentials
+out of the tree (`.env` is ignored; `.env.example` holds placeholders only).
