@@ -90,7 +90,9 @@ key stay plaintext, and are still used for deliveries, until that command runs.
 ## Delivery
 
 Each server runs a delivery loop that claims due deliveries from the outbox (row locks and a two-minute lease, so several
-copies never send the same one), signs them and POSTs the event JSON. Set `PYN_WEBHOOK_WORKER=false` on a copy that
+copies never send the same one), signs them and POSTs the event JSON. A pass claims at most four deliveries per send
+slot (`PYN_WEBHOOKS_CONCURRENCY`), and at most 64, so slow receivers cannot outlast the lease. One attempt, host name
+lookup included, has 10 seconds. Set `PYN_WEBHOOK_WORKER=false` on a copy that
 should not deliver. In-memory mode delivers from the same process.
 
 Every request carries `Content-Type: application/json` and:
@@ -103,7 +105,7 @@ Every request carries `Content-Type: application/json` and:
 | `Pyn-Server` | The server's public URL. |
 
 Verify by recomputing the HMAC over the raw body for any `v1`, comparing in constant time, and rejecting a `t` more than
-5 minutes from your clock. A retry is signed again with a fresh `t`.
+5 minutes from your clock. `t` is the time of that attempt, and a retry is signed again.
 
 A 2xx answer settles the delivery. Anything else (another status, a timeout, a refused connection, a redirect) counts as a
 failed attempt and is retried with jittered exponential backoff: 8 attempts over about 22 hours, then the delivery is marked

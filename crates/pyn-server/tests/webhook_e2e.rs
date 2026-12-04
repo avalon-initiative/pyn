@@ -276,7 +276,7 @@ impl World {
     }
 
     async fn pass(&self) -> pyn_server::webhook_delivery::RunStats {
-        self.worker.run_once(self.clock.now()).await.unwrap()
+        self.worker.run_once().await.unwrap()
     }
 
     async fn deliveries(&self, id: i64, query: &str) -> api::WebhookDeliveryPage {

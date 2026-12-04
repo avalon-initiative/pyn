@@ -248,7 +248,7 @@ async fn deliver_one_lock_event(sender: SafeSender, url: &str) -> (usize, usize)
         "https://pyn.example".into(),
         WorkerConfig::default(),
     );
-    let stats = worker.run_once(f.clock.now()).await.unwrap();
+    let stats = worker.run_once().await.unwrap();
     (stats.delivered, stats.failed)
 }
 

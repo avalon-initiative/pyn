@@ -1,5 +1,5 @@
 use std::net::{IpAddr, SocketAddr};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use reqwest::Url;
@@ -125,12 +125,14 @@ impl HttpSender for SafeSender {
         if !self.host_allowed(&host) {
             return Err("the host is not on the operator's allow-list".into());
         }
-        let (addrs, name) = self.resolve(&url).await?;
+        // The lookup and the request share one time budget.
+        let started = Instant::now();
+        let (addrs, name) = within(TOTAL_TIMEOUT, self.resolve(&url)).await?;
         let mut client = reqwest::Client::builder()
             .redirect(Policy::none())
             .no_proxy()
             .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(TOTAL_TIMEOUT)
+            .timeout(TOTAL_TIMEOUT.saturating_sub(started.elapsed()))
             .user_agent("pyn-webhooks");
         if let Some(name) = &name {
             client = client.resolve_to_addrs(name, &addrs);
@@ -154,6 +156,15 @@ impl HttpSender for SafeSender {
         }
         Ok(status)
     }
+}
+
+async fn within<T>(
+    limit: Duration,
+    lookup: impl Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    tokio::time::timeout(limit, lookup)
+        .await
+        .unwrap_or_else(|_| Err("the host name lookup timed out".into()))
 }
 
 fn describe(e: reqwest::Error) -> String {
@@ -180,6 +191,13 @@ mod tests {
             headers: vec![("Pyn-Event", "x.y".into())],
             body: b"{}".to_vec(),
         }
+    }
+
+    #[tokio::test]
+    async fn a_lookup_that_never_answers_is_cut_off() {
+        let hung = std::future::pending::<Result<(), String>>();
+        let err = within(Duration::from_millis(20), hung).await.unwrap_err();
+        assert!(err.contains("timed out"), "{err}");
     }
 
     #[test]
