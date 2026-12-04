@@ -37,11 +37,46 @@ async fn read_json<T: serde::de::DeserializeOwned>(
         .map_err(|e| PynError::InvalidRequest(format!("the request body is not valid: {e}")))
 }
 
-fn decode(objects: Vec<api::PushObject>) -> Result<Vec<(ObjectId, Vec<u8>)>, PynError> {
+/// `api::PushRequest` with each object decoded as it is parsed, so no base64 copy is held.
+#[derive(serde::Deserialize)]
+struct DecodedPush {
+    branch: Option<String>,
+    commits: Vec<DecodedObject>,
+    trees: Vec<DecodedObject>,
+}
+
+#[derive(serde::Deserialize)]
+struct DecodedObject {
+    id: String,
+    data: Base64,
+}
+
+/// The bytes of a base64 string, `None` when it is not base64: refused once the whole body has parsed.
+struct Base64(Option<Vec<u8>>);
+
+impl<'de> serde::Deserialize<'de> for Base64 {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Decode;
+        impl serde::de::Visitor<'_> for Decode {
+            type Value = Base64;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a string")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Base64, E> {
+                Ok(Base64(STANDARD.decode(text).ok()))
+            }
+        }
+        d.deserialize_str(Decode)
+    }
+}
+
+fn objects_of(objects: Vec<DecodedObject>) -> Result<Vec<(ObjectId, Vec<u8>)>, PynError> {
     objects
         .into_iter()
         .map(|o| {
-            let bytes = STANDARD.decode(o.data.as_bytes()).map_err(|_| {
+            let bytes = o.data.0.ok_or_else(|| {
                 PynError::InvalidRequest(format!("the data of {} is not base64", o.id))
             })?;
             Ok((parse_object_id(&o.id)?, bytes))
@@ -58,6 +93,7 @@ fn decode(objects: Vec<api::PushObject>) -> Result<Vec<(ObjectId, Vec<u8>)>, Pyn
     (status = 422, body = api::ErrorBody, description = "push_unsupported: a commit with more than two parents or the same parent twice, a submodule, an empty commit, or the removal of the policy file from the default branch"),
     (status = 404, body = api::ErrorBody, description = "commit_not_found for an unknown parent"),
     (status = 403, body = api::ErrorBody, description = "forbidden without the checkin permission, or without the policy permission for a commit that changes the policy file on the default branch"),
+    (status = 429, body = api::ErrorBody, description = "uploads_busy: too many uploads by this user or on the server; Retry-After says how many seconds to wait"),
 ))]
 pub(crate) async fn push(
     State(s): State<AppState>,
@@ -70,11 +106,11 @@ pub(crate) async fn push(
     body: Body,
 ) -> ApiResult<Json<api::PushResponse>> {
     let _permit = s.repos.upload_permit(&who.user)?;
-    let req = read_json::<api::PushRequest>(body, MAX_PUSH_BYTES).await?;
+    let req = read_json::<DecodedPush>(body, MAX_PUSH_BYTES).await?;
     let branch = branch_of(req.branch.as_deref());
     let objects = PushObjects {
-        commits: decode(req.commits)?,
-        trees: decode(req.trees)?,
+        commits: objects_of(req.commits)?,
+        trees: objects_of(req.trees)?,
     };
     let _slot = slots.acquire().await?;
     let pushed = repo
@@ -263,4 +299,43 @@ pub(crate) async fn get_object(
         );
     }
     Ok(res)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(json: &str) -> Result<DecodedPush, PynError> {
+        serde_json::from_str(json).map_err(|e| PynError::InvalidRequest(e.to_string()))
+    }
+
+    #[test]
+    fn the_wire_type_parses_with_its_objects_decoded() {
+        let object = |data: &[u8]| api::PushObject {
+            id: "ab".repeat(32),
+            data: STANDARD.encode(data),
+        };
+        let sent = api::PushRequest {
+            branch: Some("topic".into()),
+            commits: vec![object(b"commit")],
+            trees: vec![object(&[0, 255, 63, 62])],
+        };
+        // `\/` is an escaped slash, which serde cannot borrow from the body.
+        let text = serde_json::to_string(&sent).unwrap().replace('/', "\\/");
+        let got = parse(&text).unwrap();
+        assert_eq!(got.branch.as_deref(), Some("topic"));
+        assert_eq!(objects_of(got.commits).unwrap()[0].1, b"commit");
+        assert_eq!(objects_of(got.trees).unwrap()[0].1, [0, 255, 63, 62]);
+    }
+
+    #[test]
+    fn bad_base64_names_its_object_after_the_body_parses() {
+        let got = parse(r#"{"commits":[{"id":"c1","data":"!"}],"trees":[]}"#).unwrap();
+        let refused = objects_of(got.commits).unwrap_err().to_string();
+        assert!(
+            refused.contains("the data of c1 is not base64"),
+            "{refused}"
+        );
+        assert!(parse(r#"{"commits":[{"id":"c1","data":1}],"trees":[]}"#).is_err());
+    }
 }

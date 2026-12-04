@@ -74,6 +74,7 @@ pub const SERVER_AUDIT_ID: &str = "@server";
 mod access_sessions;
 mod announcements;
 mod base_role;
+mod batch;
 mod bootstrap;
 mod deletion;
 mod external;
@@ -99,6 +100,7 @@ mod two_factor;
 mod watches;
 mod webhooks;
 
+pub use batch::{RoleFacts, SocialFacts};
 pub use bootstrap::{
     BOOTSTRAP_ACTOR, Bootstrap, BootstrapAdministrator, BootstrapCredential, BootstrapReport,
     BootstrapServer, PasswordSource, Sensitive,
@@ -173,6 +175,58 @@ pub trait AccessStore: Send + Sync {
 
     /// The repositories the user has a role in, ordered by id.
     async fn repos_of(&self, user: &UserId) -> Result<Vec<RepoId>>;
+
+    /// The role facts of `user` in each `(repository, owner)`, in order.
+    async fn role_facts(
+        &self,
+        user: &UserId,
+        repos: &[(RepoId, UserId)],
+    ) -> Result<Vec<RoleFacts>> {
+        let mut out = Vec::with_capacity(repos.len());
+        for (repo, owner) in repos {
+            out.push(RoleFacts {
+                direct: self.role_of(repo, user).await?,
+                team: self.team_role_of(repo, user).await?,
+                org_role: self.org_role(owner, user).await?,
+                base: self.base_role(repo).await?,
+            });
+        }
+        Ok(out)
+    }
+
+    /// `role_definitions` of each repository, in order.
+    async fn role_definitions_many(&self, repos: &[RepoId]) -> Result<Vec<RoleDefinitions>> {
+        let mut out = Vec::with_capacity(repos.len());
+        for repo in repos {
+            out.push(self.role_definitions(repo).await?);
+        }
+        Ok(out)
+    }
+
+    /// Star and watch facts of each repository, in order.
+    async fn social_facts(
+        &self,
+        repos: &[RepoId],
+        viewer: Option<&UserId>,
+    ) -> Result<Vec<SocialFacts>> {
+        let mut out = Vec::with_capacity(repos.len());
+        for repo in repos {
+            let (starred, watch) = match viewer {
+                Some(user) => (
+                    self.has_star(repo, user).await?,
+                    self.watch_of(repo, user).await?,
+                ),
+                None => (false, None),
+            };
+            out.push(SocialFacts {
+                stars: self.star_count(repo).await?,
+                starred,
+                watch,
+                watchers: self.watcher_count(repo).await?,
+            });
+        }
+        Ok(out)
+    }
 
     /// Marks the repository for the user; false if it already was.
     async fn add_star(&self, repo: &RepoId, user: &UserId, now: DateTime<Utc>) -> Result<bool>;
@@ -1784,35 +1838,28 @@ impl AccessService {
         repo: &RepoId,
         user: &UserId,
     ) -> Result<Option<(Role, RoleSource)>> {
-        let mut best = None;
-        if let Some(role) = self.store.role_of(repo, user).await? {
-            best = stronger(best, (role, RoleSource::Direct));
+        let mut facts = RoleFacts {
+            direct: self.store.role_of(repo, user).await?,
+            ..RoleFacts::default()
+        };
+        if facts.direct == Some(Role::Admin) {
+            return Ok(facts.resolve(false));
         }
-        if best.is_some_and(|(role, _)| role == Role::Admin) {
-            return Ok(best);
-        }
-        if let Some(role) = self.store.team_role_of(repo, user).await? {
-            best = stronger(best, (role, RoleSource::Team));
-        }
+        facts.team = self.store.team_role_of(repo, user).await?;
         let Some(registry) = &self.registry else {
-            return Ok(best);
+            return Ok(facts.resolve(false));
         };
         let Some(record) = registry.get_repo(repo).await? else {
-            return Ok(best);
+            return Ok(facts.resolve(false));
         };
         if record.owner == *user && !self.is_org(&record.owner).await? {
-            best = stronger(best, (Role::Admin, RoleSource::Direct));
-            return Ok(best);
+            return Ok(facts.resolve(true));
         }
-        match self.store.org_role(&record.owner, user).await? {
-            Some(OrgRole::Owner) => best = stronger(best, (Role::Admin, RoleSource::OrgOwner)),
-            Some(_) => {}
-            None => return Ok(best),
+        facts.org_role = self.store.org_role(&record.owner, user).await?;
+        if facts.org_role.is_some() {
+            facts.base = self.store.base_role(repo).await?;
         }
-        if let Some(role) = self.store.base_role(repo).await? {
-            best = stronger(best, (role, RoleSource::Base));
-        }
-        Ok(best)
+        Ok(facts.resolve(false))
     }
 
     /// What `user`'s role grants in `repo`; nothing for a non-member.

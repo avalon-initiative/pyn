@@ -17,6 +17,7 @@ async fn the_serving_pool_bounds_statements_and_refuses_when_no_connection_frees
             max_connections: 1,
             acquire_timeout: Duration::from_millis(300),
             statement_timeout: Some(Duration::from_millis(200)),
+            background_connections: 0,
         },
     )
     .await
@@ -59,6 +60,7 @@ async fn no_statement_timeout_leaves_statements_unbounded() {
         false,
         PoolSettings {
             statement_timeout: None,
+            background_connections: 0,
             ..PoolSettings::default()
         },
     )
@@ -69,4 +71,32 @@ async fn no_statement_timeout_leaves_statements_unbounded() {
         .await
         .unwrap();
     assert_eq!(shown, "0");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn background_work_has_connections_of_its_own() {
+    let settings = PoolSettings {
+        max_connections: 1,
+        acquire_timeout: Duration::from_millis(300),
+        background_connections: 1,
+        ..PoolSettings::default()
+    };
+    let store = PgMetadataStore::connect_with(&url(), false, settings)
+        .await
+        .unwrap();
+
+    let held = store.pool().acquire().await.unwrap();
+    pyn_core::workload::background(async {
+        sqlx::query("SELECT 1").execute(store.pool()).await.unwrap();
+        store.get_repo(&RepoId::new("absent")).await.unwrap();
+    })
+    .await;
+    drop(held);
+
+    let held = pyn_core::workload::background(async { store.pool().acquire().await })
+        .await
+        .unwrap();
+    store.get_repo(&RepoId::new("absent")).await.unwrap();
+    drop(held);
 }

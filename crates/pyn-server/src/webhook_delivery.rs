@@ -193,7 +193,7 @@ impl DeliveryWorker {
 
     /// Runs passes on this process until draining starts. Several server copies may each run one: claims are exclusive.
     pub fn spawn(self: Arc<Self>, drain: crate::shutdown::Drain) -> tokio::task::JoinHandle<()> {
-        tokio::spawn(async move {
+        tokio::spawn(pyn_core::workload::background(async move {
             let mut next_purge = self.clock.now();
             while !drain.is_draining() {
                 let now = self.clock.now();
@@ -213,6 +213,6 @@ impl DeliveryWorker {
                     break;
                 }
             }
-        })
+        }))
     }
 }

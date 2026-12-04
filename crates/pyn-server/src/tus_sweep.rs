@@ -10,7 +10,7 @@ use crate::shutdown::Drain;
 
 /// Runs a sweep now and then every `every` until draining starts. Sessions live in the store, so a restart loses nothing.
 pub fn spawn(repos: Arc<Repositories>, every: Duration, drain: Drain) -> JoinHandle<()> {
-    tokio::spawn(async move {
+    tokio::spawn(pyn_core::workload::background(async move {
         let mut tick = tokio::time::interval(every);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         while drain.tick(&mut tick).await {
@@ -20,5 +20,5 @@ pub fn spawn(repos: Arc<Repositories>, every: Duration, drain: Drain) -> JoinHan
                 Err(e) => tracing::error!(error = %e, "resumable upload sweep failed"),
             }
         }
-    })
+    }))
 }

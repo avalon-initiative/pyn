@@ -909,6 +909,24 @@ pub trait MetadataStore: Send + Sync {
 
     async fn repo_usage(&self, repo: &RepoId) -> Result<RepoUsage>;
 
+    /// `repo_usage` of each repository.
+    async fn repo_usages(&self, repos: &[RepoId]) -> Result<HashMap<RepoId, RepoUsage>> {
+        let mut out = HashMap::new();
+        for repo in repos {
+            out.insert(repo.clone(), self.repo_usage(repo).await?);
+        }
+        Ok(out)
+    }
+
+    /// `count_forks` of each repository.
+    async fn fork_counts(&self, sources: &[RepoId]) -> Result<HashMap<RepoId, u64>> {
+        let mut out = HashMap::new();
+        for source in sources {
+            out.insert(source.clone(), self.count_forks(source).await?);
+        }
+        Ok(out)
+    }
+
     /// Distinct stored bytes by top-level folder and the largest paths; empty for a repository with no revisions.
     async fn repo_breakdown(&self, repo: &RepoId) -> Result<RepoBreakdown>;
 

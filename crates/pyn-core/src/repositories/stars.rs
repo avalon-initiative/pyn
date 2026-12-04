@@ -58,32 +58,22 @@ impl Repositories {
         limit: usize,
     ) -> Result<StarredPage> {
         let before = before.map(parse_time_cursor).transpose()?;
-        let mut seen = Vec::new();
-        for (id, at) in self.access.starred_by(user).await? {
-            if before.as_ref().is_some_and(|c| !older_than(at, &id, c)) {
-                continue;
-            }
-            let Some(record) = self.meta.get_repo(&id).await? else {
-                continue;
-            };
-            if self.principal_for(&record, viewer).await?.is_some() {
-                seen.push((record, at));
-                if seen.len() > limit.max(1) {
-                    break;
-                }
-            }
-        }
+        let mut starred = self.access.starred_by(user).await?;
+        starred.retain(|(id, at)| before.as_ref().is_none_or(|c| older_than(*at, id, c)));
+        let ids: Vec<_> = starred.iter().map(|(id, _)| id.clone()).collect();
+        let mut known = self.known_to(&ids, viewer).await?;
+        let seen: Vec<_> = starred
+            .into_iter()
+            .filter_map(|(id, at)| known.remove(&id).map(|r| (r, at)))
+            .collect();
         let (seen, next) = cut(seen, limit, |(r, at)| time_cursor(*at, &r.id));
-        let mut out = Vec::with_capacity(seen.len());
-        for (record, at) in seen {
-            let role = self.access.role_for(&record.id, viewer).await?;
-            out.push((record, role, at));
-        }
-        Ok((out, next))
+        let (records, times): (Vec<_>, Vec<_>) = seen.into_iter().unzip();
+        let out = self.with_roles(records, viewer).await?;
+        let out = out.into_iter().zip(times);
+        Ok((out.map(|((r, role), at)| (r, role, at)).collect(), next))
     }
 
-    /// How many repositories `user` starred that `viewer` may see: one read of the stars and one of their records, and
-    /// a role check only for a private one.
+    /// How many repositories `user` starred that `viewer` may see, in a fixed number of reads.
     pub async fn starred_count_visible_to(
         &self,
         user: &UserId,
@@ -96,14 +86,6 @@ impl Repositories {
             .into_iter()
             .map(|(id, _)| id)
             .collect();
-        let mut count = 0;
-        for record in self.meta.repos_by_id(&ids).await? {
-            if record.visibility == Visibility::Public
-                || self.principal_for(&record, viewer).await?.is_some()
-            {
-                count += 1;
-            }
-        }
-        Ok(count)
+        Ok(self.known_to(&ids, viewer).await?.len() as u64)
     }
 }

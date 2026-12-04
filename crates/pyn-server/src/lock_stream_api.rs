@@ -112,7 +112,7 @@ pub(crate) async fn lock_events(
 /// Every `every`, raises `lock.expiring` for leases inside the warning lead and removes lapsed ones with `lock.expired`,
 /// so a stream shows both when they happen. Each lease's events are claimed in the store, so every copy may run it.
 pub fn spawn_sweep(repos: Arc<Repositories>, every: Duration, drain: Drain) -> JoinHandle<()> {
-    tokio::spawn(async move {
+    tokio::spawn(pyn_core::workload::background(async move {
         let mut tick = tokio::time::interval(every);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         while drain.tick(&mut tick).await {
@@ -123,5 +123,5 @@ pub fn spawn_sweep(repos: Arc<Repositories>, every: Duration, drain: Drain) -> J
                 tracing::error!(error = %e, "lock expiry sweep failed");
             }
         }
-    })
+    }))
 }

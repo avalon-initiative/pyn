@@ -122,7 +122,9 @@ mod paging;
 pub use paging::*;
 mod enforcement;
 pub use enforcement::*;
+mod batch;
 mod folding;
+pub use batch::*;
 pub use folding::*;
 
 use crate::ObjectBackend as _;
@@ -2265,6 +2267,17 @@ pub async fn usage_counts_distinct_content_once_per_repository(store: Store) {
             .stored_bytes,
         5
     );
+
+    let ids = ["game", "other", "absent"].map(RepoId::new);
+    let together = store.repo_usages(&ids).await.unwrap();
+    for id in &ids {
+        let single = store.repo_usage(id).await.unwrap();
+        assert_eq!(
+            together.get(id).copied().unwrap_or_default(),
+            single,
+            "{id}"
+        );
+    }
 
     assert!(store.delete_repo(&RepoId::new("game")).await.unwrap());
     let after = store.owner_usage(&user("alice")).await.unwrap();
@@ -11182,6 +11195,7 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; owner_profiles_read_each_name_by_its_kind_in_order);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; the_people_search_lists_active_accounts_and_matches_only_what_is_visible);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; stars_are_one_per_user_and_repository_and_counted);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; batched_access_reads_agree_with_the_single_ones);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_users_stars_list_newest_first_and_only_theirs);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; stars_go_with_their_repository_and_follow_a_rename);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_watch_level_is_one_per_user_and_repository_and_replaced);

@@ -9,8 +9,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use chrono::Duration;
 use pyn_core::{
-    AccountStatus, GrantLevel, GrantNeed, InviteId, InviteRecord, LockLimit, MAX_INVITE_HOURS,
-    OwnerProfile, Permission, PynError, ReadOnlySource, RepoAbout, RepoRecord, RepoSettings,
+    AccountStatus, GrantLevel, GrantNeed, InviteId, InviteRecord, MAX_INVITE_HOURS, OwnerProfile,
+    Permission, PynError, ReadOnlySource, RepoAbout, RepoFacts, RepoRecord, RepoSettings,
     RepoUpdate, Role, TokenResource, UserId, WatchLevel,
 };
 use pyn_proto as api;
@@ -50,30 +50,30 @@ pub(crate) async fn repo_info(
     s: &AppState,
     r: RepoRecord,
     role: Option<Role>,
-    limit: LockLimit,
     viewer: Option<&UserId>,
 ) -> ApiResult<api::RepoInfo> {
-    let owner_identity = owner_identities(s, std::slice::from_ref(&r.owner))
+    repo_infos(s, vec![(r, role)], viewer)
         .await?
         .pop()
-        .flatten();
-    info_with_owner(s, r, role, limit, viewer, owner_identity).await
+        .ok_or_else(|| PynError::Storage("a repository has no listing entry".into()).into())
 }
 
-/// The infos of a listing, in its order, reading the owners' identities once for the whole list.
+/// The infos of a listing, in its order, reading what the repositories share once for the whole list.
 pub(crate) async fn repo_infos(
     s: &AppState,
     found: Vec<(RepoRecord, Option<Role>)>,
     viewer: Option<&UserId>,
 ) -> ApiResult<Vec<api::RepoInfo>> {
-    let owners: Vec<UserId> = found.iter().map(|(r, _)| r.owner.clone()).collect();
+    let (records, roles): (Vec<_>, Vec<_>) = found.into_iter().unzip();
+    let owners: Vec<UserId> = records.iter().map(|r| r.owner.clone()).collect();
     let identities = owner_identities(s, &owners).await?;
-    let mut out = Vec::with_capacity(found.len());
-    for ((record, role), owner_identity) in found.into_iter().zip(identities) {
-        let limit = s.repos.lock_limit(&record).await?;
-        out.push(info_with_owner(s, record, role, limit, viewer, owner_identity).await?);
-    }
-    Ok(out)
+    let facts = s.repos.facts(&records, viewer).await?;
+    Ok(records
+        .into_iter()
+        .zip(roles)
+        .zip(identities.into_iter().zip(facts))
+        .map(|((record, role), (identity, facts))| info(record, role, facts, identity))
+        .collect())
 }
 
 /// The public identity of each owner, one read per distinct name: an active user's as a stranger sees it (a hidden
@@ -117,28 +117,26 @@ async fn owner_identities(
         .collect())
 }
 
-async fn info_with_owner(
-    s: &AppState,
+fn info(
     r: RepoRecord,
     role: Option<Role>,
-    limit: LockLimit,
-    viewer: Option<&UserId>,
+    facts: RepoFacts,
     owner_identity: Option<api::PublicIdentity>,
-) -> ApiResult<api::RepoInfo> {
-    let stars = s.repos.star_state(&r, viewer).await?;
-    let watch = s.repos.watch_state(&r, viewer).await?;
-    let read_only = s.repos.read_only_default(&r).await?;
-    let owner_id = s.access.account_id(&r.owner).await?.to_string();
-    let code = s.repos.code_facts(&r).await?;
-    let fork_of = s
-        .repos
-        .fork_source(&r, viewer)
-        .await?
-        .map(|src| api::RepoRef {
-            owner: src.owner.to_string(),
-            name: src.name,
-        });
-    let fork_count = s.repos.fork_count(&r).await?;
+) -> api::RepoInfo {
+    let RepoFacts {
+        owner_id,
+        lock_limit: limit,
+        read_only,
+        code,
+        stars,
+        watch,
+        fork_of,
+        fork_count,
+    } = facts;
+    let fork_of = fork_of.map(|src| api::RepoRef {
+        owner: src.owner.to_string(),
+        name: src.name,
+    });
     let languages: Vec<api::LanguageShare> = code
         .languages
         .iter()
@@ -148,9 +146,9 @@ async fn info_with_owner(
         })
         .collect();
     let icon_url = icon_url(&r);
-    Ok(api::RepoInfo {
+    api::RepoInfo {
         id: r.id.to_string(),
-        owner_id,
+        owner_id: owner_id.to_string(),
         owner: r.owner.to_string(),
         owner_identity,
         name: r.name,
@@ -191,7 +189,7 @@ async fn info_with_owner(
         role: role.map(|r| r.to_string()),
         watching: watch.level.map(watch_level_dto),
         watcher_count: watch.watchers,
-    })
+    }
 }
 
 /// The icon address of a repository, carrying the start of the image's hash so a new image is a new URL.
@@ -382,10 +380,9 @@ pub(crate) async fn create_repo(
             },
         )
         .await?;
-    let limit = s.repos.lock_limit(&record).await?;
     Ok((
         StatusCode::CREATED,
-        Json(repo_info(&s, record, Some(Role::Admin), limit, Some(&who.user)).await?),
+        Json(repo_info(&s, record, Some(Role::Admin), Some(&who.user)).await?),
     ))
 }
 
@@ -403,9 +400,8 @@ pub(crate) async fn get_repo(
     }: RepoReader,
 ) -> ApiResult<Json<api::RepoInfo>> {
     let role = s.access.role_for(&open.record.id, who.as_ref()).await?;
-    let limit = open.service.lock_limit();
     let viewer = who.as_ref().map(|w| &w.user);
-    Ok(Json(repo_info(&s, open.record, role, limit, viewer).await?))
+    Ok(Json(repo_info(&s, open.record, role, viewer).await?))
 }
 
 #[utoipa::path(patch, path = "/v1/repos/{owner}/{name}", params(RepoAddress), request_body = api::UpdateRepoRequest, responses(
@@ -447,10 +443,7 @@ pub(crate) async fn update_repo(
     };
     let record = s.repos.update(&who, &open.record, update).await?;
     let role = s.access.role_in(&record.id, &who.user).await?;
-    let limit = s.repos.lock_limit(&record).await?;
-    Ok(Json(
-        repo_info(&s, record, role, limit, Some(&who.user)).await?,
-    ))
+    Ok(Json(repo_info(&s, record, role, Some(&who.user)).await?))
 }
 
 #[utoipa::path(put, path = "/v1/repos/{owner}/{name}/icon", params(RepoAddress),
@@ -518,8 +511,7 @@ async fn edited_info(
     user: &UserId,
 ) -> ApiResult<Json<api::RepoInfo>> {
     let role = s.access.role_in(&record.id, user).await?;
-    let limit = s.repos.lock_limit(&record).await?;
-    Ok(Json(repo_info(s, record, role, limit, Some(user)).await?))
+    Ok(Json(repo_info(s, record, role, Some(user)).await?))
 }
 
 #[utoipa::path(delete, path = "/v1/repos/{owner}/{name}", params(RepoAddress), responses(
@@ -567,10 +559,9 @@ pub(crate) async fn fork_repo(
         )
         .await?;
     let role = s.access.role_in(&record.id, &who.user).await?;
-    let limit = s.repos.lock_limit(&record).await?;
     Ok((
         StatusCode::CREATED,
-        Json(repo_info(&s, record, role, limit, Some(&who.user)).await?),
+        Json(repo_info(&s, record, role, Some(&who.user)).await?),
     ))
 }
 

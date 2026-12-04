@@ -57,28 +57,23 @@ impl Repositories {
         limit: usize,
     ) -> Result<WatchedPage> {
         let before = before.map(parse_time_cursor).transpose()?;
-        let mut seen = Vec::new();
-        for (id, level, at) in self.access.watched_by(&actor.user).await? {
-            if before.as_ref().is_some_and(|c| !older_than(at, &id, c)) {
-                continue;
-            }
-            let Some(record) = self.meta.get_repo(&id).await? else {
-                continue;
-            };
-            if self.principal_for(&record, Some(actor)).await?.is_some() {
-                seen.push((record, level, at));
-                if seen.len() > limit.max(1) {
-                    break;
-                }
-            }
-        }
+        let mut watched = self.access.watched_by(&actor.user).await?;
+        watched.retain(|(id, _, at)| before.as_ref().is_none_or(|c| older_than(*at, id, c)));
+        let ids: Vec<_> = watched.iter().map(|(id, _, _)| id.clone()).collect();
+        let mut known = self.known_to(&ids, Some(actor)).await?;
+        let seen: Vec<_> = watched
+            .into_iter()
+            .filter_map(|(id, level, at)| known.remove(&id).map(|r| (r, level, at)))
+            .collect();
         let (seen, next) = cut(seen, limit, |(r, _, at)| time_cursor(*at, &r.id));
-        let mut out = Vec::with_capacity(seen.len());
-        for (record, level, at) in seen {
-            let role = self.access.role_for(&record.id, Some(actor)).await?;
-            out.push((record, role, level, at));
-        }
-        Ok((out, next))
+        let records = seen.iter().map(|(r, _, _)| r.clone()).collect();
+        let out = self.with_roles(records, Some(actor)).await?;
+        let out = out.into_iter().zip(seen);
+        Ok((
+            out.map(|((r, role), (_, level, at))| (r, role, level, at))
+                .collect(),
+            next,
+        ))
     }
 
     /// The events queued for the actor after `after`, oldest first, only for repositories they may still read: revoked

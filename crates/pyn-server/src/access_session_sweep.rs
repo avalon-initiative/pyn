@@ -22,11 +22,11 @@ pub async fn run_once(access: &AccessService) {
 
 /// Runs a pass now and then every `every` until draining starts. State lives in the store, so a restart loses nothing.
 pub fn spawn(access: Arc<AccessService>, every: Duration, drain: Drain) -> JoinHandle<()> {
-    tokio::spawn(async move {
+    tokio::spawn(pyn_core::workload::background(async move {
         let mut tick = tokio::time::interval(every);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         while drain.tick(&mut tick).await {
             run_once(&access).await;
         }
-    })
+    }))
 }
