@@ -10258,6 +10258,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "server_busy: no slot for a costly request freed in time; request_timeout: the request took too long; Retry-After says how many seconds to wait",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "x-pyn-reach": "public_repo_read:contents:read"
