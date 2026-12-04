@@ -72,7 +72,7 @@ pyn.io/slot: {{ .root.Values.activeSlot }}
 {{- printf "%s-web" (include "pyn.fullname" .) -}}
 {{- end }}
 
-{{/* Copies declared in PYN_INSTANCES: the replicas (the autoscaler's ceiling), at least 2 in a slot because two slots share one database. */}}
+{{/* Copies declared in PYN_INSTANCES: the replicas (the autoscaler's ceiling), at least 2 where two versions share one database (slot, canary). */}}
 {{- define "pyn.instances" -}}
 {{- $n := int .Values.server.replicas -}}
 {{- if .Values.server.autoscaling.enabled -}}
@@ -80,10 +80,20 @@ pyn.io/slot: {{ .root.Values.activeSlot }}
 {{- end -}}
 {{- if .Values.instances -}}
 {{- $n = int .Values.instances -}}
-{{- else if eq .Values.mode "slot" -}}
+{{- else if or (eq .Values.mode "slot") (include "pyn.canary" .) -}}
 {{- $n = max $n 2 -}}
 {{- end -}}
 {{- $n -}}
+{{- end }}
+
+{{/* "true" with server.canary.enabled; also safe for reused values that predate it. */}}
+{{- define "pyn.canary" -}}
+{{- if (.Values.server.canary | default dict).enabled -}}true{{- end -}}
+{{- end }}
+
+{{/* Canary object names, cut so a Service name stays within 63. Call with (dict "root" . "suffix" "stable"). */}}
+{{- define "pyn.canaryName" -}}
+{{- printf "%s-server-%s" (include "pyn.fullname" .root | trunc 47 | trimSuffix "-") .suffix -}}
 {{- end }}
 
 {{- define "pyn.terminationGrace" -}}
@@ -160,5 +170,16 @@ podAntiAffinity:
 {{- end -}}
 {{- if and (eq .Values.mode "slot") (eq .Values.objectStore.type "filesystem") (not .Values.objectStore.filesystem.existingClaim) -}}
 {{- fail "two slots need shared content storage: use objectStore.type s3, or a ReadWriteMany claim" -}}
+{{- end -}}
+{{- if include "pyn.canary" . -}}
+{{- if ne .Values.mode "standalone" -}}
+{{- fail "server.canary needs mode standalone: slot and router are the manual blue/green swap, so use one or the other" -}}
+{{- end -}}
+{{- if .Values.ingress.enabled -}}
+{{- fail "server.canary cannot be used with ingress.enabled: an Ingress cannot reach a TraefikService, so route to it with your own IngressRoute" -}}
+{{- end -}}
+{{- if (first .Values.server.canary.steps).smokeCheck -}}
+{{- fail "server.canary.steps cannot start with smokeCheck: no canary pod runs yet, put setWeight or setCanaryScale first" -}}
+{{- end -}}
 {{- end -}}
 {{- end }}

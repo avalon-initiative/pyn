@@ -143,6 +143,29 @@ server:
   service:
     port: 7878
     annotations: {}
+  # Release the server by canary: an Argo Rollouts Rollout (controller 1.10) in place of the Deployment, with stable and
+  # canary Services and a weighted Traefik v3 TraefikService your own IngressRoute points at. Mode standalone without
+  # ingress.enabled only. strategy.rollingUpdate still bounds surge. Read the Kubernetes page before turning it on or off.
+  canary:
+    enabled: false
+    # In order; each item has one of: setWeight (percent), pause ({} waits for a person, {duration: 10m} for time),
+    # setCanaryScale, analysis (your own AnalysisTemplate), smokeCheck: true. After the last step the new version is promoted.
+    steps:
+      - setWeight: 10
+      - pause: {}
+      - setWeight: 50
+      - pause: {}
+    # Seconds the old pods stay after a promotion.
+    scaleDownDelaySeconds: 30
+    # Seconds the canary pods stay after an abort, while the weights and the canary Service move back.
+    abortScaleDownDelaySeconds: 30
+    # What a smokeCheck step runs: a Job that requests each path from the canary Service and fails the rollout on an
+    # error. An empty image uses the server image, which has curl. Until first-run setup the server answers 503 to
+    # everything but /healthz, /readyz and /v1/setup, so add other paths only to a server that is set up.
+    smokeCheck:
+      image: ""
+      timeoutSeconds: 120
+      paths: [/readyz, /v1/setup]
   # Writable scratch at /tmp (also the S3 upload spool: PYN_S3_SPOOL_DIR defaults there). Size it for the largest object.
   tmpSizeLimit: 2Gi
   probes:

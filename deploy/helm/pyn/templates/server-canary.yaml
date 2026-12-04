@@ -1,0 +1,100 @@
+{{- if include "pyn.canary" . }}
+{{- $sel := dict "root" . "component" "server" }}
+{{- /* The Rollouts controller adds rollouts-pod-template-hash to both selectors. */}}
+{{- range $suffix := list "stable" "canary" }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "pyn.canaryName" (dict "root" $ "suffix" $suffix) }}
+  labels:
+    {{- include "pyn.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: server
+  {{- with $.Values.server.service.annotations }}
+  annotations: {{ toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: {{ $.Values.server.service.port }}
+      targetPort: http
+  selector: {{ include "pyn.selectorLabels" $sel | nindent 4 }}
+{{- end }}
+---
+{{- /* No weights: the controller writes them, and a declared weight would be reset by each sync. */}}
+apiVersion: traefik.io/v1alpha1
+kind: TraefikService
+metadata:
+  name: {{ include "pyn.canaryName" (dict "root" . "suffix" "weighted") }}
+  labels:
+    {{- include "pyn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+spec:
+  weighted:
+    services:
+      - name: {{ include "pyn.canaryName" (dict "root" . "suffix" "stable") }}
+        port: {{ .Values.server.service.port }}
+      - name: {{ include "pyn.canaryName" (dict "root" . "suffix" "canary") }}
+        port: {{ .Values.server.service.port }}
+{{- $smoke := false }}
+{{- range .Values.server.canary.steps }}
+{{- if .smokeCheck }}{{ $smoke = true }}{{ end }}
+{{- end }}
+{{- if $smoke }}
+{{- $check := .Values.server.canary.smokeCheck }}
+{{- $base := printf "http://%s:%v" (include "pyn.canaryName" (dict "root" . "suffix" "canary")) .Values.server.service.port }}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: {{ include "pyn.canaryName" (dict "root" . "suffix" "smoke") }}
+  labels:
+    {{- include "pyn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: smoke
+spec:
+  metrics:
+    - name: smoke
+      provider:
+        job:
+          spec:
+            backoffLimit: 0
+            activeDeadlineSeconds: {{ $check.timeoutSeconds }}
+            template:
+              metadata:
+                labels:
+                  app.kubernetes.io/name: {{ include "pyn.name" . }}
+                  app.kubernetes.io/instance: {{ .Release.Name }}
+                  app.kubernetes.io/component: smoke
+              spec:
+                restartPolicy: Never
+                serviceAccountName: {{ include "pyn.serviceAccountName" . }}
+                automountServiceAccountToken: false
+                enableServiceLinks: false
+                {{- with .Values.imagePullSecrets }}
+                imagePullSecrets: {{ toYaml . | nindent 18 }}
+                {{- end }}
+                securityContext: {{ toYaml .Values.server.podSecurityContext | nindent 18 }}
+                containers:
+                  - name: smoke
+                    image: {{ default (include "pyn.serverImage" .) $check.image | quote }}
+                    securityContext: {{ toYaml .Values.server.securityContext | nindent 22 }}
+                    command:
+                      - sh
+                      - -ec
+                      - 'for url in "$@"; do curl -fsS --retry 5 --retry-delay 3 --retry-all-errors --max-time 10 -o /dev/null "$url"; echo "ok $url"; done'
+                      - smoke
+                      {{- range $check.paths }}
+                      - {{ printf "%s%s" $base . | quote }}
+                      {{- end }}
+                    resources:
+                      requests: {cpu: 10m, memory: 16Mi}
+                      limits: {memory: 64Mi}
+                {{- with .Values.nodeSelector }}
+                nodeSelector: {{ toYaml . | nindent 18 }}
+                {{- end }}
+                {{- with .Values.tolerations }}
+                tolerations: {{ toYaml . | nindent 18 }}
+                {{- end }}
+{{- end }}
+{{- end }}
