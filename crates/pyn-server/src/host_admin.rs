@@ -122,6 +122,9 @@ pub(crate) fn database_url() -> anyhow::Result<String> {
     })
 }
 
+const REVIEW_AFTER_RECOVERY: &str = "review the webhooks and service credentials of this server: recovery leaves them as they are \
+     (`pyn admin webhook list`, `pyn admin service-credential list`)";
+
 pub(crate) async fn connect() -> anyhow::Result<Arc<PgMetadataStore>> {
     let url = database_url()?;
     Ok(Arc::new(PgMetadataStore::connect(&url, false).await?))
@@ -201,6 +204,7 @@ pub async fn run(command: HostCommand) -> anyhow::Result<()> {
                     done.user
                 );
             }
+            eprintln!("{REVIEW_AFTER_RECOVERY}");
         }
         HostCommand::RotateSecretKey => {
             let current = key_from_env("PYN_SECRET_KEY")?;

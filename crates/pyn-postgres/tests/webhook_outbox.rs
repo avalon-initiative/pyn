@@ -78,6 +78,16 @@ async fn changes_queue_their_events_in_order() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PYN_DATABASE_URL"]
+async fn disabling_an_account_disables_the_webhooks_it_created() {
+    let store = pg().await;
+    let (meta, access, hooks): (Store, Access, Webhooks) =
+        (store.clone(), store.clone(), store.clone());
+    pyn_core::contract::disabling_an_account_disables_the_webhooks_it_created(meta, access, hooks)
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
 async fn lock_changes_queue_their_events() {
     let store = pg().await;
     let (meta, access, hooks): (Store, Access, Webhooks) =

@@ -418,6 +418,24 @@ fn deletion_from(row: &PgRow) -> AccountDeletion {
     }
 }
 
+/// Disables the webhooks `user` created; they stay off until an administrator enables them.
+async fn disable_webhooks_of(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user: &UserId,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE webhook_subscriptions SET enabled = false, updated_at = $2
+         WHERE created_by = $1 AND enabled",
+    )
+    .bind(user.as_str())
+    .bind(now)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(())
+}
+
 /// Revokes the open server invitations `user` created and drops the organization invitations they sent.
 async fn revoke_invitations_of(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -3000,6 +3018,7 @@ impl AccessStore for PgMetadataStore {
         }
         if let Some(at) = at {
             revoke_invitations_of(&mut tx, user, at).await?;
+            disable_webhooks_of(&mut tx, user, at).await?;
         }
         self.queue_events(&mut tx, events).await?;
         tx.commit().await.map_err(db)?;
@@ -3071,6 +3090,7 @@ impl AccessStore for PgMetadataStore {
             return Ok(AccountDisable::NoAccount);
         }
         revoke_invitations_of(&mut tx, user, at).await?;
+        disable_webhooks_of(&mut tx, user, at).await?;
         self.queue_events(&mut tx, events).await?;
         tx.commit().await.map_err(db)?;
         Ok(AccountDisable::Disabled)
@@ -3451,6 +3471,7 @@ impl AccessStore for PgMetadataStore {
         }
         if disable {
             revoke_invitations_of(&mut tx, &deletion.user, deletion.scheduled_at).await?;
+            disable_webhooks_of(&mut tx, &deletion.user, deletion.scheduled_at).await?;
             sqlx::query(
                 "UPDATE users SET disabled_at = $2, disabled_reason = 'account deletion requested' WHERE id = $1",
             )
