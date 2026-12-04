@@ -18,11 +18,11 @@ use pyn_core::{
     NewSecret, OVERFLOW_ROUTE, OidcFlow, OrgDeleteMark, OrgInvitation, OrgMemberChange, OrgProfile,
     OrgProfileFields, OrgRole, OrgSettings, OwnerProfile, Permission, Preferences,
     PreferencesUpdate, PrimaryChange, Profile, ProfileFields, ProfileVisibility, PynError,
-    RateLimitStore, RateState, ReachNote, RegistrationMode, RenameOutcome, RepoAccess, RepoId,
-    RepoPolicy, Result, Role, RoleDefinitions, SESSION_IDLE, ServerInvitation, ServerSettings,
-    ServiceCredentialRecord, ServiceScope, SessionRecord, SignupStage, SshKeyRecord, SubjectKind,
-    TeamId, TeamRecord, TokenId, TokenRecord, TokenResource, UserId, VerificationRecord,
-    WatchLevel, WebhookSecret,
+    QueuedRemoval, RateLimitStore, RateState, ReachNote, RegistrationMode, Removal, RenameOutcome,
+    RepoAccess, RepoId, RepoPolicy, Result, Role, RoleDefinitions, SESSION_IDLE, ServerInvitation,
+    ServerSettings, ServiceCredentialRecord, ServiceScope, SessionRecord, SignupStage,
+    SshKeyRecord, SubjectKind, TeamId, TeamRecord, TokenId, TokenRecord, TokenResource, UserId,
+    VerificationRecord, WatchLevel, WebhookSecret,
 };
 use pyn_core::{Notification, OutboxEvent, ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove};
 use sqlx::postgres::PgRow;
@@ -509,6 +509,14 @@ impl PgMetadataStore {
         }
         tx.commit().await.map_err(db)?;
         Ok(limits)
+    }
+}
+
+/// The `kind`, `owner_id` and `repo_id` columns of a queued removal.
+fn removal_key(removal: &Removal) -> (&'static str, &str, &str) {
+    match removal {
+        Removal::Repo(scope) => ("repo", scope.owner.as_str(), scope.repo.as_str()),
+        Removal::Avatars(owner) => ("avatars", owner.as_str(), ""),
     }
 }
 
@@ -1224,6 +1232,77 @@ impl AccessStore for PgMetadataStore {
         now: DateTime<Utc>,
     ) -> Result<()> {
         self.put_org_avatar(org, avatar, now).await
+    }
+
+    async fn queue_removal(&self, removal: &Removal, now: DateTime<Utc>) -> Result<()> {
+        let (kind, owner, repo) = removal_key(removal);
+        sqlx::query(
+            "INSERT INTO pending_removals (kind, owner_id, repo_id, queued_at) VALUES ($1, $2, $3, $4)
+             ON CONFLICT (kind, owner_id, repo_id) DO UPDATE SET queued_at = $4, attempted_at = NULL",
+        )
+        .bind(kind)
+        .bind(owner)
+        .bind(repo)
+        .bind(now)
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(())
+    }
+
+    async fn pending_removals(&self, limit: usize) -> Result<Vec<QueuedRemoval>> {
+        let rows = sqlx::query_as::<_, (String, String, String, DateTime<Utc>)>(
+            "SELECT kind, owner_id, repo_id, queued_at FROM pending_removals
+             ORDER BY attempted_at NULLS FIRST, queued_at LIMIT $1",
+        )
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(rows
+            .into_iter()
+            .map(|(kind, owner, repo, queued_at)| {
+                let owner = pyn_core::AccountId::new(owner);
+                let removal = if kind == "repo" {
+                    Removal::Repo(pyn_core::RepoScope::new(owner, pyn_core::RepoId::new(repo)))
+                } else {
+                    Removal::Avatars(owner)
+                };
+                QueuedRemoval { removal, queued_at }
+            })
+            .collect())
+    }
+
+    async fn removal_attempted(&self, removal: &Removal, now: DateTime<Utc>) -> Result<()> {
+        let (kind, owner, repo) = removal_key(removal);
+        sqlx::query(
+            "UPDATE pending_removals SET attempted_at = $4
+             WHERE kind = $1 AND owner_id = $2 AND repo_id = $3",
+        )
+        .bind(kind)
+        .bind(owner)
+        .bind(repo)
+        .bind(now)
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(())
+    }
+
+    async fn finish_removal(&self, removal: &Removal, queued_at: DateTime<Utc>) -> Result<()> {
+        let (kind, owner, repo) = removal_key(removal);
+        sqlx::query(
+            "DELETE FROM pending_removals
+             WHERE kind = $1 AND owner_id = $2 AND repo_id = $3 AND queued_at = $4",
+        )
+        .bind(kind)
+        .bind(owner)
+        .bind(repo)
+        .bind(queued_at)
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(())
     }
 
     fn avatar_objects(

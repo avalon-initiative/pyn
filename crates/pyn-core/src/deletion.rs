@@ -1,12 +1,87 @@
 //! Account deletion (decision #976): the scheduled-deletion record, name reservations and the store outcomes.
 
 use chrono::{DateTime, Utc};
+use pyn_object::ObjectId;
 
-use crate::access::AccountRecord;
-use crate::types::UserId;
+use crate::access::{AccountKind, AccountRecord};
+use crate::access_service::AccessStore;
+use crate::error::Result;
+use crate::object::ObjectStore;
+use crate::object_space::RepoScope;
+use crate::types::{AccountId, UserId};
 
 /// How long a purged account's name stays reserved, in days.
 pub const NAME_RESERVATION_DAYS: i64 = 90;
+
+/// A queued removal is repeated until this long after queueing, to catch uploads that raced the deletion.
+pub const REMOVAL_SETTLE_HOURS: i64 = 1;
+
+/// How long a replaced avatar is kept, so that a backup whose dump still names it can copy it.
+pub const AVATAR_GRACE_HOURS: i64 = 24;
+
+/// Object-store content waiting to be removed.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Removal {
+    /// A deleted repository's prefix.
+    Repo(RepoScope),
+    /// A deleted owner's avatar prefix, or the unreferenced avatars of a living one.
+    Avatars(AccountId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedRemoval {
+    pub removal: Removal,
+    pub queued_at: DateTime<Utc>,
+}
+
+/// What one pass over the queued removals did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RemovalSweep {
+    pub finished: usize,
+    pub failed: usize,
+}
+
+/// The avatar the account or organization `owner` shows now; `None` also when there is no such account.
+async fn referenced_avatar(
+    access: &dyn AccessStore,
+    owner: &AccountId,
+) -> Result<Option<ObjectId>> {
+    let Some(account) = access.account_by_id(owner).await? else {
+        return Ok(None);
+    };
+    let avatar = match account.kind {
+        AccountKind::Org => access.org_profile(&account.user).await?.avatar,
+        AccountKind::User => access.profile(&account.user).await?.avatar,
+    };
+    Ok(avatar.map(|a| a.content))
+}
+
+/// Removes `id` from `owner`'s avatar store unless their profile shows it; an upload of the same bytes that records
+/// during the removal gets them written back. Returns whether it is gone.
+pub async fn remove_unreferenced_avatar(
+    access: &dyn AccessStore,
+    store: &dyn ObjectStore,
+    owner: &AccountId,
+    id: &ObjectId,
+) -> Result<bool> {
+    if referenced_avatar(access, owner).await? == Some(*id) {
+        return Ok(false);
+    }
+    let Some(mut read) = store.read(id, None).await? else {
+        return Ok(true);
+    };
+    let mut bytes = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut read.reader, &mut bytes)
+        .await
+        .map_err(|e| crate::PynError::Storage(e.to_string()))?;
+    store.delete(id).await?;
+    // A failed re-check restores too: keeping is the safe side.
+    if !matches!(referenced_avatar(access, owner).await, Ok(now) if now != Some(*id)) {
+        store.put_chunk(bytes).await?;
+        return Ok(false);
+    }
+    Ok(true)
+}
 
 /// A deletion scheduled for an account: it stays disabled until `purge_at`, then is purged.
 #[derive(Debug, Clone, PartialEq, Eq)]

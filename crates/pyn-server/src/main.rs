@@ -644,6 +644,11 @@ async fn main() -> anyhow::Result<()> {
         Duration::from_secs(5),
         drain.clone(),
     ));
+    tasks.push(pyn_server::removal_sweep::spawn(
+        repos.clone(),
+        Duration::from_secs(600),
+        drain.clone(),
+    ));
     tasks.push(pyn_server::tus_sweep::spawn(
         repos.clone(),
         Duration::from_secs(600),

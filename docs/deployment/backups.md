@@ -195,7 +195,9 @@ services behave the same.
 committed, and an object is never changed once written (its key is its hash), so every object the dump names exists before
 the copy starts and the copy, taken after, includes it. The copy may also include objects written after the dump; nothing in
 that dump names them. An object that disappears from the bucket during the copy is counted as `vanished` and is not an
-error: today only an upload that nothing recorded is ever deleted (it is rolled back), and the dump does not name it.
+error: the server deletes uploads that nothing recorded, content its owner deleted, and avatars replaced at least 24
+hours earlier. Keep a backup run shorter than 24 hours, and take a new backup if a repository, account or organization
+was deleted while one ran, since its dump may name content the copy lacks.
 
 **Garbage collection must keep that true.** Once garbage collection (#207) deletes unreferenced objects, an object that a
 running backup's dump still names could become unreferenced after the dump and be collected before the copy reaches it,
@@ -231,6 +233,7 @@ pyn-server restore-objects (--from-dir PATH | --from-backup-s3) [--into-non-empt
 pyn-server check-objects [--jobs N]
 pyn-server prune-backup-objects (--in-dir PATH | --in-backup-s3) --oldest-dump STAMP
 pyn-server prune-deleted-objects
+pyn-server prune-orphaned-objects [--in-dir PATH | --in-backup-s3] [--yes]
 ```
 
 - The live store is the one the server uses: the bucket of `PYN_S3_*`, or `PYN_DATA_DIR`. The copy is a directory or the
@@ -241,6 +244,8 @@ pyn-server prune-deleted-objects
   See [deleted content](#deleted-content-and-retention). They never migrate the database: on one whose schema has no
   deletion records yet (`SERVER_BIN` newer than the server that uses it) they remove nothing and exit with an error.
   `backup-bucket.sh` then reports that the backup itself is complete and exits 1; start a server of the new release once.
+- `prune-orphaned-objects` lists, and with `--yes` removes, what no row of the database accounts for: see
+  [removing earlier deletions](#removing-earlier-deletions).
 - `backup-objects` runs beside a live server and never deletes. It creates directories 0700 and files 0600. `--verify` re-reads each object it copied from the copy
   and compares hashes; `--jobs N` (1 to 64, default 4) is the number of objects handled at once.
 - `restore-objects` refuses while a server answers on `PYN_ADDR` (`--force` runs anyway) and refuses a store that already
@@ -274,8 +279,13 @@ backup, and nothing expires while backups are not running or are failing. The bu
 `pyn-server prune-backup-objects`: it removes a deleted repository's prefix, under every owner it had, and a deleted
 account's or organization's avatars, only on the database's own record of the deletion and only when it happened at least
 an hour before the oldest dump in the backup folder was started. A replaced avatar or icon, and files or history removed
-inside a repository that still exists, are not pruned
-([garbage collection](https://github.com/avalon-initiative/pyn/issues/207)).
+inside a repository that still exists, are not pruned from the copy.
+
+**Deleted branches and rewritten history keep their content.** Deleting a branch or a tag, forcing a deletion, squashing
+or rebasing removes the names, not the content: the files, chunks and LFS objects stay in the live store and in backups
+until the repository is deleted. [Garbage collection](https://github.com/avalon-initiative/pyn/issues/207) will remove
+what nothing reaches; PYN does not have it yet. Until then there is no way to erase one file's content, such as a
+committed secret, short of deleting the repository, so change the secret.
 
 **Earlier deletions are not covered.** The retention periods above do not hold for the object copy of a bucket backup, nor
 for the live store, for these:
@@ -285,7 +295,7 @@ for the live store, for these:
 - Repositories deleted under v0.3.3 do have a record, dated at the upgrade to the release after it.
 
 `backup.sh` folders are not affected: each expires as a whole. [Removing earlier deletions](#removing-earlier-deletions)
-is the manual way.
+clears the rest.
 
 - Use one backup folder per object copy, above all per backup bucket: pruning sees only the dumps in the folder it runs
   on. A dump kept elsewhere for longer needs its own object copy kept with it, or its restore reports the pruned objects
@@ -293,44 +303,54 @@ is the manual way.
 - Restoring a dump brings back whatever was deleted after it was taken. The restored database does not know of those
   deletions: repeat them. `restore-bucket.sh` removes from the restored store what the dump records as already deleted.
 
-What deletion removes from the live store at once, and what it leaves:
+What deletion removes from the live store, and what it leaves:
 
-| Removed | Kept until [garbage collection](https://github.com/avalon-initiative/pyn/issues/207) |
+| Removed | Kept |
 | --- | --- |
-| a deleted repository's content, chunks, manifests, LFS objects and icon | files, history and LFS objects dropped inside a repository (deleted branches and tags, force deletes) |
-| a purged account's or deleted organization's avatars | replaced or removed avatars and icons |
-| the parts of a lapsed, cancelled or failed upload | uploads that were stored and recorded but never committed |
+| at once: a deleted repository's content, chunks, manifests, LFS objects and icon | until [garbage collection](https://github.com/avalon-initiative/pyn/issues/207): files, history and LFS objects dropped inside a repository (deleted branches and tags, force deletes, rewritten history) |
+| at once: a purged account's or deleted organization's avatars | until the repository is deleted: replaced or removed repository icons |
+| after 24 hours without another change: replaced or removed avatars | until garbage collection: uploads that were stored and recorded but never committed |
+| at once: the parts of a lapsed, cancelled or failed upload | |
 
-Archives are built as they are downloaded and not kept. When the store refuses to remove a deleted repository's content
-or a deleted owner's avatars, the server logs a warning and does not retry: run `pyn-server prune-deleted-objects`.
+The server records the removal of a deleted repository's or owner's content, and of replaced avatars, and tries every ten
+minutes until the store accepts it, logging `object removals are still pending` while one is refused. A deleted repository, account or
+organization is cleared a second time at least an hour later, for an upload that was still arriving when it was deleted.
+
+Nothing else keeps a readable copy:
+
+- **Caches.** The server caches no file content. Avatars and icons are served with `Cache-Control: no-cache`, so a
+  browser must ask again and is told they are gone. Copies already downloaded (clones, workspaces, archives) are outside
+  the server's reach, as is anything a proxy you add is configured to keep.
+- **Archives** are built as they are downloaded and not kept.
+- **Search.** PYN has no content or code search and builds no index of file content.
+- **Presigned URLs.** PYN issues none. Every download, Git LFS included, goes through the server, which checks access on
+  each request.
+- **Multipart uploads.** An upload to a bucket that fails is aborted. One cut off by a crash leaves parts that no
+  listing shows: the lifecycle rule under [bucket versioning](#bucket-versioning) removes them.
 
 #### Removing earlier deletions
 
-What is left of an unrecorded deletion is a prefix whose repository id, or owner of avatars, the database no longer has.
-Nothing removes these automatically. For a directory copy or a filesystem data directory:
+Content deleted before PYN recorded deletions, or avatars replaced before it collected them, is removed with
+`pyn-server prune-orphaned-objects`, run with the server's `PYN_DATABASE_URL` and `PYN_S3_*` or `PYN_DATA_DIR`. It
+lists one line for each prefix whose repository or owner the database no longer has and, in the live store, each avatar
+its owner no longer uses. Nothing is removed without `--yes`.
 
-1. Wait until every dump taken before the upgrade to v0.3.3 (for avatars, to the release after it) is gone, since such a
-   dump may still name the objects. Do not do this after restoring an older dump while newer dumps are kept: the database
-   then lacks repositories those dumps name.
-2. List the store first and query the database second, so that nothing created in between is listed:
+```bash
+pyn-server prune-orphaned-objects                                  # list the live store
+pyn-server prune-orphaned-objects --yes                            # remove what it lists
+pyn-server prune-orphaned-objects --in-dir /srv/pyn-backups/objects   # or --in-backup-s3
+```
 
-   ```bash
-   cd /srv/pyn-backups/objects      # or the data directory
-   find . -mindepth 2 -maxdepth 2 -type d ! -path './.*' | sed 's|^\./||' | sort >/tmp/prefixes
-   psql "$PYN_DATABASE_URL" -At -v ON_ERROR_STOP=1 -c 'SELECT id FROM repositories' >/tmp/repos
-   psql "$PYN_DATABASE_URL" -At -v ON_ERROR_STOP=1 -c 'SELECT account_id FROM users' >/tmp/accounts
-   test -s /tmp/repos && test -s /tmp/accounts && awk -F/ '
-     FILENAME == "/tmp/repos" { repo[$0] = 1; next }
-     FILENAME == "/tmp/accounts" { owner[$0] = 1; next }
-     $2 == "avatars" { if (!($1 in owner)) print; next }
-     !($2 in repo)' /tmp/repos /tmp/accounts /tmp/prefixes
-   ```
+Read the list before adding `--yes`; the removal cannot be undone.
 
-3. The output is only a list. Check that `PYN_DATABASE_URL` is the database this store belongs to (a wrong one lists
-   everything), then remove the listed directories.
-
-In a bucket the same prefixes are the first two path segments of the keys, under `PYN_S3_PREFIX` or
-`PYN_BACKUP_S3_PREFIX`; list them with your provider's tool and compare the same way.
+- `PYN_DATABASE_URL` must be the database this store belongs to. The command refuses when the store holds nothing that
+  database knows, but cannot tell a recent copy of the database from the current one: after restoring an older dump,
+  repositories created since look orphaned.
+- Run it while no backup is running.
+- On a backup copy it lists only deletions that have no record (recorded ones are pruned by date, above) and keeps
+  replaced avatars. A dump taken before such a deletion may still name the content, so wait until every dump from before
+  the upgrade to the release that records it has expired: v0.3.3 for repositories, the release after it for accounts and
+  organizations.
 
 ### Bucket versioning
 

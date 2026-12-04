@@ -76,6 +76,22 @@ impl PgMetadataStore {
         ))
     }
 
+    /// Ids of every repository and every account (organizations included) that exists now.
+    pub async fn repository_and_account_ids(&self) -> Result<(Vec<RepoId>, Vec<AccountId>)> {
+        let repos: Vec<String> = sqlx::query_scalar("SELECT id FROM repositories")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db)?;
+        let accounts: Vec<String> = sqlx::query_scalar("SELECT account_id FROM users")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db)?;
+        Ok((
+            repos.into_iter().map(RepoId::new).collect(),
+            accounts.into_iter().map(AccountId::new).collect(),
+        ))
+    }
+
     pub(crate) async fn emails_of(&self, user: &UserId) -> Result<Vec<AccountEmail>> {
         let rows = sqlx::query(
             "SELECT address, verified_at, created_at, primary_slot FROM (

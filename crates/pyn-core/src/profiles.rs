@@ -7,6 +7,7 @@ use tokio::io::AsyncReadExt;
 
 use crate::access::{AccountRecord, Identity, OrgRole, Role};
 use crate::access_service::AccessService;
+use crate::deletion::Removal;
 use crate::error::{PynError, Result};
 use crate::object::ObjectStore;
 use crate::object_space::{ObjectBackend, Space};
@@ -105,16 +106,37 @@ impl Profiles<'_> {
     }
 
     /// Stores the avatar bytes under their SHA-256 in the actor's avatar space and makes them the actor's avatar.
-    /// Replaced bytes stay there: the space is content-addressed, so the same bytes may be a record's avatar too.
+    /// Replaced bytes are queued for removal.
     pub async fn set_avatar(&self, actor: &Identity, bytes: Vec<u8>) -> Result<Profile> {
         actor.require_account_grant(crate::access::needs::ACCOUNT_PROFILE_WRITE)?;
         let owner = self.access.account_id(&actor.user).await?;
-        let avatar = self.store_avatar(&owner, bytes).await?;
-        self.access.update_avatar(actor, Some(avatar)).await
+        let removal = Removal::Avatars(owner.clone());
+        self.access.queue_removal(&removal).await?;
+        let avatar = self.store_avatar(&owner, bytes.clone()).await?;
+        let saved = self.access.update_avatar(actor, Some(avatar)).await;
+        self.settle_upload(&owner, bytes, saved.is_ok()).await?;
+        saved
     }
 
     pub async fn remove_avatar(&self, actor: &Identity) -> Result<Profile> {
-        self.access.update_avatar(actor, None).await
+        actor.require_account_grant(crate::access::needs::ACCOUNT_PROFILE_WRITE)?;
+        let removal = Removal::Avatars(self.access.account_id(&actor.user).await?);
+        self.access.queue_removal(&removal).await?;
+        let saved = self.access.update_avatar(actor, None).await?;
+        self.access.queue_removal(&removal).await?;
+        Ok(saved)
+    }
+
+    /// After an avatar upload: rewrites recorded bytes a collection may have taken, restarts the grace period of the
+    /// replaced ones, and drops everything when the owner was deleted meanwhile.
+    async fn settle_upload(&self, owner: &AccountId, bytes: Vec<u8>, saved: bool) -> Result<()> {
+        if saved {
+            self.store_avatar(owner, bytes).await?;
+        }
+        self.access
+            .queue_removal(&Removal::Avatars(owner.clone()))
+            .await?;
+        self.access.drop_orphaned_avatars(owner).await
     }
 
     /// The active user's avatar and its bytes; `AvatarNotFound` when there is none or `viewer` may not see it.
@@ -163,16 +185,25 @@ impl Profiles<'_> {
         let org = UserId::new(org);
         self.access.require_org_edit(actor, &org).await?;
         let owner = self.access.account_id(&org).await?;
-        let avatar = self.store_avatar(&owner, bytes).await?;
-        self.access
+        let removal = Removal::Avatars(owner.clone());
+        self.access.queue_removal(&removal).await?;
+        let avatar = self.store_avatar(&owner, bytes.clone()).await?;
+        let saved = self
+            .access
             .update_org_avatar(actor, &org, Some(avatar))
-            .await
+            .await;
+        self.settle_upload(&owner, bytes, saved.is_ok()).await?;
+        saved
     }
 
     pub async fn remove_org_avatar(&self, actor: &Identity, org: &str) -> Result<OrgProfile> {
-        self.access
-            .update_org_avatar(actor, &UserId::new(org), None)
-            .await
+        let org = UserId::new(org);
+        self.access.require_org_edit(actor, &org).await?;
+        let removal = Removal::Avatars(self.access.account_id(&org).await?);
+        self.access.queue_removal(&removal).await?;
+        let saved = self.access.update_org_avatar(actor, &org, None).await?;
+        self.access.queue_removal(&removal).await?;
+        Ok(saved)
     }
 
     /// The organization's avatar and its bytes; `AvatarNotFound` when there is none.

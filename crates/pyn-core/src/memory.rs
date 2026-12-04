@@ -29,6 +29,7 @@ use crate::branch::{Branch, DEFAULT_BRANCH, conflicts};
 use crate::collision;
 use crate::commit_record::{CommitDraft, TreeChange, TreeEdit, draft_commit};
 use crate::deletion::{AccountDeletion, AccountPurge, DeletionSchedule, NameReservation};
+use crate::deletion::{QueuedRemoval, Removal};
 use crate::enforce::{PolicyStamp, WriteGuard};
 use crate::error::{PynError, Result};
 use crate::history::{HistoryBy, HistoryCursor, HistoryScan};
@@ -2856,6 +2857,8 @@ impl MetadataStore for MemoryMetadataStore {
 
 #[derive(Default)]
 struct AccessState {
+    /// Queued removals with when each was last attempted.
+    removals: Vec<(QueuedRemoval, Option<DateTime<Utc>>)>,
     accounts: BTreeMap<UserId, AccountRecord>,
     verifications: HashMap<String, VerificationRecord>,
     passwords: HashMap<UserId, String>,
@@ -3105,6 +3108,40 @@ impl AccessStore for MemoryAccessStore {
     ) -> Result<()> {
         let mut st = self.state.locked();
         st.org_profiles.entry(org.clone()).or_default().avatar = avatar.cloned();
+        Ok(())
+    }
+
+    async fn queue_removal(&self, removal: &Removal, now: DateTime<Utc>) -> Result<()> {
+        let mut st = self.state.locked();
+        st.removals.retain(|(q, _)| q.removal != *removal);
+        let queued = QueuedRemoval {
+            removal: removal.clone(),
+            queued_at: now,
+        };
+        st.removals.push((queued, None));
+        Ok(())
+    }
+
+    async fn pending_removals(&self, limit: usize) -> Result<Vec<QueuedRemoval>> {
+        let mut entries = self.state.locked().removals.clone();
+        entries.sort_by_key(|(q, attempted)| (*attempted, q.queued_at));
+        Ok(entries.into_iter().take(limit).map(|(q, _)| q).collect())
+    }
+
+    async fn removal_attempted(&self, removal: &Removal, now: DateTime<Utc>) -> Result<()> {
+        for (q, attempted) in &mut self.state.locked().removals {
+            if q.removal == *removal {
+                *attempted = Some(now);
+            }
+        }
+        Ok(())
+    }
+
+    async fn finish_removal(&self, removal: &Removal, queued_at: DateTime<Utc>) -> Result<()> {
+        self.state
+            .locked()
+            .removals
+            .retain(|(q, _)| q.removal != *removal || q.queued_at != queued_at);
         Ok(())
     }
 
