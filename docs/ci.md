@@ -25,9 +25,9 @@ The `deny` job runs `cargo deny check` against [`deny.toml`](https://github.com/
 
 ## Dev images
 
-[`dev-image.yml`](https://github.com/avalon-initiative/pyn/blob/main/.github/workflows/dev-image.yml) publishes a server image for trying a change before it is released: `ghcr.io/avalon-initiative/pyn-core:<contributor>-dev-<hash>` (linux/amd64 only), for example `ann-dev-a1b2c3d`. The contributor is the pull request's author, or whoever started the run, in lowercase; the hash is the first 7 characters of the commit built.
+[`dev-image.yml`](https://github.com/avalon-initiative/pyn/blob/main/.github/workflows/dev-image.yml) publishes a server image for trying a change before it is released: `ghcr.io/avalon-initiative/pyn-core:<contributor>-dev-<hash>` (linux/amd64 only), for example `ann-dev-a1b2c3d`. The contributor is whoever started the run, in lowercase; the hash is the first 7 characters of the commit built.
 
-It runs when a pull request into `main` is opened from a branch of this repository, and by hand on any branch (Actions, "Dev image", "Run workflow", or `gh workflow run dev-image.yml --ref <branch>`). Later pushes build nothing, so start it by hand for a newer commit. Pull requests from forks never publish. A commit already published under the same tag is not rebuilt.
+It runs only by hand, on any branch (Actions, "Dev image", "Run workflow", or `gh workflow run dev-image.yml --ref <branch>`). Opening or pushing to a pull request builds nothing. A commit already published under the same tag is not rebuilt.
 
 Each contributor keeps two dev images: after a successful build and push, anything older than the new one and the one before it is deleted. A failed build deletes nothing, and closing or merging a pull request deletes nothing. One contributor's runs go one at a time, across branches; if several are waiting, GitHub runs only the latest of them. Only package versions whose every tag is a dev tag are ever deleted, so release images, `latest` and untagged versions are untouched. A dev image never moves `latest` or a version tag, and carries no provenance attestation. The naming and deletion rules are in [`scripts/dev_image.py`](https://github.com/avalon-initiative/pyn/blob/main/scripts/dev_image.py) (`make dev-image-test`).
 
