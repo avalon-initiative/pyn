@@ -199,16 +199,12 @@ async fn start(w: &World, who: &str, user: &str, body: Value) -> Reply {
 /// The administrator's browser once it holds the cookie a successful start set.
 fn acting(w: &World, started: &Reply) -> Cred {
     assert_eq!(started.status, StatusCode::CREATED, "{}", started.code());
-    let Cred::Session {
-        cookie,
-        csrf: Some(csrf),
-    } = &w.root
-    else {
+    let Cred::Session { cookie, .. } = &w.root else {
         unreachable!("root is a web session");
     };
     Cred::Acting {
         cookie: cookie.clone(),
-        csrf: csrf.clone(),
+        csrf: started.json::<api::StartedAccessSession>().csrf_token,
         access: cred::set_cookie_value(&started.headers, api::ACCESS_SESSION_COOKIE).unwrap(),
     }
 }
@@ -256,7 +252,7 @@ async fn scene() -> Scene {
     let r = start(&w, "root", "alice", json!({"reason": "abuse_report"})).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.code());
     let session = acting(&w, &r);
-    let id = r.json::<api::AccessSessionInfo>().id;
+    let id = r.json::<api::StartedAccessSession>().info.id;
     Scene {
         w,
         alice,
@@ -314,7 +310,7 @@ async fn only_a_server_administrator_can_start_a_session() {
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
     let r = start(&w, "root", "alice", body.clone()).await;
     assert_eq!(r.status, StatusCode::CREATED);
-    let info = r.json::<api::AccessSessionInfo>();
+    let info = r.json::<api::StartedAccessSession>().info;
     assert_eq!((info.admin.as_str(), info.user.as_str()), ("root", "alice"));
     assert_eq!(info.expires_at - info.started_at, Duration::hours(1));
     let r = start(&w, "root", "nobody", body.clone()).await;
@@ -1023,6 +1019,10 @@ async fn me_names_the_session_and_leaves_the_security_fields_out() {
     assert_eq!(acting["admin"], "root");
     assert_eq!(acting["reason"], "abuse_report");
     assert!(acting["expires_at"].is_string());
+    let Cred::Acting { csrf, .. } = &s.session else {
+        unreachable!()
+    };
+    assert_eq!(acting["csrf_token"], csrf.as_str());
     let own: Value = send(&s.w.app, &s.alice, "GET", "/v1/me", None).await.json();
     assert!(own.get("access_session").is_none(), "{own}");
     assert!(own["commit_email"].is_string());
@@ -1160,4 +1160,113 @@ async fn a_web_session_ended_elsewhere_takes_the_access_session_with_it() {
         "{}",
         ended.detail
     );
+}
+
+/// The two pages of one cookie jar: the web session's token and the access session's.
+fn tokens(s: &Scene) -> (String, String, String, String) {
+    let Cred::Session {
+        csrf: Some(own), ..
+    } = &s.w.root
+    else {
+        unreachable!()
+    };
+    let Cred::Acting {
+        cookie,
+        csrf,
+        access,
+    } = &s.session
+    else {
+        unreachable!()
+    };
+    (cookie.clone(), own.clone(), access.clone(), csrf.clone())
+}
+
+async fn root_tokens(s: &Scene) -> usize {
+    send(&s.w.app, &s.w.root, "GET", "/v1/tokens", None)
+        .await
+        .json::<Vec<api::TokenInfo>>()
+        .len()
+}
+
+#[tokio::test]
+async fn a_page_left_over_from_the_session_never_acts_as_the_administrator() {
+    let s = scene().await;
+    let (cookie, own, _, acting_token) = tokens(&s);
+    assert_ne!(own, acting_token);
+    let r = send(&s.w.app, &s.session, "DELETE", "/v1/session/access", None).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let before = root_tokens(&s).await;
+    // The browser dropped the access cookie; the stale page still sends its token.
+    let stale = Cred::session(&cookie, &acting_token);
+    for (method, uri) in [
+        ("POST", "/v1/tokens"),
+        ("DELETE", "/v1/me/sessions"),
+        ("DELETE", "/v1/session"),
+        ("DELETE", "/v1/session/access"),
+        ("GET", "/v1/me"),
+    ] {
+        let r = send(&s.w.app, &stale, method, uri, Some(json!({"name": "t"}))).await;
+        assert!(
+            r.is(StatusCode::FORBIDDEN, "access_session_ended"),
+            "{method} {uri}: {} {}",
+            r.status,
+            r.code()
+        );
+    }
+    assert_eq!(root_tokens(&s).await, before);
+}
+
+#[tokio::test]
+async fn a_page_from_before_the_session_cannot_write_as_the_account() {
+    let s = scene().await;
+    let (cookie, own, access, first_token) = tokens(&s);
+    let older = Cred::Acting {
+        cookie: cookie.clone(),
+        csrf: own.clone(),
+        access,
+    };
+    let uri = "/v1/repos/alice/game/branches";
+    let body = json!({"name": "feat"});
+    let r = send(&s.w.app, &older, "POST", uri, Some(body.clone())).await;
+    assert!(r.is(StatusCode::FORBIDDEN, "csrf_failed"), "{}", r.code());
+
+    // A token of an earlier access session does not fit a later one.
+    let r = start(&s.w, "root", "alice", json!({"reason": "abuse_report"})).await;
+    let Cred::Acting { access, .. } = acting(&s.w, &r) else {
+        unreachable!()
+    };
+    let mixed = Cred::Acting {
+        cookie,
+        csrf: first_token,
+        access,
+    };
+    let r = send(&s.w.app, &mixed, "POST", uri, Some(body)).await;
+    assert!(
+        r.is(StatusCode::FORBIDDEN, "access_session_ended"),
+        "{}",
+        r.code()
+    );
+    let branches = send(&s.w.app, &s.alice, "GET", uri, None).await;
+    assert!(!String::from_utf8_lossy(&branches.body).contains("feat"));
+
+    // Leaving only gives access up, so the web session's token is enough.
+    let r = send(&s.w.app, &older, "DELETE", "/v1/session/access", None).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.code());
+}
+
+#[tokio::test]
+async fn signing_in_again_ends_the_access_session() {
+    let s = scene().await;
+    let body = json!({"username": "alice", "password": PASSWORD});
+    let r = send(&s.w.app, &s.session, "POST", "/v1/session", Some(body)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.code());
+    let dropped = r.headers.get_all("set-cookie").iter().any(|v| {
+        v.to_str()
+            .is_ok_and(|v| v.starts_with("pyn_access_session=;"))
+    });
+    assert!(dropped);
+    let listed = send(&s.w.app, "root", "GET", "/v1/admin/access-sessions", None)
+        .await
+        .json::<Vec<api::AccessSessionInfo>>();
+    assert_eq!(listed[0].state, "ended");
 }

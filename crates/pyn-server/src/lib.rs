@@ -651,6 +651,7 @@ struct RepoAddress {
         api::AccessSessionReach,
         api::AccessSessionInfo,
         api::ActiveAccessSession,
+        api::StartedAccessSession,
         api::Visibility,
         api::RepoInfo,
         api::RepoLink,

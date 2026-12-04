@@ -168,6 +168,16 @@ pub mod session_credential {
     use super::*;
 
     const PREFIX: &str = "pyna_";
+    /// Marks the CSRF token of an access session, which no web session's token starts with.
+    pub const CSRF_PREFIX: &str = "pynac_";
+
+    /// The CSRF token of the session `raw` names: derived, so nothing more is stored and it fits no other session.
+    pub fn csrf_token(raw: &str) -> String {
+        format!(
+            "{CSRF_PREFIX}{}",
+            token::hash_secret(&format!("csrf:{raw}"))
+        )
+    }
 
     pub fn generate() -> Result<(TokenId, String, String)> {
         let (id, secret, hash) = token::random_parts()?;

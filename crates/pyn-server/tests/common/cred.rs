@@ -24,7 +24,8 @@ pub enum Cred {
     Service(String),
     /// An access session secret (`pyna_...`) as `Authorization: Bearer`, which the server refuses.
     AccessSession(String),
-    /// An administrator's browser in an access session: their session cookie and the access cookie beside it.
+    /// An administrator's browser in an access session: their session cookie, the access cookie beside it and the
+    /// access session's CSRF token.
     Acting {
         cookie: String,
         csrf: String,
@@ -301,7 +302,7 @@ pub fn set_cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
 pub async fn start_acting(app: &Router, admin: &Cred, user: &str) -> (Cred, serde_json::Value) {
     let Cred::Session {
         cookie,
-        csrf: Some(csrf),
+        csrf: Some(_),
     } = admin
     else {
         panic!("an access session starts from a web session: {admin:?}");
@@ -314,8 +315,8 @@ pub async fn start_acting(app: &Router, admin: &Cred, user: &str) -> (Cred, serd
     let access = set_cookie_value(&sent.headers, api::ACCESS_SESSION_COOKIE).unwrap();
     let acting = Cred::Acting {
         cookie: cookie.clone(),
-        csrf: csrf.clone(),
+        csrf: info["csrf_token"].as_str().unwrap().to_string(),
         access,
     };
-    (acting, info)
+    (acting, info["info"].clone())
 }

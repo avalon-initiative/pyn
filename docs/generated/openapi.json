@@ -2417,11 +2417,11 @@
         },
         "responses": {
           "201": {
-            "description": "sets the HttpOnly pyn_access_session cookie, which switches this browser to the account; the credential is never in the body. The session ends by itself after an hour and is never extended",
+            "description": "sets the HttpOnly pyn_access_session cookie, which switches this browser to the account; the credential is never in the body, and `csrf_token` is what writes must send while the cookie is held. The session ends by itself after an hour and is never extended",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AccessSessionInfo"
+                  "$ref": "#/components/schemas/StartedAccessSession"
                 }
               }
             }
@@ -18543,12 +18543,17 @@
           "admin",
           "reason",
           "started_at",
-          "expires_at"
+          "expires_at",
+          "csrf_token"
         ],
         "properties": {
           "admin": {
             "type": "string",
             "description": "The administrator acting as the account."
+          },
+          "csrf_token": {
+            "type": "string",
+            "description": "Send as `X-Pyn-CSRF` on writes while the access session's cookie is held."
           },
           "expires_at": {
             "type": "string",
@@ -27703,6 +27708,23 @@
           "reason": {
             "$ref": "#/components/schemas/AccessSessionReason",
             "description": "One of `abuse_report`, `security_incident`, `support_request`, `legal_request` or `other`; chosen for each session."
+          }
+        }
+      },
+      "StartedAccessSession": {
+        "type": "object",
+        "description": "A started session; the credential itself is only in the cookie.",
+        "required": [
+          "csrf_token",
+          "info"
+        ],
+        "properties": {
+          "csrf_token": {
+            "type": "string",
+            "description": "Replaces the web session's CSRF token until the access session is left."
+          },
+          "info": {
+            "$ref": "#/components/schemas/AccessSessionInfo"
           }
         }
       },

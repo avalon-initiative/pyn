@@ -77,4 +77,14 @@ pub struct ActiveAccessSession {
     pub notes: Option<String>,
     pub started_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
+    /// Send as `X-Pyn-CSRF` on writes while the access session's cookie is held.
+    pub csrf_token: String,
+}
+
+/// A started session; the credential itself is only in the cookie.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct StartedAccessSession {
+    /// Replaces the web session's CSRF token until the access session is left.
+    pub csrf_token: String,
+    pub info: AccessSessionInfo,
 }

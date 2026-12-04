@@ -61,6 +61,7 @@ async fn token_info(s: &AppState, t: TokenRecord) -> ApiResult<api::TokenInfo> {
 ))]
 pub(crate) async fn me(
     State(s): State<AppState>,
+    headers: HeaderMap,
     AnyCaller(who): AnyCaller,
 ) -> ApiResult<Json<api::Account>> {
     let full = who.is_full_scope();
@@ -98,7 +99,9 @@ pub(crate) async fn me(
             None => s.access.commit_address(&who.user).await?,
         },
         credential: calling_credential(&who),
-        access_session: acting.map(crate::access_session_api::active),
+        access_session: acting
+            .zip(crate::session_api::access_cookie(&headers))
+            .map(|(record, cookie)| crate::access_session_api::active(record, cookie)),
     }))
 }
 

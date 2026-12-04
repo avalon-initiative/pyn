@@ -7,7 +7,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::header::SET_COOKIE;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use pyn_core::{AccessSessionRecord, AccessSessionView, TokenId, UserId};
+use pyn_core::{AccessSessionRecord, AccessSessionView, TokenId, UserId, session_credential};
 use pyn_proto as api;
 use serde::Deserialize;
 
@@ -44,8 +44,9 @@ fn info(view: AccessSessionView) -> api::AccessSessionInfo {
     }
 }
 
-pub(crate) fn active(r: &AccessSessionRecord) -> api::ActiveAccessSession {
+pub(crate) fn active(r: &AccessSessionRecord, cookie: &str) -> api::ActiveAccessSession {
     api::ActiveAccessSession {
+        csrf_token: session_credential::csrf_token(cookie),
         id: r.id.to_string(),
         admin: r.admin.to_string(),
         reason: r.reason.to_string(),
@@ -67,7 +68,7 @@ fn started(record: AccessSessionRecord) -> AccessSessionView {
     params(("user" = String, Path, description = "the account to act as")),
     request_body = api::StartAccessSessionRequest,
     responses(
-    (status = 201, body = api::AccessSessionInfo, description = "sets the HttpOnly pyn_access_session cookie, which switches this browser to the account; the credential is never in the body. The session ends by itself after an hour and is never extended"),
+    (status = 201, body = api::StartedAccessSession, description = "sets the HttpOnly pyn_access_session cookie, which switches this browser to the account; the credential is never in the body, and `csrf_token` is what writes must send while the cookie is held. The session ends by itself after an hour and is never extended"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: an unknown reason, `other` without notes, notes over 500 characters, or the administrator's own account"),
     (status = 403, body = api::ErrorBody, description = "server_admin_required; web_session_required for any credential but a web session; access_session_not_allowed while in an access session; account_inactive for an account that is not active; fresh_check_required; or csrf_failed"),
     (status = 404, body = api::ErrorBody, description = "user_not_found"),
@@ -91,7 +92,11 @@ pub(crate) async fn start(
             req.notes.as_deref(),
         )
         .await?;
-    let mut res = (StatusCode::CREATED, Json(info(started(record)))).into_response();
+    let body = api::StartedAccessSession {
+        csrf_token: session_credential::csrf_token(&secret),
+        info: info(started(record)),
+    };
+    let mut res = (StatusCode::CREATED, Json(body)).into_response();
     let secure = is_https(&s, &headers, via_proxy);
     res.headers_mut()
         .append(SET_COOKIE, set_access_cookie(&secret, max_age, secure));

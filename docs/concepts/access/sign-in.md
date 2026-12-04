@@ -22,7 +22,8 @@ the session on the server.
 A request authenticated by the cookie alone must carry the CSRF token in an `X-Pyn-CSRF` header on every POST, PUT and
 DELETE, or the server answers 403 `csrf_failed`. The check is skipped only when the request is authenticated by a bearer
 token, or by the `X-Pyn-User` header on a server with development auth on; other `Authorization` schemes or a header the
-server does not honour do not skip it.
+server does not honour do not skip it. While a browser is in an
+[access session](tokens.md#administrator-access-sessions), the token is that session's own.
 
 Sign-in and every cookie-authenticated POST, PUT, PATCH and DELETE also have their origin checked. The browser's `Origin`
 header (the `Referer`'s origin when there is none) must be the origin of `PYN_PUBLIC_URL` (or the address recorded by

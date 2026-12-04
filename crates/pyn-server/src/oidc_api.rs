@@ -14,7 +14,7 @@ use serde::Deserialize;
 use crate::caller::FullScopeCaller;
 use crate::client::{Client, ViaProxy};
 use crate::session_api::{
-    cookie_value, drop_access_cookie, is_https, remember_device, session_cookie, set_cookie,
+    cookie_value, drop_access_session, is_https, remember_device, session_cookie, set_cookie,
 };
 use crate::{ApiResult, AppState};
 
@@ -194,7 +194,10 @@ pub(crate) async fn callback(
             let mut res = redirect(&format!("{web}{}", return_to.as_deref().unwrap_or("/")));
             res.headers_mut()
                 .append(SET_COOKIE, set_cookie(&cookie, max_age, secure));
-            drop_access_cookie(&headers, secure, &mut res);
+            // On failure the cookie stays, and no longer matches the new web session.
+            if let Err(error) = drop_access_session(&s, &headers, secure, &mut res).await {
+                tracing::warn!(%error, "could not end the access session at sign-in");
+            }
             if let Some(proof) = s.access.device_proof(&session.user).await {
                 remember_device(secure, &session.user, &proof, &mut res);
             }
