@@ -310,19 +310,24 @@ impl AccessService {
             .await
     }
 
-    /// Ends every unended session, `by` named in each record. One that fails is logged and the rest still end.
+    /// Ends every running session, `by` named in its record, and records those whose hour had run out as expired.
+    /// One that fails is logged and the rest still end. Returns how many were still running.
     pub(super) async fn end_all_access_sessions(&self, by: &UserId) -> Result<u64> {
         let now = self.clock.now();
         let by = format!(" by {by}");
         let mut ended = 0;
         for record in self.store.open_access_sessions().await? {
+            let (end, at, by) = if record.expires_at <= now {
+                (AccessSessionEnd::Expired, record.expires_at, "")
+            } else {
+                (AccessSessionEnd::Ended, now, by.as_str())
+            };
             let one = async {
-                let end = AccessSessionEnd::Ended;
-                if !self.store.end_access_session(&record.id, now, end).await? {
+                if !self.store.end_access_session(&record.id, at, end).await? {
                     return Result::<u64>::Ok(0);
                 }
-                self.record_session_end(&record, end, &by).await?;
-                Result::<u64>::Ok(1)
+                self.record_session_end(&record, end, by).await?;
+                Result::<u64>::Ok(u64::from(end == AccessSessionEnd::Ended))
             };
             match one.await {
                 Ok(n) => ended += n,

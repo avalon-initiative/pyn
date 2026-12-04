@@ -59,11 +59,13 @@ impl AccessService {
             true => " Access tokens and service credentials were revoked too.",
             false => "",
         };
-        let open = self.store.open_access_sessions().await?.len();
+        let now = self.clock.now();
+        let sessions = self.store.open_access_sessions().await?;
+        let running = sessions.iter().filter(|s| s.is_active(now)).count();
         let mut done = self
             .store
             .revoke_all(&RevokeAll {
-                now: self.clock.now(),
+                now,
                 include_tokens,
                 device_generation: token::random_hex(32)?,
                 notice: format!(
@@ -79,7 +81,7 @@ impl AccessService {
                 AuditAction::AllSessionsRevoked,
                 format!(
                     "ended {} web sessions, {} sign-in tokens, {} access tokens, {} service credentials, \
-                     {} invitations and {} verification links; {open} access sessions to end",
+                     {} invitations and {} verification links; {running} access sessions to end",
                     done.web_sessions,
                     done.sign_in_tokens,
                     done.tokens,
