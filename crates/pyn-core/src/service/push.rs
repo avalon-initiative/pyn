@@ -10,6 +10,7 @@ use super::enforce::Admission;
 use super::push_merge::Chain;
 use super::{DEFAULT_BRANCH, RepoService, changeset_id};
 use crate::access::{Permission, Principal};
+use crate::account_self::OwnAddresses;
 use crate::audit::{AuditAction, brief};
 use crate::branch::{conflicts, validate_branch_name};
 use crate::commit_record::TreeChange;
@@ -32,6 +33,19 @@ pub struct PushObjects {
 
 fn unsupported(what: impl Into<String>) -> PynError {
     PynError::PushUnsupported(what.into())
+}
+
+/// Commits the repository already has are never rechecked.
+fn refuse_foreign_addresses(own: &OwnAddresses, commit: &Commit) -> Result<()> {
+    for (role, person) in [("author", &commit.author), ("committer", &commit.committer)] {
+        if own.is_foreign(&person.email) {
+            return Err(PynError::PrivateEmailNotYours {
+                commit: commit.id.to_string(),
+                role,
+            });
+        }
+    }
+    Ok(())
 }
 
 /// How many changes one commit's diff may still produce, checked as each is found.
@@ -197,6 +211,10 @@ impl RepoService {
         let mut previous: Option<Commit> = None;
         let mut total_changes = 0usize;
         let mut in_known_prefix = true;
+        let own = match &self.addresses {
+            Some(addresses) => Some(addresses.own_addresses(&who.user).await?),
+            None => None,
+        };
         for record in records {
             let known = in_known_prefix
                 && self
@@ -205,6 +223,9 @@ impl RepoService {
                     .await?
                     .is_some();
             in_known_prefix = known;
+            if !known && let Some(own) = &own {
+                refuse_foreign_addresses(own, &record)?;
+            }
             let parent_tree = match (&previous, record.parents.first()) {
                 (Some(prev), Some(parent)) if parent == &prev.id => Some(prev.tree),
                 (Some(_), _) => {

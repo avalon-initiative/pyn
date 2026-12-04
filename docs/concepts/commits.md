@@ -181,7 +181,7 @@ The route is additive: `changesets` and `checkin` remain the direct route, and n
 Errors, as `{code, message}`: `not_fast_forward` (409), `lock_required` and `lock_held` (409), `stale_base` (409),
 `storage_limit_reached` (409), `push_invalid` (400, an id that does not hash, bytes that are not a git object, a missing tree, a merge of a commit the
 repository lacks, or a commit already stored), `merge_conflict` (409, a merge commit that leaves a diverged exclusive path unresolved), `object_missing` (400), `invalid_request` (400, an empty push or bad base64), `invalid_rules` (400, a policy file on the default branch that does not validate), `push_unsupported` (422), `push_too_large` (413, a commit changing more than 10000 files or a push more than 50000, see [limits](limits.md#request-size-bounds)),
-`branch_exists` (409), `invalid_branch_name` (400), `commit_not_found` (404), `forbidden` (403, also for a policy change without the `edit_policy` permission), and the [write rules](enforcement.md)' `review_required` and `policy_changed` (409) and `invalid_path` (400). No offline lock guarantee exists: a lock is judged when the
+`branch_exists` (409), `invalid_branch_name` (400), `commit_not_found` (404), `forbidden` (403, also for a policy change without the `edit_policy` permission), `private_email_not_yours` (403, another account's [private commit address](access/accounts.md#private-addresses-in-pushed-commits)), and the [write rules](enforcement.md)' `review_required` and `policy_changed` (409) and `invalid_path` (400). No offline lock guarantee exists: a lock is judged when the
 push arrives, and `pyn add` and `pyn commit` take no lock, so exclusive work done offline is published only once the
 author holds the lock.
 
@@ -320,6 +320,9 @@ repository is readable without credentials). A client that keeps commits and tre
   wrote, email included: the [commit email](access/accounts.md#your-commit-email) setting applies only to commits the server writes,
   and the CLI's [local commits](workspace.md#local-commits) take it as their default. Readers of the repository see whatever
   email the commits carry.
+- One address is not free to use: a push is refused with `private_email_not_yours` (403) when a commit new to the repository
+  has another account's [private commit address](access/accounts.md#your-commit-email) as its author or committer.
+  [Details](access/accounts.md#private-addresses-in-pushed-commits).
 
 ### Merge commits in a push
 

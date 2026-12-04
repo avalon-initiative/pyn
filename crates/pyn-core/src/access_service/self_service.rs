@@ -32,6 +32,16 @@ impl CommitEmail {
     }
 }
 
+#[async_trait::async_trait]
+impl crate::CommitAddresses for AccessService {
+    async fn own_addresses(&self, user: &UserId) -> Result<crate::OwnAddresses> {
+        Ok(crate::OwnAddresses {
+            domain: crate::account_self::noreply_domain(&self.public_url()),
+            account: self.store.account(user).await?.map(|a| a.id),
+        })
+    }
+}
+
 impl AccessService {
     async fn commit_email_of(&self, user: &UserId) -> Result<Option<CommitEmail>> {
         let public_url = self.public_url();

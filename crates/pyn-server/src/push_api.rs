@@ -57,7 +57,7 @@ fn decode(objects: Vec<api::PushObject>) -> Result<Vec<(ObjectId, Vec<u8>)>, Pyn
     (status = 413, body = api::ErrorBody, description = "push_too_large: a commit changes more than 10000 files, or the commits of the push change more than 50000 in all; object_too_large for a body over 64 MiB"),
     (status = 422, body = api::ErrorBody, description = "push_unsupported: a commit with more than two parents or the same parent twice, a submodule, an empty commit, or the removal of the policy file from the default branch"),
     (status = 404, body = api::ErrorBody, description = "commit_not_found for an unknown parent"),
-    (status = 403, body = api::ErrorBody, description = "forbidden without the checkin permission, or without the policy permission for a commit that changes the policy file on the default branch"),
+    (status = 403, body = api::ErrorBody, description = "forbidden without the checkin permission, or without the policy permission for a commit that changes the policy file on the default branch; private_email_not_yours for a new commit whose author or committer is another account's private commit address"),
 ))]
 pub(crate) async fn push(
     State(s): State<AppState>,

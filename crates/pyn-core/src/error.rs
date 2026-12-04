@@ -230,6 +230,8 @@ pub enum PynError {
     PushUnsupported(String),
     #[error("the push is too large: {0}")]
     PushTooLarge(String),
+    #[error("commit {commit} has another account's private commit address as its {role}")]
+    PrivateEmailNotYours { commit: String, role: &'static str },
     #[error("the archive is too large: {0}")]
     ArchiveTooLarge(String),
     #[error("restoring replaces the head; to confirm, pass {expected}")]
@@ -593,6 +595,7 @@ impl PynError {
             Self::PushInvalid(_) => "push_invalid",
             Self::PushUnsupported(_) => "push_unsupported",
             Self::PushTooLarge(_) => "push_too_large",
+            Self::PrivateEmailNotYours { .. } => "private_email_not_yours",
             Self::ArchiveTooLarge(_) => "archive_too_large",
             Self::ConfirmationRequired { .. } => "confirmation_required",
             Self::NotInitialised => "not_initialised",

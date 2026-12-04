@@ -112,8 +112,8 @@ pub use access_session::{
     AccessSessionView, OVERFLOW_ROUTE, ReachNote, session_credential,
 };
 pub use account_self::{
-    AccountEmail, CommitEmailChange, CommitEmailChoice, EmailAdd, EmailRemove, NameSpan,
-    PrimaryChange, RenameOutcome, noreply_domain, private_commit_address,
+    AccountEmail, CommitAddresses, CommitEmailChange, CommitEmailChoice, EmailAdd, EmailRemove,
+    NameSpan, OwnAddresses, PrimaryChange, RenameOutcome, noreply_domain, private_commit_address,
 };
 pub use activity::{Activity, ActivityKind, ActivityQuery};
 pub use announcement::{

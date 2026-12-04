@@ -15072,7 +15072,7 @@
             }
           },
           "403": {
-            "description": "forbidden without the checkin permission, or without the policy permission for a commit that changes the policy file on the default branch",
+            "description": "forbidden without the checkin permission, or without the policy permission for a commit that changes the policy file on the default branch; private_email_not_yours for a new commit whose author or committer is another account's private commit address",
             "content": {
               "application/json": {
                 "schema": {
@@ -15207,7 +15207,7 @@
             }
           },
           "403": {
-            "description": "forbidden, as for /push",
+            "description": "forbidden or private_email_not_yours, as for /push",
             "content": {
               "application/json": {
                 "schema": {

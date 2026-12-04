@@ -134,6 +134,21 @@ client builds and pushes keep the author the client wrote ([pushed commits](../c
 with no account at all would get the `<name>@pyn.invalid` placeholder. Changing the setting
 does not rewrite commits already recorded.
 
+### Private addresses in pushed commits
+
+A push cannot put another account's private commit address on a commit. If a commit that is new to the repository has, as
+author or committer, an address of this server's private form (`<id>+<name>@users.noreply.<host>`) whose id is not the
+pusher's, the whole push is refused with `private_email_not_yours` (403).
+
+- Your own private address is accepted with any name part, so commits made before a rename still push.
+- Only new commits are checked. Commits the repository already has are accepted, for example on a new branch or as the
+  second parent of a merge.
+- A rewritten commit is new: rebasing or cherry-picking someone else's commit that carries their private address, then
+  pushing it yourself, is refused.
+- Other addresses are not checked, and neither is the noreply address of another host. The domain is the current one: an
+  address under an earlier public URL is not recognised.
+- `pyn convert --home pyn` sends history through the same push, so it is checked too.
+
 ## Changing your username
 
 `PUT /v1/me/username {username, password}` renames your account (`pyn account rename <new-name> [--yes]`), as on GitHub.

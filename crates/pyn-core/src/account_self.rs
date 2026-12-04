@@ -1,7 +1,9 @@
 //! Account self-service: email addresses and username changes (#982, decisions #983 and #986).
 
+use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 
+use crate::error::Result;
 use crate::types::{AccountId, UserId};
 
 /// One address an account holds; the primary is the one the server uses for the account.
@@ -84,6 +86,38 @@ pub fn private_commit_address(account: &AccountId, user: &UserId, public_url: &s
     format!("{account}+{user}@{}", noreply_domain(public_url))
 }
 
+/// What tells a pusher's own private commit addresses from everyone else's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnAddresses {
+    pub domain: String,
+    pub account: Option<AccountId>,
+}
+
+impl OwnAddresses {
+    /// A private address of this server under another account id; the name part may be any the account held.
+    pub fn is_foreign(&self, email: &str) -> bool {
+        let Some((local, domain)) = email.trim().rsplit_once('@') else {
+            return false;
+        };
+        if !domain
+            .trim_end_matches('.')
+            .eq_ignore_ascii_case(&self.domain)
+        {
+            return false;
+        }
+        local.split_once('+').is_some_and(|(id, _)| {
+            self.account
+                .as_ref()
+                .is_none_or(|own| !own.to_string().eq_ignore_ascii_case(id))
+        })
+    }
+}
+
+#[async_trait]
+pub trait CommitAddresses: Send + Sync {
+    async fn own_addresses(&self, user: &UserId) -> Result<OwnAddresses>;
+}
+
 /// The outcome of renaming an account in the access store.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RenameOutcome {
@@ -109,6 +143,33 @@ pub struct NameSpan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_another_accounts_private_address_here_is_foreign() {
+        let own = OwnAddresses {
+            domain: "users.noreply.pyn.example".into(),
+            account: Some(AccountId::new("u1a")),
+        };
+        for (email, foreign) in [
+            ("u1a+alice@users.noreply.pyn.example", false),
+            ("u1a+old-name@users.noreply.pyn.example", false),
+            ("U1A+alice@Users.Noreply.PYN.example", false),
+            ("u2b+bob@users.noreply.pyn.example", true),
+            ("u2b+alice@USERS.NOREPLY.PYN.EXAMPLE.", true),
+            (" u2b+bob@users.noreply.pyn.example ", true),
+            ("u2b+bob@users.noreply.other.example", false),
+            ("bob@users.noreply.pyn.example", false),
+            ("bob+tag@example.org", false),
+            ("", false),
+        ] {
+            assert_eq!(own.is_foreign(email), foreign, "{email}");
+        }
+        let nobody = OwnAddresses {
+            account: None,
+            ..own
+        };
+        assert!(nobody.is_foreign("u1a+alice@users.noreply.pyn.example"));
+    }
 
     #[test]
     fn the_noreply_domain_is_the_public_hosts_or_the_invalid_fallback() {

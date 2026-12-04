@@ -288,6 +288,7 @@ pub struct RepoService {
     storage: Option<(UserId, Arc<dyn StorageCaps>)>,
     repo_storage: Option<(String, u64)>,
     writes: Option<Arc<dyn OwnerWrites>>,
+    addresses: Option<Arc<dyn crate::CommitAddresses>>,
     limit_events: (UserId, AccountId, Arc<dyn crate::LimitEvents>),
     unreferenced_cap: u64,
     merge_slots: Arc<tokio::sync::Semaphore>,
@@ -329,6 +330,7 @@ impl RepoService {
             storage: None,
             repo_storage: None,
             writes: None,
+            addresses: None,
             limit_events: (context.owner, context.owner_id, context.limit_events),
             unreferenced_cap: DEFAULT_UNREFERENCED_UPLOAD_BYTES,
             merge_slots: Arc::new(tokio::sync::Semaphore::new(
@@ -371,6 +373,12 @@ impl RepoService {
     /// Refuses every write once `writes` reports the repository's owner frozen or the repository restricted.
     pub fn with_owner_writes(mut self, writes: Arc<dyn OwnerWrites>) -> Self {
         self.writes = Some(writes);
+        self
+    }
+
+    /// Refuses pushed commits that carry another account's private commit address.
+    pub fn with_commit_addresses(mut self, addresses: Arc<dyn crate::CommitAddresses>) -> Self {
+        self.addresses = Some(addresses);
         self
     }
 

@@ -124,7 +124,7 @@ fn same(stored: ObjectId, frame: &Frame) -> Result<(), PynError> {
     (status = 413, body = api::ErrorBody, description = "object_too_large for a frame over 16 MiB or commits and trees over 64 MiB in all; push_too_large as for /push"),
     (status = 422, body = api::ErrorBody, description = "push_unsupported, as for /push"),
     (status = 404, body = api::ErrorBody, description = "commit_not_found for an unknown parent"),
-    (status = 403, body = api::ErrorBody, description = "forbidden, as for /push"),
+    (status = 403, body = api::ErrorBody, description = "forbidden or private_email_not_yours, as for /push"),
     (status = 429, body = api::ErrorBody, description = "uploads_busy: too many uploads by this user or on the server; Retry-After says how many seconds to wait"),
 ))]
 pub(crate) async fn push_packed(

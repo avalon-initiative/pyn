@@ -1167,6 +1167,11 @@ pub fn explain_push(err: anyhow::Error, branch: &str) -> anyhow::Error {
             format!(" ! [rejected]        {branch} -> {branch} (forbidden)"),
             "You need the checkin permission on this repository, and the `edit_policy` permission to change `.pyn/pyn.toml` on the default branch.",
         ),
+        "private_email_not_yours" => (
+            format!(" ! [rejected]        {branch} -> {branch} (private email)"),
+            "A commit names another account's private commit address as its author or committer.\n\
+             hint: Recreate the commit under an address of your own, then push again.",
+        ),
         "invalid_rules" => (
             format!(" ! [rejected]        {branch} -> {branch} (invalid policy)"),
             "The policy file in your commits does not validate.\n\

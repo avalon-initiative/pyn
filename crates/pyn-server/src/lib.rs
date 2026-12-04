@@ -947,7 +947,8 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::TwoFactorEnrolmentRequired
         | PynError::PasswordChangeRequired
         | PynError::CsrfFailed
-        | PynError::OriginNotAllowed => StatusCode::FORBIDDEN,
+        | PynError::OriginNotAllowed
+        | PynError::PrivateEmailNotYours { .. } => StatusCode::FORBIDDEN,
         PynError::PushUnsupported(_) | PynError::DigestMismatch { .. } => {
             StatusCode::UNPROCESSABLE_ENTITY
         }

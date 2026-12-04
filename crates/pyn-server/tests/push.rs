@@ -238,6 +238,16 @@ fn build_with(
     message: &str,
     n: i64,
 ) -> Built {
+    let carol = signed("carol", T0 + n);
+    commit_by(files, parents, message, (carol.clone(), carol))
+}
+
+fn commit_by(
+    files: &BTreeMap<&str, ObjectId>,
+    parents: Vec<ObjectId>,
+    message: &str,
+    (author, committer): (Signature, Signature),
+) -> Built {
     let tree = tree_of(
         files
             .iter()
@@ -253,8 +263,8 @@ fn build_with(
     let raw = pyn_object::Commit {
         tree: tree.root,
         parents,
-        author: signed("carol", T0 + n),
-        committer: signed("carol", T0 + n),
+        author,
+        committer,
         extra_headers: vec![],
         message: format!("{message}\n").into_bytes(),
     }
@@ -2129,4 +2139,70 @@ async fn a_stalled_push_upload_holds_no_slot_that_reads_or_other_pushes_use() {
     for task in stalled {
         task.abort();
     }
+}
+
+async fn private_address(w: &World, token: &str) -> String {
+    let r = send(&w.app, "GET", "/v1/me", token, None, None).await;
+    r.json::<api::Account>().commit_email.unwrap()
+}
+
+#[tokio::test]
+async fn a_push_naming_another_accounts_private_address_is_refused_whole() {
+    let w = world().await;
+    let alice = private_address(&w, &w.alice).await;
+    let bob = private_address(&w, &w.bob).await;
+    let by = |email: &str, n: i64| Signature {
+        email: email.as_bytes().to_vec(),
+        ..signed("someone", T0 + n)
+    };
+    let a = upload(&w, "alpha").await;
+    let files = BTreeMap::from([("Source/a.txt", a)]);
+    let first = commit_by(&files, vec![], "first", (by(&bob, 1), by(&bob, 1)));
+    assert_eq!(
+        push(&w, &w.bob, push_body(&[&first])).await.status,
+        StatusCode::OK
+    );
+
+    let b = upload(&w, "beta").await;
+    let files = BTreeMap::from([("Source/a.txt", a), ("Source/b.txt", b)]);
+    for signatures in [(by(&alice, 2), by(&bob, 2)), (by(&bob, 2), by(&alice, 2))] {
+        let forged = commit_by(&files, vec![first.id], "forged", signatures);
+        let r = push(&w, &w.bob, push_body(&[&forged])).await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (StatusCode::FORBIDDEN, "private_email_not_yours")
+        );
+    }
+    assert_eq!(commit_count(&w).await, 1);
+
+    // Another name part with the pusher's own id is a form from before a rename.
+    let renamed = bob.replace("+bob@", "+robert@");
+    let second = commit_by(
+        &files,
+        vec![first.id],
+        "second",
+        (by(&renamed, 3), by("anyone@example.test", 3)),
+    );
+    assert_eq!(
+        push(&w, &w.bob, push_body(&[&second])).await.status,
+        StatusCode::OK
+    );
+
+    // Commits the repository already has are not rechecked when another account pushes them to a new branch.
+    let c = upload(&w, "gamma").await;
+    let files = BTreeMap::from([
+        ("Source/a.txt", a),
+        ("Source/b.txt", b),
+        ("Source/c.txt", c),
+    ]);
+    let third = commit_by(
+        &files,
+        vec![second.id],
+        "third",
+        (by(&alice, 4), by(&alice, 4)),
+    );
+    let mut body = push_body(&[&second, &third]);
+    body["branch"] = json!("topic");
+    let r = push(&w, &w.alice, body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.code());
 }

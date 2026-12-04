@@ -503,6 +503,7 @@ impl Repositories {
             svc.with_storage_caps(record.owner.clone(), self.access.clone())
                 .with_repo_storage_cap(record.address(), record.storage_cap)
                 .with_owner_writes(self.access.clone())
+                .with_commit_addresses(self.access.clone())
                 .with_unreferenced_cap(self.unreferenced_cap)
                 .with_merge_slots(self.merge_slots.clone()),
         );
