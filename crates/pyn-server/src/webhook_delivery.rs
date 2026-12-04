@@ -17,12 +17,15 @@ pub use addresses::is_blocked;
 pub use sender::{HttpSender, OutgoingRequest, SafeSender};
 pub use signing::signature_header;
 
+/// Claimed rows per send slot: a pass takes at most this many attempts in turn, well within the lease.
+const CLAIMS_PER_SLOT: usize = 4;
+
 /// Largest error text kept on a delivery.
 const MAX_ERROR_CHARS: usize = 200;
 
 #[derive(Debug, Clone)]
 pub struct WorkerConfig {
-    /// Deliveries claimed per pass.
+    /// Most deliveries claimed per pass; fewer at low concurrency.
     pub batch: u32,
     /// Sends in flight at once in this process.
     pub concurrency: usize,
@@ -40,6 +43,14 @@ impl Default for WorkerConfig {
             lease: Duration::minutes(2),
             poll: StdDuration::from_secs(5),
         }
+    }
+}
+
+impl WorkerConfig {
+    /// Rows one pass claims.
+    fn claim_size(&self) -> u32 {
+        let slots = self.concurrency.max(1).saturating_mul(CLAIMS_PER_SLOT);
+        self.batch.min(u32::try_from(slots).unwrap_or(u32::MAX))
     }
 }
 
@@ -83,15 +94,19 @@ impl DeliveryWorker {
         }
     }
 
-    /// One pass at `now`: claims due deliveries and attempts each, recording success or failure.
-    pub async fn run_once(&self, now: DateTime<Utc>) -> Result<RunStats> {
+    /// One pass: claims due deliveries and attempts each, recording success or failure.
+    pub async fn run_once(&self) -> Result<RunStats> {
         let due = self
             .store
-            .claim_due(self.config.batch, self.config.lease, now)
+            .claim_due(
+                self.config.claim_size(),
+                self.config.lease,
+                self.clock.now(),
+            )
             .await?;
         let claimed = due.len();
         let outcomes: Vec<bool> = futures_util::stream::iter(due)
-            .map(|d| self.attempt(d, now))
+            .map(|d| self.attempt(d))
             .buffer_unordered(self.config.concurrency.max(1))
             .collect()
             .await;
@@ -103,12 +118,13 @@ impl DeliveryWorker {
         })
     }
 
-    async fn attempt(&self, due: DueDelivery, now: DateTime<Utc>) -> bool {
+    async fn attempt(&self, due: DueDelivery) -> bool {
         let id = due.delivery.id.clone();
-        let result = match self.build(&due, now).await {
+        let result = match self.build(&due).await {
             Ok(request) => self.sender.send(request).await,
             Err(e) => Err(e.to_string()),
         };
+        let now = self.clock.now();
         let recorded = match result {
             Ok(status) if (200..300).contains(&status) => self
                 .store
@@ -150,7 +166,7 @@ impl DeliveryWorker {
     }
 
     /// The signed request for this attempt; the timestamp is fresh each time and the delivery id stays.
-    async fn build(&self, due: &DueDelivery, now: DateTime<Utc>) -> Result<OutgoingRequest> {
+    async fn build(&self, due: &DueDelivery) -> Result<OutgoingRequest> {
         let stored = self.store.list_active_secrets(due.subscription.id).await?;
         let keys = stored
             .iter()
@@ -162,7 +178,7 @@ impl DeliveryWorker {
             ));
         }
         let body = due.event.payload.clone().into_bytes();
-        let signature = signature_header(&keys, now.timestamp(), &body);
+        let signature = signature_header(&keys, self.clock.now().timestamp(), &body);
         Ok(OutgoingRequest {
             url: due.subscription.url.clone(),
             headers: vec![
@@ -182,8 +198,8 @@ impl DeliveryWorker {
             while !drain.is_draining() {
                 let now = self.clock.now();
                 let mut busy = false;
-                match self.run_once(now).await {
-                    Ok(stats) => busy = stats.claimed >= self.config.batch as usize,
+                match self.run_once().await {
+                    Ok(stats) => busy = stats.claimed >= self.config.claim_size() as usize,
                     Err(error) => tracing::warn!(%error, "webhook delivery pass failed"),
                 }
                 if now >= next_purge {
