@@ -2165,7 +2165,14 @@ async fn a_push_naming_another_accounts_private_address_is_refused_whole() {
 
     let b = upload(&w, "beta").await;
     let files = BTreeMap::from([("Source/a.txt", a), ("Source/b.txt", b)]);
-    for signatures in [(by(&alice, 2), by(&bob, 2)), (by(&bob, 2), by(&alice, 2))] {
+    let trailing = format!("{alice}>");
+    let doubled = format!("{alice}> <x@example.test");
+    for signatures in [
+        (by(&alice, 2), by(&bob, 2)),
+        (by(&bob, 2), by(&alice, 2)),
+        (by(&trailing, 2), by(&bob, 2)),
+        (by(&bob, 2), by(&doubled, 2)),
+    ] {
         let forged = commit_by(&files, vec![first.id], "forged", signatures);
         let r = push(&w, &w.bob, push_body(&[&forged])).await;
         assert_eq!(

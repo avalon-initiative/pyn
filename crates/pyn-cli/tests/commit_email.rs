@@ -76,3 +76,38 @@ fn the_email_setting_must_be_an_address() {
     );
     env.fails(&ws, "alice", &["config", "set", "email", "nobody"]);
 }
+
+#[test]
+fn the_ways_out_of_a_refused_private_address_work() {
+    let env = start_with_repo_and_accounts(&["alice"]);
+    env.seed("alice", "Source/a.txt", "one\n", None);
+    let ws = clone(&env, "ws", &["--local-store"]);
+    let commit = |text: &str, extra: &[&str]| {
+        std::fs::write(ws.join("Source/a.txt"), text).unwrap();
+        env.ok(&ws, "alice", &["add", "Source/a.txt"]);
+        let mut args = vec!["commit", "-m", text];
+        args.extend(extra);
+        env.ok(&ws, "alice", &args);
+    };
+    commit("two\n", &[]);
+    let emails = last_emails(&env, &ws);
+    let domain = emails.rsplit_once('@').unwrap().1;
+    let other = format!("Bob <u000+bob@{domain}>");
+    let me = "Alice <alice@example.org>";
+
+    commit("three\n", &["--author", &other]);
+    env.fails(&ws, "alice", &["push"]);
+    env.ok(
+        &ws,
+        "alice",
+        &["commit", "--amend", "--no-edit", "--author", me],
+    );
+    env.ok(&ws, "alice", &["push"]);
+
+    commit("four\n", &["--author", &other]);
+    commit("five\n", &[]);
+    env.fails(&ws, "alice", &["push"]);
+    env.ok(&ws, "alice", &["reset", "--soft", "HEAD~2"]);
+    env.ok(&ws, "alice", &["commit", "-m", "four and five"]);
+    env.ok(&ws, "alice", &["push"]);
+}

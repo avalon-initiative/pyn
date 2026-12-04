@@ -1170,7 +1170,8 @@ pub fn explain_push(err: anyhow::Error, branch: &str) -> anyhow::Error {
         "private_email_not_yours" => (
             format!(" ! [rejected]        {branch} -> {branch} (private email)"),
             "A commit names another account's private commit address as its author or committer.\n\
-             hint: Recreate the commit under an address of your own, then push again.",
+             hint: For the tip, run `pyn commit --amend --no-edit --author \"Name <email>\"` with your own name and email, then push again.\n\
+             hint: For a commit below the tip, run `pyn reset --soft HEAD~<n>` with <n> reaching back past it (this keeps the changes staged), then `pyn commit` them again.",
         ),
         "invalid_rules" => (
             format!(" ! [rejected]        {branch} -> {branch} (invalid policy)"),

@@ -94,9 +94,16 @@ pub struct OwnAddresses {
 }
 
 impl OwnAddresses {
-    /// A private address of this server under another account id; the name part may be any the account held.
+    /// Whether any address readable in `email` is another account's: git ends it at `>` or NUL (stored as U+FFFD).
     pub fn is_foreign(&self, email: &str) -> bool {
-        let Some((local, domain)) = email.trim().rsplit_once('@') else {
+        email
+            .split(['<', '>', '\0', '\u{FFFD}'])
+            .any(|part| self.is_foreign_address(part))
+    }
+
+    /// A private address of this server under another account id; the name part may be any the account held.
+    fn is_foreign_address(&self, address: &str) -> bool {
+        let Some((local, domain)) = address.trim().rsplit_once('@') else {
             return false;
         };
         if !domain
@@ -161,6 +168,14 @@ mod tests {
             ("bob@users.noreply.pyn.example", false),
             ("bob+tag@example.org", false),
             ("", false),
+            ("u2b+bob@users.noreply.pyn.example>", true),
+            ("u2b+bob@users.noreply.pyn.example> <x@y.test", true),
+            ("x@y.test> <u2b+bob@users.noreply.pyn.example", true),
+            ("<u2b+bob@users.noreply.pyn.example", true),
+            ("u2b+bob@users.noreply.pyn.example\0", true),
+            ("u2b+bob@users.noreply.pyn.example\0x@y.test", true),
+            ("u2b+bob@users.noreply.pyn.example\u{FFFD}.test", true),
+            ("u1a+alice@users.noreply.pyn.example>", false),
         ] {
             assert_eq!(own.is_foreign(email), foreign, "{email}");
         }

@@ -143,6 +143,8 @@ pusher's, the whole push is refused with `private_email_not_yours` (403).
 - Your own private address is accepted with any name part, so commits made before a rename still push.
 - Only new commits are checked. Commits the repository already has are accepted, for example on a new branch or as the
   second parent of a merge.
+- To get past a refusal, give the tip your own author with `pyn commit --amend --no-edit --author "Name <email>"`; for a
+  commit below the tip, `pyn reset --soft HEAD~<n>` past it and commit the changes again.
 - A rewritten commit is new: rebasing or cherry-picking someone else's commit that carries their private address, then
   pushing it yourself, is refused.
 - Other addresses are not checked, and neither is the noreply address of another host. The domain is the current one: an
