@@ -40,6 +40,11 @@ role of a member who ranks above them. The account that owns a user-owned reposi
 that account or a server administrator changes it. A server administrator and an owner of the owning organization are
 exempt from the rank check. The same rule applies to changing or removing a team's role in a repository.
 
+Changing what a role grants follows the same two rules: you must hold every permission you add, and every permission the
+role already holds, so a role that ranks above yours cannot be edited, not even to remove something. A server
+administrator, an owner of the owning organization and the account that owns a user-owned repository are exempt from
+both, so permissions removed from `admin` can be given back.
+
 ## Exclusive paths and the lock
 
 An exclusive path is published only by an account that holds a live lock on it (the `lock` permission takes one). Another

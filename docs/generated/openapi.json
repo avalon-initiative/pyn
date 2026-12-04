@@ -15710,7 +15710,7 @@
         "responses": {
           "204": {},
           "403": {
-            "description": "needs manage_roles",
+            "description": "needs manage_roles and, unless exempt from the rank check, every permission the role holds or gains",
             "content": {
               "application/json": {
                 "schema": {

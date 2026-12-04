@@ -10378,6 +10378,101 @@ pub async fn a_manager_cannot_change_a_member_who_ranks_above_them(store: Access
         .unwrap();
 }
 
+pub async fn editing_a_role_needs_everything_it_holds_and_gains(store: Access) {
+    use Permission::{Checkin, Lock, ManageRoles, ManageUsers, Read, Restore};
+    let meta = Arc::new(MemoryMetadataStore::new());
+    let access = AccessService::new(
+        store.clone(),
+        Arc::new(ManualClock::new(at(0))),
+        Arc::new(crate::MemoryLimitEvents::new()),
+    )
+    .with_registry(meta.clone());
+    let (game, tools) = (RepoId::new("alice/game"), RepoId::new("acme/tools"));
+    for name in ["alice", "bob", "root"] {
+        store.create_user(&user(name), at(0)).await.unwrap();
+    }
+    store.set_admin(&user("root"), true).await.unwrap();
+    access.create_org(&session("alice"), "acme").await.unwrap();
+    for (id, owner, name) in [(&game, "alice", "game"), (&tools, "acme", "tools")] {
+        meta.create_repo(repo_record(id.as_str(), owner, name))
+            .await
+            .unwrap();
+    }
+    access.add_creator(&game, &user("alice")).await.unwrap();
+    let owner = access.principal(&game, &user("alice")).await.unwrap();
+    let set = async |who: &Principal, repo: &RepoId, role: Role, held: &[Permission]| {
+        access
+            .set_role_permissions(who, repo, role, held.iter().copied().collect())
+            .await
+    };
+    set(&owner, &game, Role::Maintainer, &[Read, Lock, ManageRoles])
+        .await
+        .unwrap();
+    for (name, role) in [("bob", Role::Maintainer), ("root", Role::Maintainer)] {
+        access
+            .set_user_role(&owner, &game, &user(name), role)
+            .await
+            .unwrap();
+    }
+    let bob = access.principal(&game, &user("bob")).await.unwrap();
+
+    for (role, held) in [
+        (
+            Role::Maintainer,
+            &[Read, Lock, ManageRoles, ManageUsers][..],
+        ),
+        (Role::Reader, &[Read, Restore][..]),
+    ] {
+        let err = set(&bob, &game, role, held).await.unwrap_err();
+        assert!(matches!(err, PynError::Forbidden(_)), "{role}: {err}");
+    }
+    // Writer holds checkin and admin holds more; neither is bob's to take away.
+    for (role, held) in [
+        (Role::Writer, &[Read, Lock][..]),
+        (Role::Admin, &[ManageUsers, ManageRoles][..]),
+    ] {
+        let err = set(&bob, &game, role, held).await.unwrap_err();
+        assert!(matches!(err, PynError::Forbidden(_)), "{role}: {err}");
+    }
+    set(&bob, &game, Role::Reader, &[Read, Lock]).await.unwrap();
+    let definitions = store.role_definitions(&game).await.unwrap();
+    assert!(definitions.get(Role::Writer).contains(&Checkin));
+    assert!(!definitions.get(Role::Maintainer).contains(&ManageUsers));
+
+    let root = access.principal(&game, &user("root")).await.unwrap();
+    set(&root, &game, Role::Writer, &[Read, Restore])
+        .await
+        .unwrap();
+    // The owner of the repository, and of its organization, can give back what admin lost.
+    for (repo, who) in [(&game, &owner)] {
+        set(who, repo, Role::Admin, &[Read, ManageUsers, ManageRoles])
+            .await
+            .unwrap();
+        let narrowed = access.principal(repo, &user("alice")).await.unwrap();
+        set(
+            &narrowed,
+            repo,
+            Role::Admin,
+            &[Read, Restore, ManageUsers, ManageRoles],
+        )
+        .await
+        .unwrap();
+    }
+    let org_owner = access.principal(&tools, &user("alice")).await.unwrap();
+    set(&org_owner, &tools, Role::Admin, &[ManageUsers, ManageRoles])
+        .await
+        .unwrap();
+    let narrowed = access.principal(&tools, &user("alice")).await.unwrap();
+    set(
+        &narrowed,
+        &tools,
+        Role::Admin,
+        &[Restore, ManageUsers, ManageRoles],
+    )
+    .await
+    .unwrap();
+}
+
 pub async fn a_manager_sees_and_revokes_only_tokens_within_the_repositories_they_manage(
     store: Access,
 ) {
@@ -11142,6 +11237,7 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; effective_roles_resolve_across_direct_team_and_owner_grants);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; base_roles_reach_every_organization_member_and_new_repositories_take_the_default);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_manager_cannot_change_a_member_who_ranks_above_them);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; editing_a_role_needs_everything_it_holds_and_gains);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_manager_sees_and_revokes_only_tokens_within_the_repositories_they_manage);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_repository_creation_resolves_owner_base_and_rules);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; creation_rules_are_validated_audited_and_dropped_with_their_subject);

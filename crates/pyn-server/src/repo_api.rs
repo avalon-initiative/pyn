@@ -801,7 +801,7 @@ pub(crate) async fn list_roles(
 #[utoipa::path(put, path = "/v1/repos/{owner}/{name}/roles/{role}",
     params(RepoAddress, ("role" = String, Path, description = "the role's name")), request_body = api::SetRoleRequest, responses(
     (status = 204),
-    (status = 403, body = api::ErrorBody, description = "needs manage_roles"),
+    (status = 403, body = api::ErrorBody, description = "needs manage_roles and, unless exempt from the rank check, every permission the role holds or gains"),
 ))]
 pub(crate) async fn set_role(
     State(s): State<AppState>,

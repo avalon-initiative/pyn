@@ -2658,6 +2658,15 @@ impl AccessService {
             ));
         }
         let before = self.store.role_definitions(repo).await?.get(role).clone();
+        if before != permissions
+            && !self.exempt_from_rank(actor, repo).await?
+            && !self.owns_personal_repo(repo, &actor.user).await?
+        {
+            // What it holds now covers rank, what it gains covers granting.
+            for p in before.union(&permissions) {
+                actor.require(*p)?;
+            }
+        }
         self.store
             .set_role_permissions(repo, role, permissions.clone())
             .await?;
