@@ -135,7 +135,8 @@ The ingress sends everything to the web app, which proxies the API, so browsers 
 - Upgrading from a chart with `config.trustForwardedFor` and `config.trustedProxies`: both are removed, and the chart refuses to render while either is set. Delete them, set `config.trustedProxyAddresses`, and upgrade the server image with the chart, since an older server does not read the new setting.
   - If you had `config.trustForwardedFor: false`, set `config.trustedProxyAddresses: []`.
   - Do not upgrade with `--reuse-values`: it keeps the old chart's values, including the removed keys. Use `-f` with your values file, or `--reset-then-reuse-values` (Helm 3.14 or newer) when what you had set holds none of the removed keys, adding `--set 'config.trustedProxyAddresses={10.42.0.0/16}'` with your own addresses.
-- Idle and read timeouts of the controller must stay above 30 seconds, and 300 seconds for pushes ([timeouts](../load-balancing.md#timeouts)). They are annotations of your controller, so they are `ingress.annotations`. Traefik takes them from its static configuration instead.
+- Idle timeouts of the controller must stay above 30 seconds, and 300 seconds for pushes ([timeouts](../load-balancing.md#timeouts)). They are annotations of your controller, so they are `ingress.annotations`.
+- Traefik takes its timeouts from its static configuration instead. Its `readTimeout` (60 seconds by default) covers the whole upload, not the idle time, so size it by the largest upload over the slowest link and set it on both entry points ([whole-request timeouts](../load-balancing.md#whole-request-timeouts)).
 - `config.publicUrl` is the address people use. Empty, it is `https://` (with `ingress.tls`) or `http://` plus `ingress.host`.
 
 ## Upgrading

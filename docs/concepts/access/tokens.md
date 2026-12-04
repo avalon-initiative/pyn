@@ -347,11 +347,11 @@ because a listed address is taken for a proxy and its header is believed.
 
 ### Recommended deployment
 
-Keep the hosted service and the core on a private network path, so the core's API is not reachable from the internet at
-all for that traffic:
+A service that calls the API with a service credential should reach the server over a private network path, so that
+traffic never needs the API to be reachable from the internet:
 
 - Give the service its own address range (a private network, VPN or peering link) and set `allowed_sources` to exactly
-  that range; if the core sits behind a reverse proxy, list the proxy in `PYN_TRUSTED_PROXY_ADDRESSES`.
+  that range; if the server sits behind a reverse proxy, list the proxy in `PYN_TRUSTED_PROXY_ADDRESSES`.
 - Expose `/v1/admin/*` only on that path where the proxy can route it separately, and keep TLS on the link.
 - One credential per service and per environment, only the scopes it uses, an `expires_at` (a quarter or a year) with a
   reminder to replace it, and a `rate_limit_per_minute` a little above its real peak.
