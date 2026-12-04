@@ -431,10 +431,8 @@ impl ObjectStore for TakenBack {
         keying: Keying,
         max: Option<u64>,
     ) -> Result<ObjectId> {
-        let failed = self
-            .failing
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
-        if failed.is_ok() {
+        if self.failing.load(Ordering::SeqCst) > 0 {
+            self.failing.fetch_sub(1, Ordering::SeqCst);
             return Err(PynError::Storage("write refused".into()));
         }
         self.inner.put_stream(reader, keying, max).await
