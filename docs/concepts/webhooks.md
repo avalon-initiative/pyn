@@ -27,6 +27,15 @@ and `pyn admin webhook`. Anyone else gets `403 server_admin_required`, and a ser
 | `secrets` | The active secrets: `id`, `created_at` and `encrypted`, never the value. |
 | `created_at`, `updated_at`, `created_by` | When and by whom. |
 
+When the account that created a subscription is disabled, or asks to be deleted, the subscription is disabled with it.
+Enabling the account again does not enable it: an administrator reviews it and enables it
+(`pyn admin webhook update <id> --enable`). Deliveries queued before that are kept and sent once it is enabled. Losing
+administrator rights alone does not disable a subscription, and [host recovery](../deployment/recovery.md#lost-administrator)
+leaves subscriptions as they are.
+
+Upgrading from a release without this rule disables, once, every subscription whose creator is already disabled,
+scheduled for deletion or purged. Subscriptions created by a service credential are not changed.
+
 | Route | Does |
 | --- | --- |
 | `GET /v1/admin/webhooks/event-types` | `[{name, description}]`: every type a subscription may list, in the order of the [events page](events.md#event-types). The same set is the enum of `event_types` in the OpenAPI document |

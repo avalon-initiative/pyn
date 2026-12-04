@@ -170,6 +170,73 @@ pub async fn a_key_rotation_changes_seeds_and_webhook_secrets_together(
     assert_eq!(active[0].key_id.as_deref(), Some(new.key_id()));
 }
 
+pub async fn disabling_an_account_disables_the_webhooks_it_created(
+    meta: Store,
+    access_store: Access,
+    hooks: Webhooks,
+) {
+    let w = world(meta, access_store.clone(), hooks).await;
+    let names = ["amy", "ben", "cat", "dan"];
+    let mut ids = Vec::new();
+    for name in names {
+        let user = UserId::new(name);
+        access_store.ensure_user(&user, t0()).await.unwrap();
+        let hook = NewSubscription {
+            name: name.into(),
+            url: "https://example.test/hook".into(),
+            event_types: vec![],
+            enabled: true,
+            created_by: user,
+        };
+        ids.push(w.hooks.create_subscription(hook, t0()).await.unwrap().id);
+    }
+    let enabled = async |id: i64| w.hooks.get_subscription(id).await.unwrap().unwrap().enabled;
+    let at = t0() + Duration::minutes(1);
+
+    access_store
+        .set_disabled(&UserId::new("amy"), Some((at, None)))
+        .await
+        .unwrap();
+    access_store
+        .disable_account(&UserId::new("ben"), at, None)
+        .await
+        .unwrap();
+    let deletion = crate::AccountDeletion {
+        user: UserId::new("cat"),
+        requested_by: UserId::new("cat"),
+        by_owner: true,
+        reason: None,
+        scheduled_at: at,
+        purge_at: at + Duration::days(30),
+    };
+    access_store
+        .schedule_account_deletion_with_events(deletion, true, &[])
+        .await
+        .unwrap();
+    for (id, name) in ids.iter().zip(names) {
+        assert_eq!(enabled(*id).await, name == "dan", "{name}");
+    }
+
+    // Enabling the account again leaves its webhooks off.
+    access_store
+        .set_disabled(&UserId::new("amy"), None)
+        .await
+        .unwrap();
+    assert!(!enabled(ids[0]).await);
+
+    // A webhook follows its creator through a rename.
+    let (dan, dana) = (UserId::new("dan"), UserId::new("dana"));
+    access_store
+        .rename_account(&dan, &dana, at, &[])
+        .await
+        .unwrap();
+    access_store
+        .set_disabled(&dana, Some((at, None)))
+        .await
+        .unwrap();
+    assert!(!enabled(ids[3]).await);
+}
+
 pub async fn lock_changes_queue_their_events(meta: Store, access_store: Access, hooks: Webhooks) {
     let w = world(meta, access_store.clone(), hooks).await;
     let (alice, bob) = (who("alice"), who("bob"));
