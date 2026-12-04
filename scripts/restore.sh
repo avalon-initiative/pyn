@@ -112,6 +112,7 @@ unseal "$src/objects.tar$sealed" | volume 'rm -rf /data/.pyn-restore && mkdir /d
 database_exists pyn || db createdb --username pyn pyn
 sql <<<'BEGIN; ALTER DATABASE pyn RENAME TO pyn_previous; ALTER DATABASE pyn_restore RENAME TO pyn; COMMIT;'
 volume 'set -e; cd /data
+	rm -f .pyn-moved
 	mkdir .pyn-previous
 	find . -mindepth 1 -maxdepth 1 ! -name .pyn-previous ! -name .pyn-restore -exec mv -t .pyn-previous {} +
 	touch .pyn-moved

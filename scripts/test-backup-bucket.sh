@@ -251,6 +251,7 @@ expect "encrypted restore: feeds the opened dump" has "$LOG" "dump bytes"
 expect "encrypted restore: opens before touching the server" before "$LOG" "--decrypt" "stop server"
 expect "compose restore: loads a new database with the strict flags" has "$LOG" "--dbname pyn_restore --no-owner --exit-on-error --single-transaction"
 expect "compose restore: swaps only after the objects are extracted" before "$LOG" "tar --extract" "RENAME TO pyn_previous"
+expect "compose restore: clears a stale marker before the swap" before "$LOG" "rm -f .pyn-moved" "mkdir .pyn-previous"
 expect "compose restore: drops the old database only after the server is up" before "$LOG" "up --detach --wait server" "--force pyn_previous"
 GPG_FAIL=1 compose_restore "$sealed"
 expect "no key: the restore fails" bad_rc
