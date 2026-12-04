@@ -1,12 +1,15 @@
 //! Pages of a repository's branches and locks, filtered before the cut so a page is a page of the filtered list.
 
 use chrono::Duration;
+use pyn_object::{FoldGroup, fold_groups};
 
-use super::RepoService;
 use super::branch_status::BranchStatus;
+use super::{RepoService, TREE_PAGE};
 use crate::branch::{Branch, DEFAULT_BRANCH};
-use crate::error::Result;
+use crate::error::{PynError, Result};
 use crate::paging::cut;
+use crate::read_at::ReadAt;
+use crate::tree::TREE_MAX_PATHS;
 use crate::types::{Lock, RepoPath, UserId};
 
 /// Which branches a branch list keeps.
@@ -48,6 +51,38 @@ impl RepoService {
     /// How many live locks the repository has.
     pub async fn lock_count(&self) -> Result<u64> {
         self.meta.count_locks(&self.repo, self.clock.now()).await
+    }
+
+    /// One page of the live paths at `at` that share a fold key (decision #1827), by key after `after`, and the key
+    /// to pass back for the next page. Every page reads all the paths, at most `TREE_MAX_PATHS`.
+    pub async fn collision_page(
+        &self,
+        at: &ReadAt,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<FoldGroup>, Option<String>)> {
+        let mut paths: Vec<RepoPath> = Vec::new();
+        loop {
+            let page = self
+                .heads_page(at.commit.as_ref(), None, paths.last(), TREE_PAGE)
+                .await?;
+            let full = page.len() == TREE_PAGE;
+            paths.extend(page.into_iter().map(|r| r.path));
+            if paths.len() > TREE_MAX_PATHS {
+                return Err(PynError::InvalidRequest(format!(
+                    "a collision listing reads at most {TREE_MAX_PATHS} files"
+                )));
+            }
+            if !full {
+                break;
+            }
+        }
+        let mut groups =
+            tokio::task::spawn_blocking(move || fold_groups(paths.iter().map(RepoPath::as_str)))
+                .await
+                .map_err(|e| PynError::Storage(e.to_string()))?;
+        groups.retain(|g| after.is_none_or(|a| g.key.as_str() > a));
+        Ok(cut(groups, limit, |g| g.key.clone()))
     }
 
     /// One page of the branches `view` keeps, in `branches` order, after the branch named `after`, each with its status

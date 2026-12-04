@@ -1,5 +1,7 @@
 //! Which paths name one file (decision #1827): the fold key and the narrower same-path key.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use unicode_normalization::UnicodeNormalization as _;
 
 fn nfc(s: &str) -> String {
@@ -27,6 +29,34 @@ pub fn path_key(path: &str) -> String {
     }
 }
 
+/// Paths that share a fold key: one inner list per path, holding its spellings (equal `path_key`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoldGroup {
+    pub key: String,
+    pub names: Vec<Vec<String>>,
+}
+
+/// The fold keys shared by more than one of `paths`, ordered by key.
+pub fn fold_groups<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<FoldGroup> {
+    let mut folded: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    for path in paths {
+        folded.entry(fold_key(path)).or_default().insert(path);
+    }
+    folded.retain(|_, spellings| spellings.len() > 1);
+    folded
+        .into_iter()
+        .map(|(key, spellings)| {
+            let mut names: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for path in spellings {
+                names.entry(path_key(path)).or_default().push(path.into());
+            }
+            let mut names: Vec<_> = names.into_values().collect();
+            names.sort();
+            FoldGroup { key, names }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -42,6 +72,29 @@ mod tests {
             assert_eq!(fold_key(a), fold_key(b), "{a} {b}");
         }
         assert_ne!(fold_key("a.png"), fold_key("a.jpg"));
+    }
+
+    #[test]
+    fn fold_groups_separate_spellings_from_names() {
+        let groups = fold_groups([
+            "b/x",
+            "Art/arena.png",
+            "Art/Arena.PNG",
+            "Art/Arena.png",
+            "B/X",
+            "c",
+        ]);
+        let keys: Vec<_> = groups.iter().map(|g| g.key.as_str()).collect();
+        assert_eq!(keys, ["art/arena.png", "b/x"]);
+        assert_eq!(
+            groups[0].names,
+            [
+                vec!["Art/Arena.PNG", "Art/Arena.png"],
+                vec!["Art/arena.png"]
+            ]
+        );
+        assert_eq!(groups[1].names, [["B/X"], ["b/x"]]);
+        assert!(fold_groups(["a", "a", "b"]).is_empty());
     }
 
     #[test]

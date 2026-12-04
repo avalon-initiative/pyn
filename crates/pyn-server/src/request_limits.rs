@@ -97,9 +97,10 @@ fn classify(method: &Method, path: &str) -> Class {
         (Some("fetch"), None | Some("packed")) if post => Class::Expensive,
         (Some("merge"), Some("preview")) if post => Class::Expensive,
         (Some("archive"), None) if get => Class::Archive,
-        (Some("history" | "verify" | "snapshot" | "summary" | "compare" | "diff"), None) if get => {
-            Class::Expensive
-        }
+        (
+            Some("history" | "verify" | "snapshot" | "summary" | "compare" | "diff" | "collisions"),
+            None,
+        ) if get => Class::Expensive,
         (Some("policy"), Some("preview")) if post => Class::Timed,
         (Some("objects"), Some("missing")) if post => Class::Timed,
         (_, _) if get => Class::Timed,
@@ -303,6 +304,7 @@ mod tests {
         assert!(at(Method::GET, "verify") == Class::Expensive);
         assert!(at(Method::GET, "snapshot") == Class::Expensive);
         assert!(at(Method::GET, "summary") == Class::Expensive);
+        assert!(at(Method::GET, "collisions") == Class::Expensive);
         assert!(at(Method::GET, "archive") == Class::Archive);
         assert!(at(Method::GET, "files") == Class::Timed);
         assert!(at(Method::POST, "objects/missing") == Class::Timed);

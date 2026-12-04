@@ -1188,6 +1188,11 @@ fn table() -> Vec<Entry> {
             crate::list_files,
         ),
         get(
+            "/v1/repos/{owner}/{name}/collisions",
+            Reach::PublicRepoRead(need(Contents, Read)),
+            crate::list_collisions,
+        ),
+        get(
             "/v1/repos/{owner}/{name}/tree",
             Reach::PublicRepoRead(need(Contents, Read)),
             crate::tree,

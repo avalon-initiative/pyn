@@ -11,7 +11,7 @@ pub mod safepath;
 mod tree;
 
 pub use commit::{Commit, Raw, Signature, Tag, signed_payload};
-pub use fold::{fold_key, path_key};
+pub use fold::{FoldGroup, fold_groups, fold_key, path_key};
 pub use hasher::ObjectHasher;
 pub use id::{Algorithm, Kind, ObjectId, hash_object, hash_object_sha256};
 pub use name::{fold_name, is_git_dir_name, names_dir};

@@ -10199,6 +10199,102 @@
         "x-pyn-reach": "repo_scoped:locks:write"
       }
     },
+    "/v1/repos/{owner}/{name}/collisions": {
+      "get": {
+        "tags": [],
+        "summary": "The groups of live paths that are one file where case or Unicode form is ignored. Readable like the file list.",
+        "operationId": "list_collisions",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "branch",
+            "in": "query",
+            "description": "the branch to read; the default branch if omitted",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ref",
+            "in": "query",
+            "description": "a branch, tag or commit id (or unique abbreviation) to read at, tried in that order; excludes branch",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "return groups whose key is after this one",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "groups per page, default 200, max 1000",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollisionPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request for ref with branch or for too many files, ambiguous_commit for an abbreviation of several commits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "branch_not_found, or ref_not_found when ref names no branch, tag or commit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "public_repo_read:contents:read"
+      }
+    },
     "/v1/repos/{owner}/{name}/commits": {
       "get": {
         "tags": [],
@@ -19803,6 +19899,56 @@
           "code": {
             "type": "string",
             "description": "Six digits from the authenticator app, or a recovery code where the route says so."
+          }
+        }
+      },
+      "CollisionGroup": {
+        "type": "object",
+        "description": "Live paths that are one file on a disk that ignores case and Unicode form.",
+        "required": [
+          "key",
+          "names"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "The case-folded, NFC form the paths share; groups are ordered by it."
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "description": "One entry per path, listing its spellings. Spellings in one entry differ only in the extension's case or in\nUnicode form, so are the same path; different entries are separate names."
+          }
+        }
+      },
+      "CollisionPage": {
+        "type": "object",
+        "required": [
+          "groups",
+          "next_after",
+          "ref"
+        ],
+        "properties": {
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CollisionGroup"
+            }
+          },
+          "next_after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `after` to fetch the next page; null on the last page."
+          },
+          "ref": {
+            "$ref": "#/components/schemas/ReadRef"
           }
         }
       },

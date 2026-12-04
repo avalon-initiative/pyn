@@ -135,6 +135,45 @@ pub async fn names_that_differ_by_case_stay_separate_paths(store: Store) {
     put(&h, "art/Arena.png", blob(&h, "c").await).await.unwrap();
 }
 
+pub async fn collisions_are_listed_by_key_in_pages(store: Store) {
+    let h = harness(store);
+    let c = blob(&h, "a").await;
+    for p in [
+        "Art/Arena.png",
+        "Art/arena.png",
+        "Art/solo.png",
+        "z/B",
+        "z/b",
+    ] {
+        put(&h, p, c).await.unwrap();
+    }
+    let at = h.svc.read_at(None, None).await.unwrap();
+    let (first, next) = h.svc.collision_page(&at, None, 1).await.unwrap();
+    assert_eq!(first[0].names, [["Art/Arena.png"], ["Art/arena.png"]]);
+    assert_eq!(next.as_deref(), Some("art/arena.png"));
+    let (rest, next) = h.svc.collision_page(&at, next.as_deref(), 1).await.unwrap();
+    assert_eq!(rest[0].names, [["z/B"], ["z/b"]]);
+    assert_eq!(next, None);
+
+    let removal = Deletion {
+        path: path("z/b"),
+        base: Some(RevisionId(1)),
+    };
+    h.svc
+        .checkin_changes_on(
+            "main",
+            &who("alice"),
+            Vec::new(),
+            vec![removal],
+            "rm".into(),
+        )
+        .await
+        .unwrap();
+    let at = h.svc.read_at(None, None).await.unwrap();
+    let (left, _) = h.svc.collision_page(&at, None, 10).await.unwrap();
+    assert_eq!(left.len(), 1);
+}
+
 pub async fn a_new_path_differing_only_in_extension_case_is_refused(store: Store) {
     let h = harness(store);
     let (a, b) = (blob(&h, "a").await, blob(&h, "b").await);
