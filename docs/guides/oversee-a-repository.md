@@ -56,6 +56,9 @@ pyn audit --path Content/Maps/Arena.umap
 pyn audit --before <id>                     # older entries
 ```
 
+`pyn audit --collisions` is a separate report, readable by anyone who can read the repository: the files that would be one
+file on Windows or macOS ([paths that name one file](../concepts/pyn-toml.md#paths-that-name-one-file)).
+
 In the web app: the repository's **Settings**, then **Audit log**. An entry marked `(as administrator <name>)` was made by a
 server administrator in an [access session](../concepts/access/tokens.md#administrator-access-sessions) on that account.
 

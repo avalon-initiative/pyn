@@ -1079,6 +1079,7 @@ const REPOSITORY_ROUTES: &[(&str, &str, &str)] = &[
         "repo_scoped:contents:write",
     ),
     ("GET", "/files", "public_repo_read:contents:read"),
+    ("GET", "/collisions", "public_repo_read:contents:read"),
     ("GET", "/tree", "public_repo_read:contents:read"),
     ("GET", "/summary", "public_repo_read:contents:read"),
     ("GET", "/content", "public_repo_read:contents:read"),

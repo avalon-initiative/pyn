@@ -23,3 +23,4 @@ pyn audit [OPTIONS]
 - `--action <ACTION>`: An action such as checkout (taking a lock), release, restore, force_unlock, member_added, role_changed, token_created or repo_updated.
 - `--before <BEFORE>`: Show events older than this id.
 - `--limit <LIMIT>`: Default: `50`.
+- `--collisions`: Instead of the log, list the branch's paths that differ only by case or Unicode form (needs only read access).

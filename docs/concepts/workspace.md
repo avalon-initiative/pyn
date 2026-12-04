@@ -130,6 +130,8 @@ you are inside the workspace and take paths relative to your current directory.
   own locks) and the time left, for example `alice · 7h 59m`. A path that is locked but has no revision yet shows
   `locked, not checked in yet`; `pyn update` has nothing to fetch for it. Clean, unlocked files are left out, and a
   workspace with no differences and no locks prints `everything is up to date`.
+  Files that are one where case or Unicode form is ignored are listed after it, even when clean
+  ([paths that name one file](pyn-toml.md#paths-that-name-one-file)).
 - **Exclusive work offline.** `pyn add` and `pyn commit` accept an exclusive path without the lock and print a note per path
   that publishing needs it (`pyn lock <path>`; another holder is named). `pyn status` marks such a file: `STATE` says
   `needs lock to push`, or `push blocked: locked by <owner>` when someone else holds it, and a line under the counts says how
