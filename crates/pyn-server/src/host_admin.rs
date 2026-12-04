@@ -114,12 +114,16 @@ pub fn read_password(mut input: impl BufRead) -> anyhow::Result<String> {
     Ok(password.to_string())
 }
 
-pub(crate) async fn connect() -> anyhow::Result<Arc<PgMetadataStore>> {
-    let url = std::env::var("PYN_DATABASE_URL").map_err(|_| {
+pub(crate) fn database_url() -> anyhow::Result<String> {
+    std::env::var("PYN_DATABASE_URL").map_err(|_| {
         anyhow::anyhow!(
             "PYN_DATABASE_URL is not set: this command works on the database, and the in-memory store keeps nothing between runs"
         )
-    })?;
+    })
+}
+
+pub(crate) async fn connect() -> anyhow::Result<Arc<PgMetadataStore>> {
+    let url = database_url()?;
     Ok(Arc::new(PgMetadataStore::connect(&url, false).await?))
 }
 

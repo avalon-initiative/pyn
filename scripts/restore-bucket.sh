@@ -29,7 +29,9 @@ signed_by_trusted_key() {
 	local want status
 	want="$(printf '%s' "$BACKUP_VERIFY_KEY" | tr -d ' ' | tr 'a-f' 'A-F')"
 	status="$(gpg --batch --status-fd 1 --verify "$src/SHA256SUMS.sig" "$src/SHA256SUMS" 2>/dev/null)" || return 1
-	grep -q '^\[GNUPG:\] GOODSIG ' <<<"$status" &&
+	# Exactly one signature, and a plain good one: an expired or revoked key reports another keyword.
+	[ "$(grep -cE '^\[GNUPG:\] (GOODSIG|BADSIG|EXPSIG|EXPKEYSIG|REVKEYSIG|ERRSIG) ' <<<"$status")" = 1 ] &&
+		grep -q '^\[GNUPG:\] GOODSIG ' <<<"$status" &&
 		awk -v key="$want" '$2 == "VALIDSIG" && ($3 == key || $NF == key) { found = 1 } END { exit !found }' <<<"$status"
 }
 if [ -n "${BACKUP_VERIFY_KEY:-}" ]; then
@@ -80,7 +82,9 @@ if [ "$sessions" != 0 ] && [ "${RESTORE_IGNORE_SESSIONS:-}" != 1 ]; then
 	echo "$sessions other connection(s) to the database are open; stop every copy of the server (RESTORE_IGNORE_SESSIONS=1 runs anyway)" >&2
 	exit 1
 fi
-if [ "$(ask "SELECT count(*) FROM pg_namespace WHERE nspname = 'pyn_before_restore'")" != 0 ]; then
+# Assigned, so that a failed query ends the script instead of reading as an answer.
+earlier="$(ask "SELECT count(*) FROM pg_namespace WHERE nspname = 'pyn_before_restore'")"
+if [ "$earlier" != 0 ]; then
 	echo "an earlier restore was interrupted: the schema pyn_before_restore still holds the data from before it" >&2
 	echo "see docs/deployment/backups.md, \"An interrupted restore\"; nothing was changed" >&2
 	exit 1

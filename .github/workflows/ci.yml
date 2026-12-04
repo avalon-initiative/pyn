@@ -249,6 +249,42 @@ jobs:
       - name: Build the server and CLI images
         run: make docker-build
 
+  # Real Compose and bucket restore drills, rollback included; they replace whatever deployment the runner holds.
+  restore-drill:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Compose restore drill
+        run: scripts/drill-restore.sh
+
+  restore-bucket-drill:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: quickstart
+          save-if: false
+
+      - name: Build the server and CLI
+        run: cargo build --locked -p pyn-server -p pyn-cli
+
+      - name: Bucket restore drill
+        run: scripts/drill-restore-bucket.sh
+
   deny:
     runs-on: ubuntu-24.04
     timeout-minutes: 10

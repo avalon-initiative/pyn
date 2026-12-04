@@ -23,6 +23,14 @@ Every `uses:` in the workflows, including the org's reusable workflows, is pinne
 
 The `deny` job runs `cargo deny check` against [`deny.toml`](https://github.com/avalon-initiative/pyn/blob/main/deny.toml) on every pull request and in the weekly scheduled run, so a new RustSec advisory fails CI without a code change. It checks advisories (a failing check), licenses (an allow-list compatible with Apache-2.0 distribution), duplicate crate versions (a warning) and sources (crates.io only). Every ignored advisory carries a reason, an issue and a review date.
 
+## Restore drills
+
+Running `ci.yml` by hand (`gh workflow run ci.yml --ref <branch>`) also runs `restore-drill` and `restore-bucket-drill`:
+the backup and restore scripts against real containers (Compose, and PostgreSQL with RustFS), with injected failures that
+must roll back. They are [`scripts/drill-restore.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/drill-restore.sh)
+and [`scripts/drill-restore-bucket.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/drill-restore-bucket.sh).
+Run them after changing a backup or restore script. Pull requests do not run them.
+
 ## Dev images
 
 [`dev-image.yml`](https://github.com/avalon-initiative/pyn/blob/main/.github/workflows/dev-image.yml) publishes a server image for trying a change before it is released: `ghcr.io/avalon-initiative/pyn-core:<contributor>-dev-<hash>` (linux/amd64 only), for example `ann-dev-a1b2c3d`. The contributor is whoever started the run, in lowercase; the hash is the first 7 characters of the commit built.

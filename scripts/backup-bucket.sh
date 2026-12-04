@@ -61,7 +61,11 @@ find "$dir" -maxdepth 1 -type d -name 'pyn-????????T??????Z' -mtime "+$keep" -ex
 # The copy loses only what its owner deleted, and only once every dump kept here was taken after the deletion.
 oldest="$(find "$dir" -maxdepth 1 -type d -name 'pyn-????????T??????Z' | sed 's|.*/pyn-||' | sort | sed -n 1p)"
 if [ "$to_bucket" = 1 ]; then
-	"${server[@]}" prune-backup-objects --in-backup-s3 --oldest-dump "$oldest"
+	copy=(--in-backup-s3)
 else
-	"${server[@]}" prune-backup-objects --in-dir "$dir/objects" --oldest-dump "$oldest"
+	copy=(--in-dir "$dir/objects")
 fi
+"${server[@]}" prune-backup-objects "${copy[@]}" --oldest-dump "$oldest" || {
+	echo "the backup in $out is complete, but deleted content was not pruned from the object copy (see above)" >&2
+	exit 1
+}

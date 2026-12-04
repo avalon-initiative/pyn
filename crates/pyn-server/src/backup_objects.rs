@@ -639,7 +639,9 @@ pub async fn prune(store: &dyn ObjectBackend, deleted: &Deleted) -> anyhow::Resu
 }
 
 async fn deleted_since(before: Option<DateTime<Utc>>) -> anyhow::Result<Deleted> {
-    let meta = crate::host_admin::connect().await?;
+    // Never migrates: a backup must not change the schema under a running server.
+    let url = crate::host_admin::database_url()?;
+    let meta = pyn_postgres::PgMetadataStore::connect_for_pruning(&url).await?;
     let (repos, accounts) = meta.deleted_owners_and_repositories(before).await?;
     Ok(Deleted {
         repos: repos.into_iter().collect(),

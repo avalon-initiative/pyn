@@ -91,6 +91,12 @@ refuses bytes that do not match, but check restored history with `pyn verify`. A
 an older, genuinely signed backup put in a newer one's place is accepted, so check the folder's timestamp is the one you
 mean. Whoever controls the backup host can sign anything.
 
+A restore accepts one signature only, from a key that is neither expired nor revoked in the restoring keyring. So once the
+signing key expires or is revoked, every backup it signed is refused, including those made while it was valid. Extend the
+expiry before it passes and import the updated public key where restores run. After a revocation, or if the expiry
+cannot be extended, a restore needs `BACKUP_VERIFY_KEY` unset, which verifies nothing: decide from other evidence that
+the backup is genuine, and take a new backup with a new key.
+
 ### Restore
 
 [`scripts/restore.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/restore.sh) replaces the database and objects of the Compose deployment with a backup:
@@ -217,6 +223,42 @@ loading or checking fails. Into an empty database a failed check leaves the load
 ([integrity](../concepts/integrity.md)): `check-objects` proves the content is there, `pyn verify` that the history is intact. A
 [restore drill](#restore-drills) is the same run into a throwaway database and bucket.
 
+#### The commands
+
+```text
+pyn-server backup-objects (--to-dir PATH | --to-backup-s3) [--verify] [--jobs N]
+pyn-server restore-objects (--from-dir PATH | --from-backup-s3) [--into-non-empty] [--verify] [--jobs N] [--force]
+pyn-server check-objects [--jobs N]
+pyn-server prune-backup-objects (--in-dir PATH | --in-backup-s3) --oldest-dump STAMP
+pyn-server prune-deleted-objects
+```
+
+- The live store is the one the server uses: the bucket of `PYN_S3_*`, or `PYN_DATA_DIR`. The copy is a directory or the
+  bucket of `PYN_BACKUP_S3_*` ([configuration](../configuration.md#s3-compatible-object-store)); the same bucket and prefix as
+  the live one, or a directory inside the data directory, is refused.
+- The two prune commands read the deletions `PYN_DATABASE_URL` records and remove only those from the backup copy or,
+  `prune-deleted-objects`, from the live store; `STAMP` is the UTC time in a backup folder's name, `20260101T040000Z`.
+  See [deleted content](#deleted-content-and-retention). They never migrate the database: on one whose schema has no
+  deletion records yet (`SERVER_BIN` newer than the server that uses it) they remove nothing and exit with an error.
+  `backup-bucket.sh` then reports that the backup itself is complete and exits 1; start a server of the new release once.
+- `backup-objects` runs beside a live server and never deletes. It creates directories 0700 and files 0600. `--verify` re-reads each object it copied from the copy
+  and compares hashes; `--jobs N` (1 to 64, default 4) is the number of objects handled at once.
+- `restore-objects` refuses while a server answers on `PYN_ADDR` (`--force` runs anyway) and refuses a store that already
+  holds objects unless `--into-non-empty`. It compares an object already there by size and hash before skipping it, and
+  never overwrites one that differs.
+- No copy command overwrites a [chunk manifest](../concepts/storage.md#moving-between-stores) either. One is written only
+  where there is none, after the chunks it names are at the destination and hash to its key; otherwise it is listed under
+  `failed`. A differing manifest already there is counted as `kept` when it is intact, and is a failure when it is not:
+  remove that file or key there and run again.
+- `check-objects` reads `PYN_DATABASE_URL` (and applies pending migrations, as a server start would) and lists every object
+  the database names: revision content, recorded uploads, LFS objects, repository icons and account and organization
+  avatars. It checks that the store has each one in the repository's (or owner's) own prefix, and every chunk its manifest
+  names, with `HEAD` and the manifest `GET` only, without reading content. An object that only another repository holds
+  counts as missing. A missing object is listed as `<owner id>/<repository id> content <id>` (or `lfs`, or `<owner id> avatar <id>`). The summary on standard output is `checked: N objects, M chunks` and `missing: K`, followed
+  by the first 20 missing ids; the exit status is 1 when anything is missing.
+- The copy commands print progress on standard error and `copied`, `skipped`, `vanished` (when any), `verified` (with
+  `--verify`), `kept` (when any) and `failed` on standard output, exiting 1 when anything failed; a re-run continues where one stopped.
+
 ### Deleted content and retention
 
 Content leaves backups because its owner deleted it (a repository, an account or an organization), never because it is
@@ -233,8 +275,17 @@ backup, and nothing expires while backups are not running or are failing. The bu
 account's or organization's avatars, only on the database's own record of the deletion and only when it happened at least
 an hour before the oldest dump in the backup folder was started. A replaced avatar or icon, and files or history removed
 inside a repository that still exists, are not pruned
-([garbage collection](https://github.com/avalon-initiative/pyn/issues/207)). Deletions made before the release that
-records their time count from the upgrade (repositories) or are not recorded at all (accounts and organizations).
+([garbage collection](https://github.com/avalon-initiative/pyn/issues/207)).
+
+**Earlier deletions are not covered.** The retention periods above do not hold for the object copy of a bucket backup, nor
+for the live store, for these:
+
+- Repositories deleted before v0.3.3 have no deletion record. Pruning never removes them, however old the dumps are.
+- Accounts and organizations deleted before the first release after v0.3.3 have no record either; their avatars stay.
+- Repositories deleted under v0.3.3 do have a record, dated at the upgrade to the release after it.
+
+`backup.sh` folders are not affected: each expires as a whole. [Removing earlier deletions](#removing-earlier-deletions)
+is the manual way.
 
 - Use one backup folder per object copy, above all per backup bucket: pruning sees only the dumps in the folder it runs
   on. A dump kept elsewhere for longer needs its own object copy kept with it, or its restore reports the pruned objects
@@ -252,6 +303,34 @@ What deletion removes from the live store at once, and what it leaves:
 
 Archives are built as they are downloaded and not kept. When the store refuses to remove a deleted repository's content
 or a deleted owner's avatars, the server logs a warning and does not retry: run `pyn-server prune-deleted-objects`.
+
+#### Removing earlier deletions
+
+What is left of an unrecorded deletion is a prefix whose repository id, or owner of avatars, the database no longer has.
+Nothing removes these automatically. For a directory copy or a filesystem data directory:
+
+1. Wait until every dump taken before the upgrade to v0.3.3 (for avatars, to the release after it) is gone, since such a
+   dump may still name the objects. Do not do this after restoring an older dump while newer dumps are kept: the database
+   then lacks repositories those dumps name.
+2. List the store first and query the database second, so that nothing created in between is listed:
+
+   ```bash
+   cd /srv/pyn-backups/objects      # or the data directory
+   find . -mindepth 2 -maxdepth 2 -type d ! -path './.*' | sed 's|^\./||' | sort >/tmp/prefixes
+   psql "$PYN_DATABASE_URL" -At -v ON_ERROR_STOP=1 -c 'SELECT id FROM repositories' >/tmp/repos
+   psql "$PYN_DATABASE_URL" -At -v ON_ERROR_STOP=1 -c 'SELECT account_id FROM users' >/tmp/accounts
+   test -s /tmp/repos && test -s /tmp/accounts && awk -F/ '
+     FILENAME == "/tmp/repos" { repo[$0] = 1; next }
+     FILENAME == "/tmp/accounts" { owner[$0] = 1; next }
+     $2 == "avatars" { if (!($1 in owner)) print; next }
+     !($2 in repo)' /tmp/repos /tmp/accounts /tmp/prefixes
+   ```
+
+3. The output is only a list. Check that `PYN_DATABASE_URL` is the database this store belongs to (a wrong one lists
+   everything), then remove the listed directories.
+
+In a bucket the same prefixes are the first two path segments of the keys, under `PYN_S3_PREFIX` or
+`PYN_BACKUP_S3_PREFIX`; list them with your provider's tool and compare the same way.
 
 ### Bucket versioning
 
@@ -297,37 +376,3 @@ the next run then refuses and nothing is lost.
   `.pyn-previous` back into `/data` and remove `.pyn-previous`, `.pyn-restore` and `.pyn-moved`. Run the restore again.
 - If the server had already started healthy on the restored data and only the cleanup was interrupted, keep what is in
   use instead: drop `pyn_previous` and remove `/data/.pyn-previous` and `/data/.pyn-moved`.
-
-#### The commands
-
-```text
-pyn-server backup-objects (--to-dir PATH | --to-backup-s3) [--verify] [--jobs N]
-pyn-server restore-objects (--from-dir PATH | --from-backup-s3) [--into-non-empty] [--verify] [--jobs N] [--force]
-pyn-server check-objects [--jobs N]
-pyn-server prune-backup-objects (--in-dir PATH | --in-backup-s3) --oldest-dump STAMP
-pyn-server prune-deleted-objects
-```
-
-- The live store is the one the server uses: the bucket of `PYN_S3_*`, or `PYN_DATA_DIR`. The copy is a directory or the
-  bucket of `PYN_BACKUP_S3_*` ([configuration](../configuration.md#s3-compatible-object-store)); the same bucket and prefix as
-  the live one, or a directory inside the data directory, is refused.
-- The two prune commands read the deletions `PYN_DATABASE_URL` records (applying pending migrations) and remove only
-  those from the backup copy or, `prune-deleted-objects`, from the live store; `STAMP` is the UTC time in a backup
-  folder's name, `20260101T040000Z`. See [deleted content](#deleted-content-and-retention).
-- `backup-objects` runs beside a live server and never deletes. It creates directories 0700 and files 0600. `--verify` re-reads each object it copied from the copy
-  and compares hashes; `--jobs N` (1 to 64, default 4) is the number of objects handled at once.
-- `restore-objects` refuses while a server answers on `PYN_ADDR` (`--force` runs anyway) and refuses a store that already
-  holds objects unless `--into-non-empty`. It compares an object already there by size and hash before skipping it, and
-  never overwrites one that differs.
-- No copy command overwrites a [chunk manifest](../concepts/storage.md#moving-between-stores) either. One is written only
-  where there is none, after the chunks it names are at the destination and hash to its key; otherwise it is listed under
-  `failed`. A differing manifest already there is counted as `kept` when it is intact, and is a failure when it is not:
-  remove that file or key there and run again.
-- `check-objects` reads `PYN_DATABASE_URL` (and applies pending migrations, as a server start would) and lists every object
-  the database names: revision content, recorded uploads, LFS objects, repository icons and account and organization
-  avatars. It checks that the store has each one in the repository's (or owner's) own prefix, and every chunk its manifest
-  names, with `HEAD` and the manifest `GET` only, without reading content. An object that only another repository holds
-  counts as missing. A missing object is listed as `<owner id>/<repository id> content <id>` (or `lfs`, or `<owner id> avatar <id>`). The summary on standard output is `checked: N objects, M chunks` and `missing: K`, followed
-  by the first 20 missing ids; the exit status is 1 when anything is missing.
-- The copy commands print progress on standard error and `copied`, `skipped`, `vanished` (when any), `verified` (with
-  `--verify`), `kept` (when any) and `failed` on standard output, exiting 1 when anything failed; a re-run continues where one stopped.

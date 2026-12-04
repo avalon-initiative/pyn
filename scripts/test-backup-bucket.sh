@@ -28,7 +28,8 @@ echo "$tool \$*" >>"\$LOG"
 [ "\${FAIL_ON:-}" != "$tool \${1:-}" ] || exit 1
 case "$tool" in
 pg_dump) echo "dump bytes" ;;
-psql) case "\$*" in
+psql) [ -z "\${FAIL_QUERY:-}" ] || case "\$*" in *"\$FAIL_QUERY"*) exit 1 ;; esac
+	case "\$*" in
 	*pg_stat_activity*) echo "\${SESSIONS:-0}" ;;
 	*pg_namespace*) echo "\${ASIDE:-0}" ;;
 	*"SELECT count(*)"*) echo "\${TABLES:-0}" ;;
@@ -90,6 +91,11 @@ RETENTION_DAYS=14 backup "$b"
 expect "retention: an older dump still kept holds pruning back" has "$LOG" "--oldest-dump 20250101T000000Z"
 FAIL_ON="pyn-server backup-objects" backup "$b"
 expect "failed copy: prunes nothing" lacks "$LOG" "prune-backup-objects"
+b="$work/b6"
+FAIL_ON="pyn-server prune-backup-objects" backup "$b"
+expect "failed prune: fails" bad_rc
+expect "failed prune: keeps the finished backup" test -s "$(one_backup "$b")/SHA256SUMS"
+expect "failed prune: says the backup is complete" has "$work/err" "is complete, but"
 
 rc=0
 env -u PYN_DATABASE_URL "$src/scripts/backup-bucket.sh" "$work/b5" >/dev/null 2>"$work/err" || rc=$?
@@ -137,6 +143,10 @@ expect "server connected: writes nothing" lacks "$LOG" "restore-objects"
 ASIDE=1 restore --replace "$from"
 expect "interrupted restore: refuses" bad_rc
 expect "interrupted restore: writes nothing" lacks "$LOG" "restore-objects"
+FAIL_QUERY=pg_namespace restore --replace "$from"
+expect "failed guard query: fails" bad_rc
+expect "failed guard query: writes nothing" lacks "$LOG" "restore-objects"
+expect "failed guard query: does not claim an interrupted restore" lacks "$work/err" "interrupted"
 
 FAIL_ON="pyn-server check-objects" restore "$from"
 expect "missing objects: the restore fails" bad_rc
@@ -197,6 +207,30 @@ BACKUP_VERIFY_KEY=$ops restore "$work/planted"
 expect "unlisted file: refuses" bad_rc
 expect "unlisted file: touches nothing" test ! -s "$LOG"
 
+cp -r "$signed" "$work/twice"
+rm "$work/twice/SHA256SUMS.sig"
+gpg --batch --quiet --local-user "$ops" --local-user "$other" --output "$work/twice/SHA256SUMS.sig" \
+	--detach-sign "$work/twice/SHA256SUMS"
+BACKUP_VERIFY_KEY=$ops restore "$work/twice"
+expect "two signatures: refuses" bad_rc
+expect "two signatures: touches nothing" test ! -s "$LOG"
+
+past=(--faked-system-time 20200101T000000)
+gpg "${past[@]}" --batch --quiet --passphrase '' --quick-generate-key expired@example.org ed25519 sign 1d 2>/dev/null
+expired=$(gpg --batch --with-colons --list-keys expired@example.org | awk -F: '$1 == "fpr" { print $10; exit }')
+cp -r "$signed" "$work/expired"
+rm "$work/expired/SHA256SUMS.sig"
+gpg "${past[@]}" --batch --quiet --local-user "$expired" --output "$work/expired/SHA256SUMS.sig" \
+	--detach-sign "$work/expired/SHA256SUMS"
+BACKUP_VERIFY_KEY=$expired restore "$work/expired"
+expect "expired key: refuses" bad_rc
+expect "expired key: touches nothing" test ! -s "$LOG"
+
+sed 's/^:---/---/' "$GNUPGHOME/openpgp-revocs.d/$ops.rev" | gpg --batch --quiet --import 2>/dev/null
+BACKUP_VERIFY_KEY=$ops restore "$signed"
+expect "revoked key: refuses" bad_rc
+expect "revoked key: touches nothing" test ! -s "$LOG"
+
 BACKUP_SIGNING_KEY=nobody@example.org backup "$work/s2"
 expect "no signing key: the backup fails" bad_rc
 expect "no signing key: leaves no partial backup" test -z "$(one_backup "$work/s2")"
@@ -214,7 +248,8 @@ case "$*" in
 *pg_restore* | *"tar --list"* | *"tar --extract"*) cat >>"$LOG" ;;
 *pg_stat_activity*) echo 0 ;;
 *"datname = 'pyn'"*) echo 1 ;;
-*"datname = 'pyn_previous'"*) [ -z "${PREVIOUS:-}" ] && ! grep -q "RENAME TO pyn_previous" "$LOG.sql" 2>/dev/null || echo 1 ;;
+*"datname = 'pyn_previous'"*) [ -n "${LATE_PREVIOUS:-}" ] && grep -q "stop server" "$LOG" && echo 1 && exit
+	[ -z "${PREVIOUS:-}" ] && ! grep -q "RENAME TO pyn_previous" "$LOG.sql" 2>/dev/null || echo 1 ;;
 *"ps --status running"*) echo abc123 ;;
 *"--dbname postgres"*) tee -a "$LOG.sql" >>"$LOG" ;;
 esac
@@ -279,6 +314,19 @@ done
 PREVIOUS=1 compose_restore "$sealed"
 expect "interrupted compose restore: refuses" bad_rc
 expect "interrupted compose restore: stops nothing" lacks "$LOG" "stop server"
+expect "stale pyn_previous: renames and drops nothing" bash -c '! grep -qE "RENAME TO|dropdb" "$0"' "$LOG"
+DOCKER_FAIL="datname = 'pyn_previous'" PREVIOUS=1 compose_restore "$sealed"
+expect "failed guard query: fails" bad_rc
+expect "failed guard query: stops nothing" lacks "$LOG" "stop server"
+expect "failed guard query: renames and drops nothing" bash -c '! grep -qE "RENAME TO|dropdb" "$0"' "$LOG"
+DOCKER_FAIL="if [ -e /data/.pyn-previous ]" compose_restore "$sealed"
+expect "failed volume check: fails" bad_rc
+expect "failed volume check: stops nothing" lacks "$LOG" "stop server"
+for step in "--dbname pyn_restore" "tar --extract"; do
+	LATE_PREVIOUS=1 DOCKER_FAIL="$step" compose_restore "$sealed"
+	expect "foreign pyn_previous, failed $step: no database is renamed" lacks "$LOG" "RENAME TO"
+	expect "foreign pyn_previous, failed $step: no objects are moved" lacks "$LOG" "find .pyn-previous"
+done
 GPG_FAIL=1 BACKUP_RECIPIENT=ops@example.org compose_backup "$work/p4"
 expect "failed encryption: fails" bad_rc
 expect "failed encryption: leaves no partial backup" test -z "$(one_backup "$work/p4")"
