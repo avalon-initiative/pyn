@@ -20,6 +20,22 @@ pub(crate) fn session_cookie(headers: &HeaderMap) -> Option<&str> {
     cookie_value(headers, api::SESSION_COOKIE)
 }
 
+pub(crate) fn access_cookie(headers: &HeaderMap) -> Option<&str> {
+    cookie_value(headers, api::ACCESS_SESSION_COOKIE)
+}
+
+pub(crate) fn set_access_cookie(value: &str, max_age_secs: i64, secure: bool) -> HeaderValue {
+    cookie(api::ACCESS_SESSION_COOKIE, value, max_age_secs, secure)
+}
+
+/// A new or ended sign-in drops any access session cookie the browser still holds.
+pub(crate) fn drop_access_cookie(headers: &HeaderMap, secure: bool, res: &mut Response) {
+    if access_cookie(headers).is_some() {
+        res.headers_mut()
+            .append(SET_COOKIE, set_access_cookie("", 0, secure));
+    }
+}
+
 pub(crate) fn cookie_value<'a>(headers: &'a HeaderMap, wanted: &str) -> Option<&'a str> {
     headers
         .get_all(COOKIE)
@@ -199,10 +215,10 @@ fn session_response_with(
 ) -> Response {
     let max_age = (record.expires_at - record.created_at).num_seconds();
     let mut res = Json(info(record, password_change_required)).into_response();
-    res.headers_mut().insert(
-        SET_COOKIE,
-        set_cookie(cookie, max_age, is_https(s, headers, via_proxy)),
-    );
+    let secure = is_https(s, headers, via_proxy);
+    res.headers_mut()
+        .insert(SET_COOKIE, set_cookie(cookie, max_age, secure));
+    drop_access_cookie(headers, secure, &mut res);
     res
 }
 
@@ -230,11 +246,14 @@ pub(crate) async fn sign_out(
     if let Some(cookie) = session_cookie(&headers) {
         s.access.end_session(cookie).await?;
     }
+    if let Some(raw) = access_cookie(&headers) {
+        s.access.leave_access_session(raw).await?;
+    }
     let mut res = StatusCode::NO_CONTENT.into_response();
-    res.headers_mut().insert(
-        SET_COOKIE,
-        set_cookie("", 0, is_https(&s, &headers, via_proxy)),
-    );
+    let secure = is_https(&s, &headers, via_proxy);
+    res.headers_mut()
+        .insert(SET_COOKIE, set_cookie("", 0, secure));
+    drop_access_cookie(&headers, secure, &mut res);
     Ok(res)
 }
 

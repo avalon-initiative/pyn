@@ -36,6 +36,7 @@ core (full scope, namespace management, administrator and service scopes, per-re
 | `org_scoped:<resource>:<level>` | a full-scope credential, or a token owned by the organization in the path holding the organization resource at the level; the creator's organization role still applies (see [organization and account routes](#organization-and-account-routes)). A personal token with repository `administration` write no longer reaches these routes |
 | `account_scoped:<resource>:<level>` | a full-scope credential, or a token owned by the caller's own account holding the account resource at the level |
 | `admin_only` | a server administrator; service credentials and [access sessions](tokens.md#administrator-access-sessions) are refused |
+| `admin_session` | a server administrator on their own web session cookie: a token or the development identity is `403 web_session_required` (starting an [access session](tokens.md#administrator-access-sessions)) |
 | `service:<scope>` | a server administrator, or a service credential holding the scope |
 | `full_scope_or_service:<scope>` | a full-scope user (the core limits it to its own owner), or a service credential holding the scope |
 | `repo_scoped:<resource>:<level>` | a signed-in credential holding the resource at the level in the named repository (see [repository routes](#repository-routes)) |
@@ -58,11 +59,12 @@ caller is refused wherever the table says "public servers only"; a credential th
 | `public` | public servers only | yes | yes | yes, public servers only | yes |
 | `optional_sign_in` | public servers only | yes | yes (the same public answer) | no | yes, as the account |
 | `optional_full_scope` | public servers only | yes | no | no | no |
-| `session` | no | session cookie only | no | no | no |
+| `session` | no | session cookie only | no | no | the administrator's own session, never the account's |
 | `any_credential` | no | yes | yes, narrowed to its repositories (no profile fields beyond the public view) | no | yes, as the account |
 | `full_scope`, `full_scope_pending`, `full_scope_enrolment`, `namespace` | no | yes | no | no | no |
 | `org_scoped`, `account_scoped` | no | yes | only a token owned by that organization or account holding the grant | no | no |
 | `admin_only` | no | administrators | no | no | no |
+| `admin_session` | no | administrators, session cookie only | no | no | no |
 | `service:<scope>` | no | administrators | no | holding the scope | no |
 | `full_scope_or_service:<scope>` | no | yes | no | holding the scope | no |
 | `repo_scoped` | no | yes, by role | only its repositories, holding the resource at the level | no | yes, except `members:write` and `administration:write` |

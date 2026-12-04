@@ -49,7 +49,7 @@ lock) is taken on trust. What clients do on their own side is a convenience:
 | Sign-in token | The `pyn` command after `pyn login` | Everything the person may do; account management | SHA-256 of the secret |
 | Fine-grained token | Automation, CI | One resource owner, a chosen set of repositories and per-resource permissions, never widened after creation | SHA-256 of the secret |
 | Service credential | An operator's service (`pyns_...`) | Server-level scopes only (accounts, organizations, limits, webhooks, freezing); never a person's repositories | SHA-256 of the secret |
-| Administrator access session | A server administrator acting as an account, for one hour | That account's reach, minus managing the account itself or access to it; every action is recorded with `acting_admin` | SHA-256 of the secret |
+| Administrator access session | A server administrator's browser acting as an account, for one hour, in the `pyn_access_session` cookie beside their own session; never a bearer secret | That account's reach, minus managing the account itself, access to it, or seeing how it is secured; every action is recorded with `acting_admin` | SHA-256 of the secret |
 | Bootstrap file | The deployment (a mounted secret), read at every start | Declares the first administrator, setup choices and service credentials; its secrets become ordinary service credentials and the first administrator's password | SHA-256 for credentials, argon2id for the password; nothing from the file is kept as written |
 | Setup token | Whoever installs the server, once | Only first-run setup | SHA-256, discarded when setup completes |
 

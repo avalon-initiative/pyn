@@ -66,10 +66,15 @@ pub struct AccessSessionInfo {
     pub reached: Vec<AccessSessionReach>,
 }
 
-/// A started session. The secret is the credential the administrator presents as a bearer token.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct StartedAccessSession {
-    /// Shown once and never stored.
-    pub secret: String,
-    pub info: AccessSessionInfo,
+/// The access session a browser is in, as `GET /v1/me` reports it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ActiveAccessSession {
+    pub id: String,
+    /// The administrator acting as the account.
+    pub admin: String,
+    #[schema(value_type = AccessSessionReason)]
+    pub reason: String,
+    pub notes: Option<String>,
+    pub started_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
 }

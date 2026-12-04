@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::{HeaderMap, Request, StatusCode};
 use chrono::{Duration, TimeZone, Utc};
 use http_body_util::BodyExt;
 use pyn_core::memory::{
@@ -44,6 +44,8 @@ struct World {
     access: Arc<AccessService>,
     store: Arc<MemoryAccessStore>,
     audit: Arc<MemoryAuditStore>,
+    /// The administrator's browser.
+    root: Cred,
 }
 
 async fn world() -> World {
@@ -70,6 +72,10 @@ async fn world() -> World {
         .with_audit(audit.clone()),
     );
     access.admin_for_tests(&UserId::new("root")).await.unwrap();
+    let (cookie, csrf) = access
+        .session_for_tests(&UserId::new("root"))
+        .await
+        .unwrap();
     let repos = Arc::new(Repositories::new(
         meta,
         objects.clone(),
@@ -98,11 +104,13 @@ async fn world() -> World {
         access,
         store,
         audit,
+        root: Cred::session(&cookie, &csrf),
     }
 }
 
 struct Reply {
     status: StatusCode,
+    headers: HeaderMap,
     body: Vec<u8>,
 }
 
@@ -123,17 +131,46 @@ impl Reply {
     }
 }
 
-async fn send(app: &Router, who: &str, method: &str, uri: &str, body: Option<Value>) -> Reply {
+trait AsCred {
+    fn as_cred(&self) -> Cred;
+}
+
+impl AsCred for str {
+    fn as_cred(&self) -> Cred {
+        Cred::who(self)
+    }
+}
+
+impl AsCred for String {
+    fn as_cred(&self) -> Cred {
+        Cred::who(self)
+    }
+}
+
+impl AsCred for Cred {
+    fn as_cred(&self) -> Cred {
+        self.clone()
+    }
+}
+
+async fn send<W: AsCred + ?Sized>(
+    app: &Router,
+    who: &W,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+) -> Reply {
     let req = Request::builder()
         .method(method)
         .uri(uri)
         .header("content-type", "application/json")
-        .cred(&Cred::who(who))
+        .cred(&who.as_cred())
         .body(Body::from(body.map(|b| b.to_string()).unwrap_or_default()))
         .unwrap();
     let r = app.clone().oneshot(req).await.unwrap();
     Reply {
         status: r.status(),
+        headers: r.headers().clone(),
         body: r.into_body().collect().await.unwrap().to_bytes().to_vec(),
     }
 }
@@ -149,22 +186,38 @@ async fn sign_up(w: &World, name: &str) -> String {
         .token
 }
 
+/// Starts a session; "root" means the administrator's browser, anything else the credential it names.
 async fn start(w: &World, who: &str, user: &str, body: Value) -> Reply {
-    send(
-        &w.app,
-        who,
-        "POST",
-        &format!("/v1/admin/users/{user}/access-sessions"),
-        Some(body),
-    )
-    .await
+    let cred = match who {
+        "root" => w.root.clone(),
+        other => Cred::who(other),
+    };
+    let uri = format!("/v1/admin/users/{user}/access-sessions");
+    send(&w.app, &cred, "POST", &uri, Some(body)).await
+}
+
+/// The administrator's browser once it holds the cookie a successful start set.
+fn acting(w: &World, started: &Reply) -> Cred {
+    assert_eq!(started.status, StatusCode::CREATED, "{}", started.code());
+    let Cred::Session {
+        cookie,
+        csrf: Some(csrf),
+    } = &w.root
+    else {
+        unreachable!("root is a web session");
+    };
+    Cred::Acting {
+        cookie: cookie.clone(),
+        csrf: csrf.clone(),
+        access: cred::set_cookie_value(&started.headers, api::ACCESS_SESSION_COOKIE).unwrap(),
+    }
 }
 
 /// Alice with a private repository and an organization repository, and a session of root on her.
 struct Scene {
     w: World,
     alice: String,
-    session: String,
+    session: Cred,
     id: String,
 }
 
@@ -202,12 +255,13 @@ async fn scene() -> Scene {
     assert_eq!(r.status, StatusCode::CREATED);
     let r = start(&w, "root", "alice", json!({"reason": "abuse_report"})).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.code());
-    let started = r.json::<api::StartedAccessSession>();
+    let session = acting(&w, &r);
+    let id = r.json::<api::AccessSessionInfo>().id;
     Scene {
         w,
         alice,
-        session: started.secret,
-        id: started.info.id,
+        session,
+        id,
     }
 }
 
@@ -260,7 +314,7 @@ async fn only_a_server_administrator_can_start_a_session() {
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
     let r = start(&w, "root", "alice", body.clone()).await;
     assert_eq!(r.status, StatusCode::CREATED);
-    let info = r.json::<api::StartedAccessSession>().info;
+    let info = r.json::<api::AccessSessionInfo>();
     assert_eq!((info.admin.as_str(), info.user.as_str()), ("root", "alice"));
     assert_eq!(info.expires_at - info.started_at, Duration::hours(1));
     let r = start(&w, "root", "nobody", body.clone()).await;
@@ -333,9 +387,14 @@ async fn a_session_lasts_an_hour_and_never_extends_itself() {
     );
     s.w.clock.advance(Duration::minutes(1));
     let r = me(&s).await;
-    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    assert!(r.is(StatusCode::FORBIDDEN, "access_session_ended"));
     s.w.clock.advance(Duration::hours(5));
-    assert_eq!(me(&s).await.status, StatusCode::UNAUTHORIZED);
+    assert!(
+        me(&s)
+            .await
+            .is(StatusCode::FORBIDDEN, "access_session_ended"),
+        "never falls back to the administrator"
+    );
     let listed = send(&s.w.app, "root", "GET", "/v1/admin/access-sessions", None)
         .await
         .json::<Vec<api::AccessSessionInfo>>();
@@ -373,7 +432,7 @@ async fn an_administrator_can_end_a_session_early() {
     assert_eq!(info.state, "ended");
     assert!(info.ended_at.is_some());
     let r = send(&s.w.app, &s.session, "GET", "/v1/repos/alice/game", None).await;
-    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    assert!(r.is(StatusCode::FORBIDDEN, "access_session_ended"));
     assert_eq!(end(&s, "root").await.status, StatusCode::OK, "ending twice");
     let ended = log(&s.w, &AuditScope::Server)
         .await
@@ -402,8 +461,8 @@ async fn an_administrator_may_act_as_another_administrator() {
         .unwrap();
     let r = start(&w, "root", "second", body.clone()).await;
     assert_eq!(r.status, StatusCode::CREATED);
-    let secret = r.json::<api::StartedAccessSession>().secret;
-    let r = send(&w.app, &secret, "GET", "/v1/admin/audit", None).await;
+    let session = acting(&w, &r);
+    let r = send(&w.app, &session, "GET", "/v1/admin/audit", None).await;
     assert!(
         r.is(StatusCode::FORBIDDEN, "access_session_not_allowed"),
         "a session on an administrator does not administer the server"
@@ -778,9 +837,8 @@ async fn a_session_stops_when_its_administrator_or_account_stops_being_active() 
     )
     .await;
     assert_eq!(r.status, StatusCode::OK);
-    assert_eq!(
-        ok().await.status,
-        StatusCode::UNAUTHORIZED,
+    assert!(
+        ok().await.is(StatusCode::FORBIDDEN, "access_session_ended"),
         "the administrator lost the role"
     );
     let r = send(
@@ -854,5 +912,252 @@ async fn a_scoped_token_of_the_account_is_untouched_by_a_session() {
         after.status,
         StatusCode::OK,
         "the token still works as before"
+    );
+}
+
+/// Every route that touches how an account is secured or reached.
+fn touches_security(path: &str) -> bool {
+    let account = path.starts_with("/v1/me/")
+        && !matches!(
+            path,
+            "/v1/me/locks" | "/v1/me/locks/summary" | "/v1/me/activity"
+        );
+    account
+        || [
+            "/v1/tokens",
+            "/v1/keys",
+            "/v1/account",
+            "/v1/session",
+            "/v1/oidc",
+            "/v1/login",
+            "/v1/register",
+            "/v1/setup",
+            "/v1/admin",
+        ]
+        .iter()
+        .any(|p| path.starts_with(p))
+        || ["two-factor", "passkey", "email", "password"]
+            .iter()
+            .any(|p| path.contains(p))
+}
+
+#[tokio::test]
+async fn every_route_that_touches_account_security_refuses_a_session() {
+    let s = scene().await;
+    let mut walked = 0;
+    let mut open = Vec::new();
+    for route in pyn_server::declarations() {
+        if !touches_security(route.path) {
+            continue;
+        }
+        let label = format!("{} {}", route.method, route.path);
+        if route.reach == pyn_server::Reach::Open {
+            open.push(label);
+            continue;
+        }
+        // The browser owner's own session, never the account's.
+        if route.reach == pyn_server::Reach::Session {
+            let r = send(&s.w.app, &s.session, "GET", route.path, None).await;
+            assert_eq!(r.json::<api::SessionInfo>().user, "root", "{label}");
+            continue;
+        }
+        let uri = route
+            .path
+            .split('/')
+            .map(|p| if p.starts_with('{') { "alice" } else { p })
+            .collect::<Vec<_>>()
+            .join("/");
+        let r = send(
+            &s.w.app,
+            &s.session,
+            route.method.as_str(),
+            &uri,
+            Some(json!({})),
+        )
+        .await;
+        assert!(
+            r.is(StatusCode::FORBIDDEN, "access_session_not_allowed"),
+            "{label}: {} {}",
+            r.status,
+            r.code()
+        );
+        walked += 1;
+    }
+    assert!(walked > 60, "{walked}");
+    // Routes that read no identity: signing in, and leaving the session. A new one is reviewed here.
+    open.sort();
+    assert_eq!(
+        open,
+        [
+            "DELETE /v1/session",
+            "DELETE /v1/session/access",
+            "GET /v1/oidc/authorize",
+            "GET /v1/oidc/callback",
+            "GET /v1/setup",
+            "POST /v1/login",
+            "POST /v1/register",
+            "POST /v1/register/resend",
+            "POST /v1/register/verify",
+            "POST /v1/session",
+            "POST /v1/session/passkey/begin",
+            "POST /v1/session/passkey/finish",
+            "POST /v1/setup",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn me_names_the_session_and_leaves_the_security_fields_out() {
+    let s = scene().await;
+    let me = send(&s.w.app, &s.session, "GET", "/v1/me", None).await;
+    let me: Value = me.json();
+    assert_eq!(me["user"], "alice");
+    assert_eq!(me["admin"], false);
+    assert_eq!(me["password_change_required"], false);
+    for gone in ["has_password", "two_factor_required", "commit_email"] {
+        assert!(me.get(gone).is_none(), "{gone}: {me}");
+    }
+    assert!(me["profile"].get("visibility").is_none(), "{me}");
+    let acting = &me["access_session"];
+    assert_eq!(acting["id"], s.id.as_str());
+    assert_eq!(acting["admin"], "root");
+    assert_eq!(acting["reason"], "abuse_report");
+    assert!(acting["expires_at"].is_string());
+    let own: Value = send(&s.w.app, &s.alice, "GET", "/v1/me", None).await.json();
+    assert!(own.get("access_session").is_none(), "{own}");
+    assert!(own["commit_email"].is_string());
+}
+
+#[tokio::test]
+async fn the_credential_is_a_cookie_only_a_web_session_can_ask_for() {
+    let w = world().await;
+    sign_up(&w, "alice").await;
+    let body = json!({"reason": "abuse_report"});
+    let token = w
+        .access
+        .admin_for_tests(&UserId::new("root"))
+        .await
+        .unwrap();
+    for who in ["root", token.as_str()] {
+        let uri = "/v1/admin/users/alice/access-sessions";
+        let r = send(&w.app, who, "POST", uri, Some(body.clone())).await;
+        assert!(
+            r.is(StatusCode::FORBIDDEN, "web_session_required"),
+            "{}",
+            r.code()
+        );
+    }
+    let r = start(&w, "root", "alice", body).await;
+    let set = r.headers["set-cookie"].to_str().unwrap().to_string();
+    assert!(set.starts_with("pyn_access_session=pyna_"), "{set}");
+    for flag in ["HttpOnly", "SameSite=Lax", "Path=/"] {
+        assert!(set.contains(flag), "{set}");
+    }
+    assert!(!String::from_utf8_lossy(&r.body).contains("pyna_"));
+    let Cred::Acting { access, .. } = acting(&w, &r) else {
+        unreachable!()
+    };
+    for uri in ["/v1/me", "/v1/repos", "/v1/me/sessions"] {
+        let r = send(&w.app, &access, "GET", uri, None).await;
+        assert!(
+            r.is(StatusCode::UNAUTHORIZED, "unauthenticated"),
+            "{uri}: {} {}",
+            r.status,
+            r.code()
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_cookie_works_only_beside_the_session_that_started_it() {
+    let s = scene().await;
+    let Cred::Acting { access, .. } = s.session.clone() else {
+        unreachable!()
+    };
+    let (cookie, csrf) =
+        s.w.access
+            .session_for_tests(&UserId::new("root"))
+            .await
+            .unwrap();
+    let elsewhere = Cred::Acting {
+        cookie,
+        csrf,
+        access: access.clone(),
+    };
+    let r = send(&s.w.app, &elsewhere, "GET", "/v1/me", None).await;
+    assert!(
+        r.is(StatusCode::FORBIDDEN, "access_session_ended"),
+        "{}",
+        r.code()
+    );
+    let Cred::Acting { cookie, .. } = s.session.clone() else {
+        unreachable!()
+    };
+    let no_csrf = Cred::Acting {
+        cookie,
+        csrf: "wrong".into(),
+        access,
+    };
+    let r = send(&s.w.app, &no_csrf, "DELETE", "/v1/session/access", None).await;
+    assert!(r.is(StatusCode::FORBIDDEN, "csrf_failed"), "{}", r.code());
+}
+
+#[tokio::test]
+async fn leaving_returns_the_browser_to_its_own_session() {
+    let s = scene().await;
+    let r = send(&s.w.app, &s.session, "DELETE", "/v1/session/access", None).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let set = r.headers["set-cookie"].to_str().unwrap();
+    assert!(
+        set.starts_with("pyn_access_session=;") && set.contains("Max-Age=0"),
+        "{set}"
+    );
+    let r = send(&s.w.app, &s.session, "GET", "/v1/me", None).await;
+    assert!(r.is(StatusCode::FORBIDDEN, "access_session_ended"));
+    let me = send(&s.w.app, &s.w.root, "GET", "/v1/me", None).await;
+    assert_eq!(me.json::<api::Account>().user, "root");
+    let again = send(&s.w.app, &s.session, "DELETE", "/v1/session/access", None).await;
+    assert_eq!(again.status, StatusCode::NO_CONTENT);
+    let mine = send(&s.w.app, &s.alice, "GET", "/v1/me/access-sessions", None)
+        .await
+        .json::<Vec<api::AccessSessionInfo>>();
+    assert_eq!(mine[0].state, "ended");
+}
+
+#[tokio::test]
+async fn signing_out_ends_the_access_session() {
+    let s = scene().await;
+    let r = send(&s.w.app, &s.session, "DELETE", "/v1/session", None).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let cleared = r.headers.get_all("set-cookie").iter().count();
+    assert_eq!(cleared, 2);
+    let listed = send(&s.w.app, "root", "GET", "/v1/admin/access-sessions", None)
+        .await
+        .json::<Vec<api::AccessSessionInfo>>();
+    assert_eq!(listed[0].state, "ended");
+    let r = send(&s.w.app, &s.session, "GET", "/v1/me", None).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_web_session_ended_elsewhere_takes_the_access_session_with_it() {
+    let s = scene().await;
+    let r = send(&s.w.app, "root", "DELETE", "/v1/me/sessions", None).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.code());
+    let r = send(&s.w.app, &s.session, "GET", "/v1/me", None).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        s.w.access.finish_expired_access_sessions().await.unwrap(),
+        1
+    );
+    let ended = log(&s.w, &AuditScope::Server)
+        .await
+        .into_iter()
+        .find(|e| e.action == AuditAction::AccessSessionEnded)
+        .unwrap();
+    assert!(
+        ended.detail.contains("web session ended"),
+        "{}",
+        ended.detail
     );
 }

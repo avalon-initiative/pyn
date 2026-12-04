@@ -113,6 +113,8 @@ impl FromStr for AccessSessionEnd {
 pub struct AccessSessionRecord {
     pub id: TokenId,
     pub secret_hash: String,
+    /// The hash naming the administrator's web session; the credential works only beside it.
+    pub admin_session: String,
     pub admin_id: AccountId,
     pub admin: UserId,
     pub account_id: AccountId,

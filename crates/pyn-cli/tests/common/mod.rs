@@ -45,7 +45,7 @@ pub struct Env {
     pub front: Arc<pyn_testkit::front::Front>,
     pub meta: Arc<MemoryMetadataStore>,
     pub audit: Arc<MemoryAuditStore>,
-    access: Arc<AccessService>,
+    pub access: Arc<AccessService>,
     default_repo: Option<&'static str>,
     _runtime: tokio::runtime::Runtime,
     config: tempfile::TempDir,

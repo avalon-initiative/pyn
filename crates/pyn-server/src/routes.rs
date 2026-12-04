@@ -56,6 +56,8 @@ pub enum Reach {
     Namespace,
     /// A server administrator on a full-scope credential; service credentials are refused.
     AdminOnly,
+    /// A server administrator on their own web session cookie.
+    AdminSession,
     /// A server administrator, or a service credential holding the scope.
     Service(ServiceScope),
     /// A full-scope user (the core then limits it to its own owner), or a service credential holding the scope.
@@ -104,6 +106,7 @@ impl Reach {
             Self::FullScopeEnrolment => "full_scope_enrolment".into(),
             Self::Namespace => "namespace".into(),
             Self::AdminOnly => "admin_only".into(),
+            Self::AdminSession => "admin_session".into(),
             Self::Service(s) => format!("service:{}", s.as_str()),
             Self::FullScopeOrService(s) => format!("full_scope_or_service:{}", s.as_str()),
             Self::OrgScoped(n) => format!("org_scoped:{}", n.label()),
@@ -336,7 +339,7 @@ fn table() -> Vec<Entry> {
         ),
         post(
             "/v1/admin/users/{user}/access-sessions",
-            Reach::AdminOnly,
+            Reach::AdminSession,
             access_session_api::start,
         ),
         get(
@@ -522,6 +525,7 @@ fn table() -> Vec<Entry> {
         post("/v1/login", Reach::Open, access_api::login),
         get("/v1/session", Reach::Session, session_api::current),
         post("/v1/session", Reach::Open, session_api::sign_in),
+        delete("/v1/session/access", Reach::Open, access_session_api::leave),
         delete("/v1/session", Reach::Open, session_api::sign_out),
         post(
             "/v1/session/passkey/begin",

@@ -55,7 +55,8 @@ async fn token_info(s: &AppState, t: TokenRecord) -> ApiResult<api::TokenInfo> {
 }
 
 #[utoipa::path(get, path = "/v1/me", responses(
-    (status = 200, body = api::Account, description = "a full-scope credential gets its own full view; any narrower credential (a repository-scoped token) gets the public profile view, no visibility settings, no has_password and admin false"),
+    (status = 200, body = api::Account, description = "a full-scope credential gets its own full view; any narrower credential (a repository-scoped token) gets the public profile view, no visibility settings, no has_password and admin false. In an access session `access_session` is set, `commit_email` and `two_factor_required` are absent too and `password_change_required` is false"),
+    (status = 403, body = api::ErrorBody, description = "access_session_ended: the access session cookie no longer works; DELETE /v1/session/access"),
     (status = 401, body = api::ErrorBody),
 ))]
 pub(crate) async fn me(
@@ -63,6 +64,10 @@ pub(crate) async fn me(
     AnyCaller(who): AnyCaller,
 ) -> ApiResult<Json<api::Account>> {
     let full = who.is_full_scope();
+    let acting = match &who.credential {
+        Credential::AccessSession(record) => Some(record),
+        _ => None,
+    };
     Ok(Json(api::Account {
         id: s.access.account_id(&who.user).await?.to_string(),
         user: who.user.to_string(),
@@ -71,7 +76,8 @@ pub(crate) async fn me(
             true => Some(s.access.has_password(&who.user).await?),
             false => None,
         },
-        password_change_required: s.access.password_change_required(&who.user).await?,
+        password_change_required: acting.is_none()
+            && s.access.password_change_required(&who.user).await?,
         profile: crate::profile_api::profile_dto(
             &who.user,
             s.access.profile_for(&who).await?,
@@ -87,8 +93,12 @@ pub(crate) async fn me(
                 }),
             false => None,
         },
-        commit_email: s.access.commit_address(&who.user).await?,
+        commit_email: match acting {
+            Some(_) => None,
+            None => s.access.commit_address(&who.user).await?,
+        },
         credential: calling_credential(&who),
+        access_session: acting.map(crate::access_session_api::active),
     }))
 }
 
