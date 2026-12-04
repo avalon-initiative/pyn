@@ -1,11 +1,8 @@
 name: Dev image
 
-# Publishes pyn-core:<contributor>-dev-<short hash> when a pull request to main is opened and on demand, replacing the
-# contributor's older dev images, keeping two. Fork pull requests are skipped. Nothing is deployed. See docs/ci.md.
+# Publishes pyn-core:<contributor>-dev-<short hash> on demand, replacing the contributor's older dev images,
+# keeping two. Nothing is deployed. See docs/ci.md.
 on:
-  pull_request:
-    types: [opened]
-    branches: [main]
   workflow_dispatch:
 
 permissions: {}
@@ -15,29 +12,26 @@ env:
 
 # One group per contributor: builds on two branches never prune each other's image mid-run.
 concurrency:
-  group: dev-image-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.user.login || github.actor }}
+  group: dev-image-${{ github.repository }}-${{ github.actor }}
   cancel-in-progress: false
 
 jobs:
   publish:
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.action == 'opened' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: read
       packages: write
     steps:
-      # The head commit of a pull request, not its merge commit.
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       - name: Name the image
         id: meta
         env:
-          LOGIN: ${{ github.event.pull_request.user.login || github.actor }}
+          LOGIN: ${{ github.actor }}
         run: |
           sha=$(git rev-parse HEAD)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
@@ -80,7 +74,7 @@ jobs:
       - name: Keep the newest two dev images per contributor
         env:
           GH_TOKEN: ${{ github.token }}
-          LOGIN: ${{ github.event.pull_request.user.login || github.actor }}
+          LOGIN: ${{ github.actor }}
           TAG: ${{ steps.meta.outputs.tag }}
         run: python3 scripts/dev_image.py prune
 
