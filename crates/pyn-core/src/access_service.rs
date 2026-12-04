@@ -275,12 +275,14 @@ pub trait AccessStore: Send + Sync {
     /// The defaults with the repository's overrides applied.
     async fn role_definitions(&self, repo: &RepoId) -> Result<RoleDefinitions>;
 
+    /// Replaces the role's permissions only while it still grants `expected`; false, writing nothing, otherwise.
     async fn set_role_permissions(
         &self,
         repo: &RepoId,
         role: Role,
+        expected: &BTreeSet<Permission>,
         permissions: BTreeSet<Permission>,
-    ) -> Result<()>;
+    ) -> Result<bool>;
 
     /// Creates the user; false if the name is already taken.
     async fn create_user(&self, user: &UserId, now: DateTime<Utc>) -> Result<bool> {
@@ -1881,6 +1883,7 @@ impl AccessService {
             email: self.commit_address(user).await?,
             acting_admin: None,
             outsider: false,
+            narrowed: false,
         })
     }
 
@@ -2002,6 +2005,7 @@ impl AccessService {
             Credential::Session => self.principal(repo, &who.user).await,
             Credential::AccessSession(_) => Ok(Principal {
                 acting_admin: who.acting_admin().cloned(),
+                narrowed: true,
                 ..self.principal(repo, &who.user).await?
             }),
             Credential::Service(_) => Ok(Principal {
@@ -2010,6 +2014,7 @@ impl AccessService {
                 email: None,
                 acting_admin: None,
                 outsider: false,
+                narrowed: true,
             }),
             Credential::Token(record) => {
                 if !self.token_covers(record, repo).await? {
@@ -2022,6 +2027,7 @@ impl AccessService {
                     email: self.commit_address(&who.user).await?,
                     acting_admin: None,
                     outsider: false,
+                    narrowed: !record.sign_in,
                 })
             }
         }
@@ -2059,6 +2065,7 @@ impl AccessService {
             email: None,
             acting_admin: None,
             outsider: false,
+            narrowed: !who.is_full_scope(),
         })
     }
 
@@ -2347,6 +2354,7 @@ impl AccessService {
             email: None,
             acting_admin: None,
             outsider: false,
+            narrowed: false,
         };
         Self::require_grants_held(&held, grants)?;
         if !own.sign_in && own.owner != req.owner {
@@ -2522,10 +2530,14 @@ impl AccessService {
         {
             return Ok(true);
         }
-        Ok(matches!(
-            self.resolve_role(repo, &actor.user).await?,
-            Some((_, RoleSource::OrgOwner))
-        ))
+        let Some(registry) = &self.registry else {
+            return Ok(false);
+        };
+        let Some(record) = registry.get_repo(repo).await? else {
+            return Ok(false);
+        };
+        let held = self.store.org_role(&record.owner, &actor.user).await?;
+        Ok(held == Some(OrgRole::Owner))
     }
 
     /// A direct role changes only at the hands of someone who holds everything it grants. The account that owns
@@ -2708,11 +2720,23 @@ impl AccessService {
             ));
         }
         let before = self.store.role_definitions(repo).await?.get(role).clone();
-        self.store
-            .set_role_permissions(repo, role, permissions.clone())
-            .await?;
         if before == permissions {
             return Ok(());
+        }
+        let exempt = self.exempt_from_rank(actor, repo).await?
+            || self.owns_personal_repo(repo, &actor.user).await?;
+        // What it holds now covers rank, what it gains covers granting; a narrowed token is exempt from rank only.
+        for p in before.union(&permissions) {
+            if !exempt || (actor.narrowed && !before.contains(p)) {
+                actor.require(*p)?;
+            }
+        }
+        if !self
+            .store
+            .set_role_permissions(repo, role, &before, permissions.clone())
+            .await?
+        {
+            return Err(PynError::RoleChanged);
         }
         let detail = format!(
             "{role}: added [{}], removed [{}]",

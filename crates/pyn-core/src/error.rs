@@ -214,6 +214,8 @@ pub enum PynError {
         "the repository's policy or review state changed while this write was checked; send it again"
     )]
     PolicyChanged,
+    #[error("the role changed while this edit was checked; read it and send it again")]
+    RoleChanged,
     #[error("changes are requested on pull request #{number} by {}", users_list(.by))]
     PullChangesRequested { number: u64, by: Vec<UserId> },
     #[error("the head of pull request #{0} moved since that commit; reload it and try again")]
@@ -590,6 +592,7 @@ impl PynError {
             Self::PullChangesRequested { .. } => "pull_changes_requested",
             Self::ReviewRequired { .. } => "review_required",
             Self::PolicyChanged => "policy_changed",
+            Self::RoleChanged => "role_changed",
             Self::PullHeadMoved(_) => "pull_head_moved",
             Self::ReviewNotFound(_) => "review_not_found",
             Self::ReviewThreadNotFound(_) => "review_thread_not_found",

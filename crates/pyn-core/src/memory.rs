@@ -3317,14 +3317,19 @@ impl AccessStore for MemoryAccessStore {
         &self,
         repo: &RepoId,
         role: Role,
+        expected: &BTreeSet<Permission>,
         permissions: BTreeSet<Permission>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let mut st = self.state.locked();
-        st.definitions
+        let definitions = st
+            .definitions
             .entry(repo.clone())
-            .or_insert_with(RoleDefinitions::defaults)
-            .set(role, permissions);
-        Ok(())
+            .or_insert_with(RoleDefinitions::defaults);
+        if definitions.get(role) != expected {
+            return Ok(false);
+        }
+        definitions.set(role, permissions);
+        Ok(true)
     }
 
     async fn create_user_with_events(

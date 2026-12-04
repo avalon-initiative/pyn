@@ -296,6 +296,8 @@ pub struct Principal {
     /// Holds no role here and reads only because the repository is public: responses leave out who holds a lock and
     /// since when, and who did what.
     pub outsider: bool,
+    /// The credential is not full-scope, so account-wide exemptions do not let it add permissions.
+    pub narrowed: bool,
 }
 
 impl Principal {
@@ -324,6 +326,7 @@ impl Principal {
             email: None,
             acting_admin: None,
             outsider: false,
+            narrowed: false,
         }
     }
 

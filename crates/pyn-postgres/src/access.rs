@@ -909,19 +909,37 @@ impl AccessStore for PgMetadataStore {
         &self,
         repo: &RepoId,
         role: Role,
+        expected: &BTreeSet<Permission>,
         granted: BTreeSet<Permission>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        // A role with no row grants its default; the row is rolled back if the comparison fails.
         sqlx::query(
             "INSERT INTO role_permissions (repo, role, permissions) VALUES ($1, $2, $3)
-             ON CONFLICT (repo, role) DO UPDATE SET permissions = EXCLUDED.permissions",
+             ON CONFLICT (repo, role) DO NOTHING",
+        )
+        .bind(repo.as_str())
+        .bind(role.as_str())
+        .bind(names(RoleDefinitions::defaults().get(role)))
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        let done = sqlx::query(
+            "UPDATE role_permissions SET permissions = $3
+             WHERE repo = $1 AND role = $2 AND permissions @> $4 AND permissions <@ $4",
         )
         .bind(repo.as_str())
         .bind(role.as_str())
         .bind(names(&granted))
-        .execute(&self.pool)
+        .bind(names(expected))
+        .execute(&mut *tx)
         .await
         .map_err(db)?;
-        Ok(())
+        if done.rows_affected() == 0 {
+            return Ok(false);
+        }
+        tx.commit().await.map_err(db)?;
+        Ok(true)
     }
 
     async fn create_user_with_events(
