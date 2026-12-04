@@ -923,6 +923,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::PullChangesRequested { .. }
         | PynError::ReviewRequired { .. }
         | PynError::PolicyChanged
+        | PynError::RoleChanged
         | PynError::PullHeadMoved(_)
         | PynError::NotFastForward(_)
         | PynError::ConfirmationRequired { .. } => StatusCode::CONFLICT,
