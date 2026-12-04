@@ -1,5 +1,6 @@
 //! Forks: a copy of a repository's content and history under another owner, linked to its source (decision #1282).
 
+use crate::deletion::Removal;
 use std::collections::BTreeSet;
 
 use super::*;
@@ -128,6 +129,7 @@ impl Repositories {
             if copied.is_err() {
                 super::undo_create(&meta, &access, &fork, &actor).await;
                 if let Some(to) = &to {
+                    let _ = access.queue_removal(&Removal::Repo(to.clone())).await;
                     let _ = objects.delete_repo(to).await;
                 }
             }

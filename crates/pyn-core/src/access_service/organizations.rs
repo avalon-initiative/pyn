@@ -1,6 +1,7 @@
 //! Organizations: namespaces that own repositories and are run by their owners.
 
 use super::*;
+use crate::deletion::Removal;
 
 /// A trimmed, lowercase search term; blank is none, and one over `MAX_PEOPLE_QUERY_CHARS` is refused.
 pub(crate) fn search_term(query: Option<&str>) -> Result<Option<String>> {
@@ -268,6 +269,8 @@ impl AccessService {
             org_id: org_id.clone(),
             actor: actor.user.clone(),
         })?;
+        self.queue_removal(&Removal::Avatars(org_id.clone()))
+            .await?;
         if self.store.delete_org_with_events(name, &[deleted]).await? {
             self.drop_avatars(&org_id).await;
         }

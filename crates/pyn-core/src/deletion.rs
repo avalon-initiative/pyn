@@ -1,12 +1,115 @@
 //! Account deletion (decision #976): the scheduled-deletion record, name reservations and the store outcomes.
 
 use chrono::{DateTime, Utc};
+use pyn_object::ObjectId;
 
 use crate::access::AccountRecord;
-use crate::types::UserId;
+use crate::access_service::AccessStore;
+use crate::error::Result;
+use crate::object::ObjectStore;
+use crate::object_space::RepoScope;
+use crate::types::{AccountId, UserId};
 
 /// How long a purged account's name stays reserved, in days.
 pub const NAME_RESERVATION_DAYS: i64 = 90;
+
+/// A queued removal is repeated until this long after queueing, to catch uploads that raced the deletion.
+pub const REMOVAL_SETTLE_HOURS: i64 = 1;
+
+/// How long a replaced avatar is kept, so that a backup whose dump still names it can copy it.
+pub const AVATAR_GRACE_HOURS: i64 = 24;
+
+/// Object-store content waiting to be removed.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Removal {
+    /// A deleted repository's prefix.
+    Repo(RepoScope),
+    /// A deleted owner's avatar prefix, or the unreferenced avatars of a living one.
+    Avatars(AccountId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedRemoval {
+    pub removal: Removal,
+    pub queued_at: DateTime<Utc>,
+}
+
+/// What one pass over the queued removals did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RemovalSweep {
+    pub finished: usize,
+    pub failed: usize,
+}
+
+/// Attempts at writing back an avatar that turned out to be wanted.
+const RESTORE_ATTEMPTS: u32 = 5;
+
+/// Whether `id` may go: the owner does not show it, and `queued` (if given) was not queued again.
+async fn removable(
+    access: &dyn AccessStore,
+    owner: &AccountId,
+    id: &ObjectId,
+    queued: Option<&QueuedRemoval>,
+) -> Result<bool> {
+    if let Some(queued) = queued
+        && access.removal_queued_at(&queued.removal).await? != Some(queued.queued_at)
+    {
+        return Ok(false);
+    }
+    Ok(access.account_avatar(owner).await? != Some(*id))
+}
+
+/// Removes `id` from `owner`'s avatar store if `removable`, and writes it back if that changed meanwhile. Returns
+/// whether it is gone.
+pub async fn remove_unreferenced_avatar(
+    access: &dyn AccessStore,
+    store: &dyn ObjectStore,
+    owner: &AccountId,
+    id: &ObjectId,
+    queued: Option<&QueuedRemoval>,
+) -> Result<bool> {
+    if !removable(access, owner, id, queued).await? {
+        return Ok(false);
+    }
+    let Some(mut read) = store.read(id, None).await? else {
+        return Ok(true);
+    };
+    let mut bytes = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut read.reader, &mut bytes)
+        .await
+        .map_err(|e| crate::PynError::Storage(e.to_string()))?;
+    // A failed delete may still have removed it, so the re-check runs either way.
+    let deleted = store.delete(id).await;
+    // A failed re-check restores too: keeping is the safe side.
+    if matches!(removable(access, owner, id, queued).await, Ok(true)) {
+        deleted?;
+        return Ok(true);
+    }
+    restore_avatar(store, owner, id, bytes).await?;
+    Ok(false)
+}
+
+async fn restore_avatar(
+    store: &dyn ObjectStore,
+    owner: &AccountId,
+    id: &ObjectId,
+    bytes: Vec<u8>,
+) -> Result<()> {
+    let mut attempt = 1;
+    loop {
+        match store.put_chunk(bytes.clone()).await {
+            Ok(_) => return Ok(()),
+            Err(error) if attempt < RESTORE_ATTEMPTS => {
+                tracing::warn!(%owner, %id, %error, "writing an avatar back failed; trying again");
+                attempt += 1;
+            }
+            Err(error) => {
+                tracing::error!(%owner, %id, %error, "an avatar in use may be lost: it could not be written back");
+                return Err(error);
+            }
+        }
+    }
+}
 
 /// A deletion scheduled for an account: it stays disabled until `purge_at`, then is purged.
 #[derive(Debug, Clone, PartialEq, Eq)]

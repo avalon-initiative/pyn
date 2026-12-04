@@ -67,6 +67,7 @@ mod profile_api;
 mod pulls_api;
 mod push_api;
 pub mod ready;
+pub mod removal_sweep;
 mod repo_api;
 mod repo_policy_api;
 pub mod request_limits;

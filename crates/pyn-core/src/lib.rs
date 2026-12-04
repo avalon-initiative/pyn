@@ -128,8 +128,9 @@ pub use branch::{Branch, DEFAULT_BRANCH, validate_branch_name};
 pub use chunking::{ChunkedBackend, ChunkedStore};
 pub use clock::{Clock, ManualClock, ScaledClock, SystemClock};
 pub use deletion::{
-    AccountDeletion, AccountPurge, DeletionSchedule, DeletionSweep, NAME_RESERVATION_DAYS,
-    NameReservation, PurgeBlockers,
+    AVATAR_GRACE_HOURS, AccountDeletion, AccountPurge, DeletionSchedule, DeletionSweep,
+    NAME_RESERVATION_DAYS, NameReservation, PurgeBlockers, QueuedRemoval, REMOVAL_SETTLE_HOURS,
+    Removal, RemovalSweep, remove_unreferenced_avatar,
 };
 pub use email::{
     EmailMessage, EmailSender, MailerKind, MemoryEmailSender, NullEmailSender, invitation_message,
