@@ -85,6 +85,7 @@ fn writer(name: &str) -> Principal {
         email: None,
         acting_admin: None,
         outsider: false,
+        narrowed: false,
     }
 }
 

@@ -33,7 +33,8 @@ Roles are named bundles. Each default role includes everything below it:
 
 A repository owner can change what any role grants. An owner of the [organization](../repositories.md#organizations) that
 owns a repository is an implicit `admin` of it. The `admin` role always keeps `manage_users` and `manage_roles`, and
-nobody can grant a role containing a permission they do not hold themselves.
+nobody can give a member or team a role containing a permission they do not hold themselves. Editing what a role grants
+follows the rule below, with one exemption.
 
 Changing a member's role also needs every permission the member's current role holds, so a manager cannot change the
 role of a member who ranks above them. The account that owns a user-owned repository keeps its `admin` role there: only
@@ -42,8 +43,11 @@ exempt from the rank check. The same rule applies to changing or removing a team
 
 Changing what a role grants follows the same two rules: you must hold every permission you add, and every permission the
 role already holds, so a role that ranks above yours cannot be edited, not even to remove something. A server
-administrator, an owner of the owning organization and the account that owns a user-owned repository are exempt from
-both, so permissions removed from `admin` can be given back.
+administrator, an owner of the owning organization (whatever other grant they have) and the account that owns a
+user-owned repository are exempt from the rank rule. They are exempt from the adding rule too, so permissions removed from
+`admin` can be given back, but only with a full-scope credential (a web session or a `pyn login` sign-in): their narrowed
+tokens add only what they hold. An edit that finds the role changed since it was checked is refused with `409
+role_changed`; one that changes nothing writes nothing.
 
 ## Exclusive paths and the lock
 

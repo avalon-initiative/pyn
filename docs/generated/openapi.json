@@ -15728,6 +15728,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "role_changed: the role changed while the edit was checked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "x-pyn-reach": "repo_scoped:administration:write"
