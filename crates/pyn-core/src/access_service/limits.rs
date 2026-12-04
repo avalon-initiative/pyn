@@ -119,7 +119,8 @@ impl AccessService {
     /// Whether `actor` may set the storage cap of a repository under `owner`: the owner (an owner of the
     /// organization), a server administrator or a `manage_limits` credential. True when they act as an operator.
     pub async fn require_repo_cap_setter(&self, actor: &Identity, owner: &UserId) -> Result<bool> {
-        self.require_limits_view(actor, owner).await?;
+        let account = self.require_limits_view(actor, owner).await?;
+        Self::refuse_service_on_admin(actor, &account)?;
         let operator = matches!(actor.credential, Credential::Service(_))
             || self.is_server_admin(actor).await?;
         if !operator {
@@ -158,6 +159,7 @@ impl AccessService {
         self.require_admin_scope(actor, ServiceScope::ManageLimits)
             .await?;
         let account = self.limits_account(owner).await?;
+        Self::refuse_service_on_admin(actor, &account)?;
         if account.kind == AccountKind::User && change.members.is_some_and(|m| m.is_some()) {
             return Err(PynError::InvalidRequest(
                 "only an organization has a member limit".into(),

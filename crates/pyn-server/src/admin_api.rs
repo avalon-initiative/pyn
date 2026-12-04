@@ -296,7 +296,7 @@ pub(crate) async fn audit(
 #[utoipa::path(post, path = "/v1/admin/orgs", operation_id = "admin_create_org", request_body = api::AdminCreateOrgRequest, responses(
     (status = 201, body = api::OrgInfo, description = "the named user becomes its first owner"),
     (status = 400, body = api::ErrorBody, description = "invalid_request (bad name) or reserved_name"),
-    (status = 403, body = api::ErrorBody, description = "server_admin_required, or service_scope_required for a service credential without manage_organizations"),
+    (status = 403, body = api::ErrorBody, description = "server_admin_required (also a service credential naming an administrator as owner), or service_scope_required for a service credential without manage_organizations"),
     (status = 404, body = api::ErrorBody, description = "user_not_found: the owner"),
     (status = 409, body = api::ErrorBody, description = "user_exists: the name is taken by a user or organization"),
 ))]

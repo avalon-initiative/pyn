@@ -4,11 +4,13 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use chrono::{TimeZone, Utc};
-use pyn_core::memory::{MemoryAccessStore, MemoryAuditStore};
+use pyn_core::memory::{
+    MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore, MemoryObjectStore,
+};
 use pyn_core::{
     AccessConfig, AccessService, AuditAction, AuditQuery, AuditScope, AuditStore, Credential,
-    Identity, ManualClock, PynError, Registration, RegistrationMode, ServiceCredentialLimits,
-    ServiceScope, UserId,
+    Identity, Limits, LimitsChange, ManualClock, PynError, Registration, RegistrationMode,
+    Repositories, RestrictionMode, Rules, ServiceCredentialLimits, ServiceScope, UserId,
 };
 
 const PASSWORD: &str = "correct horse battery";
@@ -870,4 +872,202 @@ async fn delete_accounts_deletes_ordinary_accounts_only() {
     assert!(gone.is_none());
     let err = w.svc.enable_account(&deleter, &ops).await.unwrap_err();
     assert!(matches!(err, PynError::ServiceScopeRequired(_)), "{err}");
+}
+
+#[tokio::test]
+async fn no_scope_lets_a_credential_change_an_administrators_account_or_namespace() {
+    let clock = Arc::new(ManualClock::new(
+        Utc.with_ymd_and_hms(2026, 10, 8, 9, 0, 0).unwrap(),
+    ));
+    let meta = Arc::new(MemoryMetadataStore::new());
+    let audit = Arc::new(MemoryAuditStore::new());
+    let access = Arc::new(
+        AccessService::new(
+            Arc::new(MemoryAccessStore::new()),
+            clock.clone(),
+            Arc::new(pyn_core::MemoryLimitEvents::new()),
+        )
+        .with_config(AccessConfig {
+            registration: RegistrationMode::Open,
+            require_email_verification: false,
+            ..AccessConfig::default()
+        })
+        .with_registry(meta.clone())
+        .with_audit(audit.clone()),
+    );
+    let repos = Repositories::new(
+        meta,
+        Arc::new(MemoryObjectStore::new()),
+        audit,
+        access.clone(),
+        clock,
+        Rules::from_toml("[meta]\ndefault = \"shared\"\n").unwrap(),
+    );
+    access.admin_for_tests(&UserId::new("root")).await.unwrap();
+    access
+        .register(Registration::new("alice", PASSWORD))
+        .await
+        .unwrap();
+    let (root, alice) = (UserId::new("root"), UserId::new("alice"));
+    let admin = session("root");
+    for owner in ["root", "alice"] {
+        repos
+            .create(&session(owner), &UserId::new(owner), "game", None, None)
+            .await
+            .unwrap();
+    }
+    let (_, secret) = access
+        .create_service_credential(&admin, "all", scopes(&ServiceScope::ALL))
+        .await
+        .unwrap();
+    let svc = access.identify(&secret).await.unwrap();
+    for name in ["staff", "mixed", "plain"] {
+        access.create_resource_owner(&admin, name).await.unwrap();
+    }
+    access
+        .add_to_resource_owner(&admin, "staff", &root)
+        .await
+        .unwrap();
+
+    let refused = |what: &str, err: PynError| {
+        assert!(
+            matches!(err, PynError::ServerAdminRequired),
+            "{what}: {err}"
+        );
+    };
+    let limits = LimitsChange {
+        repositories: Some(Some(1)),
+        ..Default::default()
+    };
+    let read_only = RestrictionMode::ReadOnly;
+
+    refused(
+        "freeze",
+        access.freeze_owner(&svc, &root, "x").await.unwrap_err(),
+    );
+    access.freeze_owner(&admin, &root, "held").await.unwrap();
+    refused(
+        "unfreeze",
+        access.unfreeze_owner(&svc, &root).await.unwrap_err(),
+    );
+    let state = access.owner_freeze(&svc, &root).await.unwrap();
+    assert_eq!(state.reason.as_deref(), Some("held"), "reads still answer");
+
+    refused(
+        "restrict",
+        access
+            .restrict_repo(&svc, &root, "game", read_only, "x")
+            .await
+            .unwrap_err(),
+    );
+    access
+        .restrict_repo(&admin, &root, "game", read_only, "held")
+        .await
+        .unwrap();
+    refused(
+        "lift",
+        access
+            .lift_repo_restriction(&svc, &root, "game")
+            .await
+            .unwrap_err(),
+    );
+    let record = access.repo_restriction(&svc, &root, "game").await.unwrap();
+    assert!(record.restriction.is_some());
+
+    refused(
+        "limits",
+        access
+            .set_owner_limits(&svc, &root, limits)
+            .await
+            .unwrap_err(),
+    );
+    refused(
+        "storage cap",
+        repos
+            .set_storage_cap(&svc, &root, "game", Some(1))
+            .await
+            .unwrap_err(),
+    );
+    let seen = access.owner_limits(&svc, &root).await.unwrap();
+    assert_eq!(seen.own, Limits::default());
+
+    refused(
+        "join",
+        access
+            .add_to_resource_owner(&svc, "plain", &root)
+            .await
+            .unwrap_err(),
+    );
+    refused(
+        "join an administrator's group",
+        access
+            .add_to_resource_owner(&svc, "staff", &alice)
+            .await
+            .unwrap_err(),
+    );
+    refused(
+        "leave",
+        access
+            .remove_from_resource_owner(&svc, "staff", &root)
+            .await
+            .unwrap_err(),
+    );
+    refused(
+        "group limit",
+        access
+            .set_resource_owner_limit(&svc, "staff", Some(1))
+            .await
+            .unwrap_err(),
+    );
+    access
+        .add_to_resource_owner(&admin, "mixed", &alice)
+        .await
+        .unwrap();
+    access
+        .add_to_resource_owner(&admin, "mixed", &root)
+        .await
+        .unwrap();
+    refused(
+        "move out of an administrator's group",
+        access
+            .add_to_resource_owner(&svc, "plain", &alice)
+            .await
+            .unwrap_err(),
+    );
+    let (staff, members) = access.resource_owner(&svc, "mixed").await.unwrap();
+    assert_eq!((staff.storage_bytes, members.len()), (None, 2));
+
+    refused(
+        "create organization",
+        access
+            .admin_create_org(&svc, "acme", &root)
+            .await
+            .unwrap_err(),
+    );
+    assert!(access.org(&UserId::new("acme")).await.is_err());
+
+    access
+        .remove_from_resource_owner(&admin, "mixed", &alice)
+        .await
+        .unwrap();
+    access
+        .add_to_resource_owner(&svc, "plain", &alice)
+        .await
+        .unwrap();
+    access.freeze_owner(&svc, &alice, "x").await.unwrap();
+    access.unfreeze_owner(&svc, &alice).await.unwrap();
+    access
+        .restrict_repo(&svc, &alice, "game", read_only, "x")
+        .await
+        .unwrap();
+    access
+        .lift_repo_restriction(&svc, &alice, "game")
+        .await
+        .unwrap();
+    access.set_owner_limits(&svc, &alice, limits).await.unwrap();
+    repos
+        .set_storage_cap(&svc, &alice, "game", Some(1))
+        .await
+        .unwrap();
+    access.admin_create_org(&svc, "acme", &alice).await.unwrap();
 }

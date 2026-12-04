@@ -17,6 +17,14 @@ impl AccessService {
             .ok_or(PynError::ResourceOwnerNotFound(key))
     }
 
+    /// A group holding an administrator is part of that namespace's budget, so services may not change it.
+    async fn refuse_service_on_admin_group(&self, actor: &Identity, id: &str) -> Result<()> {
+        for owner in self.store.resource_owner_members(id).await? {
+            self.refuse_service_on_admin_owner(actor, &owner).await?;
+        }
+        Ok(())
+    }
+
     async fn record_resource_owner(
         &self,
         actor: &Identity,
@@ -128,6 +136,8 @@ impl AccessService {
             .validate()?;
         }
         let record = self.resource_owner_named(name).await?;
+        self.refuse_service_on_admin_group(actor, &record.id)
+            .await?;
         let updated = self
             .store
             .set_resource_owner_limit(&record.id, storage_bytes)
@@ -158,6 +168,12 @@ impl AccessService {
             .await?;
         let account = self.limits_account(owner).await?;
         let record = self.resource_owner_named(name).await?;
+        Self::refuse_service_on_admin(actor, &account)?;
+        self.refuse_service_on_admin_group(actor, &record.id)
+            .await?;
+        if let Some(from) = self.store.resource_owner_of(owner).await? {
+            self.refuse_service_on_admin_group(actor, &from.id).await?;
+        }
         let previous = match self
             .store
             .move_into_resource_owner(owner, &record.id)
@@ -196,6 +212,9 @@ impl AccessService {
             .await?;
         let record = self.resource_owner_named(name).await?;
         let account = self.limits_account(owner).await?;
+        Self::refuse_service_on_admin(actor, &account)?;
+        self.refuse_service_on_admin_group(actor, &record.id)
+            .await?;
         if self
             .store
             .leave_resource_owner(owner, &record.id)
