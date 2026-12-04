@@ -103,6 +103,15 @@ pub enum ExternalCreate {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdentityLink {
+    Linked,
+    /// That provider subject is already linked to an account.
+    Taken,
+    /// The session or token that started the link no longer works.
+    CredentialEnded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IdentityUnlink {
     Removed,
     NotFound,

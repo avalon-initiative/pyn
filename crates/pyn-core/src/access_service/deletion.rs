@@ -2,6 +2,7 @@
 //! disabled account, automatic deletion of long-disabled accounts, and the name reservation after a purge.
 
 use super::*;
+use crate::deletion::Removal;
 
 /// The audit actor of a deletion the server's own timers carry out. A user name cannot contain `@`.
 pub const ACCOUNT_DELETION_ACTOR: &str = "@account-deletion";
@@ -309,6 +310,8 @@ impl AccessService {
             reason: reason.map(str::to_string),
         })?;
         let until = now + Duration::days(NAME_RESERVATION_DAYS);
+        self.queue_removal(&Removal::Avatars(account.id.clone()))
+            .await?;
         match self
             .store
             .purge_account_with_events(user, now, until, &[event])

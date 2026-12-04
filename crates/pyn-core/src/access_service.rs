@@ -33,6 +33,7 @@ use crate::deletion::{
     AccountDeletion, AccountPurge, DeletionSchedule, DeletionSweep, NAME_RESERVATION_DAYS,
     NameReservation, PurgeBlockers,
 };
+use crate::deletion::{QueuedRemoval, Removal};
 use crate::device_proof;
 use crate::email::{EmailMessage, EmailSender, MailerKind, NullEmailSender, welcome_message};
 use crate::error::{PynError, Result};
@@ -41,7 +42,8 @@ use crate::limits::{GroupCap, Limits, LimitsChange, StorageCaps};
 use crate::memory::{MemoryRateLimitStore, MemoryWebhookStore};
 use crate::object_space::{ObjectBackend, Space};
 use crate::oidc::{
-    ExternalCreate, ExternalIdentity, IdentityUnlink, NewExternalAccount, OidcFlow, OidcProvider,
+    ExternalCreate, ExternalIdentity, IdentityLink, IdentityUnlink, NewExternalAccount, OidcFlow,
+    OidcProvider,
 };
 use crate::org_settings::OrgSettings;
 use crate::passwords::{InlinePasswords, PasswordWorker};
@@ -568,6 +570,23 @@ pub trait AccessStore: Send + Sync {
         now: DateTime<Utc>,
     ) -> Result<()>;
 
+    /// Queues `removal`; queueing it again restarts its clock.
+    async fn queue_removal(&self, removal: &Removal, now: DateTime<Utc>) -> Result<()>;
+
+    /// Up to `limit` queued removals, never attempted first, then the longest ago.
+    async fn pending_removals(&self, limit: usize) -> Result<Vec<QueuedRemoval>>;
+
+    async fn removal_attempted(&self, removal: &Removal, now: DateTime<Utc>) -> Result<()>;
+
+    /// When the entry was last queued; `None` when there is none.
+    async fn removal_queued_at(&self, removal: &Removal) -> Result<Option<DateTime<Utc>>>;
+
+    /// The avatar the account or organization with this id shows, read in one step so a rename cannot hide it.
+    async fn account_avatar(&self, id: &AccountId) -> Result<Option<pyn_object::ObjectId>>;
+
+    /// Drops the entry unless it was queued again since `queued_at`.
+    async fn finish_removal(&self, removal: &Removal, queued_at: DateTime<Utc>) -> Result<()>;
+
     /// Every account and organization avatar as its account id and object id, each once and in no promised order.
     fn avatar_objects(
         &self,
@@ -1076,8 +1095,13 @@ pub trait AccessStore: Send + Sync {
         subject: &str,
     ) -> Result<Option<ExternalIdentity>>;
 
-    /// Links the identity to its account; false if that provider subject is already linked to any account.
-    async fn link_external_identity(&self, identity: ExternalIdentity) -> Result<bool>;
+    /// Links the identity to its account unless the subject is taken. With `started_by` (`session:<id hash>` or
+    /// `token:<id>`), only while that credential of the account works at `created_at`, checked atomically.
+    async fn link_external_identity(
+        &self,
+        identity: ExternalIdentity,
+        started_by: Option<&str>,
+    ) -> Result<IdentityLink>;
 
     /// An account's linked identities, oldest first.
     async fn list_external_identities(&self, user: &UserId) -> Result<Vec<ExternalIdentity>>;
@@ -1617,7 +1641,23 @@ impl AccessService {
         self
     }
 
-    /// Removes an owner's avatar space; a failure is logged and leaves the bytes behind.
+    pub(crate) async fn queue_removal(&self, removal: &Removal) -> Result<()> {
+        self.store.queue_removal(removal, self.clock.now()).await
+    }
+
+    /// Drops the avatar space of an owner that no longer exists, for an upload that outlived the deletion.
+    pub(crate) async fn drop_orphaned_avatars(&self, owner: &AccountId) -> Result<()> {
+        if self.store.account_by_id(owner).await?.is_none() {
+            self.drop_avatars(owner).await;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn store_handle(&self) -> &dyn AccessStore {
+        self.store.as_ref()
+    }
+
+    /// Removes an owner's avatar space; a failure is logged and the queued removal retries it.
     pub(crate) async fn drop_avatars(&self, owner: &AccountId) {
         let Some(objects) = self.objects.clone() else {
             return;
@@ -1629,7 +1669,7 @@ impl AccessService {
             .map_err(|e| PynError::Storage(e.to_string()))
             .and_then(|r| r)
         {
-            tracing::warn!(%owner, error = %e, "the deleted owner's avatars could not be removed");
+            tracing::warn!(%owner, error = %e, "the deleted owner's avatars could not be removed; it will be retried");
         }
     }
 

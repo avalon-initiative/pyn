@@ -234,19 +234,23 @@ pub async fn purging_an_account_removes_its_access_and_reserves_its_name(store: 
             .await
             .unwrap()
     );
-    assert!(
+    assert_eq!(
         store
-            .link_external_identity(crate::ExternalIdentity {
-                id: "i1".into(),
-                user: alice.clone(),
-                issuer: "https://idp.example".into(),
-                subject: "alice-subject".into(),
-                email: None,
-                created_at: at(1),
-                last_sign_in_at: None,
-            })
+            .link_external_identity(
+                crate::ExternalIdentity {
+                    id: "i1".into(),
+                    user: alice.clone(),
+                    issuer: "https://idp.example".into(),
+                    subject: "alice-subject".into(),
+                    email: None,
+                    created_at: at(1),
+                    last_sign_in_at: None,
+                },
+                None
+            )
             .await
-            .unwrap()
+            .unwrap(),
+        crate::IdentityLink::Linked
     );
     store
         .create_invite(

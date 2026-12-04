@@ -9802,23 +9802,26 @@ pub async fn external_accounts_are_created_with_their_link_and_no_password(store
 pub async fn identities_link_once_list_oldest_first_and_record_sign_ins(store: Access) {
     store.ensure_user(&user("alice"), at(0)).await.unwrap();
     store.ensure_user(&user("bob"), at(0)).await.unwrap();
-    assert!(
+    assert_eq!(
         store
-            .link_external_identity(identity("i2", "alice", "s2", 2))
-            .await
-            .unwrap()
-    );
-    assert!(
-        store
-            .link_external_identity(identity("i1", "alice", "s1", 1))
-            .await
-            .unwrap()
-    );
-    assert!(
-        !store
-            .link_external_identity(identity("i3", "bob", "s1", 3))
+            .link_external_identity(identity("i2", "alice", "s2", 2), None)
             .await
             .unwrap(),
+        crate::IdentityLink::Linked
+    );
+    assert_eq!(
+        store
+            .link_external_identity(identity("i1", "alice", "s1", 1), None)
+            .await
+            .unwrap(),
+        crate::IdentityLink::Linked
+    );
+    assert_eq!(
+        store
+            .link_external_identity(identity("i3", "bob", "s1", 3), None)
+            .await
+            .unwrap(),
+        crate::IdentityLink::Taken,
         "a provider subject links to one account"
     );
     let ids: Vec<_> = store
@@ -9862,7 +9865,7 @@ pub async fn the_last_way_to_sign_in_cannot_be_unlinked(store: Access) {
         .unwrap();
     store.ensure_user(&user("bob"), at(0)).await.unwrap();
     store
-        .link_external_identity(identity("i-bob", "bob", "s-bob", 1))
+        .link_external_identity(identity("i-bob", "bob", "s-bob", 1), None)
         .await
         .unwrap();
 
@@ -9891,7 +9894,7 @@ pub async fn the_last_way_to_sign_in_cannot_be_unlinked(store: Access) {
     );
 
     store
-        .link_external_identity(identity("second", "alice", "s-alice-2", 2))
+        .link_external_identity(identity("second", "alice", "s-alice-2", 2), None)
         .await
         .unwrap();
     assert_eq!(
@@ -9930,11 +9933,47 @@ pub async fn the_last_way_to_sign_in_cannot_be_unlinked(store: Access) {
     );
 }
 
+pub async fn an_identity_links_only_while_the_starting_credential_works(store: Access) {
+    use crate::IdentityLink::*;
+    let (alice, bob) = (user("alice"), user("bob"));
+    store.ensure_user(&alice, at(0)).await.unwrap();
+    store.ensure_user(&bob, at(0)).await.unwrap();
+    store
+        .create_session(crate::SessionRecord {
+            id_hash: "s1".into(),
+            user: alice.clone(),
+            csrf_token: "csrf".into(),
+            created_at: at(0),
+            expires_at: at(60),
+            last_used_at: at(0),
+        })
+        .await
+        .unwrap();
+    let link = async |id: &str, owner: &str, minute: i64, key: &str| {
+        store
+            .link_external_identity(identity(id, owner, id, minute), Some(key))
+            .await
+            .unwrap()
+    };
+    assert_eq!(link("i1", "bob", 1, "session:s1").await, CredentialEnded);
+    assert_eq!(link("i2", "alice", 61, "session:s1").await, CredentialEnded);
+    assert_eq!(link("i3", "alice", 1, "token:nope").await, CredentialEnded);
+    assert_eq!(link("i4", "alice", 1, "other").await, CredentialEnded);
+    assert_eq!(link("i5", "alice", 1, "session:s1").await, Linked);
+    assert!(store.delete_session("s1").await.unwrap());
+    assert_eq!(link("i6", "alice", 2, "session:s1").await, CredentialEnded);
+    let linked = store.list_external_identities(&alice).await.unwrap();
+    assert_eq!(linked.len(), 1);
+}
+
 pub async fn racing_unlinks_leave_one_way_to_sign_in(store: Access) {
     store.ensure_user(&user("alice"), at(0)).await.unwrap();
     for n in 0..2 {
         store
-            .link_external_identity(identity(&format!("i{n}"), "alice", &format!("s{n}"), n))
+            .link_external_identity(
+                identity(&format!("i{n}"), "alice", &format!("s{n}"), n),
+                None,
+            )
             .await
             .unwrap();
     }
@@ -11116,9 +11155,12 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; resource_owners_hold_members_limits_and_leave_with_their_owner);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; external_accounts_are_created_with_their_link_and_no_password);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; identities_link_once_list_oldest_first_and_record_sign_ins);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; an_identity_links_only_while_the_starting_credential_works);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; the_last_way_to_sign_in_cannot_be_unlinked);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; racing_unlinks_leave_one_way_to_sign_in);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; sign_in_flows_are_taken_once_and_swept_when_expired);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; removals_queue_once_rotate_and_finish_only_as_queued);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; an_accounts_avatar_is_read_by_its_id);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; profiles_store_text_fields_and_an_avatar_apart);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; avatar_objects_list_every_avatar_with_its_account_once);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; profiles_belong_to_one_account_each);

@@ -12,17 +12,17 @@ use pyn_core::{
     AccountPurge, AccountRecord, AccountStatus, AdminRevoke, Announcement, AnnouncementEdit,
     Avatar, CommitEmailChange, CommitEmailChoice, CreationEffect, CreationRule, CreationScope,
     CreationSubject, DeletionSchedule, EmailAdd, EmailRemove, EventDraft, ExternalCreate,
-    ExternalIdentity, GrantLevel, IdentityUnlink, InvitationAccept, InvitationCreate,
+    ExternalIdentity, GrantLevel, IdentityLink, IdentityUnlink, InvitationAccept, InvitationCreate,
     InvitationGrant, InviteId, InviteRecord, LAST_USED_RESOLUTION, Limits, LimitsChange,
     LimitsEvent, MemberCreation, NameReservation, NewAccount, NewAnnouncement, NewExternalAccount,
     NewSecret, OVERFLOW_ROUTE, OidcFlow, OrgDeleteMark, OrgInvitation, OrgMemberChange, OrgProfile,
     OrgProfileFields, OrgRole, OrgSettings, OwnerProfile, Permission, Preferences,
     PreferencesUpdate, PrimaryChange, Profile, ProfileFields, ProfileVisibility, PynError,
-    RateLimitStore, RateState, ReachNote, RegistrationMode, RenameOutcome, RepoAccess, RepoId,
-    RepoPolicy, Result, Role, RoleDefinitions, SESSION_IDLE, ServerInvitation, ServerSettings,
-    ServiceCredentialRecord, ServiceScope, SessionRecord, SignupStage, SshKeyRecord, SubjectKind,
-    TeamId, TeamRecord, TokenId, TokenRecord, TokenResource, UserId, VerificationRecord,
-    WatchLevel, WebhookSecret,
+    QueuedRemoval, RateLimitStore, RateState, ReachNote, RegistrationMode, Removal, RenameOutcome,
+    RepoAccess, RepoId, RepoPolicy, Result, Role, RoleDefinitions, SESSION_IDLE, ServerInvitation,
+    ServerSettings, ServiceCredentialRecord, ServiceScope, SessionRecord, SignupStage,
+    SshKeyRecord, SubjectKind, TeamId, TeamRecord, TokenId, TokenRecord, TokenResource, UserId,
+    VerificationRecord, WatchLevel, WebhookSecret,
 };
 use pyn_core::{Notification, OutboxEvent, ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove};
 use sqlx::postgres::PgRow;
@@ -509,6 +509,14 @@ impl PgMetadataStore {
         }
         tx.commit().await.map_err(db)?;
         Ok(limits)
+    }
+}
+
+/// The `kind`, `owner_id` and `repo_id` columns of a queued removal.
+fn removal_key(removal: &Removal) -> (&'static str, &str, &str) {
+    match removal {
+        Removal::Repo(scope) => ("repo", scope.owner.as_str(), scope.repo.as_str()),
+        Removal::Avatars(owner) => ("avatars", owner.as_str(), ""),
     }
 }
 
@@ -1224,6 +1232,108 @@ impl AccessStore for PgMetadataStore {
         now: DateTime<Utc>,
     ) -> Result<()> {
         self.put_org_avatar(org, avatar, now).await
+    }
+
+    async fn queue_removal(&self, removal: &Removal, now: DateTime<Utc>) -> Result<()> {
+        let (kind, owner, repo) = removal_key(removal);
+        sqlx::query(
+            "INSERT INTO pending_removals (kind, owner_id, repo_id, queued_at) VALUES ($1, $2, $3, $4)
+             ON CONFLICT (kind, owner_id, repo_id) DO UPDATE SET queued_at = $4, attempted_at = NULL",
+        )
+        .bind(kind)
+        .bind(owner)
+        .bind(repo)
+        .bind(now)
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(())
+    }
+
+    async fn pending_removals(&self, limit: usize) -> Result<Vec<QueuedRemoval>> {
+        let rows = sqlx::query_as::<_, (String, String, String, DateTime<Utc>)>(
+            "SELECT kind, owner_id, repo_id, queued_at FROM pending_removals
+             ORDER BY attempted_at NULLS FIRST, queued_at LIMIT $1",
+        )
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(rows
+            .into_iter()
+            .map(|(kind, owner, repo, queued_at)| {
+                let owner = pyn_core::AccountId::new(owner);
+                let removal = if kind == "repo" {
+                    Removal::Repo(pyn_core::RepoScope::new(owner, pyn_core::RepoId::new(repo)))
+                } else {
+                    Removal::Avatars(owner)
+                };
+                QueuedRemoval { removal, queued_at }
+            })
+            .collect())
+    }
+
+    async fn removal_attempted(&self, removal: &Removal, now: DateTime<Utc>) -> Result<()> {
+        let (kind, owner, repo) = removal_key(removal);
+        sqlx::query(
+            "UPDATE pending_removals SET attempted_at = $4
+             WHERE kind = $1 AND owner_id = $2 AND repo_id = $3",
+        )
+        .bind(kind)
+        .bind(owner)
+        .bind(repo)
+        .bind(now)
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(())
+    }
+
+    async fn removal_queued_at(&self, removal: &Removal) -> Result<Option<DateTime<Utc>>> {
+        let (kind, owner, repo) = removal_key(removal);
+        sqlx::query_scalar(
+            "SELECT queued_at FROM pending_removals
+             WHERE kind = $1 AND owner_id = $2 AND repo_id = $3",
+        )
+        .bind(kind)
+        .bind(owner)
+        .bind(repo)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)
+    }
+
+    async fn account_avatar(&self, id: &pyn_core::AccountId) -> Result<Option<pyn_core::ObjectId>> {
+        let hex: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT CASE WHEN u.kind = 'org' THEN o.avatar_content ELSE p.avatar_content END
+               FROM users u
+               LEFT JOIN account_profiles p ON p.user_id = u.id
+               LEFT JOIN org_profiles o ON o.org_id = u.id
+              WHERE u.account_id = $1",
+        )
+        .bind(id.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)?;
+        hex.flatten()
+            .map(|hex| crate::object_id(&hex, "an avatar"))
+            .transpose()
+    }
+
+    async fn finish_removal(&self, removal: &Removal, queued_at: DateTime<Utc>) -> Result<()> {
+        let (kind, owner, repo) = removal_key(removal);
+        sqlx::query(
+            "DELETE FROM pending_removals
+             WHERE kind = $1 AND owner_id = $2 AND repo_id = $3 AND queued_at = $4",
+        )
+        .bind(kind)
+        .bind(owner)
+        .bind(repo)
+        .bind(queued_at)
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(())
     }
 
     fn avatar_objects(
@@ -3276,12 +3386,47 @@ impl AccessStore for PgMetadataStore {
         Ok(row.as_ref().map(identity_from))
     }
 
-    async fn link_external_identity(&self, identity: ExternalIdentity) -> Result<bool> {
+    async fn link_external_identity(
+        &self,
+        identity: ExternalIdentity,
+        started_by: Option<&str>,
+    ) -> Result<IdentityLink> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        if let Some(key) = started_by {
+            let (user, now) = (identity.user.as_str(), identity.created_at);
+            // The row lock holds off an end or a revoke until the link is committed.
+            let live = match key.split_once(':') {
+                Some(("session", id_hash)) => sqlx::query(
+                    "SELECT 1 FROM sessions WHERE id_hash = $1 AND user_id = $2
+                     AND expires_at > $3 AND last_used_at > $4 FOR UPDATE",
+                )
+                .bind(id_hash)
+                .bind(user)
+                .bind(now)
+                .bind(now - SESSION_IDLE),
+                Some(("token", id)) => sqlx::query(
+                    "SELECT 1 FROM tokens WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
+                     AND (expires_at IS NULL OR expires_at > $3) FOR UPDATE",
+                )
+                .bind(id)
+                .bind(user)
+                .bind(now),
+                _ => return Ok(IdentityLink::CredentialEnded),
+            };
+            if live.fetch_optional(&mut *tx).await.map_err(db)?.is_none() {
+                return Ok(IdentityLink::CredentialEnded);
+            }
+        }
         let done = insert_identity(&identity)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .map_err(db)?;
-        Ok(done.rows_affected() > 0)
+        tx.commit().await.map_err(db)?;
+        Ok(if done.rows_affected() > 0 {
+            IdentityLink::Linked
+        } else {
+            IdentityLink::Taken
+        })
     }
 
     async fn list_external_identities(&self, user: &UserId) -> Result<Vec<ExternalIdentity>> {
