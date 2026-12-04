@@ -27,6 +27,15 @@ and `pyn admin webhook`. Anyone else gets `403 server_admin_required`, and a ser
 | `secrets` | The active secrets: `id`, `created_at` and `encrypted`, never the value. |
 | `created_at`, `updated_at`, `created_by` | When and by whom. |
 
+When the account that created a subscription is disabled, or asks to be deleted, the subscription is disabled with it.
+Enabling the account again does not enable it: an administrator reviews it and enables it
+(`pyn admin webhook update <id> --enable`). Deliveries queued before that are kept and sent once it is enabled. Losing
+administrator rights alone does not disable a subscription, and [host recovery](../deployment/recovery.md#lost-administrator)
+leaves subscriptions as they are.
+
+Upgrading from a release without this rule disables, once, every subscription whose creator is already disabled,
+scheduled for deletion or purged. Subscriptions created by a service credential are not changed.
+
 | Route | Does |
 | --- | --- |
 | `GET /v1/admin/webhooks/event-types` | `[{name, description}]`: every type a subscription may list, in the order of the [events page](events.md#event-types). The same set is the enum of `event_types` in the OpenAPI document |
@@ -90,7 +99,9 @@ key stay plaintext, and are still used for deliveries, until that command runs.
 ## Delivery
 
 Each server runs a delivery loop that claims due deliveries from the outbox (row locks and a two-minute lease, so several
-copies never send the same one), signs them and POSTs the event JSON. Set `PYN_WEBHOOK_WORKER=false` on a copy that
+copies never send the same one), signs them and POSTs the event JSON. A pass claims at most four deliveries per send
+slot (`PYN_WEBHOOKS_CONCURRENCY`), and at most 64, so slow receivers cannot outlast the lease. One attempt, host name
+lookup included, has 10 seconds. Set `PYN_WEBHOOK_WORKER=false` on a copy that
 should not deliver. In-memory mode delivers from the same process.
 
 Every request carries `Content-Type: application/json` and:
@@ -103,7 +114,7 @@ Every request carries `Content-Type: application/json` and:
 | `Pyn-Server` | The server's public URL. |
 
 Verify by recomputing the HMAC over the raw body for any `v1`, comparing in constant time, and rejecting a `t` more than
-5 minutes from your clock. A retry is signed again with a fresh `t`.
+5 minutes from your clock. `t` is the time of that attempt, and a retry is signed again.
 
 A 2xx answer settles the delivery. Anything else (another status, a timeout, a refused connection, a redirect) counts as a
 failed attempt and is retried with jittered exponential backoff: 8 attempts over about 22 hours, then the delivery is marked

@@ -869,6 +869,18 @@ impl Outbox {
             None => Ok(()),
         }
     }
+
+    fn disable_hooks_of(&self, user: &UserId, at: DateTime<Utc>) {
+        if let Some(hooks) = &self.0 {
+            hooks.disable_created_by(user, at);
+        }
+    }
+
+    fn rename_hook_creator(&self, old: &UserId, new: &UserId) {
+        if let Some(hooks) = &self.0 {
+            hooks.rename_creator(old, new);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -4358,6 +4370,7 @@ impl AccessStore for MemoryAccessStore {
         let outcome = st.rename_account(user, new, at);
         if matches!(outcome, RenameOutcome::Renamed { .. }) {
             self.watches.locked().rename_user(user, new);
+            self.outbox.rename_hook_creator(user, new);
             self.outbox.queue(events)?;
         }
         Ok(outcome)
@@ -4421,6 +4434,9 @@ impl AccessStore for MemoryAccessStore {
         let Some(account) = st.accounts.get_mut(user) else {
             return Ok(false);
         };
+        if let Some((at, _)) = &disabled {
+            self.outbox.disable_hooks_of(user, *at);
+        }
         self.outbox.queue(events)?;
         (account.disabled_at, account.disabled_reason) = match disabled {
             Some((at, reason)) => (Some(at), reason),
@@ -4475,6 +4491,7 @@ impl AccessStore for MemoryAccessStore {
         let Some(account) = st.accounts.get_mut(user) else {
             return Ok(AccountDisable::NoAccount);
         };
+        self.outbox.disable_hooks_of(user, at);
         self.outbox.queue(events)?;
         (account.disabled_at, account.disabled_reason) = (Some(at), reason);
         st.revoke_invitations_of(user, at);
@@ -4761,6 +4778,10 @@ impl AccessStore for MemoryAccessStore {
         let Some(account) = st.accounts.get_mut(&deletion.user) else {
             return Ok(DeletionSchedule::NoAccount);
         };
+        if disable {
+            self.outbox
+                .disable_hooks_of(&deletion.user, deletion.scheduled_at);
+        }
         self.outbox.queue(events)?;
         if disable {
             account.disabled_at = Some(deletion.scheduled_at);
@@ -5813,6 +5834,23 @@ impl MemoryWebhookStore {
     pub fn with_watchers(mut self, access: &MemoryAccessStore) -> Self {
         self.watches = Some(access.watches.clone());
         self
+    }
+
+    fn disable_created_by(&self, user: &UserId, at: DateTime<Utc>) {
+        let mut st = self.state.locked();
+        for s in st.subscriptions.values_mut() {
+            if &s.created_by == user && s.enabled {
+                (s.enabled, s.updated_at) = (false, at);
+            }
+        }
+    }
+
+    fn rename_creator(&self, old: &UserId, new: &UserId) {
+        for s in self.state.locked().subscriptions.values_mut() {
+            if &s.created_by == old {
+                s.created_by = new.clone();
+            }
+        }
     }
 
     fn queue(&self, events: &[EventDraft]) -> Result<()> {
