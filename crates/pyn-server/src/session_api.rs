@@ -11,7 +11,7 @@ use pyn_core::{PynError, SessionRecord, UserId, account};
 use pyn_proto as api;
 use sha2::{Digest, Sha256};
 
-use crate::caller::{FullScopeCaller, SessionCaller};
+use crate::caller::{AdminCaller, FullScopeCaller, SessionCaller};
 use crate::client::{Client, ViaProxy};
 use crate::origin::{self, Source};
 use crate::{ApiResult, AppState};
@@ -311,4 +311,30 @@ fn ended(s: &AppState, headers: &HeaderMap, via_proxy: bool, own: bool) -> Respo
         );
     }
     res
+}
+
+/// End every session and sign-in token on the server, the caller's included.
+#[utoipa::path(post, path = "/v1/admin/revoke-all-sessions", request_body = api::RevokeAllSessions, responses(
+    (status = 200, body = api::SessionsRevoked, description = "what was ended; the caller's own credential is among them"),
+    (status = 403, body = api::ErrorBody, description = "server_admin_required, or fresh_check_required"),
+))]
+pub(crate) async fn revoke_all_sessions(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    AdminCaller(who): AdminCaller,
+    Json(req): Json<api::RevokeAllSessions>,
+) -> ApiResult<Json<api::SessionsRevoked>> {
+    let done = s
+        .access
+        .revoke_all_sessions(&who, session_cookie(&headers), req.include_tokens)
+        .await?;
+    Ok(Json(api::SessionsRevoked {
+        web_sessions: done.web_sessions,
+        sign_in_tokens: done.sign_in_tokens,
+        tokens: done.tokens,
+        service_credentials: done.service_credentials,
+        access_sessions: done.access_sessions,
+        invitations: done.invitations,
+        verification_links: done.verification_links,
+    }))
 }

@@ -4,7 +4,8 @@ use std::str::FromStr;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use pyn_core::two_factor::{
-    ChallengeRecord, FactorRecord, FactorRemoval, NoticeRecord, PasskeyRecord, TwoFactorPolicy,
+    ChallengeRecord, FactorRecord, FactorRemoval, NOTICE_SESSIONS_REVOKED, NoticeRecord,
+    PasskeyRecord, TwoFactorPolicy,
 };
 use pyn_core::{
     AccessMode, AccessSessionEnd, AccessSessionReach, AccessSessionReason, AccessSessionRecord,
@@ -19,10 +20,10 @@ use pyn_core::{
     OrgProfileFields, OrgRole, OrgSettings, OwnerProfile, Permission, Preferences,
     PreferencesUpdate, PrimaryChange, Profile, ProfileFields, ProfileVisibility, PynError,
     QueuedRemoval, RateLimitStore, RateState, ReachNote, RegistrationMode, Removal, RenameOutcome,
-    RepoAccess, RepoId, RepoPolicy, Result, Role, RoleDefinitions, SESSION_IDLE, ServerInvitation,
-    ServerSettings, ServiceCredentialRecord, ServiceScope, SessionRecord, SignupStage,
-    SshKeyRecord, SubjectKind, TeamId, TeamRecord, TokenId, TokenRecord, TokenResource, UserId,
-    VerificationRecord, WatchLevel, WebhookSecret,
+    RepoAccess, RepoId, RepoPolicy, Result, RevokeAll, Revoked, Role, RoleDefinitions,
+    SESSION_IDLE, ServerInvitation, ServerSettings, ServiceCredentialRecord, ServiceScope,
+    SessionRecord, SignupStage, SshKeyRecord, SubjectKind, TeamId, TeamRecord, TokenId,
+    TokenRecord, TokenResource, UserId, VerificationRecord, WatchLevel, WebhookSecret,
 };
 use pyn_core::{Notification, OutboxEvent, ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove};
 use sqlx::postgres::PgRow;
@@ -1908,6 +1909,100 @@ impl AccessStore for PgMetadataStore {
                 .await
                 .map_err(db)?;
         Ok(done.rows_affected() > 0)
+    }
+
+    async fn revoke_all(&self, revoke: &RevokeAll) -> Result<Revoked> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let now = revoke.now;
+        let web_sessions = sqlx::query("DELETE FROM sessions")
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?
+            .rows_affected();
+        let signed_in: Vec<bool> = sqlx::query_scalar(
+            "UPDATE tokens SET revoked_at = $1 WHERE revoked_at IS NULL AND (sign_in OR $2)
+             RETURNING sign_in",
+        )
+        .bind(now)
+        .bind(revoke.include_tokens)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db)?;
+        let sign_in_tokens = signed_in.iter().filter(|s| **s).count() as u64;
+        let service_credentials = sqlx::query(
+            "UPDATE service_credentials SET revoked_at = $1 WHERE revoked_at IS NULL AND $2",
+        )
+        .bind(now)
+        .bind(revoke.include_tokens)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?
+        .rows_affected();
+        let mut invitations = 0;
+        for statement in [
+            "UPDATE invites SET revoked_at = $1 WHERE used_at IS NULL AND revoked_at IS NULL",
+            "UPDATE server_invitations SET revoked_at = $1 WHERE used_at IS NULL AND revoked_at IS NULL",
+        ] {
+            invitations += sqlx::query(statement)
+                .bind(now)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?
+                .rows_affected();
+        }
+        let verification_links = sqlx::query("DELETE FROM email_verifications")
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?
+            .rows_affected();
+        for statement in [
+            "DELETE FROM oidc_flows",
+            "DELETE FROM webauthn_challenges",
+            "DELETE FROM fresh_checks",
+        ] {
+            sqlx::query(statement).execute(&mut *tx).await.map_err(db)?;
+        }
+        sqlx::query("DELETE FROM account_notices WHERE kind = $1")
+            .bind(NOTICE_SESSIONS_REVOKED)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        sqlx::query(
+            "INSERT INTO account_notices (id, user_id, kind, detail, created_at)
+             SELECT substr(md5(id || $1), 1, 12), id, $2, $3, $4 FROM users WHERE kind = 'user'",
+        )
+        .bind(&revoke.device_generation)
+        .bind(NOTICE_SESSIONS_REVOKED)
+        .bind(&revoke.notice)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        sqlx::query(
+            "INSERT INTO device_generation (generation) VALUES ($1)
+             ON CONFLICT (singleton) DO UPDATE SET generation = EXCLUDED.generation",
+        )
+        .bind(&revoke.device_generation)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(Revoked {
+            web_sessions,
+            sign_in_tokens,
+            tokens: signed_in.len() as u64 - sign_in_tokens,
+            service_credentials,
+            access_sessions: 0,
+            invitations,
+            verification_links,
+        })
+    }
+
+    async fn device_generation(&self) -> Result<Option<String>> {
+        sqlx::query_scalar("SELECT generation FROM device_generation")
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db)
     }
 
     async fn revoke_sign_in_tokens(&self, user: &UserId, now: DateTime<Utc>) -> Result<()> {

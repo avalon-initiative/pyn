@@ -1,5 +1,6 @@
 //! Proof that a device signed in to an account before: an expiry and a nonce, authenticated with the account's
-//! stored password hash, so a password change revokes every proof and none needs storing.
+//! stored password hash and the server's device generation, so a password change or a revocation of everything
+//! revokes proofs and none needs storing.
 
 use chrono::{DateTime, Duration, Utc};
 use hmac::{Hmac, KeyInit, Mac};
@@ -14,20 +15,24 @@ pub const DEVICE_PROOF_DAYS: i64 = 90;
 
 const VERSION: &str = "pynd1";
 
-fn mac(password_hash: &str, user: &UserId, expires: i64, nonce: &str) -> Option<Hmac<Sha256>> {
-    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(password_hash.as_bytes()).ok()?;
+/// The key of an account's proofs.
+pub(crate) fn secret(password_hash: &str, generation: Option<&str>) -> String {
+    match generation {
+        Some(generation) => format!("{password_hash}\0{generation}"),
+        None => password_hash.to_string(),
+    }
+}
+
+fn mac(secret: &str, user: &UserId, expires: i64, nonce: &str) -> Option<Hmac<Sha256>> {
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(secret.as_bytes()).ok()?;
     mac.update(format!("{VERSION}\0{}\0{expires}\0{nonce}", user.as_str()).as_bytes());
     Some(mac)
 }
 
-pub(crate) fn issue(
-    password_hash: &str,
-    user: &UserId,
-    now: DateTime<Utc>,
-) -> Result<Option<String>> {
+pub(crate) fn issue(secret: &str, user: &UserId, now: DateTime<Utc>) -> Result<Option<String>> {
     let expires = crate::clock::saturating_add(now, Duration::days(DEVICE_PROOF_DAYS)).timestamp();
     let nonce = token::random_hex(16)?;
-    Ok(mac(password_hash, user, expires, &nonce).map(|m| {
+    Ok(mac(secret, user, expires, &nonce).map(|m| {
         let tag = hex::encode(m.finalize().into_bytes());
         format!("{VERSION}.{expires}.{nonce}.{tag}")
     }))
@@ -35,7 +40,7 @@ pub(crate) fn issue(
 
 /// The proof's nonce when it is this account's, unexpired and made since the last password change.
 pub(crate) fn verify<'a>(
-    password_hash: &str,
+    secret: &str,
     user: &UserId,
     proof: &'a str,
     now: DateTime<Utc>,
@@ -47,7 +52,7 @@ pub(crate) fn verify<'a>(
     if version != VERSION || parts.next().is_some() || expires <= now.timestamp() {
         return None;
     }
-    mac(password_hash, user, expires, nonce)?
+    mac(secret, user, expires, nonce)?
         .verify_slice(&hex::decode(tag).ok()?)
         .ok()?;
     Some(nonce)

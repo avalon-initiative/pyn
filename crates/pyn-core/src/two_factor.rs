@@ -193,6 +193,9 @@ pub const NOTICE_TWO_FACTOR_RESET: &str = "two_factor_reset";
 /// A passkey reported a signature counter that did not increase, so it may have been cloned.
 pub const NOTICE_PASSKEY_CLONE_SUSPECTED: &str = "passkey_clone_suspected";
 
+/// Every session and sign-in on the server was ended.
+pub const NOTICE_SESSIONS_REVOKED: &str = "sessions_revoked";
+
 /// The outcome of removing a factor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FactorRemoval {

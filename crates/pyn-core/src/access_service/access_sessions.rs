@@ -256,6 +256,29 @@ impl AccessService {
             .await
     }
 
+    /// Ends every running session, `by` named in each record.
+    pub(super) async fn end_all_access_sessions(&self, by: &UserId) -> Result<u64> {
+        self.finish_expired_access_sessions().await?;
+        let now = self.clock.now();
+        let all = self
+            .store
+            .list_access_sessions(None, i32::MAX as usize)
+            .await?;
+        let mut ended = 0;
+        for record in all.iter().filter(|r| r.ended_at.is_none()) {
+            if self
+                .store
+                .end_access_session(&record.id, now, AccessSessionEnd::Ended)
+                .await?
+            {
+                self.record_session_end(record, AccessSessionEnd::Ended, &format!(" by {by}"))
+                    .await?;
+                ended += 1;
+            }
+        }
+        Ok(ended)
+    }
+
     async fn record_session_end(
         &self,
         record: &AccessSessionRecord,

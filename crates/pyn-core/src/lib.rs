@@ -95,8 +95,8 @@ pub use access_service::{
     MailCheck, MailFailure, NewServerInvitation, NewToken, OidcBegin, OidcFinish, OidcStart,
     OrgAdd, OrgDeleteMark, OrgMemberChange, OwnerFreezeState, OwnerLimits, PasskeyAssertion,
     PasskeyAttestation, PasskeyCreation, PasskeyRegistered, PasskeyRequest, RateLimits,
-    Registration, RepoMember, SERVER_AUDIT_ID, ServiceCredentialLimits, SetupRequest, SetupStatus,
-    SignUp, TeamDetail, TestEmail, TokenExpiry, generate_setup_token,
+    Registration, RepoMember, RevokeAll, Revoked, SERVER_AUDIT_ID, ServiceCredentialLimits,
+    SetupRequest, SetupStatus, SignUp, TeamDetail, TestEmail, TokenExpiry, generate_setup_token,
 };
 pub use access_service::{
     AdminRecovery, CreateWebhook, DeliveryPage, HOST_RECOVERY_ACTOR, IssuedSecret, TotpConfirmed,

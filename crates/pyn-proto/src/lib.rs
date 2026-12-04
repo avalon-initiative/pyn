@@ -1132,6 +1132,7 @@ pub struct SetTwoFactorRequest {
 pub struct Notice {
     pub id: String,
     /// `two_factor_reset`: an administrator reset the account's second factors.
+    /// `sessions_revoked`: every session and sign-in on the server was ended.
     /// `passkey_clone_suspected`: a passkey was refused as a possible copy. `identity_linked`: a provider identity was linked.
     pub kind: String,
     pub detail: String,
@@ -3468,4 +3469,23 @@ mod tests {
         assert_eq!(c.revision, None);
         assert!(!c.packed_transfer);
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RevokeAllSessions {
+    /// Also revoke every created token and service credential.
+    #[serde(default)]
+    pub include_tokens: bool,
+}
+
+/// How many of each were ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SessionsRevoked {
+    pub web_sessions: u64,
+    pub sign_in_tokens: u64,
+    pub tokens: u64,
+    pub service_credentials: u64,
+    pub access_sessions: u64,
+    pub invitations: u64,
+    pub verification_links: u64,
 }

@@ -7027,6 +7027,86 @@ pub async fn sessions_are_found_deleted_and_swept_when_expired(store: Access) {
     assert!(!store.delete_session("two").await.unwrap());
 }
 
+pub async fn revoking_everything_ends_sessions_and_sign_ins_and_tokens_only_when_asked(
+    store: Access,
+) {
+    for name in ["alice", "bob"] {
+        store.ensure_user(&user(name), at(0)).await.unwrap();
+    }
+    store
+        .create_session(SessionRecord {
+            id_hash: "one".into(),
+            user: user("alice"),
+            csrf_token: "csrf".into(),
+            created_at: at(0),
+            expires_at: at(100),
+            last_used_at: at(0),
+        })
+        .await
+        .unwrap();
+    let signed_in = TokenRecord {
+        sign_in: true,
+        ..token("aaaaaaaaaaaa", "alice", 1)
+    };
+    let created = token("bbbbbbbbbbbb", "bob", 1);
+    store.create_token(signed_in.clone()).await.unwrap();
+    store.create_token(created.clone()).await.unwrap();
+    store
+        .create_server_invitation(server_invitation("cccccccccccc", 0, 100))
+        .await
+        .unwrap();
+    assert_eq!(store.device_generation().await.unwrap(), None);
+
+    let mut revoke = crate::RevokeAll {
+        now: at(5),
+        include_tokens: false,
+        device_generation: "first".into(),
+        notice: "everything ended".into(),
+    };
+    let done = store.revoke_all(&revoke).await.unwrap();
+    assert_eq!(
+        done,
+        crate::Revoked {
+            web_sessions: 1,
+            sign_in_tokens: 1,
+            invitations: 1,
+            ..crate::Revoked::default()
+        }
+    );
+    assert!(store.get_session("one").await.unwrap().is_none());
+    let revoked_at = async |id: &TokenId| store.get_token(id).await.unwrap().unwrap().revoked_at;
+    assert_eq!(revoked_at(&signed_in.id).await, Some(at(5)));
+    assert_eq!(revoked_at(&created.id).await, None);
+    assert_eq!(
+        store.device_generation().await.unwrap().as_deref(),
+        Some("first")
+    );
+
+    revoke.now = at(6);
+    revoke.include_tokens = true;
+    revoke.device_generation = "second".into();
+    let done = store.revoke_all(&revoke).await.unwrap();
+    assert_eq!(
+        done,
+        crate::Revoked {
+            tokens: 1,
+            ..crate::Revoked::default()
+        }
+    );
+    assert_eq!(revoked_at(&signed_in.id).await, Some(at(5)));
+    assert_eq!(revoked_at(&created.id).await, Some(at(6)));
+    assert_eq!(
+        store.device_generation().await.unwrap().as_deref(),
+        Some("second")
+    );
+    for name in ["alice", "bob"] {
+        let notices = store.notices_of(&user(name)).await.unwrap();
+        assert_eq!(notices.len(), 1, "one notice, not one per revocation");
+        assert_eq!(notices[0].kind, "sessions_revoked");
+        assert_eq!(notices[0].created_at, at(6));
+    }
+}
+
 /// Day settings past the calendar saturate expiries at `DateTime::MAX_UTC`; a store keeps that value
 /// (to the microsecond, as Postgres does).
 pub async fn expiries_saturated_at_the_calendar_end_are_stored_and_still_live(store: Access) {
@@ -11071,6 +11151,7 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; the_server_requirement_is_stored_with_the_settings);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; an_organization_requirement_is_its_own_and_reaches_only_its_members);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; notices_are_listed_oldest_first_dismissed_once_and_follow_the_account);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; revoking_everything_ends_sessions_and_sign_ins_and_tokens_only_when_asked);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; disabling_or_purging_an_account_revokes_the_invitations_it_created);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_purge_clears_its_addresses_from_server_invitations);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_rename_keeps_the_factors_and_a_purge_removes_them);

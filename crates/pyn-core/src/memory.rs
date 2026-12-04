@@ -14,7 +14,7 @@ use crate::access::{
     SshKeyRecord, TeamRecord, TokenId, TokenRecord, VerificationRecord, last_use_is_stale,
 };
 use crate::access_service::{
-    AccessStore, AccountDisable, AdminRevoke, OrgDeleteMark, OrgMemberChange,
+    AccessStore, AccountDisable, AdminRevoke, OrgDeleteMark, OrgMemberChange, RevokeAll, Revoked,
 };
 use crate::access_session::{
     AccessSessionEnd, AccessSessionReach, AccessSessionRecord, OVERFLOW_ROUTE, ReachNote,
@@ -2904,6 +2904,7 @@ struct AccessState {
     sessions: HashMap<String, SessionRecord>,
     identities: Vec<ExternalIdentity>,
     oidc_flows: HashMap<String, OidcFlow>,
+    device_generation: Option<String>,
     settings: Option<ServerSettings>,
     limits: BTreeMap<UserId, Limits>,
     resource_owners: BTreeMap<String, ResourceOwner>,
@@ -5372,6 +5373,61 @@ impl AccessStore for MemoryAccessStore {
         };
         token.revoked_at.get_or_insert(now);
         Ok(true)
+    }
+
+    async fn revoke_all(&self, revoke: &RevokeAll) -> Result<Revoked> {
+        let mut state = self.state.locked();
+        let now = revoke.now;
+        let mut done = Revoked {
+            web_sessions: state.sessions.len() as u64,
+            verification_links: state.verifications.len() as u64,
+            ..Revoked::default()
+        };
+        state.sessions.clear();
+        state.verifications.clear();
+        state.oidc_flows.clear();
+        for token in state.tokens.values_mut() {
+            if token.revoked_at.is_none() && (token.sign_in || revoke.include_tokens) {
+                token.revoked_at = Some(now);
+                match token.sign_in {
+                    true => done.sign_in_tokens += 1,
+                    false => done.tokens += 1,
+                }
+            }
+        }
+        if revoke.include_tokens {
+            for c in state.service_credentials.values_mut() {
+                if c.revoked_at.is_none() {
+                    c.revoked_at = Some(now);
+                    done.service_credentials += 1;
+                }
+            }
+        }
+        for i in state.invites.values_mut() {
+            if i.used_at.is_none() && i.revoked_at.is_none() {
+                i.revoked_at = Some(now);
+                done.invitations += 1;
+            }
+        }
+        for i in state.server_invitations.values_mut() {
+            if i.used_at.is_none() && i.revoked_at.is_none() {
+                i.revoked_at = Some(now);
+                done.invitations += 1;
+            }
+        }
+        let users: Vec<UserId> = state
+            .accounts
+            .values()
+            .filter(|a| a.kind == AccountKind::User)
+            .map(|a| a.user.clone())
+            .collect();
+        state.two_factor.end_all(users, revoke)?;
+        state.device_generation = Some(revoke.device_generation.clone());
+        Ok(done)
+    }
+
+    async fn device_generation(&self) -> Result<Option<String>> {
+        Ok(self.state.locked().device_generation.clone())
     }
 
     async fn revoke_sign_in_tokens(&self, user: &UserId, now: DateTime<Utc>) -> Result<()> {

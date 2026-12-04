@@ -87,6 +87,8 @@ mod profile;
 mod recovery;
 mod repo_policy;
 mod repo_restriction;
+mod revoke_all;
+pub use revoke_all::{RevokeAll, Revoked};
 mod requirements;
 mod resource_owners;
 mod self_service;
@@ -1074,6 +1076,14 @@ pub trait AccessStore: Send + Sync {
     async fn delete_sessions_of(&self, user: &UserId) -> Result<()>;
 
     /// Deletes the user's sessions except the one with `keep_id_hash`.
+    /// In one step: deletes every web session, revokes every sign-in token (with `include_tokens`, every token and
+    /// service credential), revokes open invitations, drops pending links, sign-in flows and fresh checks, replaces
+    /// the device generation and leaves each user account the notice. Access sessions are not touched.
+    async fn revoke_all(&self, revoke: &RevokeAll) -> Result<Revoked>;
+
+    /// The value device proofs are authenticated with beside the password hash; none until the first revocation.
+    async fn device_generation(&self) -> Result<Option<String>>;
+
     async fn delete_other_sessions(&self, user: &UserId, keep_id_hash: &str) -> Result<()>;
 
     /// Creates an account with no password from an external sign-in, verified by the provider, together with its
@@ -2794,7 +2804,11 @@ impl AccessService {
         let user = UserId::new(account::normalize_name(username));
         let stored = self.store.password_hash(&user).await?;
         let known = match (&stored, device) {
-            (Some(hash), Some(proof)) => device_proof::verify(hash, &user, proof, self.clock.now()),
+            (Some(hash), Some(proof)) => {
+                let generation = self.store.device_generation().await?;
+                let secret = device_proof::secret(hash, generation.as_deref());
+                device_proof::verify(&secret, &user, proof, self.clock.now())
+            }
             _ => None,
         };
         // A known device is counted by its proof, so a copied one is no way round the limits.
@@ -2903,7 +2917,7 @@ impl AccessService {
     /// none. A failure only leaves the device unfamiliar, so it is logged.
     pub async fn device_proof(&self, user: &UserId) -> Option<String> {
         match self.store.password_hash(user).await {
-            Ok(hash) => self.device_proof_for(user, &hash?),
+            Ok(hash) => self.device_proof_for(user, &hash?).await,
             Err(error) => {
                 tracing::warn!(%error, "could not issue a device proof");
                 None
@@ -2912,8 +2926,15 @@ impl AccessService {
     }
 
     /// The proof tied to `hash`, the password the device has just shown or set.
-    pub(super) fn device_proof_for(&self, user: &UserId, hash: &str) -> Option<String> {
-        device_proof::issue(hash, user, self.clock.now()).unwrap_or_else(|error| {
+    pub(super) async fn device_proof_for(&self, user: &UserId, hash: &str) -> Option<String> {
+        let issued = match self.store.device_generation().await {
+            Ok(generation) => {
+                let secret = device_proof::secret(hash, generation.as_deref());
+                device_proof::issue(&secret, user, self.clock.now())
+            }
+            Err(error) => Err(error),
+        };
+        issued.unwrap_or_else(|error| {
             tracing::warn!(%error, "could not issue a device proof");
             None
         })
@@ -3649,7 +3670,7 @@ impl AccessService {
             None => self.store.delete_sessions_of(&actor.user).await?,
         }
         // The change revoked every proof; the device that made it gets a new one.
-        Ok(self.device_proof_for(&actor.user, &hash))
+        Ok(self.device_proof_for(&actor.user, &hash).await)
     }
 
     /// Creates a one-time invitation for `role`. The code is returned once and not stored.

@@ -433,6 +433,7 @@ const UNREACHABLE: &[AuditAction] = &[
     AuditAction::RecoveryCodesRegenerated,
     AuditAction::RecoveryCodeUsed,
     AuditAction::TwoFactorReset,
+    AuditAction::AllSessionsRevoked,
     AuditAction::PasskeyAdded,
     AuditAction::PasskeyRemoved,
     AuditAction::PasskeyCloneSuspected,
