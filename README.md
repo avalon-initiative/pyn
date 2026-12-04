@@ -7,7 +7,7 @@
 
 Version control that merges what can be merged and locks what shouldn't be.
 
-**Documentation: [docs.pynlab.cloud](https://docs.pynlab.cloud)**, the pages in [`docs/`](docs/README.md) with search and a version per release.
+**Documentation: [docs.pynlab.cloud](https://docs.pynlab.cloud)**, the pages in [`docs/`](https://docs.pynlab.cloud/server/latest/) with search and a version per release.
 
 Git is great for text. It fails on files that cannot be merged: a `.uasset`, a `.glb`, a scene, a texture, a binary
 blob. Two people edit the same one, and the second has to throw their work away. Teams that hit this bolt on Git LFS
@@ -41,11 +41,11 @@ paths = ["Source/", "docs/"]
 ```
 
 The mode is a policy choice, not a file-type rule: a text file can be exclusive and a binary can be shared. See the
-[`pyn.toml` specification](docs/concepts/pyn-toml.md).
+[`pyn.toml` specification](https://docs.pynlab.cloud/server/latest/concepts/pyn-toml).
 
 The CLI uses git's command names, flags and output shapes wherever pyn has an equivalent (`clone`, `status`, `commit`,
 `log`, `diff`, `show`, `restore`), so `alias git=pyn` is the goal for everyday flows. Every difference is listed in the
-[git compatibility table](docs/concepts/git-compatibility.md). History is tamper-evident (`pyn verify`), and pyn has no
+[git compatibility table](https://docs.pynlab.cloud/server/latest/concepts/git-compatibility). History is tamper-evident (`pyn verify`), and pyn has no
 dependency on git.
 
 ## Status
@@ -65,7 +65,7 @@ else's work. Rows in the compatibility table marked *planned* are the roadmap.
 
 ## Quickstart
 
-New to version control? [Start here](docs/start-here/README.md) explains it in plain language. Ready to try it? The [quickstart](docs/quickstart.md) goes from nothing to two people and a lock in about ten minutes. Coming from another tool: [git, Perforce or Unity Version Control](docs/coming-from.md); building a game: [engines](docs/engines.md).
+New to version control? [Start here](https://docs.pynlab.cloud/server/latest/start-here/) explains it in plain language. Ready to try it? The [quickstart](https://docs.pynlab.cloud/server/latest/quickstart) goes from nothing to two people and a lock in about ten minutes. Coming from another tool: [git, Perforce or Unity Version Control](https://docs.pynlab.cloud/server/latest/coming-from); building a game: [engines](https://docs.pynlab.cloud/server/latest/engines).
 
 To run a release on a server (an Ubuntu or Debian host or LXC is easiest), fetch and run the installer:
 
@@ -87,7 +87,7 @@ pyn login <name>
 ```
 
 Every answer is also a flag, so it runs unattended (`./install.sh --help`). The steps by hand are in
-[Getting started](docs/getting-started.md).
+[Getting started](https://docs.pynlab.cloud/server/latest/getting-started).
 
 ## Run it
 
@@ -122,10 +122,10 @@ cd ../pyn-web && npm ci && npm run dev    # http://localhost:5173, sign in as al
 The web app's component library is published on GitHub Packages, so `npm ci` needs a token with `read:packages`:
 `export NODE_AUTH_TOKEN=$(gh auth token)` first (see the `pyn-web` README).
 
-To run a release on your own machine, run the installer (`scripts/install.sh`) or follow [Getting started](docs/getting-started.md). For your own server from a checkout instead of the demo: `cp .env.example .env`, then `make run` (foreground, reads `.env`). A new
+To run a release on your own machine, run the installer (`scripts/install.sh`) or follow [Getting started](https://docs.pynlab.cloud/server/latest/getting-started). For your own server from a checkout instead of the demo: `cp .env.example .env`, then `make run` (foreground, reads `.env`). A new
 server is uninitialised and prints a one-time setup token on stderr; `pyn setup <name> --setup-token <token>` (or
 `POST /v1/setup`) creates the first administrator, then `pyn login <name>`. See
-[first-run setup](docs/concepts/access/joining.md#first-run-setup) and [configuration](docs/configuration.md) for every
+[first-run setup](https://docs.pynlab.cloud/server/latest/concepts/access/joining#first-run-setup) and [configuration](https://docs.pynlab.cloud/server/latest/configuration) for every
 environment variable.
 
 ## Layout
@@ -134,17 +134,17 @@ pyn is a few repositories, each public under [avalon-initiative](https://github.
 
 | Repository | What it holds |
 | --- | --- |
-| [`pyn`](https://github.com/avalon-initiative/pyn) (this one) | The server, the `pyn` CLI, the shared libraries and the [documentation](docs/README.md) |
+| [`pyn`](https://github.com/avalon-initiative/pyn) (this one) | The server, the `pyn` CLI, the shared libraries and the [documentation](https://docs.pynlab.cloud/server/latest/) |
 | [`pyn-web`](https://github.com/avalon-initiative/pyn-web) | The web UI: routing, the API client and the views that talk to the server |
 | [`pyn-common-ui`](https://github.com/avalon-initiative/pyn-common-ui) | The shared Vue component library the web UI is built on (presentation only) |
 
-New to pyn? Start with the [concepts](docs/concepts/README.md).
+New to pyn? Start with the [concepts](https://docs.pynlab.cloud/server/latest/concepts/).
 
 ## Contributing
 
 The organization's [contributing guide](https://github.com/avalon-initiative/.github/blob/main/CONTRIBUTING.md) applies. Before changing code, read the [architecture](docs/architecture.md) (the
 crates, the trait seams, the two homes and how a lock and a push flow through them) and the
-[security model](docs/security.md) (who can do what, the credentials and what the server enforces).
+[security model](https://docs.pynlab.cloud/server/latest/security) (who can do what, the credentials and what the server enforces).
 
 Licensed under Apache-2.0.
 
