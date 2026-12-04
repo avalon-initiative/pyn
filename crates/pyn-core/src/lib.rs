@@ -169,7 +169,7 @@ pub use object_space::{
 };
 pub use oidc::{
     AuthorizationRequest, CodeExchange, ExternalClaims, ExternalCreate, ExternalIdentity,
-    IdentityUnlink, NewExternalAccount, OidcFlow, OidcProvider, pkce_challenge,
+    IdentityLink, IdentityUnlink, NewExternalAccount, OidcFlow, OidcProvider, pkce_challenge,
 };
 pub use org_settings::{OrgSettings, ReadOnlyDefault, ReadOnlySource};
 pub use passwords::{InlinePasswords, PasswordWorker};

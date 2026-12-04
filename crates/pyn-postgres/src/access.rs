@@ -12,7 +12,7 @@ use pyn_core::{
     AccountPurge, AccountRecord, AccountStatus, AdminRevoke, Announcement, AnnouncementEdit,
     Avatar, CommitEmailChange, CommitEmailChoice, CreationEffect, CreationRule, CreationScope,
     CreationSubject, DeletionSchedule, EmailAdd, EmailRemove, EventDraft, ExternalCreate,
-    ExternalIdentity, GrantLevel, IdentityUnlink, InvitationAccept, InvitationCreate,
+    ExternalIdentity, GrantLevel, IdentityLink, IdentityUnlink, InvitationAccept, InvitationCreate,
     InvitationGrant, InviteId, InviteRecord, LAST_USED_RESOLUTION, Limits, LimitsChange,
     LimitsEvent, MemberCreation, NameReservation, NewAccount, NewAnnouncement, NewExternalAccount,
     NewSecret, OVERFLOW_ROUTE, OidcFlow, OrgDeleteMark, OrgInvitation, OrgMemberChange, OrgProfile,
@@ -3386,12 +3386,47 @@ impl AccessStore for PgMetadataStore {
         Ok(row.as_ref().map(identity_from))
     }
 
-    async fn link_external_identity(&self, identity: ExternalIdentity) -> Result<bool> {
+    async fn link_external_identity(
+        &self,
+        identity: ExternalIdentity,
+        started_by: Option<&str>,
+    ) -> Result<IdentityLink> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        if let Some(key) = started_by {
+            let (user, now) = (identity.user.as_str(), identity.created_at);
+            // The row lock holds off an end or a revoke until the link is committed.
+            let live = match key.split_once(':') {
+                Some(("session", id_hash)) => sqlx::query(
+                    "SELECT 1 FROM sessions WHERE id_hash = $1 AND user_id = $2
+                     AND expires_at > $3 AND last_used_at > $4 FOR UPDATE",
+                )
+                .bind(id_hash)
+                .bind(user)
+                .bind(now)
+                .bind(now - SESSION_IDLE),
+                Some(("token", id)) => sqlx::query(
+                    "SELECT 1 FROM tokens WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
+                     AND (expires_at IS NULL OR expires_at > $3) FOR UPDATE",
+                )
+                .bind(id)
+                .bind(user)
+                .bind(now),
+                _ => return Ok(IdentityLink::CredentialEnded),
+            };
+            if live.fetch_optional(&mut *tx).await.map_err(db)?.is_none() {
+                return Ok(IdentityLink::CredentialEnded);
+            }
+        }
         let done = insert_identity(&identity)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .map_err(db)?;
-        Ok(done.rows_affected() > 0)
+        tx.commit().await.map_err(db)?;
+        Ok(if done.rows_affected() > 0 {
+            IdentityLink::Linked
+        } else {
+            IdentityLink::Taken
+        })
     }
 
     async fn list_external_identities(&self, user: &UserId) -> Result<Vec<ExternalIdentity>> {
