@@ -227,8 +227,8 @@ old or unused.
 | `backup.sh` | each folder is a whole copy, removed after `RETENTION_DAYS` (default 14) |
 | `backup-bucket.sh` | the database dumps for `RETENTION_DAYS`; the shared object copy until the first run after every dump taken before the deletion has been removed |
 
-Both remove expired folders only when a backup runs, so the bound is about `RETENTION_DAYS` plus two days with a daily
-backup, and nothing expires while backups are not running. The bucket copy is pruned by
+Both remove expired folders only when a backup succeeds, so the bound is about `RETENTION_DAYS` plus two days with a daily
+backup, and nothing expires while backups are not running or are failing. The bucket copy is pruned by
 `pyn-server prune-backup-objects`: it removes a deleted repository's prefix, under every owner it had, and a deleted
 account's or organization's avatars, only on the database's own record of the deletion and only when it happened at least
 an hour before the oldest dump in the backup folder was started. A replaced avatar or icon, and files or history removed
@@ -250,8 +250,8 @@ What deletion removes from the live store at once, and what it leaves:
 | a purged account's or deleted organization's avatars | replaced or removed avatars and icons |
 | the parts of a lapsed, cancelled or failed upload | uploads that were stored and recorded but never committed |
 
-Archives are built as they are downloaded and not kept. A removal the store refuses is logged as a warning and not
-retried: the bytes stay until removed by hand.
+Archives are built as they are downloaded and not kept. When the store refuses to remove a deleted repository's content
+or a deleted owner's avatars, the server logs a warning and does not retry: run `pyn-server prune-deleted-objects`.
 
 ### Bucket versioning
 
