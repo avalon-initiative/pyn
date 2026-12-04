@@ -5361,7 +5361,9 @@
           "required": true
         },
         "responses": {
-          "204": {},
+          "204": {
+            "description": "changed; sets the caller's new device proof cookie, as a sign-in does"
+          },
           "401": {
             "description": "the current password is wrong",
             "content": {

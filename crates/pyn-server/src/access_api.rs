@@ -6,6 +6,7 @@ use std::str::FromStr;
 use crate::json::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
 use pyn_core::{
     Credential, GrantLevel, Identity, NewToken, Permission, PynError, Registration, RepoAccess,
     RepoId, SignUp, SshKeyRecord, TokenExpiry, TokenId, TokenRecord, TokenResource, UserId,
@@ -14,7 +15,7 @@ use pyn_proto as api;
 use serde::Deserialize;
 
 use crate::caller::{AccountCaller, AnyCaller, FullScopeCaller};
-use crate::client::Client;
+use crate::client::{Client, ViaProxy};
 use crate::two_factor_api::require_fresh;
 use crate::{ApiResult, AppState, open_visible};
 
@@ -284,7 +285,7 @@ pub(crate) async fn login(
     Client(client): Client,
     Json(req): Json<api::LoginRequest>,
 ) -> ApiResult<Json<api::CreatedToken>> {
-    let (record, token) = s
+    let (record, token, device_proof) = s
         .access
         .login_from(
             &req.username,
@@ -294,7 +295,6 @@ pub(crate) async fn login(
             req.device_proof.as_deref(),
         )
         .await?;
-    let device_proof = s.access.device_proof(&record.user).await?;
     Ok(Json(api::CreatedToken {
         token,
         info: token_info(&s, record).await?,
@@ -303,19 +303,21 @@ pub(crate) async fn login(
 }
 
 #[utoipa::path(put, path = "/v1/me/password", request_body = api::ChangePasswordRequest, responses(
-    (status = 204),
+    (status = 204, description = "changed; sets the caller's new device proof cookie, as a sign-in does"),
     (status = 401, body = api::ErrorBody, description = "the current password is wrong"),
     (status = 403, body = api::ErrorBody, description = "fresh_check_required: the account has a second factor"),
     (status = 429, body = api::ErrorBody, description = "too_many_attempts; Retry-After says how many seconds to wait"),
 ))]
 pub(crate) async fn change_password(
     State(s): State<AppState>,
+    ViaProxy(via_proxy): ViaProxy,
     headers: HeaderMap,
     FullScopeCaller(who): FullScopeCaller,
     Json(req): Json<api::ChangePasswordRequest>,
-) -> ApiResult<StatusCode> {
+) -> ApiResult<Response> {
     require_fresh(&s, &who, &headers).await?;
-    s.access
+    let proof = s
+        .access
         .change_password(
             &who,
             req.current.as_deref(),
@@ -323,7 +325,12 @@ pub(crate) async fn change_password(
             crate::session_api::session_cookie(&headers),
         )
         .await?;
-    Ok(StatusCode::NO_CONTENT)
+    let mut res = StatusCode::NO_CONTENT.into_response();
+    if let Some(proof) = proof {
+        let secure = crate::session_api::is_https(&s, &headers, via_proxy);
+        crate::session_api::remember_device(secure, &who.user, &proof, &mut res);
+    }
+    Ok(res)
 }
 
 fn key_info(k: SshKeyRecord) -> api::SshKeyInfo {

@@ -70,20 +70,12 @@ fn device_cookie_name(username: &str) -> String {
     )
 }
 
-/// Adds the proof that this browser signed in to `user`.
-pub(crate) async fn remember_device(
-    s: &AppState,
-    secure: bool,
-    user: &UserId,
-    res: &mut Response,
-) -> pyn_core::Result<()> {
-    if let Some(proof) = s.access.device_proof(user).await? {
-        let max_age = DEVICE_PROOF_DAYS * 24 * 60 * 60;
-        let name = device_cookie_name(user.as_str());
-        res.headers_mut()
-            .append(SET_COOKIE, cookie(&name, &proof, max_age, secure));
-    }
-    Ok(())
+/// Adds the cookie holding this browser's proof for `user`.
+pub(crate) fn remember_device(secure: bool, user: &UserId, proof: &str, res: &mut Response) {
+    let max_age = DEVICE_PROOF_DAYS * 24 * 60 * 60;
+    let name = device_cookie_name(user.as_str());
+    res.headers_mut()
+        .append(SET_COOKIE, cookie(&name, proof, max_age, secure));
 }
 
 fn info(session: &SessionRecord, password_change_required: bool) -> api::SessionInfo {
@@ -166,7 +158,7 @@ pub(crate) async fn sign_in(
     headers: HeaderMap,
     Json(req): Json<api::LoginRequest>,
 ) -> ApiResult<Response> {
-    let (record, cookie) = s
+    let (record, cookie, proof) = s
         .access
         .start_session_from(
             &req.username,
@@ -179,8 +171,10 @@ pub(crate) async fn sign_in(
         .await?;
     let change = s.access.password_change_required(&record.user).await?;
     let mut res = session_response_with(&s, &headers, via_proxy, &record, &cookie, change);
-    let secure = is_https(&s, &headers, via_proxy);
-    remember_device(&s, secure, &record.user, &mut res).await?;
+    if let Some(proof) = proof {
+        let secure = is_https(&s, &headers, via_proxy);
+        remember_device(secure, &record.user, &proof, &mut res);
+    }
     Ok(res)
 }
 

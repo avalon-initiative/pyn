@@ -2736,7 +2736,7 @@ impl AccessService {
         password: &str,
         client: Option<&str>,
         device: Option<&str>,
-    ) -> Result<UserId> {
+    ) -> Result<(UserId, String)> {
         let limits = &self.config.limits;
         let name = bounded_key(&account::normalize_name(username));
         let client = client.map(bounded_key);
@@ -2779,20 +2779,26 @@ impl AccessService {
             }
         }
 
-        let verified = match stored {
-            Some(hash) => self.passwords.verify(password, &hash).await?,
+        // Read again: the password may have changed during the delay.
+        let current = self.store.password_hash(&user).await?;
+        let verified = match current {
+            Some(hash) => self
+                .passwords
+                .verify(password, &hash)
+                .await?
+                .then_some(hash),
             None => {
                 self.passwords
                     .verify(password, &self.dummy_hash().await)
                     .await?;
-                false
+                None
             }
         };
-        if !verified {
+        let Some(verified) = verified else {
             return Err(PynError::Unauthenticated(
                 "wrong user name or password".into(),
             ));
-        }
+        };
         self.limits.reset(&pair_key).await?;
         match &device_key {
             Some(key) => self.limits.reset(key).await?,
@@ -2808,7 +2814,7 @@ impl AccessService {
         }
         self.require_may_sign_in(&user).await?;
         self.require_password_sign_in(&user).await?;
-        Ok(user)
+        Ok((user, verified))
     }
 
     /// Checks a password and returns a token for every repository the user can reach, capped by their roles at
@@ -2853,12 +2859,24 @@ impl AccessService {
             .await
     }
 
-    /// A fresh proof for the device that just signed in to `user`; none for an account without a password.
-    pub async fn device_proof(&self, user: &UserId) -> Result<Option<String>> {
-        match self.store.password_hash(user).await? {
-            Some(hash) => device_proof::issue(&hash, user, self.clock.now()),
-            None => Ok(None),
+    /// A fresh proof for a device that signed in to `user` without a password; none for an account that has
+    /// none. A failure only leaves the device unfamiliar, so it is logged.
+    pub async fn device_proof(&self, user: &UserId) -> Option<String> {
+        match self.store.password_hash(user).await {
+            Ok(hash) => self.device_proof_for(user, &hash?),
+            Err(error) => {
+                tracing::warn!(%error, "could not issue a device proof");
+                None
+            }
         }
+    }
+
+    /// The proof tied to `hash`, the password the device has just shown or set.
+    pub(super) fn device_proof_for(&self, user: &UserId, hash: &str) -> Option<String> {
+        device_proof::issue(hash, user, self.clock.now()).unwrap_or_else(|error| {
+            tracing::warn!(%error, "could not issue a device proof");
+            None
+        })
     }
 
     async fn open_session(&self, user: UserId, remember: bool) -> Result<(SessionRecord, String)> {
@@ -3557,14 +3575,14 @@ impl AccessService {
     }
 
     /// Changes the actor's own password, ends their other sessions (keeping `keep_session`, a cookie) and
-    /// their sign-in tokens. An existing password must be given; with none yet, only a web session may set one.
+    /// their sign-in tokens. Returns a new device proof. An existing password must be given; with none yet, only a web session may set one.
     pub async fn change_password(
         &self,
         actor: &Identity,
         current: Option<&str>,
         new: &str,
         keep_session: Option<&str>,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         actor.require_full_scope()?;
         account::validate_password(new)?;
         if let Some(hash) = self.store.password_hash(&actor.user).await? {
@@ -3586,10 +3604,12 @@ impl AccessService {
             Some(cookie) => {
                 self.store
                     .delete_other_sessions(&actor.user, &session::hash(cookie))
-                    .await
+                    .await?
             }
-            None => self.store.delete_sessions_of(&actor.user).await,
+            None => self.store.delete_sessions_of(&actor.user).await?,
         }
+        // The change revoked every proof; the device that made it gets a new one.
+        Ok(self.device_proof_for(&actor.user, &hash))
     }
 
     /// Creates a one-time invitation for `role`. The code is returned once and not stored.

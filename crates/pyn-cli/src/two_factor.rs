@@ -5,7 +5,7 @@ use pyn_proto as api;
 
 use crate::client::{Api, ApiError};
 use crate::credentials;
-use crate::transport::Method;
+use crate::transport::{Method, Reply};
 
 /// Codes asked for before giving up.
 const MAX_CODES: usize = 3;
@@ -47,6 +47,24 @@ fn sign_in_prompt(methods: Option<&[api::SecondFactorMethod]>) -> Result<&'stati
     }
 }
 
+/// The device proof a password change sets as a cookie; the CLI keeps only its value.
+pub fn keep_changed_proof(api: &Api, username: &str, reply: &Reply) {
+    if let Some(proof) = device_cookie(&reply.headers) {
+        credentials::remember_device_proof(&api.base, username, proof);
+    }
+}
+
+fn device_cookie(headers: &[(String, String)]) -> Option<&str> {
+    headers
+        .iter()
+        .filter(|(name, _)| name == "set-cookie")
+        .find_map(|(_, value)| {
+            let (name, rest) = value.split_once('=')?;
+            name.starts_with(api::DEVICE_COOKIE_PREFIX)
+                .then(|| rest.split(';').next().unwrap_or(rest))
+        })
+}
+
 /// Signs in, asking for the second-factor code when the account has one.
 pub fn login(api: &Api, username: &str, password: &str) -> Result<api::CreatedToken> {
     let mut code = None;
@@ -65,7 +83,7 @@ pub fn login(api: &Api, username: &str, password: &str) -> Result<api::CreatedTo
             Ok(reply) => {
                 let made: api::CreatedToken = reply.json()?;
                 if let Some(proof) = &made.device_proof {
-                    credentials::save_device_proof(&api.base, username, proof)?;
+                    credentials::remember_device_proof(&api.base, username, proof);
                 }
                 return Ok(made);
             }
@@ -111,6 +129,18 @@ pub fn fresh_check(api: &Api) -> Result<()> {
 mod tests {
     use super::*;
     use api::SecondFactorMethod::{Passkey, Recovery, Totp};
+
+    #[test]
+    fn the_device_proof_is_read_from_its_cookie_only() {
+        let header = |v: &str| ("set-cookie".to_string(), v.to_string());
+        let name = format!("{}0a1b", api::DEVICE_COOKIE_PREFIX);
+        let headers = [
+            header("pyn_session=s; Path=/"),
+            header(&format!("{name}=pynd1.1.2.3; Path=/; HttpOnly")),
+        ];
+        assert_eq!(device_cookie(&headers), Some("pynd1.1.2.3"));
+        assert_eq!(device_cookie(&headers[..1]), None);
+    }
 
     #[test]
     fn the_prompt_names_only_the_methods_the_account_has() {

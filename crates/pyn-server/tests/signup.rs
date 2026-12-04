@@ -840,4 +840,15 @@ async fn a_device_that_signed_in_is_outside_the_cap_on_unfamiliar_ones() {
         .headers_mut()
         .insert("origin", "https://pyn.example".parse().unwrap());
     assert_eq!(send(&s.app, with_cookie).await.status, StatusCode::OK);
+
+    let change = serde_json::json!({"current": PASSWORD, "new": "another long password"});
+    let changed = s
+        .app
+        .clone()
+        .oneshot(as_user("alice", "PUT", "/v1/me/password", Some(change)))
+        .await
+        .unwrap();
+    assert_eq!(changed.status(), StatusCode::NO_CONTENT);
+    let set = changed.headers()["set-cookie"].to_str().unwrap();
+    assert!(set.starts_with(api::DEVICE_COOKIE_PREFIX), "{set}");
 }

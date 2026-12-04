@@ -55,7 +55,10 @@ the external provider.
 A successful sign-in leaves a device proof that lasts 90 days and is renewed by every later one. The web keeps it in an
 HttpOnly cookie, one per account; `pyn login` receives it as `device_proof`, keeps it with its saved credentials (a
 sign-out keeps it) and sends it with the next sign-in. A proof belongs to one account name and stops working when the
-password changes, by the owner, an operator or host recovery, or when the account is renamed. A known device is outside
+password changes, by the owner, an operator or host recovery, or when the account is renamed. The device that changes
+its own password gets a new one: `PUT /v1/me/password` sets the cookie, which `pyn password` and the one-time password
+step of `pyn login` keep too. See [recovery](../../deployment/recovery.md#signing-in-during-a-password-guessing-attack)
+for an administrator locked out by an attack. A known device is outside
 the cap and the delay; the per-address limits still apply, and each proof has its own limit of five wrong passwords per
 15 minutes across addresses. Passkey and provider sign-ins are never capped.
 

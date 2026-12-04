@@ -192,9 +192,8 @@ pub(crate) async fn callback(
             let mut res = redirect(&format!("{web}{}", return_to.as_deref().unwrap_or("/")));
             res.headers_mut()
                 .append(SET_COOKIE, set_cookie(&cookie, max_age, secure));
-            // The sign-in has happened: a missing proof only leaves the browser unfamiliar.
-            if let Err(error) = remember_device(&s, secure, &session.user, &mut res).await {
-                tracing::warn!(%error, "could not issue a device proof");
+            if let Some(proof) = s.access.device_proof(&session.user).await {
+                remember_device(secure, &session.user, &proof, &mut res);
             }
             res
         }

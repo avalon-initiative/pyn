@@ -2361,8 +2361,17 @@ fn run(cli: Cli) -> Result<()> {
                 current: Some(current),
                 new,
             };
-            api.send_sensitive(api.request(Method::PUT, "/v1/me/password").json(&body))?;
+            // Only the saved sign-in names the account the proof belongs to.
+            let saved = credentials::load(&api.base)
+                .ok()
+                .flatten()
+                .filter(|e| api.token.as_ref() == Some(&e.token));
+            let reply =
+                api.send_sensitive(api.request(Method::PUT, "/v1/me/password").json(&body))?;
             println!("password changed");
+            if let Some(entry) = saved {
+                two_factor::keep_changed_proof(api, &entry.user, &reply);
+            }
             report_ended_sign_in(api)?;
         }
         Command::Accounts(Accounts::Account(cmd)) => {
@@ -5677,12 +5686,13 @@ fn replace_one_time_password(
         current: Some(current.to_string()),
         new: new.clone(),
     };
-    api.send(
+    let reply = api.send(
         api.request(Method::PUT, "/v1/me/password")
             .bearer_auth(token)
             .json(&body),
     )?;
     println!("password changed");
+    two_factor::keep_changed_proof(api, username, &reply);
     two_factor::login(api, username, &new)
 }
 

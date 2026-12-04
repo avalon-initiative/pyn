@@ -206,8 +206,11 @@ fn device_proof_in(dir: &Path, server: &str, user: &str) -> Result<Option<String
     Ok(users.and_then(|u| u.get(&user.to_lowercase())).cloned())
 }
 
-pub fn save_device_proof(server: &str, user: &str, proof: &str) -> Result<()> {
-    save_device_proof_in(&dir()?, server, user, proof)
+/// Keeps a proof; a failure is only warned about, since the sign-in or change it came with stands.
+pub fn remember_device_proof(server: &str, user: &str, proof: &str) {
+    if let Err(e) = dir().and_then(|dir| save_device_proof_in(&dir, server, user, proof)) {
+        eprintln!("warning: could not remember this device for {user}: {e:#}");
+    }
 }
 
 fn save_device_proof_in(dir: &Path, server: &str, user: &str, proof: &str) -> Result<()> {

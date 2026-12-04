@@ -40,6 +40,19 @@ identities are left as they are. Other accounts are not touched. When the admini
 Each recovery is written to the server audit log (`GET /v1/admin/audit`) as `admin_granted`, plus `account_enabled` when
 it lifted a disable, with the actor `@host-recovery`, and to the server log as a `host recovery` warning.
 
+#### Signing in during a password guessing attack
+
+Recovery sets a new password, which revokes every [device proof](../concepts/access/sign-in.md#known-devices) of the
+account, so the administrator's own devices count as unfamiliar. While someone is guessing at that name, they can find the
+shared cap used up and get `429 too_many_attempts` with the right password. Either:
+
+- Recover into a new account name, which the attacker is not guessing at, then manage the old account from it.
+- Or turn the cap off for one sign-in: set `PYN_RATE_SIGN_IN_UNFAMILIAR=0` in `.env` (or `/etc/pyn/pyn.env`), restart the
+  server (`docker compose up --detach --wait`), sign in from each device that should be known, then remove the setting and
+  restart. Those devices hold a proof and stay outside the cap. While it is off, guesses across addresses are only delayed.
+
+The per-address limits still apply; if the address is refused, wait 15 minutes or use another one.
+
 The server warns once at start when exactly one active administrator exists. Add a second one (`pyn admin grant <user>`) so a single lost account does
 not need this; the installer and `pyn setup` suggest it, and `GET /v1/admin/settings` reports `administrators.single` for a client to warn.
 

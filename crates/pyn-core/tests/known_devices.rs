@@ -6,8 +6,8 @@ use chrono::{Duration, TimeZone, Utc};
 use pyn_core::device_proof::DEVICE_PROOF_DAYS;
 use pyn_core::memory::MemoryAccessStore;
 use pyn_core::{
-    AccessConfig, AccessService, ManualClock, MemoryLimitEvents, PynError, RateLimits,
-    Registration, RegistrationMode, UserId,
+    AccessConfig, AccessService, AccessStore, Credential, Identity, ManualClock, MemoryLimitEvents,
+    Pause, PynError, RateLimits, Registration, RegistrationMode, UserId,
 };
 
 const PASSWORD: &str = "correct horse battery staple";
@@ -61,7 +61,7 @@ impl World {
 
     async fn proof(&self, user: &str) -> String {
         let user = UserId::new(user);
-        self.access.device_proof(&user).await.unwrap().unwrap()
+        self.access.device_proof(&user).await.unwrap()
     }
 
     /// Wrong passwords for `user`, each from its own address.
@@ -149,4 +149,77 @@ async fn a_known_device_has_its_own_limit_across_addresses() {
     assert!(refused(
         w.sign_in("alice", PASSWORD, 50, Some(&proof)).await
     ));
+}
+
+#[tokio::test]
+async fn a_password_change_returns_a_proof_for_the_new_password() {
+    let w = world(2).await;
+    let alice = Identity {
+        user: UserId::new("alice"),
+        credential: Credential::Session,
+    };
+    let new = "another long password";
+    let proof = w
+        .access
+        .change_password(&alice, Some(PASSWORD), new, None)
+        .await
+        .unwrap()
+        .unwrap();
+    w.guess("alice", 2).await;
+    w.sign_in("alice", new, 50, Some(&proof)).await.unwrap();
+}
+
+/// Gives alice bob's password while a delayed attempt waits.
+struct Reset(Arc<MemoryAccessStore>);
+
+#[async_trait::async_trait]
+impl Pause for Reset {
+    async fn pause(&self, _: std::time::Duration) {
+        let bob = self.0.password_hash(&UserId::new("bob")).await.unwrap();
+        self.0
+            .set_password_hash(&UserId::new("alice"), &bob.unwrap())
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_password_changed_during_the_delay_is_the_one_checked_and_proved() {
+    let store = Arc::new(MemoryAccessStore::new());
+    let access = AccessService::new(
+        store.clone(),
+        Arc::new(ManualClock::new(
+            Utc.with_ymd_and_hms(2030, 1, 1, 12, 0, 0).unwrap(),
+        )),
+        Arc::new(MemoryLimitEvents::new()),
+    )
+    .with_config(AccessConfig {
+        registration: RegistrationMode::Open,
+        require_email_verification: false,
+        ..AccessConfig::default()
+    })
+    .with_pause(Arc::new(Reset(store.clone())));
+    let new = "bob's long password";
+    for (name, password) in [("alice", PASSWORD), ("bob", new)] {
+        access
+            .register(Registration::new(name, password))
+            .await
+            .unwrap();
+    }
+    let sign_in = async |password: &str, n: u32| {
+        let client = format!("203.0.113.{n}");
+        access
+            .login_from("alice", password, None, Some(&client), None)
+            .await
+    };
+    for n in 0..5 {
+        assert!(sign_in("wrong password", n).await.is_err());
+    }
+    let old = sign_in(PASSWORD, 10).await;
+    assert!(matches!(old, Err(PynError::Unauthenticated(_))), "{old:?}");
+    let (_, _, proof) = sign_in(new, 11).await.unwrap();
+    let again = access
+        .login_from("alice", new, None, None, proof.as_deref())
+        .await;
+    assert!(again.is_ok());
 }
