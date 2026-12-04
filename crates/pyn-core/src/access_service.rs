@@ -576,6 +576,12 @@ pub trait AccessStore: Send + Sync {
 
     async fn removal_attempted(&self, removal: &Removal, now: DateTime<Utc>) -> Result<()>;
 
+    /// When the entry was last queued; `None` when there is none.
+    async fn removal_queued_at(&self, removal: &Removal) -> Result<Option<DateTime<Utc>>>;
+
+    /// The avatar the account or organization with this id shows, read in one step so a rename cannot hide it.
+    async fn account_avatar(&self, id: &AccountId) -> Result<Option<pyn_object::ObjectId>>;
+
     /// Drops the entry unless it was queued again since `queued_at`.
     async fn finish_removal(&self, removal: &Removal, queued_at: DateTime<Utc>) -> Result<()>;
 

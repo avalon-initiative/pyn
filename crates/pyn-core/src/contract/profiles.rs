@@ -106,8 +106,33 @@ pub async fn removals_queue_once_rotate_and_finish_only_as_queued(store: Access)
     store.finish_removal(&two, at(2)).await.unwrap();
     let left = queued(store.pending_removals(1000).await.unwrap());
     assert_eq!(left, [(one.clone(), at(4))]);
+    assert_eq!(store.removal_queued_at(&one).await.unwrap(), Some(at(4)));
+    assert_eq!(store.removal_queued_at(&two).await.unwrap(), None);
     store.finish_removal(&one, at(4)).await.unwrap();
     assert!(queued(store.pending_removals(1000).await.unwrap()).is_empty());
+}
+
+pub async fn an_accounts_avatar_is_read_by_its_id(store: Access) {
+    let (acme, alice) = (user("acme"), user("alice"));
+    store.create_user(&alice, at(0)).await.unwrap();
+    assert!(store.create_org(&acme, &alice, at(1)).await.unwrap());
+    let alice_id = store.account(&alice).await.unwrap().unwrap().id;
+    let acme_id = store.account(&acme).await.unwrap().unwrap().id;
+    assert_eq!(store.account_avatar(&alice_id).await.unwrap(), None);
+    store
+        .set_avatar(&alice, Some(&avatar(1)), at(2))
+        .await
+        .unwrap();
+    store
+        .set_org_avatar(&acme, Some(&avatar(2)), at(2))
+        .await
+        .unwrap();
+    let shown = store.account_avatar(&alice_id).await.unwrap();
+    assert_eq!(shown, Some(avatar(1).content));
+    let shown = store.account_avatar(&acme_id).await.unwrap();
+    assert_eq!(shown, Some(avatar(2).content));
+    let nobody = crate::AccountId::new("nobody");
+    assert_eq!(store.account_avatar(&nobody).await.unwrap(), None);
 }
 
 pub async fn profiles_store_text_fields_and_an_avatar_apart(store: Access) {

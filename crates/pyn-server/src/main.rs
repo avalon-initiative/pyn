@@ -644,11 +644,9 @@ async fn main() -> anyhow::Result<()> {
         Duration::from_secs(5),
         drain.clone(),
     ));
-    tasks.push(pyn_server::removal_sweep::spawn(
-        repos.clone(),
-        Duration::from_secs(600),
-        drain.clone(),
-    ));
+    // Not among `tasks`: aborting it could cut an avatar's removal from its write-back.
+    let removals =
+        pyn_server::removal_sweep::spawn(repos.clone(), Duration::from_secs(600), drain.clone());
     tasks.push(pyn_server::tus_sweep::spawn(
         repos.clone(),
         Duration::from_secs(600),
@@ -694,6 +692,13 @@ async fn main() -> anyhow::Result<()> {
     })
     .into_future();
     let outcome = shutdown::run(server, &drain, delay, grace, signals).await?;
+    drain.start();
+    if tokio::time::timeout(pyn_server::removal_sweep::FINISH_WAIT, removals)
+        .await
+        .is_err()
+    {
+        tracing::warn!("an object removal was still running at exit");
+    }
     for task in &tasks {
         task.abort();
     }

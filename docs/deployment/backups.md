@@ -233,7 +233,7 @@ pyn-server restore-objects (--from-dir PATH | --from-backup-s3) [--into-non-empt
 pyn-server check-objects [--jobs N]
 pyn-server prune-backup-objects (--in-dir PATH | --in-backup-s3) --oldest-dump STAMP
 pyn-server prune-deleted-objects
-pyn-server prune-orphaned-objects [--in-dir PATH | --in-backup-s3] [--yes]
+pyn-server prune-orphaned-objects [--in-dir PATH | --in-backup-s3] [--yes [--remove-most]]
 ```
 
 - The live store is the one the server uses: the bucket of `PYN_S3_*`, or `PYN_DATA_DIR`. The copy is a directory or the
@@ -314,7 +314,8 @@ What deletion removes from the live store, and what it leaves:
 
 The server records the removal of a deleted repository's or owner's content, and of replaced avatars, and tries every ten
 minutes until the store accepts it, logging `object removals are still pending` while one is refused. A deleted repository, account or
-organization is cleared a second time at least an hour later, for an upload that was still arriving when it was deleted.
+organization is cleared a second time at least an hour later. That catches uploads that stored their content before the
+second pass; one still storing after it, and not rolled back, leaves content until `prune-orphaned-objects` removes it.
 
 Nothing else keeps a readable copy:
 
@@ -346,6 +347,10 @@ Read the list before adding `--yes`; the removal cannot be undone.
 - `PYN_DATABASE_URL` must be the database this store belongs to. The command refuses when the store holds nothing that
   database knows, but cannot tell a recent copy of the database from the current one: after restoring an older dump,
   repositories created since look orphaned.
+- **Do not run it with `--yes` after restoring an older dump while newer dumps are kept**: the database then lacks
+  repositories and accounts those dumps name, and their content would be removed.
+- It prints how many prefixes the database knows and how many it does not. One known prefix is enough to get a list, so
+  compare the two. When more would be removed than kept, `--yes` also needs `--remove-most`.
 - Run it while no backup is running.
 - On a backup copy it lists only deletions that have no record (recorded ones are pruned by date, above) and keeps
   replaced avatars. A dump taken before such a deletion may still name the content, so wait until every dump from before

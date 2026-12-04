@@ -3137,6 +3137,24 @@ impl AccessStore for MemoryAccessStore {
         Ok(())
     }
 
+    async fn removal_queued_at(&self, removal: &Removal) -> Result<Option<DateTime<Utc>>> {
+        let st = self.state.locked();
+        let found = st.removals.iter().find(|(q, _)| q.removal == *removal);
+        Ok(found.map(|(q, _)| q.queued_at))
+    }
+
+    async fn account_avatar(&self, id: &crate::AccountId) -> Result<Option<ObjectId>> {
+        let st = self.state.locked();
+        let Some((user, account)) = st.accounts.iter().find(|(_, a)| a.id == *id) else {
+            return Ok(None);
+        };
+        let avatar = match account.kind {
+            AccountKind::Org => st.org_profiles.get(user).and_then(|p| p.avatar.as_ref()),
+            AccountKind::User => st.profiles.get(user).and_then(|p| p.avatar.as_ref()),
+        };
+        Ok(avatar.map(|a| a.content))
+    }
+
     async fn finish_removal(&self, removal: &Removal, queued_at: DateTime<Utc>) -> Result<()> {
         self.state
             .locked()

@@ -1289,6 +1289,37 @@ impl AccessStore for PgMetadataStore {
         Ok(())
     }
 
+    async fn removal_queued_at(&self, removal: &Removal) -> Result<Option<DateTime<Utc>>> {
+        let (kind, owner, repo) = removal_key(removal);
+        sqlx::query_scalar(
+            "SELECT queued_at FROM pending_removals
+             WHERE kind = $1 AND owner_id = $2 AND repo_id = $3",
+        )
+        .bind(kind)
+        .bind(owner)
+        .bind(repo)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)
+    }
+
+    async fn account_avatar(&self, id: &pyn_core::AccountId) -> Result<Option<pyn_core::ObjectId>> {
+        let hex: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT CASE WHEN u.kind = 'org' THEN o.avatar_content ELSE p.avatar_content END
+               FROM users u
+               LEFT JOIN account_profiles p ON p.user_id = u.id
+               LEFT JOIN org_profiles o ON o.org_id = u.id
+              WHERE u.account_id = $1",
+        )
+        .bind(id.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)?;
+        hex.flatten()
+            .map(|hex| crate::object_id(&hex, "an avatar"))
+            .transpose()
+    }
+
     async fn finish_removal(&self, removal: &Removal, queued_at: DateTime<Utc>) -> Result<()> {
         let (kind, owner, repo) = removal_key(removal);
         sqlx::query(

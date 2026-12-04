@@ -602,6 +602,8 @@ pub struct OrphanArgs {
     /// The backup copy to look in; the live store when `None`.
     pub copy: Option<Copy>,
     pub remove: bool,
+    /// Confirms a removal of more prefixes than would be left.
+    pub remove_most: bool,
 }
 
 impl OrphanArgs {
@@ -619,6 +621,7 @@ impl OrphanArgs {
                 }
                 "--in-backup-s3" => out.copy = Some(Copy::Bucket),
                 "--yes" => out.remove = true,
+                "--remove-most" => out.remove_most = true,
                 other => anyhow::bail!("unknown option {other}\n{USAGE}"),
             }
         }
@@ -671,6 +674,8 @@ pub struct Known {
 /// What no row of the database accounts for.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Orphans {
+    /// Repository and avatar prefixes in the store that the database accounts for.
+    pub matched: usize,
     /// Prefixes of repositories and owners that do not exist.
     pub prefixes: BTreeSet<Space>,
     /// Avatars an existing owner no longer shows.
@@ -678,6 +683,11 @@ pub struct Orphans {
 }
 
 impl Orphans {
+    /// Whether more prefixes would go than stay, as with a wrong or outdated database.
+    pub fn takes_most(&self) -> bool {
+        self.prefixes.len() > self.matched
+    }
+
     pub fn lines(&self) -> Vec<String> {
         let avatars = (self.avatars.iter())
             .map(|(owner, id)| format!("{}{id}", Space::Avatars(owner.clone()).root()));
@@ -698,17 +708,19 @@ pub fn orphans(
     replaced: bool,
 ) -> anyhow::Result<Orphans> {
     let mut out = Orphans::default();
-    let mut matched = false;
+    let mut owners = HashSet::new();
     for scope in &held.repos {
         if known.repos.contains(&scope.repo) {
-            matched = true;
+            out.matched += 1;
         } else if !recorded.repos.contains(&scope.repo) {
             out.prefixes.insert(Space::repo(scope, Area::Content));
         }
     }
     for (owner, id) in &held.avatars {
         if known.accounts.contains(owner) {
-            matched = true;
+            if owners.insert(owner) {
+                out.matched += 1;
+            }
             if replaced && !known.avatars.contains(&(owner.clone(), *id)) {
                 out.avatars.insert((owner.clone(), *id));
             }
@@ -717,7 +729,7 @@ pub fn orphans(
         }
     }
     anyhow::ensure!(
-        matched || out.prefixes.is_empty(),
+        out.matched > 0 || out.prefixes.is_empty(),
         "nothing in the store belongs to anything in the database; check that PYN_DATABASE_URL is the database of this store. Nothing was removed"
     );
     Ok(out)
@@ -737,7 +749,7 @@ pub async fn remove_orphans(
     }
     for (owner, id) in &orphans.avatars {
         let avatars = store.store(&Space::Avatars(owner.clone()));
-        pyn_core::remove_unreferenced_avatar(access, avatars.as_ref(), owner, id)
+        pyn_core::remove_unreferenced_avatar(access, avatars.as_ref(), owner, id, None)
             .await
             .map_err(|e| anyhow::anyhow!("removing avatar {id} of {owner}: {e}"))?;
     }
@@ -770,6 +782,14 @@ pub async fn prune_orphans(args: OrphanArgs) -> anyhow::Result<()> {
     for line in &lines {
         println!("{line}");
     }
+    println!(
+        "prefixes: {} the database knows, {} it does not",
+        found.matched,
+        found.prefixes.len()
+    );
+    eprintln!(
+        "after restoring an older database, content that newer dumps name looks orphaned: remove nothing while newer dumps are kept"
+    );
     if !args.remove {
         println!(
             "found: {} in the {name}; nothing removed, --yes removes them",
@@ -777,6 +797,10 @@ pub async fn prune_orphans(args: OrphanArgs) -> anyhow::Result<()> {
         );
         return Ok(());
     }
+    anyhow::ensure!(
+        args.remove_most || !found.takes_most(),
+        "most of the {name} would be removed; check that PYN_DATABASE_URL is the current database of this store, then add --remove-most. Nothing was removed"
+    );
     remove_orphans(store.as_ref(), &meta, &found).await?;
     println!("pruned: {}", lines.len());
     Ok(())
@@ -1166,13 +1190,20 @@ mod tests {
         assert_eq!(found.prefixes, [space("u1", "gone"), avatars("u2")].into());
         assert_eq!(found.avatars, [(AccountId::new("u1"), ids[3].1)].into());
         assert_eq!(found.lines().len(), 3);
+        assert_eq!((found.matched, found.takes_most()), (2, false));
+        let mostly = Known {
+            repos: [RepoId::new("kept")].into(),
+            ..Known::default()
+        };
+        let most = orphans(&held, &mostly, &Deleted::default(), true).unwrap();
+        assert_eq!((most.matched, most.takes_most()), (1, true));
 
         let recorded = Deleted {
             repos: [RepoId::new("gone")].into(),
             accounts: [AccountId::new("u2")].into(),
         };
         let copy = orphans(&held, &known, &recorded, false).unwrap();
-        assert_eq!(copy, Orphans::default());
+        assert!(copy.lines().is_empty());
         let err = orphans(&held, &Known::default(), &Deleted::default(), true).unwrap_err();
         assert!(err.to_string().contains("Nothing was removed"), "{err}");
 

@@ -159,11 +159,22 @@ impl Repositories {
     /// Retries the queued object removals; nothing belonging to a repository or account that exists is removed,
     /// except avatars its profile has not shown for the grace period.
     pub async fn sweep_removals(&self) -> Result<RemovalSweep> {
+        self.sweep_removals_until(&|| false).await
+    }
+
+    /// `sweep_removals` that ends between two steps once `stop` says so, never inside one.
+    pub async fn sweep_removals_until(
+        &self,
+        stop: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<RemovalSweep> {
         let mut sweep = RemovalSweep::default();
         let store = self.access.store_handle();
         for queued in store.pending_removals(REMOVAL_BATCH).await? {
+            if stop() {
+                break;
+            }
             let now = self.clock.now();
-            match self.run_removal(&queued, now).await {
+            match self.run_removal(&queued, now, stop).await {
                 Ok(true) => {
                     store
                         .finish_removal(&queued.removal, queued.queued_at)
@@ -182,7 +193,12 @@ impl Repositories {
     }
 
     /// Whether the entry is finished with.
-    async fn run_removal(&self, queued: &QueuedRemoval, now: DateTime<Utc>) -> Result<bool> {
+    async fn run_removal(
+        &self,
+        queued: &QueuedRemoval,
+        now: DateTime<Utc>,
+        stop: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<bool> {
         let age = now - queued.queued_at;
         let settled = age >= Duration::hours(REMOVAL_SETTLE_HOURS);
         let access = self.access.store_handle();
@@ -209,7 +225,15 @@ impl Repositories {
                 loop {
                     let page = store.list_keys(after.as_deref(), REMOVAL_BATCH).await?;
                     for key in page.keys {
-                        remove_unreferenced_avatar(access, store.as_ref(), owner, &key.id).await?;
+                        // The batch may be stale: a newer change restarts the grace period.
+                        if stop()
+                            || access.removal_queued_at(&queued.removal).await?
+                                != Some(queued.queued_at)
+                        {
+                            return Ok(false);
+                        }
+                        let (store, id) = (store.as_ref(), &key.id);
+                        remove_unreferenced_avatar(access, store, owner, id, Some(queued)).await?;
                     }
                     match page.next {
                         Some(next) => after = Some(next),

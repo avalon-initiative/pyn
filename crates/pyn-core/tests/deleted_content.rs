@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use async_trait::async_trait;
 use chrono::{Duration, TimeZone, Utc};
@@ -414,11 +414,13 @@ async fn replaced_and_removed_avatars_are_collected_after_the_grace_period() {
     assert_eq!(w.pending().await, 0);
 }
 
-/// An avatar store in which the profile takes the image up again while it is being removed.
+/// An avatar store in which the profile takes the image up again while it is being removed, and whose first
+/// `failing` writes fail.
 struct TakenBack {
     inner: Arc<dyn ObjectStore>,
     access: Arc<MemoryAccessStore>,
     avatar: pyn_core::Avatar,
+    failing: AtomicU32,
 }
 
 #[async_trait]
@@ -429,6 +431,12 @@ impl ObjectStore for TakenBack {
         keying: Keying,
         max: Option<u64>,
     ) -> Result<ObjectId> {
+        let failed = self
+            .failing
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+        if failed.is_ok() {
+            return Err(PynError::Storage("write refused".into()));
+        }
         self.inner.put_stream(reader, keying, max).await
     }
     async fn read(&self, id: &ObjectId, range: Option<Range<u64>>) -> Result<Option<ObjectRead>> {
@@ -449,7 +457,7 @@ impl ObjectStore for TakenBack {
 }
 
 #[tokio::test]
-async fn an_avatar_taken_up_again_during_its_removal_is_written_back() {
+async fn an_avatar_taken_up_again_during_its_removal_is_written_back_despite_failed_writes() {
     let w = world();
     let alice = w.user("alice").await;
     let owner = w.access.account_id(&alice.user).await.unwrap();
@@ -461,11 +469,39 @@ async fn an_avatar_taken_up_again_during_its_removal_is_written_back() {
         inner: inner.clone(),
         access: w.store.clone(),
         avatar: avatar.clone(),
+        failing: AtomicU32::new(2),
     };
-    let gone =
-        pyn_core::remove_unreferenced_avatar(w.store.as_ref(), &store, &owner, &avatar.content)
-            .await
-            .unwrap();
+    let access = w.store.as_ref();
+    let gone = pyn_core::remove_unreferenced_avatar(access, &store, &owner, &avatar.content, None)
+        .await
+        .unwrap();
     assert!(!gone);
     assert!(inner.exists(&avatar.content).await.unwrap());
+}
+
+#[tokio::test]
+async fn an_entry_queued_again_since_the_batch_was_read_collects_nothing() {
+    let w = world();
+    let alice = w.user("alice").await;
+    let owner = w.access.account_id(&alice.user).await.unwrap();
+    w.profiles().set_avatar(&alice, png(1)).await.unwrap();
+    w.profiles().set_avatar(&alice, png(2)).await.unwrap();
+    let stale = w.store.pending_removals(10).await.unwrap().remove(0);
+    w.clock.advance(Duration::hours(25));
+    w.profiles().remove_avatar(&alice).await.unwrap();
+    let store = w.backend.store(&Space::Avatars(owner.clone()));
+    for key in store.list_keys(None, 10).await.unwrap().keys {
+        let access = w.store.as_ref();
+        let gone = pyn_core::remove_unreferenced_avatar(
+            access,
+            store.as_ref(),
+            &owner,
+            &key.id,
+            Some(&stale),
+        )
+        .await
+        .unwrap();
+        assert!(!gone);
+    }
+    assert_eq!(w.count(&Space::Avatars(owner)).await, 2);
 }

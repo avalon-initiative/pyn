@@ -3,7 +3,7 @@
 use chrono::{DateTime, Utc};
 use pyn_object::ObjectId;
 
-use crate::access::{AccountKind, AccountRecord};
+use crate::access::AccountRecord;
 use crate::access_service::AccessStore;
 use crate::error::Result;
 use crate::object::ObjectStore;
@@ -41,30 +41,34 @@ pub struct RemovalSweep {
     pub failed: usize,
 }
 
-/// The avatar the account or organization `owner` shows now; `None` also when there is no such account.
-async fn referenced_avatar(
+/// Attempts at writing back an avatar that turned out to be wanted.
+const RESTORE_ATTEMPTS: u32 = 5;
+
+/// Whether `id` may go: the owner does not show it, and `queued` (if given) was not queued again.
+async fn removable(
     access: &dyn AccessStore,
     owner: &AccountId,
-) -> Result<Option<ObjectId>> {
-    let Some(account) = access.account_by_id(owner).await? else {
-        return Ok(None);
-    };
-    let avatar = match account.kind {
-        AccountKind::Org => access.org_profile(&account.user).await?.avatar,
-        AccountKind::User => access.profile(&account.user).await?.avatar,
-    };
-    Ok(avatar.map(|a| a.content))
+    id: &ObjectId,
+    queued: Option<&QueuedRemoval>,
+) -> Result<bool> {
+    if let Some(queued) = queued
+        && access.removal_queued_at(&queued.removal).await? != Some(queued.queued_at)
+    {
+        return Ok(false);
+    }
+    Ok(access.account_avatar(owner).await? != Some(*id))
 }
 
-/// Removes `id` from `owner`'s avatar store unless their profile shows it; an upload of the same bytes that records
-/// during the removal gets them written back. Returns whether it is gone.
+/// Removes `id` from `owner`'s avatar store if `removable`, and writes it back if that changed meanwhile. Returns
+/// whether it is gone.
 pub async fn remove_unreferenced_avatar(
     access: &dyn AccessStore,
     store: &dyn ObjectStore,
     owner: &AccountId,
     id: &ObjectId,
+    queued: Option<&QueuedRemoval>,
 ) -> Result<bool> {
-    if referenced_avatar(access, owner).await? == Some(*id) {
+    if !removable(access, owner, id, queued).await? {
         return Ok(false);
     }
     let Some(mut read) = store.read(id, None).await? else {
@@ -74,13 +78,37 @@ pub async fn remove_unreferenced_avatar(
     tokio::io::AsyncReadExt::read_to_end(&mut read.reader, &mut bytes)
         .await
         .map_err(|e| crate::PynError::Storage(e.to_string()))?;
-    store.delete(id).await?;
+    // A failed delete may still have removed it, so the re-check runs either way.
+    let deleted = store.delete(id).await;
     // A failed re-check restores too: keeping is the safe side.
-    if !matches!(referenced_avatar(access, owner).await, Ok(now) if now != Some(*id)) {
-        store.put_chunk(bytes).await?;
-        return Ok(false);
+    if matches!(removable(access, owner, id, queued).await, Ok(true)) {
+        deleted?;
+        return Ok(true);
     }
-    Ok(true)
+    restore_avatar(store, owner, id, bytes).await?;
+    Ok(false)
+}
+
+async fn restore_avatar(
+    store: &dyn ObjectStore,
+    owner: &AccountId,
+    id: &ObjectId,
+    bytes: Vec<u8>,
+) -> Result<()> {
+    let mut attempt = 1;
+    loop {
+        match store.put_chunk(bytes.clone()).await {
+            Ok(_) => return Ok(()),
+            Err(error) if attempt < RESTORE_ATTEMPTS => {
+                tracing::warn!(%owner, %id, %error, "writing an avatar back failed; trying again");
+                attempt += 1;
+            }
+            Err(error) => {
+                tracing::error!(%owner, %id, %error, "an avatar in use may be lost: it could not be written back");
+                return Err(error);
+            }
+        }
+    }
 }
 
 /// A deletion scheduled for an account: it stays disabled until `purge_at`, then is purged.
