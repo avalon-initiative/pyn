@@ -4387,6 +4387,7 @@ fn access_session(id: &str, account: &AccountId, started: i64) -> crate::AccessS
     crate::AccessSessionRecord {
         id: TokenId(id.to_string()),
         secret_hash: "00".repeat(32),
+        admin_session: "11".repeat(32),
         admin_id: AccountId::new("u-root"),
         admin: user("root"),
         account_id: account.clone(),
@@ -4453,6 +4454,14 @@ pub async fn access_sessions_round_trip_list_newest_first_and_end_once(store: Ac
             .unwrap(),
         "ending twice changes nothing"
     );
+    let open: Vec<_> = store
+        .open_access_sessions()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|s| (s.id.0, s.admin_session))
+        .collect();
+    assert_eq!(open, [("bbbbbbbbbbbb".to_string(), "11".repeat(32))]);
     let got = store.get_access_session(&id).await.unwrap().unwrap();
     assert_eq!(
         (got.ended_at, got.end),

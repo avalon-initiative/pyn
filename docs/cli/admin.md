@@ -29,7 +29,6 @@ pyn admin [OPTIONS] <COMMAND>
 - [`pyn admin user enable`](#pyn-admin-user-enable)
 - [`pyn admin user delete`](#pyn-admin-user-delete)
 - [`pyn admin access-session`](#pyn-admin-access-session)
-- [`pyn admin access-session start`](#pyn-admin-access-session-start)
 - [`pyn admin access-session end`](#pyn-admin-access-session-end)
 - [`pyn admin access-session list`](#pyn-admin-access-session-list)
 - [`pyn admin grant`](#pyn-admin-grant)
@@ -198,32 +197,13 @@ pyn admin user delete [OPTIONS] --reason <REASON> <USER>
 
 ## pyn admin access-session
 
-Act as an account for at most an hour, for a stated reason; the account is told and it is audited.
+List and end administrator access sessions; they start in the web app only.
 
 ### Usage
 
 ```text
 pyn admin access-session [OPTIONS] <COMMAND>
 ```
-
-## pyn admin access-session start
-
-Start a session as an account. The secret is printed once and works as a bearer token (`PYN_TOKEN`); the session ends by itself after an hour and the account is told.
-
-### Usage
-
-```text
-pyn admin access-session start [OPTIONS] --reason <REASON> <USER>
-```
-
-### Arguments
-
-- `<USER>`
-
-### Options
-
-- `--reason <REASON>`: One of abuse_report, security_incident, support_request, legal_request, other.
-- `--notes <NOTES>`: Required for `other`; the account sees them.
 
 ## pyn admin access-session end
 

@@ -7,7 +7,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use pyn_core::device_proof::DEVICE_PROOF_DAYS;
-use pyn_core::{PynError, SessionRecord, UserId, account};
+use pyn_core::{PynError, SessionRecord, UserId, account, session_credential};
 use pyn_proto as api;
 use sha2::{Digest, Sha256};
 
@@ -18,6 +18,29 @@ use crate::{ApiResult, AppState};
 
 pub(crate) fn session_cookie(headers: &HeaderMap) -> Option<&str> {
     cookie_value(headers, api::SESSION_COOKIE)
+}
+
+pub(crate) fn access_cookie(headers: &HeaderMap) -> Option<&str> {
+    cookie_value(headers, api::ACCESS_SESSION_COOKIE)
+}
+
+pub(crate) fn set_access_cookie(value: &str, max_age_secs: i64, secure: bool) -> HeaderValue {
+    cookie(api::ACCESS_SESSION_COOKIE, value, max_age_secs, secure)
+}
+
+/// A new sign-in or a sign-out ends the access session the browser holds, then drops its cookie.
+pub(crate) async fn drop_access_session(
+    s: &AppState,
+    headers: &HeaderMap,
+    secure: bool,
+    res: &mut Response,
+) -> pyn_core::Result<()> {
+    if let Some(raw) = access_cookie(headers) {
+        s.access.leave_access_session(raw).await?;
+        res.headers_mut()
+            .append(SET_COOKIE, set_access_cookie("", 0, secure));
+    }
+    Ok(())
 }
 
 pub(crate) fn cookie_value<'a>(headers: &'a HeaderMap, wanted: &str) -> Option<&'a str> {
@@ -107,8 +130,8 @@ fn origin_permitted(s: &AppState, source: &Source) -> bool {
             .any(|o| crate::origin::normalize(o, false).as_deref() == Some(origin))
 }
 
-/// Rejects a cookie-authenticated write, and any sign-in, from a foreign origin; then requires the session's CSRF token.
-/// A write by bearer token or the dev header is not browser-ambient and skips both checks.
+/// Rejects a cookie-authenticated write, and any sign-in, from a foreign origin; then requires the CSRF token of
+/// the access session if its cookie is held, else of the web session. A write by bearer token or the dev header is not browser-ambient and skips both checks.
 pub(crate) async fn csrf_guard(State(s): State<AppState>, req: Request, next: Next) -> Response {
     let headers = req.headers();
     let safe = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
@@ -117,9 +140,25 @@ pub(crate) async fn csrf_guard(State(s): State<AppState>, req: Request, next: Ne
             req.uri().path(),
             "/v1/session" | "/v1/session/passkey/begin" | "/v1/session/passkey/finish"
         );
-    if safe || crate::caller::uses_non_cookie_credential(&s, headers) {
+    if crate::caller::uses_non_cookie_credential(&s, headers) {
         return next.run(req).await;
     }
+    let given = headers.get(api::CSRF_HEADER).and_then(|v| v.to_str().ok());
+    let acting = access_cookie(headers).map(session_credential::csrf_token);
+    // A page showing an account must never be answered as anyone else, reads included.
+    let from_access_page = given.is_some_and(|g| g.starts_with(session_credential::CSRF_PREFIX));
+    let held = given
+        .zip(acting.as_deref())
+        .is_some_and(|(g, a)| same(g, a));
+    if !sign_in && from_access_page && !held {
+        return crate::ApiError::from(PynError::AccessSessionEnded).into_response();
+    }
+    if safe {
+        return next.run(req).await;
+    }
+    // Leaving and signing out only give access up, so the web session's own token also does for them.
+    let giving_up = req.method() == Method::DELETE
+        && matches!(req.uri().path(), "/v1/session" | "/v1/session/access");
     let cookie = session_cookie(headers);
     if sign_in || cookie.is_some() {
         let source = origin::source(headers);
@@ -133,9 +172,13 @@ pub(crate) async fn csrf_guard(State(s): State<AppState>, req: Request, next: Ne
         return next.run(req).await;
     }
     if let Some(cookie) = cookie {
-        let given = headers.get(api::CSRF_HEADER).and_then(|v| v.to_str().ok());
+        let own = |token: &str| given.is_some_and(|g| same(g, token));
+        let passes = |web: &SessionRecord| match &acting {
+            Some(_) => held || (giving_up && own(&web.csrf_token)),
+            None => own(&web.csrf_token),
+        };
         match s.access.find_session(cookie).await {
-            Ok(Some(session)) if !given.is_some_and(|g| same(g, &session.csrf_token)) => {
+            Ok(Some(session)) if !passes(&session) => {
                 return crate::ApiError::from(PynError::CsrfFailed).into_response();
             }
             Err(e) => return crate::ApiError::from(e).into_response(),
@@ -170,7 +213,7 @@ pub(crate) async fn sign_in(
         )
         .await?;
     let change = s.access.password_change_required(&record.user).await?;
-    let mut res = session_response_with(&s, &headers, via_proxy, &record, &cookie, change);
+    let mut res = session_response_with(&s, &headers, via_proxy, &record, &cookie, change).await?;
     if let Some(proof) = proof {
         let secure = is_https(&s, &headers, via_proxy);
         remember_device(secure, &record.user, &proof, &mut res);
@@ -179,31 +222,31 @@ pub(crate) async fn sign_in(
 }
 
 /// The session's info with its cookie set.
-pub(crate) fn session_response(
+pub(crate) async fn session_response(
     s: &AppState,
     headers: &HeaderMap,
     via_proxy: bool,
     record: &SessionRecord,
     cookie: &str,
-) -> Response {
-    session_response_with(s, headers, via_proxy, record, cookie, false)
+) -> ApiResult<Response> {
+    session_response_with(s, headers, via_proxy, record, cookie, false).await
 }
 
-fn session_response_with(
+async fn session_response_with(
     s: &AppState,
     headers: &HeaderMap,
     via_proxy: bool,
     record: &SessionRecord,
     cookie: &str,
     password_change_required: bool,
-) -> Response {
+) -> ApiResult<Response> {
     let max_age = (record.expires_at - record.created_at).num_seconds();
     let mut res = Json(info(record, password_change_required)).into_response();
-    res.headers_mut().insert(
-        SET_COOKIE,
-        set_cookie(cookie, max_age, is_https(s, headers, via_proxy)),
-    );
-    res
+    let secure = is_https(s, headers, via_proxy);
+    res.headers_mut()
+        .insert(SET_COOKIE, set_cookie(cookie, max_age, secure));
+    drop_access_session(s, headers, secure, &mut res).await?;
+    Ok(res)
 }
 
 #[utoipa::path(get, path = "/v1/session", responses(
@@ -231,10 +274,10 @@ pub(crate) async fn sign_out(
         s.access.end_session(cookie).await?;
     }
     let mut res = StatusCode::NO_CONTENT.into_response();
-    res.headers_mut().insert(
-        SET_COOKIE,
-        set_cookie("", 0, is_https(&s, &headers, via_proxy)),
-    );
+    let secure = is_https(&s, &headers, via_proxy);
+    res.headers_mut()
+        .insert(SET_COOKIE, set_cookie("", 0, secure));
+    drop_access_session(&s, &headers, secure, &mut res).await?;
     Ok(res)
 }
 

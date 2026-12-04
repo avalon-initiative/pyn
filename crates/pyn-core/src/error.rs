@@ -306,6 +306,10 @@ pub enum PynError {
     ServiceCredentialNotAllowed,
     #[error("an access session cannot do that")]
     AccessSessionNotAllowed,
+    #[error("this access session is over; leave it to return to your own session")]
+    AccessSessionEnded,
+    #[error("this needs a web session: start it from the web app")]
+    WebSessionRequired,
     #[error("no access session {0}")]
     AccessSessionNotFound(String),
     #[error("no service credential {0}")]
@@ -634,6 +638,8 @@ impl PynError {
             Self::ServiceCredentialNotAllowed => "service_credential_not_allowed",
             Self::ServiceCredentialNotFound(_) => "service_credential_not_found",
             Self::AccessSessionNotAllowed => "access_session_not_allowed",
+            Self::AccessSessionEnded => "access_session_ended",
+            Self::WebSessionRequired => "web_session_required",
             Self::AccessSessionNotFound(_) => "access_session_not_found",
             Self::ServiceCredentialExists(_) => "service_credential_exists",
             Self::WebhookNotFound(_) => "webhook_not_found",
