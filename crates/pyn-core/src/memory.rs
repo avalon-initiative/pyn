@@ -38,7 +38,9 @@ use crate::limits::{
     top_folder,
 };
 use crate::merge::{MergeWrite, MergeWritten};
-use crate::oidc::{ExternalCreate, ExternalIdentity, IdentityUnlink, NewExternalAccount, OidcFlow};
+use crate::oidc::{
+    ExternalCreate, ExternalIdentity, IdentityLink, IdentityUnlink, NewExternalAccount, OidcFlow,
+};
 use crate::org_settings::OrgSettings;
 use crate::preferences::{Preferences, PreferencesUpdate};
 use crate::profile::{
@@ -4577,17 +4579,38 @@ impl AccessStore for MemoryAccessStore {
             .cloned())
     }
 
-    async fn link_external_identity(&self, identity: ExternalIdentity) -> Result<bool> {
+    async fn link_external_identity(
+        &self,
+        identity: ExternalIdentity,
+        started_by: Option<&str>,
+    ) -> Result<IdentityLink> {
         let mut st = self.state.locked();
+        let (user, now) = (&identity.user, identity.created_at);
+        let live = match started_by.map(|k| k.split_once(':')) {
+            None => true,
+            Some(Some(("session", id_hash))) => st
+                .sessions
+                .get(id_hash)
+                .is_some_and(|s| &s.user == user && s.is_live(now)),
+            Some(Some(("token", id))) => st.tokens.get(&TokenId(id.to_string())).is_some_and(|t| {
+                &t.user == user
+                    && t.revoked_at.is_none()
+                    && t.expires_at.is_none_or(|end| end > now)
+            }),
+            Some(_) => false,
+        };
+        if !live {
+            return Ok(IdentityLink::CredentialEnded);
+        }
         if st
             .identities
             .iter()
             .any(|i| i.issuer == identity.issuer && i.subject == identity.subject)
         {
-            return Ok(false);
+            return Ok(IdentityLink::Taken);
         }
         st.identities.push(identity);
-        Ok(true)
+        Ok(IdentityLink::Linked)
     }
 
     async fn list_external_identities(&self, user: &UserId) -> Result<Vec<ExternalIdentity>> {

@@ -40,7 +40,8 @@ use crate::limits::{GroupCap, Limits, LimitsChange, StorageCaps};
 use crate::memory::{MemoryRateLimitStore, MemoryWebhookStore};
 use crate::object_space::{ObjectBackend, Space};
 use crate::oidc::{
-    ExternalCreate, ExternalIdentity, IdentityUnlink, NewExternalAccount, OidcFlow, OidcProvider,
+    ExternalCreate, ExternalIdentity, IdentityLink, IdentityUnlink, NewExternalAccount, OidcFlow,
+    OidcProvider,
 };
 use crate::org_settings::OrgSettings;
 use crate::passwords::{InlinePasswords, PasswordWorker};
@@ -1075,8 +1076,13 @@ pub trait AccessStore: Send + Sync {
         subject: &str,
     ) -> Result<Option<ExternalIdentity>>;
 
-    /// Links the identity to its account; false if that provider subject is already linked to any account.
-    async fn link_external_identity(&self, identity: ExternalIdentity) -> Result<bool>;
+    /// Links the identity to its account unless the subject is taken. With `started_by` (`session:<id hash>` or
+    /// `token:<id>`), only while that credential of the account works at `created_at`, checked atomically.
+    async fn link_external_identity(
+        &self,
+        identity: ExternalIdentity,
+        started_by: Option<&str>,
+    ) -> Result<IdentityLink>;
 
     /// An account's linked identities, oldest first.
     async fn list_external_identities(&self, user: &UserId) -> Result<Vec<ExternalIdentity>>;
