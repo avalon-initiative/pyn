@@ -657,6 +657,11 @@ fn table() -> Vec<Entry> {
             requirements_api::set_server_requirement,
         ),
         post(
+            "/v1/admin/revoke-all-sessions",
+            Reach::AdminOnly,
+            session_api::revoke_all_sessions,
+        ),
+        post(
             "/v1/admin/users/{user}/two-factor/reset",
             Reach::AdminOnly,
             requirements_api::reset_two_factor,

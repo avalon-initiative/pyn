@@ -56,7 +56,7 @@ the external provider.
 A successful sign-in leaves a device proof that lasts 90 days and is renewed by every later one. The web keeps it in an
 HttpOnly cookie, one per account; `pyn login` receives it as `device_proof`, keeps it with its saved credentials (a
 sign-out keeps it) and sends it with the next sign-in. A proof belongs to one account name and stops working when the
-password changes, by the owner, an operator or host recovery, or when the account is renamed. The device that changes
+password changes, by the owner, an operator or host recovery, when the account is renamed, or when [every session on the server is revoked](../../deployment/recovery.md#after-a-suspected-compromise). The device that changes
 its own password gets a new one: `PUT /v1/me/password` sets the cookie, which `pyn password` and the one-time password
 step of `pyn login` keep too. See [recovery](../../deployment/recovery.md#signing-in-during-a-password-guessing-attack)
 for an administrator locked out by an attack. A known device is outside
@@ -232,6 +232,7 @@ A server administrator can require a second factor of every account, and an orga
 | `GET /v1/admin/two-factor`, `PUT /v1/admin/two-factor` | `{required, since?, grace_days?}`; `PUT {required, grace_days?}` sets or lifts the server-wide requirement. Administrators only, never a service credential; `403 fresh_check_required` for an administrator who has a factor and no fresh check |
 | `GET /v1/orgs/{org}/two-factor`, `PUT /v1/orgs/{org}/two-factor` | the same for one organization: `org_administration` read and write, and the creator must be an owner of that organization (`403 not_org_owner` otherwise, so an owner of another organization or a plain member is refused) |
 | `POST /v1/admin/users/{user}/two-factor/reset` | `204`; removes every factor and recovery code of the account. Administrators only; `400 invalid_request` for an administrator's account (use `recover-admin` on the host), `404 user_not_found` |
+| `POST /v1/admin/revoke-all-sessions {include_tokens?}` | ends every session and sign-in token on the server and leaves each account a `sessions_revoked` notice ([after a suspected compromise](../../deployment/recovery.md#after-a-suspected-compromise)) |
 | `GET /v1/me/notices`, `DELETE /v1/me/notices/{id}` | the account's notices, oldest first `[{id, kind, detail, created_at}]`, and dismissing one (`404 notice_not_found`) |
 
 **Grace and enforcement.** The grace period runs from the later of the moment the requirement was set and the account's

@@ -1984,6 +1984,48 @@
         "x-pyn-reach": "service:manage_limits"
       }
     },
+    "/v1/admin/revoke-all-sessions": {
+      "post": {
+        "tags": [
+          "session_api"
+        ],
+        "summary": "End every session and sign-in token on the server, the caller's included.",
+        "operationId": "revoke_all_sessions",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevokeAllSessions"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "what was ended; the caller's own credential is among them",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionsRevoked"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "server_admin_required, or fresh_check_required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "admin_only"
+      }
+    },
     "/v1/admin/service-credentials": {
       "get": {
         "tags": [
@@ -22866,7 +22908,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "`two_factor_reset`: an administrator reset the account's second factors.\n`passkey_clone_suspected`: a passkey was refused as a possible copy. `identity_linked`: a provider identity was linked."
+            "description": "`two_factor_reset`: an administrator reset the account's second factors.\n`sessions_revoked`: every session and sign-in on the server was ended.\n`passkey_clone_suspected`: a passkey was refused as a possible copy. `identity_linked`: a provider identity was linked."
           }
         }
       },
@@ -26982,6 +27024,15 @@
           }
         }
       },
+      "RevokeAllSessions": {
+        "type": "object",
+        "properties": {
+          "include_tokens": {
+            "type": "boolean",
+            "description": "Also revoke every created token and service credential."
+          }
+        }
+      },
       "Role": {
         "type": "string",
         "description": "A role in a repository, lowest to highest.",
@@ -27289,6 +27340,56 @@
           },
           "user": {
             "type": "string"
+          }
+        }
+      },
+      "SessionsRevoked": {
+        "type": "object",
+        "description": "How many of each were ended.",
+        "required": [
+          "web_sessions",
+          "sign_in_tokens",
+          "tokens",
+          "service_credentials",
+          "access_sessions",
+          "invitations",
+          "verification_links"
+        ],
+        "properties": {
+          "access_sessions": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "invitations": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "service_credentials": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sign_in_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "verification_links": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "web_sessions": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },

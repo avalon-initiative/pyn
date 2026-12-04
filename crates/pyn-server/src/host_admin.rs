@@ -4,16 +4,17 @@ use std::io::BufRead;
 use std::sync::Arc;
 
 use pyn_core::{
-    AccessService, AccessStore, AdminRecovery, SecretKey, SystemClock, account, rotate_keys,
+    AccessService, AccessStore, AdminRecovery, Revoked, SecretKey, SystemClock, account,
+    rotate_keys,
 };
 use pyn_postgres::PgMetadataStore;
 
 use crate::events::WebhookLimitEvents;
 
-pub const USAGE: &str = "usage:\n  pyn-server recover-admin <username> [--password-stdin]\n  pyn-server rotate-secret-key\n  pyn-server migrate-objects (--from-data-dir PATH | --from-s3) (--to-data-dir PATH | --to-s3) [--dry-run] [--verify] [--jobs N] [--force]\n  pyn-server backup-objects (--to-dir PATH | --to-backup-s3) [--verify] [--jobs N]\n  pyn-server restore-objects (--from-dir PATH | --from-backup-s3) [--into-non-empty] [--verify] [--jobs N] [--force]\n  pyn-server check-objects [--jobs N]\n  pyn-server prune-backup-objects (--in-dir PATH | --in-backup-s3) --oldest-dump STAMP\n  pyn-server prune-deleted-objects\n  pyn-server prune-orphaned-objects [--in-dir PATH | --in-backup-s3] [--yes [--remove-most]]";
+pub const USAGE: &str = "usage:\n  pyn-server recover-admin <username> [--password-stdin]\n  pyn-server rotate-secret-key\n  pyn-server revoke-all-sessions [--include-tokens]\n  pyn-server migrate-objects (--from-data-dir PATH | --from-s3) (--to-data-dir PATH | --to-s3) [--dry-run] [--verify] [--jobs N] [--force]\n  pyn-server backup-objects (--to-dir PATH | --to-backup-s3) [--verify] [--jobs N]\n  pyn-server restore-objects (--from-dir PATH | --from-backup-s3) [--into-non-empty] [--verify] [--jobs N] [--force]\n  pyn-server check-objects [--jobs N]\n  pyn-server prune-backup-objects (--in-dir PATH | --in-backup-s3) --oldest-dump STAMP\n  pyn-server prune-deleted-objects\n  pyn-server prune-orphaned-objects [--in-dir PATH | --in-backup-s3] [--yes [--remove-most]]";
 
 /// What `--help` prints: the server runs in the foreground and takes its settings from `PYN_*` variables.
-pub const HELP: &str = "pyn-server: the pyn server, configured with PYN_* environment variables (docs/configuration.md).\n\nusage:\n  pyn-server                          run the server in the foreground\n  pyn-server --healthcheck            ask the server on PYN_ADDR whether it is healthy\n  pyn-server --check-config           validate every PYN_* setting without starting; lists each problem, exit 0 if none, 1 otherwise\n  pyn-server recover-admin <username> [--password-stdin]\n  pyn-server rotate-secret-key\n  pyn-server migrate-objects (--from-data-dir PATH | --from-s3) (--to-data-dir PATH | --to-s3) [--dry-run] [--verify] [--jobs N] [--force]\n  pyn-server backup-objects (--to-dir PATH | --to-backup-s3) [--verify] [--jobs N]\n  pyn-server restore-objects (--from-dir PATH | --from-backup-s3) [--into-non-empty] [--verify] [--jobs N] [--force]\n  pyn-server check-objects [--jobs N]\n  pyn-server prune-backup-objects (--in-dir PATH | --in-backup-s3) --oldest-dump STAMP\n  pyn-server prune-deleted-objects\n  pyn-server prune-orphaned-objects [--in-dir PATH | --in-backup-s3] [--yes [--remove-most]]\n  pyn-server --help | -h              show this help\n  pyn-server --version | -V           show the version";
+pub const HELP: &str = "pyn-server: the pyn server, configured with PYN_* environment variables (docs/configuration.md).\n\nusage:\n  pyn-server                          run the server in the foreground\n  pyn-server --healthcheck            ask the server on PYN_ADDR whether it is healthy\n  pyn-server --check-config           validate every PYN_* setting without starting; lists each problem, exit 0 if none, 1 otherwise\n  pyn-server recover-admin <username> [--password-stdin]\n  pyn-server rotate-secret-key\n  pyn-server revoke-all-sessions [--include-tokens]\n  pyn-server migrate-objects (--from-data-dir PATH | --from-s3) (--to-data-dir PATH | --to-s3) [--dry-run] [--verify] [--jobs N] [--force]\n  pyn-server backup-objects (--to-dir PATH | --to-backup-s3) [--verify] [--jobs N]\n  pyn-server restore-objects (--from-dir PATH | --from-backup-s3) [--into-non-empty] [--verify] [--jobs N] [--force]\n  pyn-server check-objects [--jobs N]\n  pyn-server prune-backup-objects (--in-dir PATH | --in-backup-s3) --oldest-dump STAMP\n  pyn-server prune-deleted-objects\n  pyn-server prune-orphaned-objects [--in-dir PATH | --in-backup-s3] [--yes [--remove-most]]\n  pyn-server --help | -h              show this help\n  pyn-server --version | -V           show the version";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum HostCommand {
@@ -22,6 +23,9 @@ pub enum HostCommand {
         password_stdin: bool,
     },
     RotateSecretKey,
+    RevokeAllSessions {
+        include_tokens: bool,
+    },
     MigrateObjects(crate::migrate_objects::Args),
     BackupObjects(crate::backup_objects::BackupArgs),
     RestoreObjects(crate::backup_objects::RestoreArgs),
@@ -61,6 +65,14 @@ pub fn parse(args: &[String]) -> anyhow::Result<Option<HostCommand>> {
                 "rotate-secret-key takes no arguments\n{USAGE}"
             );
             Ok(Some(HostCommand::RotateSecretKey))
+        }
+        Some("revoke-all-sessions") => {
+            let include_tokens = match rest {
+                [] => false,
+                [flag] if flag == "--include-tokens" => true,
+                _ => anyhow::bail!("revoke-all-sessions takes only --include-tokens\n{USAGE}"),
+            };
+            Ok(Some(HostCommand::RevokeAllSessions { include_tokens }))
         }
         Some("migrate-objects") => Ok(Some(HostCommand::MigrateObjects(
             crate::migrate_objects::Args::parse(rest)?,
@@ -134,6 +146,27 @@ pub(crate) async fn connect() -> anyhow::Result<Arc<PgMetadataStore>> {
     Ok(Arc::new(PgMetadataStore::connect(&url, false).await?))
 }
 
+fn host_service(store: Arc<PgMetadataStore>, public_url: String) -> AccessService {
+    AccessService::new(
+        store.clone(),
+        Arc::new(SystemClock),
+        Arc::new(WebhookLimitEvents::new(store.clone(), public_url)),
+    )
+    .with_audit(store)
+}
+
+/// Ends every session and sign-in token, and with `include_tokens` every token and service credential.
+pub async fn revoke_all_sessions(
+    store: Arc<PgMetadataStore>,
+    public_url: String,
+    include_tokens: bool,
+) -> anyhow::Result<Revoked> {
+    let service = host_service(store, public_url);
+    Ok(service
+        .revoke_all_sessions_from_host(include_tokens)
+        .await?)
+}
+
 /// Recovers `username` as an administrator; returns what happened and the password when one was generated.
 pub async fn recover_admin(
     store: Arc<PgMetadataStore>,
@@ -145,12 +178,7 @@ pub async fn recover_admin(
         store.server_settings().await?.is_some(),
         "this server is not set up yet; finish first-run setup with the setup token instead"
     );
-    let service = AccessService::new(
-        store.clone(),
-        Arc::new(SystemClock),
-        Arc::new(WebhookLimitEvents::new(store.clone(), public_url)),
-    )
-    .with_audit(store);
+    let service = host_service(store, public_url);
     let generated = match password {
         Some(_) => None,
         None => Some(account::generate_password()?),
@@ -212,6 +240,24 @@ pub async fn run(command: HostCommand) -> anyhow::Result<()> {
                 );
             }
             eprintln!("{REVIEW_AFTER_RECOVERY}");
+        }
+        HostCommand::RevokeAllSessions { include_tokens } => {
+            let public_url = std::env::var("PYN_PUBLIC_URL").unwrap_or_default();
+            let done = revoke_all_sessions(connect().await?, public_url, include_tokens).await?;
+            tracing::warn!(
+                include_tokens,
+                "every session on the server ended from the host"
+            );
+            eprintln!(
+                "ended {} web session(s), {} sign-in token(s), {} access token(s), {} service credential(s), {} access session(s), {} invitation(s) and {} verification link(s)",
+                done.web_sessions,
+                done.sign_in_tokens,
+                done.tokens,
+                done.service_credentials,
+                done.access_sessions,
+                done.invitations,
+                done.verification_links
+            );
         }
         HostCommand::RotateSecretKey => {
             let current = key_from_env("PYN_SECRET_KEY")?;
@@ -282,6 +328,20 @@ mod tests {
             Some(HostCommand::RotateSecretKey)
         );
         assert!(parse(&args(&["rotate-secret-key", "x"])).is_err());
+    }
+
+    #[test]
+    fn revoke_all_sessions_takes_only_the_tokens_flag() {
+        for (list, include_tokens) in [
+            (&["revoke-all-sessions"][..], false),
+            (&["revoke-all-sessions", "--include-tokens"][..], true),
+        ] {
+            assert_eq!(
+                parse(&args(list)).unwrap(),
+                Some(HostCommand::RevokeAllSessions { include_tokens })
+            );
+        }
+        assert!(parse(&args(&["revoke-all-sessions", "--tokens"])).is_err());
     }
 
     #[test]

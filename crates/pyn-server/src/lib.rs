@@ -186,6 +186,7 @@ struct RepoAddress {
         requirements_api::get_server_requirement,
         requirements_api::set_server_requirement,
         requirements_api::reset_two_factor,
+        session_api::revoke_all_sessions,
         requirements_api::get_org_requirement,
         requirements_api::set_org_requirement,
         access_api::add_key,

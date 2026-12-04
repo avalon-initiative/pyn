@@ -3,10 +3,11 @@
 use std::sync::Arc;
 
 use chrono::{Duration, TimeZone, Utc};
-use pyn_core::memory::MemoryAccessStore;
+use pyn_core::memory::{MemoryAccessStore, MemoryAuditStore};
 use pyn_core::{
-    AccessConfig, AccessService, Clock, Credential, Identity, ManualClock, PynError, Registration,
-    RegistrationMode, SessionView, UserId,
+    AccessConfig, AccessService, AccessSessionEnd, AccessSessionReason, AccessSessionRecord,
+    AccessStore, AccountId, AuditQuery, AuditScope, AuditStore, Clock, Credential, Identity,
+    ManualClock, PynError, Registration, RegistrationMode, SessionView, TokenId, UserId,
 };
 
 const PASSWORD: &str = "correct horse battery";
@@ -135,4 +136,67 @@ async fn a_session_idle_for_fourteen_days_is_over_and_use_keeps_it() {
     w.access.authenticate_session(&used).await.unwrap();
     w.clock.advance(Duration::days(1));
     assert!(!w.live(&used).await, "30 days after sign-in");
+}
+
+#[tokio::test]
+async fn revoking_everything_records_a_run_out_access_session_as_expired() {
+    let clock = Arc::new(ManualClock::new(
+        Utc.with_ymd_and_hms(2026, 10, 8, 9, 0, 0).unwrap(),
+    ));
+    let store = Arc::new(MemoryAccessStore::new());
+    let audit = Arc::new(MemoryAuditStore::new());
+    let access = AccessService::new(
+        store.clone(),
+        clock.clone(),
+        Arc::new(pyn_core::MemoryLimitEvents::new()),
+    )
+    .with_audit(audit.clone());
+    let now = clock.now();
+    let session = |id: &str, expires_at| AccessSessionRecord {
+        id: TokenId(id.into()),
+        secret_hash: "00".repeat(32),
+        admin_session: "gone".into(),
+        admin_id: AccountId::new("u-root"),
+        admin: UserId::new("root"),
+        account_id: AccountId::new("u-alice"),
+        user: UserId::new("alice"),
+        reason: AccessSessionReason::AbuseReport,
+        notes: None,
+        started_at: now - Duration::hours(3),
+        expires_at,
+        ended_at: None,
+        end: None,
+    };
+    let (over, running) = (now - Duration::hours(2), now + Duration::minutes(30));
+    for record in [session("over", over), session("running", running)] {
+        store.create_access_session(record).await.unwrap();
+    }
+
+    let done = access.revoke_all_sessions_from_host(false).await.unwrap();
+    assert_eq!(done.access_sessions, 1);
+
+    for (id, end, at) in [
+        ("over", AccessSessionEnd::Expired, over),
+        ("running", AccessSessionEnd::Ended, now),
+    ] {
+        let id = TokenId(id.into());
+        let record = store.get_access_session(&id).await.unwrap().unwrap();
+        assert_eq!((record.end, record.ended_at), (Some(end), Some(at)));
+    }
+    let query = AuditQuery {
+        limit: 10,
+        ..AuditQuery::default()
+    };
+    let log = audit.list(&AuditScope::Server, &query).await.unwrap();
+    let detail = |of: &str| {
+        let about = format!("access session {of} ");
+        log.iter().find(|e| e.detail.starts_with(&about)).unwrap()
+    };
+    assert!(detail("over").detail.contains(" expired:"));
+    assert_eq!(detail("over").at, over);
+    assert!(
+        detail("running")
+            .detail
+            .contains(" ended by @host-recovery:")
+    );
 }

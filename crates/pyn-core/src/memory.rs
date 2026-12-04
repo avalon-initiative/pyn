@@ -14,7 +14,8 @@ use crate::access::{
     SshKeyRecord, TeamRecord, TokenId, TokenRecord, VerificationRecord, last_use_is_stale,
 };
 use crate::access_service::{
-    AccessStore, AccountDisable, AdminRevoke, OrgDeleteMark, OrgMemberChange,
+    AccessStore, AccountDisable, AdminRevoke, CredentialInsert, OrgDeleteMark, OrgMemberChange,
+    RevokeAll, Revoked,
 };
 use crate::access_session::{
     AccessSessionEnd, AccessSessionReach, AccessSessionRecord, OVERFLOW_ROUTE, ReachNote,
@@ -2904,6 +2905,7 @@ struct AccessState {
     sessions: HashMap<String, SessionRecord>,
     identities: Vec<ExternalIdentity>,
     oidc_flows: HashMap<String, OidcFlow>,
+    device_generation: Option<String>,
     settings: Option<ServerSettings>,
     limits: BTreeMap<UserId, Limits>,
     resource_owners: BTreeMap<String, ResourceOwner>,
@@ -2920,6 +2922,22 @@ struct AccessState {
 }
 
 impl AccessState {
+    /// Whether `key` (`session:<id hash>` or `token:<id>`) is a working credential of `user` at `now`.
+    fn credential_live(&self, key: &str, user: &UserId, now: DateTime<Utc>) -> bool {
+        match key.split_once(':') {
+            Some(("session", id_hash)) => self
+                .sessions
+                .get(id_hash)
+                .is_some_and(|s| &s.user == user && s.is_live(now)),
+            Some(("token", id)) => self.tokens.get(&TokenId(id.to_string())).is_some_and(|t| {
+                &t.user == user
+                    && t.revoked_at.is_none()
+                    && t.expires_at.is_none_or(|end| end > now)
+            }),
+            _ => false,
+        }
+    }
+
     /// Revokes the open server invitations `user` created and drops the organization invitations they sent.
     fn revoke_invitations_of(&mut self, user: &UserId, now: DateTime<Utc>) {
         for invitation in self.server_invitations.values_mut() {
@@ -4663,19 +4681,7 @@ impl AccessStore for MemoryAccessStore {
     ) -> Result<IdentityLink> {
         let mut st = self.state.locked();
         let (user, now) = (&identity.user, identity.created_at);
-        let live = match started_by.map(|k| k.split_once(':')) {
-            None => true,
-            Some(Some(("session", id_hash))) => st
-                .sessions
-                .get(id_hash)
-                .is_some_and(|s| &s.user == user && s.is_live(now)),
-            Some(Some(("token", id))) => st.tokens.get(&TokenId(id.to_string())).is_some_and(|t| {
-                &t.user == user
-                    && t.revoked_at.is_none()
-                    && t.expires_at.is_none_or(|end| end > now)
-            }),
-            Some(_) => false,
-        };
+        let live = started_by.is_none_or(|key| st.credential_live(key, user, now));
         if !live {
             return Ok(IdentityLink::CredentialEnded);
         }
@@ -5377,6 +5383,96 @@ impl AccessStore for MemoryAccessStore {
         };
         token.revoked_at.get_or_insert(now);
         Ok(true)
+    }
+
+    async fn create_token_from(
+        &self,
+        token: TokenRecord,
+        started_by: &str,
+    ) -> Result<CredentialInsert> {
+        let mut st = self.state.locked();
+        if !st.credential_live(started_by, &token.user, token.created_at) {
+            return Ok(CredentialInsert::CreatorEnded);
+        }
+        st.tokens.insert(token.id.clone(), token);
+        Ok(CredentialInsert::Created)
+    }
+
+    async fn create_service_credential_from(
+        &self,
+        record: ServiceCredentialRecord,
+        started_by: &str,
+    ) -> Result<CredentialInsert> {
+        let mut st = self.state.locked();
+        if !st.credential_live(started_by, &record.created_by, record.created_at) {
+            return Ok(CredentialInsert::CreatorEnded);
+        }
+        if st
+            .service_credentials
+            .values()
+            .any(|c| c.name == record.name)
+        {
+            return Ok(CredentialInsert::NameTaken);
+        }
+        st.service_credentials.insert(record.id.clone(), record);
+        Ok(CredentialInsert::Created)
+    }
+
+    async fn revoke_all(&self, revoke: &RevokeAll) -> Result<Revoked> {
+        let mut state = self.state.locked();
+        let now = revoke.now;
+        let mut done = Revoked {
+            web_sessions: state.sessions.len() as u64,
+            verification_links: state.verifications.len() as u64,
+            ..Revoked::default()
+        };
+        state.sessions.clear();
+        state.verifications.clear();
+        state.oidc_flows.clear();
+        for token in state.tokens.values_mut() {
+            if token.revoked_at.is_none() && (token.sign_in || revoke.include_tokens) {
+                token.revoked_at = Some(now);
+                match token.sign_in {
+                    true => done.sign_in_tokens += 1,
+                    false => done.tokens += 1,
+                }
+            }
+        }
+        if revoke.include_tokens {
+            for c in state.service_credentials.values_mut() {
+                if c.revoked_at.is_none() {
+                    c.revoked_at = Some(now);
+                    done.service_credentials += 1;
+                }
+            }
+        }
+        for i in state.invites.values_mut() {
+            if i.used_at.is_none() && i.revoked_at.is_none() {
+                i.revoked_at = Some(now);
+                done.invitations += 1;
+            }
+        }
+        for i in state.server_invitations.values_mut() {
+            if i.used_at.is_none() && i.revoked_at.is_none() {
+                i.revoked_at = Some(now);
+                done.invitations += 1;
+            }
+        }
+        done.invitations += state.org_invitations.len() as u64;
+        state.org_invitations.clear();
+        let users: Vec<UserId> = state
+            .accounts
+            .values()
+            .filter(|a| a.kind == AccountKind::User)
+            .map(|a| a.user.clone())
+            .collect();
+        state.two_factor.end_all(users, revoke)?;
+        state.device_generation = Some(revoke.device_generation.clone());
+        Ok(done)
+    }
+
+    async fn device_generation(&self) -> Result<Option<String>> {
+        Ok(self.state.locked().device_generation.clone())
     }
 
     async fn revoke_sign_in_tokens(&self, user: &UserId, now: DateTime<Utc>) -> Result<()> {

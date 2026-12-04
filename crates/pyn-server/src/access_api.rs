@@ -178,7 +178,11 @@ pub(crate) async fn create_token(
         repos,
         grants,
     };
-    let (record, token) = s.access.create_token(&who, request).await?;
+    let cookie = crate::session_api::session_cookie(&headers);
+    let (record, token) = s
+        .access
+        .create_token_with_cookie(&who, cookie, request)
+        .await?;
     Ok(Json(api::CreatedToken {
         token,
         info: token_info(&s, record).await?,

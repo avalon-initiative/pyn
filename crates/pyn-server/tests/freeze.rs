@@ -643,6 +643,7 @@ const EXEMPT: &[(&str, &str)] = &[
     ("begin_verify", "credentials stay manageable"),
     ("finish_verify", "credentials stay manageable"),
     ("reset_two_factor", "credentials stay manageable"),
+    ("revoke_all_sessions", "credentials stay manageable"),
     ("set_server_requirement", "server administration"),
     ("dismiss_notice", "contact details stay manageable"),
     ("add_email", "contact details stay manageable"),

@@ -223,3 +223,18 @@ async fn a_password_changed_during_the_delay_is_the_one_checked_and_proved() {
         .await;
     assert!(again.is_ok());
 }
+
+#[tokio::test]
+async fn revoking_everything_makes_every_device_unfamiliar_again() {
+    let w = world(2).await;
+    let before = w.proof("alice").await;
+    w.access.revoke_all_sessions_from_host(false).await.unwrap();
+    let after = w.proof("alice").await;
+    w.guess("alice", 2).await;
+    assert!(refused(
+        w.sign_in("alice", PASSWORD, 100, Some(&before)).await
+    ));
+    w.sign_in("alice", PASSWORD, 101, Some(&after))
+        .await
+        .unwrap();
+}
