@@ -22,8 +22,15 @@ pub enum Cred {
     Token(String),
     /// A service credential (`pyns_...`) as `Authorization: Bearer`.
     Service(String),
-    /// An administrator's access session (`pyna_...`) as `Authorization: Bearer`.
+    /// An access session secret (`pyna_...`) as `Authorization: Bearer`, which the server refuses.
     AccessSession(String),
+    /// An administrator's browser in an access session: their session cookie, the access cookie beside it and the
+    /// access session's CSRF token.
+    Acting {
+        cookie: String,
+        csrf: String,
+        access: String,
+    },
     /// A browser session: the cookie, plus the CSRF header a browser adds to writes.
     Session {
         cookie: String,
@@ -126,6 +133,21 @@ impl Cred {
                 );
                 b.header("authorization", format!("Bearer {s}"))
             }
+            Cred::Acting {
+                cookie,
+                csrf,
+                access,
+            } => b
+                .header(
+                    "cookie",
+                    format!(
+                        "{}={cookie}; {}={access}",
+                        api::SESSION_COOKIE,
+                        api::ACCESS_SESSION_COOKIE
+                    ),
+                )
+                .header("origin", BROWSER_ORIGIN)
+                .header(api::CSRF_HEADER, csrf.as_str()),
             Cred::Session { cookie, csrf } => {
                 assert!(
                     !cookie.is_empty()
@@ -262,4 +284,39 @@ pub fn grants_body(
         "repository_access": {"mode": "selected", "repos": repos},
         "permissions": permissions,
     })
+}
+
+/// The value a `Set-Cookie` header gives `name`.
+pub fn set_cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find_map(|v| {
+            let rest = v.strip_prefix(name)?.strip_prefix('=')?;
+            rest.split(';').next().map(str::to_string)
+        })
+}
+
+/// Starts an access session on `user` from the web session `admin` and returns the browser acting, with the answer.
+pub async fn start_acting(app: &Router, admin: &Cred, user: &str) -> (Cred, serde_json::Value) {
+    let Cred::Session {
+        cookie,
+        csrf: Some(_),
+    } = admin
+    else {
+        panic!("an access session starts from a web session: {admin:?}");
+    };
+    let uri = format!("/v1/admin/users/{user}/access-sessions");
+    let body = serde_json::json!({"reason": "abuse_report"});
+    let sent = send(app, admin, "POST", &uri, Some(body), &[]).await;
+    let info: serde_json::Value = serde_json::from_slice(&sent.body).unwrap();
+    assert_eq!(sent.status, StatusCode::CREATED, "{info}");
+    let access = set_cookie_value(&sent.headers, api::ACCESS_SESSION_COOKIE).unwrap();
+    let acting = Cred::Acting {
+        cookie: cookie.clone(),
+        csrf: info["csrf_token"].as_str().unwrap().to_string(),
+        access,
+    };
+    (acting, info["info"].clone())
 }

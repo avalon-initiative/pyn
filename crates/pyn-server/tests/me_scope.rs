@@ -25,7 +25,7 @@ use tower::ServiceExt;
 const PASSWORD: &str = "correct horse battery";
 const BIO: &str = "secret bio";
 
-async fn server() -> Router {
+async fn server() -> (Router, std::sync::Arc<pyn_core::AccessService>) {
     let clock = Arc::new(SystemClock);
     let objects = Arc::new(MemoryObjectStore::new());
     let audit = Arc::new(MemoryAuditStore::new());
@@ -53,7 +53,8 @@ async fn server() -> Router {
         clock,
         Rules::empty(),
     ));
-    router(AppState {
+    let service = access.clone();
+    let app = router(AppState {
         repos,
         objects,
         access: access.clone(),
@@ -64,7 +65,8 @@ async fn server() -> Router {
         storage: Default::default(),
         certificate: Default::default(),
         ready: Default::default(),
-    })
+    });
+    (app, service)
 }
 
 struct Reply {
@@ -124,6 +126,7 @@ struct World {
     scoped: Cred,
     read_only: Cred,
     service: Cred,
+    access: std::sync::Arc<pyn_core::AccessService>,
 }
 
 async fn token(app: &Router, who: &Cred, perms: &[&str]) -> Cred {
@@ -139,7 +142,7 @@ async fn token(app: &Router, who: &Cred, perms: &[&str]) -> Cred {
 
 /// alice has a hidden bio and a repository; each credential kind of hers (and a service credential) is minted.
 async fn world() -> World {
-    let app = server().await;
+    let (app, access) = server().await;
     let body = json!({"username": "alice", "password": PASSWORD});
     let r = call(
         &app,
@@ -211,6 +214,7 @@ async fn world() -> World {
     );
     let service = Cred::service(&r.json::<api::CreatedServiceCredential>().secret);
     World {
+        access,
         app,
         session,
         full,
@@ -408,11 +412,13 @@ async fn me_says_what_made_the_call_and_whether_it_is_full_scope() {
         );
     }
 
-    let uri = "/v1/admin/users/alice/access-sessions";
-    let body = json!({"reason": "abuse_report"});
-    let r = call(&w.app, &Cred::dev("root"), "POST", uri, Some(body)).await;
-    let secret = r.raw()["secret"].as_str().unwrap().to_string();
-    let acting = Cred::access_session(&secret);
+    let (cookie, csrf) = w
+        .access
+        .session_for_tests(&UserId::new("root"))
+        .await
+        .unwrap();
+    let admin = Cred::session(&cookie, &csrf);
+    let (acting, _) = cred::start_acting(&w.app, &admin, "alice").await;
     let r = call(&w.app, &acting, "GET", "/v1/me", None).await;
     assert_eq!(r.raw()["credential"]["kind"], "access_session");
     assert_eq!(r.raw()["credential"]["full_scope"], false);

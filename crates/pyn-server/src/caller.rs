@@ -210,7 +210,15 @@ async fn authenticate(state: &AppState, req: Req<'_>) -> ApiResult<Identity> {
             who
         }
         _ => match session_api::session_cookie(headers) {
-            Some(cookie) => state.access.authenticate_session(cookie).await?.0,
+            Some(cookie) => match session_api::access_cookie(headers) {
+                Some(access) => {
+                    state
+                        .access
+                        .authenticate_access_session(access, cookie)
+                        .await?
+                }
+                None => state.access.authenticate_session(cookie).await?.0,
+            },
             None => return Err(PynError::Unauthenticated("missing credentials".into()).into()),
         },
     };
@@ -314,7 +322,7 @@ async fn identify_pending_ok(state: &AppState, req: Req<'_>) -> ApiResult<Identi
         (Some(token), _) if !service_credential::is_service(token) => {
             state.access.identify_allowing_pending(token).await?
         }
-        (None, Some(cookie)) => {
+        (None, Some(cookie)) if session_api::access_cookie(headers).is_none() => {
             state
                 .access
                 .authenticate_session_allowing_pending(cookie)
@@ -479,7 +487,7 @@ impl FromRequestParts<AppState> for AccountCaller {
     }
 }
 
-/// The caller of a route declared `admin_only`.
+/// The caller of a route declared `admin_only` or `admin_session`.
 pub(crate) struct AdminCaller(pub(crate) Identity);
 
 impl FromRequestParts<AppState> for AdminCaller {
@@ -487,7 +495,7 @@ impl FromRequestParts<AppState> for AdminCaller {
 
     async fn from_request_parts(parts: &mut Parts, s: &AppState) -> ApiResult<Self> {
         match declared(parts) {
-            Reach::AdminOnly => {
+            reach @ (Reach::AdminOnly | Reach::AdminSession) => {
                 let r = req(parts, s);
                 let who = identify_admin(s, r).await?;
                 if !s.access.is_server_admin(&who).await? {
@@ -496,6 +504,9 @@ impl FromRequestParts<AppState> for AdminCaller {
                         return Err(refuse(s, c, r, err, "server administrator required").await);
                     }
                     return Err(PynError::ServerAdminRequired.into());
+                }
+                if reach == Reach::AdminSession && who.credential != Credential::Session {
+                    return Err(PynError::WebSessionRequired.into());
                 }
                 Ok(Self(who))
             }

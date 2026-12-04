@@ -14,7 +14,7 @@ pub enum AdminCommand {
     /// List and review accounts.
     #[command(subcommand)]
     User(AdminUserCommand),
-    /// Act as an account for at most an hour, for a stated reason; the account is told and it is audited.
+    /// List and end administrator access sessions; they start in the web app only.
     #[command(subcommand)]
     AccessSession(crate::access_session::AccessSessionCommand),
     /// Make an active account a server administrator.

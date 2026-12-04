@@ -178,17 +178,23 @@ narrower token gets `403 forbidden`; a service credential keeps its `manage_limi
 An administrator sometimes has to see what an account sees: a repository with an inappropriate name, tooling its owner keeps
 private. By default an administrator sees what any other viewer sees ([profiles](../profiles.md)); an **access session** is
 the one way in, modelled on GitHub Enterprise Server's impersonation and not covert: the account is told
-and every use is audited. It is a distinct credential kind (`pyna_<id>_<secret>`), never a standing grant.
+and every use is audited. It is a distinct credential kind, never a standing grant, and it exists only in the web app: the
+server sets it as a cookie that no script and no other client can read or send as a token.
 
 | | |
 | --- | --- |
-| Start | `POST /v1/admin/users/{user}/access-sessions {reason, notes?}` (`pyn admin access-session start <user> --reason ...`). Server administrators only, never a service credential or another access session. The secret comes back once, is stored only as a hash, and is presented as a bearer token. `201` |
+| Start | `POST /v1/admin/users/{user}/access-sessions {reason, notes?}`, from the web app. Server administrators on their own web session only, with the CSRF header: a token or the development identity is `403 web_session_required`, and service credentials and access sessions are refused. There is no CLI command. `201` with `{csrf_token, info}`; the credential is set as the `pyn_access_session` cookie (HttpOnly, SameSite=Lax, Secure over HTTPS) and is never in a body. It is stored only as a hash |
+| Using it | the browser sends both cookies, and the server then answers as the account. The access cookie works only beside the web session that started it, and as `Authorization: Bearer` it is `401 unauthenticated`. `GET /v1/me` reports it in `access_session` (`id`, `admin`, `reason`, `notes`, `started_at`, `expires_at`, `csrf_token`); `GET /v1/session` stays the administrator's own |
+| CSRF token | each access session has its own, returned by the start and in `access_session.csrf_token`. While the access cookie is held, a write needs that token in `X-Pyn-CSRF`; the web session's token is `403 csrf_failed`. A request carrying an access session's token without its cookie (read or write) is `403 access_session_ended`, never answered as the administrator. Leaving and signing out also accept the web session's token |
+| Several tabs | the cookies are shared by every tab, so a read from a tab that does not send the token is answered as whoever the browser is at that moment: a tab opened before the start reads as the account, and one still showing the account reads as the administrator once the session is left. A web app reloads its other tabs when a session starts or stops |
+| Leaving | `DELETE /v1/session/access` ends it, clears the cookie and leaves the administrator signed in. Signing out ends both, and signing in again (password, passkey or an external provider) ends it |
+| Once over | requests carrying the cookie are `403 access_session_ended` until `DELETE /v1/session/access` clears it |
 | Reason | chosen for each session from `abuse_report`, `security_incident`, `support_request`, `legal_request` or `other`; `other` needs `notes` (at most 500 characters). Notes are optional otherwise. `400 invalid_request` for anything else |
 | Length | one hour, fixed at start. Using the session never extends it and nothing renews it: a further session is a new start with its own reason, and its own notification |
-| End | `POST /v1/admin/access-sessions/{id}/end` (`pyn admin access-session end <id>`): any server administrator may end any session, at once. A session that ran out stops working at `expires_at` without anyone acting |
+| End | `POST /v1/admin/access-sessions/{id}/end` (`pyn admin access-session end <id>`): any server administrator may end any session, at once. A session that ran out stops working at `expires_at` without anyone acting, and one whose web session was signed out, revoked or expired stops with it |
 | List | `GET /v1/admin/access-sessions?user=&limit=` (`pyn admin access-session list`): newest first, each with the routes it called |
 | Who | the target must be an active user account (`404 user_not_found`, `403 account_inactive`), never the administrator's own (`400`). One administrator may act as another: the two are the actor and the target, and there is no separate approval step |
-| Stops early | when the administrator is no longer an active administrator, or the account is no longer active (disabled, scheduled for deletion), the session is refused (`401` or `403`) while that holds, and works again if it is undone before the hour is over |
+| Stops early | for good when the administrator's web session ends (which disabling the administrator does). While the administrator is no longer a server administrator (`403 access_session_ended`) or the account is no longer active (disabled, scheduled for deletion: `403`), it is refused, and works again if that is undone before the hour is over |
 
 ### What a session reaches
 
@@ -200,12 +206,19 @@ a reach the session is not listed for refuses it, so a new route is closed to se
 | Reach | An access session |
 | --- | --- |
 | `open`, `public`, `optional_sign_in` | reaches them, as the account (the account's private repositories and fields, where the route narrows by viewer) |
-| `any_credential` | reaches them, as the account: `GET /v1/me`, the repository list, `/v1/me/locks`, an organization lookup, and the [owner-wide lock list and forced release](../README.md#across-an-owners-repositories), which check each repository's own grant |
+| `any_credential` | reaches them, as the account: `GET /v1/me` (without the security fields, below), the repository list, `/v1/me/locks`, an organization lookup, and the [owner-wide lock list and forced release](../README.md#across-an-owners-repositories), which check each repository's own grant |
 | `repo_scoped`, `public_repo_read`, `public_lfs_read` | reach them as the account's role allows: files, history, locks, check-in and restore, branches, policy and audit where the role holds the permission. Refused: `members:write` and `administration:write` (adding or changing members, invitations, teams, the base role and roles, renaming or deleting the repository, the usage breakdown), because they decide who can reach a repository afterwards or whether it exists; creating accounts and invitations in a repository is also refused (full scope) |
 | `optional_full_scope` | refused: the people directory is not for a narrower credential |
-| `full_scope`, `full_scope_pending`, `full_scope_enrolment`, `namespace`, `session` | refused. These are the account's own credentials and standing: tokens, SSH keys, [passwords](accounts.md#accounts-and-signing-in), [two-factor](sign-in.md#two-factor-authentication) and passkeys, emails and username, [deleting the account](accounts.md#deleting-an-account), creating and forking repositories and creating organizations, accepting invitations, signing out |
+| `session` | answers with the administrator's own web session (user, CSRF token, expiry); nothing of the account's |
+| `full_scope`, `full_scope_pending`, `full_scope_enrolment`, `namespace` | refused. These are the account's own credentials and standing: tokens, SSH keys, [passwords](accounts.md#accounts-and-signing-in), [two-factor](sign-in.md#two-factor-authentication) and passkeys, emails and username, [deleting the account](accounts.md#deleting-an-account), creating and forking repositories and creating organizations, accepting invitations, the account's own sessions, sign-in identities and preferences |
 | `org_scoped`, `account_scoped` | refused: organization administration (members, teams, settings, repository policy, audit) and the account's own profile, avatar and SSH keys. The account's role in an organization still applies to the organization's repositories through the repository routes |
-| `admin_only`, `service:*`, `full_scope_or_service:*` | refused, whether or not the account is an administrator: a session never administers the server, starts another session, changes the freeze or limits of an owner, or reads the server audit log |
+| `admin_only`, `admin_session`, `service:*`, `full_scope_or_service:*` | refused, whether or not the account is an administrator: a session never administers the server, starts another session, changes the freeze or limits of an owner, or reads the server audit log |
+
+**No security side.** A session neither changes nor sees how the account is secured. Passwords, emails, two-factor,
+passkeys, recovery state, SSH keys, tokens, sign-in identities, web sessions and the account's own list of access sessions
+are all `403 access_session_not_allowed`, reads included. `GET /v1/me` leaves out `has_password`, `two_factor_required`,
+`commit_email` and the profile's visibility settings, and reports `password_change_required` as false. A web app hides
+the security settings pages during a session.
 
 Each refusal is one of: managing credentials (a session could mint one and keep access after it ends), managing who may
 reach a repository (the same), changing the account's identity or recovery (lockout), or acting as the account in the

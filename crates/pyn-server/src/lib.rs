@@ -246,6 +246,7 @@ struct RepoAddress {
         admin_api::list_service_credentials,
         admin_api::revoke_service_credential,
         access_session_api::start,
+        access_session_api::leave,
         access_session_api::list,
         access_session_api::end,
         access_session_api::mine,
@@ -649,6 +650,7 @@ struct RepoAddress {
         api::StartAccessSessionRequest,
         api::AccessSessionReach,
         api::AccessSessionInfo,
+        api::ActiveAccessSession,
         api::StartedAccessSession,
         api::Visibility,
         api::RepoInfo,
@@ -935,6 +937,8 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::ServiceScopeRequired(_)
         | PynError::ServiceCredentialNotAllowed
         | PynError::AccessSessionNotAllowed
+        | PynError::AccessSessionEnded
+        | PynError::WebSessionRequired
         | PynError::NotNamespaceOwner(_)
         | PynError::NotOrgOwner(_)
         | PynError::NotOrgMember(_)
