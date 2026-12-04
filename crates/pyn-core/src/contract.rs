@@ -8355,7 +8355,8 @@ pub async fn guessing_delays_a_name_but_locks_out_only_the_guessing_client(store
     let err = guess("203.0.113.9".into()).await;
     assert!(matches!(err, PynError::TooManyAttempts { .. }), "{err}");
     assert!(pauses.0.lock().unwrap().is_empty(), "free attempts");
-    for i in 0..20 {
+    // Stays under the cap on unfamiliar devices.
+    for i in 0..14 {
         let err = guess(format!("198.51.100.{i}")).await;
         assert!(matches!(err, PynError::Unauthenticated(_)), "{err}");
     }

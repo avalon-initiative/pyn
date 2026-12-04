@@ -168,6 +168,7 @@ pub(crate) async fn create_token(
     Ok(Json(api::CreatedToken {
         token,
         info: token_info(&s, record).await?,
+        device_proof: None,
     }))
 }
 
@@ -285,16 +286,19 @@ pub(crate) async fn login(
 ) -> ApiResult<Json<api::CreatedToken>> {
     let (record, token) = s
         .access
-        .login_with(
+        .login_from(
             &req.username,
             &req.password,
             req.code.as_deref(),
             client.as_deref(),
+            req.device_proof.as_deref(),
         )
         .await?;
+    let device_proof = s.access.device_proof(&record.user).await?;
     Ok(Json(api::CreatedToken {
         token,
         info: token_info(&s, record).await?,
+        device_proof,
     }))
 }
 

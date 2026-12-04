@@ -33,6 +33,7 @@ use crate::deletion::{
     AccountDeletion, AccountPurge, DeletionSchedule, DeletionSweep, NAME_RESERVATION_DAYS,
     NameReservation, PurgeBlockers,
 };
+use crate::device_proof;
 use crate::email::{EmailMessage, EmailSender, MailerKind, NullEmailSender, welcome_message};
 use crate::error::{PynError, Result};
 use crate::limit_events::{DomainEvent, LimitsEvent};
@@ -1211,6 +1212,9 @@ pub struct RateLimits {
     pub sign_in_per_account: u32,
     /// Failed sign-ins per client address in 15 minutes.
     pub sign_in_per_client: u32,
+    /// Failed sign-ins per user name in 15 minutes from devices that have not signed in to it, across all
+    /// addresses; `0` means no cap.
+    pub sign_in_unfamiliar: u32,
     /// Sign-up attempts per client address in an hour.
     pub register_per_client: u32,
     /// Verification emails per recipient address in an hour.
@@ -1228,6 +1232,7 @@ impl Default for RateLimits {
         Self {
             sign_in_per_account: 5,
             sign_in_per_client: 30,
+            sign_in_unfamiliar: 20,
             register_per_client: 10,
             mail_per_email: 3,
             people_per_client: 60,
@@ -2723,13 +2728,14 @@ impl AccessService {
         self.store.delete_expired_challenges(now).await
     }
 
-    /// Checks a password. Attempts are counted first: refused unverified past the limit for one name from one client,
-    /// only delayed for a name guessed at from many.
+    /// Checks a password. Attempts are counted first and refused unverified past a limit. A `device` proof for the
+    /// account stands outside the delay and the cap that all other devices share.
     async fn verify_sign_in(
         &self,
         username: &str,
         password: &str,
         client: Option<&str>,
+        device: Option<&str>,
     ) -> Result<UserId> {
         let limits = &self.config.limits;
         let name = bounded_key(&account::normalize_name(username));
@@ -2745,18 +2751,35 @@ impl AccessService {
         }
         self.count_limited(&pair_key, limits.sign_in_per_account, SIGN_IN_WINDOW)
             .await?;
-        let attempts = self
-            .limits
-            .hit(&account_key, SIGN_IN_WINDOW, self.clock.now())
-            .await?
-            .count;
-        let delay = sign_in_delay(attempts, limits.sign_in_per_account);
-        if !delay.is_zero() {
-            self.pause.pause(delay).await;
+        let user = UserId::new(account::normalize_name(username));
+        let stored = self.store.password_hash(&user).await?;
+        let known = match (&stored, device) {
+            (Some(hash), Some(proof)) => device_proof::verify(hash, &user, proof, self.clock.now()),
+            _ => None,
+        };
+        // A known device is counted by its proof, so a copied one is no way round the limits.
+        let unfamiliar_key = format!("sign-in:unfamiliar:{name}");
+        let device_key = known.map(|nonce| format!("sign-in:device:{}", bounded_key(nonce)));
+        if let Some(key) = &device_key {
+            self.count_limited(key, limits.sign_in_per_account, SIGN_IN_WINDOW)
+                .await?;
+        } else {
+            if limits.sign_in_unfamiliar > 0 {
+                self.count_limited(&unfamiliar_key, limits.sign_in_unfamiliar, SIGN_IN_WINDOW)
+                    .await?;
+            }
+            let attempts = self
+                .limits
+                .hit(&account_key, SIGN_IN_WINDOW, self.clock.now())
+                .await?
+                .count;
+            let delay = sign_in_delay(attempts, limits.sign_in_per_account);
+            if !delay.is_zero() {
+                self.pause.pause(delay).await;
+            }
         }
 
-        let user = UserId::new(account::normalize_name(username));
-        let verified = match self.store.password_hash(&user).await? {
+        let verified = match stored {
             Some(hash) => self.passwords.verify(password, &hash).await?,
             None => {
                 self.passwords
@@ -2771,7 +2794,15 @@ impl AccessService {
             ));
         }
         self.limits.reset(&pair_key).await?;
-        self.limits.refund(&account_key, self.clock.now()).await?;
+        match &device_key {
+            Some(key) => self.limits.reset(key).await?,
+            None => {
+                self.limits.refund(&account_key, self.clock.now()).await?;
+                self.limits
+                    .refund(&unfamiliar_key, self.clock.now())
+                    .await?;
+            }
+        }
         if let Some(key) = &client_key {
             self.limits.refund(key, self.clock.now()).await?;
         }
@@ -2820,6 +2851,14 @@ impl AccessService {
     ) -> Result<(SessionRecord, String)> {
         self.start_session_with(username, password, None, false, client)
             .await
+    }
+
+    /// A fresh proof for the device that just signed in to `user`; none for an account without a password.
+    pub async fn device_proof(&self, user: &UserId) -> Result<Option<String>> {
+        match self.store.password_hash(user).await? {
+            Some(hash) => device_proof::issue(&hash, user, self.clock.now()),
+            None => Ok(None),
+        }
     }
 
     async fn open_session(&self, user: UserId, remember: bool) -> Result<(SessionRecord, String)> {

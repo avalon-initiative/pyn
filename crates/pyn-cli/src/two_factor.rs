@@ -51,16 +51,24 @@ fn sign_in_prompt(methods: Option<&[api::SecondFactorMethod]>) -> Result<&'stati
 pub fn login(api: &Api, username: &str, password: &str) -> Result<api::CreatedToken> {
     let mut code = None;
     let mut prompt = ANY_CODE;
+    let device_proof = credentials::device_proof(&api.base, username)?;
     for attempt in 0..=MAX_CODES {
         let body = api::LoginRequest {
             username: username.to_string(),
             password: password.to_string(),
             code: code.take(),
             remember: false,
+            device_proof: device_proof.clone(),
         };
         let sent = api.send(api.anonymous(Method::POST, "/v1/login").json(&body));
         match sent {
-            Ok(reply) => return reply.json(),
+            Ok(reply) => {
+                let made: api::CreatedToken = reply.json()?;
+                if let Some(proof) = &made.device_proof {
+                    credentials::save_device_proof(&api.base, username, proof)?;
+                }
+                return Ok(made);
+            }
             Err(e) if code_of(&e) == Some("second_factor_required") && attempt == 0 => {
                 let methods = e
                     .downcast_ref::<ApiError>()

@@ -1966,6 +1966,10 @@ pub struct CreatedToken {
     /// The token to present as a bearer credential. Shown once and never stored.
     pub token: String,
     pub info: TokenInfo,
+    /// `POST /v1/login` only: proof that this device signed in to the account; keep it and send it as
+    /// `device_proof` at the next sign-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_proof: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -2520,6 +2524,10 @@ pub struct LoginRequest {
     /// Absent or false keeps the usual lifetime.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub remember: bool,
+    /// `POST /v1/login` only: the proof an earlier sign-in from this device returned. A web session uses a
+    /// cookie instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_proof: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -3003,6 +3011,8 @@ pub const DEV_USER_HEADER: &str = "x-pyn-user";
 
 /// Cookie holding the web session.
 pub const SESSION_COOKIE: &str = "pyn_session";
+/// Prefix of the cookie holding a device proof; one cookie per account follows it with a digest of the name.
+pub const DEVICE_COOKIE_PREFIX: &str = "pyn_device_";
 
 /// Header carrying the CSRF token on state-changing requests made with a session cookie.
 pub const CSRF_HEADER: &str = "x-pyn-csrf";

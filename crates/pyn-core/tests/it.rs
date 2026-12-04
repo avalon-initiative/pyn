@@ -26,6 +26,7 @@ mod freeze;
 mod hardening;
 mod integrity;
 mod invite_scope;
+mod known_devices;
 mod limit_events;
 mod limits;
 mod locks;
