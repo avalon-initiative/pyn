@@ -10,6 +10,8 @@ use crate::oidc::{
 use crate::two_factor::{NOTICE_IDENTITY_LINKED, NoticeRecord};
 
 const FLOW_TTL: Duration = Duration::minutes(10);
+const LINK_CREDENTIAL_ENDED: &str =
+    "the sign-in that started this link has ended; sign in and start again";
 
 /// A request to start a sign-in, or with `link` to attach the provider to the signed-in account.
 #[derive(Debug, Clone, Copy, Default)]
@@ -185,13 +187,12 @@ impl AccessService {
             Some(user) => {
                 let credential = flow.link_credential.as_deref();
                 if !self.link_credential_live(&user, credential).await? {
-                    return Err(failed(
-                        "the sign-in that started this link has ended; sign in and start again",
-                    ));
+                    return Err(failed(LINK_CREDENTIAL_ENDED));
                 }
                 self.require_still_fresh(&user, credential).await?;
                 let keep = credential.and_then(|key| key.strip_prefix("session:"));
-                self.link_identity(user, claims, flow.return_to, keep).await
+                self.link_identity(user, claims, flow.return_to, credential, keep)
+                    .await
             }
             None => self.sign_in_external(claims, flow.return_to).await,
         }
@@ -244,6 +245,7 @@ impl AccessService {
         user: UserId,
         claims: ExternalClaims,
         return_to: Option<String>,
+        started_by: Option<&str>,
         keep_session: Option<&str>,
     ) -> Result<ExternalSignIn> {
         self.require_active(&user).await?;
@@ -257,8 +259,16 @@ impl AccessService {
             None => {
                 let identity = self.new_identity(&user, &claims)?;
                 let detail = format!("{user} linked {} subject {}", claims.issuer, claims.subject);
-                if !self.store.link_external_identity(identity).await? {
-                    return Err(PynError::ExternalIdentityTaken);
+                match self
+                    .store
+                    .link_external_identity(identity, started_by)
+                    .await?
+                {
+                    IdentityLink::Linked => {}
+                    IdentityLink::Taken => return Err(PynError::ExternalIdentityTaken),
+                    IdentityLink::CredentialEnded => {
+                        return Err(PynError::ExternalSignInFailed(LINK_CREDENTIAL_ENDED.into()));
+                    }
                 }
                 self.end_other_sessions(&user, keep_session).await?;
                 let action = AuditAction::ExternalIdentityLinked;

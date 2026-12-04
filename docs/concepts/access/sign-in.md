@@ -99,7 +99,8 @@ changing the password or the factors (adding, removing, new recovery codes), cre
 an SSH key, scheduling the account's deletion, linking or unlinking a provider identity, adding an email address or changing the
 primary one, and, for administrators, granting or revoking administrator, creating or revoking a service credential, starting
 an access session, creating a server invitation, creating a webhook, changing its URL or event types and adding or retiring its secrets. Linking is checked when it starts and again when the
-provider sends the browser back (`/login?error=fresh_check_required` if the window has closed). A linked identity signs in
+provider sends the browser back (`/login?error=fresh_check_required` if the window has closed). The link is written only while the
+session or sign-in token that started it still works, checked in the same transaction. A linked identity signs in
 without a second factor, so the account gets an `identity_linked` notice and a message at its primary address. `POST
 /v1/me/two-factor/verify {code}` takes an app code or a recovery code and keeps those actions open for 15 minutes on the
 credential that sent it, a session or a sign-in token (the window belongs to that credential, not to the account), and answers
