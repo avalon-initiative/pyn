@@ -32,10 +32,18 @@ pub async fn batched_access_reads_agree_with_the_single_ones(store: Access) {
         .await
         .unwrap();
     let granted: BTreeSet<_> = [Permission::Read].into();
-    store
-        .set_role_permissions(&tools, Role::Writer, granted.clone())
-        .await
-        .unwrap();
+    let held = store.role_definitions(&tools).await.unwrap();
+    assert!(
+        store
+            .set_role_permissions(
+                &tools,
+                Role::Writer,
+                held.get(Role::Writer),
+                granted.clone()
+            )
+            .await
+            .unwrap()
+    );
 
     let asked = [
         (tools.clone(), acme.clone()),

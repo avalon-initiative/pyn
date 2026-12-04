@@ -60,12 +60,19 @@ impl Repositories {
         let before = before.map(parse_time_cursor).transpose()?;
         let mut starred = self.access.starred_by(user).await?;
         starred.retain(|(id, at)| before.as_ref().is_none_or(|c| older_than(*at, id, c)));
-        let ids: Vec<_> = starred.iter().map(|(id, _)| id.clone()).collect();
-        let mut known = self.known_to(&ids, viewer).await?;
-        let seen: Vec<_> = starred
-            .into_iter()
-            .filter_map(|(id, at)| known.remove(&id).map(|r| (r, at)))
-            .collect();
+        let mut seen = Vec::new();
+        for chunk in starred.chunks(limit.max(1) + 1) {
+            let ids: Vec<_> = chunk.iter().map(|(id, _)| id.clone()).collect();
+            let mut known = self.known_to(&ids, viewer).await?;
+            seen.extend(
+                chunk
+                    .iter()
+                    .filter_map(|(id, at)| known.remove(id).map(|r| (r, *at))),
+            );
+            if seen.len() > limit.max(1) {
+                break;
+            }
+        }
         let (seen, next) = cut(seen, limit, |(r, at)| time_cursor(*at, &r.id));
         let (records, times): (Vec<_>, Vec<_>) = seen.into_iter().unzip();
         let out = self.with_roles(records, viewer).await?;

@@ -74,6 +74,12 @@ impl Repositories {
                         .filter(|_| !outsider)
                         .and_then(|w| w.acting_admin().cloned()),
                     outsider,
+                    narrowed: outsider
+                        || match who.map(|w| &w.credential) {
+                            Some(Credential::AccessSession(_)) => true,
+                            Some(Credential::Token(t)) => !t.sign_in,
+                            _ => false,
+                        },
                 };
                 if public {
                     p.permissions.insert(Permission::Read);
@@ -221,5 +227,132 @@ impl Repositories {
             );
         }
         Ok(shown.into_iter().map(|r| (r.id.clone(), r)).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::TimeZone;
+
+    use super::*;
+    use crate::access::fixtures::token_record;
+    use crate::memory::{
+        MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore, MemoryObjectStore,
+    };
+    use crate::{
+        AccessSessionReason, AccessSessionRecord, AccessStore, ManualClock, MemoryLimitEvents,
+        Rules, ServiceCredentialRecord, TokenId,
+    };
+
+    #[tokio::test]
+    async fn batched_principals_and_roles_agree_with_the_single_ones() {
+        let now = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        let clock = Arc::new(ManualClock::new(now));
+        let meta = Arc::new(MemoryMetadataStore::new());
+        let store = Arc::new(MemoryAccessStore::new());
+        let events = Arc::new(MemoryLimitEvents::new());
+        let access =
+            AccessService::new(store.clone(), clock.clone(), events).with_registry(meta.clone());
+        let repos = Repositories::new(
+            meta.clone(),
+            Arc::new(MemoryObjectStore::new()),
+            Arc::new(MemoryAuditStore::new()),
+            Arc::new(access),
+            clock,
+            Rules::empty(),
+        );
+        let (alice, bob) = (UserId::new("alice"), UserId::new("bob"));
+        for user in [&alice, &bob] {
+            store.ensure_user(user, now).await.unwrap();
+        }
+        let session = |user: &UserId| Identity {
+            user: user.clone(),
+            credential: Credential::Session,
+        };
+        let mut records = Vec::new();
+        for (owner, name, visibility) in [
+            (&alice, "own", Visibility::Private),
+            (&bob, "shared", Visibility::Private),
+            (&bob, "hidden", Visibility::Private),
+            (&bob, "open", Visibility::Public),
+        ] {
+            let made = repos
+                .create(&session(owner), owner, name, Some(visibility), None)
+                .await;
+            records.push(made.unwrap());
+        }
+        store
+            .set_role(&records[1].id, &alice, Role::Reader)
+            .await
+            .unwrap();
+
+        let token = |sign_in: bool, selected: Vec<RepoId>| {
+            let mut record = token_record(
+                "t",
+                "alice",
+                &[Permission::Read, Permission::Checkin],
+                selected,
+                now,
+            );
+            record.sign_in = sign_in;
+            Credential::Token(record)
+        };
+        let credentials = [
+            Credential::Session,
+            Credential::Unrestricted,
+            token(true, Vec::new()),
+            token(false, Vec::new()),
+            token(false, vec![records[1].id.clone()]),
+            Credential::AccessSession(AccessSessionRecord {
+                id: TokenId("s".into()),
+                secret_hash: "00".repeat(32),
+                admin_session: "11".repeat(32),
+                admin_id: crate::types::AccountId::new("u-root"),
+                admin: UserId::new("root"),
+                account_id: crate::types::AccountId::new("u-alice"),
+                user: alice.clone(),
+                reason: AccessSessionReason::Other,
+                notes: None,
+                started_at: now,
+                expires_at: now,
+                ended_at: None,
+                end: None,
+            }),
+            Credential::Service(ServiceCredentialRecord {
+                id: TokenId("c".into()),
+                name: "service".into(),
+                secret_hash: "00".repeat(32),
+                scopes: Default::default(),
+                created_by: UserId::new("root"),
+                created_at: now,
+                revoked_at: None,
+                last_used_at: None,
+                last_used_from: None,
+                expires_at: None,
+                allowed_sources: Vec::new(),
+                rate_limit_per_minute: None,
+            }),
+        ];
+        let mut callers = vec![None];
+        callers.extend(credentials.map(|credential| {
+            Some(Identity {
+                user: alice.clone(),
+                credential,
+            })
+        }));
+
+        for who in &callers {
+            let who = who.as_ref();
+            let together = repos.principals_for(&records, who).await.unwrap();
+            let roles = repos.roles_for(&records, who).await.unwrap();
+            for ((record, found), role) in records.iter().zip(together).zip(roles) {
+                let single = repos.principal_for(record, who).await.unwrap();
+                let single = single.map(|p| Principal { email: None, ..p });
+                let case = format!("{} as {who:?}", record.name);
+                assert_eq!(format!("{found:?}"), format!("{single:?}"), "{case}");
+                let one = repos.access.role_for(&record.id, who).await.unwrap();
+                assert_eq!(role, one, "{case}");
+            }
+        }
     }
 }

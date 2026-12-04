@@ -59,12 +59,19 @@ impl Repositories {
         let before = before.map(parse_time_cursor).transpose()?;
         let mut watched = self.access.watched_by(&actor.user).await?;
         watched.retain(|(id, _, at)| before.as_ref().is_none_or(|c| older_than(*at, id, c)));
-        let ids: Vec<_> = watched.iter().map(|(id, _, _)| id.clone()).collect();
-        let mut known = self.known_to(&ids, Some(actor)).await?;
-        let seen: Vec<_> = watched
-            .into_iter()
-            .filter_map(|(id, level, at)| known.remove(&id).map(|r| (r, level, at)))
-            .collect();
+        let mut seen = Vec::new();
+        for chunk in watched.chunks(limit.max(1) + 1) {
+            let ids: Vec<_> = chunk.iter().map(|(id, _, _)| id.clone()).collect();
+            let mut known = self.known_to(&ids, Some(actor)).await?;
+            seen.extend(
+                chunk
+                    .iter()
+                    .filter_map(|(id, level, at)| known.remove(id).map(|r| (r, *level, *at))),
+            );
+            if seen.len() > limit.max(1) {
+                break;
+            }
+        }
         let (seen, next) = cut(seen, limit, |(r, _, at)| time_cursor(*at, &r.id));
         let records = seen.iter().map(|(r, _, _)| r.clone()).collect();
         let out = self.with_roles(records, Some(actor)).await?;
