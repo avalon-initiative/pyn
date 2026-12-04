@@ -199,11 +199,11 @@ async fn reviews_dto(
         .collect())
 }
 
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/pulls/{number}/reviews",
+#[utoipa::path(get, tag = "Pull requests", path = "/v1/repos/{owner}/{name}/pulls/{number}/reviews",
     params(RepoAddress, ("number" = u64, Path, description = "the pull request's number")),
     responses((status = 200, body = Vec<api::PullReview>, description = "every review, oldest first, dismissed ones included"),
               (status = 404, body = api::ErrorBody, description = "pull_request_not_found")))]
-/// The reviews of a pull request.
+/// The reviews of a pull request
 pub(crate) async fn list_reviews(
     State(s): State<AppState>,
     RepoReader { repo, .. }: RepoReader,
@@ -213,7 +213,7 @@ pub(crate) async fn list_reviews(
     Ok(Json(reviews_dto(&s, &repo, number, &reviews).await?))
 }
 
-#[utoipa::path(post, path = "/v1/repos/{owner}/{name}/pulls/{number}/reviews",
+#[utoipa::path(post, tag = "Pull requests", path = "/v1/repos/{owner}/{name}/pulls/{number}/reviews",
     params(RepoAddress, ("number" = u64, Path, description = "the pull request's number")),
     request_body = api::SubmitPullReview,
     responses((status = 200, body = api::PullReview),
@@ -221,7 +221,7 @@ pub(crate) async fn list_reviews(
               (status = 403, body = api::ErrorBody, description = "approve and request_changes need the checkin permission"),
               (status = 404, body = api::ErrorBody, description = "pull_request_not_found"),
               (status = 409, body = api::ErrorBody, description = "pull_request_not_open, or pull_head_moved when `commit` is not the head")))]
-/// Review a pull request: comment, approve or request changes, with line comments.
+/// Review a pull request: comment, approve or request changes, with line comments
 pub(crate) async fn submit_review(
     State(s): State<AppState>,
     RepoCaller {
@@ -257,7 +257,7 @@ pub(crate) async fn submit_review(
         .ok_or_else(|| PynError::ReviewNotFound(review.id).into())
 }
 
-#[utoipa::path(post, path = "/v1/repos/{owner}/{name}/pulls/{number}/reviews/{review}/dismiss",
+#[utoipa::path(post, tag = "Pull requests", path = "/v1/repos/{owner}/{name}/pulls/{number}/reviews/{review}/dismiss",
     params(RepoAddress, ("number" = u64, Path, description = "the pull request's number"),
            ("review" = u64, Path, description = "the review's id")),
     request_body = api::DismissPullReview,
@@ -265,7 +265,7 @@ pub(crate) async fn submit_review(
               (status = 400, body = api::ErrorBody, description = "invalid_request: no message, a comment review, or one already dismissed"),
               (status = 403, body = api::ErrorBody, description = "needs the manage_roles permission"),
               (status = 404, body = api::ErrorBody, description = "pull_request_not_found or review_not_found")))]
-/// Dismiss an approval or a request for changes so it no longer counts.
+/// Dismiss an approval or a request for changes so it no longer counts
 pub(crate) async fn dismiss_review(
     State(s): State<AppState>,
     RepoCaller {
@@ -286,11 +286,11 @@ pub(crate) async fn dismiss_review(
         .ok_or_else(|| PynError::ReviewNotFound(review.id).into())
 }
 
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/pulls/{number}/threads",
+#[utoipa::path(get, tag = "Pull requests", path = "/v1/repos/{owner}/{name}/pulls/{number}/threads",
     params(RepoAddress, ("number" = u64, Path, description = "the pull request's number")),
     responses((status = 200, body = Vec<api::PullThread>, description = "the line comment threads, oldest first, placed on the diff as it is now"),
               (status = 404, body = api::ErrorBody, description = "pull_request_not_found")))]
-/// The line comment threads of a pull request.
+/// The line comment threads of a pull request
 pub(crate) async fn list_threads(
     State(s): State<AppState>,
     RepoReader { repo, .. }: RepoReader,
@@ -300,7 +300,7 @@ pub(crate) async fn list_threads(
     Ok(Json(threads_dto(&s, &views).await?))
 }
 
-#[utoipa::path(post, path = "/v1/repos/{owner}/{name}/pulls/{number}/threads",
+#[utoipa::path(post, tag = "Pull requests", path = "/v1/repos/{owner}/{name}/pulls/{number}/threads",
     params(RepoAddress, ("number" = u64, Path, description = "the pull request's number")),
     request_body = api::CreatePullThread,
     responses((status = 200, body = api::PullThread),
@@ -308,7 +308,7 @@ pub(crate) async fn list_threads(
               (status = 403, body = api::ErrorBody, description = "needs the read permission"),
               (status = 404, body = api::ErrorBody, description = "pull_request_not_found"),
               (status = 409, body = api::ErrorBody, description = "pull_request_not_open, or pull_head_moved when `commit` is not the head")))]
-/// Comment on a line of an open pull request's diff, starting a thread.
+/// Comment on a line of an open pull request's diff, starting a thread
 pub(crate) async fn create_thread(
     State(s): State<AppState>,
     RepoCaller {
@@ -334,7 +334,7 @@ pub(crate) async fn create_thread(
         .ok_or_else(|| PynError::ReviewThreadNotFound(view.thread.id).into())
 }
 
-#[utoipa::path(post, path = "/v1/repos/{owner}/{name}/pulls/{number}/threads/{thread}/replies",
+#[utoipa::path(post, tag = "Pull requests", path = "/v1/repos/{owner}/{name}/pulls/{number}/threads/{thread}/replies",
     params(RepoAddress, ("number" = u64, Path, description = "the pull request's number"),
            ("thread" = u64, Path, description = "the thread's id")),
     request_body = api::ReplyPullThread,
@@ -342,7 +342,7 @@ pub(crate) async fn create_thread(
               (status = 400, body = api::ErrorBody, description = "invalid_request for an empty or oversized reply"),
               (status = 403, body = api::ErrorBody, description = "needs the read permission"),
               (status = 404, body = api::ErrorBody, description = "pull_request_not_found or review_thread_not_found")))]
-/// Reply to a line comment thread.
+/// Reply to a line comment thread
 pub(crate) async fn reply_thread(
     State(s): State<AppState>,
     RepoCaller {
@@ -379,13 +379,13 @@ async fn set_resolved(
         .ok_or_else(|| PynError::ReviewThreadNotFound(view.thread.id).into())
 }
 
-#[utoipa::path(post, path = "/v1/repos/{owner}/{name}/pulls/{number}/threads/{thread}/resolve",
+#[utoipa::path(post, tag = "Pull requests", path = "/v1/repos/{owner}/{name}/pulls/{number}/threads/{thread}/resolve",
     params(RepoAddress, ("number" = u64, Path, description = "the pull request's number"),
            ("thread" = u64, Path, description = "the thread's id")),
     responses((status = 200, body = api::PullThread),
               (status = 403, body = api::ErrorBody, description = "only the thread's author, the pull request's author, or someone with the checkin permission"),
               (status = 404, body = api::ErrorBody, description = "pull_request_not_found or review_thread_not_found")))]
-/// Mark a line comment thread resolved.
+/// Mark a line comment thread resolved
 pub(crate) async fn resolve_thread(
     State(s): State<AppState>,
     caller: RepoCaller,
@@ -394,13 +394,13 @@ pub(crate) async fn resolve_thread(
     set_resolved(&s, caller, number, thread, true).await
 }
 
-#[utoipa::path(post, path = "/v1/repos/{owner}/{name}/pulls/{number}/threads/{thread}/unresolve",
+#[utoipa::path(post, tag = "Pull requests", path = "/v1/repos/{owner}/{name}/pulls/{number}/threads/{thread}/unresolve",
     params(RepoAddress, ("number" = u64, Path, description = "the pull request's number"),
            ("thread" = u64, Path, description = "the thread's id")),
     responses((status = 200, body = api::PullThread),
               (status = 403, body = api::ErrorBody, description = "only the thread's author, the pull request's author, or someone with the checkin permission"),
               (status = 404, body = api::ErrorBody, description = "pull_request_not_found or review_thread_not_found")))]
-/// Reopen a resolved line comment thread.
+/// Reopen a resolved line comment thread
 pub(crate) async fn unresolve_thread(
     State(s): State<AppState>,
     caller: RepoCaller,
@@ -409,7 +409,7 @@ pub(crate) async fn unresolve_thread(
     set_resolved(&s, caller, number, thread, false).await
 }
 
-#[utoipa::path(post, path = "/v1/repos/{owner}/{name}/pulls/{number}/reviewers",
+#[utoipa::path(post, tag = "Pull requests", path = "/v1/repos/{owner}/{name}/pulls/{number}/reviewers",
     params(RepoAddress, ("number" = u64, Path, description = "the pull request's number")),
     request_body = api::RequestPullReviewers,
     responses((status = 200, body = Vec<api::PullReviewRequest>, description = "every open request, oldest first"),
@@ -417,7 +417,7 @@ pub(crate) async fn unresolve_thread(
               (status = 403, body = api::ErrorBody, description = "only the author, or someone with the checkin permission"),
               (status = 404, body = api::ErrorBody, description = "pull_request_not_found"),
               (status = 409, body = api::ErrorBody, description = "pull_request_not_open")))]
-/// Ask people to review a pull request.
+/// Ask people to review a pull request
 pub(crate) async fn request_reviewers(
     State(s): State<AppState>,
     RepoCaller {
@@ -447,13 +447,13 @@ pub(crate) async fn request_reviewers(
     Ok(Json(requests_dto(&s, &requests).await?))
 }
 
-#[utoipa::path(delete, path = "/v1/repos/{owner}/{name}/pulls/{number}/reviewers/{reviewer}",
+#[utoipa::path(delete, tag = "Pull requests", path = "/v1/repos/{owner}/{name}/pulls/{number}/reviewers/{reviewer}",
     params(RepoAddress, ("number" = u64, Path, description = "the pull request's number"),
            ("reviewer" = String, Path, description = "the requested account")),
     responses((status = 200, body = Vec<api::PullReviewRequest>, description = "the requests that remain; removing one that is not there changes nothing"),
               (status = 403, body = api::ErrorBody, description = "only the author, or someone with the checkin permission"),
               (status = 404, body = api::ErrorBody, description = "pull_request_not_found")))]
-/// Withdraw a review request.
+/// Withdraw a review request
 pub(crate) async fn remove_reviewer(
     State(s): State<AppState>,
     RepoCaller {
@@ -470,21 +470,21 @@ pub(crate) async fn remove_reviewer(
     Ok(Json(requests_dto(&s, &requests).await?))
 }
 
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/review-rule", params(RepoAddress),
+#[utoipa::path(get, tag = "Pull requests", path = "/v1/repos/{owner}/{name}/review-rule", params(RepoAddress),
     responses((status = 200, body = api::PullReviewRule, description = "the rule pull requests must meet to merge; all zero and false when none is set")))]
-/// The repository's review rule.
+/// The repository's review rule
 pub(crate) async fn get_review_rule(
     RepoReader { repo, .. }: RepoReader,
 ) -> ApiResult<Json<api::PullReviewRule>> {
     Ok(Json(rule_dto(repo.service.review_rule().await?)))
 }
 
-#[utoipa::path(put, path = "/v1/repos/{owner}/{name}/review-rule", params(RepoAddress),
+#[utoipa::path(put, tag = "Pull requests", path = "/v1/repos/{owner}/{name}/review-rule", params(RepoAddress),
     request_body = api::PullReviewRule,
     responses((status = 200, body = api::PullReviewRule),
               (status = 400, body = api::ErrorBody, description = "invalid_request for more than 10 required approvals"),
               (status = 403, body = api::ErrorBody, description = "needs the manage_roles permission")))]
-/// Set the repository's review rule.
+/// Set the repository's review rule
 pub(crate) async fn set_review_rule(
     RepoCaller {
         repo,

@@ -78,8 +78,10 @@ fn check(name: &str, failure: Option<String>) -> api::ReadinessCheck {
     }
 }
 
+/// Check that the server is ready to serve requests
+///
 /// 200 when the metadata store answers and the object store's last probe passed; 503 otherwise, and 503 `draining` during shutdown.
-#[utoipa::path(get, path = "/readyz", responses(
+#[utoipa::path(get, tag = "Server", path = "/readyz", responses(
     (status = 200, body = api::ReadinessReport, description = "ready for traffic"),
     (status = 503, body = api::ReadinessReport, description = "a check failed, or the server is draining")))]
 pub(crate) async fn readyz(State(s): State<AppState>) -> (StatusCode, Json<api::ReadinessReport>) {

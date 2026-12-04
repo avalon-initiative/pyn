@@ -30,7 +30,7 @@ fn member_dto(owner: UserId, kind: AccountKind) -> api::ResourceOwnerMember {
     }
 }
 
-#[utoipa::path(post, path = "/v1/admin/resource-owners", operation_id = "create_resource_owner",
+#[utoipa::path(post, tag = "Usage and limits", summary = "Create a resource owner", path = "/v1/admin/resource-owners", operation_id = "create_resource_owner",
     request_body = api::CreateResourceOwnerRequest, responses(
     (status = 201, body = api::ResourceOwner, description = "created empty, with no limit"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: a bad name"),
@@ -46,7 +46,7 @@ pub(crate) async fn create_resource_owner(
     Ok((StatusCode::CREATED, Json(resource_owner_dto(record))))
 }
 
-#[utoipa::path(get, path = "/v1/admin/resource-owners", operation_id = "list_resource_owners",
+#[utoipa::path(get, tag = "Usage and limits", summary = "List resource owners", path = "/v1/admin/resource-owners", operation_id = "list_resource_owners",
     responses(
     (status = 200, body = api::ResourceOwnerListing, description = "every resource owner, ordered by name"),
     (status = 403, body = api::ErrorBody, description = "server_admin_required, or service_scope_required for a service credential without manage_limits"),
@@ -61,7 +61,7 @@ pub(crate) async fn list_resource_owners(
     }))
 }
 
-#[utoipa::path(get, path = "/v1/admin/resource-owners/{name}", operation_id = "get_resource_owner",
+#[utoipa::path(get, tag = "Usage and limits", summary = "Get a resource owner and its members", path = "/v1/admin/resource-owners/{name}", operation_id = "get_resource_owner",
     params(("name" = String, Path, description = "a resource owner name")),
     responses(
     (status = 200, body = api::ResourceOwnerDetail, description = "the resource owner and its members"),
@@ -80,7 +80,7 @@ pub(crate) async fn get_resource_owner(
     }))
 }
 
-#[utoipa::path(delete, path = "/v1/admin/resource-owners/{name}", operation_id = "delete_resource_owner",
+#[utoipa::path(delete, tag = "Usage and limits", summary = "Delete a resource owner", path = "/v1/admin/resource-owners/{name}", operation_id = "delete_resource_owner",
     params(("name" = String, Path, description = "a resource owner name")),
     responses(
     (status = 204, description = "deleted"),
@@ -97,7 +97,7 @@ pub(crate) async fn delete_resource_owner(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[utoipa::path(patch, path = "/v1/admin/resource-owners/{name}/limits", operation_id = "set_resource_owner_limits",
+#[utoipa::path(patch, tag = "Usage and limits", summary = "Set a resource owner's limits", path = "/v1/admin/resource-owners/{name}/limits", operation_id = "set_resource_owner_limits",
     params(("name" = String, Path, description = "a resource owner name")),
     request_body = api::SetResourceOwnerLimitsRequest, responses(
     (status = 200, body = api::ResourceOwner, description = "lowering the limit below current use deletes nothing; it only stops growth"),
@@ -122,7 +122,7 @@ pub(crate) async fn set_resource_owner_limits(
     Ok(Json(resource_owner_dto(record)))
 }
 
-#[utoipa::path(put, path = "/v1/admin/resource-owners/{name}/members/{owner}", operation_id = "add_resource_owner_member",
+#[utoipa::path(put, tag = "Usage and limits", summary = "Add an owner to a resource owner", path = "/v1/admin/resource-owners/{name}/members/{owner}", operation_id = "add_resource_owner_member",
     params(("name" = String, Path, description = "a resource owner name"),
            ("owner" = String, Path, description = "a user or organization name")),
     responses(
@@ -142,7 +142,7 @@ pub(crate) async fn add_resource_owner_member(
     Ok(Json(resource_owner_dto(record)))
 }
 
-#[utoipa::path(delete, path = "/v1/admin/resource-owners/{name}/members/{owner}", operation_id = "remove_resource_owner_member",
+#[utoipa::path(delete, tag = "Usage and limits", summary = "Remove an owner from a resource owner", path = "/v1/admin/resource-owners/{name}/members/{owner}", operation_id = "remove_resource_owner_member",
     params(("name" = String, Path, description = "a resource owner name"),
            ("owner" = String, Path, description = "a user or organization name")),
     responses(
@@ -161,7 +161,7 @@ pub(crate) async fn remove_resource_owner_member(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[utoipa::path(get, path = "/v1/admin/resource-owners/{name}/usage", operation_id = "resource_owner_usage",
+#[utoipa::path(get, tag = "Usage and limits", summary = "Get a resource owner's usage", path = "/v1/admin/resource-owners/{name}/usage", operation_id = "resource_owner_usage",
     params(("name" = String, Path, description = "a resource owner name")),
     responses(
     (status = 200, body = api::ResourceOwnerUsage, description = "the members' use together and each member's"),

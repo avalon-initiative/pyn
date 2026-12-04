@@ -29,7 +29,7 @@ fn factor_dto(f: &FactorRecord) -> api::TwoFactorFactor {
     }
 }
 
-#[utoipa::path(get, path = "/v1/me/two-factor", responses(
+#[utoipa::path(get, tag = "Two-factor and passkeys", summary = "Get your two-factor status", path = "/v1/me/two-factor", responses(
     (status = 200, body = api::TwoFactorStatus, description = "the confirmed factors and the recovery codes left"),
 ))]
 pub(crate) async fn two_factor_status(
@@ -55,7 +55,7 @@ pub(crate) async fn two_factor_status(
     }))
 }
 
-#[utoipa::path(post, path = "/v1/me/two-factor/totp", request_body = api::BeginTotpRequest, responses(
+#[utoipa::path(post, tag = "Two-factor and passkeys", summary = "Begin setting up an authenticator app", path = "/v1/me/two-factor/totp", request_body = api::BeginTotpRequest, responses(
     (status = 201, body = api::TotpEnrolment, description = "a pending authenticator-app factor; it counts after `confirm`, and starting again replaces it"),
     (status = 401, body = api::ErrorBody, description = "unauthenticated: the password is wrong or missing"),
     (status = 403, body = api::ErrorBody, description = "fresh_check_required: the account already has a factor"),
@@ -87,7 +87,7 @@ pub(crate) async fn begin_totp(
     ))
 }
 
-#[utoipa::path(post, path = "/v1/me/two-factor/totp/{id}/confirm", request_body = api::CodeRequest,
+#[utoipa::path(post, tag = "Two-factor and passkeys", summary = "Confirm an authenticator app with a code", path = "/v1/me/two-factor/totp/{id}/confirm", request_body = api::CodeRequest,
     params(("id" = String, Path, description = "the pending factor")), responses(
     (status = 200, body = api::TotpConfirmed, description = "the factor is on; the account's first one also gets its recovery codes, shown only now"),
     (status = 401, body = api::ErrorBody, description = "second_factor_invalid"),
@@ -113,7 +113,7 @@ pub(crate) async fn confirm_totp(
     }))
 }
 
-#[utoipa::path(delete, path = "/v1/me/two-factor/{id}", params(("id" = String, Path, description = "a factor, or a pending enrolment")), responses(
+#[utoipa::path(delete, tag = "Two-factor and passkeys", summary = "Remove a second factor", path = "/v1/me/two-factor/{id}", params(("id" = String, Path, description = "a factor, or a pending enrolment")), responses(
     (status = 204, description = "removed; removing the last one turns two-factor authentication off and drops the recovery codes"),
     (status = 403, body = api::ErrorBody, description = "fresh_check_required"),
     (status = 404, body = api::ErrorBody, description = "factor_not_found"),
@@ -130,7 +130,7 @@ pub(crate) async fn remove_factor(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[utoipa::path(post, path = "/v1/me/two-factor/recovery-codes", responses(
+#[utoipa::path(post, tag = "Two-factor and passkeys", summary = "Generate new recovery codes", path = "/v1/me/two-factor/recovery-codes", responses(
     (status = 200, body = api::RecoveryCodes, description = "ten new codes, shown once; the old ones stop working"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: two-factor authentication is off"),
     (status = 403, body = api::ErrorBody, description = "fresh_check_required"),
@@ -149,7 +149,7 @@ pub(crate) async fn recovery_codes(
     }))
 }
 
-#[utoipa::path(post, path = "/v1/me/two-factor/verify", request_body = api::CodeRequest, responses(
+#[utoipa::path(post, tag = "Two-factor and passkeys", summary = "Confirm your identity with a second-factor code", path = "/v1/me/two-factor/verify", request_body = api::CodeRequest, responses(
     (status = 200, body = api::FreshCheck, description = "sensitive actions stay open on this credential until `fresh_until`"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: two-factor authentication is off"),
     (status = 401, body = api::ErrorBody, description = "second_factor_invalid"),

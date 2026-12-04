@@ -54,7 +54,7 @@ async fn token_info(s: &AppState, t: TokenRecord) -> ApiResult<api::TokenInfo> {
     })
 }
 
-#[utoipa::path(get, path = "/v1/me", responses(
+#[utoipa::path(get, tag = "Account", summary = "Get the signed-in account", path = "/v1/me", responses(
     (status = 200, body = api::Account, description = "a full-scope credential gets its own full view; any narrower credential (a repository-scoped token) gets the public profile view, no visibility settings, no has_password and admin false. In an access session `access_session` is set, `commit_email` and `two_factor_required` are absent too and `password_change_required` is false"),
     (status = 403, body = api::ErrorBody, description = "access_session_ended: the access session cookie no longer works; DELETE /v1/session/access"),
     (status = 401, body = api::ErrorBody),
@@ -120,7 +120,7 @@ fn calling_credential(who: &Identity) -> Option<api::CallingCredential> {
     })
 }
 
-#[utoipa::path(post, path = "/v1/tokens", request_body = api::CreateTokenRequest, responses(
+#[utoipa::path(post, tag = "Tokens and SSH keys", summary = "Create an access token", path = "/v1/tokens", request_body = api::CreateTokenRequest, responses(
     (status = 200, body = api::CreatedToken),
     (status = 400, body = api::ErrorBody, description = "invalid_request: an unknown resource, level or access mode, a level above the resource's top one, a selected repository the owner does not own, an organization permission for an owner that is not an organization, an account permission for an owner that is not the caller's own account, a repository permission with public repository access, or both expires_at and never"),
     (status = 403, body = api::ErrorBody, description = "forbidden: a grant adds nothing the caller holds in a selected repository"),
@@ -195,7 +195,7 @@ pub(crate) struct TokensQuery {
     user: Option<String>,
 }
 
-#[utoipa::path(get, path = "/v1/tokens",
+#[utoipa::path(get, tag = "Tokens and SSH keys", summary = "List access tokens", path = "/v1/tokens",
     params(("user" = Option<String>, Query, description = "another user's tokens; needs manage_users in a repository that user belongs to")),
     responses((status = 200, body = Vec<api::TokenInfo>)))]
 pub(crate) async fn list_tokens(
@@ -211,7 +211,7 @@ pub(crate) async fn list_tokens(
     Ok(Json(infos))
 }
 
-#[utoipa::path(delete, path = "/v1/tokens/{id}",
+#[utoipa::path(delete, tag = "Tokens and SSH keys", summary = "Revoke an access token", path = "/v1/tokens/{id}",
     params(("id" = String, Path, description = "the token's id")),
     responses(
     (status = 204),
@@ -228,7 +228,7 @@ pub(crate) async fn revoke_token(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[utoipa::path(get, path = "/v1/registration", responses((status = 200, body = api::RegistrationInfo)))]
+#[utoipa::path(get, tag = "Sign-in", summary = "Get how new accounts can register", path = "/v1/registration", responses((status = 200, body = api::RegistrationInfo)))]
 pub(crate) async fn registration(State(s): State<AppState>) -> Json<api::RegistrationInfo> {
     let open = s.access.registration_mode() == pyn_core::RegistrationMode::Open;
     Json(api::RegistrationInfo {
@@ -245,7 +245,7 @@ fn registered(up: SignUp) -> api::Registered {
     }
 }
 
-#[utoipa::path(post, path = "/v1/register", request_body = api::RegisterRequest, responses(
+#[utoipa::path(post, tag = "Sign-in", summary = "Register an account", path = "/v1/register", request_body = api::RegisterRequest, responses(
     (status = 201, body = api::Registered, description = "status says what the account still needs; with an unverified address the answer is the same whether or not the address is already in use"),
     (status = 400, body = api::ErrorBody, description = "invalid_request or invalid_invite"),
     (status = 403, body = api::ErrorBody, description = "registration_closed"),
@@ -265,7 +265,7 @@ pub(crate) async fn register(
     Ok((StatusCode::CREATED, Json(registered(up))))
 }
 
-#[utoipa::path(post, path = "/v1/register/verify", request_body = api::VerifyEmailRequest, responses(
+#[utoipa::path(post, tag = "Sign-in", summary = "Verify an email address with its token", path = "/v1/register/verify", request_body = api::VerifyEmailRequest, responses(
     (status = 200, body = api::Registered, description = "the address is confirmed; status is active or pending_approval"),
     (status = 400, body = api::ErrorBody, description = "invalid_verification: the link is unknown, used, expired or its address belongs to another account"),
 ))]
@@ -276,7 +276,7 @@ pub(crate) async fn verify_email(
     Ok(Json(registered(s.access.verify_email(&req.token).await?)))
 }
 
-#[utoipa::path(post, path = "/v1/register/resend", request_body = api::ResendVerificationRequest, responses(
+#[utoipa::path(post, tag = "Sign-in", summary = "Resend a verification email", path = "/v1/register/resend", request_body = api::ResendVerificationRequest, responses(
     (status = 202, description = "always, whether or not a message was sent"),
     (status = 429, body = api::ErrorBody, description = "too_many_attempts; Retry-After says how many seconds to wait"),
 ))]
@@ -291,7 +291,7 @@ pub(crate) async fn resend_verification(
     Ok(StatusCode::ACCEPTED)
 }
 
-#[utoipa::path(post, path = "/v1/login", request_body = api::LoginRequest, responses(
+#[utoipa::path(post, tag = "Sign-in", summary = "Sign in with a password and receive a token", path = "/v1/login", request_body = api::LoginRequest, responses(
     (status = 200, body = api::CreatedToken, description = "an account its owner scheduled for deletion signs in too, but the token works only on /v1/account/deletion until the account is restored; every other route answers account_pending_deletion"),
     (status = 401, body = api::ErrorBody, description = "unauthenticated; or, after a right password, second_factor_required (the account has a second factor and no code was sent; `methods` lists what it can pass the step with) or second_factor_invalid"),
     (status = 403, body = api::ErrorBody, description = "right password, but the account cannot sign in: email_not_verified, approval_pending or account_disabled"),
@@ -319,7 +319,7 @@ pub(crate) async fn login(
     }))
 }
 
-#[utoipa::path(put, path = "/v1/me/password", request_body = api::ChangePasswordRequest, responses(
+#[utoipa::path(put, tag = "Account", summary = "Change your password", path = "/v1/me/password", request_body = api::ChangePasswordRequest, responses(
     (status = 204, description = "changed; sets the caller's new device proof cookie, as a sign-in does"),
     (status = 401, body = api::ErrorBody, description = "the current password is wrong"),
     (status = 403, body = api::ErrorBody, description = "fresh_check_required: the account has a second factor"),
@@ -367,7 +367,7 @@ pub(crate) struct KeysQuery {
     user: Option<String>,
 }
 
-#[utoipa::path(post, path = "/v1/keys", request_body = api::AddKeyRequest, responses(
+#[utoipa::path(post, tag = "Tokens and SSH keys", summary = "Add an SSH key", path = "/v1/keys", request_body = api::AddKeyRequest, responses(
     (status = 200, body = api::SshKeyInfo),
     (status = 400, body = api::ErrorBody, description = "not a usable public key"),
     (status = 409, body = api::ErrorBody, description = "key_in_use"),
@@ -386,7 +386,7 @@ pub(crate) async fn add_key(
     Ok(Json(key_info(key)))
 }
 
-#[utoipa::path(get, path = "/v1/keys",
+#[utoipa::path(get, tag = "Tokens and SSH keys", summary = "List SSH keys", path = "/v1/keys",
     params(("user" = Option<String>, Query, description = "another user's keys; server administrators only")),
     responses((status = 200, body = Vec<api::SshKeyInfo>),
               (status = 403, body = api::ErrorBody, description = "a token owned by the account lists only its own keys")))]
@@ -400,7 +400,7 @@ pub(crate) async fn list_keys(
     Ok(Json(keys.into_iter().map(key_info).collect()))
 }
 
-#[utoipa::path(delete, path = "/v1/keys/{id}",
+#[utoipa::path(delete, tag = "Tokens and SSH keys", summary = "Delete an SSH key", path = "/v1/keys/{id}",
     params(("id" = String, Path, description = "the key's id"),
            ("user" = Option<String>, Query, description = "another user's key; needs manage_users")),
     responses((status = 204), (status = 403, body = api::ErrorBody, description = "a token owned by the account removes only its own keys"),

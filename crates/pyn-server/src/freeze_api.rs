@@ -23,7 +23,7 @@ fn freeze_dto(owner: String, state: pyn_core::OwnerFreezeState) -> api::OwnerFre
     }
 }
 
-#[utoipa::path(get, path = "/v1/owners/{owner}/freeze", operation_id = "owner_freeze",
+#[utoipa::path(get, tag = "Administration", summary = "Get whether an owner is frozen", path = "/v1/owners/{owner}/freeze", operation_id = "owner_freeze",
     params(("owner" = String, Path, description = "a user or organization name")),
     responses((status = 200, body = api::OwnerFreeze, description = "frozen is false, with a null time and reason, while the owner is not frozen"),
               (status = 403, body = api::ErrorBody, description = "not_namespace_owner (also for a name that does not exist): only the user themself, a member of the organization, an administrator or a service credential with manage_freeze may look; service_scope_required for a service credential without it; forbidden for a repository-scoped or otherwise limited token"),
@@ -37,7 +37,7 @@ pub(crate) async fn owner_freeze(
     Ok(Json(freeze_dto(owner, state)))
 }
 
-#[utoipa::path(put, path = "/v1/admin/owners/{owner}/freeze", operation_id = "freeze_owner",
+#[utoipa::path(put, tag = "Administration", summary = "Freeze an owner", path = "/v1/admin/owners/{owner}/freeze", operation_id = "freeze_owner",
     params(("owner" = String, Path, description = "a user or organization name")),
     request_body = api::FreezeRequest, responses(
     (status = 200, body = api::OwnerFreeze, description = "every write under the owner is now refused with owner_frozen; freezing a frozen owner replaces the reason and time"),
@@ -58,7 +58,7 @@ pub(crate) async fn freeze_owner(
     Ok(Json(freeze_dto(owner, state)))
 }
 
-#[utoipa::path(delete, path = "/v1/admin/owners/{owner}/freeze", operation_id = "unfreeze_owner",
+#[utoipa::path(delete, tag = "Administration", summary = "Unfreeze an owner", path = "/v1/admin/owners/{owner}/freeze", operation_id = "unfreeze_owner",
     params(("owner" = String, Path, description = "a user or organization name")),
     responses(
     (status = 200, body = api::OwnerFreeze, description = "writes work again; unfreezing an owner that is not frozen changes nothing"),
@@ -93,7 +93,7 @@ fn restriction_state(record: RepoRecord) -> api::RepoRestrictionState {
     }
 }
 
-#[utoipa::path(get, path = "/v1/admin/repos/{owner}/{name}/restriction", operation_id = "repo_restriction",
+#[utoipa::path(get, tag = "Administration", summary = "Get a repository's restriction", path = "/v1/admin/repos/{owner}/{name}/restriction", operation_id = "repo_restriction",
     params(RepoAddress),
     responses((status = 200, body = api::RepoRestrictionState, description = "restriction is null while the repository is not restricted"),
               (status = 403, body = api::ErrorBody, description = "server_admin_required, or service_scope_required for a service credential without manage_freeze"),
@@ -110,7 +110,7 @@ pub(crate) async fn repo_restriction(
     Ok(Json(restriction_state(record)))
 }
 
-#[utoipa::path(put, path = "/v1/admin/repos/{owner}/{name}/restriction", operation_id = "restrict_repo",
+#[utoipa::path(put, tag = "Administration", summary = "Restrict a repository", path = "/v1/admin/repos/{owner}/{name}/restriction", operation_id = "restrict_repo",
     params(RepoAddress), request_body = api::RestrictRepoRequest, responses(
     (status = 200, body = api::RepoRestrictionState, description = "disabled: every read and write of the repository is refused with repo_disabled; read_only: every write with repo_read_only. Restricting a restricted repository replaces the mode, reason and time"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: the reason is empty or over 512 bytes"),
@@ -134,7 +134,7 @@ pub(crate) async fn restrict_repo(
     Ok(Json(restriction_state(record)))
 }
 
-#[utoipa::path(delete, path = "/v1/admin/repos/{owner}/{name}/restriction", operation_id = "lift_repo_restriction",
+#[utoipa::path(delete, tag = "Administration", summary = "Lift a repository's restriction", path = "/v1/admin/repos/{owner}/{name}/restriction", operation_id = "lift_repo_restriction",
     params(RepoAddress), responses(
     (status = 200, body = api::RepoRestrictionState, description = "the repository works again; lifting from a repository that is not restricted changes nothing"),
     (status = 403, body = api::ErrorBody, description = "server_admin_required (also a service credential acting on an administrator), or service_scope_required for a service credential without manage_freeze"),

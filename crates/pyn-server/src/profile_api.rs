@@ -62,7 +62,7 @@ pub(crate) fn profile_dto(user: &UserId, profile: Profile, own: bool) -> api::Pr
     }
 }
 
-#[utoipa::path(get, path = "/v1/users/{user}",
+#[utoipa::path(get, tag = "Users", summary = "Get a user's public profile", path = "/v1/users/{user}",
     params(("user" = String, Path, description = "the account's name")),
     responses((status = 200, body = api::PublicProfile, description = "readable signed out; never includes an email address, hides the fields the user made private (everyone but the user sees them absent, an administrator included), and lists only the repositories and organizations the caller may see"),
               (status = 401, body = api::ErrorBody, description = "credentials were sent but are not valid"),
@@ -92,7 +92,7 @@ pub(crate) async fn get_profile(
     }))
 }
 
-#[utoipa::path(get, path = "/v1/users/{user}/starred",
+#[utoipa::path(get, tag = "Users", summary = "List the repositories a user has starred", path = "/v1/users/{user}/starred",
     params(("user" = String, Path, description = "the account's name"),
            ("before" = Option<String>, Query, description = "the previous page's `next_before`; omit for the first page"),
            ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
@@ -135,7 +135,7 @@ pub(crate) struct PeopleQuery {
     limit: Option<usize>,
 }
 
-#[utoipa::path(get, path = "/v1/users",
+#[utoipa::path(get, tag = "Users", summary = "List and search users", path = "/v1/users",
     params(("q" = Option<String>, Query, description = "keeps accounts whose name or visible display name contains this text, ignoring case; at most 64 characters"),
            ("after" = Option<String>, Query, description = "return accounts after this account name"),
            ("limit" = Option<usize>, Query, description = "page size, default 30, max 100")),
@@ -179,7 +179,7 @@ pub(crate) async fn list_people(
     Ok(Json(api::PeoplePage { people, next_after }))
 }
 
-#[utoipa::path(put, path = "/v1/me/profile", request_body = api::UpdateProfileRequest,
+#[utoipa::path(put, tag = "Users", summary = "Update your profile", path = "/v1/me/profile", request_body = api::UpdateProfileRequest,
     responses((status = 200, body = api::Profile, description = "the stored profile"),
               (status = 400, body = api::ErrorBody, description = "invalid_request: a field is too long, has control characters, or a link is not an http(s) URL"),
               (status = 401, body = api::ErrorBody),
@@ -255,7 +255,7 @@ pub(crate) async fn avatar_bytes(headers: &HeaderMap, body: Body) -> Result<Vec<
     Ok(bytes)
 }
 
-#[utoipa::path(put, path = "/v1/me/avatar",
+#[utoipa::path(put, tag = "Users", summary = "Upload your avatar", path = "/v1/me/avatar",
     request_body(content = inline(FileContent), content_type = "image/png", description = "the image bytes (png, jpeg or webp, at most 1 MiB); the type is judged from the bytes, not the `Content-Type` header"),
     responses((status = 200, body = api::Profile, description = "the profile with the new `avatar_url`"),
               (status = 400, body = api::ErrorBody, description = "invalid_request: an empty body"),
@@ -275,7 +275,7 @@ pub(crate) async fn put_avatar(
     Ok(Json(profile_dto(&who.user, saved, true)))
 }
 
-#[utoipa::path(delete, path = "/v1/me/avatar",
+#[utoipa::path(delete, tag = "Users", summary = "Remove your avatar", path = "/v1/me/avatar",
     responses((status = 200, body = api::Profile, description = "the profile without an avatar; removing none is not an error"),
               (status = 401, body = api::ErrorBody),
               (status = 403, body = api::ErrorBody, description = "a token without the account grant")))]
@@ -287,7 +287,7 @@ pub(crate) async fn delete_avatar(
     Ok(Json(profile_dto(&who.user, saved, true)))
 }
 
-#[utoipa::path(get, path = "/v1/users/{user}/avatar",
+#[utoipa::path(get, tag = "Users", summary = "Get a user's avatar", path = "/v1/users/{user}/avatar",
     params(("user" = String, Path, description = "the account's name"),
            ("v" = Option<String>, Query, description = "the version from `avatar_url`; it only keeps caches of different images apart, and every response must be revalidated")),
     responses((status = 200, content_type = "image/png", body = inline(FileContent), description = "the image, as `image/png`, `image/jpeg` or `image/webp` according to its bytes; readable signed out, with an `ETag` and `Cache-Control`"),
@@ -356,7 +356,7 @@ pub(crate) fn org_avatar_url(org: &UserId, avatar: Option<&Avatar>) -> Option<St
     })
 }
 
-#[utoipa::path(get, path = "/v1/orgs/{org}/profile",
+#[utoipa::path(get, tag = "Organizations", summary = "Get an organization's profile", path = "/v1/orgs/{org}/profile",
     params(("org" = String, Path, description = "the organization's name")),
     responses((status = 200, body = api::OrgProfile, description = "any signed-in account can read it, as it can look the organization up; it holds nothing specific to the caller"),
               (status = 404, body = api::ErrorBody, description = "org_not_found (also for a user name)")))]
@@ -369,7 +369,7 @@ pub(crate) async fn get_org_profile(
     Ok(Json(org_profile_dto(&UserId::new(org), found)))
 }
 
-#[utoipa::path(put, path = "/v1/orgs/{org}/profile", request_body = api::UpdateOrgProfileRequest,
+#[utoipa::path(put, tag = "Organizations", summary = "Update an organization's profile", path = "/v1/orgs/{org}/profile", request_body = api::UpdateOrgProfileRequest,
     params(("org" = String, Path, description = "the organization's name")),
     responses((status = 200, body = api::OrgProfile, description = "the stored profile"),
               (status = 400, body = api::ErrorBody, description = "invalid_request: a field is too long, has control characters, or the url is not a plain http or https address"),
@@ -398,7 +398,7 @@ pub(crate) async fn update_org_profile(
     Ok(Json(org_profile_dto(&org, saved)))
 }
 
-#[utoipa::path(put, path = "/v1/orgs/{org}/avatar",
+#[utoipa::path(put, tag = "Organizations", summary = "Upload an organization's avatar", path = "/v1/orgs/{org}/avatar",
     params(("org" = String, Path, description = "the organization's name")),
     request_body(content = inline(FileContent), content_type = "image/png", description = "the image bytes (png, jpeg or webp, at most 1 MiB); the type is judged from the bytes, not the `Content-Type` header"),
     responses((status = 200, body = api::OrgProfile, description = "the profile with the new `avatar_url`"),
@@ -421,7 +421,7 @@ pub(crate) async fn put_org_avatar(
     Ok(Json(org_profile_dto(&UserId::new(org), saved)))
 }
 
-#[utoipa::path(delete, path = "/v1/orgs/{org}/avatar",
+#[utoipa::path(delete, tag = "Organizations", summary = "Remove an organization's avatar", path = "/v1/orgs/{org}/avatar",
     params(("org" = String, Path, description = "the organization's name")),
     responses((status = 200, body = api::OrgProfile, description = "the profile without an avatar; removing none is not an error"),
               (status = 403, body = api::ErrorBody, description = "not_org_owner, or a token without the organization grant"),
@@ -436,7 +436,7 @@ pub(crate) async fn delete_org_avatar(
     Ok(Json(org_profile_dto(&UserId::new(org), saved)))
 }
 
-#[utoipa::path(get, path = "/v1/orgs/{org}/avatar",
+#[utoipa::path(get, tag = "Organizations", summary = "Get an organization's avatar", path = "/v1/orgs/{org}/avatar",
     params(("org" = String, Path, description = "the organization's name"),
            ("v" = Option<String>, Query, description = "the version from `avatar_url`; it only keeps caches of different images apart, and every response must be revalidated")),
     responses((status = 200, content_type = "image/png", body = inline(FileContent), description = "the image, as `image/png`, `image/jpeg` or `image/webp` according to its bytes; readable signed out, with an `ETag` and `Cache-Control`"),

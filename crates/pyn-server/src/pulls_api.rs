@@ -169,8 +169,10 @@ pub(crate) struct ListQuery {
     limit: Option<usize>,
 }
 
+/// List pull requests
+///
 /// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/pulls",
+#[utoipa::path(get, tag = "Pull requests", path = "/v1/repos/{owner}/{name}/pulls",
     params(RepoAddress,
            ("state" = Option<String>, Query, description = "open, merged or closed; every state if omitted"),
            ("base" = Option<String>, Query, description = "only pull requests into this branch"),
@@ -180,7 +182,6 @@ pub(crate) struct ListQuery {
            ("limit" = Option<usize>, Query, description = "1 to 100, default 30")),
     responses((status = 200, body = api::PullRequestPage, description = "newest first; `comments` is counted, the change counts, locks and mergeability are on the single pull request"),
               (status = 400, body = api::ErrorBody, description = "invalid_request for an unknown state")))]
-/// List a repository's pull requests.
 pub(crate) async fn list_pulls(
     State(s): State<AppState>,
     RepoReader { repo, .. }: RepoReader,
@@ -210,14 +211,14 @@ pub(crate) async fn list_pulls(
     }))
 }
 
-#[utoipa::path(post, path = "/v1/repos/{owner}/{name}/pulls", params(RepoAddress),
+#[utoipa::path(post, tag = "Pull requests", path = "/v1/repos/{owner}/{name}/pulls", params(RepoAddress),
     request_body = api::CreatePullRequest,
     responses((status = 200, body = api::PullRequest),
               (status = 400, body = api::ErrorBody, description = "invalid_request: bad title or body, the same branch twice, a head with nothing to merge"),
               (status = 403, body = api::ErrorBody, description = "needs the checkin permission"),
               (status = 404, body = api::ErrorBody, description = "branch_not_found"),
               (status = 409, body = api::ErrorBody, description = "pull_request_exists: an open one has the same branches; `pull_request` is its number")))]
-/// Open a pull request.
+/// Open a pull request
 pub(crate) async fn create_pull(
     State(s): State<AppState>,
     RepoCaller {
@@ -243,11 +244,11 @@ pub(crate) async fn create_pull(
     detail_of(&s, &repo, &who, p.number).await
 }
 
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/pulls/{number}",
+#[utoipa::path(get, tag = "Pull requests", path = "/v1/repos/{owner}/{name}/pulls/{number}",
     params(RepoAddress, ("number" = u64, Path, description = "the pull request's number")),
     responses((status = 200, body = api::PullRequest),
               (status = 404, body = api::ErrorBody, description = "pull_request_not_found")))]
-/// One pull request with its mergeability, change counts, locks and participants.
+/// One pull request with its mergeability, change counts, locks and participants
 pub(crate) async fn get_pull(
     State(s): State<AppState>,
     RepoReader {
@@ -258,7 +259,7 @@ pub(crate) async fn get_pull(
     detail_of(&s, &repo, &principal, number).await
 }
 
-#[utoipa::path(patch, path = "/v1/repos/{owner}/{name}/pulls/{number}",
+#[utoipa::path(patch, tag = "Pull requests", path = "/v1/repos/{owner}/{name}/pulls/{number}",
     params(RepoAddress, ("number" = u64, Path, description = "the pull request's number")),
     request_body = api::UpdatePullRequest,
     responses((status = 200, body = api::PullRequest),
@@ -266,7 +267,7 @@ pub(crate) async fn get_pull(
               (status = 403, body = api::ErrorBody, description = "only the author, or someone with the checkin permission"),
               (status = 404, body = api::ErrorBody, description = "pull_request_not_found"),
               (status = 409, body = api::ErrorBody, description = "pull_request_not_open")))]
-/// Change an open pull request's title, body or draft flag.
+/// Change an open pull request's title, body or draft flag
 pub(crate) async fn update_pull(
     State(s): State<AppState>,
     RepoCaller {
@@ -300,11 +301,11 @@ fn commit_dto(c: &Commit, ids: &Idents) -> api::PullCommit {
     }
 }
 
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/pulls/{number}/commits",
+#[utoipa::path(get, tag = "Pull requests", path = "/v1/repos/{owner}/{name}/pulls/{number}/commits",
     params(RepoAddress, ("number" = u64, Path, description = "the pull request's number")),
     responses((status = 200, body = Vec<api::PullCommit>, description = "the commits the head has and the base lacks, at most 1000"),
               (status = 404, body = api::ErrorBody, description = "pull_request_not_found")))]
-/// The commits of a pull request.
+/// The commits of a pull request
 pub(crate) async fn pull_commits(
     State(s): State<AppState>,
     RepoReader { repo, .. }: RepoReader,
@@ -324,12 +325,12 @@ pub(crate) struct DiffQuery {
     context: Option<usize>,
 }
 
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/pulls/{number}/diff",
+#[utoipa::path(get, tag = "Pull requests", path = "/v1/repos/{owner}/{name}/pulls/{number}/diff",
     params(RepoAddress, ("number" = u64, Path, description = "the pull request's number"),
            ("context" = Option<usize>, Query, description = "unchanged lines around each change, 0 to 100, default 3")),
     responses((status = 200, body = api::RepoDiff, description = "the changes of the head since the merge base, as the diff endpoint reports them; a closed or merged pull request is read at the commits frozen on it"),
               (status = 404, body = api::ErrorBody, description = "pull_request_not_found")))]
-/// The line diff of a pull request.
+/// The line diff of a pull request
 pub(crate) async fn pull_diff(
     State(s): State<AppState>,
     RepoReader {
@@ -375,14 +376,14 @@ pub(crate) struct EventsQuery {
     limit: Option<usize>,
 }
 
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/pulls/{number}/events",
+#[utoipa::path(get, tag = "Pull requests", path = "/v1/repos/{owner}/{name}/pulls/{number}/events",
     params(RepoAddress, ("number" = u64, Path, description = "the pull request's number"),
            ("after" = Option<String>, Query, description = "the id of the last event already seen"),
            ("limit" = Option<usize>, Query, description = "1 to 100, default 30")),
     responses((status = 200, body = Vec<api::PullEvent>, description = "the comments and state changes, oldest first"),
               (status = 400, body = api::ErrorBody, description = "invalid_request for a bad `after`"),
               (status = 404, body = api::ErrorBody, description = "pull_request_not_found")))]
-/// The timeline of a pull request.
+/// The timeline of a pull request
 pub(crate) async fn pull_events(
     State(s): State<AppState>,
     RepoReader { repo, .. }: RepoReader,
@@ -406,14 +407,14 @@ pub(crate) async fn pull_events(
     Ok(Json(events.iter().map(|e| event_dto(e, &ids)).collect()))
 }
 
-#[utoipa::path(post, path = "/v1/repos/{owner}/{name}/pulls/{number}/comments",
+#[utoipa::path(post, tag = "Pull requests", path = "/v1/repos/{owner}/{name}/pulls/{number}/comments",
     params(RepoAddress, ("number" = u64, Path, description = "the pull request's number")),
     request_body = api::CommentPullRequest,
     responses((status = 200, body = api::PullEvent),
               (status = 400, body = api::ErrorBody, description = "invalid_request for an empty or oversized comment"),
               (status = 403, body = api::ErrorBody, description = "needs the read permission"),
               (status = 404, body = api::ErrorBody, description = "pull_request_not_found")))]
-/// Comment on a pull request in any state.
+/// Comment on a pull request in any state
 pub(crate) async fn comment_pull(
     State(s): State<AppState>,
     RepoCaller {
@@ -429,13 +430,13 @@ pub(crate) async fn comment_pull(
     Ok(Json(event_dto(&e, &ids)))
 }
 
-#[utoipa::path(post, path = "/v1/repos/{owner}/{name}/pulls/{number}/close",
+#[utoipa::path(post, tag = "Pull requests", path = "/v1/repos/{owner}/{name}/pulls/{number}/close",
     params(RepoAddress, ("number" = u64, Path, description = "the pull request's number")),
     responses((status = 200, body = api::PullRequest),
               (status = 403, body = api::ErrorBody, description = "only the author, or someone with the checkin permission"),
               (status = 404, body = api::ErrorBody, description = "pull_request_not_found"),
               (status = 409, body = api::ErrorBody, description = "pull_request_not_open")))]
-/// Close an open pull request.
+/// Close an open pull request
 pub(crate) async fn close_pull(
     State(s): State<AppState>,
     RepoCaller {
@@ -449,14 +450,14 @@ pub(crate) async fn close_pull(
     detail_of(&s, &repo, &who, number).await
 }
 
-#[utoipa::path(post, path = "/v1/repos/{owner}/{name}/pulls/{number}/reopen",
+#[utoipa::path(post, tag = "Pull requests", path = "/v1/repos/{owner}/{name}/pulls/{number}/reopen",
     params(RepoAddress, ("number" = u64, Path, description = "the pull request's number")),
     responses((status = 200, body = api::PullRequest),
               (status = 400, body = api::ErrorBody, description = "invalid_request when the head has nothing the base lacks, or no longer exists"),
               (status = 403, body = api::ErrorBody, description = "only the author, or someone with the checkin permission"),
               (status = 404, body = api::ErrorBody, description = "pull_request_not_found"),
               (status = 409, body = api::ErrorBody, description = "pull_request_not_open for a merged one, pull_request_exists when an open one has the same branches (`pull_request` is its number)")))]
-/// Reopen a closed pull request.
+/// Reopen a closed pull request
 pub(crate) async fn reopen_pull(
     State(s): State<AppState>,
     RepoCaller {
@@ -470,7 +471,7 @@ pub(crate) async fn reopen_pull(
     detail_of(&s, &repo, &who, number).await
 }
 
-#[utoipa::path(post, path = "/v1/repos/{owner}/{name}/pulls/{number}/merge",
+#[utoipa::path(post, tag = "Pull requests", path = "/v1/repos/{owner}/{name}/pulls/{number}/merge",
     params(RepoAddress, ("number" = u64, Path, description = "the pull request's number")),
     request_body = api::MergePullRequest,
     responses((status = 200, body = api::PullRequest, description = "the merged pull request, with `merge_commit`"),
@@ -478,7 +479,7 @@ pub(crate) async fn reopen_pull(
               (status = 404, body = api::ErrorBody, description = "pull_request_not_found, or branch_not_found when a branch is gone"),
               (status = 409, body = api::ErrorBody, description = "path_collision when the write adds another spelling of a path the branch has; pull_request_not_open, pull_request_draft, pull_changes_requested or pull_approvals_required when the review rule is not met (`review.blocked_by` on the pull request says which), merge_conflict, merge_stale, not_fast_forward, or pull_locks_held when others hold locks on changed paths, whatever the caller's permissions (lock_held when one is taken while the merge is written); policy_changed when a policy commit, a review rule change or a review landed while the merge was checked. The merge takes the head the review rule was judged at, even if the branch moves meanwhile"),
               (status = 400, body = api::ErrorBody, description = "invalid_path for a path no client can write")))]
-/// Merge a pull request's head branch into its base branch.
+/// Merge a pull request's head branch into its base branch
 pub(crate) async fn merge_pull(
     State(s): State<AppState>,
     RepoCaller {

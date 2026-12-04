@@ -17,7 +17,7 @@ fn info(settings: OrgSettings) -> api::OrgSettingsInfo {
     }
 }
 
-#[utoipa::path(get, path = "/v1/orgs/{org}/settings",
+#[utoipa::path(get, tag = "Organizations", summary = "Get organization settings", path = "/v1/orgs/{org}/settings",
     params(("org" = String, Path, description = "the organization's name")),
     responses((status = 200, body = api::OrgSettingsInfo),
               (status = 403, body = api::ErrorBody, description = "not_org_owner, or a token without the organization grant"),
@@ -32,7 +32,7 @@ pub(crate) async fn get_org_settings(
     )))
 }
 
-#[utoipa::path(put, path = "/v1/orgs/{org}/settings",
+#[utoipa::path(put, tag = "Organizations", summary = "Set organization settings", path = "/v1/orgs/{org}/settings",
     params(("org" = String, Path, description = "the organization's name")),
     request_body = api::SetOrgSettingsRequest,
     responses((status = 200, body = api::OrgSettingsInfo, description = "the settings after the change"),
