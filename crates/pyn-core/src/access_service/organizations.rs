@@ -265,10 +265,12 @@ impl AccessService {
         .await?;
         let deleted = self.draft(DomainEvent::OrganizationDeleted {
             name: name.clone(),
-            org_id,
+            org_id: org_id.clone(),
             actor: actor.user.clone(),
         })?;
-        self.store.delete_org_with_events(name, &[deleted]).await?;
+        if self.store.delete_org_with_events(name, &[deleted]).await? {
+            self.drop_avatars(&org_id).await;
+        }
         Ok(())
     }
 

@@ -3,14 +3,79 @@
 use chrono::{DateTime, Utc};
 use pyn_core::{
     AccountEmail, AccountId, CommentOrder, CommitEmailChange, CommitEmailChoice, EmailAdd,
-    EmailRemove, EventDraft, Preferences, PreferencesUpdate, PrimaryChange, RenameOutcome, Result,
-    UserId,
+    EmailRemove, EventDraft, Preferences, PreferencesUpdate, PrimaryChange, PynError,
+    RenameOutcome, RepoId, Result, UserId,
 };
-use sqlx::Row;
+use sqlx::postgres::PgPoolOptions;
+use sqlx::{PgPool, Row};
 
 use crate::{PgMetadataStore, db};
 
+/// The migration that added the deletion records pruning reads.
+const DELETION_TIMES: i64 = 94;
+
+async fn require_deletion_records(pool: &PgPool) -> Result<()> {
+    let tracked: bool = sqlx::query_scalar("SELECT to_regclass('_sqlx_migrations') IS NOT NULL")
+        .fetch_one(pool)
+        .await
+        .map_err(db)?;
+    let applied: bool = tracked
+        && sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM _sqlx_migrations WHERE version = $1 AND success)",
+        )
+        .bind(DELETION_TIMES)
+        .fetch_one(pool)
+        .await
+        .map_err(db)?;
+    if !applied {
+        return Err(PynError::Storage(format!(
+            "the database schema is too old to prune (migration {DELETION_TIMES} is not applied); nothing was removed. \
+             Start a server of this release on it once, then run the command again"
+        )));
+    }
+    Ok(())
+}
+
 impl PgMetadataStore {
+    /// Connects without applying migrations or backfills, for pruning; refused when the schema predates the records.
+    pub async fn connect_for_pruning(url: &str) -> Result<Self> {
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(url)
+            .await
+            .map_err(db)?;
+        require_deletion_records(&pool).await?;
+        Ok(Self::with_pool(pool))
+    }
+
+    /// Ids of the repositories and accounts (organizations included) that were deleted, only those deleted before
+    /// `before` when given, and none that exists now.
+    pub async fn deleted_owners_and_repositories(
+        &self,
+        before: Option<DateTime<Utc>>,
+    ) -> Result<(Vec<RepoId>, Vec<AccountId>)> {
+        let repos: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM deleted_repositories d WHERE ($1::timestamptz IS NULL OR d.deleted_at < $1)
+                AND NOT EXISTS (SELECT 1 FROM repositories r WHERE r.id = d.id)",
+        )
+        .bind(before)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        let accounts: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM deleted_accounts d WHERE ($1::timestamptz IS NULL OR d.deleted_at < $1)
+                AND NOT EXISTS (SELECT 1 FROM users u WHERE u.account_id = d.id)",
+        )
+        .bind(before)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok((
+            repos.into_iter().map(RepoId::new).collect(),
+            accounts.into_iter().map(AccountId::new).collect(),
+        ))
+    }
+
     pub(crate) async fn emails_of(&self, user: &UserId) -> Result<Vec<AccountEmail>> {
         let rows = sqlx::query(
             "SELECT address, verified_at, created_at, primary_slot FROM (
@@ -569,4 +634,28 @@ fn preferences_from(row: &sqlx::postgres::PgRow) -> Result<Preferences> {
             .transpose()?
             .unwrap_or_default(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs PYN_DATABASE_URL"]
+    async fn pruning_refuses_an_older_schema_and_applies_nothing() {
+        let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+        let store = PgMetadataStore::connect_in_scratch_schema(&url)
+            .await
+            .unwrap();
+        require_deletion_records(store.pool()).await.unwrap();
+        sqlx::query("DELETE FROM _sqlx_migrations WHERE version = $1")
+            .bind(DELETION_TIMES)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            let error = require_deletion_records(store.pool()).await.unwrap_err();
+            assert!(error.to_string().contains("too old to prune"), "{error}");
+        }
+    }
 }

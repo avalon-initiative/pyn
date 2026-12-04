@@ -314,7 +314,7 @@ impl AccessService {
             .purge_account_with_events(user, now, until, &[event])
             .await?
         {
-            AccountPurge::Purged(_) => {}
+            AccountPurge::Purged(_) => self.drop_avatars(&account.id).await,
             AccountPurge::NoAccount => return Err(PynError::UserNotFound(user.to_string())),
             AccountPurge::NotDisabled => {
                 return Err(PynError::AccountNotDisabled(user.to_string()));

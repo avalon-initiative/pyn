@@ -10,10 +10,10 @@ use pyn_postgres::PgMetadataStore;
 
 use crate::events::WebhookLimitEvents;
 
-pub const USAGE: &str = "usage:\n  pyn-server recover-admin <username> [--password-stdin]\n  pyn-server rotate-secret-key\n  pyn-server migrate-objects (--from-data-dir PATH | --from-s3) (--to-data-dir PATH | --to-s3) [--dry-run] [--verify] [--jobs N] [--force]\n  pyn-server backup-objects (--to-dir PATH | --to-backup-s3) [--verify] [--jobs N]\n  pyn-server restore-objects (--from-dir PATH | --from-backup-s3) [--into-non-empty] [--verify] [--jobs N] [--force]\n  pyn-server check-objects [--jobs N]";
+pub const USAGE: &str = "usage:\n  pyn-server recover-admin <username> [--password-stdin]\n  pyn-server rotate-secret-key\n  pyn-server migrate-objects (--from-data-dir PATH | --from-s3) (--to-data-dir PATH | --to-s3) [--dry-run] [--verify] [--jobs N] [--force]\n  pyn-server backup-objects (--to-dir PATH | --to-backup-s3) [--verify] [--jobs N]\n  pyn-server restore-objects (--from-dir PATH | --from-backup-s3) [--into-non-empty] [--verify] [--jobs N] [--force]\n  pyn-server check-objects [--jobs N]\n  pyn-server prune-backup-objects (--in-dir PATH | --in-backup-s3) --oldest-dump STAMP\n  pyn-server prune-deleted-objects";
 
 /// What `--help` prints: the server runs in the foreground and takes its settings from `PYN_*` variables.
-pub const HELP: &str = "pyn-server: the pyn server, configured with PYN_* environment variables (docs/configuration.md).\n\nusage:\n  pyn-server                          run the server in the foreground\n  pyn-server --healthcheck            ask the server on PYN_ADDR whether it is healthy\n  pyn-server --check-config           validate every PYN_* setting without starting; lists each problem, exit 0 if none, 1 otherwise\n  pyn-server recover-admin <username> [--password-stdin]\n  pyn-server rotate-secret-key\n  pyn-server migrate-objects (--from-data-dir PATH | --from-s3) (--to-data-dir PATH | --to-s3) [--dry-run] [--verify] [--jobs N] [--force]\n  pyn-server backup-objects (--to-dir PATH | --to-backup-s3) [--verify] [--jobs N]\n  pyn-server restore-objects (--from-dir PATH | --from-backup-s3) [--into-non-empty] [--verify] [--jobs N] [--force]\n  pyn-server check-objects [--jobs N]\n  pyn-server --help | -h              show this help\n  pyn-server --version | -V           show the version";
+pub const HELP: &str = "pyn-server: the pyn server, configured with PYN_* environment variables (docs/configuration.md).\n\nusage:\n  pyn-server                          run the server in the foreground\n  pyn-server --healthcheck            ask the server on PYN_ADDR whether it is healthy\n  pyn-server --check-config           validate every PYN_* setting without starting; lists each problem, exit 0 if none, 1 otherwise\n  pyn-server recover-admin <username> [--password-stdin]\n  pyn-server rotate-secret-key\n  pyn-server migrate-objects (--from-data-dir PATH | --from-s3) (--to-data-dir PATH | --to-s3) [--dry-run] [--verify] [--jobs N] [--force]\n  pyn-server backup-objects (--to-dir PATH | --to-backup-s3) [--verify] [--jobs N]\n  pyn-server restore-objects (--from-dir PATH | --from-backup-s3) [--into-non-empty] [--verify] [--jobs N] [--force]\n  pyn-server check-objects [--jobs N]\n  pyn-server prune-backup-objects (--in-dir PATH | --in-backup-s3) --oldest-dump STAMP\n  pyn-server prune-deleted-objects\n  pyn-server --help | -h              show this help\n  pyn-server --version | -V           show the version";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum HostCommand {
@@ -26,6 +26,8 @@ pub enum HostCommand {
     BackupObjects(crate::backup_objects::BackupArgs),
     RestoreObjects(crate::backup_objects::RestoreArgs),
     CheckObjects(crate::backup_objects::CheckArgs),
+    PruneBackupObjects(crate::backup_objects::PruneBackupArgs),
+    PruneDeletedObjects,
 }
 
 /// `None` when `args` (after the program name) name no host command, so the server starts normally.
@@ -68,6 +70,16 @@ pub fn parse(args: &[String]) -> anyhow::Result<Option<HostCommand>> {
         Some("restore-objects") => Ok(Some(HostCommand::RestoreObjects(
             crate::backup_objects::RestoreArgs::parse(rest)?,
         ))),
+        Some("prune-backup-objects") => Ok(Some(HostCommand::PruneBackupObjects(
+            crate::backup_objects::PruneBackupArgs::parse(rest)?,
+        ))),
+        Some("prune-deleted-objects") => {
+            anyhow::ensure!(
+                rest.is_empty(),
+                "prune-deleted-objects takes no arguments\n{USAGE}"
+            );
+            Ok(Some(HostCommand::PruneDeletedObjects))
+        }
         Some("check-objects") => Ok(Some(HostCommand::CheckObjects(
             crate::backup_objects::CheckArgs::parse(rest)?,
         ))),
@@ -102,12 +114,16 @@ pub fn read_password(mut input: impl BufRead) -> anyhow::Result<String> {
     Ok(password.to_string())
 }
 
-pub(crate) async fn connect() -> anyhow::Result<Arc<PgMetadataStore>> {
-    let url = std::env::var("PYN_DATABASE_URL").map_err(|_| {
+pub(crate) fn database_url() -> anyhow::Result<String> {
+    std::env::var("PYN_DATABASE_URL").map_err(|_| {
         anyhow::anyhow!(
             "PYN_DATABASE_URL is not set: this command works on the database, and the in-memory store keeps nothing between runs"
         )
-    })?;
+    })
+}
+
+pub(crate) async fn connect() -> anyhow::Result<Arc<PgMetadataStore>> {
+    let url = database_url()?;
     Ok(Arc::new(PgMetadataStore::connect(&url, false).await?))
 }
 
@@ -153,6 +169,8 @@ pub async fn run(command: HostCommand) -> anyhow::Result<()> {
         HostCommand::BackupObjects(args) => crate::backup_objects::backup(args).await?,
         HostCommand::RestoreObjects(args) => crate::backup_objects::restore(args).await?,
         HostCommand::CheckObjects(args) => crate::backup_objects::run_check(args).await?,
+        HostCommand::PruneBackupObjects(args) => crate::backup_objects::prune_backup(args).await?,
+        HostCommand::PruneDeletedObjects => crate::backup_objects::prune_live().await?,
         HostCommand::RecoverAdmin {
             username,
             password_stdin,

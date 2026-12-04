@@ -90,7 +90,7 @@ keep needs at least `PYN_DATABASE_URL` and either `PYN_DATA_DIR` or an S3 bucket
 
 `pyn-server migrate-objects` copies the object store between a data directory and the bucket named by the `PYN_S3_*` variables below (in either direction) and exits; it takes no new variables. It reads `PYN_S3_*` for the bucket side and the directory from its own `--from-data-dir` / `--to-data-dir` flag (it does not read `PYN_DATA_DIR`, so both can be set up for the move), and `PYN_ADDR` to notice a running server. See [moving the object store](deployment/several-copies.md#moving-the-object-store).
 
-`pyn-server backup-objects`, `restore-objects` and `check-objects` copy the server's object store (the bucket named by `PYN_S3_*`, or `PYN_DATA_DIR`) to and from a backup copy and check it against the database in `PYN_DATABASE_URL`, then exit. A backup copy in a second bucket is named by the `PYN_BACKUP_S3_*` variables below, which nothing else reads. See [a deployment on a bucket](deployment/backups.md#a-deployment-on-a-bucket).
+`pyn-server backup-objects`, `restore-objects`, `check-objects`, `prune-backup-objects` and `prune-deleted-objects` copy the server's object store (the bucket named by `PYN_S3_*`, or `PYN_DATA_DIR`) to and from a backup copy and check it against the database in `PYN_DATABASE_URL`, or remove from either what that database records as deleted, then exit. A backup copy in a second bucket is named by the `PYN_BACKUP_S3_*` variables below, which nothing else reads. See [a deployment on a bucket](deployment/backups.md#a-deployment-on-a-bucket).
 
 `pyn-server --help` and `pyn-server --version` print the usage and the version without starting anything, and an unknown argument is refused. `pyn-server recover-admin <username> [--password-stdin]` and `pyn-server rotate-secret-key` are host-level recovery commands that work on the database in `PYN_DATABASE_URL` and exit; see [recovery](deployment/recovery.md#recovery).
 
@@ -101,6 +101,9 @@ keep needs at least `PYN_DATABASE_URL` and either `PYN_DATA_DIR` or an S3 bucket
 > **Not for production.** Never run with `PYN_DEV_AUTH=true` on a network you do not control.
 
 ## S3-compatible object store
+
+A bucket with versioning on needs a lifecycle rule that expires noncurrent versions, or deleted content stays in it
+([bucket versioning](deployment/backups.md#bucket-versioning)).
 
 Setting `PYN_S3_BUCKET` keeps file content in a bucket of any S3-compatible service (AWS S3, DigitalOcean Spaces, Cloudflare R2, MinIO) instead of `PYN_DATA_DIR`; see [storage](concepts/storage.md#s3-compatible-store) and [several copies on a bucket](deployment/several-copies.md#several-copies-on-a-bucket). Settings are checked at start and a bad one stops the server; an error names the variable and never prints a secret or the endpoint. An empty value counts as unset. Any `PYN_S3_*` variable without `PYN_S3_BUCKET` is an error, and so is `PYN_S3_BUCKET` together with `PYN_DATA_DIR`.
 

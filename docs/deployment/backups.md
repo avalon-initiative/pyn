@@ -37,7 +37,7 @@ the other order could leave a revision without its content.
 
 Schedule it (for example a daily cron entry or systemd timer), copy the backup directory off the host, and keep
 `PYN_SECRET_KEY` and the `.env` file in a password manager or secret store, never next to the dump. A backup that has not been restored is not
-a backup: restore into a throwaway deployment now and then.
+a backup: restore into a throwaway deployment now and then, as a [restore drill](#restore-drills).
 
 ### Permissions and encryption
 
@@ -54,7 +54,48 @@ BACKUP_RECIPIENT=ops@example.org scripts/backup.sh /srv/pyn-backups   # db.dump.
 
 Keep the private key off the backup host. Restoring needs it in the restoring account's keyring, with an agent able to
 unlock it; both restore scripts open the backup before replacing anything. For a [bucket deployment](#a-deployment-on-a-bucket)
-only the database dump is encrypted: the object copy is not, so protect it with the bucket's or disk's own encryption.
+only the database dump is encrypted by `BACKUP_RECIPIENT`.
+
+#### Encrypting the object copy
+
+The object copy holds all repository content, and PYN does not encrypt it: encryption of the disk or the bucket it lives
+in is the supported way.
+
+- A directory copy (`<backup-dir>/objects`): put the backup directory on an encrypted volume, for example LUKS, or the
+  encrypted volumes of your provider. Copy it off the host only over an encrypted connection and onto storage that is
+  encrypted too, since the files themselves are plain.
+- A backup bucket (`--to-bucket`): turn on the bucket's default encryption at rest, or confirm your provider always
+  encrypts, and use an `https` endpoint.
+
+Disk and bucket encryption protect lost media and the provider's storage; whoever can read the mounted directory or holds
+the bucket credentials still reads everything, so restrict both.
+
+### Signing
+
+`SHA256SUMS` catches damage, not tampering: whoever can write to backup storage can replace a dump and rewrite the sums,
+and encryption to a public key does not say who encrypted. To authenticate backups, sign them with a GnuPG key whose
+secret half the backup host holds, and name the key to trust when restoring:
+
+```bash
+BACKUP_SIGNING_KEY=backups@example.org scripts/backup.sh /srv/pyn-backups           # writes SHA256SUMS.sig too
+BACKUP_VERIFY_KEY=<full fingerprint of that key> scripts/restore.sh --yes /srv/pyn-backups/pyn-20260101T040000Z
+```
+
+Both backup scripts and both restore scripts take them. Signing is optional; a signing failure fails the backup, and the
+signing key must be usable unattended (an agent, or a key without a passphrase) for a scheduled one. With
+`BACKUP_VERIFY_KEY` set, a restore refuses, before changing anything, a backup without a good signature by exactly that
+key; without it nothing is verified, so set it from your own records, not from the backup storage. Keep the public key in
+the restoring account's keyring. The signature covers `SHA256SUMS` and through it the dump, `objects.tar` and `OBJECTS`.
+A bucket backup's object copy is not signed: each object is stored under the hash of its content and the copy command
+refuses bytes that do not match, but check restored history with `pyn verify`. A signature also does not date a backup:
+an older, genuinely signed backup put in a newer one's place is accepted, so check the folder's timestamp is the one you
+mean. Whoever controls the backup host can sign anything.
+
+A restore accepts one signature only, from a key that is neither expired nor revoked in the restoring keyring. So once the
+signing key expires or is revoked, every backup it signed is refused, including those made while it was valid. Extend the
+expiry before it passes and import the updated public key where restores run. After a revocation, or if the expiry
+cannot be extended, a restore needs `BACKUP_VERIFY_KEY` unset, which verifies nothing: decide from other evidence that
+the backup is genuine, and take a new backup with a new key.
 
 ### Restore
 
@@ -64,14 +105,42 @@ only the database dump is encrypted: the object copy is not, so protect it with 
 scripts/restore.sh --yes /srv/pyn-backups/pyn-20260101T040000Z
 ```
 
-It verifies `SHA256SUMS`, stops the server, recreates the database from `db.dump`, empties and refills `/data` from
-`objects.tar`, and starts the server. On a new host, first create `.env` with the original `PYN_SECRET_KEY` and a new
+It verifies `SHA256SUMS` and reads the dump and the archive to the end, then stops the server, restores the dump into a
+new database `pyn_restore` and the archive into `/data/.pyn-restore`, and only when both are complete swaps them in and
+starts the server. The previous database and objects are removed once the new server is healthy; a failure at any step,
+including an unhealthy start, puts them back and starts the server again if it was running. Until then the host needs
+room for two copies of both. It refuses to run while something else is connected to the database. On a new host, first create `.env` with the original `PYN_SECRET_KEY` and a new
 `POSTGRES_PASSWORD`, run `docker compose up --detach --wait db`, then run the script. Afterwards run `pyn verify` against
 a repository to check history integrity ([integrity](../concepts/integrity.md)).
 
 The scripts target the Compose deployment; for another setup the same two parts apply: `pg_dump --format custom` of the
 database and an archive of `PYN_DATA_DIR`, dump first. A deployment whose content is in a bucket has scripts of its own,
 below.
+
+### What a restored server does
+
+A restored server is the server as it was when the dump was taken, and it acts on that the moment it starts.
+
+- **Webhooks are sent again.** Deliveries pending in the dump go to the real receivers, validly signed, and so do new
+  events: [`PYN_WEBHOOK_WORKER`](../configuration.md) defaults to on. Set `PYN_WEBHOOK_WORKER=false` before a restore
+  whose server must not deliver.
+- **Revoked access returns.** Tokens, sessions and SSH keys removed after the dump work again, accounts disabled or
+  deleted since are active, and so are earlier passwords, roles and memberships. Nothing ends them at restore time
+  ([issue 1552](https://github.com/avalon-initiative/pyn/issues/1552) covers ending every session and token at once).
+  Before opening the restored server to users, repeat every revocation, disable and deletion made since the dump.
+
+### Restore drills
+
+Run a drill on a copy that cannot be mistaken for production, with its own `.env`:
+
+- set `PYN_WEBHOOK_WORKER=false`, and remove the SMTP settings so it sends no mail;
+- keep it unreachable for users, since revoked credentials work on it;
+- for a Compose drill, use another host, or another project name (`COMPOSE_PROJECT_NAME`) and ports: `restore.sh`
+  replaces whatever deployment its Compose file and project name point at;
+- for a bucket deployment, point `PYN_DATABASE_URL` at a throwaway database and `PYN_S3_*` at a throwaway bucket or
+  prefix, never at the live ones.
+
+Afterwards remove the drill's database and objects: they are a full copy of the data.
 
 ### A deployment on a bucket
 
@@ -107,15 +176,17 @@ scripts/backup-bucket.sh --to-bucket /srv/pyn-backups  # objects into the bucket
 
 It runs on a live server. Each run dumps the database, then copies only the objects the copy lacks: an object already
 there at the same size is skipped without being read, since its key is the hash of its content. Dumps older than
-`RETENTION_DAYS` (default 14) are removed; the object copy is never pruned, because any kept dump may name what is in it
-(removing what no kept dump names needs the reachability walk of garbage collection, below). With `--to-bucket` the dumps
+`RETENTION_DAYS` (default 14) are removed; the object copy then loses what was
+[deleted](#deleted-content-and-retention) before the oldest dump still there. With `--to-bucket` the dumps
 still land in the backup directory: copy them off the host. The scripts need `pyn-server` from the server's release
-(`SERVER_BIN`, which may be a command such as `docker run --rm --env-file ... <image>` with the backup directory mounted) and
+(`SERVER_BIN`, which may be a command such as `docker run --rm --env-file ... <image>` with the backup directory mounted;
+the release image sets `PYN_DATA_DIR=/data`, so a deployment keeping content in a directory rather than a bucket must
+mount that directory there or pass its own value) and
 the PostgreSQL client tools of the server's major version or newer (`PG_DUMP`, `PG_RESTORE`, `PSQL`). `pg_dump` and `psql`
 receive `PYN_DATABASE_URL` on their command line; on a host other users can inspect, keep the password in a `~/.pgpass`
 file instead of the URL.
 
-On the bucket side the commands use only listing, `GET`, `HEAD` and `PUT` (multipart above the multipart threshold, as the
+On the bucket side the commands use only listing, `GET`, `HEAD`, single-key `DELETE` (pruning) and `PUT` (multipart above the multipart threshold, as the
 server writes), plus the start-up check the server also runs on a bucket it writes to (write, read back and delete a marker
 object). No versioning, replication, lifecycle or batch feature is involved, so RustFS, Spaces and other S3-compatible
 services behave the same.
@@ -131,7 +202,7 @@ running backup's dump still names could become unreferenced after the dump and b
 leaving that backup without it. The rule for collection: an object may be deleted only when it was already unreferenced
 before the dump of every backup still running started. In practice a grace period longer than the longest backup run (dump
 plus copy), counted from the moment the object stopped being referenced, or never collecting while a backup runs. The
-backup itself never deletes, so an object collected later stays in every copy that holds it.
+backup removes from the copy only what its owner deleted, so an object collected later stays in every copy that holds it.
 
 #### Restore a bucket backup
 
@@ -142,12 +213,15 @@ new `PYN_S3_PREFIX`), with `PYN_BACKUP_S3_*` set if the objects went to a backup
 scripts/restore-bucket.sh /srv/pyn-backups/pyn-20260101T040000Z
 ```
 
-It checks `SHA256SUMS`, refuses a database that holds tables or a store that holds objects (`--replace` drops and recreates
-the database's `public` schema and adds to the store, removing nothing there), copies the objects first, restores the dump
-in one transaction, and runs `pyn-server check-objects`. Objects go first so that an interrupted restore leaves objects
-nothing names rather than rows without their content. Then start the server and run `pyn verify` on each repository
+It checks `SHA256SUMS`, reads the dump to the end, refuses while another connection of the same database user is open
+(`RESTORE_IGNORE_SESSIONS=1` skips that check, for example behind a connection pooler), refuses a database that holds
+tables or a store that holds objects, copies the objects first, restores the dump in one transaction, and runs
+`pyn-server check-objects`. Objects go first so that an interrupted restore leaves objects nothing names rather than rows
+without their content. With `--replace` it adds to the store, overwriting nothing, and renames the database's `public`
+schema to `pyn_before_restore` before loading the dump: it is dropped only after the check passes, and renamed back if
+loading or checking fails. Into an empty database a failed check leaves the loaded rows in place. Then start the server and run `pyn verify` on each repository
 ([integrity](../concepts/integrity.md)): `check-objects` proves the content is there, `pyn verify` that the history is intact. A
-restore drill is the same run into a throwaway database and bucket.
+[restore drill](#restore-drills) is the same run into a throwaway database and bucket.
 
 #### The commands
 
@@ -155,11 +229,18 @@ restore drill is the same run into a throwaway database and bucket.
 pyn-server backup-objects (--to-dir PATH | --to-backup-s3) [--verify] [--jobs N]
 pyn-server restore-objects (--from-dir PATH | --from-backup-s3) [--into-non-empty] [--verify] [--jobs N] [--force]
 pyn-server check-objects [--jobs N]
+pyn-server prune-backup-objects (--in-dir PATH | --in-backup-s3) --oldest-dump STAMP
+pyn-server prune-deleted-objects
 ```
 
 - The live store is the one the server uses: the bucket of `PYN_S3_*`, or `PYN_DATA_DIR`. The copy is a directory or the
   bucket of `PYN_BACKUP_S3_*` ([configuration](../configuration.md#s3-compatible-object-store)); the same bucket and prefix as
   the live one, or a directory inside the data directory, is refused.
+- The two prune commands read the deletions `PYN_DATABASE_URL` records and remove only those from the backup copy or,
+  `prune-deleted-objects`, from the live store; `STAMP` is the UTC time in a backup folder's name, `20260101T040000Z`.
+  See [deleted content](#deleted-content-and-retention). They never migrate the database: on one whose schema has no
+  deletion records yet (`SERVER_BIN` newer than the server that uses it) they remove nothing and exit with an error.
+  `backup-bucket.sh` then reports that the backup itself is complete and exits 1; start a server of the new release once.
 - `backup-objects` runs beside a live server and never deletes. It creates directories 0700 and files 0600. `--verify` re-reads each object it copied from the copy
   and compares hashes; `--jobs N` (1 to 64, default 4) is the number of objects handled at once.
 - `restore-objects` refuses while a server answers on `PYN_ADDR` (`--force` runs anyway) and refuses a store that already
@@ -177,3 +258,121 @@ pyn-server check-objects [--jobs N]
   by the first 20 missing ids; the exit status is 1 when anything is missing.
 - The copy commands print progress on standard error and `copied`, `skipped`, `vanished` (when any), `verified` (with
   `--verify`), `kept` (when any) and `failed` on standard output, exiting 1 when anything failed; a re-run continues where one stopped.
+
+### Deleted content and retention
+
+Content leaves backups because its owner deleted it (a repository, an account or an organization), never because it is
+old or unused.
+
+| Backup | How long deleted content stays in it |
+| --- | --- |
+| `backup.sh` | each folder is a whole copy, removed after `RETENTION_DAYS` (default 14) |
+| `backup-bucket.sh` | the database dumps for `RETENTION_DAYS`; the shared object copy until the first run after every dump taken before the deletion has been removed |
+
+Both remove expired folders only when a backup succeeds, so the bound is about `RETENTION_DAYS` plus two days with a daily
+backup, and nothing expires while backups are not running or are failing. The bucket copy is pruned by
+`pyn-server prune-backup-objects`: it removes a deleted repository's prefix, under every owner it had, and a deleted
+account's or organization's avatars, only on the database's own record of the deletion and only when it happened at least
+an hour before the oldest dump in the backup folder was started. A replaced avatar or icon, and files or history removed
+inside a repository that still exists, are not pruned
+([garbage collection](https://github.com/avalon-initiative/pyn/issues/207)).
+
+**Earlier deletions are not covered.** The retention periods above do not hold for the object copy of a bucket backup, nor
+for the live store, for these:
+
+- Repositories deleted before v0.3.3 have no deletion record. Pruning never removes them, however old the dumps are.
+- Accounts and organizations deleted before the first release after v0.3.3 have no record either; their avatars stay.
+- Repositories deleted under v0.3.3 do have a record, dated at the upgrade to the release after it.
+
+`backup.sh` folders are not affected: each expires as a whole. [Removing earlier deletions](#removing-earlier-deletions)
+is the manual way.
+
+- Use one backup folder per object copy, above all per backup bucket: pruning sees only the dumps in the folder it runs
+  on. A dump kept elsewhere for longer needs its own object copy kept with it, or its restore reports the pruned objects
+  as missing.
+- Restoring a dump brings back whatever was deleted after it was taken. The restored database does not know of those
+  deletions: repeat them. `restore-bucket.sh` removes from the restored store what the dump records as already deleted.
+
+What deletion removes from the live store at once, and what it leaves:
+
+| Removed | Kept until [garbage collection](https://github.com/avalon-initiative/pyn/issues/207) |
+| --- | --- |
+| a deleted repository's content, chunks, manifests, LFS objects and icon | files, history and LFS objects dropped inside a repository (deleted branches and tags, force deletes) |
+| a purged account's or deleted organization's avatars | replaced or removed avatars and icons |
+| the parts of a lapsed, cancelled or failed upload | uploads that were stored and recorded but never committed |
+
+Archives are built as they are downloaded and not kept. When the store refuses to remove a deleted repository's content
+or a deleted owner's avatars, the server logs a warning and does not retry: run `pyn-server prune-deleted-objects`.
+
+#### Removing earlier deletions
+
+What is left of an unrecorded deletion is a prefix whose repository id, or owner of avatars, the database no longer has.
+Nothing removes these automatically. For a directory copy or a filesystem data directory:
+
+1. Wait until every dump taken before the upgrade to v0.3.3 (for avatars, to the release after it) is gone, since such a
+   dump may still name the objects. Do not do this after restoring an older dump while newer dumps are kept: the database
+   then lacks repositories those dumps name.
+2. List the store first and query the database second, so that nothing created in between is listed:
+
+   ```bash
+   cd /srv/pyn-backups/objects      # or the data directory
+   find . -mindepth 2 -maxdepth 2 -type d ! -path './.*' | sed 's|^\./||' | sort >/tmp/prefixes
+   psql "$PYN_DATABASE_URL" -At -v ON_ERROR_STOP=1 -c 'SELECT id FROM repositories' >/tmp/repos
+   psql "$PYN_DATABASE_URL" -At -v ON_ERROR_STOP=1 -c 'SELECT account_id FROM users' >/tmp/accounts
+   test -s /tmp/repos && test -s /tmp/accounts && awk -F/ '
+     FILENAME == "/tmp/repos" { repo[$0] = 1; next }
+     FILENAME == "/tmp/accounts" { owner[$0] = 1; next }
+     $2 == "avatars" { if (!($1 in owner)) print; next }
+     !($2 in repo)' /tmp/repos /tmp/accounts /tmp/prefixes
+   ```
+
+3. The output is only a list. Check that `PYN_DATABASE_URL` is the database this store belongs to (a wrong one lists
+   everything), then remove the listed directories.
+
+In a bucket the same prefixes are the first two path segments of the keys, under `PYN_S3_PREFIX` or
+`PYN_BACKUP_S3_PREFIX`; list them with your provider's tool and compare the same way.
+
+### Bucket versioning
+
+Applies to every bucket that holds content: the one of `PYN_S3_*` and the backup bucket of `PYN_BACKUP_S3_*`. PYN deletes
+objects by key, without a version id. On a bucket with versioning on (or once on, then suspended) that only adds a delete
+marker, and the deleted bytes stay as a noncurrent version. Such a bucket **must** have a lifecycle rule that expires
+noncurrent versions; without one, a deleted repository's content is kept forever.
+
+- The rule acts only on noncurrent versions. Objects are named by the hash of their content and never overwritten with
+  other bytes, so live content does not expire. Add no rule that expires current objects: age or inactivity is never a
+  reason to remove content.
+- Its number of days is added to every retention period on this page.
+- Also let it remove expired delete markers, and abort incomplete multipart uploads after a few days: an upload cut off by
+  a crash leaves parts that are not listed as objects.
+- Leave object lock and legal holds off: they keep versions that the deletion promise requires to go.
+
+With the AWS CLI, which also speaks to other S3-compatible services through `--endpoint-url` (check your provider
+supports these actions):
+
+```bash
+aws s3api put-bucket-lifecycle-configuration --bucket my-pyn-content --lifecycle-configuration '{"Rules":[{
+  "ID":"pyn-deleted-content","Status":"Enabled","Filter":{"Prefix":""},
+  "NoncurrentVersionExpiration":{"NoncurrentDays":7},
+  "Expiration":{"ExpiredObjectDeleteMarker":true},
+  "AbortIncompleteMultipartUpload":{"DaysAfterInitiation":7}}]}'
+```
+
+This call replaces the bucket's whole lifecycle configuration. Provisional: PYN does not set or check these rules, and
+they are not tested against RustFS or Spaces.
+
+### An interrupted restore
+
+A restore that fails puts the previous data back by itself. One that is killed outright (power loss, `kill -9`) cannot;
+the next run then refuses and nothing is lost.
+
+- **Bucket deployment**, schema `pyn_before_restore` present: it holds the previous data. To go back, run
+  `DROP SCHEMA public CASCADE; ALTER SCHEMA pyn_before_restore RENAME TO public;` and start the server, or run the
+  restore again afterwards.
+- **Compose**, database `pyn_previous` or `/data/.pyn-previous` present: stop the server. If `pyn_previous` exists, it is
+  the previous database: connected to the `postgres` database, rename `pyn` to `pyn_restore` and `pyn_previous` to `pyn`,
+  then drop `pyn_restore`. If `/data/.pyn-previous` exists, it holds the previous objects: when `/data/.pyn-moved` also
+  exists, delete everything else in `/data` except `.pyn-previous` and `.pyn-restore`; then move the contents of
+  `.pyn-previous` back into `/data` and remove `.pyn-previous`, `.pyn-restore` and `.pyn-moved`. Run the restore again.
+- If the server had already started healthy on the restored data and only the cleanup was interrupted, keep what is in
+  use instead: drop `pyn_previous` and remove `/data/.pyn-previous` and `/data/.pyn-moved`.

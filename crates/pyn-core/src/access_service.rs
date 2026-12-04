@@ -38,6 +38,7 @@ use crate::error::{PynError, Result};
 use crate::limit_events::{DomainEvent, LimitsEvent};
 use crate::limits::{GroupCap, Limits, LimitsChange, StorageCaps};
 use crate::memory::{MemoryRateLimitStore, MemoryWebhookStore};
+use crate::object_space::{ObjectBackend, Space};
 use crate::oidc::{
     ExternalCreate, ExternalIdentity, IdentityUnlink, NewExternalAccount, OidcFlow, OidcProvider,
 };
@@ -1452,6 +1453,7 @@ pub struct AccessService {
     passwords: Arc<dyn PasswordWorker>,
     pause: Arc<dyn Pause>,
     registry: Option<Arc<dyn MetadataStore>>,
+    objects: Option<Arc<dyn ObjectBackend>>,
     oidc: Option<Arc<dyn OidcProvider>>,
     setup: setup::SetupState,
     webhooks: Arc<dyn WebhookStore>,
@@ -1589,6 +1591,7 @@ impl AccessService {
             passwords: Arc::new(InlinePasswords),
             pause: Arc::new(NoPause),
             registry: None,
+            objects: None,
             oidc: None,
             setup: setup::SetupState::default(),
             webhooks: Arc::new(MemoryWebhookStore::new()),
@@ -1601,6 +1604,28 @@ impl AccessService {
     pub fn with_registry(mut self, registry: Arc<dyn MetadataStore>) -> Self {
         self.registry = Some(registry);
         self
+    }
+
+    /// The store holding avatars, which a purged account or deleted organization takes with it.
+    pub fn with_objects(mut self, objects: Arc<dyn ObjectBackend>) -> Self {
+        self.objects = Some(objects);
+        self
+    }
+
+    /// Removes an owner's avatar space; a failure is logged and leaves the bytes behind.
+    pub(crate) async fn drop_avatars(&self, owner: &AccountId) {
+        let Some(objects) = self.objects.clone() else {
+            return;
+        };
+        let space = Space::Avatars(owner.clone());
+        // Spawned so that a dropped request cannot leave the objects behind.
+        let removed = tokio::spawn(async move { objects.delete_root(&space).await }).await;
+        if let Err(e) = removed
+            .map_err(|e| PynError::Storage(e.to_string()))
+            .and_then(|r| r)
+        {
+            tracing::warn!(%owner, error = %e, "the deleted owner's avatars could not be removed");
+        }
     }
 
     /// Where rate-limit counters live; the default is in memory and resets on restart.

@@ -156,7 +156,7 @@ at most 1 MiB, judged from the bytes) and shares their storage. When an organiza
 Editing is for organization owners with a full-scope credential (`403 not_org_owner` for anyone else), and is refused while
 the organization is [frozen](limits.md#freezing-an-owner). An organization may change its avatar 30 times an hour. The
 `avatar_url` has the form `/v1/orgs/{org}/avatar?v=<hash start>`, cached like a user's. Deleting an organization deletes its
-profile. Edits are written to the organization's audit log as `org_profile_updated` (written only when something changed; the detail lists the changed fields, `description`, `display_name` and `url`), `org_avatar_set` and
+profile and its stored avatars. Edits are written to the organization's audit log as `org_profile_updated` (written only when something changed; the detail lists the changed fields, `description`, `display_name` and `url`), `org_avatar_set` and
 `org_avatar_removed`, with the acting owner; the detail names the field, never the text or the image.
 
 Every repository response (`RepoInfo`) carries `owner_identity`. When an organization owns the repository it is a `PublicIdentity`
@@ -182,7 +182,7 @@ displays a copy without asking the server (an open page, or an image it has alre
 
 Replacing or removing an avatar does not delete the old bytes. They stay in the account's avatar prefix of the object store
 (`<owner>/avatars/<hash>`, see [storage](storage.md#layout)), which is content-addressed, so another record of the account may name the
-same object. An account may change its avatar 30 times an hour.
+same object. They are removed when the account is purged or the organization deleted. An account may change its avatar 30 times an hour.
 
 ## Preferences
 

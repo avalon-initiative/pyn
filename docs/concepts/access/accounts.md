@@ -52,7 +52,7 @@ database), so a restart loses nothing, a pass can run twice, and an account it c
 The same pass purges accounts whose recovery window ended, drops a schedule left behind by an account that is enabled again, and
 settles name reservations. Automatic purges are audited under the actor `@account-deletion`.
 
-**What a purge does.** It removes the account's sessions, tokens, SSH keys, linked identities, invitations (those it created and those
+**What a purge does.** It deletes the account's stored avatars and removes the account's sessions, tokens, SSH keys, linked identities, invitations (those it created and those
 addressed to it; the unused server invitations it created are revoked, already at [disable](joining.md), and its addresses
 are cleared from [server invitations](joining.md#server-invitations-and-adding-an-account), whose records stay), memberships, team seats, per-user creation rules and [preferences](../profiles.md#preferences), and releases its email address. The server refuses (`409`) while:
 
