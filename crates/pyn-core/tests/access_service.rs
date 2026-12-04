@@ -256,6 +256,8 @@ async fn bad_revoked_expired_and_out_of_scope_tokens_are_rejected() {
         )
         .await
         .unwrap();
+    let who = w.svc.authenticate(&w.repo, &full2).await.unwrap();
+    assert!(who.narrowed, "a fine-grained token is not full-scope");
     w.svc.revoke_token(&root, &rec2.id).await.unwrap();
     let err = w.svc.authenticate(&w.repo, &full2).await.unwrap_err();
     assert!(err.to_string().contains("revoked"), "{err}");
@@ -445,6 +447,7 @@ async fn role_definitions_need_a_role_in_the_repository() {
         email: None,
         acting_admin: None,
         outsider: false,
+        narrowed: false,
     };
     assert!(matches!(
         w.svc.role_definitions(&outsider, &w.repo, "a/game").await,

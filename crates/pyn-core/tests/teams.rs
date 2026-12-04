@@ -486,6 +486,7 @@ async fn team_access_answers_alike_for_a_missing_and_an_existing_team_to_a_non_m
         email: None,
         acting_admin: None,
         outsider: false,
+        narrowed: false,
     };
     let mut seen = Vec::new();
     for slug in ["art", "ghost"] {
@@ -519,6 +520,7 @@ async fn team_access_answers_alike_for_a_missing_and_an_existing_team_to_a_non_m
         email: None,
         acting_admin: None,
         outsider: false,
+        narrowed: false,
     };
     let err = w
         .access

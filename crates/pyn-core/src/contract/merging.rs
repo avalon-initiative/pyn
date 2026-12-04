@@ -955,6 +955,7 @@ pub async fn a_merge_needs_the_checkin_permission_and_an_existing_source(store: 
         email: None,
         acting_admin: None,
         outsider: false,
+        narrowed: false,
     };
     let err = h
         .svc
@@ -1020,6 +1021,7 @@ pub async fn a_policy_file_arriving_by_merge_is_policy_on_the_default_branch(sto
         email: None,
         acting_admin: None,
         outsider: false,
+        narrowed: false,
     };
     let err = h
         .svc

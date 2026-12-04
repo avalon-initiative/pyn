@@ -608,6 +608,7 @@ impl Repositories {
                 email: None,
                 acting_admin: None,
                 outsider: true,
+                narrowed: true,
             }),
             _ => None,
         })
