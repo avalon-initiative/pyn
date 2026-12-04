@@ -14,6 +14,15 @@ pub struct RevokeAll {
     pub notice: String,
 }
 
+/// The outcome of creating a credential at the request of another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialInsert {
+    Created,
+    NameTaken,
+    /// The credential that asked no longer works.
+    CreatorEnded,
+}
+
 /// How many of each were ended.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Revoked {
@@ -50,6 +59,7 @@ impl AccessService {
             true => " Access tokens and service credentials were revoked too.",
             false => "",
         };
+        let open = self.store.open_access_sessions().await?.len();
         let mut done = self
             .store
             .revoke_all(&RevokeAll {
@@ -62,23 +72,25 @@ impl AccessService {
                 ),
             })
             .await?;
+        // Written before anything else can fail; each access session's end is recorded on its own.
+        let recorded = self
+            .record_server(
+                by,
+                AuditAction::AllSessionsRevoked,
+                format!(
+                    "ended {} web sessions, {} sign-in tokens, {} access tokens, {} service credentials, \
+                     {} invitations and {} verification links; {open} access sessions to end",
+                    done.web_sessions,
+                    done.sign_in_tokens,
+                    done.tokens,
+                    done.service_credentials,
+                    done.invitations,
+                    done.verification_links,
+                ),
+            )
+            .await;
         done.access_sessions = self.end_all_access_sessions(by.user).await?;
-        self.record_server(
-            by,
-            AuditAction::AllSessionsRevoked,
-            format!(
-                "ended {} web sessions, {} sign-in tokens, {} access tokens, {} service credentials, \
-                 {} access sessions, {} invitations and {} verification links",
-                done.web_sessions,
-                done.sign_in_tokens,
-                done.tokens,
-                done.service_credentials,
-                done.access_sessions,
-                done.invitations,
-                done.verification_links,
-            ),
-        )
-        .await?;
+        recorded?;
         Ok(done)
     }
 }

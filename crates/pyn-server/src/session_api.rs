@@ -367,10 +367,16 @@ pub(crate) async fn revoke_all_sessions(
     AdminCaller(who): AdminCaller,
     Json(req): Json<api::RevokeAllSessions>,
 ) -> ApiResult<Json<api::SessionsRevoked>> {
-    let done = s
-        .access
-        .revoke_all_sessions(&who, session_cookie(&headers), req.include_tokens)
-        .await?;
+    let access = s.access.clone();
+    let cookie = session_cookie(&headers).map(str::to_string);
+    // Its own task, so a client that goes away does not stop it part way.
+    let done = tokio::spawn(async move {
+        access
+            .revoke_all_sessions(&who, cookie.as_deref(), req.include_tokens)
+            .await
+    })
+    .await
+    .map_err(|e| PynError::Storage(format!("revoking did not finish: {e}")))??;
     Ok(Json(api::SessionsRevoked {
         web_sessions: done.web_sessions,
         sign_in_tokens: done.sign_in_tokens,

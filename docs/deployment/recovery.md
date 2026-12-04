@@ -104,7 +104,7 @@ replace what was exposed.
    Re-encrypting does not help against a copy already taken: also rotate each webhook secret (`pyn admin webhook rotate`)
    and have users replace their authenticator enrolments.
 3. Have people change their passwords: password hashes in a copied database can be guessed offline.
-4. Review accounts, administrators, second factors, passkeys, SSH keys, external identities, webhooks and the audit log
+4. Review accounts, administrators, repository, team and organization memberships, second factors, passkeys, SSH keys, external identities, webhooks and the audit log
    for anything you do not recognise.
 
 What `revoke-all-sessions` does with each kind of credential:
@@ -120,12 +120,17 @@ What `revoke-all-sessions` does with each kind of credential:
 | Fresh second-factor checks, passkey ceremonies, external sign-ins in progress | Dropped |
 | Email verification links | Dropped; ask for a new one |
 | Unused repository and server invitation codes | Revoked; invite again |
-| Organization invitations to an existing account | Kept: accepting one needs that account's new sign-in |
+| Pending organization invitations | Deleted; invite again |
 | Passwords, second factors, recovery codes, passkeys, SSH keys, linked identities, webhook secrets | Not changed |
 
 Every user account gets a `sessions_revoked` [notice](../concepts/access/sign-in.md#requiring-two-factor-authentication),
-shown in the web app until dismissed, and the server audit log records `all_sessions_revoked` with the counts. A sign-in
-that is under way while the command runs can survive it; run it again after changing passwords.
+shown in the web app until dismissed, and the server audit log records `all_sessions_revoked` with the counts. A token or service
+credential being created with a credential that the command ends is refused. A sign-in that is under way while the command
+runs can survive it, and so can an invitation, key or second factor being added at that moment: run the command again
+after changing passwords, then check the token, service credential, invitation and membership lists.
+
+Restoring a database dump taken before the command ran brings the revoked credentials back; run it again after any such
+restore.
 
 ### Lost database password
 

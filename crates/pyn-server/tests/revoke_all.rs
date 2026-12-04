@@ -5,15 +5,15 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::{HeaderMap, Request, StatusCode};
 use cred::{Cred, WithCred};
 use http_body_util::BodyExt;
 use pyn_core::memory::{
     MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore, MemoryObjectStore,
 };
 use pyn_core::{
-    AccessConfig, AccessService, AuthProvider, RegistrationMode, Repositories, Rules, SystemClock,
-    UserId,
+    AccessConfig, AccessService, AuthProvider, Registration, RegistrationMode, Repositories, Rules,
+    SystemClock, UserId,
 };
 use pyn_proto as api;
 use pyn_server::auth::{BearerAuth, DevHeaderAuth};
@@ -67,60 +67,80 @@ fn server() -> (Router, Arc<AccessService>) {
 
 async fn send(
     app: &Router,
-    token: &str,
+    who: &Cred,
     method: &str,
     uri: &str,
     body: Option<Value>,
-) -> (StatusCode, Vec<u8>) {
+) -> (StatusCode, HeaderMap, Vec<u8>) {
     let req = Request::builder()
         .method(method)
         .uri(uri)
         .header("content-type", "application/json")
-        .cred(&Cred::who(token))
+        .cred(who)
         .body(Body::from(body.map(|b| b.to_string()).unwrap_or_default()))
         .unwrap();
     let r = app.clone().oneshot(req).await.unwrap();
-    let status = r.status();
-    (
-        status,
-        r.into_body().collect().await.unwrap().to_bytes().to_vec(),
-    )
+    let (status, headers) = (r.status(), r.headers().clone());
+    let bytes = r.into_body().collect().await.unwrap().to_bytes().to_vec();
+    (status, headers, bytes)
 }
 
-async fn sign_up(app: &Router, name: &str) -> String {
+async fn sign_up(app: &Router, name: &str) -> Cred {
     let body = json!({"username": name, "password": PASSWORD});
-    send(app, "", "POST", "/v1/register", Some(body.clone())).await;
-    let (_, bytes) = send(app, "", "POST", "/v1/login", Some(body)).await;
-    serde_json::from_slice::<api::CreatedToken>(&bytes)
-        .unwrap()
-        .token
+    send(
+        app,
+        &Cred::SignedOut,
+        "POST",
+        "/v1/register",
+        Some(body.clone()),
+    )
+    .await;
+    let (_, _, bytes) = send(app, &Cred::SignedOut, "POST", "/v1/login", Some(body)).await;
+    Cred::token(
+        &serde_json::from_slice::<api::CreatedToken>(&bytes)
+            .unwrap()
+            .token,
+    )
 }
 
 #[tokio::test]
 async fn an_administrator_ends_every_credential_their_own_included() {
     let (app, access) = server();
-    let root = access.admin_for_tests(&UserId::new("root")).await.unwrap();
+    access
+        .register(Registration::new("root", PASSWORD))
+        .await
+        .unwrap();
+    access.admin_for_tests(&UserId::new("root")).await.unwrap();
+    let (record, cookie) = access.start_session("root", PASSWORD, None).await.unwrap();
+    let root = Cred::session(&cookie, &record.csrf_token);
     let alice = sign_up(&app, "alice").await;
-    let (status, bytes) = send(
+
+    let (status, headers, bytes) = send(
         &app,
         &root,
         "POST",
         "/v1/admin/users/alice/access-sessions",
-        Some(json!({"reason": "other", "notes": "a report"})),
+        Some(json!({"reason": "abuse_report"})),
     )
     .await;
-    assert!(status.is_success());
-    let session = serde_json::from_slice::<api::StartedAccessSession>(&bytes)
-        .unwrap()
-        .secret;
+    assert_eq!(status, StatusCode::CREATED);
+    let acting = Cred::Acting {
+        cookie,
+        csrf: serde_json::from_slice::<api::StartedAccessSession>(&bytes)
+            .unwrap()
+            .csrf_token,
+        access: cred::set_cookie_value(&headers, api::ACCESS_SESSION_COOKIE).unwrap(),
+    };
+    let (status, _, _) = send(&app, &acting, "GET", "/v1/me", None).await;
+    assert_eq!(status, StatusCode::OK);
     const URI: &str = "/v1/admin/revoke-all-sessions";
 
-    for refused in [&alice, &session] {
-        let (status, _) = send(&app, refused, "POST", URI, Some(json!({}))).await;
+    for refused in [&alice, &acting] {
+        let (status, _, _) = send(&app, refused, "POST", URI, Some(json!({}))).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
     }
 
-    let (status, bytes) = send(&app, &root, "POST", URI, Some(json!({}))).await;
+    let (status, _, bytes) = send(&app, &root, "POST", URI, Some(json!({}))).await;
     assert_eq!(
         status,
         StatusCode::OK,
@@ -128,14 +148,14 @@ async fn an_administrator_ends_every_credential_their_own_included() {
         String::from_utf8_lossy(&bytes)
     );
     let done: api::SessionsRevoked = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!((done.sign_in_tokens, done.access_sessions), (2, 1));
+    assert_eq!((done.web_sessions, done.access_sessions), (1, 1));
 
-    for gone in [&root, &alice, &session] {
-        let (status, _) = send(&app, gone, "GET", "/v1/me", None).await;
+    for gone in [&root, &alice, &acting] {
+        let (status, _, _) = send(&app, gone, "GET", "/v1/me", None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
     let alice = sign_up(&app, "alice").await;
-    let (status, bytes) = send(&app, &alice, "GET", "/v1/me/notices", None).await;
+    let (status, _, bytes) = send(&app, &alice, "GET", "/v1/me/notices", None).await;
     assert_eq!(status, StatusCode::OK);
     let notices: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(notices[0]["kind"], "sessions_revoked");

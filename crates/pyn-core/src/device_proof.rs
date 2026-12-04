@@ -38,7 +38,7 @@ pub(crate) fn issue(secret: &str, user: &UserId, now: DateTime<Utc>) -> Result<O
     }))
 }
 
-/// The proof's nonce when it is this account's, unexpired and made since the last password change.
+/// The proof's nonce when it is this account's, unexpired and made since the last password change and revocation of everything.
 pub(crate) fn verify<'a>(
     secret: &str,
     user: &UserId,
