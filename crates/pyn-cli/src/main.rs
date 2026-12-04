@@ -16,6 +16,7 @@ mod branch;
 mod cli_docs;
 mod client;
 mod closed_pipe;
+mod collisions;
 mod commit_format;
 mod credentials;
 mod date_mode;
@@ -679,6 +680,9 @@ enum History {
         before: Option<i64>,
         #[arg(long, default_value_t = 50)]
         limit: usize,
+        /// Instead of the log, list the branch's paths that differ only by case or Unicode form (needs only read access).
+        #[arg(long, conflicts_with_all = ["path", "actor", "action", "before", "limit"])]
+        collisions: bool,
     },
     /// Show a path's revisions, or without a path the repository's, newest first: each row's commit, and `rN` for an
     /// exclusive path.
@@ -1619,6 +1623,10 @@ fn json_supported(command: &Command) -> bool {
             | Command::Locking(Locking::Ls { .. })
             | Command::Locking(Locking::Summary)
             | Command::History(History::Activity { .. })
+            | Command::History(History::Audit {
+                collisions: true,
+                ..
+            })
             | Command::Administration(Administration::Admin(admin::AdminCommand::AccessSession(_)))
     )
 }
@@ -3750,6 +3758,10 @@ fn run(cli: Cli) -> Result<()> {
             },
         )?,
         Command::History(History::Audit {
+            collisions: true, ..
+        }) => collisions::report(backend.pyn_server("audit")?)?,
+        Command::History(History::Audit {
+            collisions: false,
             path,
             actor,
             action,

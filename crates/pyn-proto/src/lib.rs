@@ -933,6 +933,26 @@ pub struct FilePage {
     pub at: ReadRef,
 }
 
+/// Live paths that are one file on a disk that ignores case and Unicode form.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CollisionGroup {
+    /// The case-folded, NFC form the paths share; groups are ordered by it.
+    pub key: String,
+    /// One entry per path, listing its spellings. Spellings in one entry differ only in the extension's case or in
+    /// Unicode form, so are the same path; different entries are separate names.
+    pub names: Vec<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CollisionPage {
+    pub groups: Vec<CollisionGroup>,
+    /// Pass as `after` to fetch the next page; null on the last page.
+    #[schema(required = true)]
+    pub next_after: Option<String>,
+    #[serde(rename = "ref")]
+    pub at: ReadRef,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum RefKind {

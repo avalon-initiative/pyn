@@ -15,6 +15,7 @@
 #[cfg(unix)]
 #[path = "common/behavior.rs"]
 mod behavior;
+mod colliding_listing;
 mod colliding_paths;
 mod common;
 #[cfg(unix)]

@@ -12,7 +12,7 @@ file content and history, both read at the default branch unless the request nam
 
 ## Reading at a branch, tag or commit
 
-`tree`, `files`, `content`, `archive`, `summary`, `history` and `history/authors` take either of two query parameters:
+`tree`, `files`, `collisions`, `content`, `archive`, `summary`, `history` and `history/authors` take either of two query parameters:
 
 - `branch=<name>`: a branch only; `404 branch_not_found` for anything else, the tag of the same name included.
 - `ref=<name>`: a branch, a tag or a commit, tried in that order: a branch of that name, else a tag of that name, else a full

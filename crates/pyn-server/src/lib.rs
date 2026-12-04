@@ -343,6 +343,7 @@ struct RepoAddress {
         lock_summary,
         lock_stream_api::lock_events,
         list_files,
+        list_collisions,
         tree,
         summary,
         get_content,
@@ -540,6 +541,8 @@ struct RepoAddress {
         api::ErrorBody,
         api::FileEntry,
         api::FilePage,
+        api::CollisionGroup,
+        api::CollisionPage,
         api::ReadRef,
         api::RefKind,
         api::RepoPage,
@@ -2195,6 +2198,41 @@ async fn list_files(
     .await?;
     Ok(Json(api::FilePage {
         entries,
+        next_after,
+        at: read_ref_dto(&at),
+    }))
+}
+
+/// The groups of live paths that are one file where case or Unicode form is ignored. Readable like the file list.
+#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/collisions",
+    params(RepoAddress, ("branch" = Option<String>, Query, description = "the branch to read; the default branch if omitted"),
+           ("ref" = Option<String>, Query, description = "a branch, tag or commit id (or unique abbreviation) to read at, tried in that order; excludes branch"),
+           ("after" = Option<String>, Query, description = "return groups whose key is after this one"),
+           ("limit" = Option<usize>, Query, description = "groups per page, default 200, max 1000")),
+    responses((status = 200, body = api::CollisionPage),
+              (status = 404, body = api::ErrorBody, description = "branch_not_found, or ref_not_found when ref names no branch, tag or commit"),
+              (status = 400, body = api::ErrorBody, description = "invalid_request for ref with branch or for too many files, ambiguous_commit for an abbreviation of several commits")))]
+async fn list_collisions(
+    RepoReader { repo, .. }: RepoReader,
+    Query(q): Query<FilesQuery>,
+) -> ApiResult<Json<api::CollisionPage>> {
+    let limit = q.limit.unwrap_or(200).clamp(1, 1000);
+    let at = repo
+        .service
+        .read_at(q.branch.as_deref(), q.reference.as_deref())
+        .await?;
+    let (groups, next_after) = repo
+        .service
+        .collision_page(&at, q.after.as_deref(), limit)
+        .await?;
+    Ok(Json(api::CollisionPage {
+        groups: groups
+            .into_iter()
+            .map(|g| api::CollisionGroup {
+                key: g.key,
+                names: g.names,
+            })
+            .collect(),
         next_after,
         at: read_ref_dto(&at),
     }))

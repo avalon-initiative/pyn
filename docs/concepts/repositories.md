@@ -571,6 +571,7 @@ Names and paths are ordered bytewise (`Zed` before `alpha`). The command line fo
 | `GET /v1/repos` | repositories you belong to, including every one of an organization you own (`?owner=` narrows it), each with your role, [paged](#paged-lists) (`?after=owner/name`, `?limit=`) |
 | `GET /v1/explore/repos` | public repositories, signed in or not (`?after=owner/name`, `?limit=`); see [Visibility](#visibility) |
 | `POST /v1/repos` | create `{name, owner?, visibility?, lease_hours?, max_locks_per_user?}` |
+| `GET /v1/repos/{owner}/{name}/collisions` | files that are one [where case is ignored](pyn-toml.md#paths-that-name-one-file) (`?branch=`, `?after=`, `?limit=`) |
 | `GET /v1/repos/{owner}/{name}` | one repository (`role` is null for a reader of a public repository) |
 | `PATCH /v1/repos/{owner}/{name}` | rename or change settings `{name?, visibility?, lease_hours?, max_locks_per_user?}` (`null` clears the lock limit) |
 | `DELETE /v1/repos/{owner}/{name}` | delete |
