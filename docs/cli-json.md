@@ -11,7 +11,7 @@ flag (`pyn locks --json`, `pyn --json locks`) and works against a pyn server; on
 server and repository selection are unchanged (`--server`, `--token`, `--repo`, `PYN_SERVER`, `PYN_TOKEN`, `PYN_REPO`, the
 workspace and user config), so an integration inherits the user's sign-in.
 
-Supported: `whoami`, `version --check`, `status`, `branch` (the list form), `log`, `locks` (and `--mine`, `--all`, and `--watch`, which prints one document per line: see below), `lock` (and `--renew`), `unlock` (and `--force`, and `--force --all`), `files`, `ls`, `summary`, `activity` and `admin access-session end|list`. Any other
+Supported: `whoami`, `version --check`, `status`, `branch` (the list form), `log`, `locks` (and `--mine`, `--all`, and `--watch`, which prints one document per line: see below), `lock` (and `--renew`), `unlock` (and `--force`, and `--force --all`), `files`, `ls`, `summary`, `activity`, `audit --collisions` and `admin access-session end|list`. Any other
 command with `--json` is a usage error (exit 129). `status --json` cannot be combined with `--short`, `--porcelain` or `-b`.
 
 Every command's arguments and options are in the [CLI reference](cli/README.md).
@@ -46,6 +46,7 @@ field here means what it means there. Shapes are provisional until the first rel
 | `admin access-session end <id>` | `{"version", "session": AccessSessionInfo}` |
 | `admin access-session list` | `{"version", "sessions": [AccessSessionInfo]}` |
 | `activity` | `{"version", "entries": [RecentActivity], "next_before": id or null}` |
+| `audit --collisions` | `{"version", "collisions": [CollisionGroup]}`; `CollisionGroup` is `{key, names}`, each entry of `names` being one path with its spellings |
 
 `Lock` is `{path, owner, acquired_at, expires_at}`, only `{path}` in a public repository where the caller has no role
 (the server leaves the rest out; text output shows the holder as `someone`); `MyLock` adds `name` (the repository) next to `owner`. `OwnerLock` is `{owner, name, lock: Lock}`, `owner` and `name` naming the repository. `FileEntry` is
@@ -75,7 +76,8 @@ and `lock` null when unlocked. `TreeEntry` is `{name, path, kind, mode, last_cha
   ],
   "counts": {"staged": 0, "modified": 1, "behind": 1, "ahead": 0, "unmerged": 0, "new": 0, "untracked": 0,
              "locked_by_you": 1, "locked_by_others": 0, "needs_lock": 0, "blocked_by_lock": 0, "needs_resolve": 0},
-  "unpublished_commits": 0
+  "unpublished_commits": 0,
+  "collisions": [{"key": "art/arena.png", "names": [["Art/Arena.png"], ["Art/arena.png"]]}]
 }
 ```
 
@@ -88,6 +90,8 @@ commit while the signed-in user holds no lock on it: `needs_lock` when nobody ho
 does (`lock.owner` names them). `pyn push` refuses both; `counts.needs_lock` and `counts.blocked_by_lock` total them.
 `needs_resolve` is for an exclusive file with changes on an older revision than the head its lock was taken at
 ([below](#lock-on-a-copy-edited-on-an-older-revision)); `counts.needs_resolve` totals them, and commit and push refuse them.
+`collisions` lists the [paths that name one file](concepts/pyn-toml.md#paths-that-name-one-file) among the files read, as
+`CollisionGroup` (see `audit --collisions`), and is empty when there are none.
 `lock.mine` is true when the signed-in user holds it. `pyn edit` has no `--json` document.
 
 ### `version --check`

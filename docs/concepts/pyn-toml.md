@@ -151,7 +151,19 @@ Windows and macOS usually ignore case, and macOS also treats NFC and NFD forms a
   another account's lock on `ARENA.umap`, and its writes to it (`409 lock_held`, naming the locked path). A lock on a
   shared path (an advisory LFS lock) still stops no write. Writing an exclusive path needs the lock on that exact path.
 
-A repository that already holds a colliding pair keeps it: history is not rewritten.
+A repository that already holds a colliding pair keeps it: history is not rewritten. Such pairs are listed:
+
+- `pyn status` ends with a table of them (`GROUP`, `NAME`, `KIND`, `PATH`), and `pyn status --json` has a `collisions`
+  field. Paths given to `status` keep the groups that hold one of them. `--short` and `--porcelain` leave them out.
+- `pyn audit --collisions` reports those of the workspace's branch and needs only read access. It is a report of what
+  the branch holds now; nothing is added to the audit log.
+- `GET /v1/repos/{owner}/{name}/collisions` is readable like the file list, takes `branch` or `ref`, and is paged by
+  group (`after`, `limit`: default 200, max 1000). Each group is `{key, names}`: `key` is the folded form the paths
+  share, and each entry of `names` is one path with its spellings. Every page reads all the branch's files, at most
+  1,000,000; a larger branch is `400 invalid_request`.
+
+Rows with the same `GROUP` and `NAME` are spellings of one path (`KIND` `same path`); different `NAME`s in a group are
+separate files (`separate name` when a file has one spelling).
 
 ### Path rules for new writes
 

@@ -377,6 +377,19 @@ pub fn status(
         .into_iter()
         .map(|e| (e.path.clone(), e))
         .collect();
+    let live = entries.values().filter(|e| e.revision.is_some());
+    let mut colliding = pyn_object::fold_groups(live.map(|e| e.path.as_str()));
+    colliding.retain(|g| {
+        let mut paths = g.names.iter().flatten();
+        paths.any(|p| view.only.matches(p.as_bytes()))
+    });
+    let colliding: Vec<api::CollisionGroup> = colliding
+        .into_iter()
+        .map(|g| api::CollisionGroup {
+            key: g.key,
+            names: g.names,
+        })
+        .collect();
     let state = ws.load_state()?;
     let resolve = crate::stale_edit::pending(ws)?;
     let index = staging::Index::load(ws)?;
@@ -660,6 +673,7 @@ pub fn status(
             "head": crate::branch::head_commit(Some(ws)),
             "detached": crate::branch::is_detached(Some(ws)),
             "files": json_files,
+            "collisions": colliding,
             "exclusive_read_only": ws.exclusive_read_only(),
             "counts": {
                 "staged": staged, "modified": modified, "behind": behind, "ahead": ahead,
@@ -675,6 +689,7 @@ pub fn status(
     if rows.is_empty() {
         println!("everything is up to date");
         print_unpublished(&unpublished);
+        crate::collisions::print(&colliding);
         return Ok(());
     }
     println!(
@@ -708,6 +723,7 @@ pub fn status(
         );
     }
     print_unpublished(&unpublished);
+    crate::collisions::print(&colliding);
     Ok(())
 }
 

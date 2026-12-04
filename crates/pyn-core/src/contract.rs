@@ -3813,6 +3813,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_stops_writes_to_other_spellings);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_advisory_lock_stops_no_write_of_a_shared_spelling);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; names_that_differ_by_case_stay_separate_paths);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; collisions_are_listed_by_key_in_pages);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_new_path_differing_only_in_extension_case_is_refused);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_extension_case_rename_needs_the_same_bytes);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_cannot_bring_a_colliding_pair);
