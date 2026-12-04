@@ -77,7 +77,11 @@ impl RepoService {
                 break;
             }
         }
-        let mut groups = fold_groups(paths.iter().map(RepoPath::as_str));
+        let mut groups = tokio::task::spawn_blocking(move || {
+            fold_groups(paths.iter().map(RepoPath::as_str))
+        })
+        .await
+        .map_err(|e| PynError::Storage(e.to_string()))?;
         groups.retain(|g| after.is_none_or(|a| g.key.as_str() > a));
         Ok(cut(groups, limit, |g| g.key.clone()))
     }
