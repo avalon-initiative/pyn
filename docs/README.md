@@ -28,6 +28,9 @@ for (`audience`), and `_nav.yml` orders the pages for the documentation site.
 - How-to guides: [make a folder exclusive](guides/make-a-folder-exclusive.md), [take, renew and release a lock](guides/locks.md),
   [resolve a merge conflict](guides/resolve-a-merge-conflict.md), [review and merge a pull request](guides/review-and-merge-a-pull-request.md),
   [create a token for CI](guides/token-for-ci.md)
+- Who can see and override what: [oversee a repository](guides/oversee-a-repository.md),
+  [oversee an organization](guides/oversee-an-organization.md),
+  [what a server administrator can do](guides/administer-a-server.md), [audit logs and integrity](guides/audit-and-integrity.md)
 - [pyn.toml specification](concepts/pyn-toml.md)
 - [Repositories: owners, names, visibility and the API shape](concepts/repositories.md)
 - [Browsing a repository: folder listing and summary](concepts/browsing.md)
@@ -89,8 +92,8 @@ needs its own decision issue.
 
 ### Public boundary
 
-`pyn` builds and runs with no private dependency. Hosted-service code lives in a separate closed-source
-application that uses only the documented API. `make boundary-check` (part of `make lint`, and a CI step) fails on
-submodules, git or alternate-registry dependencies, path dependencies outside the repository, references to private
-code, and files or content that look like secrets. Do not add any of these, and keep credentials out of the tree
-(`.env` is ignored; `.env.example` holds placeholders only).
+`pyn` builds and runs with no private dependency, and anything built on top of a server uses only the documented API.
+`make boundary-check` (part of `make lint`, and a CI step) fails on submodules, git or alternate-registry
+dependencies, path dependencies outside the repository, references to private code, files or content that look like
+secrets, and wording in `docs/` about one particular hosted offering. Do not add any of these, and keep credentials
+out of the tree (`.env` is ignored; `.env.example` holds placeholders only).

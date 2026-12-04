@@ -9,6 +9,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 SELF = pathlib.Path(__file__).resolve().relative_to(ROOT).as_posix()
 
 PRIVATE_NAME = re.compile(r"pyn-cloud", re.I)
+HOSTED_DOCS = re.compile(r"\bthe\s+hosted\s+service\b|\bhosted[-\s]+pyn\b|\bhosted-service\b", re.I)
 CARGO_EXTERNAL = re.compile(r"\b(git|registry|registry-index)\s*=\s*\"")
 CARGO_PATH = re.compile(r'path\s*=\s*"([^"]+)"')
 LOCK_SOURCE = re.compile(r'^source = "(?!registry\+https://github\.com/rust-lang/crates\.io-index)(.+)"', re.M)
@@ -72,6 +73,8 @@ for name in files:
         problems.append(f"{name}: references private code")
     if RUNTIME_SOURCE.match(name) and GIT_SPAWN.search(text):
         problems.append(f"{name}: spawns git; pyn never needs git installed (tests live under tests/)")
+    if name.startswith("docs/") and name.endswith(".md") and HOSTED_DOCS.search(text):
+        problems.append(f"{name}: refers to a specific hosted service; word it for any operator")
     for pat in SECRET_CONTENT:
         if pat.search(text):
             problems.append(f"{name}: secret-like content ({pat.pattern})")

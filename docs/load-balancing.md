@@ -122,13 +122,68 @@ Restart copies one at a time so the others keep serving. A cut-off upload is ret
 | --- | --- | --- |
 | Idle or read timeout, at least | 30 seconds | A lock stream request (`GET /v1/repos/{owner}/{name}/locks/events?after=...&wait=...`) is held open with no bytes sent for at most 25 seconds: `MAX_WAIT_SECS` in `crates/pyn-server/src/lock_stream_api.rs` caps `wait` at 25, and the server checks the database every `POLL_EVERY` (500 ms), so the answer comes within about 25.5 seconds. The `pyn` command asks for the 25 second maximum (`HOLD_SECS`, `crates/pyn-cli/src/lock_watch.rs`) |
 | Idle or read timeout, in practice | 120 seconds or more | The server's own limit for a read route is `PYN_REQUEST_TIMEOUT_SECS`, default 60 (`DEFAULT_REQUEST_TIMEOUT`, `crates/pyn-server/src/request_limits.rs`), and it answers `503 request_timeout` itself. A balancer timeout below 60 turns that into the balancer's own gateway error. The lock stream is one of these routes, so the setting must also stay above 25 |
-| Read timeout for pushes and uploads | 300 seconds | The web container waits up to 300 seconds on the server for reads and writes (`proxy_read_timeout` and `proxy_send_timeout`, `docker/nginx/default.conf.template` in `pyn-web`). Assembling a large object or finishing a push can send nothing back for a while after the body is in |
+| Idle read timeout for pushes and uploads | 300 seconds | The web container waits up to 300 seconds on the server for reads and writes (`proxy_read_timeout` and `proxy_send_timeout`, `docker/nginx/default.conf.template` in `pyn-web`). Assembling a large object or finishing a push can send nothing back for a while after the body is in |
+| Whole-request timeout, when the balancer has one | The largest request over the slowest link | It counts the time to receive the body, however steadily the client sends ([whole-request timeouts](#whole-request-timeouts)) |
 | Request body size | No limit | Pushes and uploads send large bodies, and the web container sets no limit either. A body limit (some providers and CDNs have one, for example Cloudflare's 100 MB on the lower plans) cuts them off |
 | Request buffering | Off | The web container does not buffer requests (`proxy_request_buffering off`) and streams responses (`proxy_buffering off`); a balancer that buffers a whole body before forwarding it adds delay and needs disk or memory for it |
 | Upload body idle time | At or above 30 seconds | The server fails an upload body that sends nothing for `PYN_BODY_IDLE_TIMEOUT_SECS` (default 30), so slow clients are cut by the server first |
 | Protocol to the backend | HTTP/1.1 with keep-alive | Nothing needs HTTP/2 to the backend |
 | Stop timeout of the runtime | Above `PYN_SHUTDOWN_DRAIN_DELAY_SECS` plus `PYN_SHUTDOWN_GRACE_SECS` | The runtime kills the process when it ends, cutting off whatever still runs ([draining](#draining-and-the-stop-grace-period)) |
 | Deregistration delay, when the balancer has one | Above the longest request it already routed | It is separate from the server's delay; the server's delay covers the time the balancer needs to notice failed health checks |
+
+### Whole-request timeouts
+
+An idle timeout restarts whenever bytes arrive, so a slow but steady upload passes it. A whole-request timeout does not: it limits the time to receive the entire request, body included, and cuts a larger upload at the limit even while it is still sending. Check which kind each proxy in front of the server has.
+
+Traefik's `respondingTimeouts.readTimeout` is a whole-request timeout and defaults to 60 seconds ([entry points](https://doc.traefik.io/traefik/reference/install-configuration/entrypoints/)). On a default install, a body that takes 90 seconds to send is closed at 60.
+
+Size it as the largest single request divided by the slowest upload speed you expect, then add a margin:
+
+| Client | Largest single request |
+| --- | --- |
+| The `pyn` command | 32 MiB by default: a packed push is split by `upload_part_size`, and large files go up in chunks of at most 4 MiB ([request body limits](deployment/operations.md#request-body-limits)) |
+| Git LFS | The whole of the largest LFS object |
+
+For example, a 2 GiB LFS object at 10 Mbit/s takes about 29 minutes, so allow `3600s`. A 32 MiB request at 1 Mbit/s takes about 4.5 minutes.
+
+The timeout is part of Traefik's static configuration, set per entry point; ingress annotations, routers and middlewares cannot change it. Set it on every entry point that receives uploads, usually both `web` and `websecure`. Use your own entry point names and addresses:
+
+```yaml
+entryPoints:
+  web:
+    address: ":80"
+    transport:
+      respondingTimeouts:
+        readTimeout: 3600s
+  websecure:
+    address: ":443"
+    transport:
+      respondingTimeouts:
+        readTimeout: 3600s
+```
+
+The same as command-line arguments:
+
+```
+--entryPoints.web.transport.respondingTimeouts.readTimeout=3600s
+--entryPoints.websecure.transport.respondingTimeouts.readTimeout=3600s
+```
+
+With the Traefik Helm chart, which k3s bundles, the values are below. On k3s put them in the `valuesContent` of the `HelmChartConfig` named `traefik` in `kube-system`, next to any values already there.
+
+```yaml
+ports:
+  web:
+    transport:
+      respondingTimeouts:
+        readTimeout: 3600s
+  websecure:
+    transport:
+      respondingTimeouts:
+        readTimeout: 3600s
+```
+
+A value of `0` removes the limit, which also lets a client hold a connection open indefinitely by sending slowly, so prefer a sized value. Restart Traefik after changing its static configuration.
 
 The API uses plain request and response HTTP. There is no WebSocket or server-sent events endpoint: the lock stream is a long poll, so a balancer needs no upgrade handling. If `PYN_REQUEST_TIMEOUT_SECS` is set below about 26, the server itself cuts lock streams short with `503 request_timeout`, so leave it at 60 or more.
 
@@ -184,7 +239,7 @@ A Compose file for two servers and one web container is not given here: the web 
 | --- | --- | --- |
 | Sign-in works on some requests and fails on others, or two-factor and webhook secrets fail on one copy | The copies have different `PYN_SECRET_KEY` values | Set the same key everywhere and restart; secrets written under another key stay unreadable until re-entered |
 | Everyone shares one client address; a handful of users hit rate limits together | The server takes a proxy as the client: one hop is missing from `PYN_TRUSTED_PROXY_ADDRESSES`, or a proxy does not append to `X-Forwarded-For` | Add the address of every proxy to the setting; `PYN_ACCESS_LOG_CLIENT=true` shows which address the server settles on ([client addresses](#client-addresses)) |
-| Uploads or pushes fail after a fixed number of seconds | The balancer's idle, read or request-duration timeout, or a body size limit | Raise the timeouts to 300 seconds, remove the body limit, turn off request buffering ([timeouts](#timeouts)) |
+| Uploads or pushes fail after a fixed number of seconds | The balancer's idle, read or request-duration timeout, or a body size limit | Raise idle timeouts to 300 seconds, size any [whole-request timeout](#whole-request-timeouts) by the largest upload, remove the body limit, turn off request buffering ([timeouts](#timeouts)) |
 | `pyn locks --watch` reconnects every few seconds | The balancer's idle timeout is below the 25 second lock stream wait | Raise it above 30 seconds, preferably 120 |
 | Copies flap between ready and unready | The metadata store is slow or down, or the bucket probe fails (`/readyz` names the check) | Look at the `checks` in the `/readyz` body, then the database connection limit or the bucket's credentials and endpoint; `/healthz` stays `200` throughout |
 | `502` during deploys | The balancer sends requests to a copy that already closed its listener, or the runtime killed the process before the grace period ended | Set `PYN_SHUTDOWN_DRAIN_DELAY_SECS` above the balancer's health check interval times its unhealthy threshold, and a stop timeout above delay plus `PYN_SHUTDOWN_GRACE_SECS`; a balancer that ignores `/readyz` still needs deregistering first ([draining](#draining-and-the-stop-grace-period)) |
