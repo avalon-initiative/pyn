@@ -11,7 +11,7 @@ flag (`pyn locks --json`, `pyn --json locks`) and works against a pyn server; on
 server and repository selection are unchanged (`--server`, `--token`, `--repo`, `PYN_SERVER`, `PYN_TOKEN`, `PYN_REPO`, the
 workspace and user config), so an integration inherits the user's sign-in.
 
-Supported: `whoami`, `version --check`, `status`, `branch` (the list form), `log`, `locks` (and `--mine`, `--all`, and `--watch`, which prints one document per line: see below), `lock` (and `--renew`), `unlock` (and `--force`, and `--force --all`), `files`, `ls`, `summary`, `activity` and `admin access-session start|end|list`. Any other
+Supported: `whoami`, `version --check`, `status`, `branch` (the list form), `log`, `locks` (and `--mine`, `--all`, and `--watch`, which prints one document per line: see below), `lock` (and `--renew`), `unlock` (and `--force`, and `--force --all`), `files`, `ls`, `summary`, `activity` and `admin access-session end|list`. Any other
 command with `--json` is a usage error (exit 129). `status --json` cannot be combined with `--short`, `--porcelain` or `-b`.
 
 Every command's arguments and options are in the [CLI reference](cli/README.md).
@@ -43,7 +43,6 @@ field here means what it means there. Shapes are provisional until the first rel
 | `summary` | `{"version", "summary": RepoSummary}` |
 | `branch` | `{"version", "current": string or null, "branches": [{name, head, ahead?}]}` (see [below](#branch)) |
 | `log [path]` | `{"version", "entries": [LogEntry]}` (see [below](#log)) |
-| `admin access-session start <user> --reason ...` | `{"version", "session": AccessSessionInfo, "secret": string}` (the secret is shown once) |
 | `admin access-session end <id>` | `{"version", "session": AccessSessionInfo}` |
 | `admin access-session list` | `{"version", "sessions": [AccessSessionInfo]}` |
 | `activity` | `{"version", "entries": [RecentActivity], "next_before": id or null}` |

@@ -2459,7 +2459,7 @@
         },
         "responses": {
           "201": {
-            "description": "the secret is shown once; present it as a bearer token. The session ends by itself after an hour and is never extended",
+            "description": "sets the HttpOnly pyn_access_session cookie, which switches this browser to the account; the credential is never in the body, and `csrf_token` is what writes must send while the cookie is held. The session ends by itself after an hour and is never extended",
             "content": {
               "application/json": {
                 "schema": {
@@ -2479,7 +2479,7 @@
             }
           },
           "403": {
-            "description": "server_admin_required, or access_session_not_allowed for an access session; account_inactive for an account that is not active; or fresh_check_required",
+            "description": "server_admin_required; web_session_required for any credential but a web session; access_session_not_allowed while in an access session; account_inactive for an account that is not active; fresh_check_required; or csrf_failed",
             "content": {
               "application/json": {
                 "schema": {
@@ -2499,7 +2499,7 @@
             }
           }
         },
-        "x-pyn-reach": "admin_only"
+        "x-pyn-reach": "admin_session"
       }
     },
     "/v1/admin/users/{user}/admin": {
@@ -3996,7 +3996,7 @@
         "operationId": "me",
         "responses": {
           "200": {
-            "description": "a full-scope credential gets its own full view; any narrower credential (a repository-scoped token) gets the public profile view, no visibility settings, no has_password and admin false",
+            "description": "a full-scope credential gets its own full view; any narrower credential (a repository-scoped token) gets the public profile view, no visibility settings, no has_password and admin false. In an access session `access_session` is set, `commit_email` and `two_factor_required` are absent too and `password_change_required` is false",
             "content": {
               "application/json": {
                 "schema": {
@@ -4006,6 +4006,16 @@
             }
           },
           "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "access_session_ended: the access session cookie no longer works; DELETE /v1/session/access",
             "content": {
               "application/json": {
                 "schema": {
@@ -17314,6 +17324,30 @@
         "x-pyn-reach": "open"
       }
     },
+    "/v1/session/access": {
+      "delete": {
+        "tags": [
+          "access_session_api"
+        ],
+        "operationId": "leave_access_session",
+        "responses": {
+          "204": {
+            "description": "ends the access session of this browser, if it still runs, and clears its cookie; the administrator's own session is untouched. Also the way to drop a cookie answered with access_session_ended"
+          },
+          "403": {
+            "description": "csrf_failed or origin_not_allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "open"
+      }
+    },
     "/v1/session/passkey/begin": {
       "post": {
         "tags": [
@@ -18106,6 +18140,17 @@
           "user"
         ],
         "properties": {
+          "access_session": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActiveAccessSession",
+                "description": "Present only while this request is an administrator acting as the account. The response then also leaves out\n`has_password`, `two_factor_required` and `commit_email`, and `password_change_required` is false."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "admin": {
             "type": "boolean",
             "description": "Runs the server: may approve and disable accounts under `/v1/admin`."
@@ -18531,6 +18576,48 @@
           "active",
           "disabled"
         ]
+      },
+      "ActiveAccessSession": {
+        "type": "object",
+        "description": "The access session a browser is in, as `GET /v1/me` reports it.",
+        "required": [
+          "id",
+          "admin",
+          "reason",
+          "started_at",
+          "expires_at",
+          "csrf_token"
+        ],
+        "properties": {
+          "admin": {
+            "type": "string",
+            "description": "The administrator acting as the account."
+          },
+          "csrf_token": {
+            "type": "string",
+            "description": "Send as `X-Pyn-CSRF` on writes while the access session's cookie is held."
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string"
+          },
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "$ref": "#/components/schemas/AccessSessionReason"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
       },
       "ActivePolicy": {
         "type": "object",
@@ -27727,18 +27814,18 @@
       },
       "StartedAccessSession": {
         "type": "object",
-        "description": "A started session. The secret is the credential the administrator presents as a bearer token.",
+        "description": "A started session; the credential itself is only in the cookie.",
         "required": [
-          "secret",
+          "csrf_token",
           "info"
         ],
         "properties": {
+          "csrf_token": {
+            "type": "string",
+            "description": "Replaces the web session's CSRF token until the access session is left."
+          },
           "info": {
             "$ref": "#/components/schemas/AccessSessionInfo"
-          },
-          "secret": {
-            "type": "string",
-            "description": "Shown once and never stored."
           }
         }
       },

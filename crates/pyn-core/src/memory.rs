@@ -5575,6 +5575,15 @@ impl AccessStore for MemoryAccessStore {
         }
     }
 
+    async fn open_access_sessions(&self) -> Result<Vec<AccessSessionRecord>> {
+        let state = self.state.locked();
+        let open = state
+            .access_sessions
+            .iter()
+            .filter(|r| r.ended_at.is_none());
+        Ok(open.cloned().collect())
+    }
+
     async fn expire_access_sessions(&self, now: DateTime<Utc>) -> Result<Vec<AccessSessionRecord>> {
         let mut st = self.state.locked();
         let mut expired = Vec::new();

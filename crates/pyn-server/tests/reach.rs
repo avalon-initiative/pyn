@@ -100,6 +100,7 @@ fn only_the_caller_module_reads_credentials() {
         "identify_pending_ok(",
         "identify_allowing_pending(",
         "authenticate_session",
+        "authenticate_access_session",
         ".authenticate(",
     ];
     let mut found = Vec::new();
@@ -199,7 +200,8 @@ fn expected(mode: AccessMode, reach: Reach, kind: Kind) -> Expect {
             kind,
             Kind::SignedOut | Kind::Session | Kind::Full | Kind::Admin
         )),
-        Reach::Session => hit(kind == Kind::Session),
+        // Acting too: the session read is always the browser owner's own, never the account's.
+        Reach::Session => hit(matches!(kind, Kind::Session | Kind::Acting)),
         Reach::AnyCredential => hit(user),
         Reach::FullScope
         | Reach::FullScopePending
@@ -208,6 +210,7 @@ fn expected(mode: AccessMode, reach: Reach, kind: Kind) -> Expect {
         | Reach::OrgScoped(_)
         | Reach::AccountScoped(_)
         | Reach::AdminOnly
+        | Reach::AdminSession
         | Reach::Service(_)
         | Reach::FullScopeOrService(_)
             if kind == Kind::Acting =>
@@ -221,6 +224,8 @@ fn expected(mode: AccessMode, reach: Reach, kind: Kind) -> Expect {
         | Reach::OrgScoped(_)
         | Reach::AccountScoped(_) => hit(matches!(kind, Kind::Session | Kind::Full | Kind::Admin)),
         Reach::AdminOnly => hit(kind == Kind::Admin),
+        // Only a web session, and the matrix signs in no administrator.
+        Reach::AdminSession => Refused,
         Reach::Service(_) => hit(matches!(kind, Kind::Admin | Kind::ServiceAll)),
         Reach::FullScopeOrService(_) => hit(matches!(
             kind,
@@ -275,6 +280,7 @@ impl Reply {
                         | "service_scope_required"
                         | "server_admin_required"
                         | "access_session_not_allowed"
+                        | "web_session_required"
                 ),
                 None => lfs,
             },
@@ -462,15 +468,9 @@ async fn world_in(mode: AccessMode, kind: Kind, reach: Reach) -> (Router, Cred) 
             Cred::token(&token)
         }
         Kind::Acting => {
-            let root_id = Identity {
-                user: root,
-                credential: Credential::Unrestricted,
-            };
-            let (_, secret) = access
-                .start_access_session(&root_id, &alice, "abuse_report", None)
-                .await
-                .unwrap();
-            Cred::access_session(&secret)
+            let (cookie, csrf) = access.session_for_tests(&root).await.unwrap();
+            let admin = Cred::session(&cookie, &csrf);
+            cred::start_acting(&app, &admin, "alice").await.0
         }
         Kind::ServiceOther | Kind::ServiceAll => {
             let declared = match reach {

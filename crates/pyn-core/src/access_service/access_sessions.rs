@@ -7,16 +7,24 @@ use crate::access_session::{
 };
 
 impl AccessService {
-    /// Starts a session as `user` for a listed reason (`other` needs notes). Server administrators only, never on
-    /// themselves.
+    /// Starts a session as `user`, bound to the administrator's web session `cookie`; `other` needs notes. Also
+    /// returns the seconds that web session has left, the longest the credential cookie is worth keeping.
     pub async fn start_access_session(
         &self,
         actor: &Identity,
+        cookie: Option<&str>,
         user: &UserId,
         reason: &str,
         notes: Option<&str>,
-    ) -> Result<(AccessSessionRecord, String)> {
+    ) -> Result<(AccessSessionRecord, String, i64)> {
         self.require_server_admin(actor).await?;
+        let web = match (&actor.credential, cookie) {
+            (Credential::Session, Some(cookie)) => self.find_session(cookie).await?,
+            _ => None,
+        };
+        let web = web
+            .filter(|s| s.user == actor.user)
+            .ok_or(PynError::WebSessionRequired)?;
         let reason: AccessSessionReason = reason.parse()?;
         let notes = notes.map(str::trim).filter(|n| !n.is_empty());
         if reason == AccessSessionReason::Other && notes.is_none() {
@@ -42,6 +50,7 @@ impl AccessService {
         let record = AccessSessionRecord {
             id,
             secret_hash,
+            admin_session: web.id_hash,
             admin_id: admin.id,
             admin: admin.user.clone(),
             account_id: target.id.clone(),
@@ -64,7 +73,40 @@ impl AccessService {
         let detail = AuditDetail::from(detail).time("expires_at", record.expires_at);
         self.record_session_event(&record, AuditAction::AccessSessionStarted, detail)
             .await?;
-        Ok((record, full))
+        let cookie_secs = (web.expires_at - now).num_seconds().max(0);
+        Ok((record, full, cookie_secs))
+    }
+
+    /// Ends the session whose credential is presented, from the browser holding it; unknown or over changes nothing.
+    pub async fn leave_access_session(&self, raw: &str) -> Result<()> {
+        let Some(record) = self.access_session_of(raw).await? else {
+            return Ok(());
+        };
+        self.finish_expired_access_sessions().await?;
+        if self
+            .store
+            .end_access_session(&record.id, self.clock.now(), AccessSessionEnd::Ended)
+            .await?
+        {
+            self.record_session_end(&record, AccessSessionEnd::Ended, "")
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// The stored session a credential string names, if its secret is right.
+    async fn access_session_of(&self, raw: &str) -> Result<Option<AccessSessionRecord>> {
+        let Some((id, secret)) = session_credential::parse(raw) else {
+            return Ok(None);
+        };
+        let presented = token::hash_secret(secret);
+        let record = self.store.get_access_session(&id).await?;
+        // Same hashing and comparison work whether or not the id exists.
+        let stored = record
+            .as_ref()
+            .map_or(presented.as_str(), |r| &r.secret_hash);
+        let matches = token::hashes_match(stored, &presented);
+        Ok(record.filter(|_| matches))
     }
 
     /// Ends a session now. Any server administrator may; ending one that already stopped changes nothing.
@@ -159,50 +201,62 @@ impl AccessService {
             .ok_or_else(|| PynError::AccessSessionNotFound(id.to_string()))
     }
 
-    /// Records the end of every session whose hour ran out, once each, stamped with the time it expired.
+    /// Records, once each, the end of every session whose hour ran out (stamped with its expiry) or whose
+    /// administrator's web session is gone.
     pub async fn finish_expired_access_sessions(&self) -> Result<usize> {
-        let expired = self.store.expire_access_sessions(self.clock.now()).await?;
+        let now = self.clock.now();
+        let expired = self.store.expire_access_sessions(now).await?;
         for record in &expired {
             self.record_session_end(record, AccessSessionEnd::Expired, "")
                 .await?;
         }
-        Ok(expired.len())
+        let mut finished = expired.len();
+        for record in self.store.open_access_sessions().await? {
+            let web = self.store.get_session(&record.admin_session).await?;
+            if web.is_some_and(|s| s.is_live(now)) {
+                continue;
+            }
+            if self
+                .store
+                .end_access_session(&record.id, now, AccessSessionEnd::Ended)
+                .await?
+            {
+                let why = " (the administrator's web session ended)";
+                self.record_session_end(&record, AccessSessionEnd::Ended, why)
+                    .await?;
+                finished += 1;
+            }
+        }
+        Ok(finished)
     }
 
-    /// Checks a session credential and names the account it acts as. Refused once it ended or ran out, and when
-    /// its administrator is no longer an active administrator or the account is no longer active.
-    pub(super) async fn identify_access_session(&self, raw: &str) -> Result<Identity> {
-        let (id, secret) = session_credential::parse(raw)
-            .ok_or_else(|| unauthenticated("malformed access session"))?;
-        let presented = token::hash_secret(secret);
-        let record = self.store.get_access_session(&id).await?;
-        let stored = record
-            .as_ref()
-            .map_or(presented.as_str(), |r| &r.secret_hash);
-        let matches = token::hashes_match(stored, &presented);
-        let record = match record {
-            Some(r) if matches => r,
-            _ => return Err(unauthenticated("unknown access session")),
-        };
-        let now = self.clock.now();
+    /// Names the account a browser acts as: its session cookie must be the live web session the credential is bound
+    /// to. Over, unknown or out of its administrator's hands is `access_session_ended`.
+    pub async fn authenticate_access_session(&self, raw: &str, cookie: &str) -> Result<Identity> {
+        let (admin_who, web) = self.authenticate_session(cookie).await?;
+        let record = self
+            .access_session_of(raw)
+            .await?
+            .filter(|r| r.admin_session == web.id_hash)
+            .ok_or(PynError::AccessSessionEnded)?;
         if record.ended_at.is_some() {
-            return Err(unauthenticated("access session ended"));
+            return Err(PynError::AccessSessionEnded);
         }
-        if record.expires_at <= now {
+        if record.expires_at <= self.clock.now() {
             self.finish_expired_access_sessions().await?;
-            return Err(unauthenticated("access session expired"));
+            return Err(PynError::AccessSessionEnded);
         }
         let admin = self.store.account_by_id(&record.admin_id).await?;
-        if !admin.is_some_and(|a| a.is_admin && a.status() == AccountStatus::Active) {
-            return Err(unauthenticated(
-                "the administrator no longer holds this access",
-            ));
+        if !admin.is_some_and(|a| {
+            a.user == admin_who.user && a.is_admin && a.status() == AccountStatus::Active
+        }) {
+            return Err(PynError::AccessSessionEnded);
         }
         let account = self
             .store
             .account_by_id(&record.account_id)
             .await?
-            .ok_or_else(|| unauthenticated("unknown access session"))?;
+            .ok_or(PynError::AccessSessionEnded)?;
         self.require_active(&account.user).await?;
         Ok(Identity {
             user: account.user,

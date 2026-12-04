@@ -748,6 +748,9 @@ pub trait AccessStore: Send + Sync {
         end: AccessSessionEnd,
     ) -> Result<bool>;
 
+    /// Every session not yet recorded as over.
+    async fn open_access_sessions(&self) -> Result<Vec<AccessSessionRecord>>;
+
     /// Stops, as expired at their expiry time, every session whose hour has run out, and returns them: each is
     /// returned once, so the caller records each end once.
     async fn expire_access_sessions(&self, now: DateTime<Utc>) -> Result<Vec<AccessSessionRecord>>;
@@ -1869,7 +1872,7 @@ impl AccessService {
             return self.identify_service(raw, source).await;
         }
         if session_credential::is_access_session(raw) {
-            return self.identify_access_session(raw).await;
+            return Err(unauthenticated("an access session is not a bearer token"));
         }
         let (id, secret) = token::parse(raw).ok_or_else(|| unauthenticated("malformed token"))?;
         let presented = token::hash_secret(secret);
@@ -3945,6 +3948,13 @@ impl AccessService {
     #[cfg(feature = "test-support")]
     pub async fn account_for_tests(&self, user: &UserId) -> Result<()> {
         self.store.ensure_user(user, self.clock.now()).await
+    }
+
+    /// A web session of `user` without a password: the cookie and its CSRF token.
+    #[cfg(feature = "test-support")]
+    pub async fn session_for_tests(&self, user: &UserId) -> Result<(String, String)> {
+        let (record, cookie) = self.open_session(user.clone(), false).await?;
+        Ok((cookie, record.csrf_token))
     }
 
     /// Makes the user the admin of a repository they just created.

@@ -21,7 +21,8 @@ print nothing extra, and `--json` output is unaffected.
 
 In this order of preference:
 
-1. **Hosted:** nothing to do. A hosted pyn uses a publicly trusted certificate.
+1. **Already behind a publicly trusted certificate:** a server someone else runs for you, or one whose certificate is
+   handled in front of it, needs nothing here.
 2. **Stock Caddy by hand**, for a public host name whose DNS points at this host and whose ports 80 and 443 are reachable from the internet. Caddy gets and renews a Let's Encrypt certificate, redirects http to https and sets the forwarded headers itself. Run it on the host (or in your own container) with a three-line Caddyfile and `PYN_WEB_PUBLISH=127.0.0.1:8080` in `.env`:
 
    ```
@@ -33,7 +34,7 @@ In this order of preference:
    Caddy has no request body limit and no timeouts that cut a push, an upload or the 25 second lock streams by default. Add `flush_interval -1` inside a `reverse_proxy` block to stream responses as they arrive. Set `PYN_PUBLIC_URL=https://pyn.example.com` and add this host to the trusted proxies, `PYN_TRUSTED_PROXY_ADDRESSES=10.213.119.130,10.213.119.1`, with `PYN_BEHIND_PROXY=true` ([why](#public-address-and-client-addresses-per-layout)).
 3. **The installer's Caddy option**: the same Caddy as a `caddy` container on the official `caddy` image, next to the stack, from the same `.env` ([below](#the-installers-caddy-option)). It also covers an address or a private name with Caddy's own local authority.
 4. **A managed balancer that terminates TLS** (a cloud load balancer or an Ingress with a managed certificate) in front of the web container on 8080, as in the [load balancer guide](../load-balancing.md#tls). Nothing to renew by hand. Its idle timeout must stay above 30 seconds and it must not cap request bodies ([timeouts](../load-balancing.md#timeouts)).
-5. **Traefik or nginx with your own certificate**, for an authority of your own or a certificate you already manage. Forward to `http://web:8080` (or `127.0.0.1:8080`), send `X-Forwarded-Proto: https` and the client address in `X-Forwarded-For`, allow any body size, do not buffer, and read for at least 300 seconds. An nginx server block, with the certificate lines yours:
+5. **Traefik or nginx with your own certificate**, for an authority of your own or a certificate you already manage. Forward to `http://web:8080` (or `127.0.0.1:8080`), send `X-Forwarded-Proto: https` and the client address in `X-Forwarded-For`, allow any body size, do not buffer, and allow 300 seconds of idle time on reads. An nginx server block, with the certificate lines yours:
 
    ```
    server {
@@ -56,7 +57,9 @@ In this order of preference:
    }
    ```
 
-   Traefik sets the forwarded headers itself; point a router with a TLS certificate at the service `http://web:8080`.
+   Traefik sets the forwarded headers itself; point a router with a TLS certificate at the service `http://web:8080`. Raise
+   its `readTimeout`, which limits the whole upload and defaults to 60 seconds
+   ([whole-request timeouts](../load-balancing.md#whole-request-timeouts)).
 6. **A Cloudflare tunnel**, only for people who cannot open ports, never a default and never required. `cloudflared` forwards to `http://web:8080`. The limits are real: Cloudflare caps request bodies (100 MB on the lower plans; the CLI stays under it, see [request body limits](operations.md#request-body-limits)), and it carries HTTP only, so the planned SSH transport ([#68](https://github.com/avalon-initiative/pyn/issues/68)) does not pass through it without extra client software on every machine. It is not for production traffic.
 7. **Advanced: a DNS challenge**, for a name on a private network in a zone you control (nothing exposed to the internet, public certificates, nothing to install on devices). The official image has no DNS provider modules, so use a Caddy build that has the one you need through `PYN_CADDY_IMAGE`, and edit the Caddyfile by hand. Provisional: the recipe below is not tested in this repository.
 

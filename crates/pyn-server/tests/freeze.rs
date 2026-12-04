@@ -610,6 +610,10 @@ const EXEMPT: &[(&str, &str)] = &[
         "an operator action: a frozen account can still be looked at",
     ),
     ("end_access_session", "an operator action"),
+    (
+        "leave_access_session",
+        "ends the administrator's own access session",
+    ),
     ("freeze_owner", "an operator action"),
     ("unfreeze_owner", "an operator action"),
     ("restrict_repo", "an operator action"),

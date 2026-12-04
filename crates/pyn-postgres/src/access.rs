@@ -118,6 +118,7 @@ fn access_session_from(row: &PgRow) -> Result<AccessSessionRecord> {
     Ok(AccessSessionRecord {
         id: TokenId(row.get("id")),
         secret_hash: row.get("secret_hash"),
+        admin_session: row.get("admin_session"),
         admin_id: AccountId::new(row.get::<String, _>("admin_id")),
         admin: UserId::new(row.get::<String, _>("admin")),
         account_id: AccountId::new(row.get::<String, _>("account_id")),
@@ -2138,12 +2139,13 @@ impl AccessStore for PgMetadataStore {
 
     async fn create_access_session(&self, record: AccessSessionRecord) -> Result<()> {
         sqlx::query(
-            "INSERT INTO access_sessions (id, secret_hash, admin_id, admin, account_id, username, reason, notes,
+            "INSERT INTO access_sessions (id, secret_hash, admin_session, admin_id, admin, account_id, username, reason, notes,
                                           started_at, expires_at, ended_at, ended_how)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
         )
         .bind(&record.id.0)
         .bind(&record.secret_hash)
+        .bind(&record.admin_session)
         .bind(record.admin_id.as_str())
         .bind(record.admin.as_str())
         .bind(record.account_id.as_str())
@@ -2162,7 +2164,7 @@ impl AccessStore for PgMetadataStore {
 
     async fn get_access_session(&self, id: &TokenId) -> Result<Option<AccessSessionRecord>> {
         let row = sqlx::query(
-            "SELECT id, secret_hash, admin_id, admin, account_id, username, reason, notes, started_at, expires_at, ended_at, ended_how FROM access_sessions WHERE id = $1",
+            "SELECT id, secret_hash, admin_session, admin_id, admin, account_id, username, reason, notes, started_at, expires_at, ended_at, ended_how FROM access_sessions WHERE id = $1",
         )
         .bind(&id.0)
         .fetch_optional(&self.pool)
@@ -2177,7 +2179,7 @@ impl AccessStore for PgMetadataStore {
         limit: usize,
     ) -> Result<Vec<AccessSessionRecord>> {
         let rows = sqlx::query(
-            "SELECT id, secret_hash, admin_id, admin, account_id, username, reason, notes, started_at, expires_at, ended_at, ended_how FROM access_sessions WHERE ($1::text IS NULL OR account_id = $1)
+            "SELECT id, secret_hash, admin_session, admin_id, admin, account_id, username, reason, notes, started_at, expires_at, ended_at, ended_how FROM access_sessions WHERE ($1::text IS NULL OR account_id = $1)
              ORDER BY started_at DESC, id DESC LIMIT $2",
         )
         .bind(account.map(AccountId::as_str))
@@ -2206,10 +2208,20 @@ impl AccessStore for PgMetadataStore {
         Ok(done.rows_affected() > 0)
     }
 
+    async fn open_access_sessions(&self) -> Result<Vec<AccessSessionRecord>> {
+        let rows = sqlx::query(
+            "SELECT id, secret_hash, admin_session, admin_id, admin, account_id, username, reason, notes, started_at, expires_at, ended_at, ended_how FROM access_sessions WHERE ended_at IS NULL ORDER BY started_at",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.iter().map(access_session_from).collect()
+    }
+
     async fn expire_access_sessions(&self, now: DateTime<Utc>) -> Result<Vec<AccessSessionRecord>> {
         let rows = sqlx::query(
             "UPDATE access_sessions SET ended_at = expires_at, ended_how = 'expired'
-             WHERE ended_at IS NULL AND expires_at <= $1 RETURNING id, secret_hash, admin_id, admin, account_id, username, reason, notes, started_at, expires_at, ended_at, ended_how",
+             WHERE ended_at IS NULL AND expires_at <= $1 RETURNING id, secret_hash, admin_session, admin_id, admin, account_id, username, reason, notes, started_at, expires_at, ended_at, ended_how",
         )
         .bind(now)
         .fetch_all(&self.pool)

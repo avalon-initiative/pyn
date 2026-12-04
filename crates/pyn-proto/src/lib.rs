@@ -1069,6 +1069,10 @@ pub struct Account {
     /// What made this request. Always sent; absent only from an older server, which a client treats as not full scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential: Option<CallingCredential>,
+    /// Present only while this request is an administrator acting as the account. The response then also leaves out
+    /// `has_password`, `two_factor_required` and `commit_email`, and `password_change_required` is false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_session: Option<ActiveAccessSession>,
 }
 
 /// The credential behind a request.
@@ -3014,6 +3018,9 @@ pub const DEV_USER_HEADER: &str = "x-pyn-user";
 pub const SESSION_COOKIE: &str = "pyn_session";
 /// Prefix of the cookie holding a device proof; one cookie per account follows it with a digest of the name.
 pub const DEVICE_COOKIE_PREFIX: &str = "pyn_device_";
+
+/// Cookie holding an administrator access session; it works only beside the administrator's own session cookie.
+pub const ACCESS_SESSION_COOKIE: &str = "pyn_access_session";
 
 /// Header carrying the CSRF token on state-changing requests made with a session cookie.
 pub const CSRF_HEADER: &str = "x-pyn-csrf";

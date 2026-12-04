@@ -29,6 +29,7 @@ use tower::ServiceExt;
 struct World {
     app: Router,
     audit: Arc<MemoryAuditStore>,
+    access: Arc<AccessService>,
 }
 
 async fn world() -> World {
@@ -96,7 +97,7 @@ async fn world() -> World {
         certificate: Default::default(),
         ready: Default::default(),
     });
-    World { app, audit }
+    World { app, audit, access }
 }
 
 struct Reply {
@@ -320,16 +321,10 @@ async fn lfs_lock_id(w: &World, who: &Cred) -> String {
 }
 
 async fn start_session(w: &World) -> Cred {
-    let r = send(
-        w,
-        &Cred::dev("root"),
-        "POST",
-        "/v1/admin/users/alice/access-sessions",
-        Some(json!({"reason": "abuse_report"})),
-    )
-    .await
-    .ok("start");
-    Cred::access_session(r["secret"].as_str().unwrap())
+    let root = UserId::new("root");
+    let (cookie, csrf) = w.access.session_for_tests(&root).await.unwrap();
+    let admin = Cred::session(&cookie, &csrf);
+    cred::start_acting(&w.app, &admin, "alice").await.0
 }
 
 async fn lock_events(w: &World) -> Vec<api::Event> {

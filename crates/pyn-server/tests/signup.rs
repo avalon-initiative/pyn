@@ -565,6 +565,7 @@ async fn disabling_an_account_ends_its_access_and_enabling_restores_it() {
     assert_eq!(
         account,
         api::Account {
+            access_session: None,
             id: account.id.clone(),
             user: "alice".into(),
             admin: false,

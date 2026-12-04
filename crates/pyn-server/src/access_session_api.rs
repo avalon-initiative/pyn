@@ -4,12 +4,16 @@
 use crate::json::Json;
 use crate::two_factor_api::require_fresh;
 use axum::extract::{Path, Query, State};
+use axum::http::header::SET_COOKIE;
 use axum::http::{HeaderMap, StatusCode};
-use pyn_core::{AccessSessionRecord, AccessSessionView, TokenId, UserId};
+use axum::response::{IntoResponse, Response};
+use pyn_core::{AccessSessionRecord, AccessSessionView, TokenId, UserId, session_credential};
 use pyn_proto as api;
 use serde::Deserialize;
 
 use crate::caller::{AdminCaller, FullScopeCaller};
+use crate::client::ViaProxy;
+use crate::session_api::{access_cookie, is_https, session_cookie, set_access_cookie};
 use crate::{ApiResult, AppState};
 
 fn info(view: AccessSessionView) -> api::AccessSessionInfo {
@@ -40,6 +44,18 @@ fn info(view: AccessSessionView) -> api::AccessSessionInfo {
     }
 }
 
+pub(crate) fn active(r: &AccessSessionRecord, cookie: &str) -> api::ActiveAccessSession {
+    api::ActiveAccessSession {
+        csrf_token: session_credential::csrf_token(cookie),
+        id: r.id.to_string(),
+        admin: r.admin.to_string(),
+        reason: r.reason.to_string(),
+        notes: r.notes.clone(),
+        started_at: r.started_at,
+        expires_at: r.expires_at,
+    }
+}
+
 fn started(record: AccessSessionRecord) -> AccessSessionView {
     AccessSessionView {
         record,
@@ -52,30 +68,59 @@ fn started(record: AccessSessionRecord) -> AccessSessionView {
     params(("user" = String, Path, description = "the account to act as")),
     request_body = api::StartAccessSessionRequest,
     responses(
-    (status = 201, body = api::StartedAccessSession, description = "the secret is shown once; present it as a bearer token. The session ends by itself after an hour and is never extended"),
+    (status = 201, body = api::StartedAccessSession, description = "sets the HttpOnly pyn_access_session cookie, which switches this browser to the account; the credential is never in the body, and `csrf_token` is what writes must send while the cookie is held. The session ends by itself after an hour and is never extended"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: an unknown reason, `other` without notes, notes over 500 characters, or the administrator's own account"),
-    (status = 403, body = api::ErrorBody, description = "server_admin_required, or access_session_not_allowed for an access session; account_inactive for an account that is not active; or fresh_check_required"),
+    (status = 403, body = api::ErrorBody, description = "server_admin_required; web_session_required for any credential but a web session; access_session_not_allowed while in an access session; account_inactive for an account that is not active; fresh_check_required; or csrf_failed"),
     (status = 404, body = api::ErrorBody, description = "user_not_found"),
 ))]
 pub(crate) async fn start(
     State(s): State<AppState>,
     headers: HeaderMap,
+    ViaProxy(via_proxy): ViaProxy,
     AdminCaller(who): AdminCaller,
     Path(user): Path<String>,
     Json(req): Json<api::StartAccessSessionRequest>,
-) -> ApiResult<(StatusCode, Json<api::StartedAccessSession>)> {
+) -> ApiResult<Response> {
     require_fresh(&s, &who, &headers).await?;
-    let (record, secret) = s
+    let (record, secret, max_age) = s
         .access
-        .start_access_session(&who, &UserId::new(user), &req.reason, req.notes.as_deref())
+        .start_access_session(
+            &who,
+            session_cookie(&headers),
+            &UserId::new(user),
+            &req.reason,
+            req.notes.as_deref(),
+        )
         .await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(api::StartedAccessSession {
-            secret,
-            info: info(started(record)),
-        }),
-    ))
+    let body = api::StartedAccessSession {
+        csrf_token: session_credential::csrf_token(&secret),
+        info: info(started(record)),
+    };
+    let mut res = (StatusCode::CREATED, Json(body)).into_response();
+    let secure = is_https(&s, &headers, via_proxy);
+    res.headers_mut()
+        .append(SET_COOKIE, set_access_cookie(&secret, max_age, secure));
+    Ok(res)
+}
+
+#[utoipa::path(delete, path = "/v1/session/access", operation_id = "leave_access_session",
+    responses(
+    (status = 204, description = "ends the access session of this browser, if it still runs, and clears its cookie; the administrator's own session is untouched. Also the way to drop a cookie answered with access_session_ended"),
+    (status = 403, body = api::ErrorBody, description = "csrf_failed or origin_not_allowed"),
+))]
+pub(crate) async fn leave(
+    State(s): State<AppState>,
+    ViaProxy(via_proxy): ViaProxy,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    if let Some(raw) = access_cookie(&headers) {
+        s.access.leave_access_session(raw).await?;
+    }
+    let mut res = StatusCode::NO_CONTENT.into_response();
+    let secure = is_https(&s, &headers, via_proxy);
+    res.headers_mut()
+        .append(SET_COOKIE, set_access_cookie("", 0, secure));
+    Ok(res)
 }
 
 #[derive(Deserialize)]

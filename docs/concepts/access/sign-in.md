@@ -22,7 +22,8 @@ the session on the server.
 A request authenticated by the cookie alone must carry the CSRF token in an `X-Pyn-CSRF` header on every POST, PUT and
 DELETE, or the server answers 403 `csrf_failed`. The check is skipped only when the request is authenticated by a bearer
 token, or by the `X-Pyn-User` header on a server with development auth on; other `Authorization` schemes or a header the
-server does not honour do not skip it.
+server does not honour do not skip it. While a browser is in an
+[access session](tokens.md#administrator-access-sessions), the token is that session's own.
 
 Sign-in and every cookie-authenticated POST, PUT, PATCH and DELETE also have their origin checked. The browser's `Origin`
 header (the `Referer`'s origin when there is none) must be the origin of `PYN_PUBLIC_URL` (or the address recorded by
@@ -123,7 +124,7 @@ without a second factor, so the account gets an `identity_linked` notice and a m
 /v1/me/two-factor/verify {code}` takes an app code or a recovery code and keeps those actions open for 15 minutes on the
 credential that sent it, a session or a sign-in token (the window belongs to that credential, not to the account), and answers
 `{fresh_until}`. A sign-in that passed the second factor starts with the window open. Without it the action answers `403
-fresh_check_required` and changes nothing. The CLI handles that answer for `pyn token create` and `revoke`, `pyn key add` and `remove`, `pyn password`, `pyn account delete`, `pyn account email add` and `primary`, `pyn admin webhook create`, `update`, `rotate` and `retire`, `pyn admin grant` and `revoke`, and the administrator's invitation, service credential and access session commands: it asks for a code (one line of standard input), calls `verify` and repeats the command once. An account with no factor is never asked. A fine-grained token is not challenged
+fresh_check_required` and changes nothing. The CLI handles that answer for `pyn token create` and `revoke`, `pyn key add` and `remove`, `pyn password`, `pyn account delete`, `pyn account email add` and `primary`, `pyn admin webhook create`, `update`, `rotate` and `retire`, `pyn admin grant` and `revoke`, and the administrator's invitation and service credential commands: it asks for a code (one line of standard input), calls `verify` and repeats the command once. An account with no factor is never asked. A fine-grained token is not challenged
 (decision #1097 leaves automation alone), but it can only be created by a credential that passed the check, and it never
 reaches the factor routes, which are [full-scope](tokens.md#full-scope-credentials) only like the password.
 

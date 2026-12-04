@@ -294,7 +294,7 @@ pub(crate) async fn finish_sign_in(
             client.as_deref(),
         )
         .await?;
-    let mut res = session_api::session_response(&s, &headers, via_proxy, &record, &cookie);
+    let mut res = session_api::session_response(&s, &headers, via_proxy, &record, &cookie).await?;
     if let Some(proof) = s.access.device_proof(&record.user).await {
         let secure = session_api::is_https(&s, &headers, via_proxy);
         session_api::remember_device(secure, &record.user, &proof, &mut res);

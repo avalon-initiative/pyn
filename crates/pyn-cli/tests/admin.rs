@@ -386,43 +386,45 @@ fn changing_the_password_says_the_saved_sign_in_ended_and_forgets_it() {
     assert!(whoami.contains("alice"), "{whoami}");
 }
 
+/// Starts a session on alice the one way there is, from root's web session, and returns the cookie's secret.
+fn start_in_the_browser(env: &common::Env) -> String {
+    let (cookie, csrf) = env
+        .block_on(env.access.session_for_tests(&pyn_core::UserId::new("root")))
+        .unwrap();
+    let reply = reqwest::blocking::Client::new()
+        .post(format!("{}/v1/admin/users/alice/access-sessions", env.url))
+        .header("cookie", format!("pyn_session={cookie}"))
+        .header("origin", "http://localhost:5173")
+        .header("x-pyn-csrf", csrf)
+        .json(&serde_json::json!({"reason": "other", "notes": "ticket 12"}))
+        .send()
+        .unwrap();
+    assert_eq!(reply.status().as_u16(), 201);
+    let set = reply.headers()["set-cookie"].to_str().unwrap();
+    let pair = set.split(';').next().unwrap();
+    pair.strip_prefix("pyn_access_session=")
+        .unwrap()
+        .to_string()
+}
+
 #[test]
-fn an_access_session_acts_as_an_account_until_it_is_ended() {
+fn access_sessions_are_listed_and_ended_but_never_started_or_used_here() {
     let (env, home) = set_up();
-    let start = ["admin", "access-session", "start", "alice"];
-
-    let no_notes = env.fails(
+    let start = env.run(
         &home,
         "root",
-        &[&start[..], &["--reason", "other"]].concat(),
+        &["admin", "access-session", "start", "alice"],
     );
-    assert!(no_notes.contains("invalid_request"), "{no_notes}");
-    let bad = env.fails(
-        &home,
-        "root",
-        &[&start[..], &["--reason", "boredom"]].concat(),
-    );
-    assert!(bad.contains("invalid_request"), "{bad}");
-
-    let made = env.run(
-        &home,
-        "root",
-        &[&start[..], &["--reason", "other", "--notes", "ticket 12"]].concat(),
-    );
-    assert!(made.status.success(), "{}", text(&made));
-    let secret = String::from_utf8_lossy(&made.stdout).trim().to_string();
-    assert!(secret.starts_with("pyna_"), "{secret}");
-    assert!(text(&made).contains("only time the secret is shown"));
-
-    let acting = env.run_with_token(&home, &secret, &["whoami"]);
-    assert!(acting.status.success(), "{}", text(&acting));
-    assert!(text(&acting).contains("alice"), "{}", text(&acting));
-    let refused = env.run_with_token(&home, &secret, &["token", "list"]);
+    assert!(!start.status.success());
     assert!(
-        text(&refused).contains("access_session_not_allowed"),
+        text(&start).contains("unrecognized subcommand"),
         "{}",
-        text(&refused)
+        text(&start)
     );
+
+    let secret = start_in_the_browser(&env);
+    let used = env.run_with_token(&home, &secret, &["whoami"]);
+    assert!(!used.status.success(), "{}", text(&used));
 
     let listed = cell_rows(&env.ok(&home, "root", &["admin", "access-session", "list"]));
     assert_eq!(
@@ -446,7 +448,6 @@ fn an_access_session_acts_as_an_account_until_it_is_ended() {
     assert_eq!(session["user"], "alice");
     assert_eq!(session["reason"], "other");
     assert_eq!(session["notes"], "ticket 12");
-    assert!(session["reached"].as_array().is_some_and(|r| !r.is_empty()));
     let id = session["id"].as_str().unwrap().to_string();
 
     let ended = env.ok(
@@ -456,11 +457,6 @@ fn an_access_session_acts_as_an_account_until_it_is_ended() {
     );
     let doc: serde_json::Value = serde_json::from_str(ended.trim()).unwrap();
     assert_eq!(doc["session"]["state"], "ended");
-    let after = env.run_with_token(&home, &secret, &["whoami"]);
-    assert!(!after.status.success());
-
-    let mine = env.ok(&home, "alice", &["--json", "whoami"]);
-    assert!(mine.contains("alice"), "{mine}");
 }
 
 #[test]

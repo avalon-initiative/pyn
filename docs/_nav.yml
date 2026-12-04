@@ -55,8 +55,12 @@
     - guides/resolve-a-merge-conflict.md
     - guides/review-and-merge-a-pull-request.md
     - guides/token-for-ci.md
+    - guides/oversee-a-repository.md
+    - guides/oversee-an-organization.md
+    - guides/audit-and-integrity.md
     - guides/add-a-webhook.md
     - guides/back-up-and-restore.md
+    - guides/administer-a-server.md
 - section: Self-hosting
   collapsed: true
   pages:

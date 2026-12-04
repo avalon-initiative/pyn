@@ -308,8 +308,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`admin user disable`](admin.md#pyn-admin-user-disable) | `pyn admin user disable [--reason <REASON>] <USER>` | Disable an account: it cannot sign in and its tokens and keys stop working. |
 | [`admin user enable`](admin.md#pyn-admin-user-enable) | `pyn admin user enable <USER>` | Enable a disabled account. |
 | [`admin user delete`](admin.md#pyn-admin-user-delete) | `pyn admin user delete [--now] --reason <REASON> <USER>` | Delete a disabled account after the recovery window, or with --now at once. The reason goes in the audit log. |
-| [`admin access-session`](admin.md#pyn-admin-access-session) | `pyn admin access-session <COMMAND>` | Act as an account for at most an hour, for a stated reason; the account is told and it is audited. |
-| [`admin access-session start`](admin.md#pyn-admin-access-session-start) | `pyn admin access-session start --reason <REASON> [--notes <NOTES>] <USER>` | Start a session as an account. The secret is printed once and works as a bearer token (`PYN_TOKEN`); the session ends by itself after an hour and the account is told. |
+| [`admin access-session`](admin.md#pyn-admin-access-session) | `pyn admin access-session <COMMAND>` | List and end administrator access sessions; they start in the web app only. |
 | [`admin access-session end`](admin.md#pyn-admin-access-session-end) | `pyn admin access-session end <ID>` | End a session now. |
 | [`admin access-session list`](admin.md#pyn-admin-access-session-list) | `pyn admin access-session list [--user <USER>] [--limit <LIMIT>]` | List sessions, newest first, with the routes each called. |
 | [`admin grant`](admin.md#pyn-admin-grant) | `pyn admin grant <USER>` | Make an active account a server administrator. |
