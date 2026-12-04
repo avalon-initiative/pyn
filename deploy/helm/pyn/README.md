@@ -4,13 +4,13 @@ Runs the PYN server and web app. PostgreSQL and the S3-compatible bucket are ext
 is read from an existing Secret by name and key, and no secret value is rendered into a manifest.
 
 The guide, with the install steps, scale-out, ingress and the blue/green swap, is
-[docs/deployment/kubernetes.md](../../../docs/deployment/kubernetes.md).
+[docs/deployment/kubernetes.md](https://docs.pynlab.cloud/server/latest/deployment/kubernetes).
 
 ```bash
 helm install pyn deploy/helm/pyn --namespace pyn -f values.yaml
 ```
 
-With `ingress.enabled`, `config.trustedProxyAddresses` must be set ([client addresses](../../../docs/deployment/kubernetes.md#ingress-and-client-addresses)).
+With `ingress.enabled`, `config.trustedProxyAddresses` must be set ([client addresses](https://docs.pynlab.cloud/server/latest/deployment/kubernetes#ingress-and-client-addresses)).
 
 ## Layout
 
@@ -31,7 +31,7 @@ With `ingress.enabled`, `config.trustedProxyAddresses` must be set ([client addr
 
 ## Canary
 
-`server.canary.enabled` (standalone only, no chart Ingress) renders the server as an Argo Rollouts `Rollout` with `<release>-server-stable` and `-canary` Services and the Traefik `TraefikService` `<release>-server-weighted` that your own `IngressRoute` references. See [canary releases](../../../docs/deployment/kubernetes.md#canary-releases).
+`server.canary.enabled` (standalone only, no chart Ingress) renders the server as an Argo Rollouts `Rollout` with `<release>-server-stable` and `-canary` Services and the Traefik `TraefikService` `<release>-server-weighted` that your own `IngressRoute` references. See [canary releases](https://docs.pynlab.cloud/server/main/deployment/kubernetes#canary-releases).
 
 ## Secrets
 
