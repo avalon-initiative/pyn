@@ -168,6 +168,8 @@ counts the store keeps per commit, not the files ([browsing](browsing.md#summary
 
 Server administrators, and service credentials with the `manage_limits` scope, set an owner's own limits. A field left
 out of a change stays as it is; a number sets it and `null` returns the field to the server default.
+A service credential [cannot change](access/tokens.md#service-credentials) a server administrator's limits, repository
+caps, freeze or resource owner.
 
 | Route | Notes |
 | --- | --- |

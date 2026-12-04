@@ -1000,7 +1000,7 @@
             }
           },
           "403": {
-            "description": "server_admin_required, or service_scope_required for a service credential without manage_organizations",
+            "description": "server_admin_required (also a service credential naming an administrator as owner), or service_scope_required for a service credential without manage_organizations",
             "content": {
               "application/json": {
                 "schema": {
@@ -1137,7 +1137,7 @@
             }
           },
           "403": {
-            "description": "server_admin_required, or service_scope_required for a service credential without manage_freeze",
+            "description": "server_admin_required (also a service credential acting on an administrator), or service_scope_required for a service credential without manage_freeze",
             "content": {
               "application/json": {
                 "schema": {
@@ -1187,7 +1187,7 @@
             }
           },
           "403": {
-            "description": "server_admin_required, or service_scope_required for a service credential without manage_freeze",
+            "description": "server_admin_required (also a service credential acting on an administrator), or service_scope_required for a service credential without manage_freeze",
             "content": {
               "application/json": {
                 "schema": {
@@ -1259,7 +1259,7 @@
             }
           },
           "403": {
-            "description": "server_admin_required, or service_scope_required for a service credential without manage_limits",
+            "description": "server_admin_required (also a service credential acting on an administrator), or service_scope_required for a service credential without manage_limits",
             "content": {
               "application/json": {
                 "schema": {
@@ -1399,7 +1399,7 @@
             }
           },
           "403": {
-            "description": "server_admin_required, or service_scope_required for a service credential without manage_freeze",
+            "description": "server_admin_required (also a service credential acting on an administrator), or service_scope_required for a service credential without manage_freeze",
             "content": {
               "application/json": {
                 "schema": {
@@ -1458,7 +1458,7 @@
             }
           },
           "403": {
-            "description": "server_admin_required, or service_scope_required for a service credential without manage_freeze",
+            "description": "server_admin_required (also a service credential acting on an administrator), or service_scope_required for a service credential without manage_freeze",
             "content": {
               "application/json": {
                 "schema": {
@@ -1796,7 +1796,7 @@
             }
           },
           "403": {
-            "description": "server_admin_required, or service_scope_required for a service credential without manage_limits",
+            "description": "server_admin_required (also a service credential acting on an administrator), or service_scope_required for a service credential without manage_limits",
             "content": {
               "application/json": {
                 "schema": {
@@ -1857,7 +1857,7 @@
             }
           },
           "403": {
-            "description": "server_admin_required, or service_scope_required for a service credential without manage_limits",
+            "description": "server_admin_required (also a service credential acting on an administrator), or service_scope_required for a service credential without manage_limits",
             "content": {
               "application/json": {
                 "schema": {
@@ -1909,7 +1909,7 @@
             "description": "the owner is back in a group of its own; an owner that was not a member is left as it is"
           },
           "403": {
-            "description": "server_admin_required, or service_scope_required for a service credential without manage_limits",
+            "description": "server_admin_required (also a service credential acting on an administrator), or service_scope_required for a service credential without manage_limits",
             "content": {
               "application/json": {
                 "schema": {
@@ -16044,7 +16044,7 @@
             }
           },
           "403": {
-            "description": "not_namespace_owner or not_org_owner: only the owner, a server administrator or a service credential with manage_limits; service_scope_required for a service credential without manage_limits; owner_frozen for the owner's own request while it is frozen",
+            "description": "not_namespace_owner or not_org_owner: only the owner, a server administrator or a service credential with manage_limits; service_scope_required for a service credential without manage_limits; owner_frozen for the owner's own request while it is frozen; server_admin_required for a service credential acting on an administrator",
             "content": {
               "application/json": {
                 "schema": {

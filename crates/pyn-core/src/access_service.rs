@@ -3901,11 +3901,19 @@ impl AccessService {
         }
     }
 
-    /// No scope lets a service credential act on a server administrator's account.
+    /// No scope lets a service credential act on a server administrator's account or namespace.
     fn refuse_service_on_admin(who: &Identity, account: &AccountRecord) -> Result<()> {
         match who.credential {
             Credential::Service(_) if account.is_admin => Err(PynError::ServerAdminRequired),
             _ => Ok(()),
+        }
+    }
+
+    /// `refuse_service_on_admin` by name; an owner with no account passes.
+    async fn refuse_service_on_admin_owner(&self, who: &Identity, owner: &UserId) -> Result<()> {
+        match self.store.account(owner).await? {
+            Some(account) => Self::refuse_service_on_admin(who, &account),
+            None => Ok(()),
         }
     }
 

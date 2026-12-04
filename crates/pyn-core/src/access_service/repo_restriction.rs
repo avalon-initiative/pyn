@@ -47,6 +47,8 @@ impl AccessService {
         reason: &str,
     ) -> Result<RepoRecord> {
         let (registry, record) = self.restricted_repo(actor, owner, name).await?;
+        self.refuse_service_on_admin_owner(actor, &record.owner)
+            .await?;
         let reason = reason.trim();
         if reason.is_empty() || reason.len() > FREEZE_REASON_BYTES {
             return Err(PynError::InvalidRequest(format!(
@@ -81,6 +83,8 @@ impl AccessService {
         name: &str,
     ) -> Result<RepoRecord> {
         let (registry, record) = self.restricted_repo(actor, owner, name).await?;
+        self.refuse_service_on_admin_owner(actor, &record.owner)
+            .await?;
         if record.restriction.is_none() {
             return Ok(record);
         }
