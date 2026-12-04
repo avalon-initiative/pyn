@@ -101,6 +101,7 @@ impl AccessService {
             )));
         }
         let account = self.freeze_account(owner).await?;
+        Self::refuse_service_on_admin(actor, &account)?;
         let event = self.draft(DomainEvent::OwnerFrozen {
             owner: owner.clone(),
             owner_id: account.id.clone(),
@@ -135,6 +136,7 @@ impl AccessService {
         self.require_admin_scope(actor, ServiceScope::ManageFreeze)
             .await?;
         let account = self.freeze_account(owner).await?;
+        Self::refuse_service_on_admin(actor, &account)?;
         if !account.is_frozen() {
             return Ok((&account).into());
         }

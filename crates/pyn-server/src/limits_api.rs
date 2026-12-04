@@ -83,7 +83,7 @@ pub(crate) async fn owner_limits(
     request_body = api::SetLimitsRequest, responses(
     (status = 200, body = api::OwnerLimits, description = "lowering a limit below current use deletes nothing; it only stops growth"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: a value out of range, or a member limit on a user or an owned-organization limit on an organization"),
-    (status = 403, body = api::ErrorBody, description = "server_admin_required, or service_scope_required for a service credential without manage_limits"),
+    (status = 403, body = api::ErrorBody, description = "server_admin_required (also a service credential acting on an administrator), or service_scope_required for a service credential without manage_limits"),
     (status = 404, body = api::ErrorBody, description = "user_not_found"),
 ))]
 pub(crate) async fn set_owner_limits(
@@ -200,7 +200,7 @@ pub(crate) async fn repo_usage_breakdown(
     request_body = api::SetRepoStorageCapRequest, responses(
     (status = 200, body = api::RepoStorageCap, description = "a cap below current use deletes nothing; writes that add stored bytes are refused with repo_storage_limit_reached until use falls under it"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: a value out of range"),
-    (status = 403, body = api::ErrorBody, description = "not_namespace_owner or not_org_owner: only the owner, a server administrator or a service credential with manage_limits; service_scope_required for a service credential without manage_limits; owner_frozen for the owner's own request while it is frozen"),
+    (status = 403, body = api::ErrorBody, description = "not_namespace_owner or not_org_owner: only the owner, a server administrator or a service credential with manage_limits; service_scope_required for a service credential without manage_limits; owner_frozen for the owner's own request while it is frozen; server_admin_required for a service credential acting on an administrator"),
     (status = 404, body = api::ErrorBody, description = "repo_not_found"),
 ))]
 pub(crate) async fn set_repo_storage_cap(

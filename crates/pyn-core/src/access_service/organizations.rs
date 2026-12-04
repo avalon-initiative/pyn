@@ -162,7 +162,8 @@ impl AccessService {
             .await?;
         let org = account::validate_org_name(name)?;
         self.ensure_name_free(&org).await?;
-        self.existing_account(owner).await?;
+        let account = self.existing_account(owner).await?;
+        Self::refuse_service_on_admin(actor, &account)?;
         self.require_active(owner).await?;
         let owner_id = self.account_id(owner).await?;
         let max_owned = self.owned_org_cap(owner).await?;

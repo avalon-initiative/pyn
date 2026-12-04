@@ -102,7 +102,7 @@ pub(crate) async fn delete_resource_owner(
     request_body = api::SetResourceOwnerLimitsRequest, responses(
     (status = 200, body = api::ResourceOwner, description = "lowering the limit below current use deletes nothing; it only stops growth"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: a value out of range"),
-    (status = 403, body = api::ErrorBody, description = "server_admin_required, or service_scope_required for a service credential without manage_limits"),
+    (status = 403, body = api::ErrorBody, description = "server_admin_required (also a service credential acting on an administrator), or service_scope_required for a service credential without manage_limits"),
     (status = 404, body = api::ErrorBody, description = "resource_owner_not_found"),
 ))]
 pub(crate) async fn set_resource_owner_limits(
@@ -127,7 +127,7 @@ pub(crate) async fn set_resource_owner_limits(
            ("owner" = String, Path, description = "a user or organization name")),
     responses(
     (status = 200, body = api::ResourceOwner, description = "the owner is in the resource owner, out of the one it was in; nothing is deleted if that takes the group past its limit"),
-    (status = 403, body = api::ErrorBody, description = "server_admin_required, or service_scope_required for a service credential without manage_limits"),
+    (status = 403, body = api::ErrorBody, description = "server_admin_required (also a service credential acting on an administrator), or service_scope_required for a service credential without manage_limits"),
     (status = 404, body = api::ErrorBody, description = "resource_owner_not_found or user_not_found"),
 ))]
 pub(crate) async fn add_resource_owner_member(
@@ -147,7 +147,7 @@ pub(crate) async fn add_resource_owner_member(
            ("owner" = String, Path, description = "a user or organization name")),
     responses(
     (status = 204, description = "the owner is back in a group of its own; an owner that was not a member is left as it is"),
-    (status = 403, body = api::ErrorBody, description = "server_admin_required, or service_scope_required for a service credential without manage_limits"),
+    (status = 403, body = api::ErrorBody, description = "server_admin_required (also a service credential acting on an administrator), or service_scope_required for a service credential without manage_limits"),
     (status = 404, body = api::ErrorBody, description = "resource_owner_not_found or user_not_found"),
 ))]
 pub(crate) async fn remove_resource_owner_member(
