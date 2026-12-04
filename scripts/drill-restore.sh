@@ -10,12 +10,15 @@ cd "$root"
 work=$(mktemp -d)
 export COMPOSE_PROJECT_NAME="pyn-drill-$$"
 unset COMPOSE_FILE
+# Never rebuild the image a real deployment on this machine runs.
+export PYN_IMAGE="pyn-drill:$$"
 REAL_DOCKER=$(command -v docker)
 export REAL_DOCKER
 cleanup() {
 	local code=$?
 	[ "$code" = 0 ] || "$REAL_DOCKER" compose logs --no-color --tail 100 >&2 || true
 	"$REAL_DOCKER" compose down --volumes >&2 || true
+	"$REAL_DOCKER" image rm "$PYN_IMAGE" >/dev/null 2>&1 || true
 	rm -rf "$work" .env
 	exit "$code"
 }

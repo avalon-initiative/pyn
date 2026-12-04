@@ -5,6 +5,8 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
+# Settings inherited from a real deployment or CLI setup must not apply.
+unset PYN_CLI_CONFIG PYN_SERVER PYN_TOKEN PYN_REPO PYN_USER PSQL PG_DUMP PG_RESTORE PYN_S3_PREFIX "${!BACKUP_@}"
 bin=$(cd "${1:-${CARGO_TARGET_DIR:-$root/target}/debug}" && pwd)
 work=$(mktemp -d)
 pg="pyn-drill-pg-$$"
