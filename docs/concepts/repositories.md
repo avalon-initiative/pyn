@@ -314,7 +314,7 @@ carries all of them (`null` or an empty list when unset), so whoever can see the
   image's hash, null when there is none, and a client then shows the owner's avatar. `GET` on that address serves the image to whoever
   can read the repository, with an `ETag` and `no-cache` like an avatar; `404 icon_not_found` when there is none. Removing an icon
   that is not there changes nothing. A change ends the `repo_updated` detail with `changed icon`. A fork starts without an icon.
-  Replaced and removed images stay in the repository's prefix of the object store until the repository is deleted, as for avatars.
+  Replaced and removed images stay in the repository's prefix of the object store until the repository is deleted.
 - **Owner:** every repository payload (`RepoInfo`: get, list, explore, a profile's repositories, starred, watched, forks, create,
   fork and edit) carries `owner_identity`, the owner's [public identity](profiles.md#public-identity-in-lists), so a client shows
   the owner's avatar and display name without a profile request per row. For a user it is the profile as a stranger sees it,

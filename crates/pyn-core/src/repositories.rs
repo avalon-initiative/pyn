@@ -4,12 +4,16 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-use chrono::Duration;
+use chrono::{DateTime, Duration, Utc};
 
 use crate::access::{AccountKind, Credential, Identity, OrgRole, Permission, Principal, Role};
 use crate::access_service::{AccessService, OwnerLimits};
 use crate::audit::{Actor, AuditAction, AuditDetail, AuditScope, AuditStore, NewAuditEvent};
 use crate::clock::Clock;
+use crate::deletion::{
+    AVATAR_GRACE_HOURS, QueuedRemoval, REMOVAL_SETTLE_HOURS, Removal, RemovalSweep,
+    remove_unreferenced_avatar,
+};
 use crate::error::{PynError, Result};
 use crate::limit_events::DomainEvent;
 use crate::limits::{MAX_LIMIT_VALUE, RepoBreakdown, RepoUsage, StorageCaps, Usage};
@@ -135,6 +139,9 @@ fn absent_record(owner: &str, name: &str) -> RepoRecord {
     }
 }
 
+/// Queued removals and avatar keys handled at once.
+const REMOVAL_BATCH: usize = 500;
+
 impl Repositories {
     /// Drops the resumable LFS uploads that lapsed and the pieces they stored; returns how many.
     pub async fn sweep_tus_sessions(&self) -> Result<usize> {
@@ -147,6 +154,94 @@ impl Repositories {
             }
         }
         Ok(n)
+    }
+
+    /// Retries the queued object removals; nothing belonging to a repository or account that exists is removed,
+    /// except avatars its profile has not shown for the grace period.
+    pub async fn sweep_removals(&self) -> Result<RemovalSweep> {
+        self.sweep_removals_until(&|| false).await
+    }
+
+    /// `sweep_removals` that ends between two steps once `stop` says so, never inside one.
+    pub async fn sweep_removals_until(
+        &self,
+        stop: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<RemovalSweep> {
+        let mut sweep = RemovalSweep::default();
+        let store = self.access.store_handle();
+        for queued in store.pending_removals(REMOVAL_BATCH).await? {
+            if stop() {
+                break;
+            }
+            let now = self.clock.now();
+            match self.run_removal(&queued, now, stop).await {
+                Ok(true) => {
+                    store
+                        .finish_removal(&queued.removal, queued.queued_at)
+                        .await?;
+                    sweep.finished += 1;
+                }
+                Ok(false) => store.removal_attempted(&queued.removal, now).await?,
+                Err(e) => {
+                    tracing::warn!(removal = ?queued.removal, error = %e, "a queued object removal failed; it will be retried");
+                    store.removal_attempted(&queued.removal, now).await?;
+                    sweep.failed += 1;
+                }
+            }
+        }
+        Ok(sweep)
+    }
+
+    /// Whether the entry is finished with.
+    async fn run_removal(
+        &self,
+        queued: &QueuedRemoval,
+        now: DateTime<Utc>,
+        stop: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<bool> {
+        let age = now - queued.queued_at;
+        let settled = age >= Duration::hours(REMOVAL_SETTLE_HOURS);
+        let access = self.access.store_handle();
+        match &queued.removal {
+            Removal::Repo(scope) => {
+                // The deletion never happened.
+                if self.meta.get_repo(&scope.repo).await?.is_some() {
+                    return Ok(settled);
+                }
+                self.objects.delete_repo(scope).await?;
+                Ok(settled)
+            }
+            Removal::Avatars(owner) => {
+                let space = Space::Avatars(owner.clone());
+                if access.account_by_id(owner).await?.is_none() {
+                    self.objects.delete_root(&space).await?;
+                    return Ok(settled);
+                }
+                if age < Duration::hours(AVATAR_GRACE_HOURS) {
+                    return Ok(false);
+                }
+                let store = self.objects.store(&space);
+                let mut after: Option<String> = None;
+                loop {
+                    let page = store.list_keys(after.as_deref(), REMOVAL_BATCH).await?;
+                    for key in page.keys {
+                        // The batch may be stale: a newer change restarts the grace period.
+                        if stop()
+                            || access.removal_queued_at(&queued.removal).await?
+                                != Some(queued.queued_at)
+                        {
+                            return Ok(false);
+                        }
+                        let (store, id) = (store.as_ref(), &key.id);
+                        remove_unreferenced_avatar(access, store, owner, id, Some(queued)).await?;
+                    }
+                    match page.next {
+                        Some(next) => after = Some(next),
+                        None => return Ok(true),
+                    }
+                }
+            }
+        }
     }
 
     async fn drop_lapsed(&self, session: crate::TusSession) -> Result<()> {
@@ -1175,11 +1270,14 @@ impl Repositories {
             actor: actor.user.clone(),
         })?;
         let (meta, objects, id) = (self.meta.clone(), self.objects.clone(), record.id.clone());
+        self.access
+            .queue_removal(&Removal::Repo(scope.clone()))
+            .await?;
         // Spawned so that a dropped request cannot leave the objects behind.
         tokio::spawn(async move {
             meta.delete_repo_with_events(&id, &[deleted]).await?;
             if let Err(e) = objects.delete_repo(&scope).await {
-                tracing::warn!(repo = %id, error = %e, "the deleted repository's objects could not be removed");
+                tracing::warn!(repo = %id, error = %e, "the deleted repository's objects could not be removed; it will be retried");
             }
             Ok::<(), PynError>(())
         })

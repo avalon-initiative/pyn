@@ -128,8 +128,9 @@ pub use branch::{Branch, DEFAULT_BRANCH, validate_branch_name};
 pub use chunking::{ChunkedBackend, ChunkedStore};
 pub use clock::{Clock, ManualClock, ScaledClock, SystemClock};
 pub use deletion::{
-    AccountDeletion, AccountPurge, DeletionSchedule, DeletionSweep, NAME_RESERVATION_DAYS,
-    NameReservation, PurgeBlockers,
+    AVATAR_GRACE_HOURS, AccountDeletion, AccountPurge, DeletionSchedule, DeletionSweep,
+    NAME_RESERVATION_DAYS, NameReservation, PurgeBlockers, QueuedRemoval, REMOVAL_SETTLE_HOURS,
+    Removal, RemovalSweep, remove_unreferenced_avatar,
 };
 pub use email::{
     EmailMessage, EmailSender, MailerKind, MemoryEmailSender, NullEmailSender, invitation_message,
@@ -168,7 +169,7 @@ pub use object_space::{
 };
 pub use oidc::{
     AuthorizationRequest, CodeExchange, ExternalClaims, ExternalCreate, ExternalIdentity,
-    IdentityUnlink, NewExternalAccount, OidcFlow, OidcProvider, pkce_challenge,
+    IdentityLink, IdentityUnlink, NewExternalAccount, OidcFlow, OidcProvider, pkce_challenge,
 };
 pub use org_settings::{OrgSettings, ReadOnlyDefault, ReadOnlySource};
 pub use passwords::{InlinePasswords, PasswordWorker};
