@@ -4531,6 +4531,33 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs PYN_DATABASE_URL"]
+    async fn the_upgrade_disables_webhooks_of_accounts_that_are_gone() {
+        let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+        let store = PgMetadataStore::connect_in_scratch_schema(&url)
+            .await
+            .unwrap();
+        for stmt in [
+            "INSERT INTO users (id, created_at, disabled_at) VALUES ('amy', now() - interval '2 days', NULL), ('ben', now() - interval '2 days', now()), ('cat', now() - interval '2 days', NULL), ('eve', now(), NULL)",
+            "INSERT INTO account_deletions (user_id, requested_by, by_owner, scheduled_at, purge_at) VALUES ('cat', 'amy', false, now(), now() + interval '30 days')",
+            "INSERT INTO webhook_subscriptions (name, url, created_at, updated_at, created_by)
+             SELECT who, 'https://example.test/hook', now() - interval '1 day', now() - interval '1 day', who
+             FROM unnest(ARRAY['amy', 'ben', 'cat', 'dan', 'eve', '@service:ci']) AS who",
+            "DELETE FROM _sqlx_migrations WHERE version = 96",
+        ] {
+            sqlx::query(stmt).execute(&store.pool).await.unwrap();
+        }
+        migrate(&store).await;
+        let enabled: Vec<String> = sqlx::query_scalar(
+            "SELECT created_by FROM webhook_subscriptions WHERE enabled ORDER BY id",
+        )
+        .fetch_all(&store.pool)
+        .await
+        .unwrap();
+        assert_eq!(enabled, ["amy", "@service:ci"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs PYN_DATABASE_URL"]
     async fn the_single_repository_data_is_registered_under_its_oldest_admin() {
         let store = rewound_store().await;
         for stmt in [

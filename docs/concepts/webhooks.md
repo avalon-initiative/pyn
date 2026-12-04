@@ -33,6 +33,9 @@ Enabling the account again does not enable it: an administrator reviews it and e
 administrator rights alone does not disable a subscription, and [host recovery](../deployment/recovery.md#lost-administrator)
 leaves subscriptions as they are.
 
+Upgrading from a release without this rule disables, once, every subscription whose creator is already disabled,
+scheduled for deletion or purged. Subscriptions created by a service credential are not changed.
+
 | Route | Does |
 | --- | --- |
 | `GET /v1/admin/webhooks/event-types` | `[{name, description}]`: every type a subscription may list, in the order of the [events page](events.md#event-types). The same set is the enum of `event_types` in the OpenAPI document |
