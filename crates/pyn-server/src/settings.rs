@@ -168,10 +168,6 @@ fn seconds(name: &str, default: Option<Duration>) -> Result<Option<Duration>, St
     }
 }
 
-fn max_expensive(default: usize) -> Result<usize, String> {
-    at_least_one("PYN_MAX_CONCURRENT_EXPENSIVE", default)
-}
-
 /// A count that must be a whole number of at least 1.
 fn at_least_one(name: &str, default: usize) -> Result<usize, String> {
     let value = match var(name) {
@@ -395,7 +391,7 @@ impl Settings {
             max_expensive: c
                 .take(
                     "PYN_MAX_CONCURRENT_EXPENSIVE",
-                    max_expensive(defaults.max_expensive),
+                    at_least_one("PYN_MAX_CONCURRENT_EXPENSIVE", defaults.max_expensive),
                 )
                 .unwrap_or(defaults.max_expensive),
             max_lock_waiters: c
@@ -633,6 +629,7 @@ impl Settings {
         let defaults = pyn_postgres::PoolSettings::default();
         let max = usize::try_from(defaults.max_connections).unwrap_or(usize::MAX);
         let wait = usize::try_from(defaults.acquire_timeout.as_secs()).unwrap_or(usize::MAX);
+        let behind = usize::try_from(defaults.background_connections).unwrap_or(usize::MAX);
         pyn_postgres::PoolSettings {
             max_connections: c
                 .take(
@@ -654,6 +651,14 @@ impl Settings {
                 "PYN_DB_STATEMENT_TIMEOUT_SECS",
                 seconds("PYN_DB_STATEMENT_TIMEOUT_SECS", defaults.statement_timeout),
             ),
+            background_connections: c
+                .take(
+                    "PYN_DB_BACKGROUND_CONNECTIONS",
+                    at_least_one("PYN_DB_BACKGROUND_CONNECTIONS", behind),
+                )
+                .map_or(defaults.background_connections, |n| {
+                    u32::try_from(n).unwrap_or(u32::MAX)
+                }),
         }
     }
 

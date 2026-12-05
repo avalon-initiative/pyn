@@ -42,13 +42,17 @@ impl Repositories {
                 .filter(|r| query.owner.as_ref().is_none_or(|o| *o == r.owner))
                 .collect()
         };
-        for record in candidates {
-            if query.name.as_ref().is_some_and(|n| *n != record.name)
-                || !self.access.covers(&record.id, who).await?
-            {
-                continue;
-            }
-            let Some(held) = self.principal_for(&record, Some(who)).await? else {
+        let candidates: Vec<_> = candidates
+            .into_iter()
+            .filter(|r| query.name.as_ref().is_none_or(|n| *n == r.name))
+            .filter(|r| match &who.credential {
+                Credential::Token(t) => t.covers(&r.id, &r.owner),
+                _ => true,
+            })
+            .collect();
+        let held = self.principals_for(&candidates, Some(who)).await?;
+        for (record, held) in candidates.into_iter().zip(held) {
+            let Some(held) = held else {
                 continue;
             };
             if !held.has(Permission::Read) {

@@ -455,6 +455,7 @@ async fn main() -> anyhow::Result<()> {
             PoolSettings {
                 max_connections: 2,
                 statement_timeout: None,
+                background_connections: 0,
                 ..db.pool
             },
         )

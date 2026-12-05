@@ -9457,6 +9457,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "server_busy: no slot for a costly request freed in time; request_timeout: the archive did not start in time; Retry-After says how many seconds to wait",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "x-pyn-reach": "public_repo_read:contents:read"
@@ -10476,6 +10486,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "server_busy: no slot for a costly request freed in time; request_timeout: the request took too long; Retry-After says how many seconds to wait",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "x-pyn-reach": "public_repo_read:contents:read"
@@ -10861,6 +10881,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "server_busy: no slot for a costly request freed in time; request_timeout: the request took too long; Retry-After says how many seconds to wait",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "x-pyn-reach": "public_repo_read:contents:read"
@@ -11085,6 +11115,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "server_busy: no slot for a costly request freed in time; request_timeout: the request took too long; Retry-After says how many seconds to wait",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "x-pyn-reach": "public_repo_read:contents:read"
@@ -11149,6 +11189,16 @@
           },
           "404": {
             "description": "branch_not_found for a branch the repository does not have",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "server_busy: no slot for a costly request freed in time; request_timeout: the request took too long; Retry-After says how many seconds to wait",
             "content": {
               "application/json": {
                 "schema": {
@@ -11223,6 +11273,16 @@
           },
           "404": {
             "description": "branch_not_found for a branch the repository does not have; commit_not_found when blobs_at names neither a wanted branch nor a commit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "server_busy: no slot for a costly request freed in time; request_timeout: the request took too long; Retry-After says how many seconds to wait",
             "content": {
               "application/json": {
                 "schema": {
@@ -11712,6 +11772,16 @@
           },
           "404": {
             "description": "branch_not_found, or ref_not_found when ref names no branch, tag or commit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "server_busy: no slot for a costly request freed in time; request_timeout: the request took too long; Retry-After says how many seconds to wait",
             "content": {
               "application/json": {
                 "schema": {
@@ -12505,6 +12575,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "server_busy: too many requests are already waiting for lock events, from this client or on the server; Retry-After says how many seconds to wait",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "x-pyn-reach": "public_repo_read:locks:read"
@@ -12834,6 +12914,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "server_busy: no slot for a costly request freed in time; Retry-After says how many seconds to wait",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "x-pyn-reach": "repo_scoped:contents:write"
@@ -12909,6 +12999,16 @@
           },
           "409": {
             "description": "not_fast_forward when only a fast-forward was asked for",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "server_busy: no slot for a costly request freed in time; request_timeout: the request took too long; Retry-After says how many seconds to wait",
             "content": {
               "application/json": {
                 "schema": {
@@ -14223,6 +14323,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "server_busy: no slot for a costly request freed in time; request_timeout: the request took too long; Retry-After says how many seconds to wait",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "x-pyn-reach": "public_repo_read:contents:read"
@@ -14414,6 +14524,16 @@
           },
           "409": {
             "description": "path_collision when the write adds another spelling of a path the branch has; pull_request_not_open, pull_request_draft, pull_changes_requested or pull_approvals_required when the review rule is not met (`review.blocked_by` on the pull request says which), merge_conflict, merge_stale, not_fast_forward, or pull_locks_held when others hold locks on changed paths, whatever the caller's permissions (lock_held when one is taken while the merge is written); policy_changed when a policy commit, a review rule change or a review landed while the merge was checked. The merge takes the head the review rule was judged at, even if the branch moves meanwhile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "server_busy: no slot for a costly request freed in time; Retry-After says how many seconds to wait",
             "content": {
               "application/json": {
                 "schema": {
@@ -15520,6 +15640,26 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "uploads_busy: too many uploads by this user or on the server; Retry-After says how many seconds to wait",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "server_busy: no slot for a costly request freed in time; Retry-After says how many seconds to wait",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "x-pyn-reach": "repo_scoped:contents:write"
@@ -15659,6 +15799,16 @@
           },
           "429": {
             "description": "uploads_busy: too many uploads by this user or on the server; Retry-After says how many seconds to wait",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "server_busy: no slot for a costly request freed in time; Retry-After says how many seconds to wait",
             "content": {
               "application/json": {
                 "schema": {
@@ -16238,6 +16388,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "server_busy: no slot for a costly request freed in time; request_timeout: the request took too long; Retry-After says how many seconds to wait",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "x-pyn-reach": "public_repo_read:contents:read"
@@ -16575,6 +16735,16 @@
           },
           "404": {
             "description": "branch_not_found, or ref_not_found when ref names no branch, tag or commit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "server_busy: no slot for a costly request freed in time; request_timeout: the request took too long; Retry-After says how many seconds to wait",
             "content": {
               "application/json": {
                 "schema": {
@@ -17414,6 +17584,16 @@
           },
           "404": {
             "description": "path_not_found for a path without revisions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "server_busy: no slot for a costly request freed in time; request_timeout: the request took too long; Retry-After says how many seconds to wait",
             "content": {
               "application/json": {
                 "schema": {

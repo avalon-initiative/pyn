@@ -174,6 +174,10 @@ pub async fn a_fork_copies_history_but_not_locks_and_checks_its_limits(store: St
         1
     );
     assert_eq!(store.count_forks(&RepoId::new("game")).await.unwrap(), 1);
+    let ids = ["game", "absent"].map(RepoId::new);
+    let counts = store.fork_counts(&ids).await.unwrap();
+    assert_eq!(counts.get(&ids[0]), Some(&1));
+    assert_eq!(counts.get(&ids[1]).copied().unwrap_or(0), 0);
     assert_eq!(
         store.list_forks(&RepoId::new("game")).await.unwrap(),
         std::slice::from_ref(&fork)

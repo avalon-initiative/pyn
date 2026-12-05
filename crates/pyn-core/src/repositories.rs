@@ -32,6 +32,8 @@ use crate::types::{Lock, RepoPath, UserId};
 use crate::webhook::OutboxEvent;
 
 mod activity;
+mod batch;
+pub use batch::RepoFacts;
 pub(crate) mod forks;
 mod icon;
 mod owner_locks;
@@ -718,11 +720,16 @@ impl Repositories {
         } else {
             usage.owned_orgs = Some(self.access.owned_org_count(owner).await?);
         }
-        let mut repositories = Vec::new();
-        for record in self.meta.list_repos(Some(owner)).await? {
-            let used = self.meta.repo_usage(&record.id).await?;
-            repositories.push((record, used));
-        }
+        let records = self.meta.list_repos(Some(owner)).await?;
+        let ids: Vec<_> = records.iter().map(|r| r.id.clone()).collect();
+        let mut used = self.meta.repo_usages(&ids).await?;
+        let mut repositories: Vec<_> = records
+            .into_iter()
+            .map(|r| {
+                let used = used.remove(&r.id).unwrap_or_default();
+                (r, used)
+            })
+            .collect();
         repositories.sort_by(|(a, x), (b, y)| {
             (y.stored_bytes + y.lfs_bytes, a.address())
                 .cmp(&(x.stored_bytes + x.lfs_bytes, b.address()))
@@ -1010,12 +1017,7 @@ impl Repositories {
         });
         found.sort_by(|a, b| (a.owner.as_str(), &a.name).cmp(&(b.owner.as_str(), &b.name)));
         let (found, next) = cut(found, limit, RepoRecord::address);
-        let mut out = Vec::with_capacity(found.len());
-        for record in found {
-            let role = self.access.role_for(&record.id, Some(who)).await?;
-            out.push((record, role));
-        }
-        Ok((out, next))
+        Ok((self.with_roles(found, Some(who)).await?, next))
     }
 
     /// One page of every repository of any visibility ordered by address, for a server administrator, and the address
@@ -1063,12 +1065,7 @@ impl Repositories {
             )
             .await?;
         let (found, next) = cut(found, limit, RepoRecord::address);
-        let mut out = Vec::with_capacity(found.len());
-        for record in found {
-            let role = self.access.role_for(&record.id, who).await?;
-            out.push((record, role));
-        }
-        Ok((out, next))
+        Ok((self.with_roles(found, who).await?, next))
     }
 
     /// One page of the caller's live locks in every repository they can read and the credential covers, ordered by

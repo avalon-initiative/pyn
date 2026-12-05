@@ -10,14 +10,13 @@ impl Repositories {
         owner: &UserId,
         who: Option<&Identity>,
     ) -> Result<Vec<(RepoRecord, Option<Role>)>> {
-        let mut out = Vec::new();
-        for record in self.meta.list_repos(Some(owner)).await? {
-            if self.principal_for(&record, who).await?.is_none() {
-                continue;
-            }
-            let role = self.access.role_for(&record.id, who).await?;
-            out.push((record, role));
-        }
-        Ok(out)
+        let records = self.meta.list_repos(Some(owner)).await?;
+        let held = self.principals_for(&records, who).await?;
+        let known = records
+            .into_iter()
+            .zip(held)
+            .filter_map(|(r, p)| p.map(|_| r))
+            .collect();
+        self.with_roles(known, who).await
     }
 }

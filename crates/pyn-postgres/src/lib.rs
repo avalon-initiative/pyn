@@ -41,6 +41,7 @@ mod hashing;
 mod history_migration;
 mod migrate;
 mod num;
+mod pools;
 mod profile;
 mod pulls;
 mod reviews;
@@ -61,10 +62,29 @@ pub enum TimeSource {
 }
 
 pub struct PgMetadataStore {
-    pool: PgPool,
+    pool: pools::Pools,
     scratch_schema: Option<String>,
     scratch_url: Option<String>,
     time: TimeSource,
+}
+
+const BACKGROUND_ACQUIRE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// A pool of `connections`, each bounded by the statement timeout.
+fn pool_options(settings: &PoolSettings, connections: u32) -> PgPoolOptions {
+    let statement = settings.statement_timeout.map_or(0, |t| t.as_millis());
+    PgPoolOptions::new()
+        .max_connections(connections)
+        .after_connect(move |conn, _| {
+            Box::pin(async move {
+                sqlx::query(AssertSqlSafe(format!(
+                    "SET statement_timeout = {statement}"
+                )))
+                .execute(conn)
+                .await?;
+                Ok(())
+            })
+        })
 }
 
 /// A pool with no free connection in time is `ServerBusy`, not an internal error.
@@ -83,6 +103,8 @@ pub struct PoolSettings {
     pub acquire_timeout: std::time::Duration,
     /// Longest any one statement may run; `None` for no limit.
     pub statement_timeout: Option<std::time::Duration>,
+    /// Connections only background work uses, besides `max_connections`; 0 shares the serving pool.
+    pub background_connections: u32,
 }
 
 impl Default for PoolSettings {
@@ -91,6 +113,7 @@ impl Default for PoolSettings {
             max_connections: 32,
             acquire_timeout: std::time::Duration::from_secs(5),
             statement_timeout: Some(std::time::Duration::from_secs(60)),
+            background_connections: 4,
         }
     }
 }
@@ -1353,27 +1376,24 @@ impl PgMetadataStore {
             .map_err(db)?;
         Self::prepare(&setup).await?;
         setup.close().await;
-        let statement = settings.statement_timeout.map_or(0, |t| t.as_millis());
-        let pool = PgPoolOptions::new()
-            .max_connections(settings.max_connections.max(1))
+        let pool = pool_options(&settings, settings.max_connections.max(1))
             .acquire_timeout(settings.acquire_timeout)
-            .after_connect(move |conn, _| {
-                Box::pin(async move {
-                    sqlx::query(AssertSqlSafe(format!(
-                        "SET statement_timeout = {statement}"
-                    )))
-                    .execute(conn)
-                    .await?;
-                    Ok(())
-                })
-            })
             .connect(url)
             .await
             .map_err(db)?;
-        Ok(Self::with_pool(pool))
+        let mut store = Self::with_pool(pool);
+        if settings.background_connections > 0 {
+            // No request waits on background work, so it may queue longer for a connection.
+            let background = pool_options(&settings, settings.background_connections)
+                .acquire_timeout(settings.acquire_timeout.max(BACKGROUND_ACQUIRE_TIMEOUT))
+                .connect_lazy(url)
+                .map_err(db)?;
+            store.pool.background = Some(background);
+        }
+        Ok(store)
     }
 
-    /// The pool, for host tooling and tests.
+    /// The pool of the current workload, for host tooling and tests.
     pub fn pool(&self) -> &PgPool {
         &self.pool
     }
@@ -1398,7 +1418,10 @@ impl PgMetadataStore {
 
     fn with_pool(pool: PgPool) -> Self {
         Self {
-            pool,
+            pool: pools::Pools {
+                serving: pool,
+                background: None,
+            },
             scratch_schema: None,
             scratch_url: None,
             time: TimeSource::Database,
@@ -4094,6 +4117,20 @@ impl MetadataStore for PgMetadataStore {
         rows.iter().map(repo_from).collect()
     }
 
+    async fn fork_counts(&self, sources: &[RepoId]) -> Result<HashMap<RepoId, u64>> {
+        let ids: Vec<&str> = sources.iter().map(RepoId::as_str).collect();
+        let rows: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT fork_of, count(*) FROM repositories WHERE fork_of = ANY($1) GROUP BY fork_of",
+        )
+        .bind(&ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.into_iter()
+            .map(|(id, n)| Ok((RepoId::new(id), stored(n, "forks")?)))
+            .collect()
+    }
+
     async fn count_forks(&self, source: &RepoId) -> Result<u64> {
         let n: i64 = sqlx::query_scalar("SELECT count(*) FROM repositories WHERE fork_of = $1")
             .bind(source.as_str())
@@ -4351,6 +4388,35 @@ impl MetadataStore for PgMetadataStore {
         })
     }
 
+    async fn repo_usages(&self, repos: &[RepoId]) -> Result<HashMap<RepoId, RepoUsage>> {
+        let ids: Vec<&str> = repos.iter().map(RepoId::as_str).collect();
+        let rows = sqlx::query(
+            "SELECT t.repo,
+                    (SELECT COALESCE(SUM(size), 0)::bigint FROM (
+                         SELECT DISTINCT content, size FROM revisions WHERE repo = t.repo) d) AS bytes,
+                    (SELECT COALESCE(SUM(size), 0)::bigint FROM lfs_objects WHERE repo = t.repo) AS lfs,
+                    c.files, c.revisions
+             FROM unnest($1::text[]) AS t(repo)
+             CROSS JOIN LATERAL (SELECT count(DISTINCT path) AS files, count(*) AS revisions
+                                 FROM revisions WHERE repo = t.repo) c",
+        )
+        .bind(&ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.iter()
+            .map(|row| {
+                let used = RepoUsage {
+                    stored_bytes: stored(row.get::<i64, _>("bytes"), "bytes")?,
+                    lfs_bytes: stored(row.get::<i64, _>("lfs"), "lfs bytes")?,
+                    files: stored(row.get::<i64, _>("files"), "files")?,
+                    revisions: stored(row.get::<i64, _>("revisions"), "revisions")?,
+                };
+                Ok((RepoId::new(row.get::<String, _>("repo")), used))
+            })
+            .collect()
+    }
+
     async fn repo_breakdown(&self, repo: &RepoId) -> Result<RepoBreakdown> {
         let folders = sqlx::query(
             "SELECT f.folder, count(DISTINCT f.path) AS files,
@@ -4497,7 +4563,7 @@ mod tests {
 
     async fn migrate(store: &PgMetadataStore) {
         sqlx::migrate!("./migrations")
-            .run(&store.pool)
+            .run(store.pool())
             .await
             .unwrap();
     }

@@ -21,9 +21,10 @@ use pyn_core::{
     Preferences, PreferencesUpdate, PrimaryChange, Profile, ProfileFields, ProfileVisibility,
     PynError, QueuedRemoval, RateLimitStore, RateState, ReachNote, RegistrationMode, Removal,
     RenameOutcome, RepoAccess, RepoId, RepoPolicy, Result, RevokeAll, Revoked, Role,
-    RoleDefinitions, SESSION_IDLE, ServerInvitation, ServerSettings, ServiceCredentialRecord,
-    ServiceScope, SessionRecord, SignupStage, SshKeyRecord, SubjectKind, TeamId, TeamRecord,
-    TokenId, TokenRecord, TokenResource, UserId, VerificationRecord, WatchLevel, WebhookSecret,
+    RoleDefinitions, RoleFacts, SESSION_IDLE, ServerInvitation, ServerSettings,
+    ServiceCredentialRecord, ServiceScope, SessionRecord, SignupStage, SocialFacts, SshKeyRecord,
+    SubjectKind, TeamId, TeamRecord, TokenId, TokenRecord, TokenResource, UserId,
+    VerificationRecord, WatchLevel, WebhookSecret,
 };
 use pyn_core::{Notification, OutboxEvent, ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove};
 use sqlx::postgres::PgRow;
@@ -689,6 +690,110 @@ impl AccessStore for PgMetadataStore {
                 .await
                 .map_err(db)?;
         Ok(rows.into_iter().map(RepoId::new).collect())
+    }
+
+    async fn role_facts(
+        &self,
+        user: &UserId,
+        repos: &[(RepoId, UserId)],
+    ) -> Result<Vec<RoleFacts>> {
+        let ids: Vec<&str> = repos.iter().map(|(r, _)| r.as_str()).collect();
+        let owners: Vec<&str> = repos.iter().map(|(_, o)| o.as_str()).collect();
+        let rows = sqlx::query(
+            "SELECT (SELECT role FROM memberships WHERE repo = t.repo AND user_id = $3) AS direct,
+                    ARRAY(SELECT g.role FROM team_repo_roles g
+                          JOIN team_members m ON m.org = g.org AND m.team = g.team
+                          WHERE g.repo = t.repo AND m.user_id = $3) AS teams,
+                    (SELECT role FROM org_members WHERE org = t.owner AND user_id = $3) AS org_role,
+                    (SELECT role FROM repo_base_roles WHERE repo = t.repo) AS base
+             FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS t(repo, owner, n)
+             ORDER BY t.n",
+        )
+        .bind(&ids)
+        .bind(&owners)
+        .bind(user.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        let role = |r: Option<String>| r.map(|r| Role::from_str(&r)).transpose();
+        rows.iter()
+            .map(|row| {
+                Ok(RoleFacts {
+                    direct: role(row.get("direct"))?,
+                    team: fold_roles(row.get("teams"))?,
+                    org_role: row
+                        .get::<Option<String>, _>("org_role")
+                        .map(|r| OrgRole::from_str(&r))
+                        .transpose()?,
+                    base: role(row.get("base"))?,
+                })
+            })
+            .collect()
+    }
+
+    async fn role_definitions_many(&self, repos: &[RepoId]) -> Result<Vec<RoleDefinitions>> {
+        let ids: Vec<&str> = repos.iter().map(RepoId::as_str).collect();
+        let rows = sqlx::query(
+            "SELECT repo, role, permissions FROM role_permissions WHERE repo = ANY($1)",
+        )
+        .bind(&ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        let mut changed: BTreeMap<&str, RoleDefinitions> = BTreeMap::new();
+        for row in &rows {
+            changed
+                .entry(row.get("repo"))
+                .or_insert_with(RoleDefinitions::defaults)
+                .set(
+                    Role::from_str(row.get("role"))?,
+                    permissions(row.get("permissions"))?,
+                );
+        }
+        Ok(ids
+            .iter()
+            .map(|id| {
+                changed
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_else(RoleDefinitions::defaults)
+            })
+            .collect())
+    }
+
+    async fn social_facts(
+        &self,
+        repos: &[RepoId],
+        viewer: Option<&UserId>,
+    ) -> Result<Vec<SocialFacts>> {
+        let ids: Vec<&str> = repos.iter().map(RepoId::as_str).collect();
+        let rows = sqlx::query(
+            "SELECT (SELECT count(*) FROM repo_stars WHERE repo = t.repo) AS stars,
+                    EXISTS (SELECT 1 FROM repo_stars WHERE repo = t.repo AND user_id = $2) AS starred,
+                    (SELECT level FROM repo_watches WHERE repo = t.repo AND user_id = $2) AS watch,
+                    (SELECT count(*) FROM repo_watches
+                     WHERE repo = t.repo AND level <> 'ignore') AS watchers
+             FROM unnest($1::text[]) WITH ORDINALITY AS t(repo, n)
+             ORDER BY t.n",
+        )
+        .bind(&ids)
+        .bind(viewer.map(UserId::as_str))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        rows.iter()
+            .map(|row| {
+                Ok(SocialFacts {
+                    stars: stored(row.get::<i64, _>("stars"), "stars")?,
+                    starred: row.get("starred"),
+                    watch: row
+                        .get::<Option<String>, _>("watch")
+                        .map(|l| l.parse())
+                        .transpose()?,
+                    watchers: stored(row.get::<i64, _>("watchers"), "watchers")?,
+                })
+            })
+            .collect()
     }
 
     async fn add_star(&self, repo: &RepoId, user: &UserId, now: DateTime<Utc>) -> Result<bool> {

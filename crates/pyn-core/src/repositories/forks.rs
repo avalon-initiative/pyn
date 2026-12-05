@@ -194,22 +194,19 @@ impl Repositories {
                 .await?;
             let done = batch.len() <= limit;
             from = batch.last().map(|r| (r.owner.clone(), r.name.clone()));
-            for record in batch {
-                if self.principal_for(&record, who).await?.is_some() {
-                    seen.push(record);
-                }
-            }
+            let held = self.principals_for(&batch, who).await?;
+            seen.extend(
+                batch
+                    .into_iter()
+                    .zip(held)
+                    .filter_map(|(r, p)| p.map(|_| r)),
+            );
             if done {
                 break;
             }
         }
         let (seen, next) = crate::paging::cut(seen, limit, RepoRecord::address);
-        let mut out = Vec::with_capacity(seen.len());
-        for record in seen {
-            let role = self.access.role_for(&record.id, who).await?;
-            out.push((record, role));
-        }
-        Ok((out, next))
+        Ok((self.with_roles(seen, who).await?, next))
     }
 
     /// How many repositories were forked from this one, whoever owns them.

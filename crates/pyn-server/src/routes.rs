@@ -16,6 +16,8 @@ use pyn_core::{
 };
 use utoipa::OpenApi;
 use utoipa::openapi::extensions::Extensions;
+use utoipa::openapi::path::Operation;
+use utoipa::openapi::{ContentBuilder, Ref, RefOr, ResponseBuilder};
 
 use crate::json::Json;
 use crate::{
@@ -1629,9 +1631,34 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
                     .build(),
             );
             op.extensions = Some(ext);
+            if let Some(when) = crate::request_limits::refusal_doc(&d.method, d.path) {
+                add_refusal(op, "503", when);
+            }
         }
     }
     doc
+}
+
+/// Adds an `ErrorBody` response, or its meaning to the one the operation already declares for `status`.
+fn add_refusal(op: &mut Operation, status: &str, when: &str) {
+    match op.responses.responses.get_mut(status) {
+        Some(RefOr::T(found)) => {
+            found.description = format!("{}; {when}", found.description);
+        }
+        Some(RefOr::Ref(_)) => {}
+        None => {
+            let body = ContentBuilder::new()
+                .schema(Some(Ref::from_schema_name("ErrorBody")))
+                .build();
+            let response = ResponseBuilder::new()
+                .description(when)
+                .content("application/json", body)
+                .build();
+            op.responses
+                .responses
+                .insert(status.to_string(), response.into());
+        }
+    }
 }
 
 /// The OpenAPI spelling of a route path: a catch-all `{*name}` is `{name}`.

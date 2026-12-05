@@ -108,6 +108,27 @@ fn classify(method: &Method, path: &str) -> Class {
     }
 }
 
+/// When these limits answer 503 on a route, for the OpenAPI document; `None` where they add no refusal of note.
+pub(crate) fn refusal_doc(method: &Method, path: &str) -> Option<&'static str> {
+    if method == Method::GET && path.ends_with("/locks/events") {
+        return Some(
+            "server_busy: too many requests are already waiting for lock events, from this client or on the server; Retry-After says how many seconds to wait",
+        );
+    }
+    match classify(method, path) {
+        Class::Expensive => Some(
+            "server_busy: no slot for a costly request freed in time; request_timeout: the request took too long; Retry-After says how many seconds to wait",
+        ),
+        Class::Archive => Some(
+            "server_busy: no slot for a costly request freed in time; request_timeout: the archive did not start in time; Retry-After says how many seconds to wait",
+        ),
+        Class::CostlyWrite => Some(
+            "server_busy: no slot for a costly request freed in time; Retry-After says how many seconds to wait",
+        ),
+        Class::Plain | Class::Timed | Class::Streaming => None,
+    }
+}
+
 struct Shared {
     limits: RequestLimits,
     expensive: Arc<Semaphore>,

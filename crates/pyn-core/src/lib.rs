@@ -74,6 +74,7 @@ pub mod watch;
 pub mod webhook;
 pub mod webhook_secret;
 pub mod webhook_url;
+pub mod workload;
 
 #[cfg(any(feature = "contract", feature = "test-support"))]
 pub use access::fixtures;
@@ -107,6 +108,7 @@ pub use access_service::{
     BOOTSTRAP_ACTOR, Bootstrap, BootstrapAdministrator, BootstrapCredential, BootstrapReport,
     BootstrapServer, PasswordSource, Sensitive,
 };
+pub use access_service::{RoleFacts, SocialFacts};
 pub use access_session::{
     ACCESS_SESSION_MAX_ROUTES, ACCESS_SESSION_MINUTES, ACCESS_SESSION_NOTES_CHARS,
     AccessSessionEnd, AccessSessionReach, AccessSessionReason, AccessSessionRecord,
@@ -197,7 +199,8 @@ pub use repo_policy::{
 };
 pub use repositories::{
     CodeFacts, DEFAULT_BRANCH_STALE_DAYS, DEFAULT_LOCK_EXPIRING_MINUTES, ExpiringWithin,
-    ForcedReleases, OwnerLock, OwnerLockFilter, OwnerLockRefusal, Repositories, StarState,
+    ForcedReleases, OwnerLock, OwnerLockFilter, OwnerLockRefusal, RepoFacts, Repositories,
+    StarState,
 };
 pub use resource_owner::{
     MAX_RESOURCE_OWNER_NAME, ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove,
