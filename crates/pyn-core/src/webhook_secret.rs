@@ -72,11 +72,14 @@ impl SecretKey {
 
     /// The secret as the store keeps it: encrypted under this key.
     pub fn seal(&self, secret: &str) -> Result<NewSecret> {
-        Ok(NewSecret {
-            secret: self.seal_bytes(secret.as_bytes(), AAD)?,
-            encrypted: true,
-            key_id: Some(self.key_id.clone()),
-        })
+        self.seal_under(secret.as_bytes(), AAD)
+    }
+
+    pub(crate) fn seal_under(&self, data: &[u8], aad: &[u8]) -> Result<NewSecret> {
+        Ok(NewSecret::sealed(
+            self.seal_bytes(data, aad)?,
+            self.key_id.clone(),
+        ))
     }
 
     /// Encrypts `data` bound to `aad`, so a sealed value cannot be moved to another kind of secret.
@@ -109,18 +112,6 @@ impl SecretKey {
                 },
             )
             .map_err(|_| PynError::Storage("a stored secret could not be decrypted".into()))
-    }
-}
-
-/// The secret as stored: plaintext, or encrypted under `key`.
-pub fn store_secret(key: Option<&SecretKey>, secret: &str) -> Result<NewSecret> {
-    match key {
-        Some(key) => key.seal(secret),
-        None => Ok(NewSecret {
-            secret: secret.as_bytes().to_vec(),
-            encrypted: false,
-            key_id: None,
-        }),
     }
 }
 
@@ -169,6 +160,32 @@ pub async fn rotate_secret_key(
         .await
 }
 
+/// Rows still stored unencrypted, or the number of them just encrypted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlaintextSecrets {
+    pub seeds: u64,
+    pub secrets: u64,
+}
+
+/// Encrypts every unencrypted two-factor seed and webhook secret under `key`, all or nothing. Rows already
+/// encrypted, under any key, are left alone, so copies of the server may run it at once.
+pub async fn encrypt_plaintext_secrets(
+    store: &dyn AccessStore,
+    key: &SecretKey,
+) -> Result<PlaintextSecrets> {
+    let (seeds, secrets) = store
+        .seal_plaintext(&|row| seal_seed(key, &row.secret), &|row| {
+            key.seal_under(&row.secret, AAD)
+        })
+        .await?;
+    Ok(PlaintextSecrets { seeds, secrets })
+}
+
+pub async fn count_plaintext_secrets(store: &dyn AccessStore) -> Result<PlaintextSecrets> {
+    let (seeds, secrets) = store.count_plaintext().await?;
+    Ok(PlaintextSecrets { seeds, secrets })
+}
+
 /// What `rotate_keys` rewrote; `unreadable_retired` webhook secrets stayed under whatever key sealed them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyRotation {
@@ -188,7 +205,7 @@ pub async fn rotate_keys(
     let skipped = AtomicU64::new(0);
     let (seeds, secrets) = store
         .reseal_all(
-            &|row| seal_seed(Some(new), &reveal_seed(current, row)?),
+            &|row| seal_seed(new, &reveal_seed(current, row)?),
             &|row| match reseal_secret(current, new, row) {
                 Ok(sealed) => Ok(Some(sealed)),
                 Err(_) if row.retired_at.is_some() => {
@@ -235,12 +252,13 @@ mod tests {
     const KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 
     fn row(new: NewSecret) -> WebhookSecret {
+        let (secret, encrypted, key_id) = new.into_parts();
         WebhookSecret {
             id: 1,
             subscription_id: 1,
-            secret: new.secret,
-            encrypted: new.encrypted,
-            key_id: new.key_id,
+            secret,
+            encrypted,
+            key_id,
             created_at: Utc::now(),
             retired_at: None,
         }
@@ -257,9 +275,9 @@ mod tests {
     #[test]
     fn an_encrypted_secret_round_trips_and_hides_the_plaintext() {
         let key = SecretKey::from_hex(KEY).unwrap();
-        let sealed = store_secret(Some(&key), "whsec_abc").unwrap();
-        assert!(sealed.encrypted);
-        assert!(!sealed.secret.windows(9).any(|w| w == b"whsec_abc"));
+        let sealed = key.seal("whsec_abc").unwrap();
+        assert!(sealed.encrypted());
+        assert!(!sealed.secret().windows(9).any(|w| w == b"whsec_abc"));
         assert_eq!(
             reveal_secret(Some(&key), &row(sealed)).unwrap(),
             b"whsec_abc"
@@ -268,7 +286,7 @@ mod tests {
 
     #[test]
     fn a_plaintext_secret_needs_no_key() {
-        let plain = row(store_secret(None, "whsec_abc").unwrap());
+        let plain = row(NewSecret::plaintext(b"whsec_abc".to_vec()));
         assert!(!plain.encrypted);
         assert_eq!(reveal_secret(None, &plain).unwrap(), b"whsec_abc");
     }
@@ -277,7 +295,7 @@ mod tests {
     fn the_wrong_key_none_or_tampering_fail() {
         let key = SecretKey::from_hex(KEY).unwrap();
         let other = SecretKey::from_hex(&"11".repeat(32)).unwrap();
-        let stored = row(store_secret(Some(&key), "whsec_abc").unwrap());
+        let stored = row(key.seal("whsec_abc").unwrap());
         assert!(reveal_secret(Some(&other), &stored).is_err());
         assert!(reveal_secret(None, &stored).is_err());
         let mut flipped = stored.clone();

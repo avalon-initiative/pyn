@@ -1012,6 +1012,17 @@ pub trait AccessStore: Send + Sync {
         reseal: &(dyn for<'a> Fn(&'a FactorRecord) -> Result<NewSecret> + Send + Sync),
     ) -> Result<u64>;
 
+    /// Replaces every unencrypted seed and webhook secret with what its closure returns, in one atomic step;
+    /// encrypted rows are untouched. Returns how many seeds and secrets were replaced.
+    async fn seal_plaintext(
+        &self,
+        seed: &(dyn for<'a> Fn(&'a FactorRecord) -> Result<NewSecret> + Send + Sync),
+        secret: &(dyn for<'a> Fn(&'a WebhookSecret) -> Result<NewSecret> + Send + Sync),
+    ) -> Result<(u64, u64)>;
+
+    /// How many seeds and webhook secrets are stored unencrypted.
+    async fn count_plaintext(&self) -> Result<(u64, u64)>;
+
     /// Rewrites every seed and webhook secret in one atomic step, failing without a change when either closure
     /// fails; a secret answered `None` is left alone. Returns how many seeds and secrets were rewritten.
     async fn reseal_all(

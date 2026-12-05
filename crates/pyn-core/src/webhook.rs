@@ -187,15 +187,51 @@ impl fmt::Debug for WebhookSecret {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct NewSecret {
-    pub secret: Vec<u8>,
-    pub encrypted: bool,
-    pub key_id: Option<String>,
+    secret: Vec<u8>,
+    key_id: Option<String>,
+}
+
+impl NewSecret {
+    /// A value already encrypted under the key `key_id` names.
+    pub fn sealed(secret: Vec<u8>, key_id: String) -> Self {
+        Self {
+            secret,
+            key_id: Some(key_id),
+        }
+    }
+
+    /// An unencrypted row as earlier releases stored it, for tests only.
+    #[cfg(any(test, feature = "contract"))]
+    pub fn plaintext(secret: Vec<u8>) -> Self {
+        Self {
+            secret,
+            key_id: None,
+        }
+    }
+
+    pub fn secret(&self) -> &[u8] {
+        &self.secret
+    }
+
+    pub fn encrypted(&self) -> bool {
+        self.key_id.is_some()
+    }
+
+    pub fn key_id(&self) -> Option<&str> {
+        self.key_id.as_deref()
+    }
+
+    /// The columns a store keeps: the bytes, whether they are encrypted and under which key.
+    pub fn into_parts(self) -> (Vec<u8>, bool, Option<String>) {
+        let encrypted = self.encrypted();
+        (self.secret, encrypted, self.key_id)
+    }
 }
 
 impl fmt::Debug for NewSecret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("NewSecret")
-            .field("encrypted", &self.encrypted)
+            .field("encrypted", &self.encrypted())
             .field("key_id", &self.key_id)
             .finish_non_exhaustive()
     }

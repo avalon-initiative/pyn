@@ -175,6 +175,10 @@ Migrations run at server start and take a database lock, so an upgrade is a rest
 2. Set `PYN_IMAGE` in `.env` to the new tag, then `docker compose pull server && docker compose up --detach --wait`.
 3. Check `docker compose logs server` for the migration lines and `curl -fsS http://127.0.0.1:7878/healthz`.
 
+A server started with `PYN_SECRET_KEY` set encrypts any webhook signing secret or two-factor seed that an earlier release
+stored unencrypted, and logs how many. An earlier release can still read them as long as the same key stays set. Without
+the key they are left as they are, and each start warns how many remain.
+
 Migrations only move forward. A release after v0.3.3 starts on a database a newer release has migrated, so going back to
 one is a change of `PYN_IMAGE`, as long as no later release has dropped or renamed something it uses
 ([migrations and rollback](kubernetes.md#migrations-and-rollback); the release notes say when). To go back to v0.3.3 or

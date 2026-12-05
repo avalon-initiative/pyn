@@ -9,8 +9,9 @@ use pyn_core::memory::{
 };
 use pyn_core::{
     AccessService, AccessStore, AuditStore, AuthProvider, ChunkedBackend, Clock, MetadataStore,
-    ObjectBackend, RandomJitter, RateLimitStore, Repositories, ScaledClock, SystemClock,
-    WebhookSettings, WebhookStore, generate_setup_token,
+    ObjectBackend, RandomJitter, RateLimitStore, Repositories, ScaledClock, SecretKey, SystemClock,
+    WebhookSettings, WebhookStore, count_plaintext_secrets, encrypt_plaintext_secrets,
+    generate_setup_token,
 };
 use pyn_fs::FsObjectStore;
 use pyn_postgres::{PgMetadataStore, PoolSettings, TimeSource};
@@ -127,6 +128,33 @@ fn start_certificate_check(
         Err(skip) => tracing::debug!("the TLS certificate is not checked: {}", skip.reason()),
     }
     report
+}
+
+/// Encrypts what an earlier release stored unencrypted, or without a key says how much of it there is.
+async fn encrypt_stored_secrets(
+    store: &dyn AccessStore,
+    key: Option<&SecretKey>,
+) -> anyhow::Result<()> {
+    let Some(key) = key else {
+        let left = count_plaintext_secrets(store).await?;
+        if left.secrets > 0 || left.seeds > 0 {
+            tracing::warn!(
+                webhook_secrets = left.secrets,
+                two_factor_seeds = left.seeds,
+                "secrets are stored unencrypted; set PYN_SECRET_KEY and restart to encrypt them"
+            );
+        }
+        return Ok(());
+    };
+    let done = encrypt_plaintext_secrets(store, key).await?;
+    if done.secrets > 0 || done.seeds > 0 {
+        tracing::info!(
+            webhook_secrets = done.secrets,
+            two_factor_seeds = done.seeds,
+            "encrypted secrets that were stored unencrypted"
+        );
+    }
+    Ok(())
 }
 
 /// Starts the loop that delivers queued webhook events unless `PYN_WEBHOOK_WORKER` is `false`. Every copy of the
@@ -493,6 +521,7 @@ async fn main() -> anyhow::Result<()> {
             "PYN_SECRET_KEY is not set: two-factor enrollment and new webhook secrets are refused"
         ),
     }
+    encrypt_stored_secrets(access_store.as_ref(), hook_settings.secret_key.as_ref()).await?;
     let setup_token = match &supplied_token {
         Some(token) => token.clone(),
         None => generate_setup_token()?,

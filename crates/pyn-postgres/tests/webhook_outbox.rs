@@ -309,3 +309,11 @@ async fn a_key_rotation_changes_seeds_and_webhook_secrets_together() {
     pyn_core::contract::a_key_rotation_changes_seeds_and_webhook_secrets_together(access, hooks)
         .await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn only_unencrypted_rows_are_encrypted_and_once() {
+    let store = pg().await;
+    let (access, hooks): (Access, Webhooks) = (store.clone(), store.clone());
+    pyn_core::contract::only_unencrypted_rows_are_encrypted_and_once(access, hooks).await;
+}

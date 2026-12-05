@@ -72,15 +72,7 @@ async fn fixture(url: &str, event_types: &[&str]) -> Fixture {
         .await
         .unwrap();
     hooks
-        .add_secret(
-            sub.id,
-            NewSecret {
-                secret: b"whsec_test".to_vec(),
-                encrypted: false,
-                key_id: None,
-            },
-            now,
-        )
+        .add_secret(sub.id, NewSecret::plaintext(b"whsec_test".to_vec()), now)
         .await
         .unwrap();
     let repos = Repositories::new(

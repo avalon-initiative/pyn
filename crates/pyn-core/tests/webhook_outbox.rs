@@ -70,3 +70,9 @@ async fn a_key_rotation_changes_seeds_and_webhook_secrets_together() {
     pyn_core::contract::a_key_rotation_changes_seeds_and_webhook_secrets_together(access, hooks)
         .await;
 }
+
+#[tokio::test]
+async fn only_unencrypted_rows_are_encrypted_and_once() {
+    let (_, access, hooks) = memory();
+    pyn_core::contract::only_unencrypted_rows_are_encrypted_and_once(access, hooks).await;
+}

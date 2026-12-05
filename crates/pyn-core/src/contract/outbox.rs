@@ -92,7 +92,7 @@ pub async fn a_key_rotation_changes_seeds_and_webhook_secrets_together(
     access_store: Access,
     hooks: Webhooks,
 ) {
-    use crate::webhook_secret::{rotate_keys, store_secret};
+    use crate::webhook_secret::rotate_keys;
     use crate::{FactorKind, FactorRecord, NewAccount, SecretKey};
 
     let key = |byte: &str| SecretKey::from_hex(&byte.repeat(32)).unwrap();
@@ -136,7 +136,7 @@ pub async fn a_key_rotation_changes_seeds_and_webhook_secrets_together(
         .await
         .unwrap();
     let unreadable = hooks
-        .add_secret(hook.id, store_secret(Some(&lost), "whsec_a").unwrap(), t0())
+        .add_secret(hook.id, lost.seal("whsec_a").unwrap(), t0())
         .await
         .unwrap();
 
@@ -150,7 +150,7 @@ pub async fn a_key_rotation_changes_seeds_and_webhook_secrets_together(
     assert!(!factor.encrypted, "the seed was left as it was");
 
     hooks
-        .add_secret(hook.id, store_secret(Some(&old), "whsec_b").unwrap(), t0())
+        .add_secret(hook.id, old.seal("whsec_b").unwrap(), t0())
         .await
         .unwrap();
     hooks
@@ -168,6 +168,96 @@ pub async fn a_key_rotation_changes_seeds_and_webhook_secrets_together(
     assert_eq!(factor.key_id.as_deref(), Some(new.key_id()));
     let active = hooks.list_active_secrets(hook.id).await.unwrap();
     assert_eq!(active[0].key_id.as_deref(), Some(new.key_id()));
+}
+
+pub async fn only_unencrypted_rows_are_encrypted_and_once(access_store: Access, hooks: Webhooks) {
+    use crate::two_factor::reveal_seed;
+    use crate::webhook_secret::{
+        count_plaintext_secrets, encrypt_plaintext_secrets, reveal_secret,
+    };
+    use crate::{FactorKind, FactorRecord, NewSecret, PlaintextSecrets, SecretKey};
+
+    let key = |byte: &str| SecretKey::from_hex(&byte.repeat(32)).unwrap();
+    let (ours, other) = (key("01"), key("02"));
+    let alice = UserId::new("alice");
+    access_store.ensure_user(&alice, t0()).await.unwrap();
+    access_store
+        .create_factor(FactorRecord {
+            id: "f1".into(),
+            user: alice.clone(),
+            kind: FactorKind::Totp,
+            label: "app".into(),
+            secret: b"seed".to_vec(),
+            encrypted: false,
+            key_id: None,
+            created_at: t0(),
+            confirmed_at: None,
+            last_step: None,
+        })
+        .await
+        .unwrap();
+    let new_hook = |name: &str| NewSubscription {
+        name: name.into(),
+        url: "https://example.test/hook".into(),
+        event_types: vec![],
+        enabled: true,
+        created_by: alice.clone(),
+    };
+    let mixed = hooks
+        .create_subscription(new_hook("mixed"), t0())
+        .await
+        .unwrap();
+    let retired = hooks
+        .add_secret(mixed.id, NewSecret::plaintext(b"whsec_old".to_vec()), t0())
+        .await
+        .unwrap()
+        .unwrap();
+    hooks
+        .retire_secret(mixed.id, retired.id, t0())
+        .await
+        .unwrap();
+    hooks
+        .add_secret(
+            mixed.id,
+            NewSecret::plaintext(b"whsec_plain".to_vec()),
+            t0(),
+        )
+        .await
+        .unwrap();
+    let foreign = other.seal("whsec_other").unwrap();
+    hooks.add_secret(mixed.id, foreign, t0()).await.unwrap();
+
+    let count = |seeds, secrets| PlaintextSecrets { seeds, secrets };
+    let before = count_plaintext_secrets(access_store.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(before, count(1, 2));
+
+    // Two copies starting at once encrypt each row exactly once.
+    let (a, b) = tokio::join!(
+        encrypt_plaintext_secrets(access_store.as_ref(), &ours),
+        encrypt_plaintext_secrets(access_store.as_ref(), &ours),
+    );
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_eq!((a.seeds + b.seeds, a.secrets + b.secrets), (1, 2));
+    let after = count_plaintext_secrets(access_store.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(after, count(0, 0));
+
+    let seed = &access_store.factors_of(&alice).await.unwrap()[0];
+    assert!(seed.encrypted);
+    assert_eq!(reveal_seed(Some(&ours), seed).unwrap(), b"seed");
+    let active = hooks.list_active_secrets(mixed.id).await.unwrap();
+    assert_eq!(
+        reveal_secret(Some(&ours), &active[0]).unwrap(),
+        b"whsec_plain"
+    );
+    assert_eq!(
+        reveal_secret(Some(&other), &active[1]).unwrap(),
+        b"whsec_other",
+        "a row under another key is left as it was"
+    );
 }
 
 pub async fn disabling_an_account_disables_the_webhooks_it_created(
