@@ -13,6 +13,7 @@ tokio = { version = "1.53.2", features = ["time"] }
 tracing = "0.1.44"
 
 [dev-dependencies]
+pyn-testkit = { path = "../pyn-testkit" }
 tokio = { version = "1.53.2", features = ["macros", "rt-multi-thread", "io-util", "net"] }
 
 [lints]

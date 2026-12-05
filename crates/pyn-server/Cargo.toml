@@ -24,7 +24,8 @@ pyn-postgres = { version = "0.4.0", path = "../pyn-postgres" }
 pyn-proto = { version = "0.4.0", path = "../pyn-proto" }
 pyn-s3 = { version = "0.4.0", path = "../pyn-s3" }
 pyn-smtp = { version = "0.4.0", path = "../pyn-smtp" }
-rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+# 0.23.48 is the first to put X25519MLKEM768 first for every TLS client (docs/security.md).
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-platform-verifier = "0.7.1"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 semver = "1.0.28"

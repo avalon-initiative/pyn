@@ -32,6 +32,7 @@ test-support = ["dep:s3s", "dep:s3s-fs", "dep:hyper-util", "dep:tempfile", "toki
 real-endpoint = []
 
 [dev-dependencies]
+pyn-testkit = { path = "../pyn-testkit" }
 getrandom = "0.4.3"
 hex = "0.4.3"
 pyn-core = { path = "../pyn-core", features = ["contract"] }

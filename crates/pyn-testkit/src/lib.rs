@@ -21,3 +21,4 @@ pub mod lockssrv;
 #[cfg(unix)]
 pub mod script;
 pub mod server;
+pub mod tls;
