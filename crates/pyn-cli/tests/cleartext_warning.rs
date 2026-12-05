@@ -1,5 +1,5 @@
 //! The clear-text server warning: shown at login and when a server address is stored, once per address, never
-//! for loopback; and the server address a user types is stored in its normal form.
+//! for loopback, with the refusal without the opt-out; and the server address a user types is stored in its normal form.
 
 use std::io::Write;
 use std::path::Path;
@@ -8,12 +8,17 @@ use std::process::{Command, Output, Stdio};
 const REMOTE: &str = "http://pyn-test.invalid:1";
 
 fn pyn(cfg: &Path, args: &[&str], stdin: &str) -> Output {
+    run(cfg, args, stdin, true)
+}
+
+fn run(cfg: &Path, args: &[&str], stdin: &str, allow: bool) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_pyn"))
         .args(args)
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("HOME", cfg)
         .env("PYN_CONFIG_DIR", cfg)
+        .envs(allow.then_some(("PYN_ALLOW_PLAINTEXT", "true")))
         .current_dir(cfg)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -157,4 +162,39 @@ fn a_garbage_server_is_refused_and_not_stored() {
         );
     }
     assert!(!tmp.path().join("config.toml").exists());
+}
+
+#[test]
+fn a_remote_http_server_is_refused_without_the_opt_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    let list = ["--server", REMOTE, "--token", "pyn_1_x", "repo", "list"];
+    let out = run(tmp.path(), &list, "", false);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        err.contains("PYN_ALLOW_PLAINTEXT=true") && err.contains("allow_plaintext true"),
+        "{err}"
+    );
+
+    let json = [
+        "--server", REMOTE, "--token", "pyn_1_x", "--repo", "a/b", "--json", "locks",
+    ];
+    let out = run(tmp.path(), &json, "", false);
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["error"]["code"], "plaintext_refused", "{doc}");
+
+    let set = |key, value| {
+        run(
+            tmp.path(),
+            &["config", "set", "--global", key, value],
+            "",
+            false,
+        )
+    };
+    let stored = set("server", REMOTE);
+    assert!(String::from_utf8_lossy(&stored.stderr).contains("will refuse"));
+    assert!(set("allow_plaintext", "true").status.success());
+    let out = run(tmp.path(), &list, "", false);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("PYN_ALLOW_PLAINTEXT") && warns(&err), "{err}");
 }

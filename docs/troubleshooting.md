@@ -52,7 +52,7 @@ An interrupted download or upload resumes: run the same command again.
 | `invalid_setup_token` | The one-time setup token is wrong. Find it with `docker compose logs server \| grep -A4 "one-time setup token"`, or set `PYN_SETUP_TOKEN` yourself ([getting started](getting-started.md#5-set-up-the-server-first-administrator)). |
 | `registration_closed` | The server is invite-only or closed. Ask an administrator for an invitation. |
 | `403 origin_not_allowed` at web sign-in | The server does not know the web app's address. Set `PYN_ALLOWED_ORIGINS` ([getting started](getting-started.md#other-shapes)). |
-| Warning about `http://` | Passwords and tokens travel in clear text. Put TLS in front of the server ([HTTPS](deployment/https.md#https)). |
+| Refusal or warning about `http://` | Passwords and tokens would travel in clear text. Put TLS in front of the server ([HTTPS](deployment/https.md#https)), or [opt out](configuration.md#plain-http-from-the-cli) on a network you trust. |
 | A git-only command prints that pyn does not support it yet | Look the command up in the [command tables](concepts/git/commands.md): a *planned* row is coming later, and [Not planned](concepts/git/commands.md#not-planned) lists what will stay out. |
 | A command says it needs a pyn server | You are in a git home; see [which home](concepts/git/git-home.md#which-home). |
 

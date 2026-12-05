@@ -9,6 +9,7 @@ use reqwest::blocking::Client;
 use reqwest::header::HeaderValue;
 use reqwest::redirect::Policy;
 
+use crate::plaintext::{self, Refused};
 use crate::transport::{Auth, Call, Reply, Transport};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -19,6 +20,7 @@ const MAX_REDIRECTS: usize = 10;
 pub struct HttpTransport {
     http: Client,
     base: String,
+    refused: Option<Refused>,
 }
 
 /// Whether a redirect keeps to the same host (and may only upgrade to https), so credentials never travel elsewhere.
@@ -52,7 +54,12 @@ impl HttpTransport {
             .tls_version_min(reqwest::tls::Version::TLS_1_3)
             .build()
             .context("setting up the HTTP client")?;
-        Ok(Self { http, base })
+        let refused = plaintext::refusal(&base)?;
+        Ok(Self {
+            http,
+            base,
+            refused,
+        })
     }
 }
 
@@ -64,6 +71,9 @@ fn sensitive(value: &str) -> Result<HeaderValue> {
 
 impl Transport for HttpTransport {
     fn send(&self, call: Call) -> Result<Reply> {
+        if let Some(refused) = &self.refused {
+            return Err(refused.clone().into());
+        }
         call.check()?;
         let mut req = self
             .http

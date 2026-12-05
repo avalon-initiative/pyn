@@ -31,9 +31,11 @@ pub struct Settings {
     pub email: Option<String>,
     /// The most bytes one upload request carries, such as `32MiB`.
     pub upload_part_size: Option<String>,
+    /// `true` allows a server on another machine to be reached over plain `http`.
+    pub allow_plaintext: Option<String>,
 }
 
-pub const SETTING_KEYS: [&str; 7] = [
+pub const SETTING_KEYS: [&str; 8] = [
     "server",
     "user",
     "repo",
@@ -41,6 +43,7 @@ pub const SETTING_KEYS: [&str; 7] = [
     "editor",
     "email",
     "upload_part_size",
+    "allow_plaintext",
 ];
 
 impl Settings {
@@ -75,6 +78,7 @@ impl Settings {
             "editor" => Ok(self.editor.as_ref()),
             "email" => Ok(self.email.as_ref()),
             "upload_part_size" => Ok(self.upload_part_size.as_ref()),
+            "allow_plaintext" => Ok(self.allow_plaintext.as_ref()),
             other => bail!(
                 "unknown setting {other:?}; the settings are {}",
                 SETTING_KEYS.join(", ")
@@ -106,6 +110,12 @@ impl Settings {
             "upload_part_size" => {
                 crate::transfer::parse_part_size(&value)?;
                 self.upload_part_size = Some(value);
+            }
+            "allow_plaintext" => {
+                if value != "true" && value != "false" {
+                    bail!("allow_plaintext is true or false, not {value:?}");
+                }
+                self.allow_plaintext = Some(value);
             }
             other => bail!(
                 "unknown setting {other:?}; the settings are {}",

@@ -92,8 +92,21 @@ fn smtp_from_env(get: &impl Fn(&str) -> Option<String>) -> Result<SmtpSettings, 
     if user.is_some() != password.is_some() {
         return Err("PYN_SMTP_USER and PYN_SMTP_PASSWORD go together: set both or neither".into());
     }
+    let host = need("PYN_SMTP_HOST")?;
+    let allow_plaintext = match get("PYN_SMTP_ALLOW_PLAINTEXT").as_deref() {
+        None | Some("" | "false") => false,
+        Some("true") => true,
+        Some(_) => return Err("PYN_SMTP_ALLOW_PLAINTEXT must be true or false".into()),
+    };
+    if tls == SmtpTls::None && !pyn_tls::is_loopback_host(&host) && !allow_plaintext {
+        return Err(
+            "PYN_SMTP_TLS=none sends mail and credentials to another machine unencrypted; use starttls or tls, \
+             or set PYN_SMTP_ALLOW_PLAINTEXT=true to connect without TLS"
+                .into(),
+        );
+    }
     Ok(SmtpSettings {
-        host: need("PYN_SMTP_HOST")?,
+        host,
         port,
         user,
         password,
@@ -206,6 +219,31 @@ mod tests {
         );
         let unknown = MailerSetting::from_env(env(&[("PYN_MAILER", "console")]));
         assert!(unknown.unwrap_err().contains("none, log or smtp"));
+    }
+
+    #[test]
+    fn no_tls_to_another_machine_needs_the_opt_out() {
+        let read = |host: &str, tls: &str, allow: Option<&str>| {
+            let mut pairs = vec![
+                ("PYN_MAILER", "smtp"),
+                ("PYN_SMTP_HOST", host),
+                ("PYN_SMTP_FROM", "a@b.c"),
+                ("PYN_SMTP_TLS", tls),
+            ];
+            pairs.extend(allow.map(|v| ("PYN_SMTP_ALLOW_PLAINTEXT", v)));
+            MailerSetting::from_env(env(&pairs)).map(|_| ())
+        };
+        for host in ["localhost", "127.0.0.1", "::1"] {
+            assert!(read(host, "none", None).is_ok(), "{host}");
+        }
+        for allow in [None, Some("false"), Some("")] {
+            let err = read("relay", "none", allow).unwrap_err();
+            assert!(err.contains("PYN_SMTP_ALLOW_PLAINTEXT=true"), "{err}");
+        }
+        assert!(read("relay", "none", Some("true")).is_ok());
+        assert!(read("relay", "starttls", None).is_ok());
+        let err = read("relay", "tls", Some("yes")).unwrap_err();
+        assert!(err.contains("PYN_SMTP_ALLOW_PLAINTEXT must be"), "{err}");
     }
 
     #[test]

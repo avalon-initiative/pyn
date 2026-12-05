@@ -98,7 +98,7 @@ smtp:
   host: ""
   port: 587
   from: ""
-  # starttls, tls or none.
+  # starttls, tls or none. none to another host also needs server.env.PYN_SMTP_ALLOW_PLAINTEXT: "true".
   tls: starttls
   # Set user.existingSecret for SMTP AUTH; the user and password are then both required.
   user:

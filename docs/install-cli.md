@@ -112,8 +112,9 @@ the settings instead, and the first command that needs a server offers to when n
 For scripts and CI, set `PYN_TOKEN` to a token instead ([a token for CI](guides/token-for-ci.md)), and `PYN_SERVER` or
 `--server` to use a different server for one command. `pyn whoami` shows who you are signed in as.
 
-An `http://` address for another computer sends your password in clear text, and `pyn` warns about it; use `https://`
-for anything beyond a trusted network.
+An `http://` address for another computer sends your password in clear text, so `pyn` refuses it; use `https://`. On a
+network you trust, `pyn config set --global allow_plaintext true` allows it
+([plain HTTP](configuration.md#plain-http-from-the-cli)).
 
 No account yet? `pyn register <name>` creates one when the server allows sign-up, with `--invite <code>` for an
 invitation ([joining a server](concepts/access/joining.md#joining-a-server)).

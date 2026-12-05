@@ -217,4 +217,5 @@ command has without `--json`:
 
 `code` and `status` are the server's (`lock_held`, `forbidden`, `not_repo_member`, and the rest of the API's stable codes).
 `lock` appears on a `lock_held` refusal from `lock` and names the holder and expiry. Failures that did not come from the
-server (no server reachable, no repository named) have `code` `error` and no `status`. Treat `message` as text for people.
+server (no server reachable, no repository named) have `code` `error` and no `status`, except a refused
+[plain `http://` server](configuration.md#plain-http-from-the-cli), whose `code` is `plaintext_refused`. Treat `message` as text for people.

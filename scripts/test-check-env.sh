@@ -110,6 +110,20 @@ for prefix in PYN_S3 PYN_BACKUP_S3; do
   expect "$prefix plaintext: an older server is not held to it" ok_rc
 done
 
+# SMTP without TLS to another machine needs the opt-out
+reset
+newdir smtptls docker-compose.yml "${good[@]}" PYN_SERVER_VERSION=v0.5.0 PYN_MAILER=smtp PYN_SMTP_HOST=relay PYN_SMTP_FROM=a@b.c PYN_SMTP_TLS=none
+run --no-server
+expect "SMTP plaintext: a remote relay is a problem" bad_rc
+expect "SMTP plaintext: the opt-out is named" has "$out" "PYN_SMTP_ALLOW_PLAINTEXT=true"
+printf '%s\n' PYN_SMTP_ALLOW_PLAINTEXT=true >>"$d/.env"
+run --no-server
+expect "SMTP plaintext: the opt-out passes" ok_rc
+expect "SMTP plaintext: with a warning" has "$out" "unencrypted"
+newdir smtptls docker-compose.yml "${good[@]}" PYN_SERVER_VERSION=v0.5.0 PYN_MAILER=smtp PYN_SMTP_HOST=127.0.0.1 PYN_SMTP_FROM=a@b.c PYN_SMTP_TLS=none
+run --no-server
+expect "SMTP plaintext: a loopback relay passes" ok_rc
+
 # A clean install and the version gate
 reset
 newdir clean docker-compose.yml "${good[@]}"

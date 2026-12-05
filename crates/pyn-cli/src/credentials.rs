@@ -253,18 +253,15 @@ pub fn is_cleartext_remote(server: &str) -> bool {
     let Some(host) = url.host_str() else {
         return false;
     };
-    let host = host.trim_matches(['[', ']']);
-    if host.eq_ignore_ascii_case("localhost") {
-        return false;
-    }
-    host.parse::<std::net::IpAddr>()
-        .map_or(true, |ip| !ip.is_loopback())
+    !pyn_tls::is_loopback_host(host)
 }
 
 /// Prints the clear-text warning for `server` when it applies: always with `again`, else only if it was not
 /// shown for this address before. Remembering it is best effort.
 pub fn warn_cleartext(server: &str, again: bool) {
-    if !is_cleartext_remote(server) || (!again && warned(server)) {
+    // A refused address gets the refusal instead.
+    let sends = crate::plaintext::allowed().unwrap_or(false);
+    if !sends || !is_cleartext_remote(server) || (!again && warned(server)) {
         return;
     }
     eprintln!(

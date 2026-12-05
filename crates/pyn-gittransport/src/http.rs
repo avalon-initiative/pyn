@@ -15,6 +15,7 @@ use reqwest::redirect::Policy;
 use crate::credential::{Flow, Offer, Prompt};
 use crate::env::Env;
 use crate::error::{Error, Result as CrateResult};
+use crate::plaintext::Plaintext;
 use crate::url::{RemoteUrl, redact_text, scoped_value, scoped_values};
 
 /// Sent as `User-Agent`. The `git/` prefix is what hosts that gate smart HTTP on a git client look for.
@@ -48,6 +49,7 @@ fn origin(u: &Url) -> Origin {
 
 struct Shared {
     client: Client,
+    plaintext: Plaintext,
     flow: Mutex<Flow>,
     extra_headers: Vec<(String, String)>,
     follow: Follow,
@@ -100,6 +102,7 @@ impl HttpTransport {
         Ok(Self {
             shared: Arc::new(Shared {
                 client,
+                plaintext: Plaintext::new(config, env),
                 flow: Mutex::new(flow),
                 extra_headers,
                 follow,
@@ -295,6 +298,7 @@ impl Transport for HttpTransport {
             .filter(|a| a.origin == origin(&base));
         let mut redirects = 0;
         loop {
+            sh.plaintext.check(&base).map_err(WireError::Connection)?;
             let url = info_refs_url(&base, service);
             let req = sh
                 .request(reqwest::Method::GET, &url, auth.as_ref(), version)

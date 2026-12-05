@@ -12,6 +12,7 @@ pub mod lfs;
 pub mod lfs_locks;
 pub mod lfs_ssh;
 mod local;
+mod plaintext;
 pub mod promisor;
 mod ssh;
 mod url;

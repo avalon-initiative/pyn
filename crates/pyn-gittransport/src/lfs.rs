@@ -22,6 +22,7 @@ use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::http::{build_client, tls_hint};
 use crate::lfs_ssh::{Grant, Renewal, Resolved, lapsing};
+use crate::plaintext::Plaintext;
 use crate::url::{RemoteUrl, redact_text, rewrite, scoped_values};
 
 pub(crate) const MEDIA: &str = "application/vnd.git-lfs+json";
@@ -136,12 +137,26 @@ struct Session {
 
 pub struct Client {
     http: Http,
+    plaintext: Plaintext,
     pub(crate) base: Url,
     session: Mutex<Session>,
     renewal: Option<Renewal>,
     extra_headers: Vec<(String, String)>,
     concurrency: usize,
     tus: bool,
+}
+
+/// A bounded redirect policy that never leads to plain `http` on another machine without the opt-out.
+fn redirects(plaintext: Plaintext) -> Policy {
+    Policy::custom(move |attempt| {
+        if attempt.previous().len() > MAX_REDIRECTS {
+            return attempt.error("too many redirects");
+        }
+        match plaintext.check(attempt.url()) {
+            Ok(()) => attempt.follow(),
+            Err(why) => attempt.error(why),
+        }
+    })
 }
 
 /// `lfs.concurrenttransfers`: a positive integer, 8 when unset.
@@ -200,7 +215,8 @@ fn pool<T: Sync, R: Send>(
 impl Client {
     /// `base` is the endpoint (ending in `info/lfs`); a user name and password in it are offered first.
     pub fn new(base: Url, config: &Config, env: &Env, prompt: Box<dyn Prompt>) -> Result<Self> {
-        let http = build_client(config, env, &base, Policy::limited(MAX_REDIRECTS))?;
+        let plaintext = Plaintext::new(config, env);
+        let http = build_client(config, env, &base, redirects(plaintext.clone()))?;
         let extra_headers = scoped_values(config, "http", "extraheader", &base)
             .into_iter()
             .filter_map(|h| h.split_once(':'))
@@ -214,6 +230,7 @@ impl Client {
         let _ = base.set_password(None);
         Ok(Self {
             http,
+            plaintext,
             base,
             session: Mutex::new(Session {
                 flow,
@@ -277,6 +294,7 @@ impl Client {
         headers: &[(String, String)],
         make: &dyn Fn(&Http) -> io::Result<RequestBuilder>,
     ) -> Result<Response> {
+        self.plaintext.check(url).map_err(lfs)?;
         let home = origin(url) == origin(&self.base);
         if home {
             self.renew()?;
@@ -313,7 +331,10 @@ impl Client {
                 }
             }
             let resp = req.send().map_err(|e| {
-                let hint = tls_hint(&e, url);
+                let mut hint = tls_hint(&e, url);
+                if let (true, Some(why)) = (e.is_redirect(), std::error::Error::source(&e)) {
+                    hint = format!(": {}", redact_text(&why.to_string()));
+                }
                 lfs(format!(
                     "{}: {}{hint}",
                     RemoteUrl::Http(url.clone()).display(),

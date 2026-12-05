@@ -188,6 +188,12 @@ before upgrading:
   restore and migration commands, refuse it. Switch to `https://`, or set `PYN_S3_ALLOW_PLAINTEXT=true`
   (`PYN_BACKUP_S3_ALLOW_PLAINTEXT=true` for the backup bucket); a Helm install sets it in `server.env`.
   `scripts/check-env.sh` reports it.
+- **`http://` from the `pyn` command to another machine**: a PYN server, git remote or LFS endpoint is now refused, so
+  scripts and CI jobs stop until they use `https://` or set `PYN_ALLOW_PLAINTEXT=true`
+  ([plain HTTP](../configuration.md#plain-http-from-the-cli)). A `pyn` older than this cannot read a settings file that
+  holds `allow_plaintext`.
+- **`PYN_SMTP_TLS=none` to another machine** (a container name included): the server refuses to start. Use `starttls` or
+  `tls`, or set `PYN_SMTP_ALLOW_PLAINTEXT=true`; a Helm install sets it in `server.env`. `scripts/check-env.sh` reports it.
 - **Bundled Compose database**: the new Compose files give it TLS with no manual step
   ([database TLS](compose.md#database-tls)), and the data volume is used as it is. The database then refuses unencrypted
   TCP connections, so any other client of it must use TLS (or see that section to allow them). Replace your Compose file before

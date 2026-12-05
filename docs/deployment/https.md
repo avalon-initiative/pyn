@@ -19,7 +19,8 @@ proxy or balancer in front must therefore offer TLS 1.3, and should accept nothi
 minimum; do the same in a balancer, CDN or tunnel you configure elsewhere (many call it the "minimum TLS version" or
 "security policy").
 
-Without a proxy there is no https, and so no [passkeys](#why-passkeys-need-a-host-name), except on `http://localhost:8080`, which browsers treat as secure. Until https is in place, the CLI warns about the clear-text address: at `pyn login` and when `pyn config set server`
+Without a proxy there is no https, and so no [passkeys](#why-passkeys-need-a-host-name), except on `http://localhost:8080`, which browsers treat as secure. Until https is in place, the CLI refuses an `http://` address on another machine unless
+[allowed](../configuration.md#plain-http-from-the-cli), and then warns: at `pyn login` and when `pyn config set server`
 stores an `http://` address for a host that is not loopback. The warning is shown once per address (stored in the user's
 configuration directory, next to the saved sign-ins) and again after a new login or a changed address; later commands
 print nothing extra, and `--json` output is unaffected.
