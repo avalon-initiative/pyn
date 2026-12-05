@@ -268,6 +268,32 @@ fn ssh_commits_and_tags_verify_like_git() {
 }
 
 #[test]
+fn a_signature_in_an_unknown_format_is_fatal_like_git() {
+    for format in FORMATS {
+        let rig = Rig::new(format);
+        rig.commit("plain", &[]);
+        let header = if format == "sha1" {
+            "gpgsig"
+        } else {
+            "gpgsig-sha256"
+        };
+        let signature = format!(
+            "\n{header} -----BEGIN FUTURE SIGNATURE-----\n abc\n -----END FUTURE SIGNATURE-----\n\n"
+        );
+        let raw = rig.git(&["cat-file", "commit", "HEAD"]);
+        fs::write(
+            rig.root.join("commit"),
+            format!("{}\n", raw.replacen("\n\n", &signature, 1)),
+        )
+        .unwrap();
+        let path = rig.root.join("commit");
+        let id = rig.git(&["hash-object", "-t", "commit", "-w", path.to_str().unwrap()]);
+        let (want, got) = rig.both(&["verify-commit", &id]);
+        assert_eq!((want.code, got.code), (128, 128), "{format}: {}", got.err);
+    }
+}
+
+#[test]
 fn ssh_reports_without_a_matching_principal_fail_like_git() {
     if !have("ssh-keygen", "-?") {
         eprintln!("ssh-keygen is not installed; skipped");

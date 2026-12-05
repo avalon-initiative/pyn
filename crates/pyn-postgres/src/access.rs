@@ -1419,6 +1419,23 @@ impl AccessStore for PgMetadataStore {
         Ok(())
     }
 
+    async fn replace_password_hash(
+        &self,
+        user: &UserId,
+        expected: &str,
+        new: &str,
+    ) -> Result<bool> {
+        let done =
+            sqlx::query("UPDATE users SET password_hash = $3 WHERE id = $1 AND password_hash = $2")
+                .bind(user.as_str())
+                .bind(expected)
+                .bind(new)
+                .execute(&self.pool)
+                .await
+                .map_err(db)?;
+        Ok(done.rows_affected() == 1)
+    }
+
     async fn profile(&self, user: &UserId) -> Result<Profile> {
         self.profile_row(user).await
     }

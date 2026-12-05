@@ -5093,6 +5093,21 @@ impl AccessStore for MemoryAccessStore {
         Ok(())
     }
 
+    async fn replace_password_hash(
+        &self,
+        user: &UserId,
+        expected: &str,
+        new: &str,
+    ) -> Result<bool> {
+        match self.state.locked().passwords.get_mut(user) {
+            Some(stored) if stored.as_str() == expected => {
+                *stored = new.to_string();
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
     async fn password_hash(&self, user: &UserId) -> Result<Option<String>> {
         Ok(self.state.locked().passwords.get(user).cloned())
     }

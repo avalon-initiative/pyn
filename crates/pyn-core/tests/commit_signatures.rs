@@ -3,6 +3,8 @@
 
 use std::sync::Arc;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use chrono::{TimeZone, Utc};
 use pyn_core::memory::MemoryAccessStore;
 use pyn_core::signing::signature_header;
@@ -256,4 +258,71 @@ async fn removing_the_key_unverifies_on_the_next_read() {
         verify(&w, &c).await,
         unverified(UnverifiedReason::UnknownKey, Some(&key(1)))
     );
+}
+
+/// A good signature with the `nth` (or every) `from` in its blob replaced by `to`.
+fn rewritten(from: &[u8], to: &[u8], nth: Option<usize>) -> Commit {
+    let c = unsigned(Algorithm::Sha256, "alice@example.org");
+    let payload = c.encode(Algorithm::Sha256).unwrap();
+    let pem = key(1)
+        .sign("git", HashAlg::Sha512, &payload)
+        .unwrap()
+        .to_pem(LineEnding::LF)
+        .unwrap();
+    let body: String = pem.lines().filter(|l| !l.starts_with('-')).collect();
+    let mut blob = STANDARD.decode(body).unwrap();
+    let found: Vec<usize> = (0..blob.len())
+        .filter(|&i| blob[i..].starts_with(from))
+        .collect();
+    assert!(!found.is_empty());
+    for (n, at) in found.into_iter().enumerate() {
+        if nth.is_none_or(|wanted| wanted == n) {
+            blob.splice(at..at + from.len(), to.iter().copied());
+        }
+    }
+    let lines: Vec<String> = STANDARD
+        .encode(blob)
+        .as_bytes()
+        .chunks(70)
+        .map(|l| String::from_utf8(l.to_vec()).unwrap())
+        .collect();
+    let armored = format!(
+        "-----BEGIN SSH SIGNATURE-----\n{}\n-----END SSH SIGNATURE-----",
+        lines.join("\n")
+    );
+    with_signature(Algorithm::Sha256, c, &armored)
+}
+
+#[tokio::test]
+async fn an_unknown_signature_algorithm_or_version_is_unsupported() {
+    let w = world().await;
+    let cases = [
+        ("key name", rewritten(b"ssh-ed25519", b"ssh-ed99999", None)),
+        (
+            "vendor key",
+            rewritten(b"ssh-ed25519", b"x@y.invalid", None),
+        ),
+        (
+            "signature name",
+            rewritten(b"ssh-ed25519", b"ssh-ed99999", Some(1)),
+        ),
+        ("hash name", rewritten(b"sha512", b"sha999", None)),
+        (
+            "version",
+            rewritten(b"SSHSIG\0\0\0\x01", b"SSHSIG\0\0\0\x02", None),
+        ),
+    ];
+    for (what, commit) in cases {
+        let found = verify(&w, &commit).await;
+        assert!(
+            matches!(
+                found,
+                Verification::Unverified {
+                    reason: UnverifiedReason::UnsupportedFormat,
+                    ..
+                }
+            ),
+            "{what}: {found:?}"
+        );
+    }
 }

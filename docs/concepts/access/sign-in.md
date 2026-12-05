@@ -56,7 +56,7 @@ the external provider.
 A successful sign-in leaves a device proof that lasts 90 days and is renewed by every later one. The web keeps it in an
 HttpOnly cookie, one per account; `pyn login` receives it as `device_proof`, keeps it with its saved credentials (a
 sign-out keeps it) and sends it with the next sign-in. A proof belongs to one account name and stops working when the
-password changes, by the owner, an operator or host recovery, when the account is renamed, or when [every session on the server is revoked](../../deployment/recovery.md#after-a-suspected-compromise). The device that changes
+password changes, by the owner, an operator or host recovery, when its stored hash is [upgraded](../../security.md), when the account is renamed, or when [every session on the server is revoked](../../deployment/recovery.md#after-a-suspected-compromise). The device that changes
 its own password gets a new one: `PUT /v1/me/password` sets the cookie, which `pyn password` and the one-time password
 step of `pyn login` keep too. See [recovery](../../deployment/recovery.md#signing-in-during-a-password-guessing-attack)
 for an administrator locked out by an attack. A known device is outside

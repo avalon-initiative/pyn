@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
+use argon2::{Argon2, PasswordHasher};
 use chrono::{Duration, TimeZone, Utc};
+use pyn_core::access::account;
 use pyn_core::memory::MemoryAccessStore;
 use pyn_core::{
     AccessConfig, AccessService, AccessStore, Clock, Credential, Identity, ManualClock, Permission,
@@ -927,4 +929,51 @@ async fn a_sign_in_token_is_a_full_scope_credential_for_its_account() {
     let who = w.svc.identify(&raw).await.unwrap();
     assert!(who.is_full_scope());
     assert!(who.covers_repo(&w.repo, &UserId::new("someone-else")));
+}
+
+#[tokio::test]
+async fn signing_in_rehashes_a_password_made_with_old_settings() {
+    let w = world(RegistrationMode::Open);
+    w.svc
+        .register(Registration::new("alice", PASSWORD))
+        .await
+        .unwrap();
+    let alice = UserId::new("alice");
+    let current = w.store.password_hash(&alice).await.unwrap().unwrap();
+    assert!(!account::needs_rehash(&current));
+
+    for algorithm in [argon2::Algorithm::Argon2id, argon2::Algorithm::Argon2i] {
+        let old = Argon2::new(
+            algorithm,
+            argon2::Version::V0x13,
+            argon2::Params::new(64, 1, 1, None).unwrap(),
+        )
+        .hash_password(PASSWORD.as_bytes())
+        .unwrap()
+        .to_string();
+        assert!(account::needs_rehash(&old));
+        w.store.set_password_hash(&alice, &old).await.unwrap();
+
+        w.svc
+            .login("alice", "not the password", None)
+            .await
+            .unwrap_err();
+        assert_eq!(w.store.password_hash(&alice).await.unwrap(), Some(old));
+
+        w.svc.login("alice", PASSWORD, None).await.unwrap();
+        let new = w.store.password_hash(&alice).await.unwrap().unwrap();
+        assert!(!account::needs_rehash(&new));
+        assert!(account::verify_password(PASSWORD, &new));
+    }
+}
+
+#[test]
+fn an_unreadable_password_hash_is_told_apart_from_an_outdated_one() {
+    let good = account::hash_password(PASSWORD).unwrap();
+    assert!(account::is_readable_hash(&good));
+    let unknown = good.replace("$argon2id$", "$argon9z$");
+    for bad in ["", "not a hash", "$argon2id$v=19$m=19456,t=2,p=1", &unknown] {
+        assert!(!account::is_readable_hash(bad), "{bad}");
+        assert!(!account::needs_rehash(bad), "{bad}");
+    }
 }

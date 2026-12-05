@@ -208,7 +208,7 @@ pub enum VerificationState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum UnverifiedReason {
-    /// Not an SSH signature (OpenPGP, X.509), or not in the header the repository's hash verifies.
+    /// Not an SSH signature (OpenPGP, X.509), an unknown algorithm or version, or not in the header the repository's hash verifies.
     UnsupportedFormat,
     /// Malformed, outside the `git` namespace, or not a signature of the commit's bytes.
     BadSignature,

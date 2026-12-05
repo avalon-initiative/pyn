@@ -4695,6 +4695,32 @@ pub async fn accounts_hold_a_unique_name_and_a_password(store: Access) {
         Some("hash-two")
     );
     assert_eq!(store.password_hash(&user("nobody")).await.unwrap(), None);
+
+    let alice = user("alice");
+    assert!(
+        !store
+            .replace_password_hash(&alice, "hash-one", "hash-three")
+            .await
+            .unwrap(),
+        "a hash that has changed since is kept"
+    );
+    assert!(
+        store
+            .replace_password_hash(&alice, "hash-two", "hash-three")
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        store.password_hash(&alice).await.unwrap().as_deref(),
+        Some("hash-three")
+    );
+    assert!(
+        !store
+            .replace_password_hash(&user("nobody"), "", "hash")
+            .await
+            .unwrap()
+    );
+    assert_eq!(store.password_hash(&user("nobody")).await.unwrap(), None);
 }
 
 pub async fn organizations_share_the_account_namespace_and_start_with_their_creator_as_owner(

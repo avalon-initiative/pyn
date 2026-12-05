@@ -79,9 +79,9 @@ for every commit at once; nothing is stored. A commit is verified when all of th
 - the committer email is one of that account's verified addresses. The committer, not the author, is who signed, as on
   other git hosts; matching ignores case.
 
-Otherwise a signed commit is **unverified**, with a reason: `unsupported_format` (OpenPGP, X.509, or a signature under the
-other format's header; OpenPGP keys cannot be registered yet), `bad_signature` (malformed, another namespace, or the bytes
-changed), `unknown_key` (no account registered the key) or `email_mismatch` (the key's account does not hold the committer
+Otherwise a signed commit is **unverified**, with a reason: `unsupported_format` (OpenPGP, X.509, an SSH signature with an
+algorithm or version the server does not know or support, or a signature under the other format's header; OpenPGP keys
+cannot be registered yet), `bad_signature` (malformed, another namespace, or the bytes changed), `unknown_key` (no account registered the key) or `email_mismatch` (the key's account does not hold the committer
 email as a verified address). A commit with no signature is **unsigned**. Commits the server writes itself (a web edit, a
 checkin) are unsigned.
 

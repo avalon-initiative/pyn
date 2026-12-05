@@ -117,6 +117,7 @@ Every request carries `Content-Type: application/json` and:
 | `Pyn-Event` | The event type. |
 | `Pyn-Server` | The server's public URL. |
 
+A receiver ignores any signature label it does not know: another scheme can be added beside `v1` under a new label.
 Verify by recomputing the HMAC over the raw body for any `v1`, comparing in constant time, and rejecting a `t` more than
 5 minutes from your clock. `t` is the time of that attempt, and a retry is signed again.
 

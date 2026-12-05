@@ -584,6 +584,10 @@ pub trait AccessStore: Send + Sync {
 
     async fn password_hash(&self, user: &UserId) -> Result<Option<String>>;
 
+    /// Stores `new` only while the stored hash is still `expected`; false otherwise.
+    async fn replace_password_hash(&self, user: &UserId, expected: &str, new: &str)
+    -> Result<bool>;
+
     /// The account's profile; empty when none was saved.
     async fn profile(&self, user: &UserId) -> Result<Profile>;
 
@@ -2964,8 +2968,7 @@ impl AccessService {
         let current = self.store.password_hash(&user).await?;
         let verified = match current {
             Some(hash) => self
-                .passwords
-                .verify(password, &hash)
+                .password_matches(&user, password, &hash)
                 .await?
                 .then_some(hash),
             None => {
@@ -2995,7 +2998,42 @@ impl AccessService {
         }
         self.require_may_sign_in(&user).await?;
         self.require_password_sign_in(&user).await?;
-        Ok((user, verified))
+        let hash = self.upgrade_password_hash(&user, password, verified).await;
+        Ok((user, hash))
+    }
+
+    /// Checks a password against the account's stored hash, logging one that cannot be read.
+    pub(super) async fn password_matches(
+        &self,
+        user: &UserId,
+        password: &str,
+        hash: &str,
+    ) -> Result<bool> {
+        let matches = self.passwords.verify(password, hash).await?;
+        if !matches && !account::is_readable_hash(hash) {
+            tracing::error!(%user, "the stored password hash is corrupt");
+        }
+        Ok(matches)
+    }
+
+    /// Rehashes an outdated hash and returns the one now stored; a failure is logged and keeps the old one.
+    async fn upgrade_password_hash(&self, user: &UserId, password: &str, hash: String) -> String {
+        if !account::needs_rehash(&hash) {
+            return hash;
+        }
+        let replaced = async {
+            let new = self.passwords.hash(password).await?;
+            let stored = self.store.replace_password_hash(user, &hash, &new).await?;
+            Ok::<_, PynError>(stored.then_some(new))
+        };
+        match replaced.await {
+            Ok(Some(new)) => new,
+            Ok(None) => hash,
+            Err(error) => {
+                tracing::warn!(%error, %user, "could not rehash the password");
+                hash
+            }
+        }
     }
 
     /// Checks a password and returns a token for every repository the user can reach, capped by their roles at
@@ -3752,7 +3790,7 @@ impl AccessService {
         self.count_limited(&key, self.config.limits.sign_in_per_account, SIGN_IN_WINDOW)
             .await?;
         let ok = match current {
-            Some(current) => self.passwords.verify(current, hash).await?,
+            Some(current) => self.password_matches(&actor.user, current, hash).await?,
             None => false,
         };
         if !ok {
