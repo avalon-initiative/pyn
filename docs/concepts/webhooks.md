@@ -93,8 +93,12 @@ invalid value stops the server at start. Keep the key outside the database it pr
 
 Changing `PYN_SECRET_KEY` alone does not re-encrypt existing secrets; one stored under a different key cannot be read.
 `pyn-server rotate-secret-key` re-encrypts every stored secret (and the [two-factor](access/sign-in.md#two-factor-authentication) seeds that share the key) under a new key, the secrets in one transaction, and a lost key is
-recovered by rotating each webhook's secret (see [recovery](../deployment/recovery.md#lost-secret-key)). Secrets that an earlier release stored without a
-key stay plaintext, and are still used for deliveries, until that command runs.
+recovered by rotating each webhook's secret (see [recovery](../deployment/recovery.md#lost-secret-key)).
+
+A new secret is never stored unencrypted. One that an earlier release stored without a key is encrypted when the server
+starts with `PYN_SECRET_KEY` set, along with any such two-factor seed, in one database transaction; rows already
+encrypted, under this key or another, are left as they are. Without the key it stays unencrypted and is still used for
+deliveries, and the server warns at start with the number left.
 
 ## Delivery
 

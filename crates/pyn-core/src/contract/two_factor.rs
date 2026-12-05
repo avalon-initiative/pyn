@@ -322,11 +322,10 @@ pub async fn resealing_rewrites_every_seed_or_none(store: Access) {
 
     let rewritten = store
         .reseal_factor_seeds(&|row| {
-            Ok(NewSecret {
-                secret: [row.secret.clone(), b"!".to_vec()].concat(),
-                encrypted: true,
-                key_id: Some("k2".into()),
-            })
+            Ok(NewSecret::sealed(
+                [row.secret.clone(), b"!".to_vec()].concat(),
+                "k2".into(),
+            ))
         })
         .await
         .unwrap();
@@ -341,11 +340,7 @@ pub async fn resealing_rewrites_every_seed_or_none(store: Access) {
             if row.user == UserId::new("bob") {
                 return Err(PynError::Storage("cannot".into()));
             }
-            Ok(NewSecret {
-                secret: b"changed".to_vec(),
-                encrypted: false,
-                key_id: None,
-            })
+            Ok(NewSecret::plaintext(b"changed".to_vec()))
         })
         .await;
     assert!(failed.is_err());

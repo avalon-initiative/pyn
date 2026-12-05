@@ -366,6 +366,29 @@ impl TwoFactorState {
         self.fresh.get(credential).map(|(_, until)| *until)
     }
 
+    pub(super) fn seal_plaintext(
+        &mut self,
+        seal: &(dyn for<'a> Fn(&'a FactorRecord) -> Result<NewSecret> + Send + Sync),
+    ) -> Result<u64> {
+        let sealed = self
+            .factors
+            .iter()
+            .map(|row| (!row.encrypted).then(|| seal(row)).transpose())
+            .collect::<Result<Vec<_>>>()?;
+        let mut count = 0;
+        for (row, new) in self.factors.iter_mut().zip(sealed) {
+            if let Some(new) = new {
+                (row.secret, row.encrypted, row.key_id) = new.into_parts();
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
+    pub(super) fn count_plaintext(&self) -> u64 {
+        self.factors.iter().filter(|f| !f.encrypted).count() as u64
+    }
+
     pub(super) fn reseal(
         &mut self,
         reseal: &(dyn for<'a> Fn(&'a FactorRecord) -> Result<NewSecret> + Send + Sync),
@@ -377,7 +400,7 @@ impl TwoFactorState {
             .collect::<Result<Vec<_>>>()?;
         let count = sealed.len() as u64;
         for (row, new) in self.factors.iter_mut().zip(sealed) {
-            (row.secret, row.encrypted, row.key_id) = (new.secret, new.encrypted, new.key_id);
+            (row.secret, row.encrypted, row.key_id) = new.into_parts();
         }
         Ok(count)
     }

@@ -141,7 +141,8 @@ not leak the seeds. Without the key the server starts and warns, but enrolling a
 `501 secret_key_required`; passkeys, which store only public keys, can still be added. A
 [two-factor requirement](#requiring-two-factor-authentication), for the server or an organization, cannot be turned on there
 (`501 secret_key_required`); one already on is reported by a warning at start, and until the key is set only a passkey can meet it. Seeds an earlier
-release stored without a key keep working. `pyn-server rotate-secret-key` re-encrypts the seeds with the webhook secrets, plaintext ones included. A seed encrypted under a key the server no longer has cannot check codes (a recovery code still
+release stored without a key are encrypted when the server starts with `PYN_SECRET_KEY` set; until then they keep working
+and the server warns how many there are. `pyn-server rotate-secret-key` re-encrypts the seeds with the webhook secrets. A seed encrypted under a key the server no longer has cannot check codes (a recovery code still
 signs in): see [Lost secret key](../../deployment/recovery.md#lost-secret-key).
 
 **Recovery without email.** A recovery code signs in; so does any other registered factor. `pyn-server recover-admin` on the host

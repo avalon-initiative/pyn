@@ -5,7 +5,7 @@ use crate::webhook::{
     Delivery, DeliveryQuery, DeliveryStatus, MAX_ACTIVE_SECRETS, NewSubscription, Subscription,
     SubscriptionUpdate, WebhookSecret, WebhookStore,
 };
-use crate::webhook_secret::{SecretKey, generate_secret, store_secret};
+use crate::webhook_secret::{SecretKey, generate_secret};
 use crate::webhook_url::{origin_of, validate_event_types, validate_url};
 
 /// Operator settings for webhook subscriptions.
@@ -120,7 +120,7 @@ impl AccessService {
 
     async fn issue_secret(&self, subscription_id: i64) -> Result<Option<IssuedSecret>> {
         let value = generate_secret()?;
-        let stored = store_secret(Some(self.require_secret_key()?), &value)?;
+        let stored = self.require_secret_key()?.seal(&value)?;
         Ok(self
             .webhooks
             .add_secret(subscription_id, stored, self.clock.now())
