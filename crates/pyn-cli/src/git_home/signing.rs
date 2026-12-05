@@ -233,7 +233,7 @@ pub(super) fn expand_home(path: &str) -> std::path::PathBuf {
 pub(super) fn header_name(algorithm: Algorithm) -> &'static [u8] {
     match algorithm {
         Algorithm::Sha1 => b"gpgsig",
-        _ => b"gpgsig-sha256",
+        Algorithm::Sha256 => b"gpgsig-sha256",
     }
 }
 

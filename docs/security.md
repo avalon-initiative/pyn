@@ -69,7 +69,9 @@ other than loopback unless that is acknowledged with a second setting, and says 
 
 ## Signing in
 
-- **Passwords** are stored only as argon2id hashes with a random salt per password.
+- **Passwords** are stored only as argon2id hashes with a random salt per password. A password sign-in rehashes one
+  made with other settings than the current ones, which also ends the device proofs of the account's other devices. A
+  stored hash that cannot be read refuses the password and is logged as corrupt.
 - **Throttling**: wrong passwords are counted before the check, per user name and client address (five in 15
   minutes, whether or not the name exists) and per client address (30 in 15 minutes). A name guessed at from many
   addresses is only slowed, so nobody can lock another person out. An unknown name costs the same work as a known one, and the error never

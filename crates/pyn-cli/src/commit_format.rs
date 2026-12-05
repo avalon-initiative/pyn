@@ -294,7 +294,9 @@ pub fn signature_line(v: Option<&api::SignatureVerification>) -> Option<String> 
         )),
         api::VerificationState::Unverified => {
             let why = match v.reason {
-                Some(api::UnverifiedReason::UnsupportedFormat) => "not an SSH signature",
+                Some(api::UnverifiedReason::UnsupportedFormat) => {
+                    "unsupported signature format or algorithm"
+                }
                 Some(api::UnverifiedReason::BadSignature) => "the signature does not match",
                 Some(api::UnverifiedReason::UnknownKey) => {
                     "the key is not registered to an account"

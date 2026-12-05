@@ -64,7 +64,8 @@ The other commands that create commits sign them the same way and through the sa
 ### Verifying
 
 `verify-commit`, `verify-tag`, `log --show-signature` and `show --show-signature` check a signature by running the same
-program as git does, so pyn still links no crypto library. The signature's own text picks the format.
+program as git does, so pyn still links no crypto library. The signature's own text picks the format. A signature
+in none of the known formats runs no program and is fatal (`128`), as in git.
 
 - openpgp and x509 run `<program> --keyid-format=long --status-fd=1 --verify <sigfile> -` with the signed object on standard
   input. A signature is good when the program exits `0` and reports `GOODSIG`, and the `TRUST_` level it reports reaches
