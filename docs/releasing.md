@@ -8,7 +8,8 @@ audience: maintainer
 
 A release is a `v<MAJOR>.<MINOR>.<PATCH>[-title-slug]` tag on `main`. Pushing the tag starts the
 [release workflow](https://github.com/avalon-initiative/pyn/blob/main/.github/workflows/release.yml); nothing publishes without a `v*` tag, and there is no manual
-publish path. Provisional: the releases `v0.1.0-alpha` to `v0.1.3-alpha` have been cut this way; the version stays in 0.1.x for now.
+publish path.
+Every release, a hotfix included, gets its own version number.
 
 The optional suffix is a free-text title slug (`v1.0.0-first-stable`). It is only a title and changes no flag: no release is
 marked as a pre-release, whatever the suffix. The Release title is the tag. The newest release (the highest `X.Y.Z`, the
