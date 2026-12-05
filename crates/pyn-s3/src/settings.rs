@@ -8,7 +8,7 @@ pub const MAX_SINGLE_PUT: u64 = 5 * 1024 * 1024 * 1024;
 /// How to reach one bucket. `Debug` redacts the secret key.
 #[derive(Clone)]
 pub struct S3Settings {
-    /// Base URL of the service, e.g. `https://nyc3.digitaloceanspaces.com` (`http://` is allowed).
+    /// Base URL of the service, e.g. `https://nyc3.digitaloceanspaces.com` (`http://` is allowed; the caller decides when).
     pub endpoint: String,
     /// The region requests are signed for.
     pub region: String,

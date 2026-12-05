@@ -88,6 +88,28 @@ run
 expect "database TLS: the opt-out in .env passes" ok_rc
 expect "database TLS: with a warning" has "$out" "without verified TLS"
 
+# Plain http object storage on another machine needs the opt-out
+for prefix in PYN_S3 PYN_BACKUP_S3; do
+  reset
+  newdir s3tls docker-compose.yml "${good[@]}" PYN_SERVER_VERSION=v0.5.0 "${prefix}_ENDPOINT=http://rustfs:9000"
+  run --no-server
+  expect "$prefix plaintext: a remote http endpoint is a problem" bad_rc
+  expect "$prefix plaintext: the opt-out is named" has "$out" "${prefix}_ALLOW_PLAINTEXT=true"
+  printf '%s\n' "${prefix}_ALLOW_PLAINTEXT=true" >>"$d/.env"
+  run --no-server
+  expect "$prefix plaintext: the opt-out passes" ok_rc
+  expect "$prefix plaintext: with a warning" has "$out" "unencrypted"
+  for url in http://localhost:9000 http://127.0.0.1:9000 'http://[::1]:9000' https://rustfs:9000; do
+    newdir s3tls docker-compose.yml "${good[@]}" PYN_SERVER_VERSION=v0.5.0 "${prefix}_ENDPOINT=$url"
+    run --no-server
+    expect "$prefix plaintext: $url passes" ok_rc
+    expect "$prefix plaintext: $url without a warning" lacks "$out" "${prefix}_ENDPOINT"
+  done
+  newdir s3tls docker-compose.yml "${good[@]}" "${prefix}_ENDPOINT=http://rustfs:9000"
+  run --no-server
+  expect "$prefix plaintext: an older server is not held to it" ok_rc
+done
+
 # A clean install and the version gate
 reset
 newdir clean docker-compose.yml "${good[@]}"

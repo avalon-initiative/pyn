@@ -53,6 +53,11 @@ check_url() {
   return 1
 }
 
+# An earlier chart has no extraVolumes, so its slots get the CA mount by patch; the upgrade then renders the same.
+mount_ca() {
+  k patch deploy "$1" --patch '{"spec":{"template":{"spec":{"volumes":[{"name":"s3-ca","configMap":{"name":"kind-ca","defaultMode":420}}],"containers":[{"name":"server","volumeMounts":[{"name":"s3-ca","mountPath":"/etc/pyn-ca","readOnly":true}]}]}}}}'
+}
+
 wait_rollout() { for d in "$@"; do k rollout status "deploy/$d" --timeout=240s; done; }
 
 endpoint_pods() { k get endpoints "$1" -o jsonpath='{range .subsets[*].addresses[*]}{.targetRef.name}{"\n"}{end}' | sort; }
@@ -75,7 +80,12 @@ create_bucket() {
   key=$(k get secret pyn-s3 -o jsonpath='{.data.access-key-id}' | base64 -d)
   secret=$(k get secret pyn-s3 -o jsonpath='{.data.secret-access-key}' | base64 -d)
   for _ in $(seq 1 30); do
-    if curl -fsS -X PUT --aws-sigv4 "aws:amz:us-east-1:s3" --user "$key:$secret" "http://127.0.0.1:19000/pyn" >/dev/null 2>&1; then
+    if curl -fsS -X PUT --aws-sigv4 "aws:amz:us-east-1:s3" --user "$key:$secret" --cacert "$work/ca.crt" \
+      --connect-to rustfs:9000:127.0.0.1:19000 "https://rustfs:9000/pyn" >/dev/null 2>&1; then
+      if curl -fsS -o /dev/null http://127.0.0.1:19000/health 2>/dev/null; then
+        echo "rustfs still answers plain http" >&2
+        return 1
+      fi
       kill "$pid" 2>/dev/null || true
       return 0
     fi
@@ -90,15 +100,21 @@ k create secret generic kind-postgres --from-literal=password="$(rand 16)"
 k create secret generic pyn-database --from-literal=url="postgres://pyn:$(k get secret kind-postgres -o jsonpath='{.data.password}' | base64 -d)@postgres:5432/pyn?sslmode=verify-full"
 k create secret generic pyn-secret-key --from-literal=secret-key="$(rand 32)"
 k create secret generic pyn-s3 --from-literal=access-key-id="pyn$(rand 4)" --from-literal=secret-access-key="$(rand 16)"
-# A throwaway CA and a certificate for the postgres Service, as a database outside the chart would have.
+# A throwaway CA and certificates for the postgres and rustfs Services, as services outside the chart would have.
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj '/CN=kind test CA' \
   -keyout "$work/ca.key" -out "$work/ca.crt"
-openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=postgres \
-  -keyout "$work/tls.key" -out "$work/tls.csr"
-printf '%s\n' basicConstraints=critical,CA:FALSE extendedKeyUsage=serverAuth subjectAltName=DNS:postgres >"$work/tls.ext"
-openssl x509 -req -in "$work/tls.csr" -CA "$work/ca.crt" -CAkey "$work/ca.key" -CAcreateserial -days 2 \
-  -extfile "$work/tls.ext" -out "$work/tls.crt"
-k create secret tls pyn-db-tls --cert="$work/tls.crt" --key="$work/tls.key"
+issue() {
+  openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj "/CN=$1" \
+    -keyout "$work/$1.key" -out "$work/$1.csr"
+  printf '%s\n' basicConstraints=critical,CA:FALSE extendedKeyUsage=serverAuth "subjectAltName=DNS:$1" >"$work/$1.ext"
+  openssl x509 -req -in "$work/$1.csr" -CA "$work/ca.crt" -CAkey "$work/ca.key" -CAcreateserial -days 2 \
+    -extfile "$work/$1.ext" -out "$work/$1.crt"
+}
+issue postgres
+issue rustfs
+k create secret tls pyn-db-tls --cert="$work/postgres.crt" --key="$work/postgres.key"
+k create secret generic pyn-s3-tls --from-file=rustfs_cert.pem="$work/rustfs.crt" --from-file=rustfs_key.pem="$work/rustfs.key"
+k create configmap kind-ca --from-file=ca.crt="$work/ca.crt"
 k apply -f "$kind_dir/deps.yaml"
 wait_rollout postgres rustfs
 create_bucket
@@ -138,6 +154,7 @@ fi
 
 for slot in blue green; do
   hx install "pyn-$slot" "$old" "${common[@]}" --set mode=slot --set "slot=$slot"
+  mount_ca "pyn-$slot-server"
 done
 hx install pyn "$old" "${common[@]}" --set mode=router --set activeSlot=blue --set ingress.enabled=true --set ingress.host=pyn.test
 wait_rollout pyn-blue-server pyn-green-server pyn-blue-web pyn-green-web

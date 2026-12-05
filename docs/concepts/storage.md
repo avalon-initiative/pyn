@@ -184,8 +184,8 @@ The client is written in house on `reqwest` (rustls) with AWS Signature Version 
 dependency. It sends only the headers it chooses: `Authorization`, `x-amz-date` and the plain full-payload
 `x-amz-content-sha256`, never `aws-chunked`, `x-amz-checksum-*` or `Expect: 100-continue`, which several S3-compatible
 services mishandle. Requests are virtual-host style (`https://<bucket>.<host>/<key>`) by default and path style
-(`https://<host>/<bucket>/<key>`) by option; `http://` endpoints are allowed for local test servers. Redirects are not
-followed. The secret key is never logged, and the settings' `Debug` output redacts it.
+(`https://<host>/<bucket>/<key>`) by option; `http://` is accepted for a server on this machine, and elsewhere only with
+`PYN_S3_ALLOW_PLAINTEXT`. Redirects are not followed. The secret key is never logged, and the settings' `Debug` output redacts it.
 
 Operations used: PutObject, GetObject (with `Range`), HeadObject, DeleteObject, CopyObject (inside the bucket, for a
 fork), and for a spooled put over 5 GiB the multipart calls (create, upload part, complete, abort). The running server

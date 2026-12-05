@@ -8,7 +8,8 @@ use pyn_s3::{S3ObjectStore, S3Settings};
 
 use crate::shutdown::Drain;
 
-const S3_VARIABLES: [&str; 14] = [
+const S3_VARIABLES: [&str; 15] = [
+    "PYN_S3_ALLOW_PLAINTEXT",
     "PYN_S3_ALLOW_TLS12",
     "PYN_S3_ENDPOINT",
     "PYN_S3_REGION",
@@ -117,7 +118,12 @@ fn s3_settings(
         "PYN_S3_BUCKET needs PYN_S3_ENDPOINT, such as https://nyc3.digitaloceanspaces.com",
     )?;
     let bucket = set("PYN_S3_BUCKET").unwrap_or_default();
-    check_endpoint(&endpoint)?;
+    let allow_plaintext = match set("PYN_S3_ALLOW_PLAINTEXT").as_deref() {
+        None | Some("false") => false,
+        Some("true") => true,
+        Some(_) => return Err("PYN_S3_ALLOW_PLAINTEXT must be true or false".into()),
+    };
+    check_endpoint(&endpoint, allow_plaintext)?;
     let mut settings = S3Settings::new(
         endpoint,
         bucket,
@@ -167,19 +173,25 @@ fn s3_settings(
     Ok(settings)
 }
 
-/// Rejects a value that is not an http(s) address; the value is not echoed, as it could carry a password.
-fn check_endpoint(endpoint: &str) -> Result<(), String> {
+/// Rejects a non-http(s) address and `http` to another machine without the opt-out; the value is never echoed.
+fn check_endpoint(endpoint: &str, allow_plaintext: bool) -> Result<(), String> {
     let bad = |why: &str| format!("PYN_S3_ENDPOINT {why}");
     let url = reqwest::Url::parse(endpoint)
         .map_err(|_| bad("must be an address such as https://nyc3.digitaloceanspaces.com"))?;
     if !matches!(url.scheme(), "https" | "http") || url.host_str().is_none() {
         return Err(bad(
-            "must start with https:// (or http:// for a local server)",
+            "must start with https:// (or http:// for a server on this machine)",
         ));
     }
     if !url.username().is_empty() || url.password().is_some() {
         return Err(bad(
             "must not contain a user name or password; use PYN_S3_ACCESS_KEY_ID and PYN_S3_SECRET_ACCESS_KEY",
+        ));
+    }
+    let remote = !url.host_str().is_some_and(pyn_tls::is_loopback_host);
+    if url.scheme() == "http" && remote && !allow_plaintext {
+        return Err(bad(
+            "is http:// to another machine; use https://, or set PYN_S3_ALLOW_PLAINTEXT=true to connect without TLS",
         ));
     }
     Ok(())
@@ -455,6 +467,40 @@ mod tests {
             assert!(err.contains("PYN_S3_ENDPOINT"), "{err}");
             assert!(!err.contains("hunter2"), "{err}");
         }
+    }
+
+    #[test]
+    fn plain_http_to_another_machine_needs_the_opt_out() {
+        let with = |endpoint: &str, allow: Option<&str>| {
+            let mut pairs = BASE.to_vec();
+            pairs[0].1 = endpoint;
+            pairs.extend(allow.map(|v| ("PYN_S3_ALLOW_PLAINTEXT", v)));
+            s3_from_env(env(&pairs), no_files)
+        };
+        for local in [
+            "http://localhost:9000",
+            "http://127.0.0.1:9000",
+            "http://[::1]:9000",
+            "https://rustfs:9000",
+        ] {
+            assert!(with(local, None).is_ok(), "{local}");
+        }
+        for remote in [
+            "http://rustfs:9000",
+            "HTTP://10.0.0.5",
+            "http://[fd00::1]:9000",
+        ] {
+            for allow in [None, Some("false"), Some("")] {
+                let err = with(remote, allow).unwrap_err();
+                assert!(
+                    err.contains("PYN_S3_ENDPOINT") && err.contains("PYN_S3_ALLOW_PLAINTEXT=true"),
+                    "{err}"
+                );
+            }
+            assert!(with(remote, Some("true")).is_ok(), "{remote}");
+        }
+        let err = with("https://s3.example", Some("yes")).unwrap_err();
+        assert!(err.contains("PYN_S3_ALLOW_PLAINTEXT must be"), "{err}");
     }
 
     #[test]
