@@ -34,6 +34,7 @@ async fn world() -> World {
         visibility: Visibility::Private,
         settings: RepoSettings::default(),
         storage_cap: None,
+        object_format: Default::default(),
         initial_policy: None,
         created_at: chrono::Utc::now(),
         about: Default::default(),

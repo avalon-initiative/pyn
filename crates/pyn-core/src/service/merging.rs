@@ -154,12 +154,13 @@ fn side_of(rev: &Revision) -> Side {
 
 /// Where the path ends up when `content` is its merged content: on a revision that already holds it, or a new one.
 fn settle(
+    algorithm: pyn_object::Algorithm,
     ours: Option<&Revision>,
     theirs: Option<&Revision>,
     content: Content,
     file_mode: FileMode,
 ) -> Result<Verdict> {
-    let id = content.id()?;
+    let id = content.id(algorithm)?;
     let (natural, is_ours) = match (ours, theirs) {
         (Some(o), Some(t)) if o.id >= t.id => (o, true),
         (Some(_), Some(t)) => (t, false),
@@ -447,9 +448,9 @@ impl RepoService {
         for path in paths {
             let (b, o, t) = (base.get(&path), ours.get(&path), theirs.get(&path));
             let (bv, ov, tv) = (
-                b.map(Entry::version).transpose()?,
-                o.map(Entry::version).transpose()?,
-                t.map(Entry::version).transpose()?,
+                b.map(|e| e.version(self.algorithm())).transpose()?,
+                o.map(|e| e.version(self.algorithm())).transpose()?,
+                t.map(|e| e.version(self.algorithm())).transpose()?,
             );
             let entry = match decide(bv.as_ref(), ov.as_ref(), tv.as_ref()) {
                 Decision::Conflict(_) => o.or(t).cloned(),
@@ -561,7 +562,7 @@ impl RepoService {
         ours: Option<&Revision>,
         theirs: Option<&Revision>,
     ) -> Result<Verdict> {
-        let bv = base.map(Entry::version).transpose()?;
+        let bv = base.map(|e| e.version(self.algorithm())).transpose()?;
         let (ov, tv) = (ours.map(version_of), theirs.map(version_of));
         let (content, mode) = match decide(bv.as_ref(), ov.as_ref(), tv.as_ref()) {
             Decision::Conflict(kind) => return Ok(Verdict::Conflict(kind)),
@@ -588,7 +589,7 @@ impl RepoService {
             (_, None, Some(t)) => Content::Blob(t.content),
             (_, None, None) => return Ok(Verdict::Keep),
         };
-        settle(ours, theirs, merged, file_mode)
+        settle(self.algorithm(), ours, theirs, merged, file_mode)
     }
 
     /// An exclusive path takes the pointer that descends from the other; pointers that diverged, or a shared version
@@ -728,6 +729,7 @@ impl RepoService {
                 Verdict::Write(Content::Blob(r.content), r.file_mode)
             } else {
                 settle(
+                    self.algorithm(),
                     p.ours.as_ref(),
                     p.theirs.as_ref(),
                     Content::Blob(r.content),
@@ -748,7 +750,7 @@ impl RepoService {
         if let Some(b) = &p.base {
             inputs.base = Some(Side {
                 revision: b.revision.as_ref().map(|r| r.id),
-                content: b.content.id()?,
+                content: b.content.id(self.algorithm())?,
                 file_mode: b.file_mode,
             });
             if b.revision.is_none() && self.content_size(&b.content).await? <= MAX_TEXT_MERGE {
@@ -812,7 +814,7 @@ impl RepoService {
                     continue;
                 }
                 Verdict::Point(r) => (r.content, r.file_mode, Some(r.id)),
-                Verdict::Write(c, fm) => (c.id()?, *fm, None),
+                Verdict::Write(c, fm) => (c.id(self.algorithm())?, *fm, None),
             };
             let same_as_ours = p
                 .ours

@@ -9,7 +9,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::error::{PynError, Result};
 
-/// A pyn server repository is always SHA-256.
+/// The hash object store keys are derived with; the store records it at its root.
 pub const REPO_ALGORITHM: Algorithm = Algorithm::Sha256;
 
 pub type ObjectReader = Pin<Box<dyn AsyncRead + Send>>;

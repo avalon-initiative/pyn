@@ -75,6 +75,7 @@ use crate::object::ObjectStore;
 use crate::object_space::{Area, ObjectBackend, RepoScope, Space};
 use crate::read_at::{ReadAt, RefKind};
 use crate::repo::DEFAULT_MAX_LOCKS_PER_USER;
+use crate::repo::ObjectFormat;
 use crate::rules::{MAX_POLICY_BYTES, Mode, POLICY_PATH, PathFilter, Rules, policy_too_large};
 use crate::store::{LockBase, MetadataStore};
 use crate::stranded::StrandedVersion;
@@ -90,7 +91,7 @@ use crate::types::{
 };
 use pyn_gitattr::attributes::Attributes;
 use pyn_gitattr::lockable::{self, Disagreement};
-use pyn_object::{FileMode, ObjectId};
+use pyn_object::{Algorithm, FileMode, ObjectId};
 
 /// What one revision writes: the content, its file mode and the revision it restores, if any.
 struct Write {
@@ -292,6 +293,7 @@ pub struct RepoService {
     limit_events: (UserId, AccountId, Arc<dyn crate::LimitEvents>),
     unreferenced_cap: u64,
     merge_slots: Arc<tokio::sync::Semaphore>,
+    object_format: ObjectFormat,
     #[cfg(any(feature = "test-support", feature = "contract"))]
     interleave: enforce::Interleave,
 }
@@ -335,6 +337,7 @@ impl RepoService {
             merge_slots: Arc::new(tokio::sync::Semaphore::new(
                 crate::merge::default_concurrent_merges(),
             )),
+            object_format: ObjectFormat::default(),
             #[cfg(any(feature = "test-support", feature = "contract"))]
             interleave: std::sync::Mutex::new(None),
         }
@@ -349,6 +352,17 @@ impl RepoService {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .rules = rules;
         self
+    }
+
+    /// The format recorded for the repository.
+    pub fn with_object_format(mut self, format: ObjectFormat) -> Self {
+        self.object_format = format;
+        self
+    }
+
+    /// The hash of this repository's object ids.
+    pub fn algorithm(&self) -> Algorithm {
+        self.object_format.algorithm()
     }
 
     /// Shares `slots` as the bound on text merges running at once.

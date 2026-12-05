@@ -15,7 +15,6 @@ use crate::branch::{conflicts, validate_branch_name};
 use crate::commit_record::TreeChange;
 use crate::enforce::{PolicyStamp, WritePath};
 use crate::error::{PynError, Result};
-use crate::object::REPO_ALGORITHM;
 use crate::rules::{Mode, POLICY_PATH, Rules};
 use crate::stranded::StrandedVersion;
 use crate::types::{
@@ -138,7 +137,7 @@ impl RepoService {
         }
         let mut pushed_trees = HashMap::new();
         for (id, body) in objects.trees {
-            let actual = hash_object(REPO_ALGORITHM, Kind::Tree, &body)
+            let actual = hash_object(self.algorithm(), Kind::Tree, &body)
                 .map_err(|e| invalid(format!("tree {id}: {e}")))?;
             if actual != id {
                 return Err(invalid(format!("tree {id} does not hash to its id")));
@@ -452,12 +451,12 @@ impl RepoService {
 
     /// The record the raw bytes describe, or why the push cannot carry it.
     fn read_pushed_commit(&self, id: ObjectId, raw: Vec<u8>) -> Result<Commit> {
-        let actual = hash_object(REPO_ALGORITHM, Kind::Commit, &raw)
+        let actual = hash_object(self.algorithm(), Kind::Commit, &raw)
             .map_err(|e| invalid(format!("commit {id}: {e}")))?;
         if actual != id {
             return Err(invalid(format!("commit {id} does not hash to its id")));
         }
-        let parsed = pyn_object::Commit::parse(REPO_ALGORITHM, &raw)
+        let parsed = pyn_object::Commit::parse(self.algorithm(), &raw)
             .map_err(|e| invalid(format!("commit {id} is not a git commit: {e}")))?;
         if parsed.parents.len() > 2 || matches!(parsed.parents.as_slice(), [a, b] if a == b) {
             return Err(unsupported(format!(
@@ -465,7 +464,7 @@ impl RepoService {
                 parsed.parents.len()
             )));
         }
-        let record = Commit::from_raw(REPO_ALGORITHM, raw, None)
+        let record = Commit::from_raw(self.algorithm(), raw, None)
             .map_err(|e| invalid(format!("commit {id}: {e}")))?;
         if record.message.len() > MAX_MESSAGE_BYTES {
             return Err(invalid(format!(
@@ -497,7 +496,7 @@ impl RepoService {
                 }
             },
         };
-        let entries = parse_tree(REPO_ALGORITHM, &body)
+        let entries = parse_tree(self.algorithm(), &body)
             .map_err(|e| invalid(format!("tree {id} is not a git tree: {e}")))?;
         if from_push && entries.len() > MAX_TREE_ENTRIES {
             return Err(invalid(format!(

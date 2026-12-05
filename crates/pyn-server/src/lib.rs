@@ -1492,7 +1492,7 @@ async fn checkin(
             branch_of(req.branch.as_deref()),
             &who,
             &RepoPath::new(req.path)?,
-            parse_object_id(&req.content)?,
+            parse_object_id(repo.service.algorithm(), &req.content)?,
             file_mode_from(req.file_mode),
             req.base_revision.map(RevisionId),
             req.message,
@@ -1526,7 +1526,7 @@ async fn changeset(
         .map(|e| {
             Ok(ChangeEntry {
                 path: RepoPath::new(e.path)?,
-                content: parse_object_id(&e.content)?,
+                content: parse_object_id(repo.service.algorithm(), &e.content)?,
                 file_mode: file_mode_from(e.file_mode),
                 base: e.base_revision.map(RevisionId),
             })
@@ -1686,9 +1686,12 @@ async fn put_chunk(
 
 const MAX_HASHES_PER_REQUEST: usize = 10_000;
 
-fn parse_object_id(text: &str) -> Result<pyn_core::ObjectId, PynError> {
+fn parse_object_id(
+    algorithm: pyn_core::Algorithm,
+    text: &str,
+) -> Result<pyn_core::ObjectId, PynError> {
     let lowercase = !text.bytes().any(|b| b.is_ascii_uppercase());
-    pyn_core::ObjectId::from_hex(pyn_core::REPO_ALGORITHM, text)
+    pyn_core::ObjectId::from_hex(algorithm, text)
         .ok()
         .filter(|_| lowercase)
         .ok_or_else(|| PynError::InvalidRequest(format!("{text:?} is not a SHA-256 hex id")))
@@ -1711,7 +1714,7 @@ async fn missing_objects(
     let ids = req
         .hashes
         .iter()
-        .map(|t| parse_object_id(t))
+        .map(|t| parse_object_id(open.service.algorithm(), t))
         .collect::<Result<Vec<_>, _>>()?;
     let missing = open.service.missing_objects(&ids).await?;
     Ok(Json(api::MissingObjectsResponse {
@@ -1734,7 +1737,7 @@ async fn assemble_object(
     let chunks = req
         .chunks
         .iter()
-        .map(|c| parse_object_id(c))
+        .map(|c| parse_object_id(open.service.algorithm(), c))
         .collect::<Result<Vec<_>, _>>()?;
     let hash = open
         .service

@@ -39,6 +39,7 @@ fn record(id: &str, owner: &str) -> RepoRecord {
         visibility: Visibility::Private,
         settings: RepoSettings::default(),
         storage_cap: None,
+        object_format: Default::default(),
         initial_policy: None,
         created_at: Utc.with_ymd_and_hms(2030, 1, 1, 12, 0, 0).unwrap(),
         about: Default::default(),

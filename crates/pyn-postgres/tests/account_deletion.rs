@@ -47,6 +47,7 @@ async fn deletions_are_recorded_with_their_time() {
         visibility: pyn_core::Visibility::Private,
         settings: pyn_core::RepoSettings::default(),
         storage_cap: None,
+        object_format: Default::default(),
         initial_policy: None,
         created_at: now,
         about: Default::default(),
