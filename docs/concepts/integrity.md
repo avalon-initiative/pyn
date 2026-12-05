@@ -70,7 +70,7 @@ author (`revisions.author_name`, `author_email` and `author_offset` in PostgreSQ
 version 1 must not have one, and version 3 is exactly the revisions with `deleted` set (`revisions.deleted`, `deleted` in the API). A disagreement, or a version that names no known encoding, is corrupt history: it is never re-encoded to
 make it fit.
 
-**Audit event**, in this order:
+**Audit event**, in this order (version 1):
 
 ```text
 str("pyn-audit-v1")     or "pyn-audit-v2" / "pyn-audit-v3", below
@@ -83,8 +83,8 @@ opt_str(path)
 str(detail)
 ```
 
-An event recorded by an administrator acting as `actor` in an [access session](access/tokens.md#administrator-access-sessions) is a
-different encoding under its own tag, with the administrator's name appended:
+An event recorded by an administrator acting as `actor` in an [access session](access/tokens.md#administrator-access-sessions) is
+version 2, a different encoding under its own tag, with the administrator's name appended:
 
 ```text
 str("pyn-audit-v2")
@@ -92,7 +92,7 @@ str("pyn-audit-v2")
 str(acting_admin)       the administrator behind the session
 ```
 
-An event that names [times](access/audit.md#audit) (`times`, a map from name to time) is a third encoding under its own tag:
+An event that names [times](access/audit.md#audit) (`times`, a map from name to time) is version 3, a third encoding under its own tag:
 
 ```text
 str("pyn-audit-v3")
@@ -104,13 +104,19 @@ str(name) time(value)   each time, sorted by name (bytewise)
 
 An event without an acting administrator or times keeps the `pyn-audit-v1` encoding byte for byte, and one with an acting
 administrator but no times the `pyn-audit-v2` encoding, so every event written before either field existed still verifies,
-including the older ones whose `detail` text holds a time. The tag is the version marker: the stored `acting_admin`
-(`audit_events.acting_admin`, `acting_admin` in the API) and times (`audit_events.time_names` and `time_values`, `times` in
-the API) decide which encoding is checked, and removing, adding or changing either makes the hash fail. No `hash_version`
-column is needed for audit events.
+including the older ones whose `detail` text holds a time. The stored `acting_admin` (`audit_events.acting_admin`,
+`acting_admin` in the API) and times (`audit_events.time_names` and `time_values`, `times` in the API) are covered:
+removing, adding or changing either makes verification fail.
+
+Which encoding an event uses is stored with it (`audit_events.hash_version` in PostgreSQL: `1`, `2` or `3`; not in the
+API). Events that existed before the column were given the version their fields call for, and no hash changed. A server
+rolled back to an earlier release does not write the column; an event without a version is read by the rule above (times:
+3, else an acting administrator: 2, else 1). That rule covers these three encodings only, so a later one is always stored
+by version. A version that is unknown or disagrees with the fields is corrupt history, reported as `version_mismatch` and
+never re-encoded or guessed.
 
 The first byte string of each encoding is a domain tag, so a revision hash can never equal an audit hash. The encoding is
-part of the contract: a change to any byte needs a new tag (`...-v2`) and a new column, never an edit of these.
+part of the contract: a change to any byte needs a new tag and a new version number, never an edit of these.
 
 Test vectors (also asserted in `crates/pyn-hash`). v2 first, with blob id `473a0f4c...1813` (the empty blob, SHA-256),
 user `alice`, author `Alice <alice@example.com>`, time `1700000000123456` and commit id `ab` repeated 32 times:
@@ -158,7 +164,7 @@ recomputes every hash after it: the hashes are not keyed or signed. A client tha
   its tree, parents, author, committer, time and message fields say; a mismatch is a `500 history_corrupt`. Verification also checks each commit's parent links and that each
   branch head's tree is the tree of the snapshot at that head, and reports `hash_mismatch`, `broken_link` and `tree_mismatch`
   problems with the `commit` id. A revision whose `hash_version` disagrees with its stored fields is reported as
-  `version_mismatch`. A revision whose `base` is not an older revision of the same path, or, for an exclusive revision on any
+  `version_mismatch`, as is such an audit event. A revision whose `base` is not an older revision of the same path, or, for an exclusive revision on any
   branch, is not the path's pointer at the first parent of its commit ([branches](branches.md)), is `base_mismatch`. The base is
   stored beside the revision and is not covered by the hash, so existing hashes stay valid. A commit whose pointer cache lacks a
   revision it made, repeats a path, or holds a revision that is neither its own nor, for a merge, a newer one from the other

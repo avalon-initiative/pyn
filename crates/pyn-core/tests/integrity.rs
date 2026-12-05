@@ -280,6 +280,7 @@ fn an_event_from_before_acting_admin_still_verifies_against_its_frozen_hash() {
         times: Default::default(),
         previous: None,
         hash: "4faf45d2108cab101ce1e890a016c314cfde33485307de1eace154d4e0edef8a".into(),
+        hash_version: None,
     };
     assert!(e.verify(&scope).is_ok());
     e.acting_admin = Some(UserId::new("bob"));
@@ -307,10 +308,38 @@ fn an_event_with_named_times_verifies_against_its_frozen_v3_hash() {
         .into(),
         previous: None,
         hash: "301790ac764932125ec69f766e5469541bd5f9bc732b2ec1142e46e22b10dc7d".into(),
+        hash_version: None,
     };
     assert!(e.verify(&scope).is_ok());
     e.times.clear();
     assert!(e.verify(&scope).is_err(), "removing the time");
+}
+
+#[test]
+fn an_unknown_audit_version_is_rejected_not_inferred() {
+    let scope = AuditScope::Repo(RepoId::new("alice/game"));
+    let mut e = AuditEvent {
+        id: 1,
+        at: Utc.timestamp_micros(1_700_000_000_123_456).unwrap(),
+        actor: UserId::new("alice"),
+        acting_admin: None,
+        action: AuditAction::Checkout,
+        path: Some(path("Content/a.umap")),
+        detail: "lease 8h".into(),
+        times: Default::default(),
+        previous: None,
+        hash: "4faf45d2108cab101ce1e890a016c314cfde33485307de1eace154d4e0edef8a".into(),
+        hash_version: Some(1),
+    };
+    assert!(e.verify(&scope).is_ok());
+    for version in [0, 2, 3, 4] {
+        e.hash_version = Some(version);
+        assert!(is_corrupt(&e.verify(&scope).unwrap_err()), "{version}");
+        let breaks = pyn_core::integrity::verify_audit(&scope, std::slice::from_ref(&e));
+        assert_eq!(breaks, vec![(1, BreakKind::Version)], "{version}");
+    }
+    e.hash.clear();
+    assert!(e.verify(&scope).is_err(), "no hash to match either");
 }
 
 #[tokio::test]
@@ -362,13 +391,17 @@ async fn acting_admin_is_covered_by_the_audit_hash() {
     assert_eq!(events[1].acting_admin, None);
 
     type Tamper = fn(&mut AuditEvent);
-    let tampers: [(i64, Tamper); 4] = [
-        (2, |e| e.acting_admin = Some(UserId::new("mallory"))),
-        (2, |e| e.acting_admin = None),
-        (1, |e| e.acting_admin = Some(UserId::new("root"))),
-        (2, |e| e.actor = UserId::new("mallory")),
+    let tampers: [(BreakKind, i64, Tamper); 4] = [
+        (BreakKind::Hash, 2, |e| {
+            e.acting_admin = Some(UserId::new("mallory"))
+        }),
+        (BreakKind::Version, 2, |e| e.acting_admin = None),
+        (BreakKind::Version, 1, |e| {
+            e.acting_admin = Some(UserId::new("root"))
+        }),
+        (BreakKind::Hash, 2, |e| e.actor = UserId::new("mallory")),
     ];
-    for (id, change) in tampers {
+    for (kind, id, change) in tampers {
         let w = acted_world().await;
         w.audit.tamper(id, change);
         let report = w.svc.verify(None, true).await.unwrap();
@@ -378,7 +411,7 @@ async fn acting_admin_is_covered_by_the_audit_hash() {
                 .iter()
                 .map(|p| (p.kind, p.event))
                 .collect::<Vec<_>>(),
-            vec![(BreakKind::Hash, Some(id))],
+            vec![(kind, Some(id))],
             "tampering with event {id}"
         );
     }

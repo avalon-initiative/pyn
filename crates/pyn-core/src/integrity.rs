@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use pyn_hash::{
     AuditFields, REVISION_V1, REVISION_V2, REVISION_V3, RevisionFields, RevisionV2Fields,
-    audit_hash, revision_hash, revision_hash_v2, revision_hash_v3,
+    audit_hash, audit_version, revision_hash, revision_hash_v2, revision_hash_v3,
 };
 use pyn_object::ObjectId;
 
@@ -150,7 +150,7 @@ pub enum BreakKind {
     Link,
     /// A commit's tree is not the tree of the repository state it names.
     Tree,
-    /// A revision's `hash_version` disagrees with its stored fields, or names no known encoding.
+    /// A revision's or audit event's `hash_version` disagrees with its stored fields, or names no known encoding.
     Version,
     /// A revision's base is not an older revision of the same path.
     Base,
@@ -214,10 +214,28 @@ fn time_fields(times: &BTreeMap<String, DateTime<Utc>>) -> Vec<(&str, i64)> {
 }
 
 impl NewAuditEvent {
+    /// The encoding version a store records with this event.
+    pub fn hash_version(&self) -> u32 {
+        let times = time_fields(&self.times);
+        // The scope and previous hash do not take part in choosing the encoding.
+        audit_version(&self.fields("", None, &times))
+    }
+
     pub fn hash(&self, scope: &AuditScope, previous: Option<&str>) -> String {
         let times = time_fields(&self.times);
-        audit_hash(&AuditFields {
-            scope: &scope.key(),
+        let key = scope.key();
+        let fields = self.fields(&key, previous, &times);
+        audit_hash(audit_version(&fields), &fields).unwrap_or_default()
+    }
+
+    fn fields<'a>(
+        &'a self,
+        scope: &'a str,
+        previous: Option<&'a str>,
+        times: &'a [(&'a str, i64)],
+    ) -> AuditFields<'a> {
+        AuditFields {
+            scope,
             previous,
             created_micros: micros(self.at),
             actor: self.actor.as_str(),
@@ -225,16 +243,34 @@ impl NewAuditEvent {
             path: self.path.as_ref().map(RepoPath::as_str),
             detail: &self.detail,
             acting_admin: self.acting_admin.as_ref().map(UserId::as_str),
-            times: &times,
-        })
+            times,
+        }
     }
 }
 
 impl AuditEvent {
+    /// The hash by the stored version, or the one the fields call for when none is stored; empty when unusable.
     pub fn expected_hash(&self, scope: &AuditScope) -> String {
+        self.checked_hash(scope).unwrap_or_default()
+    }
+
+    /// Why `hash_version` cannot be used with the stored fields, if so.
+    pub fn version_problem(&self, scope: &AuditScope) -> Option<String> {
+        if self.checked_hash(scope).is_some() {
+            return None;
+        }
+        let version = self.hash_version?;
+        Some(format!(
+            "audit event {} has hash version {version}, which is unknown or disagrees with its fields",
+            self.id
+        ))
+    }
+
+    fn checked_hash(&self, scope: &AuditScope) -> Option<String> {
         let times = time_fields(&self.times);
-        audit_hash(&AuditFields {
-            scope: &scope.key(),
+        let key = scope.key();
+        let fields = AuditFields {
+            scope: &key,
             previous: self.previous.as_deref(),
             created_micros: micros(self.at),
             actor: self.actor.as_str(),
@@ -243,10 +279,15 @@ impl AuditEvent {
             detail: &self.detail,
             acting_admin: self.acting_admin.as_ref().map(UserId::as_str),
             times: &times,
-        })
+        };
+        let version = self.hash_version.unwrap_or_else(|| audit_version(&fields));
+        audit_hash(version, &fields)
     }
 
     pub fn verify(&self, scope: &AuditScope) -> Result<()> {
+        if let Some(problem) = self.version_problem(scope) {
+            return Err(PynError::HistoryCorrupt(problem));
+        }
         if self.expected_hash(scope) == self.hash {
             Ok(())
         } else {
@@ -273,7 +314,9 @@ pub fn verify_audit_run(
     let mut breaks = Vec::new();
     let mut prior = before;
     for e in run {
-        if e.expected_hash(scope) != e.hash {
+        if e.version_problem(scope).is_some() {
+            breaks.push((e.id, BreakKind::Version));
+        } else if e.expected_hash(scope) != e.hash {
             breaks.push((e.id, BreakKind::Hash));
         }
         let linked = e.previous.as_deref() == prior.map(|p| p.hash.as_str());

@@ -11925,6 +11925,8 @@ pub async fn audit_events_keep_the_acting_administrator_inside_the_chain(store: 
     events.reverse();
     let admins: Vec<_> = events.iter().map(|e| e.acting_admin.clone()).collect();
     assert_eq!(admins, vec![None, Some(user("root")), None]);
+    let versions: Vec<_> = events.iter().map(|e| e.hash_version).collect();
+    assert_eq!(versions, vec![Some(1), Some(2), Some(1)]);
     assert!(crate::integrity::verify_audit(&scope, &events).is_empty());
     let mut forged = events[1].clone();
     forged.acting_admin = None;
@@ -11957,6 +11959,8 @@ pub async fn audit_events_keep_named_times_inside_the_chain(store: Audit) {
     assert_eq!(events[1].times.get("expires_at"), Some(&expires));
     assert_eq!(events[1].times.get("purge_at"), Some(&at(120)));
     assert!(events[2].times.is_empty());
+    let versions: Vec<_> = events.iter().map(|e| e.hash_version).collect();
+    assert_eq!(versions, vec![Some(1), Some(3), Some(1)]);
     assert!(crate::integrity::verify_audit(&scope, &events).is_empty());
     let mut forged = events[1].clone();
     forged.times.insert("expires_at".into(), at(91));

@@ -5079,6 +5079,81 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs PYN_DATABASE_URL"]
+    async fn existing_audit_events_get_their_version_and_unversioned_ones_still_verify() {
+        use pyn_core::integrity::{BreakKind, verify_audit};
+        use pyn_core::{AuditAction, AuditScope, AuditStore, NewAuditEvent};
+
+        async fn log(store: &PgMetadataStore, scope: &AuditScope) -> Vec<pyn_core::AuditEvent> {
+            let q = pyn_core::AuditQuery {
+                limit: 10,
+                ..Default::default()
+            };
+            let mut events = AuditStore::list(store, scope, &q).await.unwrap();
+            events.reverse();
+            events
+        }
+
+        let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+        let store = PgMetadataStore::connect_in_scratch_schema(&url)
+            .await
+            .unwrap();
+        let scope = AuditScope::Server;
+        let at = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let plain = NewAuditEvent {
+            at,
+            actor: pyn_core::UserId::new("amy"),
+            acting_admin: None,
+            action: AuditAction::Checkout,
+            path: None,
+            detail: String::new(),
+            times: Default::default(),
+        };
+        let acted = NewAuditEvent {
+            acting_admin: Some(pyn_core::UserId::new("root")),
+            ..plain.clone()
+        };
+        let timed = NewAuditEvent {
+            times: [("expires_at".to_string(), at)].into(),
+            ..plain.clone()
+        };
+        for event in [plain, acted, timed] {
+            AuditStore::record(&store, &scope, event).await.unwrap();
+        }
+        let before = log(&store, &scope).await;
+
+        for stmt in [
+            "ALTER TABLE audit_events DROP COLUMN hash_version",
+            "DELETE FROM _sqlx_migrations WHERE version = 101",
+        ] {
+            sqlx::query(stmt).execute(&store.pool).await.unwrap();
+        }
+        migrate(&store).await;
+        let mut events = log(&store, &scope).await;
+        assert_eq!(events, before, "versions filled in, hashes unchanged");
+
+        // What a release without the column leaves behind.
+        sqlx::query("UPDATE audit_events SET hash_version = NULL")
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        events = log(&store, &scope).await;
+        assert!(events.iter().all(|e| e.hash_version.is_none()));
+        assert!(verify_audit(&scope, &events).is_empty());
+
+        sqlx::query("UPDATE audit_events SET hash_version = 99 WHERE id = $1")
+            .bind(events[1].id)
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        events = log(&store, &scope).await;
+        assert_eq!(
+            verify_audit(&scope, &events),
+            vec![(events[1].id, BreakKind::Version)]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs PYN_DATABASE_URL"]
     async fn existing_revisions_and_events_are_hashed_once_in_chain_order() {
         let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
         let store = PgMetadataStore::connect_in_scratch_schema(&url)
