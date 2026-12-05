@@ -113,6 +113,7 @@ pub const KNOWN: &[&str] = &[
     "PYN_SETUP_TOKEN",
     "PYN_SHUTDOWN_DRAIN_DELAY_SECS",
     "PYN_SHUTDOWN_GRACE_SECS",
+    "PYN_SMTP_ALLOW_PLAINTEXT",
     "PYN_SMTP_ALLOW_TLS12",
     "PYN_SMTP_FROM",
     "PYN_SMTP_HOST",
@@ -134,6 +135,7 @@ pub const KNOWN: &[&str] = &[
 /// Variables owned by the CLI, the Compose files, the web container, the installer and the build. The Compose
 /// `env_file: .env` hands the whole file to the server container, so these do reach it and must not be reported.
 pub const OTHER_COMPONENTS: &[&str] = &[
+    "PYN_ALLOW_PLAINTEXT",
     "PYN_API_URL",
     "PYN_BEHIND_PROXY",
     "PYN_CADDY_IMAGE",

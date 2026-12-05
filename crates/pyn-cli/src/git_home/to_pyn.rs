@@ -867,6 +867,7 @@ fn finish(
             editor: None,
             email: None,
             upload_part_size: None,
+            allow_plaintext: None,
         }
         .save(&ws.config_path())?;
         if workspace_branch != branch::DEFAULT_BRANCH {

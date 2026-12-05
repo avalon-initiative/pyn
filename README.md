@@ -83,6 +83,7 @@ To use the server from your own machine, run the same installer there and choose
 
 ```bash
 pyn config set --global server http://<your-server>:8080
+pyn config set --global allow_plaintext true   # no TLS yet: only on a network you trust
 pyn login <name>
 ```
 

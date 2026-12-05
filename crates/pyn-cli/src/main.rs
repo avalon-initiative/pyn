@@ -63,6 +63,7 @@ mod owner_locks;
 mod packed;
 mod paging;
 mod pathspec;
+mod plaintext;
 mod platform;
 mod policy;
 mod policy_lint;
@@ -5665,7 +5666,12 @@ fn config_command(
 
 fn warn_stored_server(key: &str, settings: &Settings) {
     if let ("server", Some(server)) = (key, &settings.server) {
-        credentials::warn_cleartext(server, true);
+        match plaintext::refusal(server) {
+            Ok(Some(refused)) => {
+                eprintln!("warning: NOT using TLS, so pyn will refuse it: {refused}")
+            }
+            _ => credentials::warn_cleartext(server, true),
+        }
     }
 }
 

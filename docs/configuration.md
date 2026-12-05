@@ -29,7 +29,8 @@ keep needs at least `PYN_DATABASE_URL` and either `PYN_DATA_DIR` or an S3 bucket
 | `PYN_DEV_CLOCK_SPEED` | Development only: a number of at least 1 that makes the server's clock run that many times faster than real time, so a lease expires in seconds (`3600` turns the one-hour minimum lease into one second). Refused unless `PYN_DEV_AUTH=true`; unset means the real clock. Sessions and rate-limit windows run on the same clock, so they also expire faster, and a Postgres store takes its time from the server instead of the database, so do not share that database with other copies of the server |
 | `PYN_SETUP_TOKEN` | The one-time token that authorises first-run setup, at least 16 characters; unset, the server generates one and prints it on standard error at start. Ignored once the server is set up |
 | `PYN_BOOTSTRAP_FILE` | Path of a [bootstrap file](#bootstrap-file) that declares the first administrator, the setup choices and service credentials; read at start, after the migrations. Unset means nothing is bootstrapped |
-| `PYN_TOKEN` | Token the CLI signs in with, instead of the sign-in saved by `pyn login` (`PYN_USER` with `PYN_DEV_AUTH`); set but empty, it is ignored and the saved sign-in applies. Preferred over `--token`, whose value shows in the process list (the CLI warns); `--token -` reads the token from one line of standard input. The CLI warns on standard error when it sends a token or password over `http://` to a host that is not loopback |
+| `PYN_TOKEN` | Token the CLI signs in with, instead of the sign-in saved by `pyn login` (`PYN_USER` with `PYN_DEV_AUTH`); set but empty, it is ignored and the saved sign-in applies. Preferred over `--token`, whose value shows in the process list (the CLI warns); `--token -` reads the token from one line of standard input. The CLI [refuses](#plain-http-from-the-cli) an `http://` server on another machine unless allowed |
+| `PYN_ALLOW_PLAINTEXT` | CLI only: `true` or `false`. `true` allows a [pyn server, git remote or LFS endpoint](#plain-http-from-the-cli) on another machine over `http://`; unset, the `allow_plaintext` setting (pyn server) and `http.<url>.pynAllowPlaintext` (git and LFS) decide |
 | `PYN_ACCESS` | `private` (default) or `public`: whether signed-out visitors can read public things; the choice made in first-run setup or later by an administrator replaces it. See [server access mode](concepts/access/joining.md#server-access-mode) |
 | `PYN_REGISTRATION` | `invite` (default), `open` or `closed`: how people create accounts; the choice made in first-run setup replaces it |
 | `PYN_ORG_CREATION` | `anyone` (default) or `admins`: who may create organizations; `admins` limits it to server administrators |
@@ -73,7 +74,8 @@ keep needs at least `PYN_DATABASE_URL` and either `PYN_DATA_DIR` or an S3 bucket
 | `PYN_SMTP_HOST`, `PYN_SMTP_FROM` | Needed with `PYN_MAILER=smtp`: the SMTP server, and the sender address (`noreply@example.org` or `pyn <noreply@example.org>`) |
 | `PYN_SMTP_PORT` | Default 587 (use 465 with `PYN_SMTP_TLS=tls`) |
 | `PYN_SMTP_USER`, `PYN_SMTP_PASSWORD` | Credentials for SMTP AUTH; set both or neither. The password is never logged, printed or returned by the API |
-| `PYN_SMTP_TLS` | `starttls` (default: upgrade the connection, and refuse to send when the server will not), `tls` (encrypted from the first byte) or `none` (no encryption, and credentials travel in the clear: a trusted local relay only). Certificates are checked against the bundled public roots, so a server with a private certificate authority needs `none` on a trusted network or a relay with a public certificate |
+| `PYN_SMTP_TLS` | `starttls` (default: upgrade the connection, and refuse to send when the server will not), `tls` (encrypted from the first byte) or `none` (no encryption, and credentials travel in the clear; to another machine only with `PYN_SMTP_ALLOW_PLAINTEXT`). Certificates are checked against the bundled public roots, so a server with a private certificate authority needs `none` on a trusted network or a relay with a public certificate |
+| `PYN_SMTP_ALLOW_PLAINTEXT` | `true` or `false` (default). `PYN_SMTP_TLS=none` works for a relay on this machine (`localhost` or loopback); on any other host, a container name included, the server refuses to start unless this is `true` |
 | `PYN_RATE_SIGN_IN_ACCOUNT`, `PYN_RATE_SIGN_IN_CLIENT`, `PYN_RATE_REGISTER_CLIENT`, `PYN_RATE_MAIL_PER_EMAIL`, `PYN_RATE_PEOPLE_CLIENT` | Rate limits, defaults 5, 30, 10, 3 and 60 (the last is signed-out people directory requests per client address per minute; the first counts failed sign-ins per user name and client address, sets when attempts on one name start being delayed, and limits wrong current passwords when changing a password); see [access](concepts/access/joining.md#protecting-open-registration) |
 | `PYN_RATE_SIGN_IN_UNFAMILIAR` | Failed password sign-ins one user name may get in 15 minutes from [devices that have not signed in to it](concepts/access/sign-in.md#known-devices), all addresses together, default 20; `0` means no cap |
 | `PYN_RATE_ARCHIVE_CALLER` | [Archive downloads](concepts/browsing.md#downloading-an-archive) one account, or one client address when signed out, may start per minute, default 10; `0` means no limit |
@@ -136,6 +138,20 @@ other host, a container name included, is another machine:
   appears in the database's log as a connection that closed without signing in. To enforce the minimum on every
   connection, set `ssl_min_protocol_version = 'TLSv1.3'` on the database.
 - The database bundled with the Compose files is already set up this way ([database TLS](deployment/compose.md#database-tls)).
+
+## Plain HTTP from the CLI
+
+`localhost` and loopback addresses are always usable over `http://`. On any other host `pyn` refuses `http://` before it
+sends anything, unless you opt out; passwords, tokens and content then cross the network unencrypted.
+
+| Connection | Opt-out |
+| --- | --- |
+| A PYN server | `PYN_ALLOW_PLAINTEXT=true`, or `pyn config set allow_plaintext true` (this workspace; `--global` for your user, needed before a clone) |
+| A git remote or Git LFS endpoint, redirects and LFS transfer addresses included | `PYN_ALLOW_PLAINTEXT=true`, or `pyn config --global http.http://host:port/.pynAllowPlaintext true` (git configuration; without `--global`, this repository) |
+
+The variable beats the setting. With `--json` a refused PYN server gives the error code `plaintext_refused`. `pyn clone`
+with an `http://` address first asks that host for its public API document, without credentials, to tell a PYN server from
+a git host.
 
 ## S3-compatible object store
 

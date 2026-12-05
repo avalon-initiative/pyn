@@ -37,6 +37,7 @@ KNOWN_NAMES="
   PYN_ACCOUNT_DELETION_WINDOW_DAYS
   PYN_ADDR
   PYN_ALLOWED_ORIGINS
+  PYN_ALLOW_PLAINTEXT
   PYN_API_URL
   PYN_BACKUP_S3_ALLOW_PLAINTEXT
   PYN_BACKUP_S3_ALLOW_TLS12
@@ -158,6 +159,7 @@ KNOWN_NAMES="
   PYN_SHUTDOWN_GRACE_SECS
   PYN_NETWORK_PREFIX
   PYN_SITE
+  PYN_SMTP_ALLOW_PLAINTEXT
   PYN_SMTP_ALLOW_TLS12
   PYN_SMTP_FROM
   PYN_SMTP_HOST
@@ -325,6 +327,24 @@ check_object_store_tls() {
       problem "${prefix}_ENDPOINT is http:// to another machine: use https://, or set ${prefix}_ALLOW_PLAINTEXT=true (docs/configuration.md#s3-compatible-object-store)"
     fi
   done
+  return 0
+}
+
+# Releases after 0.4.0 refuse SMTP without TLS to another machine without the opt-out
+check_smtp_tls() {
+  local ver host
+  ver=$(get_env "$env" PYN_SERVER_VERSION)
+  ver=${ver#v}
+  ver_lt 0.4.0 "${ver%%-*}" || return 0
+  [ "$(get_env "$env" PYN_MAILER)" = smtp ] && [ "$(get_env "$env" PYN_SMTP_TLS)" = none ] || return 0
+  host=$(get_env "$env" PYN_SMTP_HOST)
+  case $host in "" | [Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt] | "::1" | "[::1]") return 0 ;; esac
+  [[ $host =~ ^127(\.[0-9]{1,3}){3}$ ]] && return 0
+  if [ "$(get_env "$env" PYN_SMTP_ALLOW_PLAINTEXT)" = true ]; then
+    warn "PYN_SMTP_TLS=none to another machine, so mail and credentials cross the network unencrypted"
+  else
+    problem "PYN_SMTP_TLS=none to another machine: use starttls or tls, or set PYN_SMTP_ALLOW_PLAINTEXT=true (docs/configuration.md)"
+  fi
   return 0
 }
 
@@ -565,6 +585,7 @@ main() {
     check_proxies
     check_database_tls
     [ "$shape" = web ] || check_object_store_tls
+    [ "$shape" = web ] || check_smtp_tls
     check_unknown
     check_ports
     check_server

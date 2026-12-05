@@ -547,6 +547,7 @@ expect "CLI install as root succeeds" ok_rc
 expect "CLI goes to /usr/local/bin for root" test -x "$c/root/usr/local/bin/pyn"
 expect "CLI checksum verified" has "$c/err" "checksum verified"
 expect "CLI prints the config step" has "$c/out" "pyn config set --global server http://pyn.example.com:7878"
+expect "CLI names the plain HTTP opt-out" has "$c/out" "pyn config set --global allow_plaintext true"
 expect "CLI prints the login step" has "$c/out" "pyn login"
 case_start c2; extra_env=(FAKE_UID=1000 FAKE_UNAME_S=Darwin FAKE_UNAME_M=arm64)
 run_install --yes --shape cli

@@ -1282,6 +1282,9 @@ cli_flow() {
   ok "installed $dest/pyn ($tag)"
   case ":$PATH:" in *":$dest:"*) ;; *) say "add $dest to your PATH" ;; esac
   say "next: pyn config set --global server ${api_url:-<server-url>}"
+  if [[ ${api_url:-} == http://* ]] && ! is_local_url "$api_url"; then
+    say "      pyn config set --global allow_plaintext true   (no TLS: only on a network you trust)"
+  fi
   say "      pyn login <username>"
 }
 

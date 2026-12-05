@@ -223,7 +223,8 @@ curl -fsSL https://raw.githubusercontent.com/avalon-initiative/pyn/$TAG/deploy/.
 server's own address, for example `http://192.168.1.20:7878` (the API listens on port 7878; set `PYN_SERVER_PUBLISH=0.0.0.0:7878`
 to reach it from other computers). Setup (step 5) then happens with the `pyn` command instead of the browser, and step 7
 points `pyn` at this address:
-`PYN_SETUP_TOKEN="<token>" pyn --server http://192.168.1.20:7878 setup admin --public-url http://192.168.1.20:7878`.
+`PYN_ALLOW_PLAINTEXT=true PYN_SETUP_TOKEN="<token>" pyn --server http://192.168.1.20:7878 setup admin --public-url http://192.168.1.20:7878`
+(`PYN_ALLOW_PLAINTEXT` because that address has no TLS).
 A web app can be added later: run the web-only file elsewhere (next paragraph).
 
 **Web app only.** Fill in `PYN_WEB_VERSION` and `PYN_API_URL`, the address of the server this web app talks to (for example
@@ -289,13 +290,14 @@ Point the command at the server once, then sign in. The web app's address works:
 
 ```bash
 pyn config set --global server http://192.168.1.20:8080     # your PYN_PUBLIC_URL
+pyn config set --global allow_plaintext true                 # only without TLS
 pyn login <your user name>
 ```
 
-An `http://` address for a host other than this computer sends passwords and tokens in clear text, so `pyn login` and
-`pyn config set server` print a warning about it. It is shown once for each address (and again at the next login),
-never for `localhost`, `127.*` or `[::1]`, and later commands stay quiet. Put TLS in front of the server before
-using it beyond a trusted network (see [HTTPS](deployment/https.md#https)). The address is
+An `http://` address for a host other than this computer sends passwords and tokens in clear text, so `pyn` refuses it.
+Put TLS in front of the server (see [HTTPS](deployment/https.md#https)), or, on a network you trust, run
+`pyn config set --global allow_plaintext true` first ([plain HTTP](configuration.md#plain-http-from-the-cli)); `pyn` then
+warns once for each address (and again at the next login). `localhost`, `127.*` and `[::1]` need neither. The address is
 stored in its normal form (`http:192.168.1.20:8080` becomes `http://192.168.1.20:8080`) and one that is not an
 `http://` or `https://` address is refused.
 

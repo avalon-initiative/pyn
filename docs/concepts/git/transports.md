@@ -33,7 +33,7 @@ git 2.55 and 2.56 without branching on the version. The comparators are in `crat
 
 | Form | Transport |
 | --- | --- |
-| `https://host/path`, `http://host/path` | Smart HTTP |
+| `https://host/path`, `http://host/path` | Smart HTTP; `http://` to another machine needs an [opt-out](../../configuration.md#plain-http-from-the-cli) |
 | `ssh://[user@]host[:port]/path`, `git+ssh://...`, `ssh+git://...` | System `ssh` |
 | `[user@]host:path` (scp-like; `[::1]:path` for IPv6) | System `ssh` |
 | `/path`, `./path`, `file:///path` | Served in process, see [Local paths and `file://` URLs](#local-paths-and-file-urls) |

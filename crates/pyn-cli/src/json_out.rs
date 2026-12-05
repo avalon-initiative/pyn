@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::client::ApiError;
 use crate::lock_view::LockView;
+use crate::plaintext::{self, Refused};
 
 /// Bumped only for a change that breaks an existing field.
 pub const VERSION: u32 = 1;
@@ -55,6 +56,9 @@ pub fn print_as<T: Serialize>(key: &str, value: &T) {
 pub fn error_doc(e: &anyhow::Error, message: &str) -> Value {
     let mut err = match e.downcast_ref::<ApiError>() {
         Some(a) => json!({ "code": a.code, "status": a.status, "message": a.message }),
+        None if e.downcast_ref::<Refused>().is_some() => {
+            json!({ "code": plaintext::CODE, "message": message })
+        }
         None => json!({ "code": "error", "message": message }),
     };
     if let (Some(held), Some(fields)) = (e.downcast_ref::<HeldBy>(), err.as_object_mut()) {

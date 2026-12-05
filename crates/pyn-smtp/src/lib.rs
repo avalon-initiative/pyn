@@ -22,7 +22,7 @@ pub enum SmtpTls {
     StartTls,
     /// TLS from the first byte (usually port 465).
     Tls,
-    /// No encryption; only for a trusted local relay.
+    /// No encryption; the server allows another machine only with an opt-out.
     None,
 }
 

@@ -262,6 +262,7 @@ fn create_on_server(
         editor: None,
         email: None,
         upload_part_size: None,
+        allow_plaintext: None,
     }
     .save(&ws.config_path())
 }
