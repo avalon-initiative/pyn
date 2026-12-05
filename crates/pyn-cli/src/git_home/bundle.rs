@@ -343,14 +343,14 @@ fn subject(git: &GitHome, id: &ObjectId) -> String {
 fn create(git: &GitHome, version: Option<u8>, file: &str, revisions: &[String]) -> Result<()> {
     let algorithm = git.algorithm();
     let version = match (version, algorithm) {
-        (Some(v @ (2 | 3)), Algorithm::Sha1) | (Some(v @ 3), _) => v,
-        (Some(2), _) => bail!(
+        (Some(v @ (2 | 3)), Algorithm::Sha1) | (Some(v @ 3), Algorithm::Sha256) => v,
+        (Some(2), Algorithm::Sha256) => bail!(
             "cannot write bundle version 2 with algorithm {}",
             algorithm.name()
         ),
         (Some(v), _) => bail!("unsupported bundle version {v}"),
         (None, Algorithm::Sha1) => 2,
-        (None, _) => 3,
+        (None, Algorithm::Sha256) => 3,
     };
     let sel = select(git, revisions)?;
     let db = git.repo.objects();

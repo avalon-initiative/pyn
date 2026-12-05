@@ -28,7 +28,7 @@ pub enum Verification {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnverifiedReason {
-    /// Not an SSH signature (OpenPGP, X.509), or not under the repository's signature header.
+    /// Not an SSH signature (OpenPGP, X.509), an unknown algorithm or version, or the wrong signature header.
     UnsupportedFormat,
     /// Malformed, outside the `git` namespace, or not a signature of this commit's bytes.
     BadSignature,
@@ -63,14 +63,32 @@ pub fn check_signature(commit: &Commit) -> SignatureCheck {
     if !armored.trim_ascii_start().starts_with(SSH_ARMOR.as_bytes()) {
         return failed(UnverifiedReason::UnsupportedFormat, None);
     }
-    let Ok(sig) = SshSig::from_pem(&armored) else {
-        return failed(UnverifiedReason::BadSignature, None);
+    let sig = match SshSig::from_pem(&armored) {
+        Ok(sig) => sig,
+        Err(e) => return failed(reason_for(&e), None),
     };
     let key = PublicKey::new(sig.public_key().clone(), "");
     let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
     match key.verify(GIT_NAMESPACE, &payload, &sig) {
         Ok(()) => SignatureCheck::Good { fingerprint },
-        Err(_) => failed(UnverifiedReason::BadSignature, Some(fingerprint)),
+        Err(e) => failed(reason_for(&e), Some(fingerprint)),
+    }
+}
+
+fn reason_for(error: &ssh_key::Error) -> UnverifiedReason {
+    use ssh_key::Error;
+    let unsupported = match error {
+        Error::AlgorithmUnknown | Error::AlgorithmUnsupported { .. } | Error::Version { .. } => {
+            true
+        }
+        // The label error's type is not re-exported, so only its text identifies an unknown name.
+        Error::Encoding(e) => e.to_string().starts_with("invalid label"),
+        _ => false,
+    };
+    if unsupported {
+        UnverifiedReason::UnsupportedFormat
+    } else {
+        UnverifiedReason::BadSignature
     }
 }
 
@@ -78,6 +96,6 @@ pub fn check_signature(commit: &Commit) -> SignatureCheck {
 pub fn signature_header(algorithm: Algorithm) -> &'static str {
     match algorithm {
         Algorithm::Sha1 => "gpgsig",
-        _ => "gpgsig-sha256",
+        Algorithm::Sha256 => "gpgsig-sha256",
     }
 }

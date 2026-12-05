@@ -1141,7 +1141,9 @@ pub mod invite {
 
 /// Rules for new accounts and password hashing.
 pub mod account {
-    use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
+    use argon2::{
+        Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, Version,
+    };
 
     use super::*;
 
@@ -1281,6 +1283,37 @@ pub mod account {
             .hash_password(password.as_bytes())
             .map(|h| h.to_string())
             .map_err(|e| PynError::Storage(format!("could not hash the password: {e}")))
+    }
+
+    /// What a stored hash was made with; `None` when it cannot be checked at all.
+    fn stored_hash(hash: &str) -> Option<(Algorithm, Version, Params, usize)> {
+        let parsed = hash.parse::<PasswordHash>().ok()?;
+        parsed.salt.as_ref()?;
+        let length = parsed.hash.as_ref()?.len();
+        let algorithm = Algorithm::try_from(parsed.algorithm.as_str()).ok()?;
+        let version = match parsed.version {
+            Some(v) => Version::try_from(v).ok()?,
+            None => Version::V0x10,
+        };
+        let params = Params::try_from(&parsed).ok()?;
+        Some((algorithm, version, params, length))
+    }
+
+    /// False for a stored hash no password could ever match.
+    pub fn is_readable_hash(hash: &str) -> bool {
+        stored_hash(hash).is_some()
+    }
+
+    /// True for a readable hash made with other settings than `hash_password` uses now.
+    pub fn needs_rehash(hash: &str) -> bool {
+        stored_hash(hash).is_some_and(|(algorithm, version, params, length)| {
+            let now = Params::default();
+            algorithm != Algorithm::default()
+                || version != Version::default()
+                || (params.m_cost(), params.t_cost(), params.p_cost())
+                    != (now.m_cost(), now.t_cost(), now.p_cost())
+                || length != Params::DEFAULT_OUTPUT_LEN
+        })
     }
 
     pub fn verify_password(password: &str, hash: &str) -> bool {

@@ -103,11 +103,11 @@ pub(super) fn split_tag(raw: &[u8]) -> Option<Signed> {
     None
 }
 
-fn format_of(sig: &[u8]) -> Format {
+fn format_of(sig: &[u8]) -> Option<Format> {
     MARKERS
         .iter()
         .find(|(m, _)| sig.starts_with(m))
-        .map_or(Format::OpenPgp, |(_, f)| *f)
+        .map(|(_, f)| *f)
 }
 
 /// Runs `cmd` with `input` on standard input.
@@ -157,8 +157,11 @@ pub(super) fn check(git: &GitHome, signed: &Signed) -> Result<Checked> {
     let sig_file = dir.path().join("sig");
     std::fs::write(&sig_file, &signed.sig)?;
     match format_of(&signed.sig) {
-        Format::Ssh => check_ssh(git, signed, &sig_file),
-        format => check_gpg(git, format, signed, &sig_file, min),
+        Some(Format::Ssh) => check_ssh(git, signed, &sig_file),
+        Some(format @ (Format::OpenPgp | Format::X509)) => {
+            check_gpg(git, format, signed, &sig_file, min)
+        }
+        None => bail!("unsupported signature format"),
     }
 }
 

@@ -359,7 +359,7 @@ impl Pack {
     fn hash_code(&self) -> [u8; 4] {
         match self.algorithm {
             Algorithm::Sha1 => 1u32,
-            _ => 2u32,
+            Algorithm::Sha256 => 2u32,
         }
         .to_be_bytes()
     }
