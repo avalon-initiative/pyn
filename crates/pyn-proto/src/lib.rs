@@ -3371,7 +3371,7 @@ pub struct OwnerUsage {
     pub repositories: Vec<RepoUsage>,
 }
 
-/// One break found by verification: `hash_mismatch` (a record's fields do not give its hash), `version_mismatch` (a revision's `hash_version` disagrees with its stored fields), `broken_link` (it does
+/// One break found by verification: `hash_mismatch` (a record's fields do not give its hash), `version_mismatch` (a revision's or audit event's `hash_version` disagrees with its stored fields or is unknown), `broken_link` (it does
 /// not follow the record before it) `base_mismatch` (a revision's base is not an older revision of its path) or `pointer_mismatch` (a commit's pointer cache differs from the revisions it made and adopted). Revision breaks carry `path` and `revision`; audit breaks carry `event`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct VerifyProblem {

@@ -462,6 +462,8 @@ pub struct AuditEvent {
     /// Hash of the preceding event in the same log; `None` for the first.
     pub previous: Option<String>,
     pub hash: String,
+    /// The encoding `hash` uses; `None` for an event stored by a release that recorded none.
+    pub hash_version: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

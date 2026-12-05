@@ -3,14 +3,14 @@ use std::str::FromStr;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use pyn_core::{
-    AuditAction, AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent, RepoPath, Result,
-    UserId,
+    AuditAction, AuditEvent, AuditQuery, AuditScope, AuditStore, NewAuditEvent, PynError, RepoPath,
+    Result, UserId,
 };
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
 use crate::num::row_limit;
-use crate::{PgMetadataStore, db};
+use crate::{PgMetadataStore, db, stored};
 
 #[async_trait]
 impl AuditStore for PgMetadataStore {
@@ -40,8 +40,8 @@ impl AuditStore for PgMetadataStore {
         .flatten();
         let hash = event.hash(scope, previous.as_deref());
         sqlx::query(
-            "INSERT INTO audit_events (repo, at, actor, action, path, detail, hash, previous_hash, acting_admin, time_names, time_values)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+            "INSERT INTO audit_events (repo, at, actor, action, path, detail, hash, previous_hash, acting_admin, time_names, time_values, hash_version)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
         )
         .bind(scope.key())
         .bind(event.at)
@@ -54,6 +54,7 @@ impl AuditStore for PgMetadataStore {
         .bind(event.acting_admin.as_ref().map(UserId::as_str))
         .bind(event.times.keys().cloned().collect::<Vec<_>>())
         .bind(event.times.values().copied().collect::<Vec<_>>())
+        .bind(i32::try_from(event.hash_version()).map_err(|e| PynError::Storage(e.to_string()))?)
         .execute(&mut *tx)
         .await
         .map_err(db)?;
@@ -63,7 +64,7 @@ impl AuditStore for PgMetadataStore {
 
     async fn list(&self, scope: &AuditScope, query: &AuditQuery) -> Result<Vec<AuditEvent>> {
         let rows = sqlx::query(
-            "SELECT id, at, actor, acting_admin, action, path, detail, time_names, time_values, hash, previous_hash FROM audit_events
+            "SELECT id, at, actor, acting_admin, action, path, detail, time_names, time_values, hash, previous_hash, hash_version FROM audit_events
              WHERE repo = $1
                AND ($2::text IS NULL OR path = $2)
                AND ($3::text IS NULL OR actor = $3)
@@ -94,7 +95,7 @@ impl AuditStore for PgMetadataStore {
             return Ok(Vec::new());
         }
         let rows = sqlx::query(
-            "SELECT id, repo, at, actor, acting_admin, action, path, detail, time_names, time_values, hash, previous_hash
+            "SELECT id, repo, at, actor, acting_admin, action, path, detail, time_names, time_values, hash, previous_hash, hash_version
              FROM audit_events
              WHERE repo = ANY($1)
                AND ($2::text IS NULL OR path = $2)
@@ -139,5 +140,9 @@ fn event(r: &PgRow) -> Result<AuditEvent> {
             .collect(),
         hash: r.get::<Option<String>, _>("hash").unwrap_or_default(),
         previous: r.get("previous_hash"),
+        hash_version: r
+            .get::<Option<i32>, _>("hash_version")
+            .map(|v| stored(v, "hash_version"))
+            .transpose()?,
     })
 }

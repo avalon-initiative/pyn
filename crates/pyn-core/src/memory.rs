@@ -5809,6 +5809,7 @@ impl AuditStore for MemoryAuditStore {
             .find(|(k, _)| *k == key)
             .map(|(_, e)| e.hash.clone());
         let hash = event.hash(scope, previous.as_deref());
+        let hash_version = Some(event.hash_version());
         events.push((
             key,
             AuditEvent {
@@ -5822,6 +5823,7 @@ impl AuditStore for MemoryAuditStore {
                 times: event.times,
                 previous,
                 hash,
+                hash_version,
             },
         ));
         Ok(())

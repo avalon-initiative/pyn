@@ -11,6 +11,10 @@ pub const REVISION_V1: u32 = 1;
 pub const REVISION_V2: u32 = 2;
 /// A revision that deletes its path: the v2 fields under its own tag.
 pub const REVISION_V3: u32 = 3;
+/// The `hash_version` an audit event stores for each audit encoding.
+pub const AUDIT_V1: u32 = 1;
+pub const AUDIT_V2: u32 = 2;
+pub const AUDIT_V3: u32 = 3;
 pub const AUDIT_TAG: &str = "pyn-audit-v1";
 /// An event recorded by an administrator acting as `actor` in an access session: the v1 fields plus `acting_admin`.
 pub const AUDIT_V2_TAG: &str = "pyn-audit-v2";
@@ -152,11 +156,22 @@ fn v2_fields(mut e: Encoder, f: &RevisionV2Fields<'_>) -> String {
     e.finish()
 }
 
-pub fn audit_hash(f: &AuditFields<'_>) -> String {
-    let tag = match (f.times.is_empty(), f.acting_admin) {
-        (false, _) => AUDIT_V3_TAG,
-        (true, Some(_)) => AUDIT_V2_TAG,
-        (true, None) => AUDIT_TAG,
+/// The v1 to v3 encoding the fields call for. Frozen: it also reads events stored without a version.
+pub fn audit_version(f: &AuditFields<'_>) -> u32 {
+    match (f.times.is_empty(), f.acting_admin) {
+        (false, _) => AUDIT_V3,
+        (true, Some(_)) => AUDIT_V2,
+        (true, None) => AUDIT_V1,
+    }
+}
+
+/// The hash by encoding `version`; `None` when the version is unknown or disagrees with the fields.
+pub fn audit_hash(version: u32, f: &AuditFields<'_>) -> Option<String> {
+    let tag = match (version, f.times.is_empty(), f.acting_admin) {
+        (AUDIT_V1, true, None) => AUDIT_TAG,
+        (AUDIT_V2, true, Some(_)) => AUDIT_V2_TAG,
+        (AUDIT_V3, false, _) => AUDIT_V3_TAG,
+        _ => return None,
     };
     let mut e = Encoder::new(tag);
     e.str(f.scope);
@@ -170,7 +185,7 @@ pub fn audit_hash(f: &AuditFields<'_>) -> String {
         if let Some(admin) = f.acting_admin {
             e.str(admin);
         }
-        return e.finish();
+        return Some(e.finish());
     }
     e.opt_str(f.acting_admin);
     e.0.update((f.times.len() as u64).to_be_bytes());
@@ -178,12 +193,16 @@ pub fn audit_hash(f: &AuditFields<'_>) -> String {
         e.str(name);
         e.i64(*micros);
     }
-    e.finish()
+    Some(e.finish())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn hashed(f: &AuditFields<'_>) -> String {
+        audit_hash(audit_version(f), f).unwrap()
+    }
 
     fn first() -> RevisionFields<'static> {
         RevisionFields {
@@ -327,8 +346,37 @@ mod tests {
     }
 
     #[test]
+    fn an_audit_version_that_is_unknown_or_disagrees_with_the_fields_has_no_hash() {
+        let plain = AuditFields {
+            scope: "alice/game",
+            previous: None,
+            created_micros: 0,
+            actor: "alice",
+            action: "checkout",
+            path: None,
+            detail: "",
+            acting_admin: None,
+            times: &[],
+        };
+        let acted = AuditFields {
+            acting_admin: Some("bob"),
+            ..plain
+        };
+        let timed = AuditFields {
+            times: &[("expires_at", 1)],
+            ..acted
+        };
+        for (fields, own) in [(plain, AUDIT_V1), (acted, AUDIT_V2), (timed, AUDIT_V3)] {
+            assert_eq!(audit_version(&fields), own);
+            for version in [0, AUDIT_V1, AUDIT_V2, AUDIT_V3, 4] {
+                assert_eq!(audit_hash(version, &fields).is_some(), version == own);
+            }
+        }
+    }
+
+    #[test]
     fn audit_vectors_are_frozen() {
-        let a = audit_hash(&AuditFields {
+        let a = hashed(&AuditFields {
             scope: "alice/game",
             previous: None,
             created_micros: 1_700_000_000_123_456,
@@ -340,7 +388,7 @@ mod tests {
             times: &[],
         });
         assert_eq!(a, VECTOR_AUDIT_1);
-        let b = audit_hash(&AuditFields {
+        let b = hashed(&AuditFields {
             scope: "alice/game",
             previous: Some(&a),
             created_micros: 1_700_000_001_000_000,
@@ -367,21 +415,21 @@ mod tests {
             acting_admin: None,
             times: &[],
         };
-        assert_eq!(audit_hash(&plain), VECTOR_AUDIT_1);
-        let acted = audit_hash(&AuditFields {
+        assert_eq!(hashed(&plain), VECTOR_AUDIT_1);
+        let acted = hashed(&AuditFields {
             acting_admin: Some("bob"),
             ..plain
         });
         assert_ne!(acted, VECTOR_AUDIT_1);
         assert_ne!(
             acted,
-            audit_hash(&AuditFields {
+            hashed(&AuditFields {
                 acting_admin: Some("carol"),
                 ..plain
             })
         );
         assert_ne!(
-            audit_hash(&AuditFields {
+            hashed(&AuditFields {
                 acting_admin: Some(""),
                 ..plain
             }),
@@ -402,7 +450,7 @@ mod tests {
             acting_admin: None,
             times: &[],
         };
-        let timed = audit_hash(&AuditFields {
+        let timed = hashed(&AuditFields {
             times: &[("expires_at", 1_700_028_800_123_456)],
             ..plain
         });
@@ -428,18 +476,18 @@ mod tests {
             },
         ];
         for v in variants {
-            assert_ne!(audit_hash(&v), timed);
+            assert_ne!(hashed(&v), timed);
         }
         let acted = AuditFields {
             acting_admin: Some("bob"),
             ..plain
         };
         assert_ne!(
-            audit_hash(&AuditFields {
+            hashed(&AuditFields {
                 times: &[("expires_at", 0)],
                 ..acted
             }),
-            audit_hash(&acted)
+            hashed(&acted)
         );
     }
 
