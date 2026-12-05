@@ -296,6 +296,21 @@ impl AccessService {
         }
     }
 
+    /// One step of checking the organization log's hashes and links. Owners only.
+    pub async fn verify_org_audit(
+        &self,
+        actor: &Identity,
+        name: &UserId,
+        cursor: Option<&str>,
+        budget: usize,
+    ) -> Result<VerifyReport> {
+        actor.require_org_grant(name, ORG_AUDIT_READ)?;
+        self.org(name).await?;
+        self.require_org_owner(name, &actor.user).await?;
+        self.verify_log(&AuditScope::Org(name.clone()), cursor, budget)
+            .await
+    }
+
     /// The organization's members with their role. Any member may list them.
     pub async fn org_members(
         &self,

@@ -767,3 +767,25 @@ async fn team_changes_are_in_the_organization_log_and_grants_in_the_repository_l
         "deleting the team revokes its grant in the repository log"
     );
 }
+
+#[tokio::test]
+async fn organization_and_server_logs_are_verified_by_those_who_may_read_them() {
+    let o = acme().await;
+    let (app, alice, bob) = (&o.app, &o.alice, &o.bob);
+    for (who, url) in [
+        (alice.as_str(), "/v1/orgs/acme/audit/verify"),
+        ("root", "/v1/admin/audit/verify"),
+    ] {
+        let r = call(app, who, "GET", url, None).await;
+        assert_eq!(r.status, StatusCode::OK, "{url}");
+        let report: pyn_proto::VerifyReport = serde_json::from_slice(&r.body).unwrap();
+        assert!(report.problems.is_empty(), "{url}: {report:?}");
+        assert_eq!(report.next_cursor, None);
+        assert!(report.audit_events.is_some(), "{url}");
+
+        let r = call(app, who, "GET", &format!("{url}?cursor=t:0"), None).await;
+        assert_eq!(code(&r), (400, "invalid_request".into()), "{url}");
+        let r = call(app, bob, "GET", url, None).await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{url}");
+    }
+}

@@ -35,8 +35,10 @@ chained the same way. Altering or removing something in the past breaks the chai
 
   It exits 1 and prints a line per break. The repository's audit log is included when you have `view_audit` and name no
   path; without it only the files and commits are checked.
-- `pyn verify` covers repositories only; there is no command that walks the organization, server or account security chain.
+- `pyn verify` covers repositories only. The organization and server chains are checked through the API:
+  `GET /v1/orgs/{org}/audit/verify` (as for reading that log) and `GET /v1/admin/audit/verify` (server administrators).
+  Add `paged=true` for a long log and follow `next_cursor`. Nothing walks the account security chain.
 
-A chain proves that what is there is consistent, not that nothing was cut off the end. To detect that, keep a copy of a
-recent head hash somewhere else, and keep [backups](../deployment/backups.md). The encoding and every check are in
+A chain proves that what is there is consistent, not that nothing was cut off the end, and someone who can write to the
+database can recompute it. To detect either, keep a copy of a recent head hash somewhere else, and keep [backups](../deployment/backups.md). The encoding and every check are in
 [tamper-evident history](../concepts/integrity.md).

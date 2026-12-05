@@ -262,6 +262,7 @@ struct RepoAddress {
         admin_api::set_access_mode,
         admin_api::revoke_admin,
         admin_api::audit,
+        admin_api::verify_audit,
         admin_api::create_org,
         admin_api::delete_org,
         admin_api::create_service_credential,
@@ -311,6 +312,7 @@ struct RepoAddress {
         org_api::get_org,
         org_api::delete_org,
         org_api::org_audit,
+        org_api::verify_org_audit,
         org_api::my_orgs,
         org_api::list_members,
         org_api::add_member,
@@ -1946,9 +1948,17 @@ async fn verify(
             VERIFY_BUDGET,
         )
         .await?;
-    if report.next.is_some() && q.paged != Some(true) {
+    verify_response(report, q.paged)
+}
+
+/// The wire form of a step; a partial one is refused unless the client asked for steps.
+pub(crate) fn verify_response(
+    report: pyn_core::VerifyReport,
+    paged: Option<bool>,
+) -> ApiResult<Json<api::VerifyReport>> {
+    if report.next.is_some() && paged != Some(true) {
         return Err(PynError::InvalidRequest(
-            "checking this repository takes more than one request; ask for it in steps with paged=true".into(),
+            "this check takes more than one request; ask for it in steps with paged=true".into(),
         )
         .into());
     }

@@ -145,7 +145,8 @@ file mode) and its author, committer and message. Revisions made before v2 are n
 only by the commit record that lists them; the migrated commits themselves are covered from the moment they were created.
 
 A hash chain shows that what is there is consistent, not that nothing was cut off the end: removing the newest revisions or
-events leaves a valid chain. A client that remembers a head hash can detect that; a signed commit proves authorship (see [signing](git/tags-and-signing.md#signing)).
+events leaves a valid chain. The same holds for someone with write access to the database who edits a record and
+recomputes every hash after it: the hashes are not keyed or signed. A client that remembers a head hash can detect that; a signed commit proves authorship (see [signing](git/tags-and-signing.md#signing)).
 
 ## Where hashes are checked
 
@@ -162,7 +163,11 @@ events leaves a valid chain. A client that remembers a head hash can detect that
   stored beside the revision and is not covered by the hash, so existing hashes stay valid. A commit whose pointer cache lacks a
   revision it made, repeats a path, or holds a revision that is neither its own nor, for a merge, a newer one from the other
   parents' history, is `pointer_mismatch`, reported with the `commit` id.
-- Audit events are checked when they are read, and the whole chain when verified.
+- Audit events are checked against their own hash when they are read, and the whole chain when verified.
+- `GET /v1/orgs/{org}/audit/verify` (organization owners) and `GET /v1/admin/audit/verify` (server administrators) check an
+  organization's log and the server log, hashes and links, and report breaks by `event` id in the same report shape as a
+  repository, with `paths`, `revisions` and `commits` at 0. `paged`, `cursor` and `next_cursor` work as under **Steps**.
+  No route verifies an account security log or the owner log of a personal account.
 - `GET /v1/repos/{owner}/{name}/verify?path=` (the form without `path` needs a signed-in caller) checks a path, or every path and the repository's audit log, and reports every
   break instead of stopping at the first. It needs `read`; the audit log is checked only for callers with `view_audit`.
 - **Steps.** One request examines at most 20,000 records (revisions, commits, audit events, and the files of a branch head whose tree

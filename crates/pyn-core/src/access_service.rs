@@ -37,6 +37,7 @@ use crate::deletion::{QueuedRemoval, Removal};
 use crate::device_proof;
 use crate::email::{EmailMessage, EmailSender, MailerKind, NullEmailSender, welcome_message};
 use crate::error::{PynError, Result};
+use crate::integrity::VerifyReport;
 use crate::limit_events::{DomainEvent, LimitsEvent};
 use crate::limits::{GroupCap, Limits, LimitsChange, StorageCaps};
 use crate::memory::{MemoryRateLimitStore, MemoryWebhookStore};
@@ -56,6 +57,7 @@ use crate::repo_policy::{
     CreationEffect, CreationRule, CreationScope, CreationSubject, MemberCreation, RepoPolicy,
 };
 use crate::resource_owner::{ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove};
+use crate::service::verify_log_step;
 use crate::source_range;
 use crate::store::MetadataStore;
 use crate::sync::Locked;
@@ -4438,6 +4440,32 @@ impl AccessService {
                 store.list(&AuditScope::Server, query).await?,
             ),
             None => Ok(Vec::new()),
+        }
+    }
+
+    /// One step of checking the server log's hashes and links. Server administrators only.
+    pub async fn verify_server_audit(
+        &self,
+        actor: &Identity,
+        cursor: Option<&str>,
+        budget: usize,
+    ) -> Result<VerifyReport> {
+        self.require_server_admin(actor).await?;
+        self.verify_log(&AuditScope::Server, cursor, budget).await
+    }
+
+    async fn verify_log(
+        &self,
+        scope: &AuditScope,
+        cursor: Option<&str>,
+        budget: usize,
+    ) -> Result<VerifyReport> {
+        match &self.audit {
+            Some(store) => verify_log_step(&**store, scope, cursor, budget).await,
+            None => Ok(VerifyReport {
+                audit_events: Some(0),
+                ..VerifyReport::default()
+            }),
         }
     }
 

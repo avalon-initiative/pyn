@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use pyn_object::ObjectId;
 
 use super::RepoService;
-use crate::audit::{AuditQuery, AuditScope};
+use crate::audit::{AuditQuery, AuditScope, AuditStore};
 use crate::commit_record::{TreeChange, tree_of};
 use crate::error::{PynError, Result};
 use crate::integrity::{BreakKind, Problem, VerifyReport, verify_audit_run};
@@ -170,8 +170,8 @@ impl RepoService {
                     self.verify_trees(index, &mut report, &mut budget).await?
                 }
                 Position::Audit(before) if audit => {
-                    self.verify_audit_log(before, &mut report, &mut budget)
-                        .await?
+                    let scope = AuditScope::Repo(self.repo.clone());
+                    walk_log(&*self.audit, &scope, before, &mut report, &mut budget).await?
                 }
                 Position::Audit(_) => None,
             };
@@ -431,51 +431,69 @@ impl RepoService {
         }
         Ok(Some(Position::Audit(None)))
     }
+}
 
-    /// Checks the repository's audit log, newest events first, chunk by chunk with the link to the event before each.
-    async fn verify_audit_log(
-        &self,
-        mut before: Option<i64>,
-        report: &mut VerifyReport,
-        budget: &mut Budget,
-    ) -> Result<Option<Position>> {
-        let scope = AuditScope::Repo(self.repo.clone());
-        let mut checked = report.audit_events.unwrap_or(0);
-        loop {
-            let want = budget.page(COMMIT_PAGE);
-            let mut page = self
-                .audit
-                .list(
-                    &scope,
-                    &AuditQuery {
-                        before,
-                        limit: want + 1,
-                        ..AuditQuery::default()
-                    },
-                )
-                .await?;
-            let more = page.len() > want;
-            let predecessor = if more { page.pop() } else { None };
-            page.reverse();
-            checked += page.len() as u64;
-            budget.spend(page.len());
-            for (id, kind) in verify_audit_run(&scope, &page, predecessor.as_ref()) {
-                report.problems.push(Problem {
-                    kind,
-                    path: None,
-                    revision: None,
-                    event: Some(id),
-                    commit: None,
-                });
-            }
-            report.audit_events = Some(checked);
-            if !more {
-                return Ok(None);
-            }
-            before = page.first().map(|e| e.id);
-            if budget.spent() {
-                return Ok(Some(Position::Audit(before)));
-            }
+/// One verification step of a log that belongs to no repository; `cursor` and `next` work as in `verify_step`.
+pub(crate) async fn verify_log_step(
+    audit: &dyn AuditStore,
+    scope: &AuditScope,
+    cursor: Option<&str>,
+    budget: usize,
+) -> Result<VerifyReport> {
+    let before = match cursor.map(Position::decode).transpose()? {
+        None => None,
+        Some(Position::Audit(before)) => before,
+        Some(_) => {
+            return Err(PynError::InvalidRequest(
+                "the cursor does not belong to an audit log".into(),
+            ));
+        }
+    };
+    let mut report = VerifyReport::default();
+    let mut budget = Budget(budget.max(1));
+    let next = walk_log(audit, scope, before, &mut report, &mut budget).await?;
+    report.next = next.map(|p| p.encode());
+    Ok(report)
+}
+
+/// Checks `scope`'s log below `before`, newest first, chunk by chunk with the link to the event before each.
+async fn walk_log(
+    audit: &dyn AuditStore,
+    scope: &AuditScope,
+    mut before: Option<i64>,
+    report: &mut VerifyReport,
+    budget: &mut Budget,
+) -> Result<Option<Position>> {
+    let mut checked = report.audit_events.unwrap_or(0);
+    loop {
+        let want = budget.page(COMMIT_PAGE);
+        let query = AuditQuery {
+            before,
+            limit: want + 1,
+            ..AuditQuery::default()
+        };
+        let mut page = audit.list(scope, &query).await?;
+        let more = page.len() > want;
+        let predecessor = if more { page.pop() } else { None };
+        page.reverse();
+        checked += page.len() as u64;
+        budget.spend(page.len());
+        for (id, kind) in verify_audit_run(scope, &page, predecessor.as_ref()) {
+            report.problems.push(Problem {
+                kind,
+                path: None,
+                revision: None,
+                event: Some(id),
+                commit: None,
+            });
+        }
+        report.audit_events = Some(checked);
+        if !more {
+            return Ok(None);
+        }
+        before = page.first().map(|e| e.id);
+        if budget.spent() {
+            return Ok(Some(Position::Audit(before)));
         }
     }
 }
