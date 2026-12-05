@@ -245,24 +245,31 @@ pub fn too_many(until: DateTime<Utc>, now: DateTime<Utc>) -> PynError {
     }
 }
 
-/// Recovery codes are ten characters of lowercase base32 (50 bits), shown as `xxxxx-xxxxx`.
+/// 140 bits of lowercase base32, so an unsalted digest cannot be searched offline.
 const CODE_ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+const CODE_LEN: usize = 28;
+const CODE_GROUP: usize = 4;
+/// Codes of this length from earlier releases stay valid until used or replaced.
+const OLD_CODE_LEN: usize = 10;
 
 pub fn generate_recovery_codes() -> Result<Vec<String>> {
     (0..RECOVERY_CODE_COUNT)
         .map(|_| {
-            let mut raw = [0u8; 10];
+            let mut raw = [0u8; CODE_LEN];
             getrandom::fill(&mut raw)
                 .map_err(|e| PynError::Storage(format!("random source: {e}")))?;
-            let text: String = raw
-                .iter()
-                .filter_map(|b| CODE_ALPHABET.get(usize::from(b & 31)))
-                .map(|&c| char::from(c))
-                .collect();
-            let (head, tail) = text
-                .split_at_checked(5)
-                .ok_or_else(|| PynError::Storage("recovery code too short".into()))?;
-            Ok(format!("{head}-{tail}"))
+            let mut code = String::new();
+            for (i, b) in raw.iter().enumerate() {
+                if i > 0 && i % CODE_GROUP == 0 {
+                    code.push('-');
+                }
+                code.extend(
+                    CODE_ALPHABET
+                        .get(usize::from(b & 31))
+                        .map(|&c| char::from(c)),
+                );
+            }
+            Ok(code)
         })
         .collect()
 }
@@ -278,7 +285,7 @@ pub fn normalize_recovery_code(text: &str) -> String {
 /// Whether `text` has the shape of a recovery code rather than an authenticator code.
 pub fn looks_like_recovery_code(text: &str) -> bool {
     let code = normalize_recovery_code(text);
-    code.len() == 10 && code.bytes().all(|b| b.is_ascii_alphanumeric())
+    matches!(code.len(), CODE_LEN | OLD_CODE_LEN) && code.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
 /// The hash a recovery code is stored under.
@@ -407,7 +414,14 @@ mod tests {
         let unique: std::collections::BTreeSet<_> = codes.iter().collect();
         assert_eq!(unique.len(), RECOVERY_CODE_COUNT);
         for code in &codes {
-            assert_eq!(code.len(), 11);
+            let groups: Vec<_> = code.split('-').collect();
+            assert_eq!(groups.len(), 7);
+            assert!(groups.iter().all(|g| g.len() == 4));
+            assert!(
+                normalize_recovery_code(code)
+                    .bytes()
+                    .all(|b| CODE_ALPHABET.contains(&b))
+            );
             assert!(looks_like_recovery_code(code));
             assert_eq!(
                 hash_recovery_code(code),
@@ -419,6 +433,16 @@ mod tests {
             );
         }
         assert_ne!(hash_recovery_code(&codes[0]), hash_recovery_code(&codes[1]));
+    }
+
+    #[test]
+    fn a_code_from_an_earlier_release_keeps_its_shape_and_digest() {
+        assert!(looks_like_recovery_code("abcde-23456"));
+        assert_eq!(
+            hash_recovery_code("ABCDE 23456"),
+            hex::encode(Sha256::digest(b"pyn-recovery-code-v1:abcde23456"))
+        );
+        assert!(!looks_like_recovery_code("abcd-efgh-ijkl"));
     }
 
     #[test]
