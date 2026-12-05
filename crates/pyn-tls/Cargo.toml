@@ -1,0 +1,12 @@
+[package]
+name = "pyn-tls"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+rustls = { version = "0.23.48", default-features = false, features = ["std"] }
+
+[lints]
+workspace = true

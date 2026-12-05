@@ -99,6 +99,11 @@ fn smtp_from_env(get: &impl Fn(&str) -> Option<String>) -> Result<SmtpSettings, 
         password,
         from: need("PYN_SMTP_FROM")?,
         tls,
+        allow_tls12: match get("PYN_SMTP_ALLOW_TLS12").as_deref() {
+            None | Some("" | "false") => false,
+            Some("true") => true,
+            Some(_) => return Err("PYN_SMTP_ALLOW_TLS12 must be true or false".into()),
+        },
     })
 }
 

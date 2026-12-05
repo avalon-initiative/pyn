@@ -7,7 +7,7 @@ use pyn_core::{
     AccessService, AccessStore, AdminRecovery, Revoked, SecretKey, SystemClock, account,
     rotate_keys,
 };
-use pyn_postgres::PgMetadataStore;
+use pyn_postgres::{PgMetadataStore, PoolSettings};
 
 use crate::events::WebhookLimitEvents;
 
@@ -143,7 +143,13 @@ const REVIEW_AFTER_RECOVERY: &str = "review the webhooks and service credentials
 
 pub(crate) async fn connect() -> anyhow::Result<Arc<PgMetadataStore>> {
     let url = database_url()?;
-    Ok(Arc::new(PgMetadataStore::connect(&url, false).await?))
+    let pool = PoolSettings {
+        tls: crate::settings::database_tls().map_err(anyhow::Error::msg)?,
+        ..PoolSettings::default()
+    };
+    Ok(Arc::new(
+        PgMetadataStore::connect_with(&url, false, pool).await?,
+    ))
 }
 
 fn host_service(store: Arc<PgMetadataStore>, public_url: String) -> AccessService {

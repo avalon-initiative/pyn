@@ -1,0 +1,259 @@
+//! TLS rules for the database connection: a database on another machine needs TLS, and TLS 1.3 unless allowed.
+//!
+//! sqlx cannot set a minimum protocol version, so a handshake of our own checks the database before sqlx connects.
+
+use std::net::IpAddr;
+use std::str::FromStr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use pyn_core::{PynError, Result};
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::crypto::{CryptoProvider, aws_lc_rs};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
+use sqlx::postgres::{PgConnectOptions, PgSslMode};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio_rustls::TlsConnector;
+
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+const SSL_REQUEST: [u8; 8] = [0, 0, 0, 8, 4, 210, 22, 47];
+
+/// How far the connection to a database on another machine may fall short of TLS 1.3.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DatabaseTls {
+    pub allow_tls12: bool,
+    pub allow_plaintext: bool,
+}
+
+fn storage(message: impl Into<String>) -> PynError {
+    PynError::Storage(message.into())
+}
+
+fn loopback(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.trim_end_matches('.').eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.to_canonical().is_loopback())
+}
+
+/// The `hostaddr` sqlx would connect to instead of the host name.
+fn hostaddr(url: &str) -> Option<String> {
+    url.split_once('?')
+        .and_then(|(_, query)| {
+            query
+                .split('&')
+                .rev()
+                .find_map(|pair| pair.strip_prefix("hostaddr="))
+        })
+        .map(str::to_string)
+        .or_else(|| std::env::var("PGHOSTADDR").ok())
+}
+
+/// A database on another machine, as the address and port to reach it, with the options sqlx would use.
+struct Remote {
+    options: PgConnectOptions,
+    address: String,
+}
+
+/// `None` for a local socket or loopback address, and for a URL sqlx itself will reject.
+fn remote(url: &str) -> Option<Remote> {
+    let options = PgConnectOptions::from_str(url).ok()?;
+    if options.get_socket().is_some() || options.get_host().starts_with('/') {
+        return None;
+    }
+    let address = hostaddr(url).unwrap_or_else(|| {
+        let host = options.get_host();
+        host.trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_string()
+    });
+    (!loopback(&address)).then_some(Remote { options, address })
+}
+
+/// The part of the rules that needs no network: `sslmode=disable` to another machine needs the opt-out.
+pub fn check_url(url: &str, tls: DatabaseTls) -> std::result::Result<(), String> {
+    match remote(url) {
+        Some(r)
+            if !tls.allow_plaintext && matches!(r.options.get_ssl_mode(), PgSslMode::Disable) =>
+        {
+            Err("the database is on another machine and sslmode=disable turns TLS off; remove it, or set PYN_DATABASE_ALLOW_PLAINTEXT=true to connect without TLS".into())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The URL to give sqlx, after checking what the database offers; local databases are returned untouched.
+pub(crate) async fn secured_url(url: &str, tls: DatabaseTls) -> Result<String> {
+    check_url(url, tls).map_err(storage)?;
+    let Some(remote) = remote(url) else {
+        return Ok(url.to_string());
+    };
+    let mode = remote.options.get_ssl_mode();
+    let upgrade = !tls.allow_plaintext && matches!(mode, PgSslMode::Prefer | PgSslMode::Allow);
+    // sqlx treats `allow` as no TLS at all.
+    let no_tls = !upgrade && matches!(mode, PgSslMode::Disable | PgSslMode::Allow);
+    if !no_tls {
+        let required = upgrade || !matches!(mode, PgSslMode::Prefer);
+        check_offer(&remote, tls.allow_tls12, required).await?;
+    }
+    if !upgrade {
+        return Ok(url.to_string());
+    }
+    // The last sslmode in the query wins.
+    let join = if url.contains('?') { '&' } else { '?' };
+    Ok(format!("{url}{join}sslmode=require"))
+}
+
+async fn check_offer(remote: &Remote, allow_tls12: bool, required: bool) -> Result<()> {
+    tokio::time::timeout(PROBE_TIMEOUT, offer(remote, allow_tls12, required))
+        .await
+        .map_err(|_| storage("the database did not answer the TLS check in time"))?
+}
+
+async fn offer(remote: &Remote, allow_tls12: bool, required: bool) -> Result<()> {
+    let unreachable = |e: std::io::Error| storage(format!("cannot reach the database: {e}"));
+    let port = remote.options.get_port();
+    let mut tcp = TcpStream::connect((remote.address.as_str(), port))
+        .await
+        .map_err(unreachable)?;
+    tcp.write_all(&SSL_REQUEST).await.map_err(unreachable)?;
+    let mut answer = [0];
+    tcp.read_exact(&mut answer).await.map_err(unreachable)?;
+    if answer != *b"S" {
+        return if required {
+            Err(storage(
+                "the database offers no TLS; set PYN_DATABASE_ALLOW_PLAINTEXT=true to connect to it without",
+            ))
+        } else {
+            Ok(())
+        };
+    }
+    if allow_tls12 {
+        return Ok(());
+    }
+    let host = remote.options.get_host();
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let name = ServerName::try_from(host.to_string())
+        .map_err(|_| storage("the database host name is not valid"))?;
+    let provider = Arc::new(aws_lc_rs::default_provider());
+    let config = ClientConfig::builder_with_provider(provider.clone())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| storage(format!("TLS setup failed: {e}")))?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(VersionOnly(provider)))
+        .with_no_client_auth();
+    match TlsConnector::from(Arc::new(config))
+        .connect(name, tcp)
+        .await
+    {
+        Ok(mut stream) => {
+            let _ = stream.shutdown().await;
+            Ok(())
+        }
+        Err(e) if pyn_tls::version_refused(&e) => Err(storage(
+            "the database offers no TLS 1.3; set PYN_DATABASE_ALLOW_TLS12=true to allow TLS 1.2",
+        )),
+        Err(e) => Err(storage(format!("the database TLS handshake failed: {e}"))),
+    }
+}
+
+/// Accepts any certificate: this handshake only learns the protocol version and carries no data. sqlx verifies
+/// the certificate of the real connections as `sslmode` says.
+#[derive(Debug)]
+struct VersionOnly(Arc<CryptoProvider>);
+
+impl ServerCertVerifier for VersionOnly {
+    fn verify_server_cert(
+        &self,
+        _: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> std::result::Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        let algorithms = &self.0.signature_verification_algorithms;
+        rustls::crypto::verify_tls12_signature(message, cert, dss, algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        let algorithms = &self.0.signature_verification_algorithms;
+        rustls::crypto::verify_tls13_signature(message, cert, dss, algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sockets_and_loopback_are_local() {
+        for url in [
+            "postgres://u:p@localhost/pyn",
+            "postgres://u:p@LOCALHOST:5433/pyn",
+            "postgres://u:p@127.0.0.1:5432/pyn?sslmode=disable",
+            "postgres://u:p@127.8.9.1/pyn",
+            "postgres://u:p@[::1]:5432/pyn",
+            "postgres:///pyn?host=/var/run/postgresql",
+            "postgres://u@%2Fvar%2Frun%2Fpostgresql/pyn",
+            "postgres://u:p@db.example.com/pyn?hostaddr=127.0.0.1",
+        ] {
+            assert!(remote(url).is_none(), "{url}");
+        }
+    }
+
+    #[test]
+    fn everything_else_is_another_machine() {
+        for url in [
+            "postgres://u:p@db:5432/pyn",
+            "postgres://u:p@10.0.0.5/pyn",
+            "postgres://u:p@[fd00::5]/pyn",
+            "postgres://u:p@localhost/pyn?host=db.example.com",
+            "postgres://u:p@localhost/pyn?hostaddr=10.0.0.5",
+        ] {
+            assert!(remote(url).is_some(), "{url}");
+        }
+    }
+
+    #[test]
+    fn disable_needs_the_opt_out_only_for_another_machine() {
+        let strict = DatabaseTls::default();
+        let url = "postgres://u:hunter2@db/pyn?sslmode=disable";
+        let err = check_url(url, strict).unwrap_err();
+        assert!(err.contains("PYN_DATABASE_ALLOW_PLAINTEXT"), "{err}");
+        assert!(!err.contains("hunter2"));
+        let allowed = DatabaseTls {
+            allow_plaintext: true,
+            ..strict
+        };
+        assert!(check_url(url, allowed).is_ok());
+        assert!(check_url("postgres://u@localhost/pyn?sslmode=disable", strict).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_local_url_is_left_alone() {
+        let url = "postgres://u:p@127.0.0.1:1/pyn";
+        let secured = secured_url(url, DatabaseTls::default()).await.unwrap();
+        assert_eq!(secured, url);
+    }
+}

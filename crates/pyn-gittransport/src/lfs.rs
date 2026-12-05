@@ -20,7 +20,7 @@ use sha2::{Digest as _, Sha256};
 use crate::credential::{Flow, Offer, Prompt};
 use crate::env::Env;
 use crate::error::{Error, Result};
-use crate::http::build_client;
+use crate::http::{build_client, tls_hint};
 use crate::lfs_ssh::{Grant, Renewal, Resolved, lapsing};
 use crate::url::{RemoteUrl, redact_text, rewrite, scoped_values};
 
@@ -313,8 +313,9 @@ impl Client {
                 }
             }
             let resp = req.send().map_err(|e| {
+                let hint = tls_hint(&e, url);
                 lfs(format!(
-                    "{}: {}",
+                    "{}: {}{hint}",
                     RemoteUrl::Http(url.clone()).display(),
                     redact_text(&e.without_url().to_string())
                 ))

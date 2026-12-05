@@ -117,8 +117,12 @@ warns at startup and refuses authenticator-app enrolment and new webhook secrets
 **Outbound.** Where `pyn` or `pyn-server` opens a TLS connection with its own TLS library (rustls with aws-lc-rs), it
 offers the hybrid post-quantum key exchange `X25519MLKEM768` first, then the classical groups `secp384r1`, `x25519` and
 `secp256r1`. A peer without the hybrid group still connects, with a classical exchange that is not post-quantum
-protected. TLS 1.2 is still accepted, and the hybrid group exists only in TLS 1.3, so a TLS 1.2 connection is always
-classical.
+protected.
+
+These connections require TLS 1.3. TLS 1.2 is used only where the operator or user allows it for one third party
+([TLS versions](configuration.md#tls-versions)); the hybrid group exists only in TLS 1.3, so such a connection is always
+classical. For PostgreSQL the version is checked when the server starts, not on every connection
+([database connection](configuration.md#database-connection)).
 
 | Connection | Without TLS |
 | --- | --- |
@@ -130,14 +134,16 @@ classical.
 | Server release check (GitHub) | Never |
 | Server check of the certificate at `PYN_PUBLIC_URL` | Not checked unless the address is `https://` |
 | Server to the SMTP relay, STARTTLS or implicit TLS | TLS mode `none` |
-| Server to PostgreSQL | The default `sslmode=prefer` continues in clear text if the database declines TLS; `disable` never uses it |
+| Server to PostgreSQL | A local socket or loopback as `sslmode` says; another machine only with `PYN_DATABASE_ALLOW_PLAINTEXT` |
 
-For PostgreSQL, `sslmode` values below `verify-ca` encrypt without verifying the database's certificate.
+For PostgreSQL, `sslmode` values below `verify-ca` encrypt without verifying the database's certificate, and `require` is
+what a database on another machine gets when the URL names no stricter mode.
 
 **Not covered by the above:**
 
 - Inbound connections. The server does not terminate TLS: the proxy or balancer in front of it decides the protocol
-  version and key exchange for browsers, `pyn` and other clients ([HTTPS and certificates](deployment/https.md)).
+  version and key exchange for browsers, `pyn` and other clients. The shipped Caddy recipes accept TLS 1.3 only
+  ([TLS 1.3 at the front](deployment/https.md#tls-13-at-the-front)).
 - Git over SSH, which runs the system's `ssh` program with its own settings.
 - Connections made by other software: the web browser, external tools and hooks that a workspace runs, and backup tools.
 - Authentication. Certificates, signatures, SSH keys, passkeys and identity tokens use classical algorithms.

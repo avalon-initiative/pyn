@@ -197,7 +197,7 @@ fn client_config(
         trusted: trusted.clone(),
     };
     let config = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|e| e.to_string())?
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(verifier))
@@ -227,6 +227,9 @@ pub async fn probe(target: &Target, opts: &ProbeOptions) -> Result<Seen, String>
     .await
     .map_err(|_| "TLS handshake timed out (is this a TLS port?)".to_string())?
     .map_err(|e| match e.get_ref() {
+        _ if pyn_tls::version_refused(&e) => {
+            "TLS handshake failed: no TLS 1.3 offered, which pyn clients require".to_string()
+        }
         Some(inner) => format!("TLS handshake failed: {inner}"),
         None => format!("TLS handshake failed: {}", io_kind(&e)),
     })?;

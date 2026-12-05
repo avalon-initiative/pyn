@@ -49,6 +49,7 @@ impl HttpTransport {
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(STALL_TIMEOUT)
             .redirect(redirects())
+            .tls_version_min(reqwest::tls::Version::TLS_1_3)
             .build()
             .context("setting up the HTTP client")?;
         Ok(Self { http, base })
@@ -86,7 +87,15 @@ impl Transport for HttpTransport {
         } else if let Some(body) = call.body {
             req = req.body(body);
         }
-        let resp = req.send()?;
+        let resp = req.send().map_err(|e| {
+            let refused = pyn_tls::version_refused(&e);
+            let e = anyhow::Error::from(e);
+            if refused {
+                e.context("the server offers no TLS 1.3, which pyn requires; the proxy in front of it must enable it")
+            } else {
+                e
+            }
+        })?;
         let status = resp.status().as_u16();
         let headers = resp
             .headers()

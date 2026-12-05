@@ -175,6 +175,23 @@ Migrations run at server start and take a database lock, so an upgrade is a rest
 2. Set `PYN_IMAGE` in `.env` to the new tag, then `docker compose pull server && docker compose up --detach --wait`.
 3. Check `docker compose logs server` for the migration lines and `curl -fsS http://127.0.0.1:7878/healthz`.
 
+### Upgrading to TLS 1.3 by default
+
+Releases after v0.4.0 require TLS 1.3 on the connections they open, and TLS to a database on another machine. Check these
+before upgrading:
+
+- **Database on another machine** (any host name or address but `localhost` and loopback, a container name such as `db`
+  included): without TLS the server refuses to start unless `PYN_DATABASE_ALLOW_PLAINTEXT=true`. The Compose files in
+  `deploy/` set it for their bundled database, so refresh yours (`scripts/install.sh --reuse refresh`) or add the line to
+  `.env`; `scripts/check-env.sh` reports a Compose file that lacks it. A Helm install whose database has no TLS needs
+  `server.env.PYN_DATABASE_ALLOW_PLAINTEXT: "true"`. With TLS but only 1.2, set `PYN_DATABASE_ALLOW_TLS12=true`.
+- **Other services that only speak TLS 1.2**: set `PYN_SMTP_ALLOW_TLS12`, `PYN_S3_ALLOW_TLS12`,
+  `PYN_BACKUP_S3_ALLOW_TLS12`, `PYN_OIDC_ALLOW_TLS12` or `PYN_WEBHOOKS_ALLOW_TLS12`
+  ([configuration](../configuration.md#tls-versions)).
+- **The proxy in front** must offer TLS 1.3, or the new `pyn` command cannot connect
+  ([TLS 1.3 at the front](https.md#tls-13-at-the-front)).
+- **Git remotes** that only speak TLS 1.2 need `git config http.https://<host>/.sslVersion tlsv1.2`.
+
 Migrations only move forward. A release after v0.3.3 starts on a database a newer release has migrated, so going back to
 one is a change of `PYN_IMAGE`, as long as no later release has dropped or renamed something it uses
 ([migrations and rollback](kubernetes.md#migrations-and-rollback); the release notes say when). To go back to v0.3.3 or

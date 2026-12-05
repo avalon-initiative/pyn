@@ -30,6 +30,7 @@ pyn-merge = { version = "0.4.0", path = "../pyn-merge" }
 pyn-object = { version = "0.4.0", path = "../pyn-object" }
 pyn-pack = { version = "0.4.0", path = "../pyn-pack" }
 pyn-proto = { version = "0.4.0", path = "../pyn-proto" }
+pyn-tls = { version = "0.4.0", path = "../pyn-tls" }
 regex = "1.13.1"
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "json", "query", "rustls"] }
 rpassword = "7.5.4"
@@ -40,6 +41,7 @@ tempfile = "3.27.0"
 toml = "1.1.7"
 
 # Turns on ANSI colour in a Windows console; already built for clap.
+
 [target.'cfg(windows)'.dependencies]
 anstyle-query = "1.1.5"
 

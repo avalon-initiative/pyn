@@ -1045,6 +1045,7 @@ expect "the pre-check reports the ports as free" has "$c/out" "ports 80 and 443 
 expect "Caddyfile: the site block" has "$c/pyn/Caddyfile" "Pyn.Example.com {"
 expect "Caddyfile: reverse proxy to the web service" has "$c/pyn/Caddyfile" "reverse_proxy web:8080 {"
 expect "Caddyfile: streaming" has "$c/pyn/Caddyfile" "flush_interval -1"
+expect "Caddyfile: TLS 1.3 is the inbound minimum" has "$c/pyn/Caddyfile" "protocols tls1.3"
 expect "Caddyfile: no compression or timeout overrides" lacks "$c/pyn/Caddyfile" "encode"
 expect "Caddyfile: the site is the default server name" has "$c/pyn/Caddyfile" "default_sni Pyn.Example.com"
 expect "Caddyfile: a public name keeps automatic certificates" lacks "$c/pyn/Caddyfile" "tls internal"

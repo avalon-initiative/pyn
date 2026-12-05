@@ -7,6 +7,8 @@ use pyn_core::{
     RenameOutcome, RepoId, Result, UserId,
 };
 use sqlx::postgres::PgPoolOptions;
+
+use crate::tls::{self, DatabaseTls};
 use sqlx::{PgPool, Row};
 
 use crate::{PgMetadataStore, db};
@@ -38,7 +40,8 @@ async fn require_deletion_records(pool: &PgPool) -> Result<()> {
 
 impl PgMetadataStore {
     /// Connects without applying migrations or backfills, for pruning; refused when the schema predates the records.
-    pub async fn connect_for_pruning(url: &str) -> Result<Self> {
+    pub async fn connect_for_pruning(url: &str, tls: DatabaseTls) -> Result<Self> {
+        let url = &tls::secured_url(url, tls).await?;
         let pool = PgPoolOptions::new()
             .max_connections(1)
             .connect(url)

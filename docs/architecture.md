@@ -37,6 +37,7 @@ git, LFS   ─┘   (axum, translates)   (policy)  ├─ pyn-oidc      (OidcPro
 | `pyn-chunk` | Content-defined chunking, shared by the server and the CLI. |
 | `pyn-diff`, `pyn-merge` | Myers diff and three-way merge. |
 | `pyn-hash` | The frozen revision and audit hash encodings ([integrity](concepts/integrity.md)). |
+| `pyn-tls` | Telling a TLS version refusal apart from other connection errors, so each client can name the way to allow TLS 1.2. |
 | `pyn-object`, `pyn-pack`, `pyn-git` | Git object ids and encodings, packs, and a reader and writer for a `.git` directory. |
 | `pyn-gitattr`, `pyn-gitwork` | `.gitattributes` matching (with the `lockable` lint) and work tree logic: ignore rules, revisions, history, status. |
 | `pyn-gitwire`, `pyn-gittransport` | The git wire protocol client, and the ssh and smart HTTP transports with credentials. Nothing spawns `git`. |

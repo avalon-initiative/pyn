@@ -135,6 +135,14 @@ pub(crate) fn build_client(
     if !verify {
         b = b.danger_accept_invalid_certs(true);
     }
+    let version = env
+        .non_empty("GIT_SSL_VERSION")
+        .or_else(|| scoped_value(config, "http", "sslversion", url));
+    b = b.tls_version_min(if version.is_some_and(|v| v == "tlsv1.2") {
+        reqwest::tls::Version::TLS_1_2
+    } else {
+        reqwest::tls::Version::TLS_1_3
+    });
     let ca = env
         .non_empty("GIT_SSL_CAINFO")
         .or_else(|| scoped_value(config, "http", "sslcainfo", url));
@@ -158,6 +166,18 @@ struct Auth {
     origin: Origin,
 }
 
+/// What to add to an error when the remote offers no allowed TLS version.
+pub(crate) fn tls_hint(e: &reqwest::Error, url: &Url) -> String {
+    if !pyn_tls::version_refused(e) {
+        return String::new();
+    }
+    let host = url.host_str().unwrap_or_default();
+    let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+    format!(
+        "; the remote offers no TLS 1.3: set git config http.https://{host}{port}/.sslVersion tlsv1.2 to allow TLS 1.2"
+    )
+}
+
 fn net_error(e: reqwest::Error, url: &Url) -> WireError {
     let mut msg = String::new();
     let mut cur: Option<&dyn std::error::Error> = Some(&e);
@@ -171,7 +191,7 @@ fn net_error(e: reqwest::Error, url: &Url) -> WireError {
     WireError::Connection(format!(
         "{}: {}",
         RemoteUrl::Http(url.clone()).display(),
-        redact_text(&msg)
+        redact_text(&msg) + &tls_hint(&e, url)
     ))
 }
 

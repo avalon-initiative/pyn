@@ -55,6 +55,11 @@ The server image is `ghcr.io/avalon-initiative/pyn-core:<appVersion>` and the we
          hosts: [pyn.example.com]
    ```
 
+   Set TLS 1.3 as the minimum in the ingress controller, since the `pyn` command accepts nothing older. The chart cannot
+   set it for you. With Traefik, define a `TLSOption` with `minVersion: VersionTLS13` and name it in the annotation
+   `traefik.ingress.kubernetes.io/router.tls.options: <namespace>-<name>@kubernetescrd`. With ingress-nginx, set
+   `ssl-protocols: TLSv1.3` in the controller's ConfigMap.
+
 3. Install and check:
 
    ```bash
@@ -72,7 +77,7 @@ A server that cannot reach PostgreSQL or the bucket does not become ready, and t
 
 | Setting | Value |
 | --- | --- |
-| `database.url` | Secret name and key holding the connection URL, read as `PYN_DATABASE_URL`. The database must exist, or add `server.env.PYN_CREATE_DATABASE: "true"` |
+| `database.url` | Secret name and key holding the connection URL, read as `PYN_DATABASE_URL`. The database must exist, or add `server.env.PYN_CREATE_DATABASE: "true"`. A database outside the pod needs TLS 1.3 ([database connection](../configuration.md#database-connection)); for one without TLS add `server.env.PYN_DATABASE_ALLOW_PLAINTEXT: "true"` |
 | `objectStore.s3.endpoint`, `region`, `bucket`, `pathStyle`, `prefix` | Plain values for `PYN_S3_*`; `pathStyle: true` for RustFS, RustFS and servers that cannot resolve `<bucket>.<host>`. The defaults are placeholders: set the endpoint and the bucket |
 | `objectStore.s3.accessKeyId`, `secretAccessKey` | Secret names and keys of the credentials |
 | `objectStore.type: filesystem` | Mounts `objectStore.filesystem.existingClaim` at `/data` instead of a bucket. One copy, or a `ReadWriteMany` claim; two slots need a bucket or such a claim |

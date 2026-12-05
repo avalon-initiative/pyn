@@ -38,6 +38,7 @@ KNOWN_NAMES="
   PYN_ADDR
   PYN_ALLOWED_ORIGINS
   PYN_API_URL
+  PYN_BACKUP_S3_ALLOW_TLS12
   PYN_BEHIND_PROXY
   PYN_ARCHIVE_MAX_BYTES
   PYN_ARCHIVE_MAX_FILES
@@ -64,6 +65,8 @@ KNOWN_NAMES="
   PYN_CONFIG
   PYN_CONFIG_DIR
   PYN_CREATE_DATABASE
+  PYN_DATABASE_ALLOW_PLAINTEXT
+  PYN_DATABASE_ALLOW_TLS12
   PYN_DATABASE_URL
   PYN_DATA_DIR
   PYN_DB_ACQUIRE_TIMEOUT_SECS
@@ -99,6 +102,7 @@ KNOWN_NAMES="
   PYN_MAX_UPLOADS
   PYN_MAX_UPLOADS_PER_USER
   PYN_NEW_SECRET_KEY
+  PYN_OIDC_ALLOW_TLS12
   PYN_OIDC_CLIENT_ID
   PYN_OIDC_CLIENT_SECRET
   PYN_OIDC_CREATE_ACCOUNTS
@@ -129,6 +133,7 @@ KNOWN_NAMES="
   PYN_REVISION
   PYN_S3_ACCESS_KEY_ID
   PYN_S3_ACCESS_KEY_ID_FILE
+  PYN_S3_ALLOW_TLS12
   PYN_S3_BUCKET
   PYN_S3_ENDPOINT
   PYN_S3_MAX_RETRIES
@@ -151,6 +156,7 @@ KNOWN_NAMES="
   PYN_SHUTDOWN_GRACE_SECS
   PYN_NETWORK_PREFIX
   PYN_SITE
+  PYN_SMTP_ALLOW_TLS12
   PYN_SMTP_FROM
   PYN_SMTP_HOST
   PYN_SMTP_PASSWORD
@@ -165,6 +171,7 @@ KNOWN_NAMES="
   PYN_WEBHOOKS_ALLOWED_HOSTS
   PYN_WEBHOOKS_ALLOW_HTTP
   PYN_WEBHOOKS_ALLOW_LOOPBACK
+  PYN_WEBHOOKS_ALLOW_TLS12
   PYN_WEBHOOKS_CONCURRENCY
   PYN_WEBHOOK_WORKER
   PYN_WEB_PUBLISH
@@ -282,6 +289,16 @@ check_required() {
     esac
     problem "$k is missing or empty in $env: $hint"
   done
+}
+
+# Releases after 0.4.0 refuse the bundled database, which serves no TLS, unless the Compose file or .env says so
+check_database_tls() {
+  local ver
+  ver=$(get_env "$dir/.env" PYN_SERVER_VERSION)
+  ver=${ver#v}
+  [ -f "$compose" ] && grep -q '@db:5432' "$compose" && ver_lt 0.4.0 "${ver%%-*}" || return 0
+  grep -q 'PYN_DATABASE_ALLOW_PLAINTEXT' "$compose" || [ -n "$(get_env "$dir/.env" PYN_DATABASE_ALLOW_PLAINTEXT)" ] ||
+    problem "$compose does not allow a database connection without TLS, so the server would not start: refresh it with scripts/install.sh --reuse refresh, or set PYN_DATABASE_ALLOW_PLAINTEXT=true in .env"
 }
 
 check_version_tag() { # check_version_tag KEY: an image tag is v followed by X.Y.Z, nothing else
@@ -519,6 +536,7 @@ main() {
     [ "$shape" != web ] || check_url_shape PYN_API_URL
     check_caddy
     check_proxies
+    check_database_tls
     check_unknown
     check_ports
     check_server

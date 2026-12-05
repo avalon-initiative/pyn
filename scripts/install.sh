@@ -905,9 +905,10 @@ check_caddy_volume() {
 }
 
 write_caddyfile() { # tabs, as caddy fmt writes them
-  local f="$dir/Caddyfile" sni=${site#[} tlsline=""
+  local f="$dir/Caddyfile" sni=${site#[} tlsline
   sni=${sni%]}
-  [ "$cert" != internal ] || tlsline=$'\n\ttls internal'
+  tlsline=$'\n\ttls {\n\t\tprotocols tls1.3\n\t}'
+  [ "$cert" != internal ] || tlsline=$'\n\ttls internal {\n\t\tprotocols tls1.3\n\t}'
   if [ -f "$f" ] && [ "$reuse" != fresh ] && grep -qxF "$site {" "$f"; then
     say "keeping the existing Caddyfile (delete it to have it written again)"
     return 0
