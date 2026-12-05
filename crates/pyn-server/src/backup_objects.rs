@@ -29,7 +29,8 @@ const PAGE: usize = 500;
 const CLOCK_SKEW: TimeDelta = TimeDelta::hours(1);
 
 /// Each bucket setting and its twin naming the backup bucket.
-const BACKUP_S3: [(&str, &str); 13] = [
+const BACKUP_S3: [(&str, &str); 14] = [
+    ("PYN_S3_ALLOW_TLS12", "PYN_BACKUP_S3_ALLOW_TLS12"),
     ("PYN_S3_ENDPOINT", "PYN_BACKUP_S3_ENDPOINT"),
     ("PYN_S3_REGION", "PYN_BACKUP_S3_REGION"),
     ("PYN_S3_BUCKET", "PYN_BACKUP_S3_BUCKET"),
@@ -759,7 +760,8 @@ pub async fn remove_orphans(
 /// Lists what no database row accounts for in the live store or a copy, and removes it with `--yes`.
 pub async fn prune_orphans(args: OrphanArgs) -> anyhow::Result<()> {
     let url = crate::host_admin::database_url()?;
-    let meta = pyn_postgres::PgMetadataStore::connect_for_pruning(&url).await?;
+    let tls = crate::settings::database_tls().map_err(anyhow::Error::msg)?;
+    let meta = pyn_postgres::PgMetadataStore::connect_for_pruning(&url, tls).await?;
     let live = Live::from_env()?;
     let (store, name) = match &args.copy {
         Some(copy) => open_copy(copy, &live, false).await?,
@@ -850,7 +852,8 @@ pub async fn prune(store: &dyn ObjectBackend, deleted: &Deleted) -> anyhow::Resu
 async fn deleted_since(before: Option<DateTime<Utc>>) -> anyhow::Result<Deleted> {
     // Never migrates: a backup must not change the schema under a running server.
     let url = crate::host_admin::database_url()?;
-    let meta = pyn_postgres::PgMetadataStore::connect_for_pruning(&url).await?;
+    let tls = crate::settings::database_tls().map_err(anyhow::Error::msg)?;
+    let meta = pyn_postgres::PgMetadataStore::connect_for_pruning(&url, tls).await?;
     deleted_in(&meta, before).await
 }
 

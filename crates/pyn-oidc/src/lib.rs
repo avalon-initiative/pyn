@@ -42,6 +42,8 @@ pub struct OidcConfig {
     pub display_name: String,
     /// The ID-token claim a new account's user name comes from.
     pub username_claim: String,
+    /// Accept a provider that offers no TLS 1.3.
+    pub allow_tls12: bool,
 }
 
 impl OidcConfig {
@@ -52,6 +54,7 @@ impl OidcConfig {
             client_secret: client_secret.into(),
             display_name: "Single sign-on".into(),
             username_claim: "preferred_username".into(),
+            allow_tls12: false,
         }
     }
 }
@@ -89,6 +92,16 @@ fn unavailable(what: &str, e: impl std::fmt::Display) -> PynError {
     PynError::ExternalProviderUnavailable(format!("{what}: {e}"))
 }
 
+fn unreachable_provider(what: &str, e: reqwest::Error) -> PynError {
+    if pyn_tls::version_refused(&e) {
+        return unavailable(
+            what,
+            "the provider offers no TLS 1.3; set PYN_OIDC_ALLOW_TLS12=true to allow TLS 1.2",
+        );
+    }
+    unavailable(what, e)
+}
+
 fn failed(why: impl Into<String>) -> PynError {
     PynError::ExternalSignInFailed(why.into())
 }
@@ -116,6 +129,11 @@ impl HttpOidcProvider {
         let http = reqwest::Client::builder()
             .timeout(REQUEST_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
+            .tls_version_min(if config.allow_tls12 {
+                reqwest::tls::Version::TLS_1_2
+            } else {
+                reqwest::tls::Version::TLS_1_3
+            })
             .build()
             .map_err(|e| PynError::Storage(format!("http client: {e}")))?;
         Ok(Self {
@@ -169,7 +187,7 @@ impl HttpOidcProvider {
             .get(url)
             .send()
             .await
-            .map_err(|e| unavailable(what, e))?;
+            .map_err(|e| unreachable_provider(what, e))?;
         if !response.status().is_success() {
             return Err(unavailable(what, response.status()));
         }
@@ -312,7 +330,7 @@ impl OidcProvider for HttpOidcProvider {
             .form(&form)
             .send()
             .await
-            .map_err(|err| unavailable("token endpoint", err))?;
+            .map_err(|err| unreachable_provider("token endpoint", err))?;
         let status = response.status();
         if status.is_server_error() {
             return Err(unavailable("token endpoint", status));

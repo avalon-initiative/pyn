@@ -49,6 +49,7 @@ impl GithubReleases {
             http: reqwest::Client::builder()
                 .user_agent("pyn-server")
                 .timeout(Duration::from_secs(15))
+                .tls_version_min(reqwest::tls::Version::TLS_1_3)
                 .build()?,
         })
     }

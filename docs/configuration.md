@@ -102,6 +102,40 @@ keep needs at least `PYN_DATABASE_URL` and either `PYN_DATA_DIR` or an S3 bucket
 
 > **Not for production.** Never run with `PYN_DEV_AUTH=true` on a network you do not control.
 
+## TLS versions
+
+Every TLS connection PYN opens needs TLS 1.3. Each of these allows TLS 1.2 for one kind of third party; each takes `true`
+or `false` (default).
+
+| Variable | Connection |
+| --- | --- |
+| `PYN_DATABASE_ALLOW_TLS12` | PostgreSQL on another machine |
+| `PYN_SMTP_ALLOW_TLS12` | The SMTP relay |
+| `PYN_S3_ALLOW_TLS12` | The object store bucket |
+| `PYN_BACKUP_S3_ALLOW_TLS12` | The backup bucket |
+| `PYN_OIDC_ALLOW_TLS12` | The OpenID Connect provider |
+| `PYN_WEBHOOKS_ALLOW_TLS12` | Webhook receivers, all of them |
+
+The release check (`PYN_UPDATE_CHECK`, api.github.com) and the certificate check of `PYN_PUBLIC_URL` have no override.
+The `pyn` command has none towards a PYN server; towards a git or Git LFS remote it follows git's own setting
+(`git config http.https://<host>/.sslVersion tlsv1.2`, or `GIT_SSL_VERSION=tlsv1.2`).
+
+## Database connection
+
+A database on this machine (`localhost`, a loopback address or a local socket) is used as `PYN_DATABASE_URL` says. Any
+other host, a container name included, is another machine:
+
+- TLS is required. A URL with no `sslmode`, `prefer` or `allow` is treated as `sslmode=require`; `disable` is refused.
+- `require` encrypts but does not check the certificate. Add `sslmode=verify-full` (with `sslrootcert=` for a private
+  authority) to also verify who answers; `verify-ca` and `verify-full` are used as written.
+- `PYN_DATABASE_ALLOW_PLAINTEXT=true` removes the requirement: `sslmode` then means what PostgreSQL says it means,
+  so `prefer` uses TLS when offered and clear text when not.
+- TLS 1.3 is required unless `PYN_DATABASE_ALLOW_TLS12=true`. The database library cannot set a minimum version, so the
+  server checks with a handshake of its own when it starts (and when a maintenance command connects), then connects. A
+  database or pooler that stops offering TLS 1.3 while the server runs is not noticed until the next start. The check
+  appears in the database's log as a connection that closed without signing in. To enforce the minimum on every
+  connection, set `ssl_min_protocol_version = 'TLSv1.3'` on the database.
+
 ## S3-compatible object store
 
 A bucket with versioning on needs a lifecycle rule that expires noncurrent versions, or deleted content stays in it

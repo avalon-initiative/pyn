@@ -55,6 +55,7 @@ pub fn run(server: &str) -> Probe {
     let _ = url.set_password(None);
     let client = match reqwest::blocking::Client::builder()
         .timeout(TIMEOUT)
+        .tls_version_min(reqwest::tls::Version::TLS_1_3)
         .build()
     {
         Ok(c) => c,

@@ -18,6 +18,7 @@ async fn the_serving_pool_bounds_statements_and_refuses_when_no_connection_frees
             acquire_timeout: Duration::from_millis(300),
             statement_timeout: Some(Duration::from_millis(200)),
             background_connections: 0,
+            tls: Default::default(),
         },
     )
     .await
@@ -61,6 +62,7 @@ async fn no_statement_timeout_leaves_statements_unbounded() {
         PoolSettings {
             statement_timeout: None,
             background_connections: 0,
+            tls: Default::default(),
             ..PoolSettings::default()
         },
     )
@@ -80,6 +82,7 @@ async fn background_work_has_connections_of_its_own() {
         max_connections: 1,
         acquire_timeout: Duration::from_millis(300),
         background_connections: 1,
+        tls: Default::default(),
         ..PoolSettings::default()
     };
     let store = PgMetadataStore::connect_with(&url(), false, settings)

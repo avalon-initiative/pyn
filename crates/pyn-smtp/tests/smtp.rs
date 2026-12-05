@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use pyn_core::{EmailMessage, EmailSender};
 use pyn_smtp::{SmtpSender, SmtpSettings, SmtpTls};
-use pyn_testkit::tls::{Before, HelloServer};
+use pyn_testkit::tls::{Before, HelloServer, ProtocolVersion, Speaks, TlsServer};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
@@ -100,6 +100,7 @@ async fn fake_server(offer_starttls: bool, behaviour: Behaviour) -> (u16, Seen) 
 
 fn settings(port: u16, tls: SmtpTls) -> SmtpSettings {
     SmtpSettings {
+        allow_tls12: false,
         host: "127.0.0.1".into(),
         port,
         user: Some("mailer".into()),
@@ -277,9 +278,36 @@ async fn both_tls_modes_offer_the_hybrid_group_first() {
             password: None,
             from: "pyn@example.com".into(),
             tls,
+            allow_tls12: false,
         })
         .unwrap();
         assert!(sender.check().await.is_err());
         server.assert_hybrid_first();
+    }
+}
+
+#[tokio::test]
+async fn a_tls_1_2_relay_is_refused_unless_allowed() {
+    for (tls, before) in [
+        (SmtpTls::Tls, Before::Nothing),
+        (SmtpTls::StartTls, Before::SmtpStartTls),
+    ] {
+        let relay = TlsServer::start(Speaks::Tls12Only, before);
+        let strict = settings(relay.port, tls);
+        let err = SmtpSender::new(&strict).unwrap().check().await.unwrap_err();
+        assert!(err.contains("PYN_SMTP_ALLOW_TLS12"), "{err}");
+        assert_eq!(relay.negotiated(), None);
+        let allowed = SmtpSettings {
+            allow_tls12: true,
+            ..strict
+        };
+        // The test authority is unknown to the client, so it stops at the certificate, after TLS 1.2 was agreed.
+        let err = SmtpSender::new(&allowed)
+            .unwrap()
+            .check()
+            .await
+            .unwrap_err();
+        assert!(!err.contains("PYN_SMTP_ALLOW_TLS12"), "{err}");
+        assert_eq!(relay.negotiated(), Some(ProtocolVersion::TLSv1_2));
     }
 }

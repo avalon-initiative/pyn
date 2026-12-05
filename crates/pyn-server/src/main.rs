@@ -182,6 +182,9 @@ fn start_webhook_delivery(
         );
         sender = sender.allowing_loopback();
     }
+    if worker.allow_tls12 {
+        sender = sender.allowing_tls12();
+    }
     Some(
         Arc::new(DeliveryWorker::new(
             store,

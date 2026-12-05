@@ -34,6 +34,8 @@ pub struct S3Settings {
     /// Spooled content over this many bytes is uploaded by multipart.
     pub multipart_threshold: u64,
     pub part_size: u64,
+    /// Accept a service that offers no TLS 1.3.
+    pub allow_tls12: bool,
 }
 
 impl S3Settings {
@@ -61,6 +63,7 @@ impl S3Settings {
             retry_max: Duration::from_secs(10),
             multipart_threshold: MAX_SINGLE_PUT,
             part_size: 64 * 1024 * 1024,
+            allow_tls12: false,
         }
     }
 }
@@ -75,6 +78,7 @@ impl fmt::Debug for S3Settings {
             .field("secret_access_key", &"<redacted>")
             .field("prefix", &self.prefix)
             .field("path_style", &self.path_style)
+            .field("allow_tls12", &self.allow_tls12)
             .field("spool_dir", &self.spool_dir)
             .field("spool_threshold", &self.spool_threshold)
             .field("connect_timeout", &self.connect_timeout)

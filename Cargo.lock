@@ -2375,6 +2375,7 @@ dependencies = [
  "pyn-s3",
  "pyn-server",
  "pyn-testkit",
+ "pyn-tls",
  "regex",
  "reqwest",
  "rpassword",
@@ -2473,6 +2474,7 @@ dependencies = [
  "pyn-gitwire",
  "pyn-object",
  "pyn-testkit",
+ "pyn-tls",
  "reqwest",
  "rpassword",
  "serde",
@@ -2545,6 +2547,7 @@ dependencies = [
  "pyn-core",
  "pyn-oidc",
  "pyn-testkit",
+ "pyn-tls",
  "reqwest",
  "serde",
  "serde_json",
@@ -2573,9 +2576,12 @@ dependencies = [
  "pyn-core",
  "pyn-object",
  "pyn-testkit",
+ "pyn-tls",
+ "rustls",
  "sha2 0.11.1",
  "sqlx",
  "tokio",
+ "tokio-rustls",
  "tracing",
 ]
 
@@ -2605,6 +2611,7 @@ dependencies = [
  "pyn-object",
  "pyn-s3",
  "pyn-testkit",
+ "pyn-tls",
  "reqwest",
  "s3s",
  "s3s-fs",
@@ -2641,6 +2648,7 @@ dependencies = [
  "pyn-s3",
  "pyn-smtp",
  "pyn-testkit",
+ "pyn-tls",
  "pyn-webauthn",
  "reqwest",
  "rustix",
@@ -2673,6 +2681,7 @@ dependencies = [
  "lettre",
  "pyn-core",
  "pyn-testkit",
+ "pyn-tls",
  "tokio",
  "tracing",
 ]
@@ -2683,10 +2692,18 @@ version = "0.4.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
+ "rustls",
  "serde_json",
  "sha2 0.11.1",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "pyn-tls"
+version = "0.4.0"
+dependencies = [
+ "rustls",
 ]
 
 [[package]]

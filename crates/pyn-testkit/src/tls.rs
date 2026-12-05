@@ -1,9 +1,17 @@
-//! Reads what a TLS client puts in its ClientHello: one connection is accepted, read and dropped.
+//! TLS peers for tests: one that reads a client's ClientHello, and one that handshakes with chosen versions.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
+
+pub use rustls::ProtocolVersion;
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::{ServerConfig, ServerConnection};
 
 pub const X25519MLKEM768: u16 = 0x11ec;
 pub const X25519: u16 = 0x001d;
@@ -58,7 +66,7 @@ impl HelloServer {
     }
 }
 
-fn serve(mut sock: TcpStream, before: Before) -> std::io::Result<Offer> {
+fn prelude(sock: &mut TcpStream, before: Before) -> std::io::Result<()> {
     sock.set_read_timeout(Some(Duration::from_secs(10)))?;
     match before {
         Before::Nothing => {}
@@ -75,6 +83,131 @@ fn serve(mut sock: TcpStream, before: Before) -> std::io::Result<Offer> {
             sock.write_all(b"220 go ahead\r\n")?;
         }
     }
+    Ok(())
+}
+
+/// The protocol versions a `TlsServer` accepts.
+#[derive(Debug, Clone, Copy)]
+pub enum Speaks {
+    Tls12Only,
+    Tls13,
+}
+
+fn openssl(dir: &Path, args: &str) {
+    let out = Command::new("openssl")
+        .current_dir(dir)
+        .args(args.split(' '))
+        .output()
+        .expect("the openssl command is needed for these tests");
+    assert!(
+        out.status.success(),
+        "openssl {args}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A server with a certificate for 127.0.0.1 from its own authority. It answers any HTTP request with 404.
+pub struct TlsServer {
+    pub port: u16,
+    pki: tempfile::TempDir,
+    negotiated: Receiver<Option<ProtocolVersion>>,
+}
+
+impl TlsServer {
+    pub fn start(speaks: Speaks, before: Before) -> Self {
+        let pki = tempfile::tempdir().unwrap();
+        let dir = pki.path();
+        std::fs::write(
+            dir.join("leaf.cnf"),
+            "subjectAltName=IP:127.0.0.1\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n",
+        )
+        .unwrap();
+        let ec = "-newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes";
+        openssl(
+            dir,
+            &format!("req -x509 {ec} -keyout ca.key -out ca.pem -subj /CN=ca.test -days 2"),
+        );
+        openssl(
+            dir,
+            &format!("req -new {ec} -keyout leaf.key -out leaf.csr -subj /CN=leaf.test"),
+        );
+        openssl(
+            dir,
+            "x509 -req -in leaf.csr -CA ca.pem -CAkey ca.key -CAcreateserial -out leaf.pem -days 2 -extfile leaf.cnf",
+        );
+        let cert = CertificateDer::from_pem_file(dir.join("leaf.pem")).unwrap();
+        let key = PrivateKeyDer::from_pem_file(dir.join("leaf.key")).unwrap();
+        let versions: &[_] = match speaks {
+            Speaks::Tls12Only => &[&rustls::version::TLS12],
+            Speaks::Tls13 => &[&rustls::version::TLS13],
+        };
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let config = Arc::new(
+            ServerConfig::builder_with_provider(provider)
+                .with_protocol_versions(versions)
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![cert], key)
+                .unwrap(),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (send, negotiated) = channel();
+        std::thread::spawn(move || {
+            while let Ok((sock, _)) = listener.accept() {
+                let (config, send) = (config.clone(), send.clone());
+                std::thread::spawn(move || handshake(sock, before, config, &send));
+            }
+        });
+        Self {
+            port,
+            pki,
+            negotiated,
+        }
+    }
+
+    pub fn ca(&self) -> PathBuf {
+        self.pki.path().join("ca.pem")
+    }
+
+    /// The version chosen for the next connection, even one the client then dropped; `None` when none was agreed.
+    pub fn negotiated(&self) -> Option<ProtocolVersion> {
+        self.negotiated
+            .recv_timeout(Duration::from_secs(10))
+            .expect("no client connected")
+    }
+}
+
+fn handshake(
+    mut sock: TcpStream,
+    before: Before,
+    config: Arc<ServerConfig>,
+    send: &std::sync::mpsc::Sender<Option<ProtocolVersion>>,
+) {
+    if prelude(&mut sock, before).is_err() {
+        return;
+    }
+    let mut tls = ServerConnection::new(config).unwrap();
+    while tls.is_handshaking() {
+        if tls.complete_io(&mut sock).is_err() {
+            break;
+        }
+    }
+    let _ = send.send(tls.protocol_version());
+    if !tls.is_handshaking() {
+        let mut stream = rustls::Stream::new(&mut tls, &mut sock);
+        if stream.read(&mut [0; 4096]).is_ok_and(|n| n > 0) {
+            let _ = stream.write_all(
+                b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+            );
+            tls.send_close_notify();
+            let _ = tls.complete_io(&mut sock);
+        }
+    }
+}
+
+fn serve(mut sock: TcpStream, before: Before) -> std::io::Result<Offer> {
+    prelude(&mut sock, before)?;
     let mut message = Vec::new();
     // A handshake message may span records: 1 type byte and 3 length bytes, then the body.
     while message.len() < 4

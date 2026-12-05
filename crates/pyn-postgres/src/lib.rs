@@ -46,11 +46,13 @@ mod profile;
 mod pulls;
 mod reviews;
 mod self_service;
+mod tls;
 mod tus;
 mod two_factor;
 mod webhook;
 
 use num::{column, column_i32, key, row_limit, stored};
+pub use tls::{DatabaseTls, check_url};
 
 /// Which clock judges lease expiry and rate-limit windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +107,7 @@ pub struct PoolSettings {
     pub statement_timeout: Option<std::time::Duration>,
     /// Connections only background work uses, besides `max_connections`; 0 shares the serving pool.
     pub background_connections: u32,
+    pub tls: DatabaseTls,
 }
 
 impl Default for PoolSettings {
@@ -114,6 +117,7 @@ impl Default for PoolSettings {
             acquire_timeout: std::time::Duration::from_secs(5),
             statement_timeout: Some(std::time::Duration::from_secs(60)),
             background_connections: 4,
+            tls: DatabaseTls::default(),
         }
     }
 }
@@ -1361,6 +1365,7 @@ impl PgMetadataStore {
         create_database: bool,
         settings: PoolSettings,
     ) -> Result<Self> {
+        let url = &tls::secured_url(url, settings.tls).await?;
         if create_database && !Postgres::database_exists(url).await.map_err(db)? {
             // Another copy starting at the same time may create it first.
             if let Err(e) = Postgres::create_database(url).await

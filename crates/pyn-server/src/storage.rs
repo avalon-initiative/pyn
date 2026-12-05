@@ -8,7 +8,8 @@ use pyn_s3::{S3ObjectStore, S3Settings};
 
 use crate::shutdown::Drain;
 
-const S3_VARIABLES: [&str; 13] = [
+const S3_VARIABLES: [&str; 14] = [
+    "PYN_S3_ALLOW_TLS12",
     "PYN_S3_ENDPOINT",
     "PYN_S3_REGION",
     "PYN_S3_BUCKET",
@@ -133,6 +134,11 @@ fn s3_settings(
         None | Some("false") => false,
         Some("true") => true,
         Some(_) => return Err("PYN_S3_PATH_STYLE must be true or false".into()),
+    };
+    settings.allow_tls12 = match set("PYN_S3_ALLOW_TLS12").as_deref() {
+        None | Some("false") => false,
+        Some("true") => true,
+        Some(_) => return Err("PYN_S3_ALLOW_TLS12 must be true or false".into()),
     };
     if let Some(dir) = set("PYN_S3_SPOOL_DIR") {
         settings.spool_dir = dir.into();

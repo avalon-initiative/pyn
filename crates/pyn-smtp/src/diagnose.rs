@@ -103,6 +103,7 @@ mod tests {
 
     fn settings(host: &str, user: Option<&str>, from: &str) -> SmtpSettings {
         SmtpSettings {
+            allow_tls12: false,
             host: host.into(),
             port: 587,
             user: user.map(str::to_string),

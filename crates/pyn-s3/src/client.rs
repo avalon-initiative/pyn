@@ -64,12 +64,16 @@ pub(crate) struct Client {
 
 fn transport(op: &str, host: &str, e: reqwest::Error) -> PynError {
     let e = e.without_url();
+    let refused = pyn_tls::version_refused(&e);
     let mut text = e.to_string();
     let mut source = std::error::Error::source(&e);
     while let Some(s) = source {
         text.push_str(": ");
         text.push_str(&s.to_string());
         source = s.source();
+    }
+    if refused {
+        text.push_str("; the service offers no TLS 1.3: set PYN_S3_ALLOW_TLS12=true (PYN_BACKUP_S3_ALLOW_TLS12 for a backup copy) to allow TLS 1.2");
     }
     PynError::Storage(format!("S3 {op} failed: cannot reach {host}: {text}"))
 }
@@ -104,6 +108,11 @@ impl Client {
             .connect_timeout(settings.connect_timeout)
             .read_timeout(settings.io_timeout)
             .redirect(reqwest::redirect::Policy::none())
+            .tls_version_min(if settings.allow_tls12 {
+                reqwest::tls::Version::TLS_1_2
+            } else {
+                reqwest::tls::Version::TLS_1_3
+            })
             .build()
             .map_err(|e| PynError::Storage(format!("http client: {e}")))?;
         let bucket_host = base.host_str().unwrap_or_default();

@@ -12,6 +12,13 @@ Part of [Deployment](../deployment.md). TLS in front of the server: choosing a r
 
 The web container serves the app and forwards `/v1`, `/healthz` and `/readyz` to the server over plain HTTP on 8080, and holds no certificate. HTTPS comes from a proxy in front of it: browsers and the `pyn` command then use one https address. Put the proxy in front of the web container, not the server's API port 7878 (that would skip the web app), and keep 7878 on loopback or a private network, where it carries no TLS.
 
+### TLS 1.3 at the front
+
+The `pyn` command connects with TLS 1.3 only, and there is no setting that lets it use TLS 1.2 against a PYN server. The
+proxy or balancer in front must therefore offer TLS 1.3, and should accept nothing older. The recipes below set that
+minimum; do the same in a balancer, CDN or tunnel you configure elsewhere (many call it the "minimum TLS version" or
+"security policy").
+
 Without a proxy there is no https, and so no [passkeys](#why-passkeys-need-a-host-name), except on `http://localhost:8080`, which browsers treat as secure. Until https is in place, the CLI warns about the clear-text address: at `pyn login` and when `pyn config set server`
 stores an `http://` address for a host that is not loopback. The warning is shown once per address (stored in the user's
 configuration directory, next to the saved sign-ins) and again after a new login or a changed address; later commands
@@ -22,11 +29,14 @@ print nothing extra, and `--json` output is unaffected.
 In this order of preference:
 
 1. **Already behind a publicly trusted certificate:** a server someone else runs for you, or one whose certificate is
-   handled in front of it, needs nothing here.
-2. **Stock Caddy by hand**, for a public host name whose DNS points at this host and whose ports 80 and 443 are reachable from the internet. Caddy gets and renews a Let's Encrypt certificate, redirects http to https and sets the forwarded headers itself. Run it on the host (or in your own container) with a three-line Caddyfile and `PYN_WEB_PUBLISH=127.0.0.1:8080` in `.env`:
+   handled in front of it, needs only to offer [TLS 1.3](#tls-13-at-the-front).
+2. **Stock Caddy by hand**, for a public host name whose DNS points at this host and whose ports 80 and 443 are reachable from the internet. Caddy gets and renews a Let's Encrypt certificate, redirects http to https and sets the forwarded headers itself. Run it on the host (or in your own container) with a short Caddyfile and `PYN_WEB_PUBLISH=127.0.0.1:8080` in `.env`:
 
    ```
    pyn.example.com {
+   	tls {
+   		protocols tls1.3
+   	}
    	reverse_proxy 127.0.0.1:8080
    }
    ```
@@ -42,6 +52,7 @@ In this order of preference:
        server_name pyn.example.com;
        ssl_certificate     /etc/ssl/pyn.example.com.pem;
        ssl_certificate_key /etc/ssl/pyn.example.com.key;
+       ssl_protocols       TLSv1.3;
        client_max_body_size 0;
        location / {
            proxy_pass http://127.0.0.1:8080;
@@ -57,10 +68,20 @@ In this order of preference:
    }
    ```
 
-   Traefik sets the forwarded headers itself; point a router with a TLS certificate at the service `http://web:8080`. Raise
+   Traefik sets the forwarded headers itself; point a router with a TLS certificate at the service `http://web:8080`. Its
+   minimum version is set in the file provider and named by the router (`tls.options: pyn@file`):
+
+   ```yaml
+   tls:
+     options:
+       pyn:
+         minVersion: VersionTLS13
+   ```
+
+   Raise
    its `readTimeout`, which limits the whole upload and defaults to 60 seconds
    ([whole-request timeouts](../load-balancing.md#whole-request-timeouts)).
-6. **A Cloudflare tunnel**, only for people who cannot open ports, never a default and never required. `cloudflared` forwards to `http://web:8080`. The limits are real: Cloudflare caps request bodies (100 MB on the lower plans; the CLI stays under it, see [request body limits](operations.md#request-body-limits)), and it carries HTTP only, so the planned SSH transport ([#68](https://github.com/avalon-initiative/pyn/issues/68)) does not pass through it without extra client software on every machine. It is not for production traffic.
+6. **A Cloudflare tunnel**, only for people who cannot open ports, never a default and never required. `cloudflared` forwards to `http://web:8080`. The limits are real: Cloudflare caps request bodies (100 MB on the lower plans; the CLI stays under it, see [request body limits](operations.md#request-body-limits)), set the zone's minimum TLS version to 1.3, and it carries HTTP only, so the planned SSH transport ([#68](https://github.com/avalon-initiative/pyn/issues/68)) does not pass through it without extra client software on every machine. It is not for production traffic.
 7. **Advanced: a DNS challenge**, for a name on a private network in a zone you control (nothing exposed to the internet, public certificates, nothing to install on devices). The official image has no DNS provider modules, so use a Caddy build that has the one you need through `PYN_CADDY_IMAGE`, and edit the Caddyfile by hand. Provisional: the recipe below is not tested in this repository.
 
    ```dockerfile
@@ -75,6 +96,7 @@ In this order of preference:
    ```
    pyn.example.com {
    	tls {
+   		protocols tls1.3
    		dns cloudflare {env.CF_API_TOKEN}
    	}
    	reverse_proxy web:8080 {
@@ -106,7 +128,7 @@ The `caddy` service is in the Compose file behind the profile `caddy`: `docker c
 | `PYN_WEB_PUBLISH_HTTP`, `PYN_WEB_PUBLISH_TLS` | Where ports 80 and 443 (and 443/udp, HTTP/3) are published: `ip:port` for each, default all interfaces on 80 and 443 |
 | `PYN_WEB_PUBLISH` | The plain HTTP port of the web container, `127.0.0.1:8080` by default; leave it on loopback so https is the only way in |
 
-The Caddyfile it writes (the `tls internal` line only for the local authority):
+The Caddyfile it writes (`tls internal` only for the local authority, plain `tls` otherwise):
 
 ```
 {
@@ -115,6 +137,9 @@ The Caddyfile it writes (the `tls internal` line only for the local authority):
 }
 
 pyn.example.com {
+	tls internal {
+		protocols tls1.3
+	}
 	reverse_proxy web:8080 {
 		flush_interval -1
 	}
@@ -216,7 +241,7 @@ The release smoke test (`scripts/smoke-release.sh`) runs the Caddy option with a
 ### The server watches the certificate
 
 The certificate is held by the proxy in front (the `caddy` container, or your balancer), so the server reads it from outside. Every `PYN_CERT_CHECK_INTERVAL_SECS` (default 21600, six hours; `0` turns it off; otherwise 60 to 604800)
-it connects to the host and port of `PYN_PUBLIC_URL`, completes a TLS handshake and reads the certificate's dates and names, then closes the connection. It sends no credentials and no request. The first check runs
+it connects to the host and port of `PYN_PUBLIC_URL`, completes a TLS 1.3 handshake and reads the certificate's dates and names, then closes the connection. It sends no credentials and no request. The first check runs
 30 seconds after start. Nothing is checked, and the state is `unchecked`, when the public URL is not `https://`, when its host is `localhost` or a loopback address, or when the interval is `0`. Behind a balancer
 that holds the certificate the check still reads what the balancer serves, provided the public URL is https and this server can reach that name; a host that cannot reach its own
 public address (no hairpin routing) reports `unreachable`, and then the expiry has to be watched elsewhere.
@@ -232,7 +257,7 @@ reported separately as `trusted`; `false` is expected with the local authority, 
 | `ok` | Valid, with more than the warning margin left |
 | `expiring` | Less remaining than the smaller of 14 days and a third of the certificate's total lifetime (so Caddy's 12 hour internal certificates, renewed at a third of their life, are not flagged for being short) |
 | `expired` | Past `not_after` |
-| `unreachable` | The last handshake failed (`last_error` says how: refused, timed out, not TLS); the certificate fields keep the last good read |
+| `unreachable` | The last handshake failed (`last_error` says how: refused, timed out, not TLS, no TLS 1.3); the certificate fields keep the last good read |
 | `unchecked` | Not applicable or switched off (above), or the first check has not run yet |
 
 The server logs at warn level while a certificate is `expiring`, at error level when under the smaller of 3 days and a quarter of the margin remain or it has expired, at warn level when a check fails, and once at info
@@ -246,6 +271,9 @@ When it is `expiring` or `unreachable`, follow the renewal checklist above: `doc
 An install whose `.env` has no `COMPOSE_PROFILES=caddy` is unchanged: the web container stays plain HTTP on 8080, the Compose file starts no `caddy` service and publishes nothing on 80 or 443, and `PYN_PUBLIC_URL` and the 8080 mapping are used as before. To turn https on with the Caddy option,
 refresh the Compose file (it adds the `caddy` service and its volumes) and re-run the installer with `--caddy --site NAME` (it writes the Caddyfile, moves `PYN_PUBLIC_URL` and keeps the rest); by hand, write the Caddyfile, add `COMPOSE_PROFILES=caddy` and
 `PYN_SITE` to `.env` (delete any old `PYN_PUBLIC_URL` line, or set it to `https://<name>`), run `scripts/check-env.sh`, then `docker compose up -d`. If your own proxy already serves the name, add its address to `PYN_TRUSTED_PROXY_ADDRESSES` ([layouts](#public-address-and-client-addresses-per-layout)).
+
+A Caddyfile written by an earlier installer is kept as it is and still accepts TLS 1.2. Add `protocols tls1.3` inside its
+`tls` block as above (or delete the file and re-run the installer), then `docker compose restart caddy`.
 
 A `X-Forwarded-Proto: https` header counts, like `X-Forwarded-For`, only from a trusted proxy; otherwise `Secure` cookies follow `PYN_PUBLIC_URL`.
 

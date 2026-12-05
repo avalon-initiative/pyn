@@ -324,7 +324,7 @@ tls_pass() {
   https_url="https://127.0.0.1:$tls_port"
   # The public address is deliberately http: the server then marks its session cookie Secure only when the request reaches it
   # with X-Forwarded-Proto: https from caddy, kept by the web container, which is what this pass checks.
-  printf '%s\n' '{' $'\tskip_install_trust' $'\tdefault_sni 127.0.0.1' '}' '' '127.0.0.1 {' $'\ttls internal' \
+  printf '%s\n' '{' $'\tskip_install_trust' $'\tdefault_sni 127.0.0.1' '}' '' '127.0.0.1 {' $'\ttls internal {' $'\t\tprotocols tls1.3' $'\t}' \
     $'\treverse_proxy web:8080 {' $'\t\tflush_interval -1' $'\t}' '}' >"$pdir/Caddyfile"
   write_env "COMPOSE_PROFILES=caddy" "PYN_SITE=127.0.0.1" "PYN_PUBLIC_URL=http://127.0.0.1:$tls_port" \
     "PYN_WEB_PUBLISH=127.0.0.1:$web_port" "PYN_WEB_PUBLISH_HTTP=127.0.0.1:$http_port" "PYN_WEB_PUBLISH_TLS=127.0.0.1:$tls_port"

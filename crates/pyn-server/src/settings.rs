@@ -257,6 +257,14 @@ fn check_database_url(url: &str) -> Result<(), String> {
     }
 }
 
+/// How far the database connection may fall short of TLS 1.3.
+pub fn database_tls() -> Result<pyn_postgres::DatabaseTls, String> {
+    Ok(pyn_postgres::DatabaseTls {
+        allow_tls12: strict_flag("PYN_DATABASE_ALLOW_TLS12", false)?,
+        allow_plaintext: strict_flag("PYN_DATABASE_ALLOW_PLAINTEXT", false)?,
+    })
+}
+
 /// The three logging switches, parsed before the log subscriber exists.
 #[derive(Clone, Copy)]
 pub struct Logging {
@@ -295,6 +303,7 @@ pub struct WebhookWorker {
     pub allowed_hosts: Vec<String>,
     pub concurrency: usize,
     pub allow_loopback: bool,
+    pub allow_tls12: bool,
 }
 
 /// Everything the server reads at start, validated.
@@ -620,8 +629,12 @@ impl Settings {
     fn parse_database(c: &mut Collector) -> Option<Database> {
         let url = var("PYN_DATABASE_URL")?;
         c.take("PYN_DATABASE_URL", check_database_url(&url));
+        let tls = database_tls();
+        let tls = c.or("PYN_DATABASE_ALLOW_PLAINTEXT", tls);
+        c.take("PYN_DATABASE_URL", pyn_postgres::check_url(&url, tls));
         let create = flag("PYN_CREATE_DATABASE");
-        let pool = Self::parse_pool(c);
+        let mut pool = Self::parse_pool(c);
+        pool.tls = tls;
         Some(Database { url, create, pool })
     }
 
@@ -631,6 +644,7 @@ impl Settings {
         let wait = usize::try_from(defaults.acquire_timeout.as_secs()).unwrap_or(usize::MAX);
         let behind = usize::try_from(defaults.background_connections).unwrap_or(usize::MAX);
         pyn_postgres::PoolSettings {
+            tls: defaults.tls,
             max_connections: c
                 .take(
                     "PYN_DB_MAX_CONNECTIONS",
@@ -745,6 +759,10 @@ impl Settings {
             allowed_hosts,
             concurrency,
             allow_loopback: loopback.unwrap_or(false),
+            allow_tls12: c.or(
+                "PYN_WEBHOOKS_ALLOW_TLS12",
+                strict_flag("PYN_WEBHOOKS_ALLOW_TLS12", false),
+            ),
         };
         (settings, Some(worker))
     }
@@ -773,6 +791,10 @@ impl Settings {
         if let Some(claim) = value("PYN_OIDC_USERNAME_CLAIM") {
             config.username_claim = claim;
         }
+        config.allow_tls12 = c.or(
+            "PYN_OIDC_ALLOW_TLS12",
+            strict_flag("PYN_OIDC_ALLOW_TLS12", false),
+        );
         c.take(
             "PYN_OIDC_ISSUER",
             HttpOidcProvider::new(config).map(Arc::new),

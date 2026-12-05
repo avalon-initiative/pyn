@@ -35,6 +35,7 @@ pub struct SafeSender {
     permit_private: bool,
     /// Development only: loopback receivers may be reached; every other blocked range stays refused.
     allow_loopback: bool,
+    allow_tls12: bool,
 }
 
 impl SafeSender {
@@ -49,12 +50,19 @@ impl SafeSender {
                 .collect(),
             permit_private: false,
             allow_loopback: false,
+            allow_tls12: false,
         }
     }
 
     /// Allows loopback receivers (`127.0.0.0/8`, `::1`) and nothing else that is blocked.
     pub fn allowing_loopback(mut self) -> Self {
         self.allow_loopback = true;
+        self
+    }
+
+    /// Accepts receivers that offer no TLS 1.3.
+    pub fn allowing_tls12(mut self) -> Self {
+        self.allow_tls12 = true;
         self
     }
 
@@ -131,6 +139,11 @@ impl HttpSender for SafeSender {
         let mut client = reqwest::Client::builder()
             .redirect(Policy::none())
             .no_proxy()
+            .tls_version_min(if self.allow_tls12 {
+                reqwest::tls::Version::TLS_1_2
+            } else {
+                reqwest::tls::Version::TLS_1_3
+            })
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(TOTAL_TIMEOUT.saturating_sub(started.elapsed()))
             .user_agent("pyn-webhooks");
@@ -169,7 +182,9 @@ async fn within<T>(
 
 fn describe(e: reqwest::Error) -> String {
     let e = e.without_url();
-    if e.is_timeout() {
+    if pyn_tls::version_refused(&e) {
+        "the receiver offers no TLS 1.3 (the server operator can set PYN_WEBHOOKS_ALLOW_TLS12=true to allow TLS 1.2)".into()
+    } else if e.is_timeout() {
         "the request timed out".into()
     } else if e.is_connect() {
         "could not connect".into()

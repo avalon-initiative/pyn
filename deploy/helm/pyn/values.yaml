@@ -269,6 +269,7 @@ ingress:
   host: ""
   annotations: {}
   # [{secretName: pyn-tls, hosts: [pyn.example.com]}]
+  # Set TLS 1.3 as the minimum in the ingress controller; pyn clients accept nothing older (docs/deployment/kubernetes.md).
   tls: []
   # Optional direct routes to the server, skipping the web hop. host serves the API on its own host name (add that
   # origin to config.allowedOrigins); paths are prefixes on the main host, for example [/v1]. With direct paths the

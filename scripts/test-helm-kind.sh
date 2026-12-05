@@ -94,7 +94,8 @@ k apply -f "$kind_dir/deps.yaml"
 wait_rollout postgres rustfs
 create_bucket
 
-common=(-f "$kind_dir/values.yaml")
+# The throwaway database serves no TLS.
+common=(-f "$kind_dir/values.yaml" --set-string server.env.PYN_DATABASE_ALLOW_PLAINTEXT=true)
 
 # A release pull request names an image that is only published after its tag: install the newest released one.
 app=$(sed -n 's/^appVersion: *//p' "$chart/Chart.yaml")

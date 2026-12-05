@@ -9,6 +9,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use lettre::message::Mailbox;
 use lettre::transport::smtp::authentication::Credentials;
+use lettre::transport::smtp::client::{Tls, TlsParameters, TlsVersion};
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use pyn_core::{EmailMessage, EmailSender, PynError};
 
@@ -48,6 +49,8 @@ pub struct SmtpSettings {
     pub password: Option<String>,
     pub from: String,
     pub tls: SmtpTls,
+    /// Accept a relay that offers no TLS 1.3.
+    pub allow_tls12: bool,
 }
 
 impl fmt::Debug for SmtpSettings {
@@ -59,6 +62,7 @@ impl fmt::Debug for SmtpSettings {
             .field("password", &self.password.as_ref().map(|_| "<redacted>"))
             .field("from", &self.from)
             .field("tls", &self.tls)
+            .field("allow_tls12", &self.allow_tls12)
             .finish()
     }
 }
@@ -89,6 +93,21 @@ impl SmtpSender {
         }
         .map_err(|e| format!("the SMTP host {:?} is not usable: {e}", settings.host))?;
         let mut builder = builder.port(settings.port).timeout(Some(ATTEMPT));
+        if settings.tls != SmtpTls::None {
+            let min = if settings.allow_tls12 {
+                TlsVersion::Tlsv12
+            } else {
+                TlsVersion::Tlsv13
+            };
+            let params = TlsParameters::builder(settings.host.clone())
+                .set_min_tls_version(min)
+                .build_rustls()
+                .map_err(|e| format!("TLS setup failed: {e}"))?;
+            builder = builder.tls(match settings.tls {
+                SmtpTls::Tls => Tls::Wrapper(params),
+                _ => Tls::Required(params),
+            });
+        }
         if let (Some(user), Some(password)) = (&settings.user, &settings.password) {
             builder = builder.credentials(Credentials::new(user.clone(), password.clone()));
         }
@@ -97,6 +116,18 @@ impl SmtpSender {
             from,
             settings: settings.clone(),
         })
+    }
+}
+
+const NO_TLS13: &str =
+    "the SMTP relay offers no TLS 1.3; set PYN_SMTP_ALLOW_TLS12=true to allow TLS 1.2";
+
+impl SmtpSender {
+    fn why(&self, e: &lettre::transport::smtp::Error) -> String {
+        if !self.settings.allow_tls12 && pyn_tls::version_refused(e) {
+            return format!("{NO_TLS13} ({e})");
+        }
+        explain(&self.settings, &e.to_string())
     }
 }
 
@@ -119,7 +150,7 @@ impl EmailSender for SmtpSender {
             .map_err(failed)?;
         match tokio::time::timeout(ATTEMPT * 2, self.transport.send(mail)).await {
             Ok(Ok(_)) => Ok(()),
-            Ok(Err(e)) => Err(failed(explain(&self.settings, &e.to_string()))),
+            Ok(Err(e)) => Err(failed(self.why(&e))),
             Err(_) => Err(failed(explain(&self.settings, "timed out"))),
         }
     }
@@ -131,7 +162,7 @@ impl EmailSender for SmtpSender {
                 &self.settings,
                 "the server did not answer the connection test",
             )),
-            Ok(Err(e)) => Err(explain(&self.settings, &e.to_string())),
+            Ok(Err(e)) => Err(self.why(&e)),
             Err(_) => Err(explain(&self.settings, "timed out")),
         }
     }
