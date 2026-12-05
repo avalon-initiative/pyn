@@ -38,6 +38,7 @@ KNOWN_NAMES="
   PYN_ADDR
   PYN_ALLOWED_ORIGINS
   PYN_API_URL
+  PYN_BACKUP_S3_ALLOW_PLAINTEXT
   PYN_BACKUP_S3_ALLOW_TLS12
   PYN_BEHIND_PROXY
   PYN_ARCHIVE_MAX_BYTES
@@ -133,6 +134,7 @@ KNOWN_NAMES="
   PYN_REVISION
   PYN_S3_ACCESS_KEY_ID
   PYN_S3_ACCESS_KEY_ID_FILE
+  PYN_S3_ALLOW_PLAINTEXT
   PYN_S3_ALLOW_TLS12
   PYN_S3_BUCKET
   PYN_S3_ENDPOINT
@@ -303,6 +305,27 @@ check_database_tls() {
   else
     problem "$compose does not set up TLS for its database, so the server would not start: refresh it with scripts/install.sh --reuse refresh (docs/deployment/compose.md#database-tls)"
   fi
+}
+
+# Releases after 0.4.0 refuse http object storage on another machine without the opt-out
+check_object_store_tls() {
+  local ver prefix url host
+  ver=$(get_env "$env" PYN_SERVER_VERSION)
+  ver=${ver#v}
+  ver_lt 0.4.0 "${ver%%-*}" || return 0
+  for prefix in PYN_S3 PYN_BACKUP_S3; do
+    url=$(get_env "$env" "${prefix}_ENDPOINT")
+    [[ $url =~ ^[Hh][Tt][Tt][Pp]://(\[[^]]*\]|[^/:?#]*) ]] || continue
+    host=${BASH_REMATCH[1]}
+    case $host in [Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt] | "[::1]") continue ;; esac
+    [[ $host =~ ^127(\.[0-9]{1,3}){3}$ ]] && continue
+    if [ "$(get_env "$env" "${prefix}_ALLOW_PLAINTEXT")" = true ]; then
+      warn "${prefix}_ENDPOINT is http:// to another machine, so object content crosses the network unencrypted"
+    else
+      problem "${prefix}_ENDPOINT is http:// to another machine: use https://, or set ${prefix}_ALLOW_PLAINTEXT=true (docs/configuration.md#s3-compatible-object-store)"
+    fi
+  done
+  return 0
 }
 
 check_version_tag() { # check_version_tag KEY: an image tag is v followed by X.Y.Z, nothing else
@@ -541,6 +564,7 @@ main() {
     check_caddy
     check_proxies
     check_database_tls
+    [ "$shape" = web ] || check_object_store_tls
     check_unknown
     check_ports
     check_server

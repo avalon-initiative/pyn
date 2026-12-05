@@ -183,6 +183,9 @@ spec:
               mountPath: {{ .Values.bootstrap.mountPath | quote }}
               readOnly: true
             {{- end }}
+            {{- with .Values.server.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir:
@@ -199,6 +202,9 @@ spec:
           secret:
             secretName: {{ required "bootstrap.existingSecret is required when bootstrap.enabled" .Values.bootstrap.existingSecret }}
             defaultMode: 0400
+        {{- end }}
+        {{- with .Values.server.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
         {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector: {{ toYaml . | nindent 8 }}

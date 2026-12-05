@@ -7,11 +7,19 @@ database:
   url: {existingSecret: pyn-database, key: url}
 objectStore:
   s3:
-    endpoint: http://rustfs:9000
+    endpoint: https://rustfs:9000
     bucket: pyn
     pathStyle: true
 server:
   replicas: 2
+  # The test CA, so the server verifies RustFS; the database URL's CA is given apart.
+  env:
+    SSL_CERT_FILE: /etc/pyn-ca/ca.crt
+  extraVolumes:
+    - name: s3-ca
+      configMap: {name: kind-ca}
+  extraVolumeMounts:
+    - {name: s3-ca, mountPath: /etc/pyn-ca, readOnly: true}
   tmpSizeLimit: 256Mi
   shutdown:
     drainDelaySecs: 2
