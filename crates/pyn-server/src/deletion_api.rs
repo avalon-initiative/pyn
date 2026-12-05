@@ -24,7 +24,7 @@ fn status(
     }
 }
 
-#[utoipa::path(get, path = "/v1/account/deletion", responses(
+#[utoipa::path(get, tag = "Account", summary = "Get whether your account is scheduled for deletion", path = "/v1/account/deletion", responses(
     (status = 200, body = api::AccountDeletionStatus, description = "works while the account is scheduled for deletion"),
     (status = 401, body = api::ErrorBody, description = "unauthenticated"),
     (status = 403, body = api::ErrorBody, description = "a token that is not full-scope, or a service credential"),
@@ -41,7 +41,7 @@ pub(crate) async fn account_deletion_status(
     )))
 }
 
-#[utoipa::path(post, path = "/v1/account/deletion", request_body = api::DeleteOwnAccountRequest, responses(
+#[utoipa::path(post, tag = "Account", summary = "Schedule your account for deletion", path = "/v1/account/deletion", request_body = api::DeleteOwnAccountRequest, responses(
     (status = 200, body = api::AccountDeletionStatus, description = "the account is disabled and will be deleted at purge_at unless restored; other credentials of the account now answer account_pending_deletion"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: the account is already scheduled"),
     (status = 401, body = api::ErrorBody, description = "unauthenticated: the password is wrong"),
@@ -64,7 +64,7 @@ pub(crate) async fn schedule_account_deletion(
     )))
 }
 
-#[utoipa::path(post, path = "/v1/account/deletion/restore", responses(
+#[utoipa::path(post, tag = "Account", summary = "Cancel the scheduled deletion of your account", path = "/v1/account/deletion/restore", responses(
     (status = 200, body = api::AccountDeletionStatus, description = "the account is enabled again"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: nothing is scheduled, or the recovery window has ended"),
     (status = 401, body = api::ErrorBody, description = "unauthenticated"),
@@ -81,7 +81,7 @@ pub(crate) async fn restore_account_deletion(
     )))
 }
 
-#[utoipa::path(post, path = "/v1/admin/users/{user}/delete",
+#[utoipa::path(post, tag = "Administration", summary = "Delete a user's account", path = "/v1/admin/users/{user}/delete",
     params(("user" = String, Path, description = "the account's user name")),
     request_body = api::AdminDeleteAccountRequest, responses(
     (status = 200, body = api::AdminDeleteAccountResult),
@@ -108,7 +108,7 @@ pub(crate) async fn admin_delete_account(
     }))
 }
 
-#[utoipa::path(get, path = "/v1/admin/settings", responses(
+#[utoipa::path(get, tag = "Administration", summary = "Get server settings and health", path = "/v1/admin/settings", responses(
     (status = 200, body = api::AdminSettings, description = "the effective server settings an administrator can read"),
     (status = 403, body = api::ErrorBody, description = "server_admin_required; service_credential_not_allowed for a service credential"),
 ))]
@@ -152,7 +152,7 @@ pub(crate) async fn admin_settings(
     }))
 }
 
-#[utoipa::path(post, path = "/v1/admin/email/test", responses(
+#[utoipa::path(post, tag = "Administration", summary = "Send a test email", path = "/v1/admin/email/test", responses(
     (status = 200, body = api::TestEmailResult, description = "a test message went to the administrator's primary verified address; `delivered` says whether the mailer accepted it, and the outcome also shows in the email status of the settings"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: the mailer sends nothing (none or log), or the account has no verified address"),
     (status = 403, body = api::ErrorBody, description = "server_admin_required; service_credential_not_allowed for a service credential"),

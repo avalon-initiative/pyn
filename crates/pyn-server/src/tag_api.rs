@@ -23,8 +23,10 @@ async fn tag_dto(repo: &OpenRepo, t: Tag) -> ApiResult<api::Tag> {
     })
 }
 
+/// List tags
+///
 /// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/tags", params(RepoAddress),
+#[utoipa::path(get, tag = "Branches and tags", path = "/v1/repos/{owner}/{name}/tags", params(RepoAddress),
     responses((status = 200, body = Vec<api::Tag>, description = "every tag, ordered by name")))]
 pub(crate) async fn list_tags(
     RepoReader { repo, .. }: RepoReader,
@@ -36,7 +38,7 @@ pub(crate) async fn list_tags(
     Ok(Json(out))
 }
 
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/tags/{tag}",
+#[utoipa::path(get, tag = "Branches and tags", summary = "Get a tag", path = "/v1/repos/{owner}/{name}/tags/{tag}",
     params(RepoAddress, ("tag" = String, Path, description = "the tag's name; a slash may be sent as is or as %2F")),
     responses((status = 200, body = api::Tag),
               (status = 404, body = api::ErrorBody, description = "tag_not_found")))]
@@ -47,14 +49,14 @@ pub(crate) async fn get_tag(
     Ok(Json(tag_dto(&repo, repo.service.tag(&tag).await?).await?))
 }
 
-#[utoipa::path(post, path = "/v1/repos/{owner}/{name}/tags", params(RepoAddress),
+#[utoipa::path(post, tag = "Branches and tags", path = "/v1/repos/{owner}/{name}/tags", params(RepoAddress),
     request_body = api::CreateTagRequest,
     responses((status = 200, body = api::Tag),
               (status = 400, body = api::ErrorBody, description = "invalid_tag_name, ambiguous_commit for the target, or invalid_request when the repository has no commit to tag"),
               (status = 404, body = api::ErrorBody, description = "commit_not_found: the target names no commit"),
               (status = 403, body = api::ErrorBody, description = "needs the checkin permission"),
               (status = 409, body = api::ErrorBody, description = "tag_exists: the name is taken, or is a folder of another tag's name; a tag is never moved")))]
-/// Create a tag at a commit.
+/// Create a tag at a commit
 pub(crate) async fn create_tag(
     RepoCaller {
         repo,
@@ -75,12 +77,12 @@ pub(crate) async fn create_tag(
     Ok(Json(tag_dto(&repo, made).await?))
 }
 
-#[utoipa::path(delete, path = "/v1/repos/{owner}/{name}/tags/{tag}",
+#[utoipa::path(delete, tag = "Branches and tags", path = "/v1/repos/{owner}/{name}/tags/{tag}",
     params(RepoAddress, ("tag" = String, Path, description = "the tag's name; a slash may be sent as is or as %2F")),
     responses((status = 204),
               (status = 403, body = api::ErrorBody, description = "needs the checkin permission"),
               (status = 404, body = api::ErrorBody, description = "tag_not_found")))]
-/// Delete a tag's name; its commit stays.
+/// Delete a tag's name; its commit stays
 pub(crate) async fn delete_tag(
     RepoCaller {
         repo,

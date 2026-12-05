@@ -85,7 +85,7 @@ async fn grant_from(
     }
 }
 
-#[utoipa::path(post, path = "/v1/admin/invitations", operation_id = "create_server_invitation",
+#[utoipa::path(post, tag = "Administration", summary = "Create a server invitation", path = "/v1/admin/invitations", operation_id = "create_server_invitation",
     request_body = api::CreateServerInvitationRequest, responses(
     (status = 201, body = api::CreatedServerInvitation, description = "the code is shown once; `emailed` says whether a mailer took the message"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: a bad address, an expiry outside 1 to 90 days, an unknown role, or a grant naming both or neither of repository and organization"),
@@ -125,7 +125,7 @@ pub(crate) async fn create_invitation(
     ))
 }
 
-#[utoipa::path(get, path = "/v1/admin/invitations", operation_id = "list_server_invitations",
+#[utoipa::path(get, tag = "Administration", summary = "List server invitations", path = "/v1/admin/invitations", operation_id = "list_server_invitations",
     responses((status = 200, body = Vec<api::ServerInvitationInfo>, description = "newest first; never with a code"),
               (status = 403, body = api::ErrorBody, description = "server_admin_required")))]
 pub(crate) async fn list_invitations(
@@ -139,7 +139,7 @@ pub(crate) async fn list_invitations(
     Ok(Json(out))
 }
 
-#[utoipa::path(delete, path = "/v1/admin/invitations/{id}", operation_id = "revoke_server_invitation",
+#[utoipa::path(delete, tag = "Administration", summary = "Revoke a server invitation", path = "/v1/admin/invitations/{id}", operation_id = "revoke_server_invitation",
     params(("id" = String, Path, description = "the invitation's id")),
     responses((status = 204, description = "the code stops working; revoking twice is harmless"),
               (status = 400, body = api::ErrorBody, description = "invalid_request: the invitation was already used"),
@@ -156,7 +156,7 @@ pub(crate) async fn revoke_invitation(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[utoipa::path(post, path = "/v1/admin/users", operation_id = "add_account",
+#[utoipa::path(post, tag = "Administration", summary = "Create an account", path = "/v1/admin/users", operation_id = "add_account",
     request_body = api::AddAccountRequest, responses(
     (status = 201, body = api::AccountInfo, description = "an active account whose password is one-time: its first sign-in answers `password_change_required`"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: a bad name or a password under 10 characters"),
@@ -175,7 +175,7 @@ pub(crate) async fn add_account(
     Ok((StatusCode::CREATED, Json(crate::admin_api::info(account))))
 }
 
-#[utoipa::path(post, path = "/v1/admin/users/{user}/resend-confirmation", operation_id = "resend_confirmation",
+#[utoipa::path(post, tag = "Administration", summary = "Resend a user's confirmation email", path = "/v1/admin/users/{user}/resend-confirmation", operation_id = "resend_confirmation",
     params(("user" = String, Path, description = "the account's user name")),
     responses(
     (status = 202, description = "a fresh link was sent; a failed delivery is only logged"),

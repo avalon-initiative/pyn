@@ -30,7 +30,7 @@ fn team_info(d: TeamDetail) -> api::TeamInfo {
     }
 }
 
-#[utoipa::path(get, path = "/v1/orgs/{org}/teams",
+#[utoipa::path(get, tag = "Teams", summary = "List an organization's teams", path = "/v1/orgs/{org}/teams",
     params(("org" = String, Path, description = "the organization's name")),
     responses((status = 200, body = Vec<api::TeamInfo>, description = "ordered by slug; any member of the organization may list; repositories the caller cannot open are left out"),
               (status = 403, body = api::ErrorBody, description = "not_org_member, or a token without the organization grant"),
@@ -44,7 +44,7 @@ pub(crate) async fn list_teams(
     Ok(Json(teams.into_iter().map(team_info).collect()))
 }
 
-#[utoipa::path(post, path = "/v1/orgs/{org}/teams",
+#[utoipa::path(post, tag = "Teams", summary = "Create a team", path = "/v1/orgs/{org}/teams",
     params(("org" = String, Path, description = "the organization's name")),
     request_body = api::CreateTeamRequest,
     responses((status = 201, body = api::TeamInfo, description = "carries the slug, derived from the name when left out"),
@@ -71,7 +71,7 @@ pub(crate) async fn create_team(
     Ok((StatusCode::CREATED, Json(team_info(team))))
 }
 
-#[utoipa::path(get, path = "/v1/orgs/{org}/teams/{team}",
+#[utoipa::path(get, tag = "Teams", summary = "Get a team", path = "/v1/orgs/{org}/teams/{team}",
     params(("org" = String, Path, description = "the organization's name"),
            ("team" = String, Path, description = "the team's slug")),
     responses((status = 200, body = api::TeamInfo, description = "repositories the caller cannot open are left out"),
@@ -86,7 +86,7 @@ pub(crate) async fn get_team(
     Ok(Json(team_info(team)))
 }
 
-#[utoipa::path(patch, path = "/v1/orgs/{org}/teams/{team}",
+#[utoipa::path(patch, tag = "Teams", summary = "Update a team", path = "/v1/orgs/{org}/teams/{team}",
     params(("org" = String, Path, description = "the organization's name"),
            ("team" = String, Path, description = "the team's slug")),
     request_body = api::UpdateTeamRequest,
@@ -113,7 +113,7 @@ pub(crate) async fn update_team(
     Ok(Json(team_info(team)))
 }
 
-#[utoipa::path(delete, path = "/v1/orgs/{org}/teams/{team}",
+#[utoipa::path(delete, tag = "Teams", summary = "Delete a team", path = "/v1/orgs/{org}/teams/{team}",
     params(("org" = String, Path, description = "the organization's name"),
            ("team" = String, Path, description = "the team's slug")),
     responses((status = 204, description = "also removes the team's members and its roles on repositories"),
@@ -128,7 +128,7 @@ pub(crate) async fn delete_team(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[utoipa::path(put, path = "/v1/orgs/{org}/teams/{team}/members/{user}",
+#[utoipa::path(put, tag = "Teams", summary = "Add a member to a team", path = "/v1/orgs/{org}/teams/{team}/members/{user}",
     params(("org" = String, Path, description = "the organization's name"),
            ("team" = String, Path, description = "the team's slug"),
            ("user" = String, Path, description = "an organization member's user name")),
@@ -147,7 +147,7 @@ pub(crate) async fn add_team_member(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[utoipa::path(delete, path = "/v1/orgs/{org}/teams/{team}/members/{user}",
+#[utoipa::path(delete, tag = "Teams", summary = "Remove a member from a team", path = "/v1/orgs/{org}/teams/{team}/members/{user}",
     params(("org" = String, Path, description = "the organization's name"),
            ("team" = String, Path, description = "the team's slug"),
            ("user" = String, Path, description = "the member's user name")),
@@ -165,7 +165,7 @@ pub(crate) async fn remove_team_member(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/teams", params(RepoAddress),
+#[utoipa::path(get, tag = "Repository access", summary = "List the teams with access to a repository", path = "/v1/repos/{owner}/{name}/teams", params(RepoAddress),
     responses((status = 200, body = Vec<api::RepoTeam>, description = "the teams holding a role in the repository, ordered by slug; empty for a repository a user owns"),
               (status = 403, body = api::ErrorBody, description = "forbidden: needs manage_users"),
               (status = 404, body = api::ErrorBody, description = "repo_not_found")))]
@@ -192,7 +192,7 @@ pub(crate) async fn list_repo_teams(
     ))
 }
 
-#[utoipa::path(put, path = "/v1/repos/{owner}/{name}/teams/{team}", params(RepoAddress,
+#[utoipa::path(put, tag = "Repository access", summary = "Give a team a role in a repository", path = "/v1/repos/{owner}/{name}/teams/{team}", params(RepoAddress,
     ("team" = String, Path, description = "the slug of a team of the owning organization")),
     request_body = api::SetTeamRoleRequest,
     responses((status = 204, description = "sets or changes the team's role"),
@@ -215,7 +215,7 @@ pub(crate) async fn set_repo_team(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[utoipa::path(delete, path = "/v1/repos/{owner}/{name}/teams/{team}", params(RepoAddress,
+#[utoipa::path(delete, tag = "Repository access", summary = "Remove a team's access to a repository", path = "/v1/repos/{owner}/{name}/teams/{team}", params(RepoAddress,
     ("team" = String, Path, description = "the slug of a team of the owning organization")),
     responses((status = 204, description = "removing a team that holds no role changes nothing"),
               (status = 400, body = api::ErrorBody, description = "not_org_repo (a user owns the repository)"),
@@ -236,7 +236,7 @@ pub(crate) async fn remove_repo_team(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/base-role", params(RepoAddress),
+#[utoipa::path(get, tag = "Repository access", summary = "Get the role organization members have by default", path = "/v1/repos/{owner}/{name}/base-role", params(RepoAddress),
     responses((status = 200, body = api::RepoBaseRole, description = "the role every member of the owning organization holds; `null` for none and for a repository a user owns"),
               (status = 403, body = api::ErrorBody, description = "forbidden: needs manage_users"),
               (status = 404, body = api::ErrorBody, description = "repo_not_found")))]
@@ -254,7 +254,7 @@ pub(crate) async fn get_base_role(
     }))
 }
 
-#[utoipa::path(put, path = "/v1/repos/{owner}/{name}/base-role", params(RepoAddress),
+#[utoipa::path(put, tag = "Repository access", summary = "Set the role organization members have by default", path = "/v1/repos/{owner}/{name}/base-role", params(RepoAddress),
     request_body = api::SetBaseRoleRequest,
     responses((status = 200, body = api::RepoBaseRole, description = "the base role after the change"),
               (status = 400, body = api::ErrorBody, description = "invalid_request (bad role) or not_org_repo (a user owns the repository)"),

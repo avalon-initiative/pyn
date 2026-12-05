@@ -188,7 +188,7 @@ pub(crate) async fn csrf_guard(State(s): State<AppState>, req: Request, next: Ne
     next.run(req).await
 }
 
-#[utoipa::path(post, path = "/v1/session", request_body = api::LoginRequest, responses(
+#[utoipa::path(post, tag = "Sign-in", summary = "Start a web session with a password", path = "/v1/session", request_body = api::LoginRequest, responses(
     (status = 200, body = api::SessionInfo, description = "sets the HttpOnly session cookie"),
     (status = 401, body = api::ErrorBody, description = "unauthenticated; or, after a right password, second_factor_required (the account has a second factor and no code was sent; `methods` lists what it can pass the step with) or second_factor_invalid"),
     (status = 403, body = api::ErrorBody, description = "right password, but the account cannot sign in: email_not_verified, approval_pending or account_disabled; or origin_not_allowed when the Origin (or Referer) is neither the public URL nor an allowed origin"),
@@ -249,7 +249,7 @@ async fn session_response_with(
     Ok(res)
 }
 
-#[utoipa::path(get, path = "/v1/session", responses(
+#[utoipa::path(get, tag = "Sign-in", summary = "Get the current web session", path = "/v1/session", responses(
     (status = 200, body = api::SessionInfo, description = "also answers while the account is scheduled for deletion, so it can be restored"),
     (status = 401, body = api::ErrorBody, description = "not signed in"),
 ))]
@@ -261,7 +261,7 @@ pub(crate) async fn current(
     Ok(Json(info(&record, change)))
 }
 
-#[utoipa::path(delete, path = "/v1/session", responses(
+#[utoipa::path(delete, tag = "Sign-in", summary = "End the current web session", path = "/v1/session", responses(
     (status = 204, description = "clears the cookie"),
     (status = 403, body = api::ErrorBody, description = "csrf_failed"),
 ))]
@@ -281,7 +281,7 @@ pub(crate) async fn sign_out(
     Ok(res)
 }
 
-#[utoipa::path(get, path = "/v1/me/sessions", responses(
+#[utoipa::path(get, tag = "Account", summary = "List your web sessions", path = "/v1/me/sessions", responses(
     (status = 200, body = Vec<api::WebSession>, description = "the caller's live web sessions, newest first"),
     (status = 401, body = api::ErrorBody),
 ))]
@@ -308,7 +308,7 @@ pub(crate) async fn list_mine(
     ))
 }
 
-#[utoipa::path(delete, path = "/v1/me/sessions/{id}",
+#[utoipa::path(delete, tag = "Account", summary = "End one of your web sessions", path = "/v1/me/sessions/{id}",
     params(("id" = String, Path, description = "the session's id")),
     responses(
     (status = 204, description = "ended; ending the calling session also clears its cookie"),
@@ -329,7 +329,7 @@ pub(crate) async fn end_mine(
     Ok(ended(&s, &headers, via_proxy, own))
 }
 
-#[utoipa::path(delete, path = "/v1/me/sessions", responses(
+#[utoipa::path(delete, tag = "Account", summary = "End all of your web sessions", path = "/v1/me/sessions", responses(
     (status = 204, description = "signed out everywhere: every web session ended, the calling one included, whose cookie is cleared"),
     (status = 403, body = api::ErrorBody, description = "csrf_failed"),
 ))]
@@ -356,8 +356,8 @@ fn ended(s: &AppState, headers: &HeaderMap, via_proxy: bool, own: bool) -> Respo
     res
 }
 
-/// End every session and sign-in token on the server, the caller's included.
-#[utoipa::path(post, path = "/v1/admin/revoke-all-sessions", request_body = api::RevokeAllSessions, responses(
+/// End every session and sign-in token on the server, the caller's included
+#[utoipa::path(post, tag = "Administration", path = "/v1/admin/revoke-all-sessions", request_body = api::RevokeAllSessions, responses(
     (status = 200, body = api::SessionsRevoked, description = "what was ended; the caller's own credential is among them"),
     (status = 403, body = api::ErrorBody, description = "server_admin_required, or fresh_check_required"),
 ))]

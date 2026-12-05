@@ -53,8 +53,10 @@ async fn with_status(
     })
 }
 
+/// List branches
+///
 /// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/branches",
+#[utoipa::path(get, tag = "Branches and tags", path = "/v1/repos/{owner}/{name}/branches",
     params(RepoAddress,
            ("filter" = Option<String>, Query, description = "`yours`, `active` or `stale`: keep only those branches; every branch if omitted"),
            ("after" = Option<String>, Query, description = "return branches after this branch name"),
@@ -113,7 +115,7 @@ pub(crate) struct ListQuery {
     limit: Option<usize>,
 }
 
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/branches/{branch}",
+#[utoipa::path(get, tag = "Branches and tags", summary = "Get a branch", path = "/v1/repos/{owner}/{name}/branches/{branch}",
     params(RepoAddress, ("branch" = String, Path, description = "the branch's name; a slash may be sent as is or as %2F")),
     responses((status = 200, body = api::Branch),
               (status = 404, body = api::ErrorBody, description = "branch_not_found")))]
@@ -132,13 +134,13 @@ pub(crate) async fn get_branch(
     ))
 }
 
-#[utoipa::path(post, path = "/v1/repos/{owner}/{name}/branches", params(RepoAddress),
+#[utoipa::path(post, tag = "Branches and tags", path = "/v1/repos/{owner}/{name}/branches", params(RepoAddress),
     request_body = api::CreateBranchRequest,
     responses((status = 200, body = api::Branch),
               (status = 400, body = api::ErrorBody, description = "invalid_branch_name, commit_not_found or ambiguous_commit for the start point, or invalid_request when the repository has no commit to start from"),
               (status = 403, body = api::ErrorBody, description = "needs the checkin permission"),
               (status = 409, body = api::ErrorBody, description = "branch_exists: the name is taken, or is a folder of another branch's name")))]
-/// Create a branch at a commit.
+/// Create a branch at a commit
 pub(crate) async fn create_branch(
     State(s): State<AppState>,
     RepoCaller {
@@ -162,7 +164,7 @@ pub(crate) struct DeleteQuery {
     force: Option<bool>,
 }
 
-#[utoipa::path(delete, path = "/v1/repos/{owner}/{name}/branches/{branch}",
+#[utoipa::path(delete, tag = "Branches and tags", path = "/v1/repos/{owner}/{name}/branches/{branch}",
     params(RepoAddress,
            ("branch" = String, Path, description = "the branch's name; a slash may be sent as is or as %2F"),
            ("force" = Option<bool>, Query, description = "delete a branch whose commits are not all on the default branch")),
@@ -171,7 +173,7 @@ pub(crate) struct DeleteQuery {
               (status = 403, body = api::ErrorBody, description = "needs the checkin permission"),
               (status = 404, body = api::ErrorBody, description = "branch_not_found"),
               (status = 409, body = api::ErrorBody, description = "branch_not_merged without force")))]
-/// Delete a branch's name; its commits stay.
+/// Delete a branch's name; its commits stay
 pub(crate) async fn delete_branch(
     RepoCaller {
         repo,
@@ -187,7 +189,7 @@ pub(crate) async fn delete_branch(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[utoipa::path(patch, path = "/v1/repos/{owner}/{name}/branches/{branch}",
+#[utoipa::path(patch, tag = "Branches and tags", path = "/v1/repos/{owner}/{name}/branches/{branch}",
     params(RepoAddress, ("branch" = String, Path, description = "the branch's name; a slash may be sent as is or as %2F")),
     request_body = api::RenameBranchRequest,
     responses((status = 200, body = api::Branch),
@@ -195,7 +197,7 @@ pub(crate) async fn delete_branch(
               (status = 403, body = api::ErrorBody, description = "needs the checkin permission"),
               (status = 404, body = api::ErrorBody, description = "branch_not_found"),
               (status = 409, body = api::ErrorBody, description = "branch_exists")))]
-/// Rename a branch other than the default one.
+/// Rename a branch other than the default one
 pub(crate) async fn rename_branch(
     State(s): State<AppState>,
     RepoCaller {
@@ -218,8 +220,10 @@ pub(crate) struct CompareQuery {
     head: String,
 }
 
+/// Compare how far two revisions have diverged
+///
 /// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/compare",
+#[utoipa::path(get, tag = "Commits and history", path = "/v1/repos/{owner}/{name}/compare",
     params(RepoAddress,
            ("base" = Option<String>, Query, description = "a branch, or a commit id or abbreviation; the default branch if omitted"),
            ("head" = String, Query, description = "a branch, or a commit id or abbreviation")),

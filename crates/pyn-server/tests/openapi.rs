@@ -220,3 +220,33 @@ fn operation_ids_are_unique() {
     }
     assert!(dupes.is_empty(), "duplicate operationIds: {dupes:#?}");
 }
+
+#[test]
+fn every_operation_has_a_one_line_summary_and_a_described_tag() {
+    let spec = spec();
+    let described: std::collections::BTreeSet<&str> = spec["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["description"].as_str().is_some_and(|d| !d.is_empty()))
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    let mut used = std::collections::BTreeSet::new();
+    let mut bad = Vec::new();
+    for (path, item) in spec["paths"].as_object().unwrap() {
+        for (method, op) in item.as_object().unwrap() {
+            let summary = op["summary"].as_str().unwrap_or_default();
+            if summary.is_empty() || summary.contains('\n') || summary.len() > 100 {
+                bad.push(format!("{method} {path}: summary {summary:?}"));
+            }
+            match op["tags"].as_array().map(Vec::as_slice) {
+                Some([tag]) if described.contains(tag.as_str().unwrap()) => {
+                    used.insert(tag.as_str().unwrap());
+                }
+                _ => bad.push(format!("{method} {path}: tags {}", op["tags"])),
+            }
+        }
+    }
+    assert!(bad.is_empty(), "undocumented operations: {bad:#?}");
+    assert_eq!(used, described, "a described tag has no operation");
+}

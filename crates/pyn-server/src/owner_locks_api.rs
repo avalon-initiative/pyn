@@ -70,7 +70,7 @@ async fn shown(s: &AppState, found: Vec<OwnerLock>) -> ApiResult<Vec<api::OwnerL
     Ok(locks)
 }
 
-#[utoipa::path(get, path = "/v1/owners/{owner}/locks", operation_id = "owner_locks",
+#[utoipa::path(get, tag = "Locks", summary = "List locks across an owner's repositories", path = "/v1/owners/{owner}/locks", operation_id = "owner_locks",
     params(("owner" = String, Path, description = "a user or organization name"),
            ("holder" = Option<String>, Query, description = "only locks this account holds"),
            ("repo" = Option<String>, Query, description = "only this repository of the owner"),
@@ -112,7 +112,7 @@ pub(crate) async fn owner_locks(
     }))
 }
 
-#[utoipa::path(post, path = "/v1/owners/{owner}/force-unlock", operation_id = "owner_force_unlock",
+#[utoipa::path(post, tag = "Locks", summary = "Force-unlock many locks across an owner's repositories", path = "/v1/owners/{owner}/force-unlock", operation_id = "owner_force_unlock",
     params(("owner" = String, Path, description = "a user or organization name")),
     request_body = api::OwnerForceUnlockRequest,
     responses((status = 200, body = api::OwnerForceUnlockResult, description = "each selected lock in a repository where the caller holds a role, removed on its own and recorded in that repository's audit log with the reason, or refused; a refusal leaves the others removed"),

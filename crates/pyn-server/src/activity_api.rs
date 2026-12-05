@@ -29,7 +29,7 @@ fn kind_dto(kind: ActivityKind) -> api::ActivityKind {
     }
 }
 
-#[utoipa::path(get, path = "/v1/me/activity",
+#[utoipa::path(get, tag = "Account", summary = "List your activity feed", path = "/v1/me/activity",
     params(("owner" = Option<String>, Query, description = "only repositories of this user or organization"),
            ("name" = Option<String>, Query, description = "only the repository `owner/name`; needs `owner`"),
            ("kind" = Option<String>, Query, description = "only this kind: push, branch, tag, lock or access"),

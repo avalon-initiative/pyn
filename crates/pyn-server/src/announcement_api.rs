@@ -54,7 +54,7 @@ fn page(s: &AppState, mut found: Vec<Announcement>, limit: usize) -> api::Announ
     }
 }
 
-#[utoipa::path(get, path = "/v1/announcements", operation_id = "list_announcements",
+#[utoipa::path(get, tag = "Account", summary = "List server announcements", path = "/v1/announcements", operation_id = "list_announcements",
     params(("before" = Option<i64>, Query, description = "announcements older than this id"),
            ("limit" = Option<usize>, Query, description = "page size, default 20, max 100")),
     responses((status = 200, body = api::AnnouncementPage, description = "the server's announcements that have not expired, newest first, each with an excerpt and no body")))]
@@ -68,7 +68,7 @@ pub(crate) async fn list_announcements(
     Ok(Json(page(&s, found, limit)))
 }
 
-#[utoipa::path(get, path = "/v1/announcements/{id}", operation_id = "get_announcement",
+#[utoipa::path(get, tag = "Account", summary = "Get one announcement", path = "/v1/announcements/{id}", operation_id = "get_announcement",
     params(("id" = i64, Path, description = "the announcement's id")),
     responses((status = 200, body = api::Announcement, description = "the announcement with its whole body"),
               (status = 404, body = api::ErrorBody, description = "announcement_not_found: also for an expired one, except to a server administrator")))]
@@ -81,7 +81,7 @@ pub(crate) async fn get_announcement(
     Ok(Json(dto(found, s.access.now(), true)))
 }
 
-#[utoipa::path(get, path = "/v1/admin/announcements", operation_id = "list_all_announcements",
+#[utoipa::path(get, tag = "Administration", summary = "List all announcements, expired ones included", path = "/v1/admin/announcements", operation_id = "list_all_announcements",
     params(("before" = Option<i64>, Query, description = "announcements older than this id"),
            ("limit" = Option<usize>, Query, description = "page size, default 20, max 100")),
     responses((status = 200, body = api::AnnouncementPage, description = "every announcement, expired ones included and marked, newest first, each with an excerpt and no body"),
@@ -99,7 +99,7 @@ pub(crate) async fn list_all_announcements(
     Ok(Json(page(&s, found, limit)))
 }
 
-#[utoipa::path(post, path = "/v1/admin/announcements", operation_id = "create_announcement",
+#[utoipa::path(post, tag = "Administration", summary = "Create an announcement", path = "/v1/admin/announcements", operation_id = "create_announcement",
     request_body = api::CreateAnnouncementRequest, responses(
     (status = 201, body = api::Announcement, description = "published to every signed-in user until it expires"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: a title that is blank, over 200 characters or holds control characters, a body over 65536 bytes or with control characters, a link that is not an http or https address, or an expiry outside 1 to 8760 hours"),
@@ -120,7 +120,7 @@ pub(crate) async fn create_announcement(
     Ok((StatusCode::CREATED, Json(dto(made, s.access.now(), true))))
 }
 
-#[utoipa::path(patch, path = "/v1/admin/announcements/{id}", operation_id = "update_announcement",
+#[utoipa::path(patch, tag = "Administration", summary = "Update an announcement", path = "/v1/admin/announcements/{id}", operation_id = "update_announcement",
     params(("id" = i64, Path, description = "the announcement's id")),
     request_body = api::UpdateAnnouncementRequest, responses(
     (status = 200, body = api::Announcement, description = "the announcement as edited"),
@@ -144,7 +144,7 @@ pub(crate) async fn update_announcement(
     Ok(Json(dto(updated, s.access.now(), true)))
 }
 
-#[utoipa::path(delete, path = "/v1/admin/announcements/{id}", operation_id = "delete_announcement",
+#[utoipa::path(delete, tag = "Administration", summary = "Delete an announcement", path = "/v1/admin/announcements/{id}", operation_id = "delete_announcement",
     params(("id" = i64, Path, description = "the announcement's id")),
     responses((status = 204, description = "removed for everyone"),
               (status = 403, body = api::ErrorBody, description = "server_admin_required"),

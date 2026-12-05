@@ -34,7 +34,7 @@ fn subject(kind: &str, name: &str) -> pyn_core::Result<CreationSubject> {
     CreationSubject::parse(SubjectKind::from_str(kind)?, name)
 }
 
-#[utoipa::path(get, path = "/v1/orgs/{org}/repo-policy",
+#[utoipa::path(get, tag = "Organizations", summary = "Get an organization's repository creation policy", path = "/v1/orgs/{org}/repo-policy",
     params(("org" = String, Path, description = "the organization's name")),
     responses((status = 200, body = api::RepoPolicyInfo),
               (status = 403, body = api::ErrorBody, description = "not_org_owner, or a token without the organization grant"),
@@ -48,7 +48,7 @@ pub(crate) async fn get_repo_policy(
     Ok(Json(policy_info(policy)))
 }
 
-#[utoipa::path(put, path = "/v1/orgs/{org}/repo-policy",
+#[utoipa::path(put, tag = "Organizations", summary = "Set what members may create by default", path = "/v1/orgs/{org}/repo-policy",
     params(("org" = String, Path, description = "the organization's name")),
     request_body = api::SetRepoPolicyRequest,
     responses((status = 200, body = api::RepoPolicyInfo, description = "the policy after the change; rules are untouched"),
@@ -69,7 +69,7 @@ pub(crate) async fn set_repo_policy(
     Ok(Json(policy_info(policy)))
 }
 
-#[utoipa::path(put, path = "/v1/orgs/{org}/repo-policy/rules/{effect}/{kind}/{subject}",
+#[utoipa::path(put, tag = "Organizations", summary = "Set a repository creation rule", path = "/v1/orgs/{org}/repo-policy/rules/{effect}/{kind}/{subject}",
     params(("org" = String, Path, description = "the organization's name"),
            ("effect" = api::CreationEffect, Path),
            ("kind" = api::CreationSubjectKind, Path),
@@ -98,7 +98,7 @@ pub(crate) async fn set_creation_rule(
     Ok(Json(rule_info(rule)))
 }
 
-#[utoipa::path(delete, path = "/v1/orgs/{org}/repo-policy/rules/{effect}/{kind}/{subject}",
+#[utoipa::path(delete, tag = "Organizations", summary = "Remove a repository creation rule", path = "/v1/orgs/{org}/repo-policy/rules/{effect}/{kind}/{subject}",
     params(("org" = String, Path, description = "the organization's name"),
            ("effect" = api::CreationEffect, Path),
            ("kind" = api::CreationSubjectKind, Path),
