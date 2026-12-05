@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use pyn_core::{EmailMessage, EmailSender};
 use pyn_smtp::{SmtpSender, SmtpSettings, SmtpTls};
+use pyn_testkit::tls::{Before, HelloServer};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
@@ -260,4 +261,25 @@ async fn a_check_says_when_nothing_answers() {
         .await
         .unwrap_err();
     assert!(err.contains("could not connect to 127.0.0.1"), "{err}");
+}
+
+#[tokio::test]
+async fn both_tls_modes_offer_the_hybrid_group_first() {
+    for (tls, before) in [
+        (SmtpTls::Tls, Before::Nothing),
+        (SmtpTls::StartTls, Before::SmtpStartTls),
+    ] {
+        let server = HelloServer::start(before);
+        let sender = SmtpSender::new(&SmtpSettings {
+            host: "127.0.0.1".into(),
+            port: server.port,
+            user: None,
+            password: None,
+            from: "pyn@example.com".into(),
+            tls,
+        })
+        .unwrap();
+        assert!(sender.check().await.is_err());
+        server.assert_hybrid_first();
+    }
 }

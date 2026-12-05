@@ -23,6 +23,7 @@ mod ratelimit;
 mod resource_owner_moves;
 mod scratch;
 mod starter_policy;
+mod tls;
 mod webhook;
 mod webhook_admin;
 mod webhook_outbox;

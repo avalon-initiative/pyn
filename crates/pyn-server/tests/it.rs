@@ -86,6 +86,7 @@ mod stars;
 mod structured_logs;
 mod tags;
 mod teams;
+mod tls;
 mod two_copies;
 mod two_factor;
 mod two_factor_required;
