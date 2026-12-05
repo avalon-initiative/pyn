@@ -32,6 +32,43 @@ fn subscription_from(row: &PgRow) -> Subscription {
     }
 }
 
+/// Locks and replaces the unencrypted secrets; returns how many.
+pub(crate) async fn seal_plaintext_secrets_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    seal: &(dyn for<'a> Fn(&'a WebhookSecret) -> Result<NewSecret> + Send + Sync),
+) -> Result<u64> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {SECRET} FROM webhook_secrets WHERE NOT encrypted ORDER BY id FOR UPDATE"
+    )))
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    for row in &rows {
+        let current = secret_from(row);
+        update_secret(tx, current.id, seal(&current)?).await?;
+    }
+    Ok(rows.len() as u64)
+}
+
+async fn update_secret(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: i64,
+    new: NewSecret,
+) -> Result<()> {
+    let (secret, encrypted, key_id) = new.into_parts();
+    sqlx::query(
+        "UPDATE webhook_secrets SET secret = $2, encrypted = $3, key_id = $4 WHERE id = $1",
+    )
+    .bind(id)
+    .bind(secret)
+    .bind(encrypted)
+    .bind(key_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(())
+}
+
 /// Rewrites each secret `reseal` answers for; returns how many.
 pub(crate) async fn reseal_secrets_in(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -54,16 +91,7 @@ pub(crate) async fn reseal_secrets_in(
         let Some(new) = reseal(&current)? else {
             continue;
         };
-        sqlx::query(
-            "UPDATE webhook_secrets SET secret = $2, encrypted = $3, key_id = $4 WHERE id = $1",
-        )
-        .bind(current.id)
-        .bind(&new.secret)
-        .bind(new.encrypted)
-        .bind(&new.key_id)
-        .execute(&mut **tx)
-        .await
-        .map_err(db)?;
+        update_secret(tx, current.id, new).await?;
         rewritten += 1;
     }
     Ok(rewritten)
@@ -320,14 +348,15 @@ impl WebhookStore for PgMetadataStore {
                 "a webhook has at most {MAX_ACTIVE_SECRETS} active secrets; retire one first"
             )));
         }
+        let (secret, encrypted, key_id) = secret.into_parts();
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO webhook_secrets (subscription_id, secret, encrypted, key_id, created_at)
              VALUES ($1, $2, $3, $4, COALESCE($5::timestamptz, now())) RETURNING {SECRET}"
         )))
         .bind(subscription_id)
-        .bind(&secret.secret)
-        .bind(secret.encrypted)
-        .bind(&secret.key_id)
+        .bind(secret)
+        .bind(encrypted)
+        .bind(key_id)
         .bind(self.bound_now(now))
         .fetch_one(&mut *tx)
         .await

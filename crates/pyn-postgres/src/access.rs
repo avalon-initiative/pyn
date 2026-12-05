@@ -4137,6 +4137,33 @@ impl AccessStore for PgMetadataStore {
         self.clear_two_factor_rows(user).await
     }
 
+    async fn seal_plaintext(
+        &self,
+        seed: &(dyn for<'a> Fn(&'a FactorRecord) -> Result<NewSecret> + Send + Sync),
+        secret: &(dyn for<'a> Fn(&'a WebhookSecret) -> Result<NewSecret> + Send + Sync),
+    ) -> Result<(u64, u64)> {
+        // Row locks only: a second copy waits, then finds the rows no longer match.
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let seeds = crate::two_factor::seal_plaintext_seeds_in(&mut tx, seed).await?;
+        let secrets = crate::webhook::seal_plaintext_secrets_in(&mut tx, secret).await?;
+        tx.commit().await.map_err(db)?;
+        Ok((seeds, secrets))
+    }
+
+    async fn count_plaintext(&self) -> Result<(u64, u64)> {
+        let (seeds, secrets): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM account_factors WHERE NOT encrypted),
+                    (SELECT count(*) FROM webhook_secrets WHERE NOT encrypted)",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok((
+            stored(seeds, "unencrypted seeds")?,
+            stored(secrets, "unencrypted secrets")?,
+        ))
+    }
+
     async fn reseal_all(
         &self,
         seed: &(dyn for<'a> Fn(&'a FactorRecord) -> Result<NewSecret> + Send + Sync),

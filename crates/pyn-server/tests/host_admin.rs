@@ -211,16 +211,17 @@ async fn rotate_secret_key_reencrypts_every_secret_on_postgres() {
     store.add_secret(sub.id, sealed, Utc::now()).await.unwrap();
     let owner = UserId::new("alice");
     store.ensure_user(&owner, Utc::now()).await.unwrap();
-    let sealed = seal_seed(Some(&old_key), b"01234567890123456789").unwrap();
+    let sealed = seal_seed(&old_key, b"01234567890123456789").unwrap();
+    let (secret, encrypted, key_id) = sealed.into_parts();
     store
         .create_factor(FactorRecord {
             id: "f1".into(),
             user: owner.clone(),
             kind: FactorKind::Totp,
             label: "phone".into(),
-            secret: sealed.secret,
-            encrypted: sealed.encrypted,
-            key_id: sealed.key_id,
+            secret,
+            encrypted,
+            key_id,
             created_at: Utc::now(),
             confirmed_at: Some(Utc::now()),
             last_step: None,
@@ -263,4 +264,65 @@ async fn rotate_secret_key_reencrypts_every_secret_on_postgres() {
         reveal_seed(Some(&new_key), seed).unwrap(),
         b"01234567890123456789"
     );
+}
+
+/// Starts the server on `url` until it listens, stops it and returns what it logged.
+fn start_once(url: &str, key: Option<&str>) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let file = std::fs::File::create(&log).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_pyn-server"));
+    command
+        .env_remove("PYN_SECRET_KEY")
+        .env("PYN_ADDR", "127.0.0.1:0")
+        .env("PYN_DATABASE_URL", url)
+        .env("PYN_DATA_DIR", dir.path().join("data"))
+        .env("PYN_WEBHOOK_WORKER", "false")
+        .stdout(file.try_clone().unwrap())
+        .stderr(file);
+    if let Some(key) = key {
+        command.env("PYN_SECRET_KEY", key);
+    }
+    let mut child = command.spawn().unwrap();
+    let addr = pyn_testkit::server::bound_addr(&mut child, &log);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let logged = std::fs::read_to_string(&log).unwrap();
+    assert!(addr.is_some(), "{logged}");
+    logged
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn start_up_encrypts_unencrypted_secrets_once_the_key_is_set() {
+    let (store, url) = scratch().await;
+    let sub = store
+        .create_subscription(
+            pyn_core::NewSubscription {
+                name: "hook".into(),
+                url: "https://example.test/h".into(),
+                event_types: Vec::new(),
+                enabled: true,
+                created_by: UserId::new("root"),
+            },
+            Utc::now(),
+        )
+        .await
+        .unwrap();
+    let plain = pyn_core::NewSecret::plaintext(b"whsec_abc".to_vec());
+    store.add_secret(sub.id, plain, Utc::now()).await.unwrap();
+
+    let logged = start_once(&url, None);
+    assert!(
+        logged.contains("secrets are stored unencrypted"),
+        "{logged}"
+    );
+    assert!(!store.list_active_secrets(sub.id).await.unwrap()[0].encrypted);
+
+    let key = "01".repeat(32);
+    start_once(&url, Some(&key));
+    let row = &store.list_active_secrets(sub.id).await.unwrap()[0];
+    assert!(row.encrypted);
+    let key = SecretKey::from_hex(&key).unwrap();
+    assert_eq!(reveal_secret(Some(&key), row).unwrap(), b"whsec_abc");
 }

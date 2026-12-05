@@ -192,6 +192,10 @@ before upgrading:
   ([TLS 1.3 at the front](https.md#tls-13-at-the-front)).
 - **Git remotes** that only speak TLS 1.2 need `git config http.https://<host>/.sslVersion tlsv1.2`.
 
+A server started with `PYN_SECRET_KEY` set encrypts any webhook signing secret or two-factor seed that an earlier release
+stored unencrypted, and logs how many. An earlier release can still read them as long as the same key stays set. Without
+the key they are left as they are, and each start warns how many remain.
+
 Migrations only move forward. A release after v0.3.3 starts on a database a newer release has migrated, so going back to
 one is a change of `PYN_IMAGE`, as long as no later release has dropped or renamed something it uses
 ([migrations and rollback](kubernetes.md#migrations-and-rollback); the release notes say when). To go back to v0.3.3 or

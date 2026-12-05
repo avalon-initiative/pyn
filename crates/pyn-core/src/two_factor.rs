@@ -56,7 +56,7 @@ pub struct FactorRecord {
     pub user: UserId,
     pub kind: FactorKind,
     pub label: String,
-    /// The seed, sealed under the server key when one is set (`encrypted`).
+    /// The seed, sealed under the server key; rows from earlier releases may be unencrypted.
     pub secret: Vec<u8>,
     pub encrypted: bool,
     pub key_id: Option<String>,
@@ -302,21 +302,9 @@ pub fn validate_label(label: &str) -> Result<String> {
 
 const SEED_AAD: &[u8] = b"pyn-totp-seed-v1";
 
-/// A seed as the store keeps it: encrypted under the server key when one is set, so a database leak alone is not a seed
-/// leak.
-pub fn seal_seed(key: Option<&SecretKey>, seed: &[u8]) -> Result<NewSecret> {
-    match key {
-        Some(key) => Ok(NewSecret {
-            secret: key.seal_bytes(seed, SEED_AAD)?,
-            encrypted: true,
-            key_id: Some(key.key_id().to_string()),
-        }),
-        None => Ok(NewSecret {
-            secret: seed.to_vec(),
-            encrypted: false,
-            key_id: None,
-        }),
-    }
+/// A seed as the store keeps it: encrypted under the server key, so a database leak alone is not a seed leak.
+pub fn seal_seed(key: &SecretKey, seed: &[u8]) -> Result<NewSecret> {
+    key.seal_under(seed, SEED_AAD)
 }
 
 /// The seed of a stored factor. Fails when it is encrypted and `key` is missing or is not the one that sealed it.
@@ -343,7 +331,7 @@ pub async fn rotate_seed_key(
     new: &SecretKey,
 ) -> Result<u64> {
     store
-        .reseal_factor_seeds(&|row| seal_seed(Some(new), &reveal_seed(current, row)?))
+        .reseal_factor_seeds(&|row| seal_seed(new, &reveal_seed(current, row)?))
         .await
 }
 
@@ -448,14 +436,15 @@ mod tests {
     }
 
     fn factor(sealed: NewSecret) -> FactorRecord {
+        let (secret, encrypted, key_id) = sealed.into_parts();
         FactorRecord {
             id: "f".into(),
             user: UserId::new("alice"),
             kind: FactorKind::Totp,
             label: "phone".into(),
-            secret: sealed.secret,
-            encrypted: sealed.encrypted,
-            key_id: sealed.key_id,
+            secret,
+            encrypted,
+            key_id,
             created_at: at(0),
             confirmed_at: None,
             last_step: None,
@@ -467,7 +456,7 @@ mod tests {
         let key = SecretKey::from_hex(&"07".repeat(32)).unwrap();
         let other = SecretKey::from_hex(&"08".repeat(32)).unwrap();
         let seed = [0x5au8; 20];
-        let row = factor(seal_seed(Some(&key), &seed).unwrap());
+        let row = factor(seal_seed(&key, &seed).unwrap());
         assert!(row.encrypted);
         assert!(!row.secret.windows(seed.len()).any(|w| w == seed));
         assert_eq!(reveal_seed(Some(&key), &row).unwrap(), seed);
@@ -479,8 +468,8 @@ mod tests {
     }
 
     #[test]
-    fn a_seed_without_a_key_is_stored_as_is() {
-        let row = factor(seal_seed(None, &[1, 2, 3]).unwrap());
+    fn an_unencrypted_seed_from_an_earlier_release_needs_no_key() {
+        let row = factor(NewSecret::plaintext(vec![1, 2, 3]));
         assert!(!row.encrypted);
         assert_eq!(reveal_seed(None, &row).unwrap(), [1, 2, 3]);
     }

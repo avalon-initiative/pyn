@@ -635,6 +635,43 @@ impl PgMetadataStore {
     }
 }
 
+/// Locks and replaces the unencrypted seeds; returns how many.
+pub(crate) async fn seal_plaintext_seeds_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    seal: &(dyn for<'a> Fn(&'a FactorRecord) -> Result<NewSecret> + Send + Sync),
+) -> Result<u64> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {FACTOR} FROM account_factors WHERE NOT encrypted ORDER BY id FOR UPDATE"
+    )))
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    for row in &rows {
+        let current = factor_from(row)?;
+        update_seed(tx, &current.id, seal(&current)?).await?;
+    }
+    Ok(rows.len() as u64)
+}
+
+async fn update_seed(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: &str,
+    new: NewSecret,
+) -> Result<()> {
+    let (secret, encrypted, key_id) = new.into_parts();
+    sqlx::query(
+        "UPDATE account_factors SET secret = $2, encrypted = $3, key_id = $4 WHERE id = $1",
+    )
+    .bind(id)
+    .bind(secret)
+    .bind(encrypted)
+    .bind(key_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(())
+}
+
 pub(crate) async fn reseal_seeds_in(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     reseal: &(dyn for<'a> Fn(&'a FactorRecord) -> Result<NewSecret> + Send + Sync),
@@ -651,17 +688,7 @@ pub(crate) async fn reseal_seeds_in(
     .map_err(db)?;
     for row in &rows {
         let current = factor_from(row)?;
-        let new = reseal(&current)?;
-        sqlx::query(
-            "UPDATE account_factors SET secret = $2, encrypted = $3, key_id = $4 WHERE id = $1",
-        )
-        .bind(&current.id)
-        .bind(&new.secret)
-        .bind(new.encrypted)
-        .bind(&new.key_id)
-        .execute(&mut **tx)
-        .await
-        .map_err(db)?;
+        update_seed(tx, &current.id, reseal(&current)?).await?;
     }
     Ok(rows.len() as u64)
 }

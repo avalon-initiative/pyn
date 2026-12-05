@@ -4350,6 +4350,43 @@ impl AccessStore for MemoryAccessStore {
         Ok(self.state.locked().two_factor.forget(user))
     }
 
+    async fn seal_plaintext(
+        &self,
+        seed: &(dyn for<'a> Fn(&'a FactorRecord) -> Result<NewSecret> + Send + Sync),
+        secret: &(dyn for<'a> Fn(&'a WebhookSecret) -> Result<NewSecret> + Send + Sync),
+    ) -> Result<(u64, u64)> {
+        let mut st = self.state.locked();
+        let mut hooks = self.outbox.0.as_ref().map(|h| h.state.locked());
+        let sealed = match &hooks {
+            Some(h) => h
+                .secrets
+                .iter()
+                .map(|row| (!row.encrypted).then(|| secret(row)).transpose())
+                .collect::<Result<Vec<_>>>()?,
+            None => Vec::new(),
+        };
+        let seeds = st.two_factor.seal_plaintext(seed)?;
+        let mut secrets = 0;
+        if let Some(h) = &mut hooks {
+            for (row, new) in h.secrets.iter_mut().zip(sealed) {
+                if let Some(new) = new {
+                    (row.secret, row.encrypted, row.key_id) = new.into_parts();
+                    secrets += 1;
+                }
+            }
+        }
+        Ok((seeds, secrets))
+    }
+
+    async fn count_plaintext(&self) -> Result<(u64, u64)> {
+        let seeds = self.state.locked().two_factor.count_plaintext();
+        let secrets = self.outbox.0.as_ref().map_or(0, |h| {
+            let h = h.state.locked();
+            h.secrets.iter().filter(|s| !s.encrypted).count() as u64
+        });
+        Ok((seeds, secrets))
+    }
+
     async fn reseal_all(
         &self,
         seed: &(dyn for<'a> Fn(&'a FactorRecord) -> Result<NewSecret> + Send + Sync),
@@ -4366,8 +4403,7 @@ impl AccessStore for MemoryAccessStore {
         if let Some(h) = &mut hooks {
             for (row, new) in h.secrets.iter_mut().zip(sealed) {
                 if let Some(new) = new {
-                    (row.secret, row.encrypted, row.key_id) =
-                        (new.secret, new.encrypted, new.key_id);
+                    (row.secret, row.encrypted, row.key_id) = new.into_parts();
                     secrets += 1;
                 }
             }
@@ -6071,12 +6107,13 @@ impl WebhookStore for MemoryWebhookStore {
             )));
         }
         s.next_secret += 1;
+        let (secret, encrypted, key_id) = secret.into_parts();
         let row = WebhookSecret {
             id: s.next_secret,
             subscription_id,
-            secret: secret.secret,
-            encrypted: secret.encrypted,
-            key_id: secret.key_id,
+            secret,
+            encrypted,
+            key_id,
             created_at: now,
             retired_at: None,
         };
@@ -6125,7 +6162,7 @@ impl WebhookStore for MemoryWebhookStore {
             .collect::<Result<Vec<NewSecret>>>()?;
         let count = sealed.len() as u64;
         for (row, new) in s.secrets.iter_mut().zip(sealed) {
-            (row.secret, row.encrypted, row.key_id) = (new.secret, new.encrypted, new.key_id);
+            (row.secret, row.encrypted, row.key_id) = new.into_parts();
         }
         Ok(count)
     }

@@ -6,10 +6,9 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use pyn_core::memory::MemoryWebhookStore;
-use pyn_core::webhook_secret::store_secret;
 use pyn_core::{
-    DeliveryQuery, DeliveryStatus, FixedJitter, ManualClock, NewSubscription, SecretKey, UserId,
-    WebhookStore,
+    DeliveryQuery, DeliveryStatus, FixedJitter, ManualClock, NewSecret, NewSubscription, SecretKey,
+    UserId, WebhookStore,
 };
 use pyn_server::webhook_delivery::{
     DeliveryWorker, HttpSender, OutgoingRequest, WorkerConfig, signature_header,
@@ -74,10 +73,11 @@ async fn rig(secrets: &[&str], key: Option<&SecretKey>) -> Rig {
         .await
         .unwrap();
     for s in secrets {
-        store
-            .add_secret(sub.id, store_secret(key, s).unwrap(), t0())
-            .await
-            .unwrap();
+        let stored = match key {
+            Some(key) => key.seal(s).unwrap(),
+            None => NewSecret::plaintext(s.as_bytes().to_vec()),
+        };
+        store.add_secret(sub.id, stored, t0()).await.unwrap();
     }
     store
         .append_event("repository.created", r#"{"id":"e1"}"#, t0())

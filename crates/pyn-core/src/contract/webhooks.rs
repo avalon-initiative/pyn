@@ -27,11 +27,7 @@ fn sub(name: &str, types: &[&str], enabled: bool) -> NewSubscription {
 }
 
 fn secret(byte: u8) -> NewSecret {
-    NewSecret {
-        secret: vec![byte; 32],
-        encrypted: false,
-        key_id: None,
-    }
+    NewSecret::plaintext(vec![byte; 32])
 }
 
 const PAYLOAD: &str = r#"{"k":1}"#;
@@ -561,11 +557,7 @@ pub async fn a_subscription_holds_at_most_two_active_secrets(store: Webhooks) {
     let b = store
         .add_secret(
             s.id,
-            NewSecret {
-                secret: vec![2; 48],
-                encrypted: true,
-                key_id: Some("k1".into()),
-            },
+            NewSecret::sealed(vec![2; 48], "k1".into()),
             t0() + Duration::minutes(1),
         )
         .await
@@ -623,7 +615,7 @@ fn key(byte: &str) -> crate::SecretKey {
 }
 
 pub async fn rotating_the_secret_key_rewrites_every_secret_under_the_new_key(store: Webhooks) {
-    use crate::{reveal_secret, rotate_secret_key, webhook_secret::store_secret};
+    use crate::{reveal_secret, rotate_secret_key};
 
     let (old, new) = (key("01"), key("02"));
     let s = store
@@ -631,12 +623,12 @@ pub async fn rotating_the_secret_key_rewrites_every_secret_under_the_new_key(sto
         .await
         .unwrap();
     let retired = store
-        .add_secret(s.id, store_secret(Some(&old), "whsec_one").unwrap(), t0())
+        .add_secret(s.id, old.seal("whsec_one").unwrap(), t0())
         .await
         .unwrap()
         .unwrap();
     store
-        .add_secret(s.id, store_secret(Some(&old), "whsec_two").unwrap(), t0())
+        .add_secret(s.id, old.seal("whsec_two").unwrap(), t0())
         .await
         .unwrap();
     store.retire_secret(s.id, retired.id, t0()).await.unwrap();
@@ -644,7 +636,7 @@ pub async fn rotating_the_secret_key_rewrites_every_secret_under_the_new_key(sto
         .create_subscription(sub("b", &[], true), t0())
         .await
         .unwrap();
-    let plain = store_secret(None, "whsec_plain").unwrap();
+    let plain = NewSecret::plaintext(b"whsec_plain".to_vec());
     store.add_secret(other.id, plain, t0()).await.unwrap();
 
     let rewritten = rotate_secret_key(store.as_ref(), Some(&old), &new)
@@ -664,7 +656,7 @@ pub async fn rotating_the_secret_key_rewrites_every_secret_under_the_new_key(sto
 }
 
 pub async fn a_rotation_that_cannot_open_every_secret_changes_nothing(store: Webhooks) {
-    use crate::{reveal_secret, rotate_secret_key, webhook_secret::store_secret};
+    use crate::{reveal_secret, rotate_secret_key};
 
     let (old, new, stray) = (key("01"), key("02"), key("03"));
     let a = store
@@ -676,11 +668,11 @@ pub async fn a_rotation_that_cannot_open_every_secret_changes_nothing(store: Web
         .await
         .unwrap();
     store
-        .add_secret(a.id, store_secret(Some(&old), "whsec_one").unwrap(), t0())
+        .add_secret(a.id, old.seal("whsec_one").unwrap(), t0())
         .await
         .unwrap();
     store
-        .add_secret(b.id, store_secret(Some(&stray), "whsec_two").unwrap(), t0())
+        .add_secret(b.id, stray.seal("whsec_two").unwrap(), t0())
         .await
         .unwrap();
 

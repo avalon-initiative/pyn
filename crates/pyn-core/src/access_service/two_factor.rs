@@ -296,15 +296,16 @@ impl AccessService {
         }
         let label = two_factor::validate_label(label.unwrap_or("Authenticator app"))?;
         let seed = totp::generate_secret()?;
-        let sealed = two_factor::seal_seed(Some(self.require_secret_key()?), &seed)?;
+        let sealed = two_factor::seal_seed(self.require_secret_key()?, &seed)?;
+        let (secret, encrypted, key_id) = sealed.into_parts();
         let factor = FactorRecord {
             id: token::random_hex(6)?,
             user: actor.user.clone(),
             kind: FactorKind::Totp,
             label,
-            secret: sealed.secret,
-            encrypted: sealed.encrypted,
-            key_id: sealed.key_id,
+            secret,
+            encrypted,
+            key_id,
             created_at: self.clock.now(),
             confirmed_at: None,
             last_step: None,
