@@ -1119,6 +1119,14 @@ mod tests {
             async fn write_marker(&self, b: &[u8]) -> pyn_core::Result<()> {
                 self.0.write_marker(b).await
             }
+            async fn read_hash_record(&self) -> pyn_core::Result<Option<Vec<u8>>> {
+                self.0.read_hash_record().await
+            }
+
+            async fn write_hash_record(&self, body: &[u8]) -> pyn_core::Result<()> {
+                self.0.write_hash_record(body).await
+            }
+
             async fn holds_objects(&self) -> pyn_core::Result<bool> {
                 self.0.holds_objects().await
             }

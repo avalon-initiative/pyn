@@ -59,6 +59,7 @@ fn repo(id: &str, name: &str) -> RepoRecord {
         visibility: Visibility::Private,
         settings: RepoSettings::default(),
         storage_cap: None,
+        object_format: Default::default(),
         initial_policy: None,
         created_at: t0(),
         about: Default::default(),

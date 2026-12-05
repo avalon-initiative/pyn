@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 
 use crate::error::{PynError, Result};
 use crate::types::{RepoId, UserId};
-use pyn_object::ObjectId;
+use pyn_object::{Algorithm, ObjectId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Visibility {
@@ -93,6 +93,38 @@ impl RepoSettings {
     }
 }
 
+/// The object format a repository's ids are in, recorded per repository.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum ObjectFormat {
+    #[default]
+    Sha256,
+}
+
+impl ObjectFormat {
+    pub fn as_str(self) -> &'static str {
+        self.algorithm().name()
+    }
+
+    pub fn algorithm(self) -> Algorithm {
+        match self {
+            Self::Sha256 => Algorithm::Sha256,
+        }
+    }
+}
+
+impl FromStr for ObjectFormat {
+    type Err = PynError;
+
+    fn from_str(name: &str) -> Result<Self> {
+        match name {
+            "sha256" => Ok(Self::Sha256),
+            other => Err(PynError::Storage(format!(
+                "unknown object format {other:?}"
+            ))),
+        }
+    }
+}
+
 /// A registered repository. `id` is the opaque key for its locks, revisions, roles and audit log and never
 /// changes; `owner` and `name` are the address and can be renamed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,6 +136,8 @@ pub struct RepoRecord {
     pub settings: RepoSettings,
     /// Bytes of distinct content this repository may store; `None` is no cap of its own.
     pub storage_cap: Option<u64>,
+    /// Fixed when the repository is created; a fork keeps its source's.
+    pub object_format: ObjectFormat,
     /// `pyn.toml` text in force for a branch with no policy commit; `None` (older repositories) uses the server fallback.
     pub initial_policy: Option<String>,
     pub created_at: DateTime<Utc>,
@@ -366,6 +400,14 @@ pub fn generate_id() -> Result<RepoId> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_recorded_object_format_parses() {
+        assert_eq!("sha256".parse::<ObjectFormat>().unwrap().as_str(), "sha256");
+        for other in ["sha1", "SHA256", ""] {
+            assert!(other.parse::<ObjectFormat>().is_err(), "{other}");
+        }
+    }
 
     #[test]
     fn typed_names_normalise_to_one_canonical_form() {

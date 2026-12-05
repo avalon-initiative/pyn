@@ -29,8 +29,9 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use pyn_core::object::clamp_range;
 use pyn_core::{
-    KeyHasher, KeyPage, Keying, LAYOUT_MARKER, ObjectBackend, ObjectId, ObjectRead, ObjectReader,
-    ObjectStore, PynError, REPO_ALGORITHM, Result, Space, SpacePage, Stored, StoredKey,
+    HASH_RECORD, KeyHasher, KeyPage, Keying, LAYOUT_MARKER, ObjectBackend, ObjectId, ObjectRead,
+    ObjectReader, ObjectStore, PynError, REPO_ALGORITHM, Result, Space, SpacePage, Stored,
+    StoredKey,
 };
 use reqwest::Method;
 use sha2::{Digest, Sha256};
@@ -57,7 +58,7 @@ struct Inner {
 }
 
 /// The backend: a space's keys live at `<prefix><owner>/<repo>/chunks|manifests|lfs/<hash>` (avatars at
-/// `<prefix><owner>/avatars/<hash>`), the layout marker at `<prefix>.pyn-layout`.
+/// `<prefix><owner>/avatars/<hash>`), the layout marker at `<prefix>.pyn-layout` and the hash record at `<prefix>.pyn-hash`.
 pub struct S3ObjectStore {
     inner: Arc<Inner>,
 }
@@ -465,8 +466,20 @@ async fn get_bytes(client: &Client, key: &str) -> Result<Option<Vec<u8>>> {
 const DELETE_JOBS: usize = 16;
 
 impl S3ObjectStore {
-    fn marker_key(&self) -> String {
-        format!("{}{LAYOUT_MARKER}", self.inner.prefix)
+    fn root_key(&self, name: &str) -> String {
+        format!("{}{name}", self.inner.prefix)
+    }
+
+    async fn write_root_once(&self, name: &str, body: &[u8]) -> Result<()> {
+        let key = self.root_key(name);
+        if self.inner.client.head(&key).await?.is_some() {
+            return Ok(());
+        }
+        let sha256 = sigv4::sha256_hex(body);
+        self.inner
+            .client
+            .put(&key, Body::Bytes(Bytes::from(body.to_vec())), sha256)
+            .await
     }
 
     fn space_store(&self, space: &Space) -> S3SpaceStore {
@@ -538,19 +551,19 @@ impl ObjectBackend for S3ObjectStore {
     }
 
     async fn read_marker(&self) -> Result<Option<Vec<u8>>> {
-        get_bytes(&self.inner.client, &self.marker_key()).await
+        get_bytes(&self.inner.client, &self.root_key(LAYOUT_MARKER)).await
     }
 
     async fn write_marker(&self, body: &[u8]) -> Result<()> {
-        let key = self.marker_key();
-        if self.inner.client.head(&key).await?.is_some() {
-            return Ok(());
-        }
-        let sha256 = sigv4::sha256_hex(body);
-        self.inner
-            .client
-            .put(&key, Body::Bytes(Bytes::from(body.to_vec())), sha256)
-            .await
+        self.write_root_once(LAYOUT_MARKER, body).await
+    }
+
+    async fn read_hash_record(&self) -> Result<Option<Vec<u8>>> {
+        get_bytes(&self.inner.client, &self.root_key(HASH_RECORD)).await
+    }
+
+    async fn write_hash_record(&self, body: &[u8]) -> Result<()> {
+        self.write_root_once(HASH_RECORD, body).await
     }
 
     async fn holds_objects(&self) -> Result<bool> {
@@ -561,9 +574,13 @@ impl ObjectBackend for S3ObjectStore {
                 .client
                 .list(&self.inner.prefix, token.as_deref(), 100)
                 .await?;
-            let marker = self.marker_key();
+            let marker = self.root_key(LAYOUT_MARKER);
+            let record = self.root_key(HASH_RECORD);
             let probe = format!("{}.pyn-probe/", self.inner.prefix);
-            if names.iter().any(|n| *n != marker && !n.starts_with(&probe)) {
+            if names
+                .iter()
+                .any(|n| *n != marker && *n != record && !n.starts_with(&probe))
+            {
                 return Ok(true);
             }
             match next {

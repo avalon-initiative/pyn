@@ -242,7 +242,7 @@ pub(crate) async fn submit_review(
         commit: req
             .commit
             .as_deref()
-            .map(|c| hex(c, "commit"))
+            .map(|c| hex(repo.service.algorithm(), c, "commit"))
             .transpose()?,
         comments: req
             .comments
@@ -322,7 +322,7 @@ pub(crate) async fn create_thread(
     let commit = req
         .commit
         .as_deref()
-        .map(|c| hex(c, "commit"))
+        .map(|c| hex(repo.service.algorithm(), c, "commit"))
         .transpose()?;
     let view = repo
         .service
