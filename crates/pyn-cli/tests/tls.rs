@@ -12,6 +12,8 @@ fn pyn_fails(args: &[&str]) {
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("HOME", home.path())
         .env("PYN_CONFIG_DIR", home.path())
+        // Windows cannot open sockets without it.
+        .envs(std::env::var_os("SystemRoot").map(|v| ("SystemRoot", v)))
         .current_dir(home.path())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
