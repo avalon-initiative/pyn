@@ -124,6 +124,7 @@ impl ObjectStore for MemorySpaceStore {
 pub struct MemoryObjectStore {
     spaces: Mutex<HashMap<Space, Arc<MemorySpaceStore>>>,
     marker: Mutex<Option<Vec<u8>>>,
+    hash_record: Mutex<Option<Vec<u8>>>,
 }
 
 impl MemoryObjectStore {
@@ -216,6 +217,17 @@ impl ObjectBackend for MemoryObjectStore {
 
     async fn write_marker(&self, body: &[u8]) -> Result<()> {
         self.marker.locked().get_or_insert_with(|| body.to_vec());
+        Ok(())
+    }
+
+    async fn read_hash_record(&self) -> Result<Option<Vec<u8>>> {
+        Ok(self.hash_record.locked().clone())
+    }
+
+    async fn write_hash_record(&self, body: &[u8]) -> Result<()> {
+        self.hash_record
+            .locked()
+            .get_or_insert_with(|| body.to_vec());
         Ok(())
     }
 

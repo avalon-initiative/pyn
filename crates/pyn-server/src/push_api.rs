@@ -72,14 +72,17 @@ impl<'de> serde::Deserialize<'de> for Base64 {
     }
 }
 
-fn objects_of(objects: Vec<DecodedObject>) -> Result<Vec<(ObjectId, Vec<u8>)>, PynError> {
+fn objects_of(
+    algorithm: pyn_core::Algorithm,
+    objects: Vec<DecodedObject>,
+) -> Result<Vec<(ObjectId, Vec<u8>)>, PynError> {
     objects
         .into_iter()
         .map(|o| {
             let bytes = o.data.0.ok_or_else(|| {
                 PynError::InvalidRequest(format!("the data of {} is not base64", o.id))
             })?;
-            Ok((parse_object_id(&o.id)?, bytes))
+            Ok((parse_object_id(algorithm, &o.id)?, bytes))
         })
         .collect()
 }
@@ -111,8 +114,8 @@ pub(crate) async fn push(
     let req = read_json::<DecodedPush>(body, MAX_PUSH_BYTES).await?;
     let branch = branch_of(req.branch.as_deref());
     let objects = PushObjects {
-        commits: objects_of(req.commits)?,
-        trees: objects_of(req.trees)?,
+        commits: objects_of(repo.service.algorithm(), req.commits)?,
+        trees: objects_of(repo.service.algorithm(), req.trees)?,
     };
     let _slot = slots.acquire().await?;
     let pushed = repo
@@ -197,7 +200,7 @@ pub(crate) async fn fetch(
         haves: req
             .haves
             .iter()
-            .map(|h| parse_object_id(h))
+            .map(|h| parse_object_id(repo.service.algorithm(), h))
             .collect::<Result<_, _>>()?,
         cursor: req.cursor,
         limit: req.limit.map(|l| l as usize),
@@ -251,7 +254,7 @@ pub(crate) async fn get_object(
     RepoReader { repo, .. }: RepoReader,
     Path((_, _, id)): Path<(String, String, String)>,
 ) -> ApiResult<Response> {
-    let id = parse_object_id(&id)?;
+    let id = parse_object_id(repo.service.algorithm(), &id)?;
     let wanted = headers
         .get(axum::http::header::RANGE)
         .and_then(|v| v.to_str().ok());
@@ -328,14 +331,22 @@ mod tests {
         let text = serde_json::to_string(&sent).unwrap().replace('/', "\\/");
         let got = parse(&text).unwrap();
         assert_eq!(got.branch.as_deref(), Some("topic"));
-        assert_eq!(objects_of(got.commits).unwrap()[0].1, b"commit");
-        assert_eq!(objects_of(got.trees).unwrap()[0].1, [0, 255, 63, 62]);
+        assert_eq!(
+            objects_of(pyn_core::Algorithm::Sha256, got.commits).unwrap()[0].1,
+            b"commit"
+        );
+        assert_eq!(
+            objects_of(pyn_core::Algorithm::Sha256, got.trees).unwrap()[0].1,
+            [0, 255, 63, 62]
+        );
     }
 
     #[test]
     fn bad_base64_names_its_object_after_the_body_parses() {
         let got = parse(r#"{"commits":[{"id":"c1","data":"!"}],"trees":[]}"#).unwrap();
-        let refused = objects_of(got.commits).unwrap_err().to_string();
+        let refused = objects_of(pyn_core::Algorithm::Sha256, got.commits)
+            .unwrap_err()
+            .to_string();
         assert!(
             refused.contains("the data of c1 is not base64"),
             "{refused}"

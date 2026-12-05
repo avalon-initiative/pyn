@@ -16,6 +16,11 @@ pub const LAYOUT_MARKER: &str = ".pyn-layout";
 /// What the layout marker holds; the number is the layout's version.
 pub const LAYOUT_BODY: &[u8] = b"pyn-object-layout 1\n";
 
+/// The record of the hash a store's keys are derived with. Separate from the marker, whose bytes earlier releases compare.
+pub const HASH_RECORD: &str = ".pyn-hash";
+
+pub const HASH_BODY: &[u8] = b"pyn-object-hash sha256\n";
+
 /// Why a store with objects and no marker is refused.
 pub const FLAT_LAYOUT_REFUSAL: &str =
     "flat-layout store from an earlier release; use a new bucket or data directory";
@@ -212,7 +217,12 @@ pub trait ObjectBackend: Send + Sync {
 
     async fn write_marker(&self, body: &[u8]) -> Result<()>;
 
-    /// Whether the store holds anything besides its marker.
+    async fn read_hash_record(&self) -> Result<Option<Vec<u8>>>;
+
+    /// Writes the record unless there is one.
+    async fn write_hash_record(&self, body: &[u8]) -> Result<()>;
+
+    /// Whether the store holds anything besides its marker and hash record.
     async fn holds_objects(&self) -> Result<bool>;
 
     /// Removes a repository's objects.
@@ -294,6 +304,14 @@ impl ObjectBackend for MappedBackend {
         self.inner.write_marker(body).await
     }
 
+    async fn read_hash_record(&self) -> Result<Option<Vec<u8>>> {
+        self.inner.read_hash_record().await
+    }
+
+    async fn write_hash_record(&self, body: &[u8]) -> Result<()> {
+        self.inner.write_hash_record(body).await
+    }
+
     async fn holds_objects(&self) -> Result<bool> {
         self.inner.holds_objects().await
     }
@@ -327,19 +345,38 @@ pub async fn layout_of(backend: &dyn ObjectBackend) -> Result<Layout> {
     Ok(known(backend.read_marker().await?)?.unwrap_or(Layout::Flat))
 }
 
-/// Writes the marker into an empty store and accepts a marked one; a flat store is refused.
-pub async fn ensure_layout(backend: &dyn ObjectBackend) -> Result<()> {
-    match layout_of(backend).await? {
-        Layout::Marked => Ok(()),
-        Layout::Empty => backend.write_marker(LAYOUT_BODY).await,
-        Layout::Flat => Err(PynError::Storage(FLAT_LAYOUT_REFUSAL.into())),
+/// Whether the store records its hash; a record this release does not know is an error.
+async fn hash_recorded(backend: &dyn ObjectBackend) -> Result<bool> {
+    match backend.read_hash_record().await? {
+        Some(body) if body == HASH_BODY => Ok(true),
+        Some(_) => Err(PynError::Storage(
+            "the object store records a hash this release does not know".into(),
+        )),
+        None => Ok(false),
     }
 }
 
-/// Like `ensure_layout` for a store that is only read: an empty one is left as it is.
+/// Writes the marker into an empty store and accepts a marked one, recording the hash if absent; a flat store is refused.
+pub async fn ensure_layout(backend: &dyn ObjectBackend) -> Result<()> {
+    let layout = layout_of(backend).await?;
+    if layout == Layout::Flat {
+        return Err(PynError::Storage(FLAT_LAYOUT_REFUSAL.into()));
+    }
+    let recorded = hash_recorded(backend).await?;
+    // The marker goes first: earlier releases count the record as an object in an unmarked bucket.
+    if layout == Layout::Empty {
+        backend.write_marker(LAYOUT_BODY).await?;
+    }
+    if !recorded {
+        backend.write_hash_record(HASH_BODY).await?;
+    }
+    Ok(())
+}
+
+/// Like `ensure_layout` for a store that is only read: nothing is written, and no record means SHA-256.
 pub async fn require_layout(backend: &dyn ObjectBackend) -> Result<()> {
     match layout_of(backend).await? {
-        Layout::Marked | Layout::Empty => Ok(()),
+        Layout::Marked | Layout::Empty => hash_recorded(backend).await.map(|_| ()),
         Layout::Flat => Err(PynError::Storage(FLAT_LAYOUT_REFUSAL.into())),
     }
 }

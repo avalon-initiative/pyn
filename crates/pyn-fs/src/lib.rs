@@ -11,9 +11,9 @@ use std::time::{Duration, SystemTime};
 use async_trait::async_trait;
 use pyn_core::object::clamp_range;
 use pyn_core::{
-    Area, KeyHasher, KeyPage, Keying, LAYOUT_MARKER, ObjectBackend, ObjectId, ObjectRead,
-    ObjectReader, ObjectStore, PynError, REPO_ALGORITHM, Result, Space, SpacePage, Stored,
-    StoredKey, StoredKind,
+    Area, HASH_RECORD, KeyHasher, KeyPage, Keying, LAYOUT_MARKER, ObjectBackend, ObjectId,
+    ObjectRead, ObjectReader, ObjectStore, PynError, REPO_ALGORITHM, Result, Space, SpacePage,
+    Stored, StoredKey, StoredKind,
 };
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
@@ -573,6 +573,26 @@ impl ObjectStore for FsSpaceStore {
     }
 }
 
+impl FsObjectStore {
+    async fn read_root(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        match tokio::fs::read(self.root.join(name)).await {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(storage(e)),
+        }
+    }
+
+    async fn write_root_once(&self, name: &str, body: &[u8]) -> Result<()> {
+        let tmp = TempPath::new(&self.root)?;
+        let mut file = create_temp(&tmp.path).await?;
+        file.write_all(body).await.map_err(storage)?;
+        file.sync_all().await.map_err(storage)?;
+        drop(file);
+        link_new(&tmp.path, &self.root.join(name)).await?;
+        Ok(())
+    }
+}
+
 #[async_trait]
 impl ObjectBackend for FsObjectStore {
     fn store(&self, space: &Space) -> Arc<dyn ObjectStore> {
@@ -620,21 +640,19 @@ impl ObjectBackend for FsObjectStore {
     }
 
     async fn read_marker(&self) -> Result<Option<Vec<u8>>> {
-        match tokio::fs::read(self.root.join(LAYOUT_MARKER)).await {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(storage(e)),
-        }
+        self.read_root(LAYOUT_MARKER).await
     }
 
     async fn write_marker(&self, body: &[u8]) -> Result<()> {
-        let tmp = TempPath::new(&self.root)?;
-        let mut file = create_temp(&tmp.path).await?;
-        file.write_all(body).await.map_err(storage)?;
-        file.sync_all().await.map_err(storage)?;
-        drop(file);
-        link_new(&tmp.path, &self.root.join(LAYOUT_MARKER)).await?;
-        Ok(())
+        self.write_root_once(LAYOUT_MARKER, body).await
+    }
+
+    async fn read_hash_record(&self) -> Result<Option<Vec<u8>>> {
+        self.read_root(HASH_RECORD).await
+    }
+
+    async fn write_hash_record(&self, body: &[u8]) -> Result<()> {
+        self.write_root_once(HASH_RECORD, body).await
     }
 
     async fn holds_objects(&self) -> Result<bool> {

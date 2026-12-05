@@ -175,6 +175,14 @@ Migrations run at server start and take a database lock, so an upgrade is a rest
 2. Set `PYN_IMAGE` in `.env` to the new tag, then `docker compose pull server && docker compose up --detach --wait`.
 3. Check `docker compose logs server` for the migration lines and `curl -fsS http://127.0.0.1:7878/healthz`.
 
+### Recorded object format
+
+Releases after v0.4.0 record the object format of each repository (a database column that defaults to `sha256`) and the
+hash of the object store (a `.pyn-hash` object at its root, [hash record](../concepts/storage.md#hash-record)). No step is
+needed and no hash or key changes. The server writes the record at start, so its store credentials must be able to
+create that object, as for any upload. v0.4.0 keeps working on the same database and store, alongside newer copies or
+after going back.
+
 ### Upgrading to TLS 1.3 by default
 
 Releases after v0.4.0 require TLS 1.3 on the connections they open, and TLS to a database on another machine. Check these

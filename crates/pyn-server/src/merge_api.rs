@@ -9,7 +9,7 @@ use pyn_core::merge::{
     Change, Conflict, ConflictKind, FastForward, Inputs, MergeOutcome, MergeReport, MergeRequest,
     Resolution, Side,
 };
-use pyn_core::{ObjectId, PynError, REPO_ALGORITHM, RepoPath};
+use pyn_core::{ObjectId, PynError, RepoPath};
 use pyn_proto as api;
 
 use crate::caller::RepoCaller;
@@ -18,19 +18,22 @@ use crate::{
     ApiResult, AppState, RepoAddress, file_mode_dto, file_mode_from, mode_dto, stranded_dto,
 };
 
-fn object_id(hex: &str, what: &str) -> Result<ObjectId, PynError> {
-    ObjectId::from_hex(REPO_ALGORITHM, hex)
+fn object_id(algorithm: pyn_core::Algorithm, hex: &str, what: &str) -> Result<ObjectId, PynError> {
+    ObjectId::from_hex(algorithm, hex)
         .map_err(|_| PynError::InvalidRequest(format!("{what} {hex:?} is not an object id")))
 }
 
-fn request_from(req: api::MergeRequest) -> Result<MergeRequest, PynError> {
+fn request_from(
+    algorithm: pyn_core::Algorithm,
+    req: api::MergeRequest,
+) -> Result<MergeRequest, PynError> {
     let resolutions = req
         .resolutions
         .into_iter()
         .map(|r| {
             Ok(Resolution {
                 path: RepoPath::new(r.path)?,
-                content: object_id(&r.content, "content")?,
+                content: object_id(algorithm, &r.content, "content")?,
                 file_mode: file_mode_from(r.file_mode),
             })
         })
@@ -47,7 +50,7 @@ fn request_from(req: api::MergeRequest) -> Result<MergeRequest, PynError> {
         expect_target: req
             .expect_target
             .as_deref()
-            .map(|h| object_id(h, "expect_target"))
+            .map(|h| object_id(algorithm, h, "expect_target"))
             .transpose()?,
         resolutions,
     })
@@ -138,7 +141,10 @@ pub(crate) async fn preview_merge(
     RepoCaller { repo, .. }: RepoCaller,
     Json(req): Json<api::MergeRequest>,
 ) -> ApiResult<Json<api::MergeReport>> {
-    let report = repo.service.merge_preview(&request_from(req)?).await?;
+    let report = repo
+        .service
+        .merge_preview(&request_from(repo.service.algorithm(), req)?)
+        .await?;
     let mut report = report_dto(report);
     crate::self_service_api::annotate(&s, &mut report.stranded).await?;
     Ok(Json(report))
@@ -163,7 +169,10 @@ pub(crate) async fn merge(
     Json(req): Json<api::MergeRequest>,
 ) -> ApiResult<Json<api::MergeReport>> {
     let _slot = slots.acquire().await?;
-    let report = repo.service.merge(&who, request_from(req)?).await?;
+    let report = repo
+        .service
+        .merge(&who, request_from(repo.service.algorithm(), req)?)
+        .await?;
     let mut report = report_dto(report);
     crate::self_service_api::annotate(&s, &mut report.stranded).await?;
     Ok(Json(report))

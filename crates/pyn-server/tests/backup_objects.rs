@@ -343,6 +343,7 @@ async fn check_objects_finds_what_the_database_names_and_the_store_lacks() {
         visibility: pyn_core::Visibility::Private,
         settings: pyn_core::RepoSettings::default(),
         storage_cap: None,
+        object_format: Default::default(),
         initial_policy: None,
         created_at: now,
         about: Default::default(),
