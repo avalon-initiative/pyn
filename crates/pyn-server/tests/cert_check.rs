@@ -24,9 +24,9 @@ use pyn_server::certificate::{
 };
 use pyn_server::shutdown::Drain;
 use pyn_server::{AppState, router};
-use rustls::ServerConfig;
 use rustls::crypto::aws_lc_rs;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::{NamedGroup, ServerConfig};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
@@ -592,4 +592,45 @@ async fn the_admin_settings_report_the_certificate_and_readiness_ignores_it() {
         StatusCode::OK,
         "an expired certificate is not a readiness problem"
     );
+}
+
+/// The group a probe negotiates with a server that has only `groups`.
+async fn negotiated(leaf: &Leaf, groups: &[NamedGroup]) -> NamedGroup {
+    let mut provider = aws_lc_rs::default_provider();
+    provider.kx_groups = aws_lc_rs::ALL_KX_GROUPS.to_vec();
+    provider.kx_groups.retain(|g| groups.contains(&g.name()));
+    let key = PrivateKeyDer::try_from(leaf.key.clone()).unwrap();
+    let config = ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![CertificateDer::from(leaf.cert.clone())], key)
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = Target {
+        host: "127.0.0.1".into(),
+        port: listener.local_addr().unwrap().port(),
+    };
+    let served = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let acceptor = TlsAcceptor::from(Arc::new(config));
+        let tls = acceptor.accept(tcp).await.unwrap();
+        let group = tls.get_ref().1.negotiated_key_exchange_group();
+        group.unwrap().name()
+    });
+    probe(&target, &ProbeOptions::default()).await.unwrap();
+    served.await.unwrap()
+}
+
+#[tokio::test]
+async fn the_hybrid_group_is_negotiated_and_a_classical_server_still_works() {
+    use NamedGroup::{X25519, X25519MLKEM768, secp256r1, secp384r1};
+    let pki = Pki::new();
+    let n = now();
+    let leaf = pki.issue(Key::Ecdsa, SAN, n - days(1), n + days(30));
+    let all = [X25519MLKEM768, secp384r1, X25519, secp256r1];
+    assert_eq!(negotiated(&leaf, &all).await, X25519MLKEM768);
+    for classical in [X25519, secp256r1, secp384r1] {
+        assert_eq!(negotiated(&leaf, &[classical]).await, classical);
+    }
 }

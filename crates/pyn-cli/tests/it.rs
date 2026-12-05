@@ -286,6 +286,7 @@ mod starter_policy;
 mod status;
 mod status_short;
 mod teams;
+mod tls;
 mod tokens;
 mod transfer;
 mod two_copies;

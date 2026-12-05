@@ -22,3 +22,4 @@ mod lfs;
 mod lfs_locks;
 #[cfg(unix)]
 mod ssh;
+mod tls;

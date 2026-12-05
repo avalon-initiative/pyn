@@ -18,3 +18,4 @@ mod contract;
 mod in_process;
 mod real_endpoint;
 mod scripted;
+mod tls;
