@@ -8,7 +8,7 @@ use axum::extract::{Path, Query, State};
 use pyn_core::merge::{ConflictKind, FastForward, MergeOutcome};
 use pyn_core::pull::{PullEdit, PullEvent, PullEventKind, PullFilter, PullRequest, PullState};
 use pyn_core::service::{DIFF_DEFAULT_CONTEXT, MergePull, OpenPull, PullDetail};
-use pyn_core::{Commit, DiffOptions, ObjectId, Principal, PynError, REPO_ALGORITHM, UserId};
+use pyn_core::{Commit, DiffOptions, ObjectId, Principal, PynError, UserId};
 use pyn_proto as api;
 use serde::Deserialize;
 
@@ -74,8 +74,12 @@ fn summary_dto(p: &PullRequest, ids: &Idents) -> api::PullRequestSummary {
     }
 }
 
-pub(crate) fn hex(id: &str, what: &str) -> Result<ObjectId, PynError> {
-    ObjectId::from_hex(REPO_ALGORITHM, id)
+pub(crate) fn hex(
+    algorithm: pyn_core::Algorithm,
+    id: &str,
+    what: &str,
+) -> Result<ObjectId, PynError> {
+    ObjectId::from_hex(algorithm, id)
         .map_err(|_| PynError::InvalidRequest(format!("{what} {id:?} is not an object id")))
 }
 
@@ -502,12 +506,12 @@ pub(crate) async fn merge_pull(
         expect_target: req
             .expect_target
             .as_deref()
-            .map(|h| hex(h, "expect_target"))
+            .map(|h| hex(repo.service.algorithm(), h, "expect_target"))
             .transpose()?,
         expect_head: req
             .expect_head
             .as_deref()
-            .map(|h| hex(h, "expect_head"))
+            .map(|h| hex(repo.service.algorithm(), h, "expect_head"))
             .transpose()?,
     };
     repo.service.merge_pull(&who, number, request).await?;

@@ -48,6 +48,7 @@ impl Repositories {
                 ..source.settings
             },
             storage_cap: None,
+            object_format: source.object_format,
             initial_policy: source.initial_policy.clone(),
             created_at: self.clock.now(),
             about: RepoAbout {

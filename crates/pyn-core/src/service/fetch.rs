@@ -3,12 +3,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use pyn_object::{ObjectId, parse_tree};
+use pyn_object::{Algorithm, ObjectId, parse_tree};
 use sha2::{Digest, Sha256};
 
 use super::RepoService;
 use crate::error::{PynError, Result};
-use crate::object::REPO_ALGORITHM;
 use crate::types::{Commit, Revision};
 
 pub const FETCH_DEFAULT_LIMIT: usize = 100;
@@ -63,7 +62,7 @@ impl Cursor {
         hex::encode(text)
     }
 
-    fn decode(cursor: &str) -> Option<Self> {
+    fn decode(cursor: &str, algorithm: Algorithm) -> Option<Self> {
         let text = String::from_utf8(hex::decode(cursor).ok()?).ok()?;
         let mut lines = text.split('\n');
         if lines.next()? != "2" {
@@ -71,7 +70,7 @@ impl Cursor {
         }
         let id = |s: &str| match s {
             "-" => Some(None),
-            s => ObjectId::from_hex(REPO_ALGORITHM, s).ok().map(Some),
+            s => ObjectId::from_hex(algorithm, s).ok().map(Some),
         };
         let last = id(lines.next()?)?;
         let haves = lines.next()?.to_string();
@@ -119,7 +118,7 @@ impl RepoService {
                         "a cursor already names the branches".into(),
                     ));
                 }
-                let cursor = Cursor::decode(text)
+                let cursor = Cursor::decode(text, self.algorithm())
                     .filter(|c| c.haves == digest)
                     .ok_or_else(bad_cursor)?;
                 for head in cursor.refs.iter().filter_map(|(_, h)| h.as_ref()) {
@@ -223,11 +222,11 @@ impl RepoService {
             }
             let body = self.tree_body(&tree).await?;
             let old = match against {
-                Some(id) => parse_tree(REPO_ALGORITHM, &self.tree_body(&id).await?)
+                Some(id) => parse_tree(self.algorithm(), &self.tree_body(&id).await?)
                     .map_err(|e| PynError::Storage(format!("tree {id}: {e}")))?,
                 None => Vec::new(),
             };
-            let entries = parse_tree(REPO_ALGORITHM, &body)
+            let entries = parse_tree(self.algorithm(), &body)
                 .map_err(|e| PynError::Storage(format!("tree {tree}: {e}")))?;
             let old_trees: HashMap<&[u8], ObjectId> = old
                 .iter()
@@ -262,10 +261,10 @@ impl RepoService {
             if against == Some(tree) {
                 continue;
             }
-            let entries = parse_tree(REPO_ALGORITHM, &self.tree_body(&tree).await?)
+            let entries = parse_tree(self.algorithm(), &self.tree_body(&tree).await?)
                 .map_err(|e| PynError::Storage(format!("tree {tree}: {e}")))?;
             let old = match against {
-                Some(id) => parse_tree(REPO_ALGORITHM, &self.tree_body(&id).await?)
+                Some(id) => parse_tree(self.algorithm(), &self.tree_body(&id).await?)
                     .map_err(|e| PynError::Storage(format!("tree {id}: {e}")))?,
                 None => Vec::new(),
             };

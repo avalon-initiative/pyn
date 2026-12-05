@@ -31,6 +31,7 @@ part of a key. Inside a repository, content stays addressed by hash:
 | `<owner>/<repo>/lfs/<hash>` | [Git LFS](lfs.md) objects (and the parts of resumable uploads), with their manifests at `<hash>.cm` |
 | `<owner>/avatars/<hash>` | The owner's avatars |
 | `.pyn-layout` | The [layout marker](#layout-marker), at the root |
+| `.pyn-hash` | The [hash record](#hash-record), at the root |
 
 The filesystem store adds a two-character directory under each kind (`chunks/ab/cdef...`) so no directory grows without
 bound; a bucket has no such directory. An id that is not plain letters, digits, `_` or `-` is written with `%XX`
@@ -58,7 +59,7 @@ What this means:
 The code has two traits. `ObjectStore` is the store over one space (one repository's content, its LFS objects, or one
 owner's avatars) and does what it always did. `ObjectBackend` is the whole store: it hands out the `ObjectStore` of a
 space (`store(&Space)`), lists every key of every space (`list_all`, for `migrate-objects`, the backup commands and
-`check-objects`), copies and deletes whole prefixes, and keeps the layout marker. The filesystem, S3 and memory backends
+`check-objects`), copies and deletes whole prefixes, and keeps the layout marker and the hash record. The filesystem, S3 and memory backends
 pass one contract suite ([tests](#tests)).
 
 ### Layout marker
@@ -74,6 +75,17 @@ the content is the same. A marker this release does not know (a newer layout) is
 **The layout is not compatible with the earlier flat layout, and there is no converter.** Start a new data directory or
 a new bucket (or a new `PYN_S3_PREFIX`); a flat store is refused, never converted. A backup taken before this layout
 cannot be restored into a server of this release for the same reason.
+
+### Hash record
+
+Beside the marker, `.pyn-hash` (`pyn-object-hash sha256`) records the hash the store's keys are derived with. The server,
+and the commands that write a store, add it to an empty store and to a marked store that has none; a store without it
+holds SHA-256 keys. Commands that only read a store write nothing. A record naming anything else is refused. Releases up
+to v0.4.0 ignore the object, so they keep working on a store that has it. It records what is already used: no key or hash
+changes.
+
+Each repository also records its object format in the database (`sha256`, the only one). A fork keeps its source's, and a
+value the server does not know is refused.
 
 ## Streaming
 

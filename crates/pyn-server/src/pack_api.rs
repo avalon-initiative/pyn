@@ -492,7 +492,7 @@ pub(crate) async fn fetch_packed(
     let haves: Vec<ObjectId> = req
         .haves
         .iter()
-        .map(|h| parse_object_id(h))
+        .map(|h| parse_object_id(repo.service.algorithm(), h))
         .collect::<Result<_, _>>()?;
     let mut query = FetchQuery {
         branches: req.branches,
@@ -516,7 +516,7 @@ pub(crate) async fn fetch_packed(
     let since = req
         .blobs_since
         .as_deref()
-        .map(parse_object_id)
+        .map(|h| parse_object_id(repo.service.algorithm(), h))
         .transpose()?;
     let blobs = match &blobs_at {
         Some(at) => repo.service.blobs_between(at, since.as_ref()).await?,

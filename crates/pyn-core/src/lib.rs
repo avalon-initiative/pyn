@@ -168,8 +168,9 @@ pub use object::{
     StoredKey, StoredKind, page_of_keys,
 };
 pub use object_space::{
-    Area, FLAT_LAYOUT_REFUSAL, LAYOUT_BODY, LAYOUT_MARKER, Layout, Location, MappedBackend,
-    ObjectBackend, RepoScope, Space, SpacePage, ensure_layout, layout_of, require_layout,
+    Area, FLAT_LAYOUT_REFUSAL, HASH_BODY, HASH_RECORD, LAYOUT_BODY, LAYOUT_MARKER, Layout,
+    Location, MappedBackend, ObjectBackend, RepoScope, Space, SpacePage, ensure_layout, layout_of,
+    require_layout,
 };
 pub use oidc::{
     AuthorizationRequest, CodeExchange, ExternalClaims, ExternalCreate, ExternalIdentity,
@@ -184,14 +185,14 @@ pub use profile::{
 };
 pub use profiles::{Profiles, PublicProfile};
 pub use pyn_gitattr::lockable::Disagreement;
-pub use pyn_object::{FileMode, ObjectId};
+pub use pyn_object::{Algorithm, FileMode, ObjectId};
 pub use ratelimit::{NoPause, Pause, RateLimitStore, RateState};
 pub use read_at::{ReadAt, RefKind};
 pub use repo::{
     DEFAULT_MAX_FORKS_PER_OWNER, DEFAULT_MAX_FORKS_PER_REPOSITORY, DEFAULT_MAX_LOCKS_PER_USER,
-    ForkCopy, ForkLimits, MAX_LOCKS_PER_USER_CEILING, RepoAbout, RepoLink, RepoRecord,
-    RepoRestriction, RepoSettings, RepoUpdate, RestrictionMode, Visibility, subtree_ids,
-    validate_max_locks,
+    ForkCopy, ForkLimits, MAX_LOCKS_PER_USER_CEILING, ObjectFormat, RepoAbout, RepoLink,
+    RepoRecord, RepoRestriction, RepoSettings, RepoUpdate, RestrictionMode, Visibility,
+    subtree_ids, validate_max_locks,
 };
 pub use repo_policy::{
     CreationEffect, CreationRule, CreationScope, CreationSubject, MemberCreation, RepoPolicy,

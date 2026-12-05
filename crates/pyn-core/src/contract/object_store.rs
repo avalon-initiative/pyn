@@ -510,12 +510,17 @@ pub async fn backend_writes_its_layout_marker_once_and_refuses_a_flat_store(back
         backend.read_marker().await.unwrap().is_none(),
         "a read-only check writes nothing"
     );
+    assert!(backend.read_hash_record().await.unwrap().is_none());
     ensure_layout(backend.as_ref()).await.unwrap();
     let body = backend.read_marker().await.unwrap().unwrap();
     assert_eq!(body, crate::LAYOUT_BODY);
+    assert_eq!(
+        backend.read_hash_record().await.unwrap().unwrap(),
+        crate::HASH_BODY
+    );
     assert!(
         !backend.holds_objects().await.unwrap(),
-        "the marker is no object"
+        "the marker and the hash record are no objects"
     );
     ensure_layout(backend.as_ref()).await.unwrap();
     assert_eq!(backend.read_marker().await.unwrap().unwrap(), body);
@@ -526,6 +531,40 @@ pub async fn backend_writes_its_layout_marker_once_and_refuses_a_flat_store(back
     ensure_layout(backend.as_ref()).await.unwrap();
     store.delete(&id).await.unwrap();
     assert!(!backend.holds_objects().await.unwrap());
+}
+
+/// A store marked by an earlier release has no hash record until it is next opened for writing.
+pub async fn backend_records_the_hash_of_a_marked_store(backend: Backend) {
+    use crate::{ensure_layout, require_layout};
+    backend.write_marker(crate::LAYOUT_BODY).await.unwrap();
+    let id = case_store(&backend).put(b"old".to_vec()).await.unwrap();
+    require_layout(backend.as_ref()).await.unwrap();
+    assert!(backend.read_hash_record().await.unwrap().is_none());
+    ensure_layout(backend.as_ref()).await.unwrap();
+    assert_eq!(
+        backend.read_hash_record().await.unwrap().unwrap(),
+        crate::HASH_BODY
+    );
+    assert_eq!(
+        backend.read_marker().await.unwrap().unwrap(),
+        crate::LAYOUT_BODY
+    );
+    assert!(case_store(&backend).exists(&id).await.unwrap());
+    assert_eq!(backend.list_all(None, 10).await.unwrap().keys.len(), 1);
+}
+
+pub async fn backend_refuses_an_unknown_hash_record(backend: Backend) {
+    use crate::{ensure_layout, require_layout};
+    let other = b"pyn-object-hash other\n";
+    backend.write_hash_record(other).await.unwrap();
+    for err in [
+        ensure_layout(backend.as_ref()).await.unwrap_err(),
+        require_layout(backend.as_ref()).await.unwrap_err(),
+    ] {
+        assert!(err.to_string().contains("does not know"), "{err}");
+    }
+    assert!(backend.read_marker().await.unwrap().is_none());
+    assert_eq!(backend.read_hash_record().await.unwrap().unwrap(), other);
 }
 
 pub async fn backend_refuses_objects_without_a_marker(backend: Backend) {
@@ -566,6 +605,10 @@ pub async fn backend_converges_when_copies_start_together(backend: Backend) {
     assert_eq!(
         backend.read_marker().await.unwrap().unwrap(),
         crate::LAYOUT_BODY
+    );
+    assert_eq!(
+        backend.read_hash_record().await.unwrap().unwrap(),
+        crate::HASH_BODY
     );
 }
 
@@ -655,6 +698,8 @@ macro_rules! object_store_contract_tests {
         $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_moves_a_repository_to_another_owner);
         $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_writes_its_layout_marker_once_and_refuses_a_flat_store);
         $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_refuses_objects_without_a_marker);
+        $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_records_the_hash_of_a_marked_store);
+        $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_refuses_an_unknown_hash_record);
         $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_converges_when_copies_start_together);
         $crate::object_store_contract_tests!(@backend $factory; [$(#[$attr])*]; backend_prefixes_do_not_collide_and_odd_ids_stay_in_their_space);
     };

@@ -1503,6 +1503,7 @@ fn repo_record(id: &str, owner: &str, name: &str) -> RepoRecord {
         visibility: Visibility::Private,
         settings: RepoSettings::default(),
         storage_cap: None,
+        object_format: Default::default(),
         initial_policy: None,
         created_at: at(0),
         about: Default::default(),
@@ -1552,6 +1553,21 @@ pub async fn repositories_are_registered_found_and_listed_in_order(store: Store)
     assert_eq!(all, ["alice/alpha", "alice/zeta", "bob/alpha"]);
     let alices = store.list_repos(Some(&user("alice"))).await.unwrap();
     assert_eq!(alices.len(), 2);
+}
+
+pub async fn a_repository_and_its_fork_keep_the_object_format(store: Store) {
+    let record = repo_record("r1", "alice", "game");
+    store.create_repo(record.clone()).await.unwrap();
+    let mut fork = repo_record("r2", "bob", "game");
+    fork.fork_of = Some(record.id.clone());
+    store
+        .fork_repo_with_events(fork, &crate::ForkCopy::All, Default::default(), &[])
+        .await
+        .unwrap();
+    for id in ["r1", "r2"] {
+        let found = store.get_repo(&RepoId::new(id)).await.unwrap().unwrap();
+        assert_eq!(found.object_format, crate::ObjectFormat::Sha256, "{id}");
+    }
 }
 
 pub async fn a_repository_keeps_its_initial_policy_or_none(store: Store) {
@@ -3918,6 +3934,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_changeset_chains_each_of_its_paths);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; repositories_are_registered_found_and_listed_in_order);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_repository_keeps_its_initial_policy_or_none);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_repository_and_its_fork_keep_the_object_format);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; public_repositories_are_listed_in_pages_after_an_address);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; repositories_are_read_by_id_in_one_call);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; every_repository_is_listed_in_pages_with_a_name_filter);

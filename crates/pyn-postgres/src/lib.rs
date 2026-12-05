@@ -17,8 +17,8 @@ use pyn_core::{
     BREAKDOWN_PATHS, Branch, ChangesetItem, Commit, CommitFilter, EventDraft, FileMode,
     FolderUsage, ForkCopy, ForkLimits, HeadCounts, HistoryBy, HistoryCursor, HistoryScan,
     LeaseRenewal, LfsObject, Lock, LockBase, LockChange, LockEventBuilder, MetadataStore, Mode,
-    ObjectId, PathFilter, PathUsage, Person, PolicyStamp, PullReviews, PushedCommit, PynError,
-    REPO_ALGORITHM, RepoAbout, RepoBreakdown, RepoId, RepoLink, RepoPath, RepoRecord,
+    ObjectFormat, ObjectId, PathFilter, PathUsage, Person, PolicyStamp, PullReviews, PushedCommit,
+    PynError, REPO_ALGORITHM, RepoAbout, RepoBreakdown, RepoId, RepoLink, RepoPath, RepoRecord,
     RepoRestriction, RepoSettings, RepoUpdate, RepoUsage, RestrictionMode, Result, ReviewStamp,
     Revision, RevisionHash, RevisionId, StorageCap, Tag, TusCancel, TusClaim, TusSession,
     UploadReservation, Usage, UserId, Visibility, WriteGuard, subtree_ids,
@@ -355,6 +355,7 @@ fn repo_from(row: &PgRow) -> Result<RepoRecord> {
             .get::<Option<i64>, _>("max_storage_bytes")
             .map(|n| stored(n, "max_storage_bytes"))
             .transpose()?,
+        object_format: ObjectFormat::from_str(row.get("object_format"))?,
         initial_policy: row.get("initial_policy"),
         created_at: row.get("created_at"),
         about: RepoAbout {
@@ -3788,8 +3789,8 @@ impl MetadataStore for PgMetadataStore {
         let inserted = sqlx::query(
             "INSERT INTO repositories (id, owner, name, visibility, lease_hours, max_locks, max_storage_bytes, initial_policy,
                  created_at, description, link_names, link_urls, topics, allow_private_forks, fork_of, icon_content, icon_type,
-                 icon_size)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)",
+                 icon_size, object_format)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)",
         )
         .bind(repo.id.as_str())
         .bind(repo.owner.as_str())
@@ -3809,6 +3810,7 @@ impl MetadataStore for PgMetadataStore {
         .bind(repo.about.icon.as_ref().map(|i| i.content.to_hex()))
         .bind(repo.about.icon.as_ref().map(|i| i.kind.media_type()))
         .bind(repo.about.icon.as_ref().map(|i| column(i.size, "icon size")).transpose()?)
+        .bind(repo.object_format.as_str())
         .execute(&mut *tx)
         .await;
         match inserted {
@@ -3925,8 +3927,8 @@ impl MetadataStore for PgMetadataStore {
         };
         sqlx::query(
             "INSERT INTO repositories (id, owner, name, visibility, lease_hours, max_locks, max_storage_bytes, initial_policy,
-                 created_at, description, link_names, link_urls, topics, allow_private_forks, fork_of)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
+                 created_at, description, link_names, link_urls, topics, allow_private_forks, fork_of, object_format)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
         )
         .bind(fork.id.as_str())
         .bind(owner)
@@ -3943,6 +3945,7 @@ impl MetadataStore for PgMetadataStore {
         .bind(&fork.about.topics)
         .bind(fork.settings.allow_private_forks)
         .bind(source.as_str())
+        .bind(fork.object_format.as_str())
         .execute(&mut *tx)
         .await
         .map_err(|e| {
@@ -4558,7 +4561,7 @@ mod tests {
             .await
             .unwrap();
         sqlx::query(
-            "DELETE FROM _sqlx_migrations WHERE version IN (8, 11, 42, 46, 72, 73, 74, 75, 82, 85)",
+            "DELETE FROM _sqlx_migrations WHERE version IN (8, 11, 42, 46, 72, 73, 74, 75, 82, 85, 100)",
         )
         .execute(&store.pool)
         .await
@@ -4651,6 +4654,32 @@ mod tests {
         assert_eq!(store.list_repos(None).await.unwrap().len(), 1);
         let locks = store.list_locks(&repo.id, Utc::now()).await.unwrap();
         assert_eq!(locks.len(), 1, "existing data stays under the same id");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs PYN_DATABASE_URL"]
+    async fn the_object_format_defaults_and_an_unknown_one_is_refused() {
+        let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+        let store = PgMetadataStore::connect_in_scratch_schema(&url)
+            .await
+            .unwrap();
+        // An insert naming no format, as an earlier release makes it.
+        for stmt in [
+            "INSERT INTO users (id, created_at) VALUES ('alice', now())",
+            "INSERT INTO repositories (id, owner, name, visibility, lease_hours, created_at) VALUES
+               ('r1', 'alice', 'game', 'private', 8, now())",
+        ] {
+            sqlx::query(stmt).execute(&store.pool).await.unwrap();
+        }
+        let id = RepoId::new("r1");
+        let found = store.get_repo(&id).await.unwrap().unwrap();
+        assert_eq!(found.object_format, ObjectFormat::Sha256);
+        sqlx::query("UPDATE repositories SET object_format = 'sha1'")
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        let error = store.get_repo(&id).await.unwrap_err().to_string();
+        assert!(error.contains("unknown object format"), "{error}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -133,6 +133,7 @@ fn absent_record(owner: &str, name: &str) -> RepoRecord {
         visibility: Visibility::Private,
         settings: RepoSettings::default(),
         storage_cap: None,
+        object_format: Default::default(),
         initial_policy: None,
         created_at: chrono::DateTime::<chrono::Utc>::default(),
         about: Default::default(),
@@ -502,7 +503,8 @@ impl Repositories {
             None => svc,
         };
         let svc = Arc::new(
-            svc.with_storage_caps(record.owner.clone(), self.access.clone())
+            svc.with_object_format(record.object_format)
+                .with_storage_caps(record.owner.clone(), self.access.clone())
                 .with_repo_storage_cap(record.address(), record.storage_cap)
                 .with_owner_writes(self.access.clone())
                 .with_unreferenced_cap(self.unreferenced_cap)
@@ -836,6 +838,7 @@ impl Repositories {
             visibility,
             settings: settings.unwrap_or_default().validate()?,
             storage_cap: None,
+            object_format: Default::default(),
             initial_policy: self.initial_policy.clone(),
             created_at: self.clock.now(),
             about: about.validated()?,

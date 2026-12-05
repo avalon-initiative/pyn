@@ -1,9 +1,8 @@
 //! Merging two commits (docs/concepts/merging.md): the data types and the per-path decisions, with no I/O.
 
-use pyn_object::{FileMode, Kind, ObjectId, hash_object};
+use pyn_object::{Algorithm, FileMode, Kind, ObjectId, hash_object};
 
 use crate::error::{PynError, Result};
-use crate::object::REPO_ALGORITHM;
 use crate::rules::Mode;
 use crate::stranded::{ConversionNote, StrandedVersion};
 use crate::types::ChangesetItem;
@@ -170,10 +169,10 @@ pub enum Content {
 
 impl Content {
     /// The git blob id of the content.
-    pub fn id(&self) -> Result<ObjectId> {
+    pub fn id(&self, algorithm: Algorithm) -> Result<ObjectId> {
         match self {
             Self::Blob(id) => Ok(*id),
-            Self::Bytes(b) => hash_object(REPO_ALGORITHM, Kind::Blob, b)
+            Self::Bytes(b) => hash_object(algorithm, Kind::Blob, b)
                 .map_err(|e| PynError::Storage(format!("git object: {e}"))),
         }
     }
@@ -196,9 +195,9 @@ impl Entry {
         }
     }
 
-    pub fn version(&self) -> Result<Version> {
+    pub fn version(&self, algorithm: Algorithm) -> Result<Version> {
         Ok(Version {
-            content: self.content.id()?,
+            content: self.content.id(algorithm)?,
             file_mode: self.file_mode,
         })
     }
@@ -291,7 +290,9 @@ mod tests {
     use super::*;
 
     fn blob(s: &str) -> ObjectId {
-        Content::Bytes(s.as_bytes().to_vec()).id().unwrap()
+        Content::Bytes(s.as_bytes().to_vec())
+            .id(Algorithm::Sha256)
+            .unwrap()
     }
 
     fn v(s: &str, mode: FileMode) -> Version {

@@ -53,6 +53,14 @@ impl ObjectBackend for Refusing {
         self.inner.write_marker(body).await
     }
 
+    async fn read_hash_record(&self) -> Result<Option<Vec<u8>>> {
+        self.inner.read_hash_record().await
+    }
+
+    async fn write_hash_record(&self, body: &[u8]) -> Result<()> {
+        self.inner.write_hash_record(body).await
+    }
+
     async fn holds_objects(&self) -> Result<bool> {
         self.inner.holds_objects().await
     }
