@@ -58,6 +58,7 @@ spec:
             - {name: RUSTFS_VOLUMES, value: /data}
             - {name: RUSTFS_ADDRESS, value: "0.0.0.0:9000"}
             - {name: RUSTFS_CONSOLE_ENABLE, value: "false"}
+            - {name: RUSTFS_TLS_PATH, value: /tls}
             - name: RUSTFS_ACCESS_KEY
               valueFrom: {secretKeyRef: {name: pyn-s3, key: access-key-id}}
             - name: RUSTFS_SECRET_KEY
@@ -66,6 +67,7 @@ spec:
           readinessProbe:
             tcpSocket: {port: 9000}
             periodSeconds: 3
-          volumeMounts: [{name: data, mountPath: /data}]
+          volumeMounts: [{name: data, mountPath: /data}, {name: tls, mountPath: /tls, readOnly: true}]
       volumes:
         - {name: data, emptyDir: {}}
+        - {name: tls, secret: {secretName: pyn-s3-tls, defaultMode: 0440}}

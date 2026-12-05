@@ -184,6 +184,10 @@ before upgrading:
   included): without TLS the server refuses to start unless `PYN_DATABASE_ALLOW_PLAINTEXT=true`. With TLS but only 1.2, set
   `PYN_DATABASE_ALLOW_TLS12=true`. A Helm install whose database has no TLS needs
   `server.env.PYN_DATABASE_ALLOW_PLAINTEXT: "true"`.
+- **Object storage over `http://` on another machine** (a container or Service name included): the server, and the backup,
+  restore and migration commands, refuse it. Switch to `https://`, or set `PYN_S3_ALLOW_PLAINTEXT=true`
+  (`PYN_BACKUP_S3_ALLOW_PLAINTEXT=true` for the backup bucket); a Helm install sets it in `server.env`.
+  `scripts/check-env.sh` reports it.
 - **Bundled Compose database**: the new Compose files give it TLS with no manual step
   ([database TLS](compose.md#database-tls)), and the data volume is used as it is. The database then refuses unencrypted
   TCP connections, so any other client of it must use TLS (or see that section to allow them). Replace your Compose file before

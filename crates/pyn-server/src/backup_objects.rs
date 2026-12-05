@@ -29,7 +29,8 @@ const PAGE: usize = 500;
 const CLOCK_SKEW: TimeDelta = TimeDelta::hours(1);
 
 /// Each bucket setting and its twin naming the backup bucket.
-const BACKUP_S3: [(&str, &str); 14] = [
+const BACKUP_S3: [(&str, &str); 15] = [
+    ("PYN_S3_ALLOW_PLAINTEXT", "PYN_BACKUP_S3_ALLOW_PLAINTEXT"),
     ("PYN_S3_ALLOW_TLS12", "PYN_BACKUP_S3_ALLOW_TLS12"),
     ("PYN_S3_ENDPOINT", "PYN_BACKUP_S3_ENDPOINT"),
     ("PYN_S3_REGION", "PYN_BACKUP_S3_REGION"),
@@ -1055,6 +1056,31 @@ mod tests {
             err.contains("PYN_BACKUP_S3_ENDPOINT") && !names_live(&err),
             "{err}"
         );
+    }
+
+    #[test]
+    fn a_remote_plain_http_backup_bucket_needs_its_own_opt_out() {
+        let mut vars = env(&[
+            ("PYN_BACKUP_S3_ENDPOINT", "http://backup:9000"),
+            ("PYN_BACKUP_S3_BUCKET", "copy"),
+            ("PYN_BACKUP_S3_ACCESS_KEY_ID", "id"),
+            ("PYN_BACKUP_S3_SECRET_ACCESS_KEY", "key"),
+            ("PYN_S3_ALLOW_PLAINTEXT", "true"),
+        ]);
+        let read = |vars: &HashMap<String, String>| {
+            backup_s3_from_env(
+                |n| vars.get(n).cloned(),
+                |_| Err(std::io::Error::other("unread")),
+            )
+        };
+        let err = read(&vars).unwrap_err();
+        assert!(
+            err.contains("PYN_BACKUP_S3_ENDPOINT")
+                && err.contains("PYN_BACKUP_S3_ALLOW_PLAINTEXT=true"),
+            "{err}"
+        );
+        vars.insert("PYN_BACKUP_S3_ALLOW_PLAINTEXT".into(), "true".into());
+        assert!(read(&vars).is_ok());
     }
 
     #[test]

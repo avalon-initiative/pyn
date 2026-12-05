@@ -75,7 +75,8 @@ objectStore:
   # s3 or filesystem. filesystem mounts an existing claim at /data: one copy, or a ReadWriteMany claim.
   type: s3
   s3:
-    # Placeholders: set the real endpoint and bucket.
+    # Placeholders: set the real endpoint and bucket. http:// to another host also needs
+    # server.env.PYN_S3_ALLOW_PLAINTEXT: "true".
     endpoint: https://s3.example.com
     region: us-east-1
     bucket: pyn
@@ -212,6 +213,9 @@ server:
   # Other PYN_* settings as plain values (docs/configuration.md), and full env entries (valueFrom allowed).
   env: {}
   extraEnv: []
+  # Pod volumes and server container mounts, for example a private CA certificate.
+  extraVolumes: []
+  extraVolumeMounts: []
 
 web:
   enabled: true

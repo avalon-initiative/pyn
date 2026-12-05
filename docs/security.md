@@ -128,7 +128,7 @@ classical. For PostgreSQL the version is checked when the server starts, not on 
 | --- | --- |
 | `pyn` to the server, including `pyn agent` and the check of what kind of server a clone address names | An `http://` address, with a warning when a server that is not on this machine is signed in to or stored |
 | `pyn` to a git or Git LFS remote over HTTPS | An `http://` remote |
-| Server to S3-compatible storage | An `http://` endpoint |
+| Server to S3-compatible storage | `http://` to this machine; another machine only with `PYN_S3_ALLOW_PLAINTEXT` (`PYN_BACKUP_S3_ALLOW_PLAINTEXT` for a backup copy) |
 | Server to the OpenID Connect provider | `http://` to this machine only |
 | Server webhook deliveries | Only if the operator allows `http` |
 | Server release check (GitHub) | Never |

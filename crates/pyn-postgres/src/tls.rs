@@ -2,7 +2,6 @@
 //!
 //! sqlx cannot set a minimum protocol version, so a handshake of our own checks the database before sqlx connects.
 
-use std::net::IpAddr;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,14 +28,6 @@ pub struct DatabaseTls {
 
 fn storage(message: impl Into<String>) -> PynError {
     PynError::Storage(message.into())
-}
-
-fn loopback(host: &str) -> bool {
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    host.trim_end_matches('.').eq_ignore_ascii_case("localhost")
-        || host
-            .parse::<IpAddr>()
-            .is_ok_and(|ip| ip.to_canonical().is_loopback())
 }
 
 /// The `hostaddr` sqlx would connect to instead of the host name.
@@ -70,7 +61,7 @@ fn remote(url: &str) -> Option<Remote> {
             .trim_end_matches(']')
             .to_string()
     });
-    (!loopback(&address)).then_some(Remote { options, address })
+    (!pyn_tls::is_loopback_host(&address)).then_some(Remote { options, address })
 }
 
 /// The part of the rules that needs no network: `sslmode=disable` to another machine needs the opt-out.

@@ -67,6 +67,8 @@
       "properties": {
         "replicas": { "type": "integer", "minimum": 1 },
         "unsetDataDir": { "type": "boolean" },
+        "extraVolumes": { "type": "array", "items": { "type": "object" } },
+        "extraVolumeMounts": { "type": "array", "items": { "type": "object" } },
         "canary": {
           "type": "object",
           "additionalProperties": false,

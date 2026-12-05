@@ -139,6 +139,9 @@ other host, a container name included, is another machine:
 
 ## S3-compatible object store
 
+An endpoint on another machine must use `https://`. For a certificate from a private authority, point `SSL_CERT_FILE` at a
+PEM file holding it; the file replaces the system's certificates, so include any public ones other connections need.
+
 A bucket with versioning on needs a lifecycle rule that expires noncurrent versions, or deleted content stays in it
 ([bucket versioning](deployment/backups.md#bucket-versioning)).
 
@@ -147,7 +150,8 @@ Setting `PYN_S3_BUCKET` keeps file content in a bucket of any S3-compatible serv
 | Variable | Meaning |
 | --- | --- |
 | `PYN_S3_BUCKET` | The bucket name; selects the S3 store. The endpoint, the access key id and the secret access key are then required |
-| `PYN_S3_ENDPOINT` | The service address: `https://` (for example `https://nyc3.digitaloceanspaces.com`), or `http://` for a local server. No user name or password in it, and no bucket name unless you use `PYN_S3_PATH_STYLE` |
+| `PYN_S3_ENDPOINT` | The service address: `https://` (for example `https://nyc3.digitaloceanspaces.com`), or `http://` for a server on this machine (see `PYN_S3_ALLOW_PLAINTEXT`). No user name or password in it, and no bucket name unless you use `PYN_S3_PATH_STYLE` |
+| `PYN_S3_ALLOW_PLAINTEXT` | `true` or `false` (default). An `http://` endpoint on this machine (`localhost` or a loopback address) is always used; on any other host, a container name included, it is refused unless this is `true`, and content then crosses the network unencrypted |
 | `PYN_S3_REGION` | The region requests are signed for, default `us-east-1`. Spaces and R2 take their own region codes (`nyc3`, `auto`) |
 | `PYN_S3_ACCESS_KEY_ID`, `PYN_S3_SECRET_ACCESS_KEY` | The credentials. Each has a `_FILE` variant (`PYN_S3_ACCESS_KEY_ID_FILE`, `PYN_S3_SECRET_ACCESS_KEY_FILE`) naming a file that holds the value, for Docker and Kubernetes secrets; one trailing newline is dropped. Setting both a variable and its `_FILE` variant, an unreadable file, or an empty one stops the server (the error names the variable and the path, never the contents) |
 | `PYN_S3_PREFIX` | Optional key prefix, so one bucket can hold several installations; a trailing `/` is added when missing. Keys under it are laid out per owner and repository, and a prefix that holds objects of the earlier flat layout is refused ([layout](concepts/storage.md#layout)) |
@@ -162,6 +166,7 @@ The backup commands name a second bucket with the same settings under `PYN_BACKU
 | Variable | Mirrors |
 | --- | --- |
 | `PYN_BACKUP_S3_BUCKET`, `PYN_BACKUP_S3_ENDPOINT`, `PYN_BACKUP_S3_REGION`, `PYN_BACKUP_S3_PREFIX`, `PYN_BACKUP_S3_PATH_STYLE` | The bucket, address, region, key prefix and addressing of the backup bucket. Its bucket and prefix at the same endpoint as `PYN_S3_*` are refused: the copy must live elsewhere |
+| `PYN_BACKUP_S3_ALLOW_PLAINTEXT` | Allows an `http://` backup endpoint on another machine; `PYN_S3_ALLOW_PLAINTEXT` does not cover it |
 | `PYN_BACKUP_S3_ACCESS_KEY_ID`, `PYN_BACKUP_S3_SECRET_ACCESS_KEY`, `PYN_BACKUP_S3_ACCESS_KEY_ID_FILE`, `PYN_BACKUP_S3_SECRET_ACCESS_KEY_FILE` | Its credentials, with the same `_FILE` variants |
 | `PYN_BACKUP_S3_SPOOL_DIR`, `PYN_BACKUP_S3_SPOOL_THRESHOLD`, `PYN_BACKUP_S3_REQUEST_TIMEOUT_SECS`, `PYN_BACKUP_S3_MAX_RETRIES` | Spooling and request limits while writing to it |
 
