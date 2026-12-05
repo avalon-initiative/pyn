@@ -87,15 +87,24 @@ create_bucket() {
 
 kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f -
 k create secret generic kind-postgres --from-literal=password="$(rand 16)"
-k create secret generic pyn-database --from-literal=url="postgres://pyn:$(k get secret kind-postgres -o jsonpath='{.data.password}' | base64 -d)@postgres:5432/pyn"
+k create secret generic pyn-database --from-literal=url="postgres://pyn:$(k get secret kind-postgres -o jsonpath='{.data.password}' | base64 -d)@postgres:5432/pyn?sslmode=verify-full"
 k create secret generic pyn-secret-key --from-literal=secret-key="$(rand 32)"
 k create secret generic pyn-s3 --from-literal=access-key-id="pyn$(rand 4)" --from-literal=secret-access-key="$(rand 16)"
+# A throwaway CA and a certificate for the postgres Service, as a database outside the chart would have.
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj '/CN=kind test CA' \
+  -keyout "$work/ca.key" -out "$work/ca.crt"
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=postgres \
+  -keyout "$work/tls.key" -out "$work/tls.csr"
+printf '%s\n' basicConstraints=critical,CA:FALSE extendedKeyUsage=serverAuth subjectAltName=DNS:postgres >"$work/tls.ext"
+openssl x509 -req -in "$work/tls.csr" -CA "$work/ca.crt" -CAkey "$work/ca.key" -CAcreateserial -days 2 \
+  -extfile "$work/tls.ext" -out "$work/tls.crt"
+k create secret tls pyn-db-tls --cert="$work/tls.crt" --key="$work/tls.key"
 k apply -f "$kind_dir/deps.yaml"
 wait_rollout postgres rustfs
 create_bucket
 
-# The throwaway database serves no TLS.
-common=(-f "$kind_dir/values.yaml" --set-string server.env.PYN_DATABASE_ALLOW_PLAINTEXT=true)
+# sqlx reads the CA as inline PEM, so no volume is needed.
+common=(-f "$kind_dir/values.yaml" --set-file server.env.PGSSLROOTCERT="$work/ca.crt")
 
 # A release pull request names an image that is only published after its tag: install the newest released one.
 app=$(sed -n 's/^appVersion: *//p' "$chart/Chart.yaml")

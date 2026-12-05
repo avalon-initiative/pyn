@@ -11,7 +11,7 @@ Part of [Deployment](../deployment.md). One node with Docker Compose: the deploy
 ## Single node with Compose
 
 [`docker-compose.yml`](https://github.com/avalon-initiative/pyn/blob/main/docker-compose.yml) runs the server, PostgreSQL 16 and two named volumes: `pyn-db` (database)
-and `pyn-objects` (`/data`, the object store).
+and `pyn-objects` (`/data`, the object store), plus two small ones for the [database certificate](#database-tls).
 
 ```bash
 cp .env.example .env
@@ -29,6 +29,30 @@ Without `PYN_IMAGE` the Compose file builds the image from the checkout (`docker
 `.env` holds secrets and is git-ignored; `.env.example` holds placeholders only. Every variable in
 [configuration](../configuration.md) can be added to `.env`. Keep `PYN_SECRET_KEY` with the backups: webhook secrets in the
 database cannot be decrypted without it.
+
+### Database TLS
+
+The server and the bundled PostgreSQL talk TLS 1.3 only, with nothing to set up. At each start the database container
+makes a certificate for the name `db` from a certificate authority of its own, and the server connects with
+`sslmode=verify-full`, which checks both the certificate and the name.
+
+| Volume | Holds | Mounted in |
+| --- | --- | --- |
+| `pyn-db-ca-key` | The authority's certificate and private key, made at the first start and then kept | `db` only |
+| `pyn-db-ca` | The authority's certificate alone | `db`, and read-only in `server` |
+
+- The database certificate lasts 10 years from the last start of `db`, so restarting it renews it. The authority lasts
+  100 years and does not change, so the server keeps running through a renewal.
+- Neither volume needs a backup. If `pyn-db-ca-key` is removed, a new authority is made when `db` starts: restart `server`
+  too (`docker compose restart server`), since it reads the authority once.
+- The database still accepts unencrypted connections from other clients that reach it; the file publishes no database
+  port.
+- The `db` service makes the certificate with `bash` and `openssl` from the `postgres` image, so an override that
+  replaces the image needs both (the Alpine images lack them).
+- The certificate names `db`, `localhost` and `127.0.0.1`. A renamed service is refused.
+- To use another database, or to turn this off, set `PYN_DATABASE_URL` for `server` in a `docker-compose.override.yml`
+  ([database connection](../configuration.md#database-connection)); a value in `.env` does not replace the file's. To
+  connect without TLS, use a URL with `sslmode=disable` and add `PYN_DATABASE_ALLOW_PLAINTEXT: "true"`.
 
 ### Deployment shapes
 
@@ -120,6 +144,7 @@ It checks, without Docker:
 - version tags are written as the image tag, `v` and the version with no title suffix: `v0.2.0`, not `0.2.0` or `v0.2.0-alpha`;
 - renamed or removed keys: `PYN_VERSION` (now `PYN_SERVER_VERSION` and `PYN_WEB_VERSION`), `PYN_IMAGE` and `PYN_WEB_IMAGE` (the same tags), and `PYN_TLS`, `PYN_TRUSTED_PROXY_RANGES`, `PYN_TRUSTED_PROXIES`, `PYN_TRUST_FORWARDED_FOR`, `PYN_CF_TOKEN_FILE` and `PYN_EMAIL`, which are not settings, each with what to do instead;
 - a Compose file older than the installer's expectations (it still reads `PYN_VERSION`, or has Caddy without the persistent `caddy-data` volume);
+- with a server newer than 0.4.0, a Compose file whose bundled database has no [TLS](#database-tls) (a problem, or a warning when `PYN_DATABASE_ALLOW_PLAINTEXT` is set);
 - with the `caddy` profile on: `./Caddyfile`, `PYN_SITE` as a bare host, a Compose file with the `caddy` service, an https `PYN_PUBLIC_URL` (an https address without Caddy is only a warning, since a TLS proxy elsewhere is valid), a `PYN_TRUSTED_PROXY_ADDRESSES` of your own that still lists the web and caddy containers (a warning), and ports 80 and 443 free (a warning, skipped while this install's own `caddy` container is running);
 - `PYN_TRUSTED_PROXY_ADDRESSES` entries are addresses or CIDR blocks, and a Compose file that sets no trusted proxies is a warning;
 - `PYN_*` keys the server does not read, with a suggestion for a misspelling. The known names are a list inside the script, kept equal to the server's by a test, so the server's own check stays authoritative.

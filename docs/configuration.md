@@ -135,6 +135,7 @@ other host, a container name included, is another machine:
   database or pooler that stops offering TLS 1.3 while the server runs is not noticed until the next start. The check
   appears in the database's log as a connection that closed without signing in. To enforce the minimum on every
   connection, set `ssl_min_protocol_version = 'TLSv1.3'` on the database.
+- The database bundled with the Compose files is already set up this way ([database TLS](deployment/compose.md#database-tls)).
 
 ## S3-compatible object store
 

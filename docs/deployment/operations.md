@@ -181,10 +181,14 @@ Releases after v0.4.0 require TLS 1.3 on the connections they open, and TLS to a
 before upgrading:
 
 - **Database on another machine** (any host name or address but `localhost` and loopback, a container name such as `db`
-  included): without TLS the server refuses to start unless `PYN_DATABASE_ALLOW_PLAINTEXT=true`. The Compose files in
-  `deploy/` set it for their bundled database, so refresh yours (`scripts/install.sh --reuse refresh`) or add the line to
-  `.env`; `scripts/check-env.sh` reports a Compose file that lacks it. A Helm install whose database has no TLS needs
-  `server.env.PYN_DATABASE_ALLOW_PLAINTEXT: "true"`. With TLS but only 1.2, set `PYN_DATABASE_ALLOW_TLS12=true`.
+  included): without TLS the server refuses to start unless `PYN_DATABASE_ALLOW_PLAINTEXT=true`. With TLS but only 1.2, set
+  `PYN_DATABASE_ALLOW_TLS12=true`. A Helm install whose database has no TLS needs
+  `server.env.PYN_DATABASE_ALLOW_PLAINTEXT: "true"`.
+- **Bundled Compose database**: the new Compose files give it TLS with no manual step
+  ([database TLS](compose.md#database-tls)), and the data volume is used as it is. Replace your Compose file before
+  starting the new server: `scripts/install.sh --reuse refresh`, or download the file for the new release, then
+  `docker compose up --detach --wait` (which recreates `db` too, so `docker compose pull server` alone is not enough).
+  Carry your own edits over from the copy of the old file. `scripts/check-env.sh` reports a file that was not replaced.
 - **Other services that only speak TLS 1.2**: set `PYN_SMTP_ALLOW_TLS12`, `PYN_S3_ALLOW_TLS12`,
   `PYN_BACKUP_S3_ALLOW_TLS12`, `PYN_OIDC_ALLOW_TLS12` or `PYN_WEBHOOKS_ALLOW_TLS12`
   ([configuration](../configuration.md#tls-versions)).

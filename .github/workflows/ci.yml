@@ -180,15 +180,26 @@ jobs:
           E2E_SERVER_PREBUILT: 1
         run: cargo nextest run --locked $PACKAGES
 
+  # The shipped Compose database over TLS with a server image built from this tree, upgrade, backup and restore included.
+  compose-tls:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Compose database TLS
+        run: scripts/test-compose-tls.sh
+
   # The required status check: passes only when every parallel job did.
   ci:
     if: always()
-    needs: [fmt-docs, clippy, test, quickstart, windows, helm]
+    needs: [fmt-docs, clippy, test, quickstart, windows, helm, compose-tls]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: All jobs succeeded
-        run: test "${{ needs.fmt-docs.result }}${{ needs.clippy.result }}${{ needs.test.result }}${{ needs.quickstart.result }}${{ needs.windows.result }}${{ needs.helm.result }}" = successsuccesssuccesssuccesssuccesssuccess
+        run: test "${{ needs.fmt-docs.result }}${{ needs.clippy.result }}${{ needs.test.result }}${{ needs.quickstart.result }}${{ needs.windows.result }}${{ needs.helm.result }}${{ needs.compose-tls.result }}" = successsuccesssuccesssuccesssuccesssuccesssuccess
 
   live:
     runs-on: ubuntu-24.04
