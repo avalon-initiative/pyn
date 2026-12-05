@@ -4561,7 +4561,7 @@ mod tests {
             .await
             .unwrap();
         sqlx::query(
-            "DELETE FROM _sqlx_migrations WHERE version IN (8, 11, 42, 46, 72, 73, 74, 75, 82, 85)",
+            "DELETE FROM _sqlx_migrations WHERE version IN (8, 11, 42, 46, 72, 73, 74, 75, 82, 85, 100)",
         )
         .execute(&store.pool)
         .await
