@@ -99,8 +99,13 @@ working). An account may hold up to five factors, each with its own name. `GET /
 and how many recovery codes are left, never the seed or a code. `DELETE /v1/me/two-factor/{id}` removes a factor; removing the
 last one turns two-factor authentication off and drops the recovery codes.
 
+Each code carries 140 random bits, too many to search for from a copy of the database. Earlier releases issued shorter
+codes (`xxxxx-xxxxx`, 50 bits). They keep working until used or replaced, but someone holding a copy of the database could
+search for them: if your codes have that shape, generate new ones.
+
 **Signing in.** `POST /v1/login` and `POST /v1/session` take an optional `code`: the app's six digits, or a recovery code
-(`xxxxx-xxxxx`, case and the dash do not matter). For an account with a factor, a right password without a code answers `401
+(seven groups of four characters, `xxxx-xxxx-xxxx-xxxx-xxxx-xxxx-xxxx`; case, dashes and spaces do not
+matter). For an account with a factor, a right password without a code answers `401
 second_factor_required` (a wrong password still gets the one generic `401`, so this reveals nothing to someone without the
 password), and a wrong code `401 second_factor_invalid`. The `second_factor_required` body lists what the account can pass
 the step with in `methods`, and nothing else about it: `totp` with an authenticator app, `passkey` with a passkey while the

@@ -6,9 +6,10 @@ use std::sync::Arc;
 use chrono::{Duration, TimeZone, Utc};
 use hmac::{Hmac, KeyInit, Mac};
 use pyn_core::memory::{MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore};
+use pyn_core::two_factor::hash_recovery_code;
 use pyn_core::{
-    AccessConfig, AccessService, AuditAction, AuditQuery, AuditScope, AuditStore, Clock,
-    Credential, Identity, ManualClock, PynError, Registration, RegistrationMode,
+    AccessConfig, AccessService, AccessStore, AuditAction, AuditQuery, AuditScope, AuditStore,
+    Clock, Credential, Identity, ManualClock, PynError, Registration, RegistrationMode,
     SecondFactorMethod, SecretKey, TotpConfirmed, UserId, WebhookSettings,
 };
 use sha1::Sha1;
@@ -302,6 +303,29 @@ async fn sign_in_asks_for_the_code_after_a_right_password_and_a_code_works_once(
         .start_session_with("alice", PASSWORD, Some(&next), false, None)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn a_shorter_code_from_an_earlier_release_still_signs_in_once() {
+    let w = world(Some(test_key()));
+    signup(&w, "alice").await;
+    enrol(&w, "alice").await;
+    let old = "abcde-23456";
+    w.store
+        .replace_recovery_codes(&user("alice"), &[hash_recovery_code(old)], w.clock.now())
+        .await
+        .unwrap();
+
+    w.access
+        .login_with("alice", PASSWORD, Some(old), None)
+        .await
+        .unwrap();
+    is(
+        w.access
+            .login_with("alice", PASSWORD, Some(old), None)
+            .await,
+        "second_factor_invalid",
+    );
 }
 
 #[tokio::test]
