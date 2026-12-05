@@ -73,18 +73,20 @@ run() { # run [options...]: checks $d
 reset() { extra_env=(); bin=$work/bin-docker; }
 free_port() { python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
 
-# The bundled database serves no TLS, so a Compose file from before that rule needs the opt-out
+# A Compose file whose bundled database has no TLS needs a refresh, or the opt-out with a warning
 reset
 newdir dbtls docker-compose.yml "${good[@]}" PYN_SERVER_VERSION=v0.5.0
 run
 expect "database TLS: the shipped Compose file passes" ok_rc
-sed -i.bak '/PYN_DATABASE_ALLOW_PLAINTEXT/d' "$d/docker-compose.yml"
+expect "database TLS: without a warning" lacks "$out" "database"
+sed -i.bak 's/?sslmode=verify-full.*$//' "$d/docker-compose.yml"
 run
 expect "database TLS: an older Compose file is a problem" bad_rc
-expect "database TLS: and the setting is named" has "$out" "PYN_DATABASE_ALLOW_PLAINTEXT=true"
+expect "database TLS: and the refresh is named" has "$out" "install.sh --reuse refresh"
 printf 'PYN_DATABASE_ALLOW_PLAINTEXT=true\n' >>"$d/.env"
 run
-expect "database TLS: the setting in .env is enough" ok_rc
+expect "database TLS: the opt-out in .env passes" ok_rc
+expect "database TLS: with a warning" has "$out" "without verified TLS"
 
 # A clean install and the version gate
 reset

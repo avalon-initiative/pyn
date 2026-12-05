@@ -159,6 +159,16 @@ new_stack() { # new_stack NAME
   cp "$root/deploy/docker-compose.yml" "$pdir/docker-compose.yml"
 }
 
+# Every connection the server holds to the bundled database is TLS 1.3
+check_database_tls() {
+  local got
+  got=$(compose exec -T db psql --username pyn --dbname pyn -At -c \
+    "SELECT DISTINCT coalesce(s.version, 'none') FROM pg_stat_activity a JOIN pg_stat_ssl s USING (pid) WHERE a.client_addr IS NOT NULL" </dev/null) ||
+    fail "could not ask the database about its connections"
+  [[ $got == TLSv1.3 ]] || fail "the server's database connections should all be TLSv1.3, got: ${got:-no connection}"
+  step "the server reaches its database over TLS 1.3"
+}
+
 plain_pass() {
   local web_port server_addr server_url web_url
   new_stack plain
@@ -176,6 +186,7 @@ plain_pass() {
   web_url="http://127.0.0.1:$web_port"
   wait_for "server /healthz" "$server_url/healthz"
   wait_for "web app" "$web_url/"
+  check_database_tls
   # The quickstart's administrator, with open registration so its second user can sign up
   complete_setup "$server_url/v1/setup" "$web_url" ana open
   if [[ -n ${SMOKE_PYN:-} ]]; then

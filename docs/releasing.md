@@ -131,7 +131,7 @@ Outcomes of the tag workflow, with `gate` and `live` as one column (a gate that 
 [`scripts/smoke-release.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/smoke-release.sh) checks what was actually published: it takes `deploy/docker-compose.yml`
 from the checkout, writes a throwaway `.env` (`PYN_SERVER_VERSION=v<version>`, `PYN_WEB_VERSION`, random secrets, a free web port) in a temporary
 directory and starts the stack under its own compose project, so it does not touch a real deployment (it still needs host
-port 7878 for the server). It then checks `/healthz` and the web app, completes first-run setup with the token from the
+port 7878 for the server). It then checks `/healthz` and the web app, that the server's database connections are TLS 1.3, completes first-run setup with the token from the
 server log through `POST /v1/setup` (as `ana` with open registration, the administrator the [quickstart](quickstart.md) creates), and confirms `GET /v1/setup` reports `initialised`. With
 `SMOKE_PYN` set to a `pyn` binary it then runs the quickstart pass against the web app's address (below). It always removes the stack and its
 volumes (`docker compose down --volumes`), and on failure prints `compose ps` and the logs first.

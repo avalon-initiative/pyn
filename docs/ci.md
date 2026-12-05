@@ -23,6 +23,13 @@ Every `uses:` in the workflows, including the org's reusable workflows, is pinne
 
 The `deny` job runs `cargo deny check` against [`deny.toml`](https://github.com/avalon-initiative/pyn/blob/main/deny.toml) on every pull request and in the weekly scheduled run, so a new RustSec advisory fails CI without a code change. It checks advisories (a failing check), licenses (an allow-list compatible with Apache-2.0 distribution), duplicate crate versions (a warning) and sources (crates.io only). Every ignored advisory carries a reason, an issue and a review date.
 
+## Compose database TLS
+
+The `compose-tls` job of `ci.yml` runs on every pull request. It builds the server image from the tree and runs
+[`scripts/test-compose-tls.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/test-compose-tls.sh) against
+`deploy/docker-compose.yml`: an upgrade of a database volume written without TLS, TLS 1.3 only, unencrypted TCP
+refused (also on PostgreSQL 15) and its opt-out, certificate and name verification, key file access, restarts, and a backup and restore.
+
 ## Restore drills
 
 Running `ci.yml` by hand (`gh workflow run ci.yml --ref <branch>`) also runs `restore-drill` and `restore-bucket-drill`:

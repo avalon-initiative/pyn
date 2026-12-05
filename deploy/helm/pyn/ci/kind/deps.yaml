@@ -15,9 +15,13 @@ spec:
   template:
     metadata: {labels: {app: postgres}}
     spec:
+      # The key must be readable by the postgres group (gid 999) and nobody else.
+      securityContext: {fsGroup: 999}
       containers:
         - name: postgres
           image: postgres:16
+          args: [postgres, -c, ssl=on, -c, ssl_min_protocol_version=TLSv1.3, -c, ssl_cert_file=/tls/tls.crt, -c, ssl_key_file=/tls/tls.key]
+          volumeMounts: [{name: tls, mountPath: /tls, readOnly: true}]
           env:
             - {name: POSTGRES_USER, value: pyn}
             - {name: POSTGRES_DB, value: pyn}
@@ -27,6 +31,8 @@ spec:
           readinessProbe:
             exec: {command: [pg_isready, -U, pyn, -d, pyn]}
             periodSeconds: 3
+      volumes:
+        - {name: tls, secret: {secretName: pyn-db-tls, defaultMode: 0440}}
 ---
 apiVersion: v1
 kind: Service

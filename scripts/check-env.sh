@@ -291,14 +291,18 @@ check_required() {
   done
 }
 
-# Releases after 0.4.0 refuse the bundled database, which serves no TLS, unless the Compose file or .env says so
+# Releases after 0.4.0 refuse a database elsewhere (the bundled one included) without TLS
 check_database_tls() {
   local ver
   ver=$(get_env "$dir/.env" PYN_SERVER_VERSION)
   ver=${ver#v}
   [ -f "$compose" ] && grep -q '@db:5432' "$compose" && ver_lt 0.4.0 "${ver%%-*}" || return 0
-  grep -q 'PYN_DATABASE_ALLOW_PLAINTEXT' "$compose" || [ -n "$(get_env "$dir/.env" PYN_DATABASE_ALLOW_PLAINTEXT)" ] ||
-    problem "$compose does not allow a database connection without TLS, so the server would not start: refresh it with scripts/install.sh --reuse refresh, or set PYN_DATABASE_ALLOW_PLAINTEXT=true in .env"
+  grep -q '@db:5432.*sslmode=verify-full' "$compose" && return 0
+  if grep -q 'PYN_DATABASE_ALLOW_PLAINTEXT' "$compose" || [ -n "$(get_env "$dir/.env" PYN_DATABASE_ALLOW_PLAINTEXT)" ]; then
+    warn "$compose connects to its database without verified TLS: refresh it with scripts/install.sh --reuse refresh (docs/deployment/compose.md#database-tls)"
+  else
+    problem "$compose does not set up TLS for its database, so the server would not start: refresh it with scripts/install.sh --reuse refresh (docs/deployment/compose.md#database-tls)"
+  fi
 }
 
 check_version_tag() { # check_version_tag KEY: an image tag is v followed by X.Y.Z, nothing else
