@@ -11921,33 +11921,39 @@ pub async fn audit_events_keep_named_times_inside_the_chain(store: Audit) {
 }
 
 pub async fn racing_audit_records_keep_one_unbroken_chain(store: Audit) {
-    let scope = AuditScope::Repo(RepoId::new("game"));
+    let scopes = [
+        AuditScope::Repo(RepoId::new("game")),
+        AuditScope::Org(user("game")),
+        AuditScope::Server,
+    ];
     let mut tasks = Vec::new();
     for i in 0..8 {
-        let (store, scope) = (store.clone(), scope.clone());
-        tasks.push(tokio::spawn(async move {
-            store
-                .record(&scope, event("alice", AuditAction::Checkout, None, i))
-                .await
-                .unwrap();
-        }));
+        for scope in &scopes {
+            let (store, scope) = (store.clone(), scope.clone());
+            tasks.push(tokio::spawn(async move {
+                store
+                    .record(&scope, event("alice", AuditAction::Checkout, None, i))
+                    .await
+                    .unwrap();
+            }));
+        }
     }
     for t in tasks {
         t.await.unwrap();
     }
-    let mut events = store
-        .list(
-            &scope,
-            &AuditQuery {
-                limit: 20,
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-    events.reverse();
-    assert_eq!(events.len(), 8);
-    assert!(crate::integrity::verify_audit(&scope, &events).is_empty());
+    for scope in &scopes {
+        let query = AuditQuery {
+            limit: 20,
+            ..Default::default()
+        };
+        let mut events = store.list(scope, &query).await.unwrap();
+        events.reverse();
+        assert_eq!(events.len(), 8, "{scope:?}");
+        assert!(
+            crate::integrity::verify_audit(scope, &events).is_empty(),
+            "{scope:?}"
+        );
+    }
 }
 
 /// Generates one `#[tokio::test]` per audit-store case for the store built by `$factory`.

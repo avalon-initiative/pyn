@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use std::str::FromStr;
 
-use pyn_core::{AccountRecord, AuditQuery, OrgAdd, OrgInvitation, OrgRole, UserId};
+use pyn_core::{AccountRecord, AuditQuery, OrgAdd, OrgInvitation, OrgRole, UserId, VERIFY_BUDGET};
 use pyn_proto as api;
 use serde::Deserialize;
 
@@ -103,6 +103,12 @@ pub(crate) struct OrgAuditParams {
     limit: Option<usize>,
 }
 
+#[derive(Deserialize)]
+pub(crate) struct OrgAuditVerifyParams {
+    cursor: Option<String>,
+    paged: Option<bool>,
+}
+
 #[utoipa::path(get, tag = "Organizations", summary = "List an organization's audit log", path = "/v1/orgs/{org}/audit",
     params(("org" = String, Path, description = "the organization's name"),
            ("before" = Option<i64>, Query, description = "events older than this id"),
@@ -138,6 +144,27 @@ pub(crate) async fn org_audit(
         entries,
         next_before,
     }))
+}
+
+#[utoipa::path(get, tag = "Organizations", summary = "Verify an organization's audit log", path = "/v1/orgs/{org}/audit/verify",
+    params(("org" = String, Path, description = "the organization's name"),
+           ("cursor" = Option<String>, Query, description = "the previous step's next_cursor; omit for the first step"),
+           ("paged" = Option<bool>, Query, description = "true to accept a partial report with next_cursor; otherwise a log that needs more than one step is invalid_request")),
+    responses((status = 200, body = api::VerifyReport, description = "hash and link breaks, by event id"),
+              (status = 400, body = api::ErrorBody, description = "invalid_request for a bad cursor, or when the check needs more than one step and paged is not set"),
+              (status = 403, body = api::ErrorBody, description = "not_org_owner, or a token without the organization grant"),
+              (status = 404, body = api::ErrorBody, description = "org_not_found")))]
+pub(crate) async fn verify_org_audit(
+    State(s): State<AppState>,
+    OrgCaller(who): OrgCaller,
+    Path(name): Path<String>,
+    Query(q): Query<OrgAuditVerifyParams>,
+) -> ApiResult<Json<api::VerifyReport>> {
+    let report = s
+        .access
+        .verify_org_audit(&who, &UserId::new(name), q.cursor.as_deref(), VERIFY_BUDGET)
+        .await?;
+    crate::verify_response(report, q.paged)
 }
 
 #[utoipa::path(get, tag = "Organizations", summary = "List organization members", path = "/v1/orgs/{org}/members", operation_id = "org_list_members",

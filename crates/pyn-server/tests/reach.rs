@@ -1301,6 +1301,11 @@ const ORGANIZATION_AND_ACCOUNT_ROUTES: &[(&str, &str, &str)] = &[
     ("GET", "/v1/orgs/{org}/audit", "org_scoped:org_audit:read"),
     (
         "GET",
+        "/v1/orgs/{org}/audit/verify",
+        "org_scoped:org_audit:read",
+    ),
+    (
+        "GET",
         "/v1/orgs/{org}/members",
         "org_scoped:org_members:read",
     ),

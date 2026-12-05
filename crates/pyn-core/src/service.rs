@@ -44,6 +44,7 @@ pub use pulls::{MergePull, OpenPull, PullDetail, PullMergeability};
 pub use push::{PushObjects, Pushed};
 pub use reviews::{LineComment, ReviewBlock, ReviewStatus, SubmitReview, ThreadView, Verdict};
 pub use verify::VERIFY_BUDGET;
+pub(crate) use verify::verify_log_step;
 
 use enforce::Admission;
 

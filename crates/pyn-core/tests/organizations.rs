@@ -6,9 +6,9 @@ use pyn_core::memory::{
 };
 use pyn_core::{
     AccessConfig, AccessService, AccessStore, AuditAction, AuditEvent, AuditQuery, AuditScope,
-    AuditStore, Credential, Identity, ManualClock, OrgCreation, OrgRole, Permission, PynError,
-    Registration, RegistrationMode, RepoMember, Repositories, Role, RoleSource, Rules, UserId,
-    Visibility,
+    AuditStore, BreakKind, Credential, Identity, ManualClock, OrgCreation, OrgRole, Permission,
+    PynError, Registration, RegistrationMode, RepoMember, Repositories, Role, RoleSource, Rules,
+    UserId, Visibility,
 };
 
 const PASSWORD: &str = "correct horse battery";
@@ -1107,4 +1107,93 @@ async fn names_collide_on_the_normalised_form_and_the_typed_form_is_the_display_
     let plain = w.access.create_org(&alice, "plain").await.unwrap();
     let profile = w.access.org_profile_of(&plain.user).await.unwrap();
     assert_eq!(profile.display_name, None, "nothing typed beyond the slug");
+}
+
+/// Every step of the organization or server log, added together.
+async fn verify_log(w: &World, org: Option<&str>, budget: usize) -> (u64, Vec<(BreakKind, i64)>) {
+    let (mut checked, mut problems, mut cursor) = (0, Vec::new(), None::<String>);
+    loop {
+        let step = match org {
+            Some(name) => {
+                w.access
+                    .verify_org_audit(&session("alice"), &user(name), cursor.as_deref(), budget)
+                    .await
+            }
+            None => {
+                w.access
+                    .verify_server_audit(&session("root"), cursor.as_deref(), budget)
+                    .await
+            }
+        }
+        .unwrap();
+        checked += step.audit_events.unwrap();
+        problems.extend(step.problems.iter().map(|p| (p.kind, p.event.unwrap())));
+        match step.next {
+            Some(next) => cursor = Some(next),
+            None => return (checked, problems),
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_organization_log_is_verified_as_a_chain_in_steps() {
+    let w = world();
+    sign_up(&w, "alice").await;
+    sign_up(&w, "bob").await;
+    let alice = session("alice");
+    w.access.create_org(&alice, "acme").await.unwrap();
+    let acme = user("acme");
+    w.access
+        .add_org_member(&alice, &acme, &user("bob"), OrgRole::Member)
+        .await
+        .unwrap();
+    w.access
+        .accept_org_invitation(&session("bob"), &acme)
+        .await
+        .unwrap();
+    w.access
+        .remove_org_member(&alice, &acme, &user("bob"))
+        .await
+        .unwrap();
+
+    let ids: Vec<i64> = events(&w, AuditScope::Org(acme.clone()))
+        .await
+        .iter()
+        .map(|e| e.id)
+        .collect();
+    let total = ids.len() as u64;
+    assert!(total >= 3, "{ids:?}");
+    let (newest, second, oldest) = (ids[0], ids[1], ids[ids.len() - 1]);
+    for budget in [1, 2, 100] {
+        assert_eq!(verify_log(&w, Some("acme"), budget).await, (total, vec![]));
+    }
+
+    let err = w
+        .access
+        .verify_org_audit(&session("bob"), &acme, None, 100)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::NotOrgOwner(_)), "{err}");
+    let err = w
+        .access
+        .verify_org_audit(&alice, &acme, Some("t:0"), 100)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::InvalidRequest(_)), "{err}");
+
+    // A removed event passes the per-event check on read; only the link shows it.
+    w.audit.remove(second);
+    for budget in [1, 100] {
+        assert_eq!(
+            verify_log(&w, Some("acme"), budget).await,
+            (total - 1, vec![(BreakKind::Link, newest)])
+        );
+    }
+    w.audit.tamper(oldest, |e| e.actor = user("mallory"));
+    assert!(
+        verify_log(&w, Some("acme"), 100)
+            .await
+            .1
+            .contains(&(BreakKind::Hash, oldest))
+    );
 }

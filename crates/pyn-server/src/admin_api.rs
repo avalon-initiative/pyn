@@ -8,7 +8,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use pyn_core::{
     AccessMode, AccountDeletion, AccountRecord, AccountStatus, AuditQuery, OrgRole,
-    ServiceCredentialLimits, ServiceCredentialRecord, ServiceScope, UserId,
+    ServiceCredentialLimits, ServiceCredentialRecord, ServiceScope, UserId, VERIFY_BUDGET,
 };
 use pyn_proto as api;
 use serde::Deserialize;
@@ -291,6 +291,30 @@ pub(crate) async fn audit(
         entries,
         next_before,
     }))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct AuditVerifyParams {
+    cursor: Option<String>,
+    paged: Option<bool>,
+}
+
+#[utoipa::path(get, tag = "Administration", summary = "Verify the server audit log", path = "/v1/admin/audit/verify", operation_id = "admin_verify_audit",
+    params(("cursor" = Option<String>, Query, description = "the previous step's next_cursor; omit for the first step"),
+           ("paged" = Option<bool>, Query, description = "true to accept a partial report with next_cursor; otherwise a log that needs more than one step is invalid_request")),
+    responses((status = 200, body = api::VerifyReport, description = "hash and link breaks, by event id"),
+              (status = 400, body = api::ErrorBody, description = "invalid_request for a bad cursor, or when the check needs more than one step and paged is not set"),
+              (status = 403, body = api::ErrorBody, description = "server_admin_required")))]
+pub(crate) async fn verify_audit(
+    State(s): State<AppState>,
+    AdminCaller(who): AdminCaller,
+    Query(q): Query<AuditVerifyParams>,
+) -> ApiResult<Json<api::VerifyReport>> {
+    let report = s
+        .access
+        .verify_server_audit(&who, q.cursor.as_deref(), VERIFY_BUDGET)
+        .await?;
+    crate::verify_response(report, q.paged)
 }
 
 #[utoipa::path(post, tag = "Administration", summary = "Create an organization owned by a given user", path = "/v1/admin/orgs", operation_id = "admin_create_org", request_body = api::AdminCreateOrgRequest, responses(

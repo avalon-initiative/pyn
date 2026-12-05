@@ -5063,7 +5063,10 @@ mod tests {
             "INSERT INTO audit_events (repo, at, actor, action, path, detail) VALUES
                ('r', '2026-01-01T00:00:00Z', 'u', 'checkin', 'a', 'd1'),
                ('@server', '2026-01-02T00:00:00Z', 'u', 'admin_granted', NULL, 'd2'),
-               ('r', '2026-01-03T00:00:00Z', 'u', 'checkin', 'a', 'd3')",
+               ('r', '2026-01-03T00:00:00Z', 'u', 'checkin', 'a', 'd3'),
+               ('@org:acme', '2026-01-04T00:00:00Z', 'u', 'org_created', NULL, 'd4'),
+               ('@server', '2026-01-05T00:00:00Z', 'u', 'admin_revoked', NULL, 'd5'),
+               ('@org:acme', '2026-01-06T00:00:00Z', 'u', 'org_member_added', NULL, 'd6')",
         ] {
             sqlx::query(stmt).execute(&store.pool).await.unwrap();
         }
@@ -5093,6 +5096,18 @@ mod tests {
         events.reverse();
         assert!(pyn_core::integrity::verify_audit(&scope, &events).is_empty());
         assert_eq!(events.len(), 2);
+
+        for scope in [
+            pyn_core::AuditScope::Server,
+            pyn_core::AuditScope::Org(pyn_core::UserId::new("acme")),
+        ] {
+            let mut events = pyn_core::AuditStore::list(&store, &scope, &q)
+                .await
+                .unwrap();
+            events.reverse();
+            assert_eq!(events.len(), 2, "{scope:?}");
+            assert!(pyn_core::integrity::verify_audit(&scope, &events).is_empty());
+        }
 
         let before: Vec<String> =
             sqlx::query_scalar("SELECT hash FROM revisions ORDER BY repo, path, id")

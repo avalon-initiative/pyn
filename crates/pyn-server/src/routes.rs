@@ -295,6 +295,11 @@ fn table() -> Vec<Entry> {
         ),
         get("/v1/admin/audit", Reach::AdminOnly, admin_api::audit),
         get(
+            "/v1/admin/audit/verify",
+            Reach::AdminOnly,
+            admin_api::verify_audit,
+        ),
+        get(
             "/v1/admin/update",
             Reach::AdminOnly,
             admin_api::update_status,
@@ -845,6 +850,11 @@ fn table() -> Vec<Entry> {
             "/v1/orgs/{org}/audit",
             Reach::OrgScoped(need(OrgAudit, Read)),
             org_api::org_audit,
+        ),
+        get(
+            "/v1/orgs/{org}/audit/verify",
+            Reach::OrgScoped(need(OrgAudit, Read)),
+            org_api::verify_org_audit,
         ),
         get(
             "/v1/orgs/{org}/members",
