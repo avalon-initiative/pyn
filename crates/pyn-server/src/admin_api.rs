@@ -41,7 +41,7 @@ pub(crate) struct AccountsQuery {
     limit: Option<usize>,
 }
 
-#[utoipa::path(get, path = "/v1/admin/users",
+#[utoipa::path(get, tag = "Administration", summary = "List accounts", path = "/v1/admin/users",
     params(("status" = Option<String>, Query, description = "only accounts in this state: pending_verification, pending_approval, active or disabled"),
            ("limit" = Option<usize>, Query, description = "default 100, max 500")),
     responses((status = 200, body = Vec<api::AccountInfo>, description = "oldest first"),
@@ -76,7 +76,7 @@ pub(crate) struct AdminListQuery {
     limit: Option<usize>,
 }
 
-#[utoipa::path(get, path = "/v1/admin/repositories",
+#[utoipa::path(get, tag = "Administration", summary = "List every repository", path = "/v1/admin/repositories",
     params(("q" = Option<String>, Query, description = "only repositories whose `owner/name` contains this text, case-insensitive; at most 64 characters"),
            ("after" = Option<String>, Query, description = "return repositories after this `owner/name`"),
            ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
@@ -108,7 +108,7 @@ pub(crate) async fn list_repositories(
     }))
 }
 
-#[utoipa::path(get, path = "/v1/admin/organizations",
+#[utoipa::path(get, tag = "Administration", summary = "List every organization", path = "/v1/admin/organizations",
     params(("q" = Option<String>, Query, description = "only organizations whose name contains this text, case-insensitive; at most 64 characters"),
            ("after" = Option<String>, Query, description = "return organizations after this name"),
            ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
@@ -140,7 +140,7 @@ pub(crate) async fn list_organizations(
     }))
 }
 
-#[utoipa::path(post, path = "/v1/admin/users/{user}/approve",
+#[utoipa::path(post, tag = "Administration", summary = "Approve a pending account", path = "/v1/admin/users/{user}/approve",
     params(("user" = String, Path, description = "the account's user name")),
     responses(
     (status = 200, body = api::AccountInfo),
@@ -157,7 +157,7 @@ pub(crate) async fn approve(
     Ok(Json(info(account)))
 }
 
-#[utoipa::path(post, path = "/v1/admin/users/{user}/disable",
+#[utoipa::path(post, tag = "Administration", summary = "Disable an account", path = "/v1/admin/users/{user}/disable",
     params(("user" = String, Path, description = "the account's user name")),
     request_body = api::DisableAccountRequest, responses(
     (status = 200, body = api::AccountInfo, description = "sessions end at once; tokens and keys stop working"),
@@ -179,7 +179,7 @@ pub(crate) async fn disable(
     Ok(Json(info(account)))
 }
 
-#[utoipa::path(post, path = "/v1/admin/users/{user}/enable",
+#[utoipa::path(post, tag = "Administration", summary = "Re-enable an account", path = "/v1/admin/users/{user}/enable",
     params(("user" = String, Path, description = "the account's user name")),
     responses(
     (status = 200, body = api::AccountInfo),
@@ -196,7 +196,7 @@ pub(crate) async fn enable(
     Ok(Json(info(account)))
 }
 
-#[utoipa::path(put, path = "/v1/admin/access", request_body = api::ServerAccess, responses(
+#[utoipa::path(put, tag = "Administration", summary = "Set the server access mode", path = "/v1/admin/access", request_body = api::ServerAccess, responses(
     (status = 200, body = api::ServerAccess, description = "the mode now in force; it applies to the next request, and setting the current mode changes nothing"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: not private or public"),
     (status = 403, body = api::ErrorBody, description = "server_admin_required: also for any service credential"),
@@ -215,7 +215,7 @@ pub(crate) async fn set_access_mode(
     }))
 }
 
-#[utoipa::path(put, path = "/v1/admin/users/{user}/admin",
+#[utoipa::path(put, tag = "Administration", summary = "Make a user a server administrator", path = "/v1/admin/users/{user}/admin",
     params(("user" = String, Path, description = "the account's user name")),
     responses(
     (status = 200, body = api::AccountInfo, description = "the account is now an administrator; granting again changes nothing"),
@@ -234,7 +234,7 @@ pub(crate) async fn grant_admin(
     Ok(Json(info(account)))
 }
 
-#[utoipa::path(delete, path = "/v1/admin/users/{user}/admin",
+#[utoipa::path(delete, tag = "Administration", summary = "Remove a user's administrator rights", path = "/v1/admin/users/{user}/admin",
     params(("user" = String, Path, description = "the account's user name")),
     responses(
     (status = 200, body = api::AccountInfo, description = "the account is no longer an administrator; revoking from a non-administrator changes nothing"),
@@ -259,7 +259,7 @@ pub(crate) struct AuditParams {
     limit: Option<usize>,
 }
 
-#[utoipa::path(get, path = "/v1/admin/audit", operation_id = "admin_audit",
+#[utoipa::path(get, tag = "Administration", summary = "List the server audit log", path = "/v1/admin/audit", operation_id = "admin_audit",
     params(("before" = Option<i64>, Query, description = "events older than this id"),
            ("limit" = Option<usize>, Query, description = "page size, default 50, max 500")),
     responses((status = 200, body = api::AuditPage, description = "account, administrator and setup events"),
@@ -293,7 +293,7 @@ pub(crate) async fn audit(
     }))
 }
 
-#[utoipa::path(post, path = "/v1/admin/orgs", operation_id = "admin_create_org", request_body = api::AdminCreateOrgRequest, responses(
+#[utoipa::path(post, tag = "Administration", summary = "Create an organization owned by a given user", path = "/v1/admin/orgs", operation_id = "admin_create_org", request_body = api::AdminCreateOrgRequest, responses(
     (status = 201, body = api::OrgInfo, description = "the named user becomes its first owner"),
     (status = 400, body = api::ErrorBody, description = "invalid_request (bad name) or reserved_name"),
     (status = 403, body = api::ErrorBody, description = "server_admin_required (also a service credential naming an administrator as owner), or service_scope_required for a service credential without manage_organizations"),
@@ -320,7 +320,7 @@ pub(crate) async fn create_org(
     ))
 }
 
-#[utoipa::path(delete, path = "/v1/admin/orgs/{org}", operation_id = "admin_delete_org",
+#[utoipa::path(delete, tag = "Administration", summary = "Delete any organization that has no repositories", path = "/v1/admin/orgs/{org}", operation_id = "admin_delete_org",
     params(("org" = String, Path, description = "the organization's name")),
     responses((status = 204, description = "its audit log is kept"),
               (status = 403, body = api::ErrorBody, description = "server_admin_required, or service_scope_required for a service credential without manage_organizations"),
@@ -350,7 +350,7 @@ fn credential_info(c: ServiceCredentialRecord) -> api::ServiceCredentialInfo {
     }
 }
 
-#[utoipa::path(post, path = "/v1/admin/service-credentials", request_body = api::CreateServiceCredentialRequest, responses(
+#[utoipa::path(post, tag = "Administration", summary = "Create a service credential", path = "/v1/admin/service-credentials", request_body = api::CreateServiceCredentialRequest, responses(
     (status = 201, body = api::CreatedServiceCredential, description = "the secret is shown once"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: bad name, no scope, an unknown scope, an expiry not in the future, a malformed source range or a rate limit below 1"),
     (status = 403, body = api::ErrorBody, description = "server_admin_required: a service credential cannot create credentials; or fresh_check_required"),
@@ -391,7 +391,7 @@ pub(crate) async fn create_service_credential(
     ))
 }
 
-#[utoipa::path(get, path = "/v1/admin/service-credentials",
+#[utoipa::path(get, tag = "Administration", summary = "List service credentials", path = "/v1/admin/service-credentials",
     responses((status = 200, body = Vec<api::ServiceCredentialInfo>, description = "oldest first, revoked ones included"),
               (status = 403, body = api::ErrorBody, description = "server_admin_required")))]
 pub(crate) async fn list_service_credentials(
@@ -402,7 +402,7 @@ pub(crate) async fn list_service_credentials(
     Ok(Json(all.into_iter().map(credential_info).collect()))
 }
 
-#[utoipa::path(delete, path = "/v1/admin/service-credentials/{name}",
+#[utoipa::path(delete, tag = "Administration", summary = "Revoke a service credential", path = "/v1/admin/service-credentials/{name}",
     params(("name" = String, Path, description = "the credential's name")),
     responses((status = 204, description = "revoked at once; revoking again is harmless"),
               (status = 403, body = api::ErrorBody, description = "server_admin_required; or fresh_check_required"),
@@ -418,7 +418,7 @@ pub(crate) async fn revoke_service_credential(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[utoipa::path(get, path = "/v1/admin/update", responses(
+#[utoipa::path(get, tag = "Administration", summary = "Get the result of the release update check", path = "/v1/admin/update", responses(
     (status = 200, body = api::UpdateStatus, description = "whether a newer release exists, from the server's cached lookup; `enabled` is false unless the operator set PYN_UPDATE_CHECK=on"),
     (status = 403, body = api::ErrorBody, description = "server_admin_required"),
 ))]

@@ -12,7 +12,10 @@
   "paths": {
     "/healthz": {
       "get": {
-        "tags": [],
+        "tags": [
+          "Server"
+        ],
+        "summary": "Check that the server is up",
         "operationId": "health",
         "responses": {
           "200": {
@@ -31,9 +34,10 @@
     "/readyz": {
       "get": {
         "tags": [
-          "ready"
+          "Server"
         ],
-        "summary": "200 when the metadata store answers and the object store's last probe passed; 503 otherwise, and 503 `draining` during shutdown.",
+        "summary": "Check that the server is ready to serve requests",
+        "description": "200 when the metadata store answers and the object store's last probe passed; 503 otherwise, and 503 `draining` during shutdown.",
         "operationId": "readyz",
         "responses": {
           "200": {
@@ -63,8 +67,9 @@
     "/v1/account/deletion": {
       "get": {
         "tags": [
-          "deletion_api"
+          "Account"
         ],
+        "summary": "Get whether your account is scheduled for deletion",
         "operationId": "account_deletion_status",
         "responses": {
           "200": {
@@ -102,8 +107,9 @@
       },
       "post": {
         "tags": [
-          "deletion_api"
+          "Account"
         ],
+        "summary": "Schedule your account for deletion",
         "operationId": "schedule_account_deletion",
         "requestBody": {
           "content": {
@@ -183,8 +189,9 @@
     "/v1/account/deletion/restore": {
       "post": {
         "tags": [
-          "deletion_api"
+          "Account"
         ],
+        "summary": "Cancel the scheduled deletion of your account",
         "operationId": "restore_account_deletion",
         "responses": {
           "200": {
@@ -224,8 +231,9 @@
     "/v1/admin/access": {
       "put": {
         "tags": [
-          "admin_api"
+          "Administration"
         ],
+        "summary": "Set the server access mode",
         "operationId": "set_access_mode",
         "requestBody": {
           "content": {
@@ -275,8 +283,9 @@
     "/v1/admin/access-sessions": {
       "get": {
         "tags": [
-          "access_session_api"
+          "Administration"
         ],
+        "summary": "List access sessions",
         "operationId": "list_access_sessions",
         "parameters": [
           {
@@ -340,8 +349,9 @@
     "/v1/admin/access-sessions/{id}/end": {
       "post": {
         "tags": [
-          "access_session_api"
+          "Administration"
         ],
+        "summary": "End an access session",
         "operationId": "end_access_session",
         "parameters": [
           {
@@ -392,8 +402,9 @@
     "/v1/admin/announcements": {
       "get": {
         "tags": [
-          "announcement_api"
+          "Administration"
         ],
+        "summary": "List all announcements, expired ones included",
         "operationId": "list_all_announcements",
         "parameters": [
           {
@@ -443,8 +454,9 @@
       },
       "post": {
         "tags": [
-          "announcement_api"
+          "Administration"
         ],
+        "summary": "Create an announcement",
         "operationId": "create_announcement",
         "requestBody": {
           "content": {
@@ -494,8 +506,9 @@
     "/v1/admin/announcements/{id}": {
       "delete": {
         "tags": [
-          "announcement_api"
+          "Administration"
         ],
+        "summary": "Delete an announcement",
         "operationId": "delete_announcement",
         "parameters": [
           {
@@ -538,8 +551,9 @@
       },
       "patch": {
         "tags": [
-          "announcement_api"
+          "Administration"
         ],
+        "summary": "Update an announcement",
         "operationId": "update_announcement",
         "parameters": [
           {
@@ -611,8 +625,9 @@
     "/v1/admin/audit": {
       "get": {
         "tags": [
-          "admin_api"
+          "Administration"
         ],
+        "summary": "List the server audit log",
         "operationId": "admin_audit",
         "parameters": [
           {
@@ -664,8 +679,9 @@
     "/v1/admin/email/test": {
       "post": {
         "tags": [
-          "deletion_api"
+          "Administration"
         ],
+        "summary": "Send a test email",
         "operationId": "send_test_email",
         "responses": {
           "200": {
@@ -705,8 +721,9 @@
     "/v1/admin/invitations": {
       "get": {
         "tags": [
-          "server_invitation_api"
+          "Administration"
         ],
+        "summary": "List server invitations",
         "operationId": "list_server_invitations",
         "responses": {
           "200": {
@@ -737,8 +754,9 @@
       },
       "post": {
         "tags": [
-          "server_invitation_api"
+          "Administration"
         ],
+        "summary": "Create a server invitation",
         "operationId": "create_server_invitation",
         "requestBody": {
           "content": {
@@ -808,8 +826,9 @@
     "/v1/admin/invitations/{id}": {
       "delete": {
         "tags": [
-          "server_invitation_api"
+          "Administration"
         ],
+        "summary": "Revoke a server invitation",
         "operationId": "revoke_server_invitation",
         "parameters": [
           {
@@ -863,8 +882,9 @@
     "/v1/admin/limits": {
       "get": {
         "tags": [
-          "limits_api"
+          "Usage and limits"
         ],
+        "summary": "List default limits and per-owner overrides",
         "operationId": "list_limits",
         "responses": {
           "200": {
@@ -894,8 +914,9 @@
     "/v1/admin/organizations": {
       "get": {
         "tags": [
-          "admin_api"
+          "Administration"
         ],
+        "summary": "List every organization",
         "operationId": "list_organizations",
         "parameters": [
           {
@@ -965,8 +986,9 @@
     "/v1/admin/orgs": {
       "post": {
         "tags": [
-          "admin_api"
+          "Administration"
         ],
+        "summary": "Create an organization owned by a given user",
         "operationId": "admin_create_org",
         "requestBody": {
           "content": {
@@ -1036,8 +1058,9 @@
     "/v1/admin/orgs/{org}": {
       "delete": {
         "tags": [
-          "admin_api"
+          "Administration"
         ],
+        "summary": "Delete any organization that has no repositories",
         "operationId": "admin_delete_org",
         "parameters": [
           {
@@ -1091,8 +1114,9 @@
     "/v1/admin/owners/{owner}/freeze": {
       "put": {
         "tags": [
-          "freeze_api"
+          "Administration"
         ],
+        "summary": "Freeze an owner",
         "operationId": "freeze_owner",
         "parameters": [
           {
@@ -1161,8 +1185,9 @@
       },
       "delete": {
         "tags": [
-          "freeze_api"
+          "Administration"
         ],
+        "summary": "Unfreeze an owner",
         "operationId": "unfreeze_owner",
         "parameters": [
           {
@@ -1213,8 +1238,9 @@
     "/v1/admin/owners/{owner}/limits": {
       "patch": {
         "tags": [
-          "limits_api"
+          "Usage and limits"
         ],
+        "summary": "Set an owner's limits",
         "operationId": "set_owner_limits",
         "parameters": [
           {
@@ -1285,8 +1311,9 @@
     "/v1/admin/repos/{owner}/{name}/restriction": {
       "get": {
         "tags": [
-          "freeze_api"
+          "Administration"
         ],
+        "summary": "Get a repository's restriction",
         "operationId": "repo_restriction",
         "parameters": [
           {
@@ -1344,8 +1371,9 @@
       },
       "put": {
         "tags": [
-          "freeze_api"
+          "Administration"
         ],
+        "summary": "Restrict a repository",
         "operationId": "restrict_repo",
         "parameters": [
           {
@@ -1423,8 +1451,9 @@
       },
       "delete": {
         "tags": [
-          "freeze_api"
+          "Administration"
         ],
+        "summary": "Lift a repository's restriction",
         "operationId": "lift_repo_restriction",
         "parameters": [
           {
@@ -1484,8 +1513,9 @@
     "/v1/admin/repositories": {
       "get": {
         "tags": [
-          "admin_api"
+          "Administration"
         ],
+        "summary": "List every repository",
         "operationId": "list_repositories",
         "parameters": [
           {
@@ -1555,8 +1585,9 @@
     "/v1/admin/resource-owners": {
       "get": {
         "tags": [
-          "resource_owner_api"
+          "Usage and limits"
         ],
+        "summary": "List resource owners",
         "operationId": "list_resource_owners",
         "responses": {
           "200": {
@@ -1584,8 +1615,9 @@
       },
       "post": {
         "tags": [
-          "resource_owner_api"
+          "Usage and limits"
         ],
+        "summary": "Create a resource owner",
         "operationId": "create_resource_owner",
         "requestBody": {
           "content": {
@@ -1645,8 +1677,9 @@
     "/v1/admin/resource-owners/{name}": {
       "get": {
         "tags": [
-          "resource_owner_api"
+          "Usage and limits"
         ],
+        "summary": "Get a resource owner and its members",
         "operationId": "get_resource_owner",
         "parameters": [
           {
@@ -1695,8 +1728,9 @@
       },
       "delete": {
         "tags": [
-          "resource_owner_api"
+          "Usage and limits"
         ],
+        "summary": "Delete a resource owner",
         "operationId": "delete_resource_owner",
         "parameters": [
           {
@@ -1750,8 +1784,9 @@
     "/v1/admin/resource-owners/{name}/limits": {
       "patch": {
         "tags": [
-          "resource_owner_api"
+          "Usage and limits"
         ],
+        "summary": "Set a resource owner's limits",
         "operationId": "set_resource_owner_limits",
         "parameters": [
           {
@@ -1822,8 +1857,9 @@
     "/v1/admin/resource-owners/{name}/members/{owner}": {
       "put": {
         "tags": [
-          "resource_owner_api"
+          "Usage and limits"
         ],
+        "summary": "Add an owner to a resource owner",
         "operationId": "add_resource_owner_member",
         "parameters": [
           {
@@ -1881,8 +1917,9 @@
       },
       "delete": {
         "tags": [
-          "resource_owner_api"
+          "Usage and limits"
         ],
+        "summary": "Remove an owner from a resource owner",
         "operationId": "remove_resource_owner_member",
         "parameters": [
           {
@@ -1935,8 +1972,9 @@
     "/v1/admin/resource-owners/{name}/usage": {
       "get": {
         "tags": [
-          "resource_owner_api"
+          "Usage and limits"
         ],
+        "summary": "Get a resource owner's usage",
         "operationId": "resource_owner_usage",
         "parameters": [
           {
@@ -1987,9 +2025,9 @@
     "/v1/admin/revoke-all-sessions": {
       "post": {
         "tags": [
-          "session_api"
+          "Administration"
         ],
-        "summary": "End every session and sign-in token on the server, the caller's included.",
+        "summary": "End every session and sign-in token on the server, the caller's included",
         "operationId": "revoke_all_sessions",
         "requestBody": {
           "content": {
@@ -2029,8 +2067,9 @@
     "/v1/admin/service-credentials": {
       "get": {
         "tags": [
-          "admin_api"
+          "Administration"
         ],
+        "summary": "List service credentials",
         "operationId": "list_service_credentials",
         "responses": {
           "200": {
@@ -2061,8 +2100,9 @@
       },
       "post": {
         "tags": [
-          "admin_api"
+          "Administration"
         ],
+        "summary": "Create a service credential",
         "operationId": "create_service_credential",
         "requestBody": {
           "content": {
@@ -2122,8 +2162,9 @@
     "/v1/admin/service-credentials/{name}": {
       "delete": {
         "tags": [
-          "admin_api"
+          "Administration"
         ],
+        "summary": "Revoke a service credential",
         "operationId": "revoke_service_credential",
         "parameters": [
           {
@@ -2167,8 +2208,9 @@
     "/v1/admin/settings": {
       "get": {
         "tags": [
-          "deletion_api"
+          "Administration"
         ],
+        "summary": "Get server settings and health",
         "operationId": "admin_settings",
         "responses": {
           "200": {
@@ -2198,8 +2240,9 @@
     "/v1/admin/two-factor": {
       "get": {
         "tags": [
-          "requirements_api"
+          "Administration"
         ],
+        "summary": "Get the server-wide two-factor requirement",
         "operationId": "get_server_requirement",
         "responses": {
           "200": {
@@ -2227,8 +2270,9 @@
       },
       "put": {
         "tags": [
-          "requirements_api"
+          "Administration"
         ],
+        "summary": "Set the server-wide two-factor requirement",
         "operationId": "set_server_requirement",
         "requestBody": {
           "content": {
@@ -2288,8 +2332,9 @@
     "/v1/admin/update": {
       "get": {
         "tags": [
-          "admin_api"
+          "Administration"
         ],
+        "summary": "Get the result of the release update check",
         "operationId": "update_status",
         "responses": {
           "200": {
@@ -2319,8 +2364,9 @@
     "/v1/admin/users": {
       "get": {
         "tags": [
-          "admin_api"
+          "Administration"
         ],
+        "summary": "List accounts",
         "operationId": "list_accounts",
         "parameters": [
           {
@@ -2372,8 +2418,9 @@
       },
       "post": {
         "tags": [
-          "server_invitation_api"
+          "Administration"
         ],
+        "summary": "Create an account",
         "operationId": "add_account",
         "requestBody": {
           "content": {
@@ -2433,8 +2480,9 @@
     "/v1/admin/users/{user}/access-sessions": {
       "post": {
         "tags": [
-          "access_session_api"
+          "Administration"
         ],
+        "summary": "Start an access session as another user",
         "operationId": "start_access_session",
         "parameters": [
           {
@@ -2505,8 +2553,9 @@
     "/v1/admin/users/{user}/admin": {
       "put": {
         "tags": [
-          "admin_api"
+          "Administration"
         ],
+        "summary": "Make a user a server administrator",
         "operationId": "grant_admin",
         "parameters": [
           {
@@ -2565,8 +2614,9 @@
       },
       "delete": {
         "tags": [
-          "admin_api"
+          "Administration"
         ],
+        "summary": "Remove a user's administrator rights",
         "operationId": "revoke_admin",
         "parameters": [
           {
@@ -2627,8 +2677,9 @@
     "/v1/admin/users/{user}/approve": {
       "post": {
         "tags": [
-          "admin_api"
+          "Administration"
         ],
+        "summary": "Approve a pending account",
         "operationId": "approve",
         "parameters": [
           {
@@ -2688,8 +2739,9 @@
     "/v1/admin/users/{user}/delete": {
       "post": {
         "tags": [
-          "deletion_api"
+          "Administration"
         ],
+        "summary": "Delete a user's account",
         "operationId": "admin_delete_account",
         "parameters": [
           {
@@ -2769,8 +2821,9 @@
     "/v1/admin/users/{user}/disable": {
       "post": {
         "tags": [
-          "admin_api"
+          "Administration"
         ],
+        "summary": "Disable an account",
         "operationId": "disable",
         "parameters": [
           {
@@ -2851,8 +2904,9 @@
     "/v1/admin/users/{user}/enable": {
       "post": {
         "tags": [
-          "admin_api"
+          "Administration"
         ],
+        "summary": "Re-enable an account",
         "operationId": "enable",
         "parameters": [
           {
@@ -2912,8 +2966,9 @@
     "/v1/admin/users/{user}/resend-confirmation": {
       "post": {
         "tags": [
-          "server_invitation_api"
+          "Administration"
         ],
+        "summary": "Resend a user's confirmation email",
         "operationId": "resend_confirmation",
         "parameters": [
           {
@@ -2977,8 +3032,9 @@
     "/v1/admin/users/{user}/two-factor/reset": {
       "post": {
         "tags": [
-          "requirements_api"
+          "Administration"
         ],
+        "summary": "Reset a user's two-factor authentication",
         "operationId": "reset_two_factor",
         "parameters": [
           {
@@ -3032,8 +3088,9 @@
     "/v1/admin/webhooks": {
       "get": {
         "tags": [
-          "webhook_api"
+          "Webhooks"
         ],
+        "summary": "List webhooks",
         "operationId": "list_webhooks",
         "responses": {
           "200": {
@@ -3064,8 +3121,9 @@
       },
       "post": {
         "tags": [
-          "webhook_api"
+          "Webhooks"
         ],
+        "summary": "Create a webhook",
         "operationId": "create_webhook",
         "requestBody": {
           "content": {
@@ -3125,8 +3183,9 @@
     "/v1/admin/webhooks/event-types": {
       "get": {
         "tags": [
-          "webhook_api"
+          "Webhooks"
         ],
+        "summary": "List webhook event types",
         "operationId": "list_webhook_event_types",
         "responses": {
           "200": {
@@ -3159,8 +3218,9 @@
     "/v1/admin/webhooks/{id}": {
       "get": {
         "tags": [
-          "webhook_api"
+          "Webhooks"
         ],
+        "summary": "Get a webhook",
         "operationId": "get_webhook",
         "parameters": [
           {
@@ -3209,8 +3269,9 @@
       },
       "delete": {
         "tags": [
-          "webhook_api"
+          "Webhooks"
         ],
+        "summary": "Delete a webhook",
         "operationId": "delete_webhook",
         "parameters": [
           {
@@ -3253,8 +3314,9 @@
       },
       "patch": {
         "tags": [
-          "webhook_api"
+          "Webhooks"
         ],
+        "summary": "Update a webhook",
         "operationId": "update_webhook",
         "parameters": [
           {
@@ -3325,8 +3387,9 @@
     "/v1/admin/webhooks/{id}/deliveries": {
       "get": {
         "tags": [
-          "webhook_api"
+          "Webhooks"
         ],
+        "summary": "List a webhook's deliveries",
         "operationId": "list_webhook_deliveries",
         "parameters": [
           {
@@ -3418,8 +3481,9 @@
     "/v1/admin/webhooks/{id}/deliveries/{delivery_id}/redeliver": {
       "post": {
         "tags": [
-          "webhook_api"
+          "Webhooks"
         ],
+        "summary": "Redeliver a webhook delivery",
         "operationId": "redeliver_webhook",
         "parameters": [
           {
@@ -3480,8 +3544,9 @@
     "/v1/admin/webhooks/{id}/secrets": {
       "post": {
         "tags": [
-          "webhook_api"
+          "Webhooks"
         ],
+        "summary": "Issue a new webhook signing secret",
         "operationId": "rotate_webhook_secret",
         "parameters": [
           {
@@ -3553,8 +3618,9 @@
     "/v1/admin/webhooks/{id}/secrets/{secret_id}": {
       "delete": {
         "tags": [
-          "webhook_api"
+          "Webhooks"
         ],
+        "summary": "Retire a webhook signing secret",
         "operationId": "retire_webhook_secret",
         "parameters": [
           {
@@ -3619,8 +3685,9 @@
     "/v1/announcements": {
       "get": {
         "tags": [
-          "announcement_api"
+          "Account"
         ],
+        "summary": "List server announcements",
         "operationId": "list_announcements",
         "parameters": [
           {
@@ -3662,8 +3729,9 @@
     "/v1/announcements/{id}": {
       "get": {
         "tags": [
-          "announcement_api"
+          "Account"
         ],
+        "summary": "Get one announcement",
         "operationId": "get_announcement",
         "parameters": [
           {
@@ -3704,7 +3772,10 @@
     },
     "/v1/capabilities": {
       "get": {
-        "tags": [],
+        "tags": [
+          "Server"
+        ],
+        "summary": "Get the server's version and supported features",
         "operationId": "capabilities",
         "responses": {
           "200": {
@@ -3723,9 +3794,10 @@
     "/v1/explore/repos": {
       "get": {
         "tags": [
-          "repo_api"
+          "Repositories"
         ],
-        "summary": "Works without credentials; private repositories never appear.",
+        "summary": "Explore public repositories",
+        "description": "Works without credentials; private repositories never appear.",
         "operationId": "explore_repos",
         "parameters": [
           {
@@ -3786,8 +3858,9 @@
     "/v1/keys": {
       "get": {
         "tags": [
-          "access_api"
+          "Tokens and SSH keys"
         ],
+        "summary": "List SSH keys",
         "operationId": "list_keys",
         "parameters": [
           {
@@ -3828,8 +3901,9 @@
       },
       "post": {
         "tags": [
-          "access_api"
+          "Tokens and SSH keys"
         ],
+        "summary": "Add an SSH key",
         "operationId": "add_key",
         "requestBody": {
           "content": {
@@ -3878,8 +3952,9 @@
     "/v1/keys/{id}": {
       "delete": {
         "tags": [
-          "access_api"
+          "Tokens and SSH keys"
         ],
+        "summary": "Delete an SSH key",
         "operationId": "delete_key",
         "parameters": [
           {
@@ -3930,8 +4005,9 @@
     "/v1/login": {
       "post": {
         "tags": [
-          "access_api"
+          "Sign-in"
         ],
+        "summary": "Sign in with a password and receive a token",
         "operationId": "login",
         "requestBody": {
           "content": {
@@ -3991,8 +4067,9 @@
     "/v1/me": {
       "get": {
         "tags": [
-          "access_api"
+          "Account"
         ],
+        "summary": "Get the signed-in account",
         "operationId": "me",
         "responses": {
           "200": {
@@ -4031,8 +4108,9 @@
     "/v1/me/access-sessions": {
       "get": {
         "tags": [
-          "access_session_api"
+          "Account"
         ],
+        "summary": "List administrator access sessions on your account",
         "operationId": "my_access_sessions",
         "parameters": [
           {
@@ -4077,8 +4155,9 @@
     "/v1/me/activity": {
       "get": {
         "tags": [
-          "activity_api"
+          "Account"
         ],
+        "summary": "List your activity feed",
         "operationId": "my_activity",
         "parameters": [
           {
@@ -4166,8 +4245,9 @@
     "/v1/me/avatar": {
       "put": {
         "tags": [
-          "profile_api"
+          "Users"
         ],
+        "summary": "Upload your avatar",
         "operationId": "put_avatar",
         "requestBody": {
           "description": "the image bytes (png, jpeg or webp, at most 1 MiB); the type is judged from the bytes, not the `Content-Type` header",
@@ -4256,8 +4336,9 @@
       },
       "delete": {
         "tags": [
-          "profile_api"
+          "Users"
         ],
+        "summary": "Remove your avatar",
         "operationId": "delete_avatar",
         "responses": {
           "200": {
@@ -4296,8 +4377,9 @@
     "/v1/me/commit-email": {
       "get": {
         "tags": [
-          "self_service_api"
+          "Account"
         ],
+        "summary": "Get your commit email setting",
         "operationId": "get_commit_email",
         "responses": {
           "200": {
@@ -4315,8 +4397,9 @@
       },
       "put": {
         "tags": [
-          "self_service_api"
+          "Account"
         ],
+        "summary": "Set your commit email",
         "operationId": "set_commit_email",
         "requestBody": {
           "content": {
@@ -4376,8 +4459,9 @@
     "/v1/me/emails": {
       "get": {
         "tags": [
-          "self_service_api"
+          "Account"
         ],
+        "summary": "List your email addresses",
         "operationId": "list_emails",
         "responses": {
           "200": {
@@ -4398,8 +4482,9 @@
       },
       "post": {
         "tags": [
-          "self_service_api"
+          "Account"
         ],
+        "summary": "Add an email address",
         "operationId": "add_email",
         "requestBody": {
           "content": {
@@ -4469,8 +4554,9 @@
     "/v1/me/emails/{address}": {
       "delete": {
         "tags": [
-          "self_service_api"
+          "Account"
         ],
+        "summary": "Remove an email address",
         "operationId": "delete_email",
         "parameters": [
           {
@@ -4512,8 +4598,9 @@
     "/v1/me/emails/{address}/primary": {
       "put": {
         "tags": [
-          "self_service_api"
+          "Account"
         ],
+        "summary": "Make an email address primary",
         "operationId": "set_primary_email",
         "parameters": [
           {
@@ -4565,8 +4652,9 @@
     "/v1/me/emails/{address}/resend": {
       "post": {
         "tags": [
-          "self_service_api"
+          "Account"
         ],
+        "summary": "Resend the verification of an email address",
         "operationId": "resend_email",
         "parameters": [
           {
@@ -4608,8 +4696,9 @@
     "/v1/me/identities": {
       "get": {
         "tags": [
-          "oidc_api"
+          "Account"
         ],
+        "summary": "List your linked external identities",
         "operationId": "list_identities",
         "responses": {
           "200": {
@@ -4641,8 +4730,9 @@
     "/v1/me/identities/{id}": {
       "delete": {
         "tags": [
-          "oidc_api"
+          "Account"
         ],
+        "summary": "Unlink an external identity",
         "operationId": "unlink_identity",
         "parameters": [
           {
@@ -4694,8 +4784,9 @@
     "/v1/me/invitations": {
       "get": {
         "tags": [
-          "org_api"
+          "Organizations"
         ],
+        "summary": "List organization invitations sent to you",
         "operationId": "my_invitations",
         "responses": {
           "200": {
@@ -4737,8 +4828,9 @@
     "/v1/me/invitations/{org}/accept": {
       "post": {
         "tags": [
-          "org_api"
+          "Organizations"
         ],
+        "summary": "Accept an organization invitation",
         "operationId": "accept_invitation",
         "parameters": [
           {
@@ -4799,8 +4891,9 @@
     "/v1/me/invitations/{org}/decline": {
       "post": {
         "tags": [
-          "org_api"
+          "Organizations"
         ],
+        "summary": "Decline an organization invitation",
         "operationId": "decline_invitation",
         "parameters": [
           {
@@ -4844,8 +4937,9 @@
     "/v1/me/locks": {
       "get": {
         "tags": [
-          "repo_api"
+          "Locks"
         ],
+        "summary": "List the locks you hold",
         "operationId": "my_locks",
         "parameters": [
           {
@@ -4905,8 +4999,9 @@
     "/v1/me/locks/summary": {
       "get": {
         "tags": [
-          "repo_api"
+          "Locks"
         ],
+        "summary": "Count the locks you hold",
         "operationId": "my_lock_summary",
         "responses": {
           "200": {
@@ -4935,8 +5030,9 @@
     "/v1/me/notices": {
       "get": {
         "tags": [
-          "requirements_api"
+          "Account"
         ],
+        "summary": "List your account notices",
         "operationId": "notices",
         "responses": {
           "200": {
@@ -4959,8 +5055,9 @@
     "/v1/me/notices/{id}": {
       "delete": {
         "tags": [
-          "requirements_api"
+          "Account"
         ],
+        "summary": "Dismiss a notice",
         "operationId": "dismiss_notice",
         "parameters": [
           {
@@ -4994,8 +5091,9 @@
     "/v1/me/orgs": {
       "get": {
         "tags": [
-          "org_api"
+          "Organizations"
         ],
+        "summary": "List the organizations you belong to",
         "operationId": "my_orgs",
         "responses": {
           "200": {
@@ -5037,8 +5135,9 @@
     "/v1/me/passkeys": {
       "get": {
         "tags": [
-          "passkeys_api"
+          "Two-factor and passkeys"
         ],
+        "summary": "List your passkeys",
         "operationId": "list_passkeys",
         "responses": {
           "200": {
@@ -5061,8 +5160,9 @@
     "/v1/me/passkeys/register/begin": {
       "post": {
         "tags": [
-          "passkeys_api"
+          "Two-factor and passkeys"
         ],
+        "summary": "Begin registering a passkey",
         "operationId": "begin_registration",
         "requestBody": {
           "content": {
@@ -5132,8 +5232,9 @@
     "/v1/me/passkeys/register/finish": {
       "post": {
         "tags": [
-          "passkeys_api"
+          "Two-factor and passkeys"
         ],
+        "summary": "Finish registering a passkey",
         "operationId": "finish_registration",
         "requestBody": {
           "content": {
@@ -5193,8 +5294,9 @@
     "/v1/me/passkeys/verify/begin": {
       "post": {
         "tags": [
-          "passkeys_api"
+          "Two-factor and passkeys"
         ],
+        "summary": "Begin confirming your identity with a passkey",
         "operationId": "begin_verify",
         "responses": {
           "200": {
@@ -5234,8 +5336,9 @@
     "/v1/me/passkeys/verify/finish": {
       "post": {
         "tags": [
-          "passkeys_api"
+          "Two-factor and passkeys"
         ],
+        "summary": "Finish confirming your identity with a passkey",
         "operationId": "finish_verify",
         "requestBody": {
           "content": {
@@ -5295,8 +5398,9 @@
     "/v1/me/passkeys/{id}": {
       "delete": {
         "tags": [
-          "passkeys_api"
+          "Two-factor and passkeys"
         ],
+        "summary": "Remove a passkey",
         "operationId": "remove_passkey",
         "parameters": [
           {
@@ -5338,8 +5442,9 @@
       },
       "patch": {
         "tags": [
-          "passkeys_api"
+          "Two-factor and passkeys"
         ],
+        "summary": "Rename a passkey",
         "operationId": "rename_passkey",
         "parameters": [
           {
@@ -5399,8 +5504,9 @@
     "/v1/me/password": {
       "put": {
         "tags": [
-          "access_api"
+          "Account"
         ],
+        "summary": "Change your password",
         "operationId": "change_password",
         "requestBody": {
           "content": {
@@ -5453,8 +5559,9 @@
     "/v1/me/preferences": {
       "get": {
         "tags": [
-          "self_service_api"
+          "Account"
         ],
+        "summary": "Get your preferences",
         "operationId": "get_preferences",
         "responses": {
           "200": {
@@ -5472,8 +5579,9 @@
       },
       "patch": {
         "tags": [
-          "self_service_api"
+          "Account"
         ],
+        "summary": "Update your preferences",
         "operationId": "update_preferences",
         "requestBody": {
           "content": {
@@ -5513,8 +5621,9 @@
     "/v1/me/profile": {
       "put": {
         "tags": [
-          "profile_api"
+          "Users"
         ],
+        "summary": "Update your profile",
         "operationId": "update_profile",
         "requestBody": {
           "content": {
@@ -5573,8 +5682,9 @@
     "/v1/me/sessions": {
       "get": {
         "tags": [
-          "session_api"
+          "Account"
         ],
+        "summary": "List your web sessions",
         "operationId": "list_mine",
         "responses": {
           "200": {
@@ -5604,8 +5714,9 @@
       },
       "delete": {
         "tags": [
-          "session_api"
+          "Account"
         ],
+        "summary": "End all of your web sessions",
         "operationId": "end_all_mine",
         "responses": {
           "204": {
@@ -5628,8 +5739,9 @@
     "/v1/me/sessions/{id}": {
       "delete": {
         "tags": [
-          "session_api"
+          "Account"
         ],
+        "summary": "End one of your web sessions",
         "operationId": "end_mine",
         "parameters": [
           {
@@ -5673,8 +5785,9 @@
     "/v1/me/two-factor": {
       "get": {
         "tags": [
-          "two_factor_api"
+          "Two-factor and passkeys"
         ],
+        "summary": "Get your two-factor status",
         "operationId": "two_factor_status",
         "responses": {
           "200": {
@@ -5694,8 +5807,9 @@
     "/v1/me/two-factor/recovery-codes": {
       "post": {
         "tags": [
-          "two_factor_api"
+          "Two-factor and passkeys"
         ],
+        "summary": "Generate new recovery codes",
         "operationId": "recovery_codes",
         "responses": {
           "200": {
@@ -5735,8 +5849,9 @@
     "/v1/me/two-factor/totp": {
       "post": {
         "tags": [
-          "two_factor_api"
+          "Two-factor and passkeys"
         ],
+        "summary": "Begin setting up an authenticator app",
         "operationId": "begin_totp",
         "requestBody": {
           "content": {
@@ -5806,8 +5921,9 @@
     "/v1/me/two-factor/totp/{id}/confirm": {
       "post": {
         "tags": [
-          "two_factor_api"
+          "Two-factor and passkeys"
         ],
+        "summary": "Confirm an authenticator app with a code",
         "operationId": "confirm_totp",
         "parameters": [
           {
@@ -5888,8 +6004,9 @@
     "/v1/me/two-factor/verify": {
       "post": {
         "tags": [
-          "two_factor_api"
+          "Two-factor and passkeys"
         ],
+        "summary": "Confirm your identity with a second-factor code",
         "operationId": "verify_second_factor",
         "requestBody": {
           "content": {
@@ -5949,8 +6066,9 @@
     "/v1/me/two-factor/{id}": {
       "delete": {
         "tags": [
-          "two_factor_api"
+          "Two-factor and passkeys"
         ],
+        "summary": "Remove a second factor",
         "operationId": "remove_factor",
         "parameters": [
           {
@@ -5994,8 +6112,9 @@
     "/v1/me/username": {
       "put": {
         "tags": [
-          "self_service_api"
+          "Account"
         ],
+        "summary": "Change your username",
         "operationId": "rename_account",
         "requestBody": {
           "content": {
@@ -6075,8 +6194,9 @@
     "/v1/me/watching": {
       "get": {
         "tags": [
-          "repo_api"
+          "Repositories"
         ],
+        "summary": "List the repositories you watch",
         "operationId": "list_watching",
         "parameters": [
           {
@@ -6136,8 +6256,9 @@
     "/v1/oidc/authorize": {
       "get": {
         "tags": [
-          "oidc_api"
+          "Sign-in"
         ],
+        "summary": "Redirect to the external identity provider to sign in",
         "operationId": "authorize",
         "parameters": [
           {
@@ -6201,8 +6322,9 @@
     "/v1/oidc/callback": {
       "get": {
         "tags": [
-          "oidc_api"
+          "Sign-in"
         ],
+        "summary": "Complete an external sign-in",
         "operationId": "callback",
         "parameters": [
           {
@@ -6244,8 +6366,9 @@
     "/v1/oidc/link": {
       "post": {
         "tags": [
-          "oidc_api"
+          "Account"
         ],
+        "summary": "Begin linking an external identity to your account",
         "operationId": "link",
         "parameters": [
           {
@@ -6315,8 +6438,9 @@
     "/v1/orgs": {
       "get": {
         "tags": [
-          "org_api"
+          "Organizations"
         ],
+        "summary": "List your organizations",
         "operationId": "list_orgs",
         "responses": {
           "200": {
@@ -6356,8 +6480,9 @@
       },
       "post": {
         "tags": [
-          "org_api"
+          "Organizations"
         ],
+        "summary": "Create an organization",
         "operationId": "create_org",
         "requestBody": {
           "content": {
@@ -6417,8 +6542,9 @@
     "/v1/orgs/{org}": {
       "get": {
         "tags": [
-          "org_api"
+          "Organizations"
         ],
+        "summary": "Get an organization",
         "operationId": "get_org",
         "parameters": [
           {
@@ -6457,8 +6583,9 @@
       },
       "delete": {
         "tags": [
-          "org_api"
+          "Organizations"
         ],
+        "summary": "Delete an organization that has no repositories",
         "operationId": "delete_org",
         "parameters": [
           {
@@ -6512,8 +6639,9 @@
     "/v1/orgs/{org}/audit": {
       "get": {
         "tags": [
-          "org_api"
+          "Organizations"
         ],
+        "summary": "List an organization's audit log",
         "operationId": "org_audit",
         "parameters": [
           {
@@ -6584,8 +6712,9 @@
     "/v1/orgs/{org}/avatar": {
       "get": {
         "tags": [
-          "profile_api"
+          "Organizations"
         ],
+        "summary": "Get an organization's avatar",
         "operationId": "get_org_avatar",
         "parameters": [
           {
@@ -6637,8 +6766,9 @@
       },
       "put": {
         "tags": [
-          "profile_api"
+          "Organizations"
         ],
+        "summary": "Upload an organization's avatar",
         "operationId": "put_org_avatar",
         "parameters": [
           {
@@ -6749,8 +6879,9 @@
       },
       "delete": {
         "tags": [
-          "profile_api"
+          "Organizations"
         ],
+        "summary": "Remove an organization's avatar",
         "operationId": "delete_org_avatar",
         "parameters": [
           {
@@ -6811,8 +6942,9 @@
     "/v1/orgs/{org}/invitations": {
       "get": {
         "tags": [
-          "org_api"
+          "Organizations"
         ],
+        "summary": "List an organization's invitations",
         "operationId": "list_invitations",
         "parameters": [
           {
@@ -6866,8 +6998,9 @@
     "/v1/orgs/{org}/invitations/{user}": {
       "delete": {
         "tags": [
-          "org_api"
+          "Organizations"
         ],
+        "summary": "Cancel an organization invitation",
         "operationId": "cancel_invitation",
         "parameters": [
           {
@@ -6920,8 +7053,9 @@
     "/v1/orgs/{org}/members": {
       "get": {
         "tags": [
-          "org_api"
+          "Organizations"
         ],
+        "summary": "List organization members",
         "operationId": "org_list_members",
         "parameters": [
           {
@@ -6989,8 +7123,9 @@
       },
       "post": {
         "tags": [
-          "org_api"
+          "Organizations"
         ],
+        "summary": "Add or invite an organization member",
         "operationId": "add_member",
         "parameters": [
           {
@@ -7081,8 +7216,9 @@
     "/v1/orgs/{org}/members/{user}": {
       "delete": {
         "tags": [
-          "org_api"
+          "Organizations"
         ],
+        "summary": "Remove an organization member",
         "operationId": "remove_member",
         "parameters": [
           {
@@ -7143,8 +7279,9 @@
       },
       "patch": {
         "tags": [
-          "org_api"
+          "Organizations"
         ],
+        "summary": "Change an organization member's role",
         "operationId": "set_member_role",
         "parameters": [
           {
@@ -7233,8 +7370,9 @@
     "/v1/orgs/{org}/profile": {
       "get": {
         "tags": [
-          "profile_api"
+          "Organizations"
         ],
+        "summary": "Get an organization's profile",
         "operationId": "get_org_profile",
         "parameters": [
           {
@@ -7273,8 +7411,9 @@
       },
       "put": {
         "tags": [
-          "profile_api"
+          "Organizations"
         ],
+        "summary": "Update an organization's profile",
         "operationId": "update_org_profile",
         "parameters": [
           {
@@ -7355,8 +7494,9 @@
     "/v1/orgs/{org}/repo-policy": {
       "get": {
         "tags": [
-          "repo_policy_api"
+          "Organizations"
         ],
+        "summary": "Get an organization's repository creation policy",
         "operationId": "get_repo_policy",
         "parameters": [
           {
@@ -7404,8 +7544,9 @@
       },
       "put": {
         "tags": [
-          "repo_policy_api"
+          "Organizations"
         ],
+        "summary": "Set what members may create by default",
         "operationId": "set_repo_policy",
         "parameters": [
           {
@@ -7476,8 +7617,9 @@
     "/v1/orgs/{org}/repo-policy/rules/{effect}/{kind}/{subject}": {
       "put": {
         "tags": [
-          "repo_policy_api"
+          "Organizations"
         ],
+        "summary": "Set a repository creation rule",
         "operationId": "set_creation_rule",
         "parameters": [
           {
@@ -7581,8 +7723,9 @@
       },
       "delete": {
         "tags": [
-          "repo_policy_api"
+          "Organizations"
         ],
+        "summary": "Remove a repository creation rule",
         "operationId": "remove_creation_rule",
         "parameters": [
           {
@@ -7661,8 +7804,9 @@
     "/v1/orgs/{org}/settings": {
       "get": {
         "tags": [
-          "org_settings_api"
+          "Organizations"
         ],
+        "summary": "Get organization settings",
         "operationId": "get_org_settings",
         "parameters": [
           {
@@ -7710,8 +7854,9 @@
       },
       "put": {
         "tags": [
-          "org_settings_api"
+          "Organizations"
         ],
+        "summary": "Set organization settings",
         "operationId": "set_org_settings",
         "parameters": [
           {
@@ -7782,8 +7927,9 @@
     "/v1/orgs/{org}/teams": {
       "get": {
         "tags": [
-          "team_api"
+          "Teams"
         ],
+        "summary": "List an organization's teams",
         "operationId": "list_teams",
         "parameters": [
           {
@@ -7835,8 +7981,9 @@
       },
       "post": {
         "tags": [
-          "team_api"
+          "Teams"
         ],
+        "summary": "Create a team",
         "operationId": "create_team",
         "parameters": [
           {
@@ -7917,8 +8064,9 @@
     "/v1/orgs/{org}/teams/{team}": {
       "get": {
         "tags": [
-          "team_api"
+          "Teams"
         ],
+        "summary": "Get a team",
         "operationId": "get_team",
         "parameters": [
           {
@@ -7976,8 +8124,9 @@
       },
       "delete": {
         "tags": [
-          "team_api"
+          "Teams"
         ],
+        "summary": "Delete a team",
         "operationId": "delete_team",
         "parameters": [
           {
@@ -8028,8 +8177,9 @@
       },
       "patch": {
         "tags": [
-          "team_api"
+          "Teams"
         ],
+        "summary": "Update a team",
         "operationId": "update_team",
         "parameters": [
           {
@@ -8108,8 +8258,9 @@
     "/v1/orgs/{org}/teams/{team}/members/{user}": {
       "put": {
         "tags": [
-          "team_api"
+          "Teams"
         ],
+        "summary": "Add a member to a team",
         "operationId": "add_team_member",
         "parameters": [
           {
@@ -8179,8 +8330,9 @@
       },
       "delete": {
         "tags": [
-          "team_api"
+          "Teams"
         ],
+        "summary": "Remove a member from a team",
         "operationId": "remove_team_member",
         "parameters": [
           {
@@ -8242,8 +8394,9 @@
     "/v1/orgs/{org}/two-factor": {
       "get": {
         "tags": [
-          "requirements_api"
+          "Organizations"
         ],
+        "summary": "Get an organization's two-factor requirement",
         "operationId": "get_org_requirement",
         "parameters": [
           {
@@ -8291,8 +8444,9 @@
       },
       "put": {
         "tags": [
-          "requirements_api"
+          "Organizations"
         ],
+        "summary": "Set an organization's two-factor requirement",
         "operationId": "set_org_requirement",
         "parameters": [
           {
@@ -8373,8 +8527,9 @@
     "/v1/owners/{owner}/force-unlock": {
       "post": {
         "tags": [
-          "owner_locks_api"
+          "Locks"
         ],
+        "summary": "Force-unlock many locks across an owner's repositories",
         "operationId": "owner_force_unlock",
         "parameters": [
           {
@@ -8434,8 +8589,9 @@
     "/v1/owners/{owner}/freeze": {
       "get": {
         "tags": [
-          "freeze_api"
+          "Administration"
         ],
+        "summary": "Get whether an owner is frozen",
         "operationId": "owner_freeze",
         "parameters": [
           {
@@ -8486,8 +8642,9 @@
     "/v1/owners/{owner}/limits": {
       "get": {
         "tags": [
-          "limits_api"
+          "Usage and limits"
         ],
+        "summary": "Get an owner's limits",
         "operationId": "owner_limits",
         "parameters": [
           {
@@ -8538,8 +8695,9 @@
     "/v1/owners/{owner}/locks": {
       "get": {
         "tags": [
-          "owner_locks_api"
+          "Locks"
         ],
+        "summary": "List locks across an owner's repositories",
         "operationId": "owner_locks",
         "parameters": [
           {
@@ -8657,8 +8815,9 @@
     "/v1/owners/{owner}/usage": {
       "get": {
         "tags": [
-          "limits_api"
+          "Usage and limits"
         ],
+        "summary": "Get an owner's usage",
         "operationId": "owner_usage",
         "parameters": [
           {
@@ -8709,8 +8868,9 @@
     "/v1/register": {
       "post": {
         "tags": [
-          "access_api"
+          "Sign-in"
         ],
+        "summary": "Register an account",
         "operationId": "register",
         "requestBody": {
           "content": {
@@ -8780,8 +8940,9 @@
     "/v1/register/resend": {
       "post": {
         "tags": [
-          "access_api"
+          "Sign-in"
         ],
+        "summary": "Resend a verification email",
         "operationId": "resend_verification",
         "requestBody": {
           "content": {
@@ -8814,8 +8975,9 @@
     "/v1/register/verify": {
       "post": {
         "tags": [
-          "access_api"
+          "Sign-in"
         ],
+        "summary": "Verify an email address with its token",
         "operationId": "verify_email",
         "requestBody": {
           "content": {
@@ -8855,8 +9017,9 @@
     "/v1/registration": {
       "get": {
         "tags": [
-          "access_api"
+          "Sign-in"
         ],
+        "summary": "Get how new accounts can register",
         "operationId": "registration",
         "responses": {
           "200": {
@@ -8875,8 +9038,9 @@
     "/v1/repos": {
       "get": {
         "tags": [
-          "repo_api"
+          "Repositories"
         ],
+        "summary": "List repositories you can access",
         "operationId": "list_repos",
         "parameters": [
           {
@@ -8943,8 +9107,9 @@
       },
       "post": {
         "tags": [
-          "repo_api"
+          "Repositories"
         ],
+        "summary": "Create a repository",
         "operationId": "create_repo",
         "requestBody": {
           "content": {
@@ -9004,9 +9169,10 @@
     "/v1/repos/{owner}/{name}": {
       "get": {
         "tags": [
-          "repo_api"
+          "Repositories"
         ],
-        "summary": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
+        "summary": "Get a repository",
+        "description": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
         "operationId": "get_repo",
         "parameters": [
           {
@@ -9053,8 +9219,9 @@
       },
       "delete": {
         "tags": [
-          "repo_api"
+          "Repositories"
         ],
+        "summary": "Delete a repository",
         "operationId": "delete_repo",
         "parameters": [
           {
@@ -9105,8 +9272,9 @@
       },
       "patch": {
         "tags": [
-          "repo_api"
+          "Repositories"
         ],
+        "summary": "Update a repository's name, visibility or settings",
         "operationId": "update_repo",
         "parameters": [
           {
@@ -9195,9 +9363,10 @@
     "/v1/repos/{owner}/{name}/archive": {
       "get": {
         "tags": [
-          "archive_api"
+          "Files and policy"
         ],
-        "summary": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
+        "summary": "Download an archive of the files",
+        "description": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
         "operationId": "download_archive",
         "parameters": [
           {
@@ -9305,7 +9474,10 @@
     },
     "/v1/repos/{owner}/{name}/audit": {
       "get": {
-        "tags": [],
+        "tags": [
+          "Repositories"
+        ],
+        "summary": "List a repository's audit log",
         "operationId": "repo_audit",
         "parameters": [
           {
@@ -9401,8 +9573,9 @@
     "/v1/repos/{owner}/{name}/base-role": {
       "get": {
         "tags": [
-          "team_api"
+          "Repository access"
         ],
+        "summary": "Get the role organization members have by default",
         "operationId": "get_base_role",
         "parameters": [
           {
@@ -9460,8 +9633,9 @@
       },
       "put": {
         "tags": [
-          "team_api"
+          "Repository access"
         ],
+        "summary": "Set the role organization members have by default",
         "operationId": "set_base_role",
         "parameters": [
           {
@@ -9551,9 +9725,10 @@
     "/v1/repos/{owner}/{name}/branches": {
       "get": {
         "tags": [
-          "branch_api"
+          "Branches and tags"
         ],
-        "summary": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
+        "summary": "List branches",
+        "description": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
         "operationId": "list_branches",
         "parameters": [
           {
@@ -9629,9 +9804,9 @@
       },
       "post": {
         "tags": [
-          "branch_api"
+          "Branches and tags"
         ],
-        "summary": "Create a branch at a commit.",
+        "summary": "Create a branch at a commit",
         "operationId": "create_branch",
         "parameters": [
           {
@@ -9710,8 +9885,9 @@
     "/v1/repos/{owner}/{name}/branches/{branch}": {
       "get": {
         "tags": [
-          "branch_api"
+          "Branches and tags"
         ],
+        "summary": "Get a branch",
         "operationId": "get_branch",
         "parameters": [
           {
@@ -9767,9 +9943,9 @@
       },
       "delete": {
         "tags": [
-          "branch_api"
+          "Branches and tags"
         ],
-        "summary": "Delete a branch's name; its commits stay.",
+        "summary": "Delete a branch's name; its commits stay",
         "operationId": "delete_branch",
         "parameters": [
           {
@@ -9856,9 +10032,9 @@
       },
       "patch": {
         "tags": [
-          "branch_api"
+          "Branches and tags"
         ],
-        "summary": "Rename a branch other than the default one.",
+        "summary": "Rename a branch other than the default one",
         "operationId": "rename_branch",
         "parameters": [
           {
@@ -9955,8 +10131,10 @@
     },
     "/v1/repos/{owner}/{name}/changesets": {
       "post": {
-        "tags": [],
-        "summary": "Check several paths in and remove others atomically as one commit with one message.",
+        "tags": [
+          "Commits and history"
+        ],
+        "summary": "Check several paths in and remove others atomically as one commit with one message",
         "operationId": "changeset",
         "parameters": [
           {
@@ -10034,7 +10212,10 @@
     },
     "/v1/repos/{owner}/{name}/checkin": {
       "post": {
-        "tags": [],
+        "tags": [
+          "Commits and history"
+        ],
+        "summary": "Check in one file",
         "operationId": "checkin",
         "parameters": [
           {
@@ -10122,8 +10303,10 @@
     },
     "/v1/repos/{owner}/{name}/checkout": {
       "post": {
-        "tags": [],
-        "summary": "Lock an exclusive path for the caller.",
+        "tags": [
+          "Locks"
+        ],
+        "summary": "Lock an exclusive path for the caller",
         "operationId": "checkout",
         "parameters": [
           {
@@ -10211,8 +10394,11 @@
     },
     "/v1/repos/{owner}/{name}/collisions": {
       "get": {
-        "tags": [],
-        "summary": "The groups of live paths that are one file where case or Unicode form is ignored. Readable like the file list.",
+        "tags": [
+          "Files and policy"
+        ],
+        "summary": "List paths that differ only in case or Unicode form",
+        "description": "The groups of live paths that are one file where case or Unicode form is ignored. Readable like the file list.",
         "operationId": "list_collisions",
         "parameters": [
           {
@@ -10317,8 +10503,11 @@
     },
     "/v1/repos/{owner}/{name}/commits": {
       "get": {
-        "tags": [],
-        "summary": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
+        "tags": [
+          "Commits and history"
+        ],
+        "summary": "List commits",
+        "description": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
         "operationId": "list_commits",
         "parameters": [
           {
@@ -10467,8 +10656,11 @@
     },
     "/v1/repos/{owner}/{name}/commits/{commit}": {
       "get": {
-        "tags": [],
-        "summary": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
+        "tags": [
+          "Commits and history"
+        ],
+        "summary": "Get a commit",
+        "description": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
         "operationId": "get_commit",
         "parameters": [
           {
@@ -10536,9 +10728,10 @@
     "/v1/repos/{owner}/{name}/commits/{commit}/diff": {
       "get": {
         "tags": [
-          "diff_api"
+          "Commits and history"
         ],
-        "summary": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.\nA commit's changes against its first parent (a root commit's paths all added), shaped and capped as `/diff`.",
+        "summary": "Get a commit's diff",
+        "description": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.\nA commit's changes against its first parent (a root commit's paths all added), shaped and capped as `/diff`.",
         "operationId": "commit_diff",
         "parameters": [
           {
@@ -10616,9 +10809,10 @@
     "/v1/repos/{owner}/{name}/compare": {
       "get": {
         "tags": [
-          "branch_api"
+          "Commits and history"
         ],
-        "summary": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.\nHow far `head` is from `base`: commits ahead and behind, and the paths it changes since their merge base.",
+        "summary": "Compare how far two revisions have diverged",
+        "description": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.\nHow far `head` is from `base`: commits ahead and behind, and the paths it changes since their merge base.",
         "operationId": "compare",
         "parameters": [
           {
@@ -10704,8 +10898,11 @@
     },
     "/v1/repos/{owner}/{name}/content": {
       "get": {
-        "tags": [],
-        "summary": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
+        "tags": [
+          "Files and policy"
+        ],
+        "summary": "Download a file's content",
+        "description": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
         "operationId": "get_content",
         "parameters": [
           {
@@ -10827,9 +11024,10 @@
     "/v1/repos/{owner}/{name}/diff": {
       "get": {
         "tags": [
-          "diff_api"
+          "Commits and history"
         ],
-        "summary": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.\nThe changes of `head` against `base` with line hunks, per path, with each path's mode and live lock.",
+        "summary": "Diff two revisions",
+        "description": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.\nThe changes of `head` against `base` with line hunks, per path, with each path's mode and live lock.",
         "operationId": "diff",
         "parameters": [
           {
@@ -10935,9 +11133,9 @@
     "/v1/repos/{owner}/{name}/fetch": {
       "post": {
         "tags": [
-          "push_api"
+          "Data transfer"
         ],
-        "summary": "The commits and trees a client lacks, oldest first, a page at a time.",
+        "summary": "The commits and trees a client lacks, oldest first, a page at a time",
         "operationId": "fetch",
         "parameters": [
           {
@@ -11016,9 +11214,10 @@
     "/v1/repos/{owner}/{name}/fetch/packed": {
       "post": {
         "tags": [
-          "pack_api"
+          "Data transfer"
         ],
-        "summary": "The negotiation of `/fetch` answered with one pack: the branch heads (and with `files` the files of `blobs_at`), then\nevery missing commit after its trees, then the blobs at or under 1 MiB of `blobs_at` that `blobs_since` lacks.",
+        "summary": "Fetch missing history as one pack",
+        "description": "The negotiation of `/fetch` answered with one pack: the branch heads (and with `files` the files of `blobs_at`), then\nevery missing commit after its trees, then the blobs at or under 1 MiB of `blobs_at` that `blobs_since` lacks.",
         "operationId": "fetch_packed",
         "parameters": [
           {
@@ -11098,8 +11297,11 @@
     },
     "/v1/repos/{owner}/{name}/files": {
       "get": {
-        "tags": [],
-        "summary": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
+        "tags": [
+          "Files and policy"
+        ],
+        "summary": "List files",
+        "description": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
         "operationId": "list_files",
         "parameters": [
           {
@@ -11194,7 +11396,10 @@
     },
     "/v1/repos/{owner}/{name}/force-unlock": {
       "post": {
-        "tags": [],
+        "tags": [
+          "Locks"
+        ],
+        "summary": "Force-unlock a path",
         "operationId": "force_unlock",
         "parameters": [
           {
@@ -11264,8 +11469,9 @@
     "/v1/repos/{owner}/{name}/forks": {
       "get": {
         "tags": [
-          "repo_api"
+          "Repositories"
         ],
+        "summary": "List a repository's forks",
         "operationId": "list_forks",
         "parameters": [
           {
@@ -11342,8 +11548,9 @@
       },
       "post": {
         "tags": [
-          "repo_api"
+          "Repositories"
         ],
+        "summary": "Fork a repository",
         "operationId": "fork_repo",
         "parameters": [
           {
@@ -11432,8 +11639,11 @@
     },
     "/v1/repos/{owner}/{name}/history": {
       "get": {
-        "tags": [],
-        "summary": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
+        "tags": [
+          "Commits and history"
+        ],
+        "summary": "List the history of a repository or path",
+        "description": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
         "operationId": "history",
         "parameters": [
           {
@@ -11586,8 +11796,11 @@
     },
     "/v1/repos/{owner}/{name}/history/authors": {
       "get": {
-        "tags": [],
-        "summary": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
+        "tags": [
+          "Commits and history"
+        ],
+        "summary": "List the authors in the history",
+        "description": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
         "operationId": "history_authors",
         "parameters": [
           {
@@ -11664,8 +11877,9 @@
     "/v1/repos/{owner}/{name}/icon": {
       "get": {
         "tags": [
-          "repo_api"
+          "Repositories"
         ],
+        "summary": "Get a repository's icon",
         "operationId": "get_icon",
         "parameters": [
           {
@@ -11726,8 +11940,9 @@
       },
       "put": {
         "tags": [
-          "repo_api"
+          "Repositories"
         ],
+        "summary": "Upload a repository's icon",
         "operationId": "put_icon",
         "parameters": [
           {
@@ -11847,8 +12062,9 @@
       },
       "delete": {
         "tags": [
-          "repo_api"
+          "Repositories"
         ],
+        "summary": "Remove a repository's icon",
         "operationId": "delete_icon",
         "parameters": [
           {
@@ -11928,8 +12144,9 @@
     "/v1/repos/{owner}/{name}/invites": {
       "get": {
         "tags": [
-          "repo_api"
+          "Repository access"
         ],
+        "summary": "List repository invitations",
         "operationId": "list_invites",
         "parameters": [
           {
@@ -11969,8 +12186,9 @@
       },
       "post": {
         "tags": [
-          "repo_api"
+          "Repository access"
         ],
+        "summary": "Create a repository invitation code",
         "operationId": "create_invite",
         "parameters": [
           {
@@ -12039,8 +12257,9 @@
     "/v1/repos/{owner}/{name}/invites/{id}": {
       "delete": {
         "tags": [
-          "repo_api"
+          "Repository access"
         ],
+        "summary": "Revoke a repository invitation",
         "operationId": "revoke_invite",
         "parameters": [
           {
@@ -12089,9 +12308,10 @@
     "/v1/repos/{owner}/{name}/lines": {
       "get": {
         "tags": [
-          "diff_api"
+          "Commits and history"
         ],
-        "summary": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.\nA range of the lines of a text file as of a commit, for expanding the context around a diff hunk.",
+        "summary": "Get a range of lines from a text file",
+        "description": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.\nA range of the lines of a text file as of a commit, for expanding the context around a diff hunk.",
         "operationId": "file_lines",
         "parameters": [
           {
@@ -12189,8 +12409,11 @@
     },
     "/v1/repos/{owner}/{name}/locks": {
       "get": {
-        "tags": [],
-        "summary": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role. A caller\nwith no role sees only the locked paths.",
+        "tags": [
+          "Locks"
+        ],
+        "summary": "List a repository's locks",
+        "description": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role. A caller\nwith no role sees only the locked paths.",
         "operationId": "list_locks",
         "parameters": [
           {
@@ -12277,9 +12500,10 @@
     "/v1/repos/{owner}/{name}/locks/events": {
       "get": {
         "tags": [
-          "lock_stream_api"
+          "Locks"
         ],
-        "summary": "Lock changes of the repository after a cursor, oldest first. Waits up to `wait` seconds for one when there is none, or less when the server starts shutting down. A caller with no role sees no holder, actor or reason.",
+        "summary": "Follow a repository's lock changes",
+        "description": "Lock changes of the repository after a cursor, oldest first. Waits up to `wait` seconds for one when there is none, or less when the server starts shutting down. A caller with no role sees no holder, actor or reason.",
         "operationId": "lock_events",
         "parameters": [
           {
@@ -12368,8 +12592,11 @@
     },
     "/v1/repos/{owner}/{name}/locks/summary": {
       "get": {
-        "tags": [],
-        "summary": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
+        "tags": [
+          "Locks"
+        ],
+        "summary": "Count a repository's locks",
+        "description": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
         "operationId": "lock_summary",
         "parameters": [
           {
@@ -12409,8 +12636,9 @@
     "/v1/repos/{owner}/{name}/me": {
       "get": {
         "tags": [
-          "repo_api"
+          "Repository access"
         ],
+        "summary": "Get your permissions in a repository",
         "operationId": "repo_me",
         "parameters": [
           {
@@ -12459,8 +12687,9 @@
     "/v1/repos/{owner}/{name}/members": {
       "get": {
         "tags": [
-          "repo_api"
+          "Repository access"
         ],
+        "summary": "List who has access to a repository",
         "operationId": "repo_list_members",
         "parameters": [
           {
@@ -12519,8 +12748,9 @@
     "/v1/repos/{owner}/{name}/members/{user}": {
       "put": {
         "tags": [
-          "repo_api"
+          "Repository access"
         ],
+        "summary": "Set a user's role in a repository",
         "operationId": "set_member",
         "parameters": [
           {
@@ -12600,9 +12830,9 @@
     "/v1/repos/{owner}/{name}/merge": {
       "post": {
         "tags": [
-          "merge_api"
+          "Branches and tags"
         ],
-        "summary": "Merge a branch or commit into a branch.",
+        "summary": "Merge a branch or commit into a branch",
         "operationId": "merge",
         "parameters": [
           {
@@ -12702,9 +12932,9 @@
     "/v1/repos/{owner}/{name}/merge/preview": {
       "post": {
         "tags": [
-          "merge_api"
+          "Branches and tags"
         ],
-        "summary": "Preview a merge.",
+        "summary": "Preview a merge",
         "operationId": "preview_merge",
         "parameters": [
           {
@@ -12793,7 +13023,10 @@
     },
     "/v1/repos/{owner}/{name}/objects": {
       "put": {
-        "tags": [],
+        "tags": [
+          "Data transfer"
+        ],
+        "summary": "Upload a file object",
         "operationId": "put_object",
         "parameters": [
           {
@@ -12878,7 +13111,10 @@
     },
     "/v1/repos/{owner}/{name}/objects/assemble": {
       "post": {
-        "tags": [],
+        "tags": [
+          "Data transfer"
+        ],
+        "summary": "Assemble a large file from uploaded chunks",
         "operationId": "assemble_object",
         "parameters": [
           {
@@ -12947,7 +13183,10 @@
     },
     "/v1/repos/{owner}/{name}/objects/chunk": {
       "put": {
-        "tags": [],
+        "tags": [
+          "Data transfer"
+        ],
+        "summary": "Upload a chunk of a large file",
         "operationId": "put_chunk",
         "parameters": [
           {
@@ -13032,7 +13271,10 @@
     },
     "/v1/repos/{owner}/{name}/objects/missing": {
       "post": {
-        "tags": [],
+        "tags": [
+          "Data transfer"
+        ],
+        "summary": "Find which objects the server lacks",
         "operationId": "missing_objects",
         "parameters": [
           {
@@ -13092,9 +13334,10 @@
     "/v1/repos/{owner}/{name}/objects/packed": {
       "post": {
         "tags": [
-          "pack_api"
+          "Data transfer"
         ],
-        "summary": "Stores the blobs, chunks and assemblies of a pack as they arrive, as `PUT .../objects` would: the part of a\npush that does not fit the request size a client keeps to.",
+        "summary": "Upload objects in one pack",
+        "description": "Stores the blobs, chunks and assemblies of a pack as they arrive, as `PUT .../objects` would: the part of a\npush that does not fit the request size a client keeps to.",
         "operationId": "store_packed",
         "parameters": [
           {
@@ -13193,9 +13436,10 @@
     "/v1/repos/{owner}/{name}/objects/{id}": {
       "get": {
         "tags": [
-          "push_api"
+          "Data transfer"
         ],
-        "summary": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
+        "summary": "Download a stored object",
+        "description": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
         "operationId": "get_object",
         "parameters": [
           {
@@ -13277,8 +13521,11 @@
     },
     "/v1/repos/{owner}/{name}/policy": {
       "get": {
-        "tags": [],
-        "summary": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
+        "tags": [
+          "Files and policy"
+        ],
+        "summary": "Get the collaboration policy in force",
+        "description": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
         "operationId": "get_policy",
         "parameters": [
           {
@@ -13338,7 +13585,10 @@
     },
     "/v1/repos/{owner}/{name}/policy/preview": {
       "post": {
-        "tags": [],
+        "tags": [
+          "Files and policy"
+        ],
+        "summary": "Preview the effect of a policy change",
         "operationId": "preview_policy",
         "parameters": [
           {
@@ -13407,9 +13657,10 @@
     "/v1/repos/{owner}/{name}/pulls": {
       "get": {
         "tags": [
-          "pulls_api"
+          "Pull requests"
         ],
-        "summary": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.\nList a repository's pull requests.",
+        "summary": "List pull requests",
+        "description": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
         "operationId": "list_pulls",
         "parameters": [
           {
@@ -13514,9 +13765,9 @@
       },
       "post": {
         "tags": [
-          "pulls_api"
+          "Pull requests"
         ],
-        "summary": "Open a pull request.",
+        "summary": "Open a pull request",
         "operationId": "create_pull",
         "parameters": [
           {
@@ -13605,9 +13856,9 @@
     "/v1/repos/{owner}/{name}/pulls/{number}": {
       "get": {
         "tags": [
-          "pulls_api"
+          "Pull requests"
         ],
-        "summary": "One pull request with its mergeability, change counts, locks and participants.",
+        "summary": "One pull request with its mergeability, change counts, locks and participants",
         "operationId": "get_pull",
         "parameters": [
           {
@@ -13665,9 +13916,9 @@
       },
       "patch": {
         "tags": [
-          "pulls_api"
+          "Pull requests"
         ],
-        "summary": "Change an open pull request's title, body or draft flag.",
+        "summary": "Change an open pull request's title, body or draft flag",
         "operationId": "update_pull",
         "parameters": [
           {
@@ -13767,9 +14018,9 @@
     "/v1/repos/{owner}/{name}/pulls/{number}/close": {
       "post": {
         "tags": [
-          "pulls_api"
+          "Pull requests"
         ],
-        "summary": "Close an open pull request.",
+        "summary": "Close an open pull request",
         "operationId": "close_pull",
         "parameters": [
           {
@@ -13849,9 +14100,9 @@
     "/v1/repos/{owner}/{name}/pulls/{number}/comments": {
       "post": {
         "tags": [
-          "pulls_api"
+          "Pull requests"
         ],
-        "summary": "Comment on a pull request in any state.",
+        "summary": "Comment on a pull request in any state",
         "operationId": "comment_pull",
         "parameters": [
           {
@@ -13941,9 +14192,9 @@
     "/v1/repos/{owner}/{name}/pulls/{number}/commits": {
       "get": {
         "tags": [
-          "pulls_api"
+          "Pull requests"
         ],
-        "summary": "The commits of a pull request.",
+        "summary": "The commits of a pull request",
         "operationId": "pull_commits",
         "parameters": [
           {
@@ -14007,9 +14258,9 @@
     "/v1/repos/{owner}/{name}/pulls/{number}/diff": {
       "get": {
         "tags": [
-          "pulls_api"
+          "Pull requests"
         ],
-        "summary": "The line diff of a pull request.",
+        "summary": "The line diff of a pull request",
         "operationId": "pull_diff",
         "parameters": [
           {
@@ -14090,9 +14341,9 @@
     "/v1/repos/{owner}/{name}/pulls/{number}/events": {
       "get": {
         "tags": [
-          "pulls_api"
+          "Pull requests"
         ],
-        "summary": "The timeline of a pull request.",
+        "summary": "The timeline of a pull request",
         "operationId": "pull_events",
         "parameters": [
           {
@@ -14185,9 +14436,9 @@
     "/v1/repos/{owner}/{name}/pulls/{number}/merge": {
       "post": {
         "tags": [
-          "pulls_api"
+          "Pull requests"
         ],
-        "summary": "Merge a pull request's head branch into its base branch.",
+        "summary": "Merge a pull request's head branch into its base branch",
         "operationId": "merge_pull",
         "parameters": [
           {
@@ -14298,9 +14549,9 @@
     "/v1/repos/{owner}/{name}/pulls/{number}/reopen": {
       "post": {
         "tags": [
-          "pulls_api"
+          "Pull requests"
         ],
-        "summary": "Reopen a closed pull request.",
+        "summary": "Reopen a closed pull request",
         "operationId": "reopen_pull",
         "parameters": [
           {
@@ -14390,9 +14641,9 @@
     "/v1/repos/{owner}/{name}/pulls/{number}/reviewers": {
       "post": {
         "tags": [
-          "reviews_api"
+          "Pull requests"
         ],
-        "summary": "Ask people to review a pull request.",
+        "summary": "Ask people to review a pull request",
         "operationId": "request_reviewers",
         "parameters": [
           {
@@ -14496,9 +14747,9 @@
     "/v1/repos/{owner}/{name}/pulls/{number}/reviewers/{reviewer}": {
       "delete": {
         "tags": [
-          "reviews_api"
+          "Pull requests"
         ],
-        "summary": "Withdraw a review request.",
+        "summary": "Withdraw a review request",
         "operationId": "remove_reviewer",
         "parameters": [
           {
@@ -14581,9 +14832,9 @@
     "/v1/repos/{owner}/{name}/pulls/{number}/reviews": {
       "get": {
         "tags": [
-          "reviews_api"
+          "Pull requests"
         ],
-        "summary": "The reviews of a pull request.",
+        "summary": "The reviews of a pull request",
         "operationId": "list_reviews",
         "parameters": [
           {
@@ -14645,9 +14896,9 @@
       },
       "post": {
         "tags": [
-          "reviews_api"
+          "Pull requests"
         ],
-        "summary": "Review a pull request: comment, approve or request changes, with line comments.",
+        "summary": "Review a pull request: comment, approve or request changes, with line comments",
         "operationId": "submit_review",
         "parameters": [
           {
@@ -14747,9 +14998,9 @@
     "/v1/repos/{owner}/{name}/pulls/{number}/reviews/{review}/dismiss": {
       "post": {
         "tags": [
-          "reviews_api"
+          "Pull requests"
         ],
-        "summary": "Dismiss an approval or a request for changes so it no longer counts.",
+        "summary": "Dismiss an approval or a request for changes so it no longer counts",
         "operationId": "dismiss_review",
         "parameters": [
           {
@@ -14850,9 +15101,9 @@
     "/v1/repos/{owner}/{name}/pulls/{number}/threads": {
       "get": {
         "tags": [
-          "reviews_api"
+          "Pull requests"
         ],
-        "summary": "The line comment threads of a pull request.",
+        "summary": "The line comment threads of a pull request",
         "operationId": "list_threads",
         "parameters": [
           {
@@ -14914,9 +15165,9 @@
       },
       "post": {
         "tags": [
-          "reviews_api"
+          "Pull requests"
         ],
-        "summary": "Comment on a line of an open pull request's diff, starting a thread.",
+        "summary": "Comment on a line of an open pull request's diff, starting a thread",
         "operationId": "create_thread",
         "parameters": [
           {
@@ -15016,9 +15267,9 @@
     "/v1/repos/{owner}/{name}/pulls/{number}/threads/{thread}/replies": {
       "post": {
         "tags": [
-          "reviews_api"
+          "Pull requests"
         ],
-        "summary": "Reply to a line comment thread.",
+        "summary": "Reply to a line comment thread",
         "operationId": "reply_thread",
         "parameters": [
           {
@@ -15119,9 +15370,9 @@
     "/v1/repos/{owner}/{name}/pulls/{number}/threads/{thread}/resolve": {
       "post": {
         "tags": [
-          "reviews_api"
+          "Pull requests"
         ],
-        "summary": "Mark a line comment thread resolved.",
+        "summary": "Mark a line comment thread resolved",
         "operationId": "resolve_thread",
         "parameters": [
           {
@@ -15202,9 +15453,9 @@
     "/v1/repos/{owner}/{name}/pulls/{number}/threads/{thread}/unresolve": {
       "post": {
         "tags": [
-          "reviews_api"
+          "Pull requests"
         ],
-        "summary": "Reopen a resolved line comment thread.",
+        "summary": "Reopen a resolved line comment thread",
         "operationId": "unresolve_thread",
         "parameters": [
           {
@@ -15285,9 +15536,10 @@
     "/v1/repos/{owner}/{name}/push": {
       "post": {
         "tags": [
-          "push_api"
+          "Data transfer"
         ],
-        "summary": "Append client-built commits to a branch, all or none. A branch the server lacks is created by the push.",
+        "summary": "Push commits to a branch",
+        "description": "Append client-built commits to a branch, all or none. A branch the server lacks is created by the push.",
         "operationId": "push",
         "parameters": [
           {
@@ -15416,9 +15668,10 @@
     "/v1/repos/{owner}/{name}/push/packed": {
       "post": {
         "tags": [
-          "pack_api"
+          "Data transfer"
         ],
-        "summary": "Like `/push`, with the blobs, chunks and large-file assemblies in the same body: they are stored as they arrive,\nthen the commits and trees are applied as one push.",
+        "summary": "Push commits and their content in one pack",
+        "description": "Like `/push`, with the blobs, chunks and large-file assemblies in the same body: they are stored as they arrive,\nthen the commits and trees are applied as one push.",
         "operationId": "push_packed",
         "parameters": [
           {
@@ -15570,8 +15823,10 @@
     },
     "/v1/repos/{owner}/{name}/release": {
       "post": {
-        "tags": [],
-        "summary": "Unlock a path the caller holds.",
+        "tags": [
+          "Locks"
+        ],
+        "summary": "Unlock a path the caller holds",
         "operationId": "release",
         "parameters": [
           {
@@ -15621,8 +15876,11 @@
     },
     "/v1/repos/{owner}/{name}/renew": {
       "post": {
-        "tags": [],
-        "summary": "Extend the leases of locks the caller holds, every one in the repository when no paths are named. Takes no new slot.",
+        "tags": [
+          "Locks"
+        ],
+        "summary": "Renew the locks you hold",
+        "description": "Extend the leases of locks the caller holds, every one in the repository when no paths are named. Takes no new slot.",
         "operationId": "renew",
         "parameters": [
           {
@@ -15700,7 +15958,10 @@
     },
     "/v1/repos/{owner}/{name}/restore": {
       "post": {
-        "tags": [],
+        "tags": [
+          "Commits and history"
+        ],
+        "summary": "Restore an earlier revision of a file",
         "operationId": "restore",
         "parameters": [
           {
@@ -15789,9 +16050,9 @@
     "/v1/repos/{owner}/{name}/review-rule": {
       "get": {
         "tags": [
-          "reviews_api"
+          "Pull requests"
         ],
-        "summary": "The repository's review rule.",
+        "summary": "The repository's review rule",
         "operationId": "get_review_rule",
         "parameters": [
           {
@@ -15829,9 +16090,9 @@
       },
       "put": {
         "tags": [
-          "reviews_api"
+          "Pull requests"
         ],
-        "summary": "Set the repository's review rule.",
+        "summary": "Set the repository's review rule",
         "operationId": "set_review_rule",
         "parameters": [
           {
@@ -15900,8 +16161,9 @@
     "/v1/repos/{owner}/{name}/roles": {
       "get": {
         "tags": [
-          "repo_api"
+          "Repository access"
         ],
+        "summary": "List the permissions of each role",
         "operationId": "list_roles",
         "parameters": [
           {
@@ -15963,8 +16225,9 @@
     "/v1/repos/{owner}/{name}/roles/{role}": {
       "put": {
         "tags": [
-          "repo_api"
+          "Repository access"
         ],
+        "summary": "Set the permissions of a role",
         "operationId": "set_role",
         "parameters": [
           {
@@ -16033,8 +16296,11 @@
     },
     "/v1/repos/{owner}/{name}/snapshot": {
       "get": {
-        "tags": [],
-        "summary": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
+        "tags": [
+          "Files and policy"
+        ],
+        "summary": "List the files at a commit",
+        "description": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
         "operationId": "snapshot",
         "parameters": [
           {
@@ -16140,8 +16406,9 @@
     "/v1/repos/{owner}/{name}/star": {
       "get": {
         "tags": [
-          "repo_api"
+          "Repositories"
         ],
+        "summary": "Get a repository's star state",
         "operationId": "get_star",
         "parameters": [
           {
@@ -16189,8 +16456,9 @@
       },
       "put": {
         "tags": [
-          "repo_api"
+          "Repositories"
         ],
+        "summary": "Star a repository",
         "operationId": "put_star",
         "parameters": [
           {
@@ -16248,8 +16516,9 @@
       },
       "delete": {
         "tags": [
-          "repo_api"
+          "Repositories"
         ],
+        "summary": "Unstar a repository",
         "operationId": "delete_star",
         "parameters": [
           {
@@ -16309,8 +16578,9 @@
     "/v1/repos/{owner}/{name}/storage-cap": {
       "put": {
         "tags": [
-          "limits_api"
+          "Usage and limits"
         ],
+        "summary": "Set a repository's storage cap",
         "operationId": "set_repo_storage_cap",
         "parameters": [
           {
@@ -16389,8 +16659,11 @@
     },
     "/v1/repos/{owner}/{name}/summary": {
       "get": {
-        "tags": [],
-        "summary": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
+        "tags": [
+          "Files and policy"
+        ],
+        "summary": "Get a repository overview",
+        "description": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
         "operationId": "summary",
         "parameters": [
           {
@@ -16487,9 +16760,10 @@
     "/v1/repos/{owner}/{name}/tags": {
       "get": {
         "tags": [
-          "tag_api"
+          "Branches and tags"
         ],
-        "summary": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
+        "summary": "List tags",
+        "description": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
         "operationId": "list_tags",
         "parameters": [
           {
@@ -16530,9 +16804,9 @@
       },
       "post": {
         "tags": [
-          "tag_api"
+          "Branches and tags"
         ],
-        "summary": "Create a tag at a commit.",
+        "summary": "Create a tag at a commit",
         "operationId": "create_tag",
         "parameters": [
           {
@@ -16621,8 +16895,9 @@
     "/v1/repos/{owner}/{name}/tags/{tag}": {
       "get": {
         "tags": [
-          "tag_api"
+          "Branches and tags"
         ],
+        "summary": "Get a tag",
         "operationId": "get_tag",
         "parameters": [
           {
@@ -16678,9 +16953,9 @@
       },
       "delete": {
         "tags": [
-          "tag_api"
+          "Branches and tags"
         ],
-        "summary": "Delete a tag's name; its commit stays.",
+        "summary": "Delete a tag's name; its commit stays",
         "operationId": "delete_tag",
         "parameters": [
           {
@@ -16740,8 +17015,9 @@
     "/v1/repos/{owner}/{name}/teams": {
       "get": {
         "tags": [
-          "team_api"
+          "Repository access"
         ],
+        "summary": "List the teams with access to a repository",
         "operationId": "list_repo_teams",
         "parameters": [
           {
@@ -16804,8 +17080,9 @@
     "/v1/repos/{owner}/{name}/teams/{team}": {
       "put": {
         "tags": [
-          "team_api"
+          "Repository access"
         ],
+        "summary": "Give a team a role in a repository",
         "operationId": "set_repo_team",
         "parameters": [
           {
@@ -16885,8 +17162,9 @@
       },
       "delete": {
         "tags": [
-          "team_api"
+          "Repository access"
         ],
+        "summary": "Remove a team's access to a repository",
         "operationId": "remove_repo_team",
         "parameters": [
           {
@@ -16957,8 +17235,11 @@
     },
     "/v1/repos/{owner}/{name}/tree": {
       "get": {
-        "tags": [],
-        "summary": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
+        "tags": [
+          "Files and policy"
+        ],
+        "summary": "List one directory",
+        "description": "Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.",
         "operationId": "tree",
         "parameters": [
           {
@@ -17044,8 +17325,9 @@
     "/v1/repos/{owner}/{name}/usage": {
       "get": {
         "tags": [
-          "limits_api"
+          "Usage and limits"
         ],
+        "summary": "Get a repository's storage usage",
         "operationId": "repo_usage",
         "parameters": [
           {
@@ -17085,8 +17367,9 @@
     "/v1/repos/{owner}/{name}/usage/breakdown": {
       "get": {
         "tags": [
-          "limits_api"
+          "Usage and limits"
         ],
+        "summary": "Break down a repository's storage usage",
         "operationId": "repo_usage_breakdown",
         "parameters": [
           {
@@ -17146,8 +17429,9 @@
     "/v1/repos/{owner}/{name}/users": {
       "post": {
         "tags": [
-          "repo_api"
+          "Repository access"
         ],
+        "summary": "Create an account with a role in a repository",
         "operationId": "add_user",
         "parameters": [
           {
@@ -17215,8 +17499,11 @@
     },
     "/v1/repos/{owner}/{name}/verify": {
       "get": {
-        "tags": [],
-        "summary": "Needs `read`; the audit log is also checked for callers with `view_audit`. Without `path` the caller must be signed in.",
+        "tags": [
+          "Commits and history"
+        ],
+        "summary": "Verify the integrity of stored history",
+        "description": "Needs `read`; the audit log is also checked for callers with `view_audit`. Without `path` the caller must be signed in.",
         "operationId": "verify",
         "parameters": [
           {
@@ -17322,8 +17609,9 @@
     "/v1/repos/{owner}/{name}/watch": {
       "get": {
         "tags": [
-          "repo_api"
+          "Repositories"
         ],
+        "summary": "Get your watch setting for a repository",
         "operationId": "get_watch",
         "parameters": [
           {
@@ -17371,8 +17659,9 @@
       },
       "put": {
         "tags": [
-          "repo_api"
+          "Repositories"
         ],
+        "summary": "Watch a repository",
         "operationId": "put_watch",
         "parameters": [
           {
@@ -17440,8 +17729,9 @@
       },
       "delete": {
         "tags": [
-          "repo_api"
+          "Repositories"
         ],
+        "summary": "Stop watching a repository",
         "operationId": "delete_watch",
         "parameters": [
           {
@@ -17501,8 +17791,9 @@
     "/v1/session": {
       "get": {
         "tags": [
-          "session_api"
+          "Sign-in"
         ],
+        "summary": "Get the current web session",
         "operationId": "current",
         "responses": {
           "200": {
@@ -17530,8 +17821,9 @@
       },
       "post": {
         "tags": [
-          "session_api"
+          "Sign-in"
         ],
+        "summary": "Start a web session with a password",
         "operationId": "sign_in",
         "requestBody": {
           "content": {
@@ -17589,8 +17881,9 @@
       },
       "delete": {
         "tags": [
-          "session_api"
+          "Sign-in"
         ],
+        "summary": "End the current web session",
         "operationId": "sign_out",
         "responses": {
           "204": {
@@ -17613,8 +17906,9 @@
     "/v1/session/access": {
       "delete": {
         "tags": [
-          "access_session_api"
+          "Administration"
         ],
+        "summary": "Leave the current access session",
         "operationId": "leave_access_session",
         "responses": {
           "204": {
@@ -17637,8 +17931,9 @@
     "/v1/session/passkey/begin": {
       "post": {
         "tags": [
-          "passkeys_api"
+          "Sign-in"
         ],
+        "summary": "Begin signing in with a passkey",
         "operationId": "begin_sign_in",
         "requestBody": {
           "content": {
@@ -17698,8 +17993,9 @@
     "/v1/session/passkey/finish": {
       "post": {
         "tags": [
-          "passkeys_api"
+          "Sign-in"
         ],
+        "summary": "Finish signing in with a passkey",
         "operationId": "finish_sign_in",
         "requestBody": {
           "content": {
@@ -17769,8 +18065,9 @@
     "/v1/setup": {
       "get": {
         "tags": [
-          "setup_api"
+          "Server"
         ],
+        "summary": "Get the first-run setup status",
         "operationId": "setup_status",
         "responses": {
           "200": {
@@ -17787,8 +18084,9 @@
       },
       "post": {
         "tags": [
-          "setup_api"
+          "Server"
         ],
+        "summary": "Complete first-run setup and create the first administrator",
         "operationId": "complete_setup",
         "requestBody": {
           "content": {
@@ -17857,8 +18155,9 @@
     "/v1/sign-in-options": {
       "get": {
         "tags": [
-          "oidc_api"
+          "Sign-in"
         ],
+        "summary": "List the available ways to sign in",
         "operationId": "sign_in_options",
         "responses": {
           "200": {
@@ -17877,8 +18176,9 @@
     "/v1/tokens": {
       "get": {
         "tags": [
-          "access_api"
+          "Tokens and SSH keys"
         ],
+        "summary": "List access tokens",
         "operationId": "list_tokens",
         "parameters": [
           {
@@ -17909,8 +18209,9 @@
       },
       "post": {
         "tags": [
-          "access_api"
+          "Tokens and SSH keys"
         ],
+        "summary": "Create an access token",
         "operationId": "create_token",
         "requestBody": {
           "content": {
@@ -17969,8 +18270,9 @@
     "/v1/tokens/{id}": {
       "delete": {
         "tags": [
-          "access_api"
+          "Tokens and SSH keys"
         ],
+        "summary": "Revoke an access token",
         "operationId": "revoke_token",
         "parameters": [
           {
@@ -18002,8 +18304,9 @@
     "/v1/users": {
       "get": {
         "tags": [
-          "profile_api"
+          "Users"
         ],
+        "summary": "List and search users",
         "operationId": "list_people",
         "parameters": [
           {
@@ -18093,8 +18396,9 @@
     "/v1/users/{user}": {
       "get": {
         "tags": [
-          "profile_api"
+          "Users"
         ],
+        "summary": "Get a user's public profile",
         "operationId": "get_profile",
         "parameters": [
           {
@@ -18145,8 +18449,9 @@
     "/v1/users/{user}/avatar": {
       "get": {
         "tags": [
-          "profile_api"
+          "Users"
         ],
+        "summary": "Get a user's avatar",
         "operationId": "get_avatar",
         "parameters": [
           {
@@ -18210,8 +18515,9 @@
     "/v1/users/{user}/starred": {
       "get": {
         "tags": [
-          "profile_api"
+          "Users"
         ],
+        "summary": "List the repositories a user has starred",
         "operationId": "list_starred",
         "parameters": [
           {
@@ -29643,5 +29949,83 @@
         }
       }
     }
-  }
+  },
+  "tags": [
+    {
+      "name": "Server",
+      "description": "Health, readiness, version and first-run setup."
+    },
+    {
+      "name": "Sign-in",
+      "description": "Registration, passwords, passkeys, web sessions and external identity providers."
+    },
+    {
+      "name": "Account",
+      "description": "Your own account: emails, preferences, sessions, activity and deletion."
+    },
+    {
+      "name": "Two-factor and passkeys",
+      "description": "Second factors, recovery codes and passkeys."
+    },
+    {
+      "name": "Tokens and SSH keys",
+      "description": "Access tokens, and the SSH keys linked to your account."
+    },
+    {
+      "name": "Users",
+      "description": "People, their profiles and avatars."
+    },
+    {
+      "name": "Organizations",
+      "description": "Organizations, their members, invitations, settings and policies."
+    },
+    {
+      "name": "Teams",
+      "description": "Teams within an organization."
+    },
+    {
+      "name": "Repositories",
+      "description": "Creating, finding, forking, starring, watching and managing repositories."
+    },
+    {
+      "name": "Repository access",
+      "description": "Who can do what in a repository: members, teams, roles and invitations."
+    },
+    {
+      "name": "Files and policy",
+      "description": "Browsing and downloading files, and the collaboration policy that governs each path."
+    },
+    {
+      "name": "Locks",
+      "description": "Leased exclusive locks: taking, renewing, releasing and following them."
+    },
+    {
+      "name": "Commits and history",
+      "description": "Checking in changes, reading history, comparing revisions and verifying integrity."
+    },
+    {
+      "name": "Branches and tags",
+      "description": "Branches, tags and merges."
+    },
+    {
+      "name": "Pull requests",
+      "description": "Pull requests, reviews and line comments."
+    },
+    {
+      "name": "Data transfer",
+      "description": "Pushing, fetching and uploading content, as used by the command-line client."
+    },
+    {
+      "name": "Usage and limits",
+      "description": "Storage usage, limits and resource owners."
+    },
+    {
+      "name": "Webhooks",
+      "description": "Outbound webhooks and their deliveries."
+    },
+    {
+      "name": "Administration",
+      "description": "Server administration: accounts, invitations, announcements, restrictions and audit."
+    }
+  ]
 }

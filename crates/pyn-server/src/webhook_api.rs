@@ -49,7 +49,7 @@ fn check_known_types(types: &[String]) -> Result<(), PynError> {
     }
 }
 
-#[utoipa::path(get, path = "/v1/admin/webhooks/event-types", operation_id = "list_webhook_event_types",
+#[utoipa::path(get, tag = "Webhooks", summary = "List webhook event types", path = "/v1/admin/webhooks/event-types", operation_id = "list_webhook_event_types",
     responses((status = 200, body = Vec<api::WebhookEventTypeInfo>, description = "every type a subscription may list, in the documented order, with a one-line description"),
               (status = 403, body = api::ErrorBody, description = "server_admin_required, or service_scope_required for a service credential without manage_webhooks")))]
 pub(crate) async fn list_webhook_event_types(
@@ -68,7 +68,7 @@ pub(crate) async fn list_webhook_event_types(
     )
 }
 
-#[utoipa::path(post, path = "/v1/admin/webhooks", operation_id = "create_webhook", request_body = api::CreateWebhookRequest, responses(
+#[utoipa::path(post, tag = "Webhooks", summary = "Create a webhook", path = "/v1/admin/webhooks", operation_id = "create_webhook", request_body = api::CreateWebhookRequest, responses(
     (status = 201, body = api::CreatedWebhook, description = "the signing secret is shown once"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: bad name, url (https only, no user info or fragment) or an event type outside the known set"),
     (status = 501, body = api::ErrorBody, description = "secret_key_required: the server has no PYN_SECRET_KEY"),
@@ -103,7 +103,7 @@ pub(crate) async fn create_webhook(
     ))
 }
 
-#[utoipa::path(get, path = "/v1/admin/webhooks", operation_id = "list_webhooks",
+#[utoipa::path(get, tag = "Webhooks", summary = "List webhooks", path = "/v1/admin/webhooks", operation_id = "list_webhooks",
     responses((status = 200, body = Vec<api::Webhook>, description = "oldest first; secret values are never returned"),
               (status = 403, body = api::ErrorBody, description = "server_admin_required, or service_scope_required for a service credential without manage_webhooks")))]
 pub(crate) async fn list_webhooks(
@@ -114,7 +114,7 @@ pub(crate) async fn list_webhooks(
     Ok(Json(all.into_iter().map(webhook_dto).collect()))
 }
 
-#[utoipa::path(get, path = "/v1/admin/webhooks/{id}", operation_id = "get_webhook",
+#[utoipa::path(get, tag = "Webhooks", summary = "Get a webhook", path = "/v1/admin/webhooks/{id}", operation_id = "get_webhook",
     params(("id" = i64, Path, description = "the subscription's id")),
     responses((status = 200, body = api::Webhook),
               (status = 403, body = api::ErrorBody, description = "server_admin_required, or service_scope_required for a service credential without manage_webhooks"),
@@ -127,7 +127,7 @@ pub(crate) async fn get_webhook(
     Ok(Json(webhook_dto(s.access.get_webhook(&who, id).await?)))
 }
 
-#[utoipa::path(patch, path = "/v1/admin/webhooks/{id}", operation_id = "update_webhook",
+#[utoipa::path(patch, tag = "Webhooks", summary = "Update a webhook", path = "/v1/admin/webhooks/{id}", operation_id = "update_webhook",
     params(("id" = i64, Path, description = "the subscription's id")),
     request_body = api::UpdateWebhookRequest, responses(
     (status = 200, body = api::Webhook),
@@ -157,7 +157,7 @@ pub(crate) async fn update_webhook(
     )))
 }
 
-#[utoipa::path(delete, path = "/v1/admin/webhooks/{id}", operation_id = "delete_webhook",
+#[utoipa::path(delete, tag = "Webhooks", summary = "Delete a webhook", path = "/v1/admin/webhooks/{id}", operation_id = "delete_webhook",
     params(("id" = i64, Path, description = "the subscription's id")),
     responses((status = 204, description = "its secrets and deliveries are deleted with it"),
               (status = 403, body = api::ErrorBody, description = "server_admin_required, or service_scope_required for a service credential without manage_webhooks"),
@@ -171,7 +171,7 @@ pub(crate) async fn delete_webhook(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[utoipa::path(post, path = "/v1/admin/webhooks/{id}/secrets", operation_id = "rotate_webhook_secret",
+#[utoipa::path(post, tag = "Webhooks", summary = "Issue a new webhook signing secret", path = "/v1/admin/webhooks/{id}/secrets", operation_id = "rotate_webhook_secret",
     params(("id" = i64, Path, description = "the subscription's id")),
     responses((status = 201, body = api::RotatedWebhookSecret, description = "adds a second active secret, shown once; deliveries carry a signature for each active secret until the old one is retired"),
               (status = 501, body = api::ErrorBody, description = "secret_key_required: the server has no PYN_SECRET_KEY"),
@@ -196,7 +196,7 @@ pub(crate) async fn rotate_webhook_secret(
     ))
 }
 
-#[utoipa::path(delete, path = "/v1/admin/webhooks/{id}/secrets/{secret_id}", operation_id = "retire_webhook_secret",
+#[utoipa::path(delete, tag = "Webhooks", summary = "Retire a webhook signing secret", path = "/v1/admin/webhooks/{id}/secrets/{secret_id}", operation_id = "retire_webhook_secret",
     params(("id" = i64, Path, description = "the subscription's id"),
            ("secret_id" = i64, Path, description = "an active secret of that subscription")),
     responses((status = 204, description = "the secret stops signing deliveries"),
@@ -240,7 +240,7 @@ pub(crate) struct DeliveryParams {
     limit: Option<u32>,
 }
 
-#[utoipa::path(get, path = "/v1/admin/webhooks/{id}/deliveries", operation_id = "list_webhook_deliveries",
+#[utoipa::path(get, tag = "Webhooks", summary = "List a webhook's deliveries", path = "/v1/admin/webhooks/{id}/deliveries", operation_id = "list_webhook_deliveries",
     params(("id" = i64, Path, description = "the subscription's id"),
            ("status" = Option<api::WebhookDeliveryStatus>, Query, description = "only deliveries in this status"),
            ("before" = Option<i64>, Query, description = "deliveries of events older than this event id"),
@@ -275,7 +275,7 @@ pub(crate) async fn list_webhook_deliveries(
     }))
 }
 
-#[utoipa::path(post, path = "/v1/admin/webhooks/{id}/deliveries/{delivery_id}/redeliver", operation_id = "redeliver_webhook",
+#[utoipa::path(post, tag = "Webhooks", summary = "Redeliver a webhook delivery", path = "/v1/admin/webhooks/{id}/deliveries/{delivery_id}/redeliver", operation_id = "redeliver_webhook",
     params(("id" = i64, Path, description = "the subscription's id"),
            ("delivery_id" = String, Path, description = "the delivery's id, as sent in `Pyn-Delivery`")),
     responses((status = 200, body = api::WebhookDelivery, description = "back to pending with no attempts and due now; the delivery id is unchanged so receivers can dedupe"),

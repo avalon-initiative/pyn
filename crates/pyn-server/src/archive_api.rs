@@ -36,8 +36,10 @@ pub(crate) struct ArchiveQuery {
     reference: Option<String>,
 }
 
+/// Download an archive of the files
+///
 /// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/archive",
+#[utoipa::path(get, tag = "Files and policy", path = "/v1/repos/{owner}/{name}/archive",
     params(RepoAddress,
            ("branch" = Option<String>, Query, description = "the branch to download; the default branch if omitted"),
            ("ref" = Option<String>, Query, description = "a branch, tag or commit id (or unique abbreviation) to download, tried in that order; excludes branch")),

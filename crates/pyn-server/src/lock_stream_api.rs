@@ -48,8 +48,10 @@ fn item(event: OutboxEvent, outsider: bool) -> ApiResult<api::LockStreamEvent> {
     })
 }
 
+/// Follow a repository's lock changes
+///
 /// Lock changes of the repository after a cursor, oldest first. Waits up to `wait` seconds for one when there is none, or less when the server starts shutting down. A caller with no role sees no holder, actor or reason.
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/locks/events", operation_id = "lock_events",
+#[utoipa::path(get, tag = "Locks", path = "/v1/repos/{owner}/{name}/locks/events", operation_id = "lock_events",
     params(RepoAddress,
         ("after" = Option<String>, Query, description = "cursor of the last event seen; without it the stream starts now and returns no events"),
         ("wait" = Option<u64>, Query, description = "seconds to hold the request open when nothing is new, default 0, at most 25"),

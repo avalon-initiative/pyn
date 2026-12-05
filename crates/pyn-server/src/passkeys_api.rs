@@ -112,7 +112,7 @@ fn assertion_from(c: &api::PasskeyAssertionCredential) -> ApiResult<PasskeyAsser
     })
 }
 
-#[utoipa::path(get, path = "/v1/me/passkeys", responses(
+#[utoipa::path(get, tag = "Two-factor and passkeys", summary = "List your passkeys", path = "/v1/me/passkeys", responses(
     (status = 200, body = Vec<api::Passkey>, description = "the account's passkeys, oldest first"),
 ))]
 pub(crate) async fn list_passkeys(
@@ -123,7 +123,7 @@ pub(crate) async fn list_passkeys(
     Ok(Json(list.iter().map(passkey_dto).collect()))
 }
 
-#[utoipa::path(post, path = "/v1/me/passkeys/register/begin", request_body = api::BeginPasskeyRequest, responses(
+#[utoipa::path(post, tag = "Two-factor and passkeys", summary = "Begin registering a passkey", path = "/v1/me/passkeys/register/begin", request_body = api::BeginPasskeyRequest, responses(
     (status = 200, body = api::PasskeyRegistrationBegun, description = "run `navigator.credentials.create` with `public_key`, then post the result to `register/finish`; the ceremony is single use and expires in five minutes"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: the account holds the most passkeys it may"),
     (status = 401, body = api::ErrorBody, description = "unauthenticated: the password is wrong or missing"),
@@ -147,7 +147,7 @@ pub(crate) async fn begin_registration(
     Ok(Json(registration_dto(begun)))
 }
 
-#[utoipa::path(post, path = "/v1/me/passkeys/register/finish", request_body = api::RegisterPasskeyRequest, responses(
+#[utoipa::path(post, tag = "Two-factor and passkeys", summary = "Finish registering a passkey", path = "/v1/me/passkeys/register/finish", request_body = api::RegisterPasskeyRequest, responses(
     (status = 201, body = api::PasskeyRegistered, description = "the passkey is on; the account's first second factor also gets its recovery codes, shown only now"),
     (status = 400, body = api::ErrorBody, description = "invalid_request"),
     (status = 401, body = api::ErrorBody, description = "a refusal code (passkey_ceremony_expired, passkey_origin_not_allowed, passkey_user_verification_required, passkey_already_registered, ...) or passkey_invalid for malformed data"),
@@ -185,7 +185,7 @@ pub(crate) async fn finish_registration(
     ))
 }
 
-#[utoipa::path(patch, path = "/v1/me/passkeys/{id}", request_body = api::RenamePasskeyRequest,
+#[utoipa::path(patch, tag = "Two-factor and passkeys", summary = "Rename a passkey", path = "/v1/me/passkeys/{id}", request_body = api::RenamePasskeyRequest,
     params(("id" = String, Path, description = "a passkey")), responses(
     (status = 200, body = api::Passkey),
     (status = 400, body = api::ErrorBody, description = "invalid_request: the name is empty or too long"),
@@ -201,7 +201,7 @@ pub(crate) async fn rename_passkey(
     Ok(Json(passkey_dto(&passkey)))
 }
 
-#[utoipa::path(delete, path = "/v1/me/passkeys/{id}", params(("id" = String, Path, description = "a passkey")), responses(
+#[utoipa::path(delete, tag = "Two-factor and passkeys", summary = "Remove a passkey", path = "/v1/me/passkeys/{id}", params(("id" = String, Path, description = "a passkey")), responses(
     (status = 204, description = "removed; removing the last second factor turns two-factor authentication off and drops the recovery codes"),
     (status = 403, body = api::ErrorBody, description = "fresh_check_required"),
     (status = 404, body = api::ErrorBody, description = "passkey_not_found"),
@@ -218,7 +218,7 @@ pub(crate) async fn remove_passkey(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[utoipa::path(post, path = "/v1/me/passkeys/verify/begin", responses(
+#[utoipa::path(post, tag = "Two-factor and passkeys", summary = "Begin confirming your identity with a passkey", path = "/v1/me/passkeys/verify/begin", responses(
     (status = 200, body = api::PasskeyAuthenticationBegun, description = "run `navigator.credentials.get` with `public_key`, then post the result to `verify/finish`"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: the account has no passkey"),
     (status = 501, body = api::ErrorBody, description = "passkeys_unavailable"),
@@ -232,7 +232,7 @@ pub(crate) async fn begin_verify(
     )))
 }
 
-#[utoipa::path(post, path = "/v1/me/passkeys/verify/finish", request_body = api::PasskeyAssertionRequest, responses(
+#[utoipa::path(post, tag = "Two-factor and passkeys", summary = "Finish confirming your identity with a passkey", path = "/v1/me/passkeys/verify/finish", request_body = api::PasskeyAssertionRequest, responses(
     (status = 200, body = api::FreshCheck, description = "sensitive actions stay open on this credential until `fresh_until`"),
     (status = 401, body = api::ErrorBody, description = "a refusal code: passkey_ceremony_expired, passkey_not_registered, passkey_user_handle_mismatch, passkey_signature_invalid, passkey_counter_regressed, ... or passkey_invalid for malformed data"),
     (status = 429, body = api::ErrorBody, description = "too_many_attempts; Retry-After says how many seconds to wait"),
@@ -256,7 +256,7 @@ pub(crate) async fn finish_verify(
     Ok(Json(api::FreshCheck { fresh_until: until }))
 }
 
-#[utoipa::path(post, path = "/v1/session/passkey/begin", request_body = api::BeginPasskeySignInRequest, responses(
+#[utoipa::path(post, tag = "Sign-in", summary = "Begin signing in with a passkey", path = "/v1/session/passkey/begin", request_body = api::BeginPasskeySignInRequest, responses(
     (status = 200, body = api::PasskeyAuthenticationBegun, description = "run `navigator.credentials.get` with `public_key`, then post the result to `/v1/session/passkey/finish`"),
     (status = 403, body = api::ErrorBody, description = "origin_not_allowed"),
     (status = 429, body = api::ErrorBody, description = "too_many_attempts"),
@@ -271,7 +271,7 @@ pub(crate) async fn begin_sign_in(
     Ok(Json(authentication_dto(begun)))
 }
 
-#[utoipa::path(post, path = "/v1/session/passkey/finish", request_body = api::PasskeyAssertionRequest, responses(
+#[utoipa::path(post, tag = "Sign-in", summary = "Finish signing in with a passkey", path = "/v1/session/passkey/finish", request_body = api::PasskeyAssertionRequest, responses(
     (status = 200, body = api::SessionInfo, description = "sets the HttpOnly session cookie; the passkey stood for the password and the second factor"),
     (status = 401, body = api::ErrorBody, description = "a refusal code: passkey_ceremony_expired, passkey_not_registered, passkey_user_handle_mismatch, passkey_signature_invalid, passkey_counter_regressed, ... or passkey_invalid for malformed data"),
     (status = 403, body = api::ErrorBody, description = "the account cannot sign in: email_not_verified, approval_pending or account_disabled; or origin_not_allowed"),

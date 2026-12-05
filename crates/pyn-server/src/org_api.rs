@@ -22,7 +22,7 @@ pub(crate) fn org_info(org: AccountRecord, role: Option<OrgRole>) -> api::OrgInf
     }
 }
 
-#[utoipa::path(post, path = "/v1/orgs", request_body = api::CreateOrgRequest, responses(
+#[utoipa::path(post, tag = "Organizations", summary = "Create an organization", path = "/v1/orgs", request_body = api::CreateOrgRequest, responses(
     (status = 201, body = api::OrgInfo, description = "the caller becomes its first owner"),
     (status = 400, body = api::ErrorBody, description = "invalid_request (bad name) or reserved_name"),
     (status = 403, body = api::ErrorBody, description = "server_admin_required when the server limits creation to administrators, or a token without manage_roles or limited to repositories"),
@@ -40,7 +40,7 @@ pub(crate) async fn create_org(
     ))
 }
 
-#[utoipa::path(get, path = "/v1/orgs",
+#[utoipa::path(get, tag = "Organizations", summary = "List your organizations", path = "/v1/orgs",
     responses((status = 200, body = Vec<api::OrgInfo>, description = "the organizations the caller belongs to, ordered by name"),
               (status = 401, body = api::ErrorBody),
               (status = 403, body = api::ErrorBody, description = "a token that is not full-scope")))]
@@ -56,7 +56,7 @@ pub(crate) async fn list_orgs(
     ))
 }
 
-#[utoipa::path(get, path = "/v1/me/orgs",
+#[utoipa::path(get, tag = "Organizations", summary = "List the organizations you belong to", path = "/v1/me/orgs",
     responses((status = 200, body = Vec<api::OrgInfo>, description = "the organizations the caller belongs to, each with the caller's role, ordered by name"),
               (status = 401, body = api::ErrorBody),
               (status = 403, body = api::ErrorBody, description = "a token that is not full-scope")))]
@@ -67,7 +67,7 @@ pub(crate) async fn my_orgs(
     list_orgs(state, caller).await
 }
 
-#[utoipa::path(get, path = "/v1/orgs/{org}",
+#[utoipa::path(get, tag = "Organizations", summary = "Get an organization", path = "/v1/orgs/{org}",
     params(("org" = String, Path, description = "the organization's name")),
     responses((status = 200, body = api::OrgInfo, description = "any signed-in account can look an organization up; role is the caller's and is absent for a token that is not full-scope"),
               (status = 404, body = api::ErrorBody, description = "org_not_found (also for a user name)")))]
@@ -82,7 +82,7 @@ pub(crate) async fn get_org(
     Ok(Json(org_info(org, role)))
 }
 
-#[utoipa::path(delete, path = "/v1/orgs/{org}",
+#[utoipa::path(delete, tag = "Organizations", summary = "Delete an organization that has no repositories", path = "/v1/orgs/{org}",
     params(("org" = String, Path, description = "the organization's name")),
     responses((status = 204, description = "its audit log is kept"),
               (status = 403, body = api::ErrorBody, description = "not_org_owner"),
@@ -103,7 +103,7 @@ pub(crate) struct OrgAuditParams {
     limit: Option<usize>,
 }
 
-#[utoipa::path(get, path = "/v1/orgs/{org}/audit",
+#[utoipa::path(get, tag = "Organizations", summary = "List an organization's audit log", path = "/v1/orgs/{org}/audit",
     params(("org" = String, Path, description = "the organization's name"),
            ("before" = Option<i64>, Query, description = "events older than this id"),
            ("limit" = Option<usize>, Query, description = "page size, default 50, max 500")),
@@ -140,7 +140,7 @@ pub(crate) async fn org_audit(
     }))
 }
 
-#[utoipa::path(get, path = "/v1/orgs/{org}/members", operation_id = "org_list_members",
+#[utoipa::path(get, tag = "Organizations", summary = "List organization members", path = "/v1/orgs/{org}/members", operation_id = "org_list_members",
     params(("org" = String, Path, description = "the organization's name"),
            ("after" = Option<String>, Query, description = "return members after this user name"),
            ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
@@ -178,7 +178,7 @@ fn member_info((user, role): (UserId, OrgRole)) -> api::OrgMember {
     }
 }
 
-#[utoipa::path(post, path = "/v1/orgs/{org}/members",
+#[utoipa::path(post, tag = "Organizations", summary = "Add or invite an organization member", path = "/v1/orgs/{org}/members",
     params(("org" = String, Path, description = "the organization's name")),
     request_body = api::AddOrgMemberRequest,
     responses((status = 202, body = api::OrgInvitation, description = "invited: the user becomes a member when they accept"),
@@ -219,7 +219,7 @@ fn invitation_info(i: OrgInvitation) -> api::OrgInvitation {
     }
 }
 
-#[utoipa::path(get, path = "/v1/orgs/{org}/invitations",
+#[utoipa::path(get, tag = "Organizations", summary = "List an organization's invitations", path = "/v1/orgs/{org}/invitations",
     params(("org" = String, Path, description = "the organization's name")),
     responses((status = 200, body = Vec<api::OrgInvitation>, description = "pending invitations ordered by user name; expired ones are gone"),
               (status = 403, body = api::ErrorBody, description = "not_org_owner, or a token without the organization grant"),
@@ -233,7 +233,7 @@ pub(crate) async fn list_invitations(
     Ok(Json(found.into_iter().map(invitation_info).collect()))
 }
 
-#[utoipa::path(delete, path = "/v1/orgs/{org}/invitations/{user}",
+#[utoipa::path(delete, tag = "Organizations", summary = "Cancel an organization invitation", path = "/v1/orgs/{org}/invitations/{user}",
     params(("org" = String, Path, description = "the organization's name"),
            ("user" = String, Path, description = "the invited user's name")),
     responses((status = 204, description = "the invitation is withdrawn"),
@@ -250,7 +250,7 @@ pub(crate) async fn cancel_invitation(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[utoipa::path(get, path = "/v1/me/invitations",
+#[utoipa::path(get, tag = "Organizations", summary = "List organization invitations sent to you", path = "/v1/me/invitations",
     responses((status = 200, body = Vec<api::OrgInvitation>, description = "the caller's pending organization invitations, ordered by organization name"),
               (status = 401, body = api::ErrorBody),
               (status = 403, body = api::ErrorBody, description = "a token that is not full-scope")))]
@@ -262,7 +262,7 @@ pub(crate) async fn my_invitations(
     Ok(Json(found.into_iter().map(invitation_info).collect()))
 }
 
-#[utoipa::path(post, path = "/v1/me/invitations/{org}/accept",
+#[utoipa::path(post, tag = "Organizations", summary = "Accept an organization invitation", path = "/v1/me/invitations/{org}/accept",
     params(("org" = String, Path, description = "the inviting organization's name")),
     responses((status = 200, body = api::OrgInfo, description = "the caller is now a member, with the offered role"),
               (status = 403, body = api::ErrorBody, description = "a token without manage_roles or limited to repositories"),
@@ -280,7 +280,7 @@ pub(crate) async fn accept_invitation(
     Ok(Json(org_info(org, Some(role))))
 }
 
-#[utoipa::path(post, path = "/v1/me/invitations/{org}/decline",
+#[utoipa::path(post, tag = "Organizations", summary = "Decline an organization invitation", path = "/v1/me/invitations/{org}/decline",
     params(("org" = String, Path, description = "the inviting organization's name")),
     responses((status = 204, description = "the invitation is gone"),
               (status = 403, body = api::ErrorBody, description = "a token without manage_roles or limited to repositories"),
@@ -302,7 +302,7 @@ fn parse_role(role: &str) -> Result<OrgRole, pyn_core::PynError> {
     })
 }
 
-#[utoipa::path(patch, path = "/v1/orgs/{org}/members/{user}",
+#[utoipa::path(patch, tag = "Organizations", summary = "Change an organization member's role", path = "/v1/orgs/{org}/members/{user}",
     params(("org" = String, Path, description = "the organization's name"),
            ("user" = String, Path, description = "the member's user name")),
     request_body = api::SetOrgRoleRequest,
@@ -325,7 +325,7 @@ pub(crate) async fn set_member_role(
     Ok(Json(member_info((user, role))))
 }
 
-#[utoipa::path(delete, path = "/v1/orgs/{org}/members/{user}",
+#[utoipa::path(delete, tag = "Organizations", summary = "Remove an organization member", path = "/v1/orgs/{org}/members/{user}",
     params(("org" = String, Path, description = "the organization's name"),
            ("user" = String, Path, description = "the member's user name")),
     responses((status = 204, description = "also deletes their direct roles on the organization's repositories; a member may remove themselves"),

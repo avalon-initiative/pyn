@@ -50,7 +50,7 @@ fn identity_info(i: ExternalIdentity) -> api::ExternalIdentityInfo {
     }
 }
 
-#[utoipa::path(get, path = "/v1/sign-in-options", responses((status = 200, body = api::SignInOptions)))]
+#[utoipa::path(get, tag = "Sign-in", summary = "List the available ways to sign in", path = "/v1/sign-in-options", responses((status = 200, body = api::SignInOptions)))]
 pub(crate) async fn sign_in_options(State(s): State<AppState>) -> Json<api::SignInOptions> {
     Json(api::SignInOptions {
         password: s.access.password_sign_in_enabled(),
@@ -76,7 +76,7 @@ fn started(begin: OidcBegin, secure: bool, body: Response) -> Response {
     res
 }
 
-#[utoipa::path(get, path = "/v1/oidc/authorize",
+#[utoipa::path(get, tag = "Sign-in", summary = "Redirect to the external identity provider to sign in", path = "/v1/oidc/authorize",
     params(("return_to" = Option<String>, Query, description = "a path in the web app to open after signing in, such as /repos")),
     responses(
         (status = 302, description = "to the provider; sets a short-lived cookie that ties the sign-in to this browser"),
@@ -106,7 +106,7 @@ pub(crate) async fn authorize(
     Ok(started(begin, secure, redirect(&to)))
 }
 
-#[utoipa::path(post, path = "/v1/oidc/link",
+#[utoipa::path(post, tag = "Account", summary = "Begin linking an external identity to your account", path = "/v1/oidc/link",
     params(("return_to" = Option<String>, Query, description = "a path in the web app to open after linking")),
     responses(
         (status = 200, body = api::OidcLink, description = "send the browser to `url`; the provider identity it signs in as is linked to the caller's account"),
@@ -147,7 +147,7 @@ pub(crate) struct CallbackQuery {
     error: Option<String>,
 }
 
-#[utoipa::path(get, path = "/v1/oidc/callback",
+#[utoipa::path(get, tag = "Sign-in", summary = "Complete an external sign-in", path = "/v1/oidc/callback",
     params(
         ("code" = Option<String>, Query, description = "the authorization code"),
         ("state" = Option<String>, Query, description = "the state sent with the authorization request"),
@@ -213,7 +213,7 @@ pub(crate) async fn callback(
     res
 }
 
-#[utoipa::path(get, path = "/v1/me/identities", responses(
+#[utoipa::path(get, tag = "Account", summary = "List your linked external identities", path = "/v1/me/identities", responses(
     (status = 200, body = Vec<api::ExternalIdentityInfo>, description = "the provider identities linked to the caller's account, oldest first"),
     (status = 401, body = api::ErrorBody),
 ))]
@@ -225,7 +225,7 @@ pub(crate) async fn list_identities(
     Ok(Json(identities.into_iter().map(identity_info).collect()))
 }
 
-#[utoipa::path(delete, path = "/v1/me/identities/{id}",
+#[utoipa::path(delete, tag = "Account", summary = "Unlink an external identity", path = "/v1/me/identities/{id}",
     params(("id" = String, Path, description = "the link's id")),
     responses(
     (status = 403, body = api::ErrorBody, description = "fresh_check_required: the account has a second factor"),

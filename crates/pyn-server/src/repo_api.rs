@@ -226,7 +226,7 @@ pub(crate) struct ListReposQuery {
     limit: Option<usize>,
 }
 
-#[utoipa::path(get, path = "/v1/repos",
+#[utoipa::path(get, tag = "Repositories", summary = "List repositories you can access", path = "/v1/repos",
     params(("owner" = Option<String>, Query, description = "only this owner's repositories"),
            ("after" = Option<String>, Query, description = "return repositories after this `owner/name`"),
            ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
@@ -258,8 +258,10 @@ pub(crate) struct ExploreQuery {
     limit: Option<usize>,
 }
 
+/// Explore public repositories
+///
 /// Works without credentials; private repositories never appear.
-#[utoipa::path(get, path = "/v1/explore/repos",
+#[utoipa::path(get, tag = "Repositories", path = "/v1/explore/repos",
     params(("after" = Option<String>, Query, description = "return repositories after this `owner/name`"),
            ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
     responses((status = 200, body = api::RepoPage, description = "public repositories; `role` is the caller's, if they have one (a scoped token has none outside its repositories)"),
@@ -286,7 +288,7 @@ pub(crate) struct PageQuery {
     pub(crate) limit: Option<usize>,
 }
 
-#[utoipa::path(get, path = "/v1/me/locks",
+#[utoipa::path(get, tag = "Locks", summary = "List the locks you hold", path = "/v1/me/locks",
     params(("after" = Option<String>, Query, description = "return locks after this `owner/name/path`"),
            ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
     responses((status = 200, body = api::MyLockPage, description = "live locks in repositories the caller can read (a scoped token: only its repositories), ordered by repository then path"),
@@ -314,7 +316,7 @@ pub(crate) async fn my_locks(
     Ok(Json(api::MyLockPage { locks, next_after }))
 }
 
-#[utoipa::path(get, path = "/v1/me/locks/summary",
+#[utoipa::path(get, tag = "Locks", summary = "Count the locks you hold", path = "/v1/me/locks/summary",
     responses((status = 200, body = api::MyLockSummary, description = "how many locks `GET /v1/me/locks` lists in all, and how many of those leases end within the hour"),
               (status = 401, body = api::ErrorBody)))]
 pub(crate) async fn my_lock_summary(
@@ -331,7 +333,7 @@ pub(crate) async fn my_lock_summary(
     }))
 }
 
-#[utoipa::path(post, path = "/v1/repos", request_body = api::CreateRepoRequest, responses(
+#[utoipa::path(post, tag = "Repositories", summary = "Create a repository", path = "/v1/repos", request_body = api::CreateRepoRequest, responses(
     (status = 201, body = api::RepoInfo, description = "the caller becomes its admin"),
     (status = 400, body = api::ErrorBody, description = "invalid_repo_name or invalid_request (a lease or lock limit out of range, a description or link that does not validate)"),
     (status = 403, body = api::ErrorBody, description = "not_namespace_owner; in an organization not_org_member or repo_create_forbidden (the policy refuses that visibility); or a token without manage_roles or limited to repositories"),
@@ -386,8 +388,10 @@ pub(crate) async fn create_repo(
     ))
 }
 
+/// Get a repository
+///
 /// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}", params(RepoAddress), responses(
+#[utoipa::path(get, tag = "Repositories", path = "/v1/repos/{owner}/{name}", params(RepoAddress), responses(
     (status = 200, body = api::RepoInfo),
     (status = 404, body = api::ErrorBody, description = "repo_not_found"),
 ))]
@@ -404,7 +408,7 @@ pub(crate) async fn get_repo(
     Ok(Json(repo_info(&s, open.record, role, viewer).await?))
 }
 
-#[utoipa::path(patch, path = "/v1/repos/{owner}/{name}", params(RepoAddress), request_body = api::UpdateRepoRequest, responses(
+#[utoipa::path(patch, tag = "Repositories", summary = "Update a repository's name, visibility or settings", path = "/v1/repos/{owner}/{name}", params(RepoAddress), request_body = api::UpdateRepoRequest, responses(
     (status = 200, body = api::RepoInfo),
     (status = 400, body = api::ErrorBody, description = "invalid_request, including a lock limit change while the policy file sets one and a description or link that does not validate"),
     (status = 403, body = api::ErrorBody, description = "only the owner, with admin rights in the repository"),
@@ -446,7 +450,7 @@ pub(crate) async fn update_repo(
     Ok(Json(repo_info(&s, record, role, Some(&who.user)).await?))
 }
 
-#[utoipa::path(put, path = "/v1/repos/{owner}/{name}/icon", params(RepoAddress),
+#[utoipa::path(put, tag = "Repositories", summary = "Upload a repository's icon", path = "/v1/repos/{owner}/{name}/icon", params(RepoAddress),
     request_body(content = inline(FileContent), content_type = "image/png", description = "the image bytes (png, jpeg or webp, at most 1 MiB); the type is judged from the bytes, not the `Content-Type` header"),
     responses((status = 200, body = api::RepoInfo, description = "the repository with the new `icon_url`"),
               (status = 400, body = api::ErrorBody, description = "invalid_request: an empty body"),
@@ -471,7 +475,7 @@ pub(crate) async fn put_icon(
     edited_info(&s, record, &who.user).await
 }
 
-#[utoipa::path(delete, path = "/v1/repos/{owner}/{name}/icon", params(RepoAddress),
+#[utoipa::path(delete, tag = "Repositories", summary = "Remove a repository's icon", path = "/v1/repos/{owner}/{name}/icon", params(RepoAddress),
     responses((status = 200, body = api::RepoInfo, description = "the repository without an icon; removing none is not an error"),
               (status = 403, body = api::ErrorBody, description = "only the owner, with admin rights in the repository"),
               (status = 404, body = api::ErrorBody, description = "repo_not_found"),
@@ -489,7 +493,7 @@ pub(crate) async fn delete_icon(
     edited_info(&s, record, &who.user).await
 }
 
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/icon",
+#[utoipa::path(get, tag = "Repositories", summary = "Get a repository's icon", path = "/v1/repos/{owner}/{name}/icon",
     params(RepoAddress,
            ("v" = Option<String>, Query, description = "the version from `icon_url`; it only keeps caches of different images apart, and every response must be revalidated")),
     responses((status = 200, content_type = "image/png", body = inline(FileContent), description = "the image, as `image/png`, `image/jpeg` or `image/webp` according to its bytes; readable by whoever can read the repository, with an `ETag` and `Cache-Control`"),
@@ -514,7 +518,7 @@ async fn edited_info(
     Ok(Json(repo_info(s, record, role, Some(user)).await?))
 }
 
-#[utoipa::path(delete, path = "/v1/repos/{owner}/{name}", params(RepoAddress), responses(
+#[utoipa::path(delete, tag = "Repositories", summary = "Delete a repository", path = "/v1/repos/{owner}/{name}", params(RepoAddress), responses(
     (status = 204, description = "removes the repository's files, history, locks and access; its audit log is kept"),
     (status = 403, body = api::ErrorBody, description = "only the owner, with admin rights in the repository"),
     (status = 404, body = api::ErrorBody, description = "repo_not_found"),
@@ -531,7 +535,7 @@ pub(crate) async fn delete_repo(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[utoipa::path(post, path = "/v1/repos/{owner}/{name}/forks", params(RepoAddress), request_body = api::ForkRepoRequest, responses(
+#[utoipa::path(post, tag = "Repositories", summary = "Fork a repository", path = "/v1/repos/{owner}/{name}/forks", params(RepoAddress), request_body = api::ForkRepoRequest, responses(
     (status = 201, body = api::RepoInfo, description = "the fork, with the source's visibility, history (only the default branch's unless default_branch_only is false) and policy and no locks; the caller becomes its admin"),
     (status = 400, body = api::ErrorBody, description = "invalid_repo_name"),
     (status = 403, body = api::ErrorBody, description = "fork_forbidden: a private source that does not allow forks; not_namespace_owner, not_org_member or repo_create_forbidden for the target owner; or a token without manage_roles or limited to repositories"),
@@ -565,7 +569,7 @@ pub(crate) async fn fork_repo(
     ))
 }
 
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/forks",
+#[utoipa::path(get, tag = "Repositories", summary = "List a repository's forks", path = "/v1/repos/{owner}/{name}/forks",
     params(RepoAddress,
            ("after" = Option<String>, Query, description = "return forks after this `owner/name`"),
            ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
@@ -604,7 +608,7 @@ fn star_dto(s: pyn_core::StarState) -> api::StarState {
     }
 }
 
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/star", params(RepoAddress), responses(
+#[utoipa::path(get, tag = "Repositories", summary = "Get a repository's star state", path = "/v1/repos/{owner}/{name}/star", params(RepoAddress), responses(
     (status = 200, body = api::StarState, description = "whether the caller starred the repository, and how many accounts did"),
     (status = 404, body = api::ErrorBody, description = "repo_not_found: no such repository, or one the caller cannot read"),
 ))]
@@ -618,7 +622,7 @@ pub(crate) async fn get_star(
     Ok(Json(star_dto(state)))
 }
 
-#[utoipa::path(put, path = "/v1/repos/{owner}/{name}/star", params(RepoAddress), responses(
+#[utoipa::path(put, tag = "Repositories", summary = "Star a repository", path = "/v1/repos/{owner}/{name}/star", params(RepoAddress), responses(
     (status = 200, body = api::StarState, description = "starred; starring again changes nothing"),
     (status = 404, body = api::ErrorBody, description = "repo_not_found: no such repository, or one the caller cannot read"),
     (status = 429, body = api::ErrorBody, description = "too_many_attempts: too many stars and unstars in an hour"),
@@ -632,7 +636,7 @@ pub(crate) async fn put_star(
     Ok(Json(star_dto(state)))
 }
 
-#[utoipa::path(delete, path = "/v1/repos/{owner}/{name}/star", params(RepoAddress), responses(
+#[utoipa::path(delete, tag = "Repositories", summary = "Unstar a repository", path = "/v1/repos/{owner}/{name}/star", params(RepoAddress), responses(
     (status = 200, body = api::StarState, description = "unstarred; removing a star that is not there changes nothing"),
     (status = 404, body = api::ErrorBody, description = "repo_not_found: no such repository, or one the caller cannot read"),
     (status = 429, body = api::ErrorBody, description = "too_many_attempts: too many stars and unstars in an hour"),
@@ -653,7 +657,7 @@ fn watch_dto(s: pyn_core::WatchState) -> api::WatchState {
     }
 }
 
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/watch", params(RepoAddress), responses(
+#[utoipa::path(get, tag = "Repositories", summary = "Get your watch setting for a repository", path = "/v1/repos/{owner}/{name}/watch", params(RepoAddress), responses(
     (status = 200, body = api::WatchState, description = "the caller's watch level (null when they chose none) and how many accounts watch the repository"),
     (status = 404, body = api::ErrorBody, description = "repo_not_found: no such repository, or one the caller cannot read"),
 ))]
@@ -667,7 +671,7 @@ pub(crate) async fn get_watch(
     Ok(Json(watch_dto(state)))
 }
 
-#[utoipa::path(put, path = "/v1/repos/{owner}/{name}/watch", params(RepoAddress), request_body = api::SetWatchRequest, responses(
+#[utoipa::path(put, tag = "Repositories", summary = "Watch a repository", path = "/v1/repos/{owner}/{name}/watch", params(RepoAddress), request_body = api::SetWatchRequest, responses(
     (status = 200, body = api::WatchState, description = "the level is set, replacing an earlier one; setting the same level again changes nothing"),
     (status = 404, body = api::ErrorBody, description = "repo_not_found: no such repository, or one the caller cannot read"),
     (status = 429, body = api::ErrorBody, description = "too_many_attempts: too many watch changes in an hour"),
@@ -683,7 +687,7 @@ pub(crate) async fn put_watch(
     Ok(Json(watch_dto(state)))
 }
 
-#[utoipa::path(delete, path = "/v1/repos/{owner}/{name}/watch", params(RepoAddress), responses(
+#[utoipa::path(delete, tag = "Repositories", summary = "Stop watching a repository", path = "/v1/repos/{owner}/{name}/watch", params(RepoAddress), responses(
     (status = 200, body = api::WatchState, description = "the caller's level is removed (they watch nothing, the default); removing a level that is not there changes nothing"),
     (status = 404, body = api::ErrorBody, description = "repo_not_found: no such repository, or one the caller cannot read"),
     (status = 429, body = api::ErrorBody, description = "too_many_attempts: too many watch changes in an hour"),
@@ -703,7 +707,7 @@ pub(crate) struct NewestFirstQuery {
     pub(crate) limit: Option<usize>,
 }
 
-#[utoipa::path(get, path = "/v1/me/watching",
+#[utoipa::path(get, tag = "Repositories", summary = "List the repositories you watch", path = "/v1/me/watching",
     params(("before" = Option<String>, Query, description = "the previous page's `next_before`; omit for the first page"),
            ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
     responses((status = 200, body = api::WatchedRepoPage, description = "the repositories the caller watches (an ignored one included) that they can still read, most recently changed first; one they lost access to is left out until access returns"),
@@ -735,7 +739,7 @@ pub(crate) async fn list_watching(
     Ok(Json(api::WatchedRepoPage { repos, next_before }))
 }
 
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/me", params(RepoAddress), responses(
+#[utoipa::path(get, tag = "Repository access", summary = "Get your permissions in a repository", path = "/v1/repos/{owner}/{name}/me", params(RepoAddress), responses(
     (status = 200, body = api::Me),
     (status = 404, body = api::ErrorBody, description = "repo_not_found"),
 ))]
@@ -763,7 +767,7 @@ fn parse_permissions(
     names.iter().map(|n| Permission::from_str(n)).collect()
 }
 
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/roles", params(RepoAddress),
+#[utoipa::path(get, tag = "Repository access", summary = "List the permissions of each role", path = "/v1/repos/{owner}/{name}/roles", params(RepoAddress),
     responses((status = 200, body = Vec<api::RoleGrant>),
               (status = 403, body = api::ErrorBody, description = "not_repo_member: the caller holds no role in the repository"),
               (status = 404, body = api::ErrorBody, description = "repo_not_found")))]
@@ -789,7 +793,7 @@ pub(crate) async fn list_roles(
     Ok(Json(grants))
 }
 
-#[utoipa::path(put, path = "/v1/repos/{owner}/{name}/roles/{role}",
+#[utoipa::path(put, tag = "Repository access", summary = "Set the permissions of a role", path = "/v1/repos/{owner}/{name}/roles/{role}",
     params(RepoAddress, ("role" = String, Path, description = "the role's name")), request_body = api::SetRoleRequest, responses(
     (status = 204),
     (status = 403, body = api::ErrorBody, description = "needs manage_roles and, unless exempt from the rank check, every permission the role holds or gains"),
@@ -812,7 +816,7 @@ pub(crate) async fn set_role(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/members", operation_id = "repo_list_members",
+#[utoipa::path(get, tag = "Repository access", summary = "List who has access to a repository", path = "/v1/repos/{owner}/{name}/members", operation_id = "repo_list_members",
     params(RepoAddress,
            ("after" = Option<String>, Query, description = "return members after this user name"),
            ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
@@ -851,7 +855,7 @@ pub(crate) async fn list_members(
     }))
 }
 
-#[utoipa::path(put, path = "/v1/repos/{owner}/{name}/members/{user}",
+#[utoipa::path(put, tag = "Repository access", summary = "Set a user's role in a repository", path = "/v1/repos/{owner}/{name}/members/{user}",
     params(RepoAddress, ("user" = String, Path, description = "the member's user name")), request_body = api::SetMemberRequest, responses(
     (status = 204),
     (status = 403, body = api::ErrorBody, description = "needs manage_users and every permission the role grants"),
@@ -892,7 +896,7 @@ fn invite_info(i: InviteRecord) -> api::InviteInfo {
     }
 }
 
-#[utoipa::path(post, path = "/v1/repos/{owner}/{name}/users", params(RepoAddress), request_body = api::AddUserRequest, responses(
+#[utoipa::path(post, tag = "Repository access", summary = "Create an account with a role in a repository", path = "/v1/repos/{owner}/{name}/users", params(RepoAddress), request_body = api::AddUserRequest, responses(
     (status = 201, body = api::Registered),
     (status = 403, body = api::ErrorBody, description = "needs manage_users and a full-scope credential"),
     (status = 409, body = api::ErrorBody, description = "user_exists"),
@@ -920,7 +924,7 @@ pub(crate) async fn add_user(
     ))
 }
 
-#[utoipa::path(post, path = "/v1/repos/{owner}/{name}/invites", params(RepoAddress), request_body = api::CreateInviteRequest, responses(
+#[utoipa::path(post, tag = "Repository access", summary = "Create a repository invitation code", path = "/v1/repos/{owner}/{name}/invites", params(RepoAddress), request_body = api::CreateInviteRequest, responses(
     (status = 200, body = api::CreatedInvite),
     (status = 403, body = api::ErrorBody, description = "needs a full-scope credential, manage_users and every permission the role grants"),
     (status = 409, body = api::ErrorBody, description = "invite_limit_reached: the server caps open and used codes per account"),
@@ -950,7 +954,7 @@ pub(crate) async fn create_invite(
     }))
 }
 
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/invites", params(RepoAddress),
+#[utoipa::path(get, tag = "Repository access", summary = "List repository invitations", path = "/v1/repos/{owner}/{name}/invites", params(RepoAddress),
     responses((status = 200, body = Vec<api::InviteInfo>)))]
 pub(crate) async fn list_invites(
     State(s): State<AppState>,
@@ -964,7 +968,7 @@ pub(crate) async fn list_invites(
     Ok(Json(invites.into_iter().map(invite_info).collect()))
 }
 
-#[utoipa::path(delete, path = "/v1/repos/{owner}/{name}/invites/{id}",
+#[utoipa::path(delete, tag = "Repository access", summary = "Revoke a repository invitation", path = "/v1/repos/{owner}/{name}/invites/{id}",
     params(RepoAddress, ("id" = String, Path, description = "the invitation's id")),
     responses((status = 204), (status = 400, body = api::ErrorBody)))]
 pub(crate) async fn revoke_invite(

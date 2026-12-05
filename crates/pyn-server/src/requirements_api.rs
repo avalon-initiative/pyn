@@ -41,7 +41,7 @@ fn notice_dto(n: NoticeRecord) -> api::Notice {
     }
 }
 
-#[utoipa::path(get, path = "/v1/admin/two-factor", responses(
+#[utoipa::path(get, tag = "Administration", summary = "Get the server-wide two-factor requirement", path = "/v1/admin/two-factor", responses(
     (status = 200, body = api::TwoFactorSetting, description = "whether every account must hold a second factor"),
     (status = 403, body = api::ErrorBody, description = "server_admin_required: also for any service credential"),
 ))]
@@ -52,7 +52,7 @@ pub(crate) async fn get_server_requirement(
     Json(setting(s.access.server_two_factor()))
 }
 
-#[utoipa::path(put, path = "/v1/admin/two-factor", request_body = api::SetTwoFactorRequest, responses(
+#[utoipa::path(put, tag = "Administration", summary = "Set the server-wide two-factor requirement", path = "/v1/admin/two-factor", request_body = api::SetTwoFactorRequest, responses(
     (status = 200, body = api::TwoFactorSetting, description = "the requirement now in force; the same one again changes nothing"),
     (status = 501, body = api::ErrorBody, description = "secret_key_required: it cannot be turned on while the server has no PYN_SECRET_KEY"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: a grace period over 90 days"),
@@ -72,7 +72,7 @@ pub(crate) async fn set_server_requirement(
     Ok(Json(setting(policy)))
 }
 
-#[utoipa::path(post, path = "/v1/admin/users/{user}/two-factor/reset",
+#[utoipa::path(post, tag = "Administration", summary = "Reset a user's two-factor authentication", path = "/v1/admin/users/{user}/two-factor/reset",
     params(("user" = String, Path, description = "the account's user name")), responses(
     (status = 204, description = "every second factor and recovery code removed, the reset audited and a `two_factor_reset` notice left for the account"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: the account is an administrator, whose factors are reset on the host"),
@@ -95,7 +95,7 @@ pub(crate) async fn reset_two_factor(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[utoipa::path(get, path = "/v1/orgs/{org}/two-factor",
+#[utoipa::path(get, tag = "Organizations", summary = "Get an organization's two-factor requirement", path = "/v1/orgs/{org}/two-factor",
     params(("org" = String, Path, description = "the organization's name")), responses(
     (status = 200, body = api::TwoFactorSetting),
     (status = 403, body = api::ErrorBody, description = "not_org_owner, or a token without the organization grant"),
@@ -113,7 +113,7 @@ pub(crate) async fn get_org_requirement(
     Ok(Json(setting(policy)))
 }
 
-#[utoipa::path(put, path = "/v1/orgs/{org}/two-factor",
+#[utoipa::path(put, tag = "Organizations", summary = "Set an organization's two-factor requirement", path = "/v1/orgs/{org}/two-factor",
     params(("org" = String, Path, description = "the organization's name")),
     request_body = api::SetTwoFactorRequest, responses(
     (status = 200, body = api::TwoFactorSetting, description = "the requirement now in force; the same one again changes nothing"),
@@ -137,7 +137,7 @@ pub(crate) async fn set_org_requirement(
     Ok(Json(setting(policy)))
 }
 
-#[utoipa::path(get, path = "/v1/me/notices", responses(
+#[utoipa::path(get, tag = "Account", summary = "List your account notices", path = "/v1/me/notices", responses(
     (status = 200, body = Vec<api::Notice>, description = "the account's notices, oldest first; also answers while a second factor is required and missing"),
 ))]
 pub(crate) async fn notices(
@@ -148,7 +148,7 @@ pub(crate) async fn notices(
     Ok(Json(list.into_iter().map(notice_dto).collect()))
 }
 
-#[utoipa::path(delete, path = "/v1/me/notices/{id}",
+#[utoipa::path(delete, tag = "Account", summary = "Dismiss a notice", path = "/v1/me/notices/{id}",
     params(("id" = String, Path, description = "the notice")), responses(
     (status = 204, description = "dismissed"),
     (status = 404, body = api::ErrorBody, description = "notice_not_found"),

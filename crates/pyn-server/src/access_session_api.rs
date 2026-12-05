@@ -64,7 +64,7 @@ fn started(record: AccessSessionRecord) -> AccessSessionView {
     }
 }
 
-#[utoipa::path(post, path = "/v1/admin/users/{user}/access-sessions", operation_id = "start_access_session",
+#[utoipa::path(post, tag = "Administration", summary = "Start an access session as another user", path = "/v1/admin/users/{user}/access-sessions", operation_id = "start_access_session",
     params(("user" = String, Path, description = "the account to act as")),
     request_body = api::StartAccessSessionRequest,
     responses(
@@ -103,7 +103,7 @@ pub(crate) async fn start(
     Ok(res)
 }
 
-#[utoipa::path(delete, path = "/v1/session/access", operation_id = "leave_access_session",
+#[utoipa::path(delete, tag = "Administration", summary = "Leave the current access session", path = "/v1/session/access", operation_id = "leave_access_session",
     responses(
     (status = 204, description = "ends the access session of this browser, if it still runs, and clears its cookie; the administrator's own session is untouched. Also the way to drop a cookie answered with access_session_ended"),
     (status = 403, body = api::ErrorBody, description = "csrf_failed or origin_not_allowed"),
@@ -129,7 +129,7 @@ pub(crate) struct ListParams {
     limit: Option<usize>,
 }
 
-#[utoipa::path(get, path = "/v1/admin/access-sessions", operation_id = "list_access_sessions",
+#[utoipa::path(get, tag = "Administration", summary = "List access sessions", path = "/v1/admin/access-sessions", operation_id = "list_access_sessions",
     params(("user" = Option<String>, Query, description = "only sessions on this account"),
            ("limit" = Option<usize>, Query, description = "default 50, max 200")),
     responses((status = 200, body = Vec<api::AccessSessionInfo>, description = "newest first, with the routes each called"),
@@ -149,7 +149,7 @@ pub(crate) async fn list(
     Ok(Json(views.into_iter().map(info).collect()))
 }
 
-#[utoipa::path(post, path = "/v1/admin/access-sessions/{id}/end", operation_id = "end_access_session",
+#[utoipa::path(post, tag = "Administration", summary = "End an access session", path = "/v1/admin/access-sessions/{id}/end", operation_id = "end_access_session",
     params(("id" = String, Path, description = "the session id")),
     responses((status = 200, body = api::AccessSessionInfo, description = "stops working at once; ending a session that already stopped changes nothing. Any administrator may end any session"),
               (status = 403, body = api::ErrorBody, description = "server_admin_required"),
@@ -163,7 +163,7 @@ pub(crate) async fn end(
     Ok(Json(info(view)))
 }
 
-#[utoipa::path(get, path = "/v1/me/access-sessions", operation_id = "my_access_sessions",
+#[utoipa::path(get, tag = "Account", summary = "List administrator access sessions on your account", path = "/v1/me/access-sessions", operation_id = "my_access_sessions",
     params(("limit" = Option<usize>, Query, description = "default 50, max 200")),
     responses((status = 200, body = Vec<api::AccessSessionInfo>, description = "every administrator access session on the signed-in account, newest first: the notification that one started. It cannot be turned off or dismissed"),
               (status = 403, body = api::ErrorBody, description = "forbidden for a token that is not full scope; access_session_not_allowed for an access session")))]

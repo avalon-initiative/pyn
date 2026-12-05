@@ -13,7 +13,7 @@ use pyn_proto as api;
 use crate::client::Client;
 use crate::{ApiError, ApiResult, AppState};
 
-#[utoipa::path(get, path = "/v1/setup", responses((status = 200, body = api::SetupStatus)))]
+#[utoipa::path(get, tag = "Server", summary = "Get the first-run setup status", path = "/v1/setup", responses((status = 200, body = api::SetupStatus)))]
 pub(crate) async fn setup_status(State(s): State<AppState>) -> ApiResult<Json<api::SetupStatus>> {
     let status = s.access.setup_status().await?;
     Ok(Json(api::SetupStatus {
@@ -25,7 +25,7 @@ pub(crate) async fn setup_status(State(s): State<AppState>) -> ApiResult<Json<ap
     }))
 }
 
-#[utoipa::path(post, path = "/v1/setup", request_body = api::SetupRequest, responses(
+#[utoipa::path(post, tag = "Server", summary = "Complete first-run setup and create the first administrator", path = "/v1/setup", request_body = api::SetupRequest, responses(
     (status = 201, body = api::SetupCompleted),
     (status = 400, body = api::ErrorBody, description = "invalid_request or reserved_name"),
     (status = 403, body = api::ErrorBody, description = "invalid_setup_token"),

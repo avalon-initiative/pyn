@@ -104,8 +104,10 @@ pub(crate) struct DiffQuery {
     context: Option<usize>,
 }
 
+/// Diff two revisions
+///
 /// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/diff",
+#[utoipa::path(get, tag = "Commits and history", path = "/v1/repos/{owner}/{name}/diff",
     params(RepoAddress,
            ("base" = Option<String>, Query, description = "a branch, or a commit id or abbreviation; the default branch if omitted"),
            ("head" = String, Query, description = "a branch, or a commit id or abbreviation"),
@@ -138,8 +140,10 @@ pub(crate) struct CommitDiffQuery {
     context: Option<usize>,
 }
 
+/// Get a commit's diff
+///
 /// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/commits/{commit}/diff",
+#[utoipa::path(get, tag = "Commits and history", path = "/v1/repos/{owner}/{name}/commits/{commit}/diff",
     params(RepoAddress,
            ("commit" = String, Path, description = "commit id, or a unique abbreviation of at least 4 hex digits"),
            ("context" = Option<usize>, Query, description = "unchanged lines around each change, 0 to 100, default 3")),
@@ -187,8 +191,10 @@ fn lines_dto(l: FileLines) -> api::FileLines {
     }
 }
 
+/// Get a range of lines from a text file
+///
 /// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/lines",
+#[utoipa::path(get, tag = "Commits and history", path = "/v1/repos/{owner}/{name}/lines",
     params(RepoAddress,
            ("path" = String, Query, description = "the file"),
            ("rev" = Option<String>, Query, description = "a branch, or a commit id or abbreviation; the default branch if omitted"),

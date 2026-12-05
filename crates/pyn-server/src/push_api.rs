@@ -84,8 +84,10 @@ fn objects_of(objects: Vec<DecodedObject>) -> Result<Vec<(ObjectId, Vec<u8>)>, P
         .collect()
 }
 
+/// Push commits to a branch
+///
 /// Append client-built commits to a branch, all or none. A branch the server lacks is created by the push.
-#[utoipa::path(post, path = "/v1/repos/{owner}/{name}/push", params(RepoAddress), request_body = api::PushRequest, responses(
+#[utoipa::path(post, tag = "Data transfer", path = "/v1/repos/{owner}/{name}/push", params(RepoAddress), request_body = api::PushRequest, responses(
     (status = 200, body = api::PushResponse),
     (status = 409, body = api::ErrorBody, description = "path_collision when the write adds another spelling of a path the branch has; branch_exists when a new branch name clashes with an existing branch; not_fast_forward when the pushed history does not contain the branch's head, or its first commit is not on the branch (or a racing push won); merge_conflict when a merge commit leaves a diverged exclusive path unresolved; lock_required or lock_held for an exclusive path the pusher does not hold a live lock on, or that a merge commit or a move onto known commits takes while someone else holds it; stale_base; storage_limit_reached; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit or a review rule change landed while the write was checked (send it again)"),
     (status = 400, body = api::ErrorBody, description = "invalid_request for an invalid new branch name; push_invalid when the first commit of a new branch is not a child of a commit the repository has on a repository with history, for an id that does not match its bytes, bytes that are not a git object, a missing tree, a merge of a commit the repository does not have, or a commit already stored; object_missing for a blob that was not uploaded; invalid_path for a path no client can write (docs/concepts/enforcement.md); invalid_request for an empty push or bad base64; invalid_rules for a policy file on the default branch that does not validate"),
@@ -179,8 +181,8 @@ fn last_per_path(revisions: Vec<pyn_core::Revision>) -> Vec<api::PushedPath> {
         .collect()
 }
 
-/// The commits and trees a client lacks, oldest first, a page at a time.
-#[utoipa::path(post, path = "/v1/repos/{owner}/{name}/fetch", params(RepoAddress), request_body = api::FetchRequest, responses(
+/// The commits and trees a client lacks, oldest first, a page at a time
+#[utoipa::path(post, tag = "Data transfer", path = "/v1/repos/{owner}/{name}/fetch", params(RepoAddress), request_body = api::FetchRequest, responses(
     (status = 200, body = api::FetchResponse),
     (status = 400, body = api::ErrorBody, description = "invalid_request for a malformed id, a cursor this fetch did not give or too many haves"),
     (status = 404, body = api::ErrorBody, description = "branch_not_found for a branch the repository does not have"),
@@ -234,8 +236,10 @@ pub(crate) async fn fetch(
     }))
 }
 
+/// Download a stored object
+///
 /// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/objects/{id}",
+#[utoipa::path(get, tag = "Data transfer", path = "/v1/repos/{owner}/{name}/objects/{id}",
     params(RepoAddress, ("id" = String, Path, description = "the blob's git id")),
     responses((status = 200, content_type = "application/octet-stream", body = inline(FileContent)),
               (status = 206, content_type = "application/octet-stream", body = inline(FileContent), description = "the part named by a single-range `Range: bytes=` header"),

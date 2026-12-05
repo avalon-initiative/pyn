@@ -132,6 +132,27 @@ struct RepoAddress {
 
 #[derive(OpenApi)]
 #[openapi(
+    tags(
+        (name = "Server", description = "Health, readiness, version and first-run setup."),
+        (name = "Sign-in", description = "Registration, passwords, passkeys, web sessions and external identity providers."),
+        (name = "Account", description = "Your own account: emails, preferences, sessions, activity and deletion."),
+        (name = "Two-factor and passkeys", description = "Second factors, recovery codes and passkeys."),
+        (name = "Tokens and SSH keys", description = "Access tokens, and the SSH keys linked to your account."),
+        (name = "Users", description = "People, their profiles and avatars."),
+        (name = "Organizations", description = "Organizations, their members, invitations, settings and policies."),
+        (name = "Teams", description = "Teams within an organization."),
+        (name = "Repositories", description = "Creating, finding, forking, starring, watching and managing repositories."),
+        (name = "Repository access", description = "Who can do what in a repository: members, teams, roles and invitations."),
+        (name = "Files and policy", description = "Browsing and downloading files, and the collaboration policy that governs each path."),
+        (name = "Locks", description = "Leased exclusive locks: taking, renewing, releasing and following them."),
+        (name = "Commits and history", description = "Checking in changes, reading history, comparing revisions and verifying integrity."),
+        (name = "Branches and tags", description = "Branches, tags and merges."),
+        (name = "Pull requests", description = "Pull requests, reviews and line comments."),
+        (name = "Data transfer", description = "Pushing, fetching and uploading content, as used by the command-line client."),
+        (name = "Usage and limits", description = "Storage usage, limits and resource owners."),
+        (name = "Webhooks", description = "Outbound webhooks and their deliveries."),
+        (name = "Administration", description = "Server administration: accounts, invitations, announcements, restrictions and audit."),
+    ),
     paths(
         health,
         ready::readyz,
@@ -1259,7 +1280,7 @@ fn commit_dto(c: pyn_core::Commit, verification: api::SignatureVerification) -> 
     }
 }
 
-#[utoipa::path(get, path = "/healthz", responses((status = 200, body = String)))]
+#[utoipa::path(get, tag = "Server", summary = "Check that the server is up", path = "/healthz", responses((status = 200, body = String)))]
 async fn health(State(s): State<AppState>) -> ([(&'static str, &'static str); 1], &'static str) {
     let dev = if s.dev_auth.is_some() { "on" } else { "off" };
     ([(DEV_AUTH_HEADER, dev)], "ok")
@@ -1268,7 +1289,7 @@ async fn health(State(s): State<AppState>) -> ([(&'static str, &'static str); 1]
 /// `/healthz` response header that states whether development auth is on.
 pub const DEV_AUTH_HEADER: &str = "x-pyn-dev-auth";
 
-#[utoipa::path(get, path = "/v1/capabilities", responses((status = 200, body = api::ServerCapabilities)))]
+#[utoipa::path(get, tag = "Server", summary = "Get the server's version and supported features", path = "/v1/capabilities", responses((status = 200, body = api::ServerCapabilities)))]
 async fn capabilities(State(s): State<AppState>) -> Json<api::ServerCapabilities> {
     Json(api::ServerCapabilities {
         local_commits: true,
@@ -1294,9 +1315,11 @@ struct LockListQuery {
     limit: Option<usize>,
 }
 
+/// List a repository's locks
+///
 /// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role. A caller
 /// with no role sees only the locked paths.
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/locks",
+#[utoipa::path(get, tag = "Locks", path = "/v1/repos/{owner}/{name}/locks",
     params(RepoAddress,
            ("filter" = Option<String>, Query, description = "`mine`: only the caller's locks (none without a sign-in); `expiring`: only leases ending within the server's `lock.expiring` lead (30 minutes by default); `stale`: leases that ran out and are not yet swept, instead of live locks; every live lock if omitted"),
            ("path" = Option<String>, Query, description = "only the lock on this path: a page of at most one lock"),
@@ -1342,8 +1365,10 @@ async fn list_locks(
     Ok(Json(api::LockPage { locks, next_after }))
 }
 
+/// Count a repository's locks
+///
 /// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/locks/summary",
+#[utoipa::path(get, tag = "Locks", path = "/v1/repos/{owner}/{name}/locks/summary",
     params(RepoAddress),
     responses((status = 200, body = api::RepoLockSummary, description = "the repository's live lock count, without the list")))]
 async fn lock_summary(
@@ -1354,14 +1379,14 @@ async fn lock_summary(
     }))
 }
 
-#[utoipa::path(post, path = "/v1/repos/{owner}/{name}/checkout", params(RepoAddress), request_body = api::CheckoutRequest, responses(
+#[utoipa::path(post, tag = "Locks", path = "/v1/repos/{owner}/{name}/checkout", params(RepoAddress), request_body = api::CheckoutRequest, responses(
     (status = 200, body = api::Lock),
     (status = 409, body = api::ErrorBody, description = "lock_held, lock_limit_reached or stale_base"),
     (status = 400, body = api::ErrorBody, description = "not_exclusive (under the branch's effective policy), invalid_path, ambiguous_commit, or invalid_request for an empty or non-hex base_commit"),
     (status = 403, body = api::ErrorBody, description = "forbidden: a base_commit also needs contents read"),
     (status = 404, body = api::ErrorBody, description = "branch_not_found, or commit_not_found for an unknown base_commit"),
 ))]
-/// Lock an exclusive path for the caller.
+/// Lock an exclusive path for the caller
 async fn checkout(
     caller: RepoCaller,
     Json(req): Json<api::CheckoutRequest>,
@@ -1395,11 +1420,11 @@ async fn checkout(
     Ok(Json(lock_dto(lock)))
 }
 
-#[utoipa::path(post, path = "/v1/repos/{owner}/{name}/release", params(RepoAddress), request_body = api::ReleaseRequest, responses(
+#[utoipa::path(post, tag = "Locks", path = "/v1/repos/{owner}/{name}/release", params(RepoAddress), request_body = api::ReleaseRequest, responses(
     (status = 204),
     (status = 403, body = api::ErrorBody, description = "not_lock_holder"),
 ))]
-/// Unlock a path the caller holds.
+/// Unlock a path the caller holds
 async fn release(
     RepoCaller {
         repo,
@@ -1414,12 +1439,14 @@ async fn release(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[utoipa::path(post, path = "/v1/repos/{owner}/{name}/renew", params(RepoAddress), request_body = api::RenewRequest, responses(
+#[utoipa::path(post, tag = "Locks", path = "/v1/repos/{owner}/{name}/renew", params(RepoAddress), request_body = api::RenewRequest, responses(
     (status = 200, body = api::RenewResponse),
     (status = 403, body = api::ErrorBody, description = "not_lock_holder: a named path has no live lock of the caller; nothing is renewed"),
     (status = 409, body = api::ErrorBody, description = "lease_limit_reached: a named lock already ends at the policy's max_lease_hours; nothing is renewed"),
     (status = 400, body = api::ErrorBody, description = "invalid_path, or invalid_request for more than 10000 paths"),
 ))]
+/// Renew the locks you hold
+///
 /// Extend the leases of locks the caller holds, every one in the repository when no paths are named. Takes no new slot.
 async fn renew(
     RepoCaller {
@@ -1441,7 +1468,7 @@ async fn renew(
     }))
 }
 
-#[utoipa::path(post, path = "/v1/repos/{owner}/{name}/checkin", params(RepoAddress), request_body = api::CheckinRequest, responses(
+#[utoipa::path(post, tag = "Commits and history", summary = "Check in one file", path = "/v1/repos/{owner}/{name}/checkin", params(RepoAddress), request_body = api::CheckinRequest, responses(
     (status = 200, body = api::Revision),
     (status = 409, body = api::ErrorBody, description = "path_collision when the write adds another spelling of a path the branch has; lock_required, lock_held or stale_base; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit or a review rule change landed while the write was checked (send it again)"),
     (status = 400, body = api::ErrorBody, description = "object_missing, invalid_path (also for a path no client can write), or invalid_rules for a malformed .pyn/pyn.toml"),
@@ -1475,13 +1502,13 @@ async fn checkin(
     Ok(Json(revision))
 }
 
-#[utoipa::path(post, path = "/v1/repos/{owner}/{name}/changesets", params(RepoAddress), request_body = api::ChangesetRequest, responses(
+#[utoipa::path(post, tag = "Commits and history", path = "/v1/repos/{owner}/{name}/changesets", params(RepoAddress), request_body = api::ChangesetRequest, responses(
     (status = 200, body = api::ChangesetResponse),
     (status = 409, body = api::ErrorBody, description = "path_collision when the write adds another spelling of a path the branch has; lock_required, lock_held or stale_base; review_required when the default branch needs approvals and the caller is not a repository administrator; policy_changed when a policy commit or a review rule change landed while the write was checked (send it again); nothing was checked in"),
     (status = 400, body = api::ErrorBody, description = "object_missing, invalid_path (also for a path no client can write; removing one is allowed), or invalid_request for an empty changeset, a repeated path or .pyn/pyn.toml"),
     (status = 404, body = api::ErrorBody, description = "branch_not_found, or path_not_found for a deletion of a path the branch does not have"),
 ))]
-/// Check several paths in and remove others atomically as one commit with one message.
+/// Check several paths in and remove others atomically as one commit with one message
 async fn changeset(
     State(s): State<AppState>,
     RepoCaller {
@@ -1535,7 +1562,7 @@ async fn changeset(
     }))
 }
 
-#[utoipa::path(post, path = "/v1/repos/{owner}/{name}/restore", params(RepoAddress), request_body = api::RestoreRequest, responses(
+#[utoipa::path(post, tag = "Commits and history", summary = "Restore an earlier revision of a file", path = "/v1/repos/{owner}/{name}/restore", params(RepoAddress), request_body = api::RestoreRequest, responses(
     (status = 200, body = api::Revision),
     (status = 403, body = api::ErrorBody, description = "needs the restore permission"),
     (status = 404, body = api::ErrorBody, description = "branch_not_found"),
@@ -1591,7 +1618,7 @@ pub(crate) fn upload(
     Ok((Box::pin(reader), declared))
 }
 
-#[utoipa::path(put, path = "/v1/repos/{owner}/{name}/objects", params(RepoAddress), request_body(content = Vec<u8>, content_type = "application/octet-stream", description = "the content; its `Content-Length` is the declared length that the blob id's header covers"),
+#[utoipa::path(put, tag = "Data transfer", summary = "Upload a file object", path = "/v1/repos/{owner}/{name}/objects", params(RepoAddress), request_body(content = Vec<u8>, content_type = "application/octet-stream", description = "the content; its `Content-Length` is the declared length that the blob id's header covers"),
     responses((status = 200, body = api::PutObjectResponse, description = "the content's git blob id"),
               (status = 400, body = api::ErrorBody, description = "invalid_request without a `Content-Length`; length_mismatch when the body is not that long"),
               (status = 413, body = api::ErrorBody, description = "object_too_large: the upload exceeds the server's per-object limit"),
@@ -1617,7 +1644,7 @@ async fn put_object(
     }))
 }
 
-#[utoipa::path(put, path = "/v1/repos/{owner}/{name}/objects/chunk", params(RepoAddress), request_body(content = Vec<u8>, content_type = "application/octet-stream", description = "one chunk, at most 4 MiB"),
+#[utoipa::path(put, tag = "Data transfer", summary = "Upload a chunk of a large file", path = "/v1/repos/{owner}/{name}/objects/chunk", params(RepoAddress), request_body(content = Vec<u8>, content_type = "application/octet-stream", description = "one chunk, at most 4 MiB"),
     responses((status = 200, body = api::PutObjectResponse, description = "the chunk's key: the SHA-256 hex of its bytes"),
               (status = 400, body = api::ErrorBody, description = "invalid_request for a chunk over 4 MiB"),
               (status = 413, body = api::ErrorBody, description = "object_too_large"),
@@ -1665,7 +1692,7 @@ fn parse_object_id(text: &str) -> Result<pyn_core::ObjectId, PynError> {
         .ok_or_else(|| PynError::InvalidRequest(format!("{text:?} is not a SHA-256 hex id")))
 }
 
-#[utoipa::path(post, path = "/v1/repos/{owner}/{name}/objects/missing", params(RepoAddress), request_body = api::MissingObjectsRequest, responses(
+#[utoipa::path(post, tag = "Data transfer", summary = "Find which objects the server lacks", path = "/v1/repos/{owner}/{name}/objects/missing", params(RepoAddress), request_body = api::MissingObjectsRequest, responses(
     (status = 200, body = api::MissingObjectsResponse, description = "the requested hashes this repository cannot reference yet: not uploaded through it and not named by one of its revisions"),
     (status = 400, body = api::ErrorBody, description = "invalid_request for a malformed hash or more than 10000 hashes"),
 ))]
@@ -1690,7 +1717,7 @@ async fn missing_objects(
     }))
 }
 
-#[utoipa::path(post, path = "/v1/repos/{owner}/{name}/objects/assemble", params(RepoAddress), request_body = api::AssembleObjectRequest, responses(
+#[utoipa::path(post, tag = "Data transfer", summary = "Assemble a large file from uploaded chunks", path = "/v1/repos/{owner}/{name}/objects/assemble", params(RepoAddress), request_body = api::AssembleObjectRequest, responses(
     (status = 200, body = api::PutObjectResponse, description = "the blob id of the chunks' concatenation, ready to check in"),
     (status = 400, body = api::ErrorBody, description = "invalid_request for an empty list, a malformed hash, an oversized chunk or too many chunks; object_missing when a chunk was not uploaded"),
     (status = 413, body = api::ErrorBody, description = "object_too_large"),
@@ -1757,8 +1784,10 @@ fn authors_param(raw: &[(String, String)]) -> Vec<String> {
         .collect()
 }
 
+/// List the history of a repository or path
+///
 /// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/history",
+#[utoipa::path(get, tag = "Commits and history", path = "/v1/repos/{owner}/{name}/history",
     params(RepoAddress,
            ("branch" = Option<String>, Query, description = "the branch to read; the default branch if omitted"),
            ("ref" = Option<String>, Query, description = "a branch, tag or commit id (or unique abbreviation) to read at, tried in that order; excludes branch"),
@@ -1845,8 +1874,10 @@ struct AuthorsQuery {
     reference: Option<String>,
 }
 
+/// List the authors in the history
+///
 /// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/history/authors",
+#[utoipa::path(get, tag = "Commits and history", path = "/v1/repos/{owner}/{name}/history/authors",
     params(RepoAddress,
            ("branch" = Option<String>, Query, description = "the branch to read; the default branch if omitted"),
            ("ref" = Option<String>, Query, description = "a branch, tag or commit id (or unique abbreviation) to read at, tried in that order; excludes branch")),
@@ -1875,8 +1906,10 @@ struct VerifyQuery {
     paged: Option<bool>,
 }
 
+/// Verify the integrity of stored history
+///
 /// Needs `read`; the audit log is also checked for callers with `view_audit`. Without `path` the caller must be signed in.
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/verify",
+#[utoipa::path(get, tag = "Commits and history", path = "/v1/repos/{owner}/{name}/verify",
     params(RepoAddress,
            ("path" = Option<String>, Query, description = "check only this path; the audit log is then not checked"),
            ("cursor" = Option<String>, Query, description = "the previous step's next_cursor; omit for the first step"),
@@ -1971,8 +2004,10 @@ async fn revision_param(
     })
 }
 
+/// List commits
+///
 /// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/commits",
+#[utoipa::path(get, tag = "Commits and history", path = "/v1/repos/{owner}/{name}/commits",
     params(RepoAddress,
            ("branch" = Option<String>, Query, description = "list the commits this branch contains; the default branch if omitted"),
            ("before" = Option<String>, Query, description = "return commits older than this commit (an id or unique abbreviation)"),
@@ -2047,8 +2082,10 @@ async fn list_commits(
     }))
 }
 
+/// Get a commit
+///
 /// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/commits/{commit}",
+#[utoipa::path(get, tag = "Commits and history", path = "/v1/repos/{owner}/{name}/commits/{commit}",
     params(RepoAddress, ("commit" = String, Path, description = "commit id, or a unique abbreviation of at least 4 hex digits")),
     responses((status = 200, body = api::Commit),
               (status = 404, body = api::ErrorBody, description = "commit_not_found"),
@@ -2075,8 +2112,10 @@ struct SnapshotQuery {
     limit: Option<usize>,
 }
 
+/// List the files at a commit
+///
 /// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/snapshot",
+#[utoipa::path(get, tag = "Files and policy", path = "/v1/repos/{owner}/{name}/snapshot",
     params(RepoAddress,
            ("commit" = Option<String>, Query, description = "commit id or unique abbreviation; excludes branch"),
            ("branch" = Option<String>, Query, description = "the branch whose head is shown; the default branch if neither commit nor branch is given"),
@@ -2159,8 +2198,10 @@ pub(crate) fn mode_dto(mode: pyn_core::Mode) -> api::Mode {
     }
 }
 
+/// List files
+///
 /// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/files",
+#[utoipa::path(get, tag = "Files and policy", path = "/v1/repos/{owner}/{name}/files",
     params(RepoAddress, ("branch" = Option<String>, Query, description = "the branch to read; the default branch if omitted"),
            ("ref" = Option<String>, Query, description = "a branch, tag or commit id (or unique abbreviation) to read at, tried in that order; excludes branch"),
            ("after" = Option<String>, Query, description = "return paths after this one"),
@@ -2205,8 +2246,10 @@ async fn list_files(
     }))
 }
 
+/// List paths that differ only in case or Unicode form
+///
 /// The groups of live paths that are one file where case or Unicode form is ignored. Readable like the file list.
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/collisions",
+#[utoipa::path(get, tag = "Files and policy", path = "/v1/repos/{owner}/{name}/collisions",
     params(RepoAddress, ("branch" = Option<String>, Query, description = "the branch to read; the default branch if omitted"),
            ("ref" = Option<String>, Query, description = "a branch, tag or commit id (or unique abbreviation) to read at, tried in that order; excludes branch"),
            ("after" = Option<String>, Query, description = "return groups whose key is after this one"),
@@ -2248,8 +2291,10 @@ struct TreeQuery {
     path: Option<String>,
 }
 
+/// List one directory
+///
 /// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/tree",
+#[utoipa::path(get, tag = "Files and policy", path = "/v1/repos/{owner}/{name}/tree",
     params(RepoAddress, ("branch" = Option<String>, Query, description = "the branch to read; the default branch if omitted"),
            ("ref" = Option<String>, Query, description = "a branch, tag or commit id (or unique abbreviation) to read at, tried in that order; excludes branch"),
            ("path" = Option<String>, Query, description = "folder to list; the root if omitted or empty")),
@@ -2315,8 +2360,10 @@ struct SummaryQuery {
     reference: Option<String>,
 }
 
+/// Get a repository overview
+///
 /// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/summary",
+#[utoipa::path(get, tag = "Files and policy", path = "/v1/repos/{owner}/{name}/summary",
     params(RepoAddress, ("activity" = Option<usize>, Query, description = "recent activity entries, default 10, max 100"),
            ("branch" = Option<String>, Query, description = "the branch the file counts and time describe; the default branch if omitted"),
            ("ref" = Option<String>, Query, description = "a branch, tag or commit id (or unique abbreviation) to read at, tried in that order; excludes branch")),
@@ -2390,8 +2437,10 @@ struct ContentQuery {
     download: Option<String>,
 }
 
+/// Download a file's content
+///
 /// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/content",
+#[utoipa::path(get, tag = "Files and policy", path = "/v1/repos/{owner}/{name}/content",
     params(RepoAddress, ("path" = String, Query, description = "repo-relative path"),
            ("revision" = Option<u64>, Query, description = "revision number; the path's revision on the branch if omitted"),
            ("branch" = Option<String>, Query, description = "the branch whose revision is read when no revision is given; the default branch if omitted"),
@@ -2543,7 +2592,7 @@ mod range_tests {
     }
 }
 
-#[utoipa::path(post, path = "/v1/repos/{owner}/{name}/force-unlock", params(RepoAddress), request_body = api::ForceUnlockRequest, responses(
+#[utoipa::path(post, tag = "Locks", summary = "Force-unlock a path", path = "/v1/repos/{owner}/{name}/force-unlock", params(RepoAddress), request_body = api::ForceUnlockRequest, responses(
     (status = 200, body = api::Lock, description = "the lock that was removed"),
     (status = 403, body = api::ErrorBody, description = "needs the force_unlock permission"),
     (status = 409, body = api::ErrorBody, description = "not_locked"),
@@ -2563,7 +2612,7 @@ async fn force_unlock(
     Ok(Json(lock_dto(lock)))
 }
 
-#[utoipa::path(post, path = "/v1/repos/{owner}/{name}/policy/preview", params(RepoAddress), request_body = api::PolicyPreviewRequest, responses(
+#[utoipa::path(post, tag = "Files and policy", summary = "Preview the effect of a policy change", path = "/v1/repos/{owner}/{name}/policy/preview", params(RepoAddress), request_body = api::PolicyPreviewRequest, responses(
     (status = 200, body = api::PolicyPreview),
     (status = 400, body = api::ErrorBody, description = "invalid_rules: the proposed policy does not parse"),
     (status = 403, body = api::ErrorBody, description = "needs the edit_policy permission"),
@@ -2613,8 +2662,10 @@ fn policy_mode(mode: pyn_core::Mode) -> api::PolicyMode {
     }
 }
 
+/// Get the collaboration policy in force
+///
 /// Readable without credentials when the repository is public; otherwise 404 unless the caller has a role.
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/policy",
+#[utoipa::path(get, tag = "Files and policy", path = "/v1/repos/{owner}/{name}/policy",
     params(RepoAddress, ("path" = Option<Vec<String>>, Query, description = "a path to report the mode and deciding rule for; repeatable, at most 20")),
     responses((status = 200, body = api::ActivePolicy),
               (status = 400, body = api::ErrorBody, description = "invalid_path, or invalid_request for more than 20 paths")))]
@@ -2684,7 +2735,7 @@ struct AuditQueryParams {
     limit: Option<usize>,
 }
 
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/audit", operation_id = "repo_audit",
+#[utoipa::path(get, tag = "Repositories", summary = "List a repository's audit log", path = "/v1/repos/{owner}/{name}/audit", operation_id = "repo_audit",
     params(RepoAddress, ("path" = Option<String>, Query, description = "only events for this path"),
            ("actor" = Option<String>, Query, description = "only events by this user"),
            ("action" = Option<String>, Query, description = "checkout, release, checkin, delete, restore, force_unlock, member_added, role_changed, role_permissions_changed, team_access_set, team_access_removed, token_created, token_revoked, repo_created, repo_updated, repo_storage_cap_changed, repo_deleted, invite_created, invite_revoked, policy_changed, mode_converted or version_stranded"),

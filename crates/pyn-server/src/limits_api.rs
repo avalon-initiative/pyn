@@ -44,7 +44,7 @@ fn owner_limits_dto(l: pyn_core::OwnerLimits) -> api::OwnerLimits {
     }
 }
 
-#[utoipa::path(get, path = "/v1/admin/limits", operation_id = "list_limits",
+#[utoipa::path(get, tag = "Usage and limits", summary = "List default limits and per-owner overrides", path = "/v1/admin/limits", operation_id = "list_limits",
     responses((status = 200, body = api::LimitsListing, description = "the server default and every owner with limits of its own"),
               (status = 403, body = api::ErrorBody, description = "server_admin_required, or service_scope_required for a service credential without manage_limits")))]
 pub(crate) async fn list_limits(
@@ -64,7 +64,7 @@ pub(crate) async fn list_limits(
     }))
 }
 
-#[utoipa::path(get, path = "/v1/owners/{owner}/limits", operation_id = "owner_limits",
+#[utoipa::path(get, tag = "Usage and limits", summary = "Get an owner's limits", path = "/v1/owners/{owner}/limits", operation_id = "owner_limits",
     params(("owner" = String, Path, description = "a user or organization name")),
     responses((status = 200, body = api::OwnerLimits, description = "all limits null means unlimited"),
               (status = 403, body = api::ErrorBody, description = "not_namespace_owner (also for a name that does not exist) or not_org_owner (a member who does not own it): only the owner, an administrator or a service credential with manage_limits may look; forbidden for a repository-scoped or otherwise limited token"),
@@ -78,7 +78,7 @@ pub(crate) async fn owner_limits(
     Ok(Json(owner_limits_dto(limits)))
 }
 
-#[utoipa::path(patch, path = "/v1/admin/owners/{owner}/limits", operation_id = "set_owner_limits",
+#[utoipa::path(patch, tag = "Usage and limits", summary = "Set an owner's limits", path = "/v1/admin/owners/{owner}/limits", operation_id = "set_owner_limits",
     params(("owner" = String, Path, description = "a user or organization name")),
     request_body = api::SetLimitsRequest, responses(
     (status = 200, body = api::OwnerLimits, description = "lowering a limit below current use deletes nothing; it only stops growth"),
@@ -105,7 +105,7 @@ pub(crate) async fn set_owner_limits(
     Ok(Json(owner_limits_dto(limits)))
 }
 
-#[utoipa::path(get, path = "/v1/owners/{owner}/usage", operation_id = "owner_usage",
+#[utoipa::path(get, tag = "Usage and limits", summary = "Get an owner's usage", path = "/v1/owners/{owner}/usage", operation_id = "owner_usage",
     params(("owner" = String, Path, description = "a user or organization name")),
     responses((status = 200, body = api::OwnerUsage, description = "usage next to the limits in force, with every repository the owner has"),
               (status = 403, body = api::ErrorBody, description = "not_namespace_owner (also for a name that does not exist) or not_org_owner (a member who does not own it): only the owner, an administrator or a service credential with manage_limits may look; forbidden for a repository-scoped or otherwise limited token"),
@@ -145,7 +145,7 @@ fn repo_usage_dto(record: &pyn_core::RepoRecord, used: pyn_core::RepoUsage) -> a
     }
 }
 
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/usage", operation_id = "repo_usage", params(RepoAddress),
+#[utoipa::path(get, tag = "Usage and limits", summary = "Get a repository's storage usage", path = "/v1/repos/{owner}/{name}/usage", operation_id = "repo_usage", params(RepoAddress),
     responses((status = 200, body = api::RepoUsage, description = "readable by anyone who can read the repository")))]
 pub(crate) async fn repo_usage(
     State(s): State<AppState>,
@@ -155,7 +155,7 @@ pub(crate) async fn repo_usage(
     Ok(Json(repo_usage_dto(&open.record, used)))
 }
 
-#[utoipa::path(get, path = "/v1/repos/{owner}/{name}/usage/breakdown", operation_id = "repo_usage_breakdown", params(RepoAddress),
+#[utoipa::path(get, tag = "Usage and limits", summary = "Break down a repository's storage usage", path = "/v1/repos/{owner}/{name}/usage/breakdown", operation_id = "repo_usage_breakdown", params(RepoAddress),
     responses((status = 200, body = api::RepoUsageBreakdown, description = "distinct stored bytes by top-level folder and the largest paths"),
               (status = 403, body = api::ErrorBody, description = "forbidden: needs the manage_roles permission (repository admin)"),
               (status = 404, body = api::ErrorBody, description = "repo_not_found")))]
@@ -196,7 +196,7 @@ pub(crate) async fn repo_usage_breakdown(
     }))
 }
 
-#[utoipa::path(put, path = "/v1/repos/{owner}/{name}/storage-cap", operation_id = "set_repo_storage_cap", params(RepoAddress),
+#[utoipa::path(put, tag = "Usage and limits", summary = "Set a repository's storage cap", path = "/v1/repos/{owner}/{name}/storage-cap", operation_id = "set_repo_storage_cap", params(RepoAddress),
     request_body = api::SetRepoStorageCapRequest, responses(
     (status = 200, body = api::RepoStorageCap, description = "a cap below current use deletes nothing; writes that add stored bytes are refused with repo_storage_limit_reached until use falls under it"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: a value out of range"),

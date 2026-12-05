@@ -112,9 +112,11 @@ fn same(stored: ObjectId, frame: &Frame) -> Result<(), PynError> {
     )))
 }
 
+/// Push commits and their content in one pack
+///
 /// Like `/push`, with the blobs, chunks and large-file assemblies in the same body: they are stored as they arrive,
 /// then the commits and trees are applied as one push.
-#[utoipa::path(post, path = "/v1/repos/{owner}/{name}/push/packed", params(RepoAddress, ("branch" = Option<String>, Query, description = "the branch to push to; the default branch if omitted"),
+#[utoipa::path(post, tag = "Data transfer", path = "/v1/repos/{owner}/{name}/push/packed", params(RepoAddress, ("branch" = Option<String>, Query, description = "the branch to push to; the default branch if omitted"),
     ("revisions" = Option<api::PushRevisions>, Query, description = "`all` (the default) lists every revision made in `revisions`; `paths` lists each changed path at its last revision in `paths`, with `counts`")),
     request_body(content = Vec<u8>, content_type = "application/x-pyn-pack", description = "a pack (docs/concepts/commits.md#packed-transfer): blob, chunk, assemble, tree and commit frames"),
     responses(
@@ -286,9 +288,11 @@ async fn store_content(repo: &OpenRepo, frame: &Frame) -> Result<(), PynError> {
     same(stored, frame)
 }
 
+/// Upload objects in one pack
+///
 /// Stores the blobs, chunks and assemblies of a pack as they arrive, as `PUT .../objects` would: the part of a
 /// push that does not fit the request size a client keeps to.
-#[utoipa::path(post, path = "/v1/repos/{owner}/{name}/objects/packed", params(RepoAddress),
+#[utoipa::path(post, tag = "Data transfer", path = "/v1/repos/{owner}/{name}/objects/packed", params(RepoAddress),
     request_body(content = Vec<u8>, content_type = "application/x-pyn-pack", description = "a pack (docs/concepts/commits.md#packed-transfer) of blob, chunk and assemble frames"),
     responses(
     (status = 204, description = "every object of the pack is stored"),
@@ -469,9 +473,11 @@ impl Listing {
     }
 }
 
+/// Fetch missing history as one pack
+///
 /// The negotiation of `/fetch` answered with one pack: the branch heads (and with `files` the files of `blobs_at`), then
 /// every missing commit after its trees, then the blobs at or under 1 MiB of `blobs_at` that `blobs_since` lacks.
-#[utoipa::path(post, path = "/v1/repos/{owner}/{name}/fetch/packed", params(RepoAddress), request_body = api::PackedFetchRequest, responses(
+#[utoipa::path(post, tag = "Data transfer", path = "/v1/repos/{owner}/{name}/fetch/packed", params(RepoAddress), request_body = api::PackedFetchRequest, responses(
     (status = 200, content_type = "application/x-pyn-pack", body = inline(crate::FileContent), description = "a pack (docs/concepts/commits.md#packed-transfer): a meta frame holding a PackedFetchMeta, with `files` meta frames holding PackedFetchFiles, tree and commit frames parents first, then blob frames"),
     (status = 400, body = api::ErrorBody, description = "invalid_request for a malformed id or too many haves"),
     (status = 404, body = api::ErrorBody, description = "branch_not_found for a branch the repository does not have; commit_not_found when blobs_at names neither a wanted branch nor a commit"),

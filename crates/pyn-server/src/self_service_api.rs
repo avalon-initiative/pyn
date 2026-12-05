@@ -25,7 +25,7 @@ fn email_dto(e: AccountEmail) -> api::AccountEmail {
     }
 }
 
-#[utoipa::path(get, path = "/v1/me/emails", responses(
+#[utoipa::path(get, tag = "Account", summary = "List your email addresses", path = "/v1/me/emails", responses(
     (status = 200, body = Vec<api::AccountEmail>, description = "the caller's addresses, the primary first"),
 ))]
 pub(crate) async fn list_emails(
@@ -36,7 +36,7 @@ pub(crate) async fn list_emails(
     Ok(Json(held.into_iter().map(email_dto).collect()))
 }
 
-#[utoipa::path(post, path = "/v1/me/emails", request_body = api::AddEmailRequest, responses(
+#[utoipa::path(post, tag = "Account", summary = "Add an email address", path = "/v1/me/emails", request_body = api::AddEmailRequest, responses(
     (status = 403, body = api::ErrorBody, description = "fresh_check_required: the account has a second factor"),
     (status = 201, body = api::AccountEmail, description = "added unverified; a link was mailed"),
     (status = 400, body = api::ErrorBody, description = "not a valid address"),
@@ -62,7 +62,7 @@ pub(crate) async fn add_email(
     Ok((StatusCode::CREATED, Json(email_dto(added))))
 }
 
-#[utoipa::path(post, path = "/v1/me/emails/{address}/resend", params(("address" = String, Path, description = "an unverified address of the caller")), responses(
+#[utoipa::path(post, tag = "Account", summary = "Resend the verification of an email address", path = "/v1/me/emails/{address}/resend", params(("address" = String, Path, description = "an unverified address of the caller")), responses(
     (status = 202),
     (status = 404, body = api::ErrorBody, description = "email_not_found (not held, or already verified)"),
     (status = 429, body = api::ErrorBody, description = "too_many_attempts"),
@@ -76,7 +76,7 @@ pub(crate) async fn resend_email(
     Ok(StatusCode::ACCEPTED)
 }
 
-#[utoipa::path(put, path = "/v1/me/emails/{address}/primary", params(("address" = String, Path, description = "a verified address of the caller")), responses(
+#[utoipa::path(put, tag = "Account", summary = "Make an email address primary", path = "/v1/me/emails/{address}/primary", params(("address" = String, Path, description = "a verified address of the caller")), responses(
     (status = 403, body = api::ErrorBody, description = "fresh_check_required: the account has a second factor"),
     (status = 204),
     (status = 404, body = api::ErrorBody, description = "email_not_found"),
@@ -93,7 +93,7 @@ pub(crate) async fn set_primary_email(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[utoipa::path(delete, path = "/v1/me/emails/{address}", params(("address" = String, Path, description = "an address of the caller")), responses(
+#[utoipa::path(delete, tag = "Account", summary = "Remove an email address", path = "/v1/me/emails/{address}", params(("address" = String, Path, description = "an address of the caller")), responses(
     (status = 204),
     (status = 404, body = api::ErrorBody, description = "email_not_found"),
     (status = 409, body = api::ErrorBody, description = "email_refused: the last verified address, on a server that requires one"),
@@ -116,7 +116,7 @@ fn commit_email_dto(c: pyn_core::CommitEmail) -> api::CommitEmail {
     }
 }
 
-#[utoipa::path(get, path = "/v1/me/commit-email", responses(
+#[utoipa::path(get, tag = "Account", summary = "Get your commit email setting", path = "/v1/me/commit-email", responses(
     (status = 200, body = api::CommitEmail, description = "the email the server records on the caller's commits"),
 ))]
 pub(crate) async fn get_commit_email(
@@ -126,7 +126,7 @@ pub(crate) async fn get_commit_email(
     Ok(Json(commit_email_dto(s.access.commit_email(&who).await?)))
 }
 
-#[utoipa::path(put, path = "/v1/me/commit-email", request_body = api::SetCommitEmailRequest, responses(
+#[utoipa::path(put, tag = "Account", summary = "Set your commit email", path = "/v1/me/commit-email", request_body = api::SetCommitEmailRequest, responses(
     (status = 200, body = api::CommitEmail, description = "the setting as it now stands"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: an address with keep_private, or not a valid address"),
     (status = 404, body = api::ErrorBody, description = "email_not_found: not an address of the caller (or no primary to default to)"),
@@ -157,7 +157,7 @@ fn preferences_dto(p: Preferences) -> api::Preferences {
     }
 }
 
-#[utoipa::path(get, path = "/v1/me/preferences", responses(
+#[utoipa::path(get, tag = "Account", summary = "Get your preferences", path = "/v1/me/preferences", responses(
     (status = 200, body = api::Preferences, description = "the caller's preferences, defaults for those never set"),
 ))]
 pub(crate) async fn get_preferences(
@@ -167,7 +167,7 @@ pub(crate) async fn get_preferences(
     Ok(Json(preferences_dto(s.access.preferences(&who).await?)))
 }
 
-#[utoipa::path(patch, path = "/v1/me/preferences", request_body = api::UpdatePreferencesRequest, responses(
+#[utoipa::path(patch, tag = "Account", summary = "Update your preferences", path = "/v1/me/preferences", request_body = api::UpdatePreferencesRequest, responses(
     (status = 200, body = api::Preferences, description = "the preferences as they now stand; absent fields kept"),
     (status = 422, body = api::ErrorBody, description = "invalid_request: an unknown preference or value"),
 ))]
@@ -187,7 +187,7 @@ pub(crate) async fn update_preferences(
     )))
 }
 
-#[utoipa::path(put, path = "/v1/me/username", request_body = api::RenameRequest, responses(
+#[utoipa::path(put, tag = "Account", summary = "Change your username", path = "/v1/me/username", request_body = api::RenameRequest, responses(
     (status = 200, body = api::Renamed, description = "renamed; the old name is free for anyone, and each repository's old address redirects until a live repository takes it"),
     (status = 400, body = api::ErrorBody, description = "invalid_request or reserved_name"),
     (status = 401, body = api::ErrorBody, description = "the password is wrong"),
