@@ -138,7 +138,7 @@ classical. For PostgreSQL the version is checked when the server starts, not on 
 
 For PostgreSQL, `sslmode` values below `verify-ca` encrypt without verifying the database's certificate, and `require` is
 what a database on another machine gets when the URL names no stricter mode. The Compose files' bundled database serves
-TLS 1.3 and the server verifies its certificate and name ([database TLS](deployment/compose.md#database-tls)).
+TLS 1.3, refuses unencrypted TCP, and the server verifies its certificate and name ([database TLS](deployment/compose.md#database-tls)).
 
 **Not covered by the above:**
 

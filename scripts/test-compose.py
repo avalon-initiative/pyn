@@ -187,6 +187,8 @@ shipped = {n: load(n, base) for n in (full, "docker-compose.server.yml", os.path
 script = shipped[full]["services"]["db"]["entrypoint"][2]
 check("the database serves TLS 1.3 only", "-c ssl=on -c ssl_min_protocol_version=TLSv1.3" in script)
 check("the database certificate names the service", "DNS:db," in script)
+check("the database refuses unencrypted TCP, and a command can replace the rules",
+      "'hostnossl all all all reject'" in script and '"$1" -c hba_file=/etc/pyn-db-server/pg_hba.conf "${@:2}"' in script)
 for name, doc in shipped.items():
     db, srv = doc["services"]["db"], doc["services"]["server"]
     check(f"{name}: the database start script is the shared one", db["entrypoint"][2] == script and db["command"] == ["postgres"])

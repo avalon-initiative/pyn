@@ -185,7 +185,8 @@ before upgrading:
   `PYN_DATABASE_ALLOW_TLS12=true`. A Helm install whose database has no TLS needs
   `server.env.PYN_DATABASE_ALLOW_PLAINTEXT: "true"`.
 - **Bundled Compose database**: the new Compose files give it TLS with no manual step
-  ([database TLS](compose.md#database-tls)), and the data volume is used as it is. Replace your Compose file before
+  ([database TLS](compose.md#database-tls)), and the data volume is used as it is. The database then refuses unencrypted
+  TCP connections, so any other client of it must use TLS (or see that section to allow them). Replace your Compose file before
   starting the new server: `scripts/install.sh --reuse refresh`, or download the file for the new release, then
   `docker compose up --detach --wait` (which recreates `db` too, so `docker compose pull server` alone is not enough).
   Carry your own edits over from the copy of the old file. `scripts/check-env.sh` reports a file that was not replaced.

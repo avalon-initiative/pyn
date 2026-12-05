@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs deploy/docker-compose.yml's database and a server built from this tree with real docker, for a throwaway machine (CI):
-# upgrade of a plaintext database volume, TLS 1.3 only, certificate and name verification, key access, restart, backup and restore.
+# upgrade of a plaintext database volume, TLS 1.3 only, unencrypted TCP refused and its opt-out, certificate and name
+# verification, key access, restart, backup and restore.
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -67,6 +68,20 @@ s_client="openssl s_client -starttls postgres -connect 127.0.0.1:5432 -CAfile /r
 in_db "$s_client -tls1_3 -verify_hostname db </dev/null >/dev/null 2>&1" || fail "a verified TLS 1.3 handshake failed"
 if in_db "$s_client -tls1_2 </dev/null >/dev/null 2>&1"; then fail "TLS 1.2 was accepted"; fi
 
+step "unencrypted TCP is refused, with the right password too"
+# tcp <host> <sslmode>: a password sign-in from inside the database container
+tcp() { docker compose exec -T -e PGPASSWORD="$password" db psql "host=$1 user=pyn dbname=pyn sslmode=$2 connect_timeout=5" -At -c 'SELECT 1' </dev/null; }
+refuses_plaintext() {
+  local host out
+  for host in db 127.0.0.1; do
+    tcp "$host" require >/dev/null || fail "an encrypted connection to $host failed"
+    if out=$(tcp "$host" disable 2>&1); then fail "an unencrypted connection to $host was accepted"; fi
+    [[ $out == *"no encryption"* ]] || fail "unexpected refusal from $host: $out"
+  done
+}
+refuses_plaintext
+[ "$(sql 'SELECT count(*) FROM pg_hba_file_rules WHERE error IS NOT NULL')" = 0 ] || fail "the access rules have errors"
+
 step "keys stay in the database container"
 [ "$(in_db 'stat -c "%U %a" /etc/pyn-db-server/server.key')" = "postgres 600" ] || fail "unexpected owner or mode of the server key"
 [ "$(in_db 'stat -c "%U %a" /var/lib/pyn-db-ca/ca.key')" = "root 600" ] || fail "unexpected owner or mode of the CA key"
@@ -79,6 +94,11 @@ connects "$url" || fail "check-objects cannot reach the database"
 db_ip=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(docker compose ps -q db)")
 if connects "${url/@db:/@$db_ip:}"; then fail "a name the certificate lacks was accepted"; fi
 if connects "${url%&sslrootcert=*}"; then fail "an unknown CA was accepted"; fi
+plain_connects() {
+  docker compose run --rm --no-deps -T -e "PYN_DATABASE_URL=postgres://pyn:$password@db:5432/pyn?sslmode=disable" \
+    -e PYN_DATABASE_ALLOW_PLAINTEXT=true server check-objects </dev/null
+}
+if plain_connects; then fail "the database accepted the server without TLS"; fi
 
 step "a restart reissues the server certificate under the same CA, and the running server reconnects"
 fingerprint() { in_db "openssl x509 -in $1 -noout -fingerprint -sha256"; }
@@ -101,4 +121,25 @@ sql "UPDATE upgrade_marker SET v = 'changed'" >/dev/null
 [ "$(sql 'SELECT v FROM upgrade_marker')" = kept ] || fail "the restore did not bring the data back"
 ready || fail "the server is not ready after the restore"
 server_tls
+
+step "an operator can allow unencrypted TCP again"
+cat >"$work/optout.yml" <<'YML'
+services:
+  db:
+    command: [postgres, -c, hba_file=/var/lib/postgresql/data/pg_hba.conf]
+YML
+COMPOSE_FILE="$work/docker-compose.yml:$work/optout.yml" docker compose up --detach --wait --wait-timeout 120 db
+tcp db disable >/dev/null || fail "the opt-out did not allow an unencrypted connection"
+plain_connects || fail "the server cannot connect without TLS after the opt-out"
+
+step "PostgreSQL 15, whose access rules cannot include a file"
+docker compose stop
+export COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME-15" POSTGRES_VERSION=15
+docker compose up --detach --wait --wait-timeout 120 db
+# A first start can report healthy on its temporary server, which has no TCP
+for _ in $(seq 1 30); do tcp db require >/dev/null 2>&1 && break; sleep 1; done
+refuses_plaintext
+docker compose restart db
+docker compose up --detach --wait --wait-timeout 120 db
+refuses_plaintext
 step "OK"

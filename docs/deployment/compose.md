@@ -32,7 +32,8 @@ database cannot be decrypted without it.
 
 ### Database TLS
 
-The server and the bundled PostgreSQL talk TLS 1.3 only, with nothing to set up. At each start the database container
+The server and the bundled PostgreSQL talk TLS 1.3 only, with nothing to set up, and the database refuses unencrypted
+TCP connections. At each start the database container
 makes a certificate for the name `db` from a certificate authority of its own, and the server connects with
 `sslmode=verify-full`, which checks both the certificate and the name.
 
@@ -45,14 +46,30 @@ makes a certificate for the name `db` from a certificate authority of its own, a
   100 years and does not change, so the server keeps running through a renewal.
 - Neither volume needs a backup. If `pyn-db-ca-key` is removed, a new authority is made when `db` starts: restart `server`
   too (`docker compose restart server`), since it reads the authority once.
-- The database still accepts unencrypted connections from other clients that reach it; the file publishes no database
-  port.
+- The database refuses unencrypted TCP connections from every client. An access rules file made at each start does
+  this and then applies the data folder's own `pg_hba.conf`, so its authentication methods and your own rules still
+  hold. Nothing in the data folder is changed. Before PostgreSQL 16 that file is copied, so restart `db` after editing it.
+- The local socket inside the container (health check, `backup.sh`, `restore.sh`) is not affected. The file publishes no
+  database port.
 - The `db` service makes the certificate with `bash` and `openssl` from the `postgres` image, so an override that
   replaces the image needs both (the Alpine images lack them).
 - The certificate names `db`, `localhost` and `127.0.0.1`. A renamed service is refused.
-- To use another database, or to turn this off, set `PYN_DATABASE_URL` for `server` in a `docker-compose.override.yml`
-  ([database connection](../configuration.md#database-connection)); a value in `.env` does not replace the file's. To
-  connect without TLS, use a URL with `sslmode=disable` and add `PYN_DATABASE_ALLOW_PLAINTEXT: "true"`.
+- To use another database, set `PYN_DATABASE_URL` for `server` in a `docker-compose.override.yml`
+  ([database connection](../configuration.md#database-connection)); a value in `.env` does not replace the file's.
+
+To allow unencrypted connections to the bundled database, override `db`. The second part is needed only if the server
+itself should connect without TLS; leave it out to open the database to another client while the server stays on TLS.
+
+```yaml
+# docker-compose.override.yml
+services:
+  db:
+    command: [postgres, -c, hba_file=/var/lib/postgresql/data/pg_hba.conf]
+  server:
+    environment:
+      PYN_DATABASE_URL: postgres://pyn:${POSTGRES_PASSWORD}@db:5432/pyn?sslmode=disable
+      PYN_DATABASE_ALLOW_PLAINTEXT: "true"
+```
 
 ### Deployment shapes
 

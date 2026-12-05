@@ -5,7 +5,7 @@ services:
   db:
     image: postgres:16-bookworm@sha256:d81f7b51697014367236d07ec58b54153fc28f828b72bf247fe5c7487520bcb0
     restart: unless-stopped
-    # TLS 1.3 only. The CA is made once and kept; the server certificate is reissued at every start.
+    # TCP needs TLS 1.3. The CA is made once and kept; the server certificate is reissued at every start.
     entrypoint:
       - bash
       - -ec
@@ -23,11 +23,21 @@ services:
         printf '%s\n' basicConstraints=critical,CA:FALSE keyUsage=critical,digitalSignature extendedKeyUsage=serverAuth subjectAltName=DNS:db,DNS:localhost,IP:127.0.0.1 > server.ext
         openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 3650 -extfile server.ext -out /etc/pyn-db-server/server.crt
         rm -f ca.csr ca.ext ca.srl server.csr server.ext
+        # Refuses unencrypted TCP ahead of the data folder's own rules; include needs PostgreSQL 16.
+        {
+          printf '%s\n' 'hostnossl all all all reject' 'hostnossl replication all all reject'
+          if [ "$$PG_MAJOR" -ge 16 ]; then
+            echo "include $$PGDATA/pg_hba.conf"
+          else
+            cat "$$PGDATA/pg_hba.conf" 2>/dev/null || printf '%s\n' 'local all all trust' 'local replication all trust' 'host all all all md5'
+          fi
+        } > /etc/pyn-db-server/pg_hba.conf
         chown -R postgres:postgres /etc/pyn-db-server
         install -m 644 ca.crt /run/pyn-db-ca/ca.crt.new
         mv /run/pyn-db-ca/ca.crt.new /run/pyn-db-ca/ca.crt
         chmod 755 /run/pyn-db-ca
-        exec docker-entrypoint.sh "$$@" -c ssl=on -c ssl_min_protocol_version=TLSv1.3 -c ssl_cert_file=/etc/pyn-db-server/server.crt -c ssl_key_file=/etc/pyn-db-server/server.key
+        # hba_file precedes the command's arguments, so an override can replace it
+        exec docker-entrypoint.sh "$$1" -c hba_file=/etc/pyn-db-server/pg_hba.conf "$${@:2}" -c ssl=on -c ssl_min_protocol_version=TLSv1.3 -c ssl_cert_file=/etc/pyn-db-server/server.crt -c ssl_key_file=/etc/pyn-db-server/server.key
       - pyn-db
     command: [postgres]
     environment:

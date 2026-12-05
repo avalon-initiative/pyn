@@ -27,8 +27,8 @@ The `deny` job runs `cargo deny check` against [`deny.toml`](https://github.com/
 
 The `compose-tls` job of `ci.yml` runs on every pull request. It builds the server image from the tree and runs
 [`scripts/test-compose-tls.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/test-compose-tls.sh) against
-`deploy/docker-compose.yml`: an upgrade of a database volume written without TLS, TLS 1.3 only, certificate and name
-verification, key file access, restarts, and a backup and restore.
+`deploy/docker-compose.yml`: an upgrade of a database volume written without TLS, TLS 1.3 only, unencrypted TCP
+refused (also on PostgreSQL 15) and its opt-out, certificate and name verification, key file access, restarts, and a backup and restore.
 
 ## Restore drills
 
