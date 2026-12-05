@@ -203,7 +203,7 @@ impl AccessService {
                 .mark_fresh(&format!("token:{}", record.id), &user, until, now)
                 .await?;
         }
-        let proof = self.device_proof_for(&user, &hash);
+        let proof = self.device_proof_for(&user, &hash).await;
         Ok((record, token, proof))
     }
 
@@ -244,7 +244,7 @@ impl AccessService {
                 .mark_fresh(&format!("session:{}", record.id_hash), &user, until, now)
                 .await?;
         }
-        let proof = self.device_proof_for(&user, &hash);
+        let proof = self.device_proof_for(&user, &hash).await;
         Ok((record, cookie, proof))
     }
 

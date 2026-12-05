@@ -166,6 +166,27 @@ async fn recover_admin_creates_resets_and_audits_on_postgres() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PYN_DATABASE_URL"]
+async fn revoke_all_sessions_ends_sign_ins_on_postgres() {
+    let (store, url) = scratch().await;
+    store
+        .ensure_user(&UserId::new("alice"), Utc::now())
+        .await
+        .unwrap();
+
+    let out = pyn_server(
+        &["revoke-all-sessions", "--include-tokens"],
+        &[("PYN_DATABASE_URL", &url)],
+        None,
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).contains("ended 0 web session(s)"));
+    assert!(store.device_generation().await.unwrap().is_some());
+    let notices = store.notices_of(&UserId::new("alice")).await.unwrap();
+    assert_eq!(notices.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
 async fn rotate_secret_key_reencrypts_every_secret_on_postgres() {
     let (store, url) = scratch().await;
     let (old, new) = ("01".repeat(32), "02".repeat(32));

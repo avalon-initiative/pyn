@@ -4,25 +4,27 @@ use std::str::FromStr;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use pyn_core::two_factor::{
-    ChallengeRecord, FactorRecord, FactorRemoval, NoticeRecord, PasskeyRecord, TwoFactorPolicy,
+    ChallengeRecord, FactorRecord, FactorRemoval, NOTICE_SESSIONS_REVOKED, NoticeRecord,
+    PasskeyRecord, TwoFactorPolicy,
 };
 use pyn_core::{
     AccessMode, AccessSessionEnd, AccessSessionReach, AccessSessionReason, AccessSessionRecord,
     AccessStore, AccountDeletion, AccountDisable, AccountEmail, AccountId, AccountKind,
     AccountPurge, AccountRecord, AccountStatus, AdminRevoke, Announcement, AnnouncementEdit,
     Avatar, CommitEmailChange, CommitEmailChoice, CreationEffect, CreationRule, CreationScope,
-    CreationSubject, DeletionSchedule, EmailAdd, EmailRemove, EventDraft, ExternalCreate,
-    ExternalIdentity, GrantLevel, IdentityLink, IdentityUnlink, InvitationAccept, InvitationCreate,
-    InvitationGrant, InviteId, InviteRecord, LAST_USED_RESOLUTION, Limits, LimitsChange,
-    LimitsEvent, MemberCreation, NameReservation, NewAccount, NewAnnouncement, NewExternalAccount,
-    NewSecret, OVERFLOW_ROUTE, OidcFlow, OrgDeleteMark, OrgInvitation, OrgMemberChange, OrgProfile,
-    OrgProfileFields, OrgRole, OrgSettings, OwnerProfile, Permission, Preferences,
-    PreferencesUpdate, PrimaryChange, Profile, ProfileFields, ProfileVisibility, PynError,
-    QueuedRemoval, RateLimitStore, RateState, ReachNote, RegistrationMode, Removal, RenameOutcome,
-    RepoAccess, RepoId, RepoPolicy, Result, Role, RoleDefinitions, RoleFacts, SESSION_IDLE,
-    ServerInvitation, ServerSettings, ServiceCredentialRecord, ServiceScope, SessionRecord,
-    SignupStage, SocialFacts, SshKeyRecord, SubjectKind, TeamId, TeamRecord, TokenId, TokenRecord,
-    TokenResource, UserId, VerificationRecord, WatchLevel, WebhookSecret,
+    CreationSubject, CredentialInsert, DeletionSchedule, EmailAdd, EmailRemove, EventDraft,
+    ExternalCreate, ExternalIdentity, GrantLevel, IdentityLink, IdentityUnlink, InvitationAccept,
+    InvitationCreate, InvitationGrant, InviteId, InviteRecord, LAST_USED_RESOLUTION, Limits,
+    LimitsChange, LimitsEvent, MemberCreation, NameReservation, NewAccount, NewAnnouncement,
+    NewExternalAccount, NewSecret, OVERFLOW_ROUTE, OidcFlow, OrgDeleteMark, OrgInvitation,
+    OrgMemberChange, OrgProfile, OrgProfileFields, OrgRole, OrgSettings, OwnerProfile, Permission,
+    Preferences, PreferencesUpdate, PrimaryChange, Profile, ProfileFields, ProfileVisibility,
+    PynError, QueuedRemoval, RateLimitStore, RateState, ReachNote, RegistrationMode, Removal,
+    RenameOutcome, RepoAccess, RepoId, RepoPolicy, Result, RevokeAll, Revoked, Role,
+    RoleDefinitions, RoleFacts, SESSION_IDLE, ServerInvitation, ServerSettings,
+    ServiceCredentialRecord, ServiceScope, SessionRecord, SignupStage, SocialFacts, SshKeyRecord,
+    SubjectKind, TeamId, TeamRecord, TokenId, TokenRecord, TokenResource, UserId,
+    VerificationRecord, WatchLevel, WebhookSecret,
 };
 use pyn_core::{Notification, OutboxEvent, ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove};
 use sqlx::postgres::PgRow;
@@ -30,6 +32,91 @@ use sqlx::{AssertSqlSafe, Row};
 
 use crate::num::{column, column_i32, row_limit, stored};
 use crate::{PgMetadataStore, db};
+
+/// Whether `key` (`session:<id hash>` or `token:<id>`) is a working credential of `user`. The row lock holds off
+/// an end or a revoke until the transaction commits.
+async fn credential_live(
+    tx: &mut sqlx::PgConnection,
+    key: &str,
+    user: &UserId,
+    now: DateTime<Utc>,
+) -> Result<bool> {
+    let live = match key.split_once(':') {
+        Some(("session", id_hash)) => sqlx::query(
+            "SELECT 1 FROM sessions WHERE id_hash = $1 AND user_id = $2
+             AND expires_at > $3 AND last_used_at > $4 FOR UPDATE",
+        )
+        .bind(id_hash)
+        .bind(user.as_str())
+        .bind(now)
+        .bind(now - SESSION_IDLE),
+        Some(("token", id)) => sqlx::query(
+            "SELECT 1 FROM tokens WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
+             AND (expires_at IS NULL OR expires_at > $3) FOR UPDATE",
+        )
+        .bind(id)
+        .bind(user.as_str())
+        .bind(now),
+        _ => return Ok(false),
+    };
+    Ok(live.fetch_optional(tx).await.map_err(db)?.is_some())
+}
+
+fn insert_token(
+    token: &TokenRecord,
+) -> Result<sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>> {
+    Ok(sqlx::query(
+            "INSERT INTO tokens (id, user_id, name, secret_hash, description, owner, repo_access, grants, repos, created_at, expires_at, revoked_at, last_used_at, sign_in)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+        )
+        .bind(&token.id.0)
+        .bind(token.user.as_str())
+        .bind(&token.name)
+        .bind(&token.secret_hash)
+        .bind(&token.description)
+        .bind(token.owner.as_str())
+        .bind(token.repo_access.as_str())
+        .bind(grant_names(&token.grants))
+        .bind(token.repos.iter().map(|r| r.as_str().to_string()).collect::<Vec<_>>())
+        .bind(token.created_at)
+        .bind(token.expires_at)
+        .bind(token.revoked_at)
+        .bind(token.last_used_at)
+        .bind(token.sign_in))
+}
+
+fn insert_service_credential(
+    record: &ServiceCredentialRecord,
+) -> Result<sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>> {
+    Ok(sqlx::query(
+            "INSERT INTO service_credentials (id, name, secret_hash, scopes, created_by, created_at, revoked_at, last_used_at,
+                                          last_used_from, expires_at, allowed_sources, rate_limit_per_minute)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) ON CONFLICT (name) DO NOTHING",
+        )
+        .bind(&record.id.0)
+        .bind(&record.name)
+        .bind(&record.secret_hash)
+        .bind(
+            record
+                .scopes
+                .iter()
+                .map(|s| s.as_str().to_string())
+                .collect::<Vec<_>>(),
+        )
+        .bind(record.created_by.as_str())
+        .bind(record.created_at)
+        .bind(record.revoked_at)
+        .bind(record.last_used_at)
+        .bind(&record.last_used_from)
+        .bind(record.expires_at)
+        .bind(&record.allowed_sources)
+        .bind(
+            record
+                .rate_limit_per_minute
+                .map(|n| column_i32(n, "rate limit"))
+                .transpose()?,
+        ))
+}
 
 fn permissions(names: Vec<String>) -> Result<BTreeSet<Permission>> {
     names.iter().map(|n| Permission::from_str(n)).collect()
@@ -1974,27 +2061,10 @@ impl AccessStore for PgMetadataStore {
     }
 
     async fn create_token(&self, token: TokenRecord) -> Result<()> {
-        sqlx::query(
-            "INSERT INTO tokens (id, user_id, name, secret_hash, description, owner, repo_access, grants, repos, created_at, expires_at, revoked_at, last_used_at, sign_in)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
-        )
-        .bind(&token.id.0)
-        .bind(token.user.as_str())
-        .bind(&token.name)
-        .bind(&token.secret_hash)
-        .bind(&token.description)
-        .bind(token.owner.as_str())
-        .bind(token.repo_access.as_str())
-        .bind(grant_names(&token.grants))
-        .bind(token.repos.iter().map(|r| r.as_str().to_string()).collect::<Vec<_>>())
-        .bind(token.created_at)
-        .bind(token.expires_at)
-        .bind(token.revoked_at)
-        .bind(token.last_used_at)
-        .bind(token.sign_in)
-        .execute(&self.pool)
-        .await
-        .map_err(db)?;
+        insert_token(&token)?
+            .execute(&self.pool)
+            .await
+            .map_err(db)?;
         Ok(())
     }
 
@@ -2033,6 +2103,146 @@ impl AccessStore for PgMetadataStore {
         Ok(done.rows_affected() > 0)
     }
 
+    async fn create_token_from(
+        &self,
+        token: TokenRecord,
+        started_by: &str,
+    ) -> Result<CredentialInsert> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        if !credential_live(&mut tx, started_by, &token.user, token.created_at).await? {
+            return Ok(CredentialInsert::CreatorEnded);
+        }
+        insert_token(&token)?.execute(&mut *tx).await.map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(CredentialInsert::Created)
+    }
+
+    async fn create_service_credential_from(
+        &self,
+        record: ServiceCredentialRecord,
+        started_by: &str,
+    ) -> Result<CredentialInsert> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let (by, at) = (&record.created_by, record.created_at);
+        if !credential_live(&mut tx, started_by, by, at).await? {
+            return Ok(CredentialInsert::CreatorEnded);
+        }
+        let done = insert_service_credential(&record)?
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(if done.rows_affected() > 0 {
+            CredentialInsert::Created
+        } else {
+            CredentialInsert::NameTaken
+        })
+    }
+
+    async fn revoke_all(&self, revoke: &RevokeAll) -> Result<Revoked> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let now = revoke.now;
+        // Waits for creations holding a sign-in token, so the update below sees what they stored.
+        sqlx::query("SELECT 1 FROM tokens WHERE sign_in AND revoked_at IS NULL FOR UPDATE")
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        let web_sessions = sqlx::query("DELETE FROM sessions")
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?
+            .rows_affected();
+        let signed_in: Vec<bool> = sqlx::query_scalar(
+            "UPDATE tokens SET revoked_at = $1 WHERE revoked_at IS NULL AND (sign_in OR $2)
+             RETURNING sign_in",
+        )
+        .bind(now)
+        .bind(revoke.include_tokens)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db)?;
+        let sign_in_tokens = signed_in.iter().filter(|s| **s).count() as u64;
+        let service_credentials = sqlx::query(
+            "UPDATE service_credentials SET revoked_at = $1 WHERE revoked_at IS NULL AND $2",
+        )
+        .bind(now)
+        .bind(revoke.include_tokens)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?
+        .rows_affected();
+        let mut invitations = 0;
+        for statement in [
+            "UPDATE invites SET revoked_at = $1 WHERE used_at IS NULL AND revoked_at IS NULL",
+            "UPDATE server_invitations SET revoked_at = $1 WHERE used_at IS NULL AND revoked_at IS NULL",
+        ] {
+            invitations += sqlx::query(statement)
+                .bind(now)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?
+                .rows_affected();
+        }
+        invitations += sqlx::query("DELETE FROM org_invitations")
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?
+            .rows_affected();
+        let verification_links = sqlx::query("DELETE FROM email_verifications")
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?
+            .rows_affected();
+        for statement in [
+            "DELETE FROM oidc_flows",
+            "DELETE FROM webauthn_challenges",
+            "DELETE FROM fresh_checks",
+        ] {
+            sqlx::query(statement).execute(&mut *tx).await.map_err(db)?;
+        }
+        sqlx::query("DELETE FROM account_notices WHERE kind = $1")
+            .bind(NOTICE_SESSIONS_REVOKED)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        sqlx::query(
+            "INSERT INTO account_notices (id, user_id, kind, detail, created_at)
+             SELECT substr(md5(id || $1), 1, 12), id, $2, $3, $4 FROM users WHERE kind = 'user'",
+        )
+        .bind(&revoke.device_generation)
+        .bind(NOTICE_SESSIONS_REVOKED)
+        .bind(&revoke.notice)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        sqlx::query(
+            "INSERT INTO device_generation (generation) VALUES ($1)
+             ON CONFLICT (singleton) DO UPDATE SET generation = EXCLUDED.generation",
+        )
+        .bind(&revoke.device_generation)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(Revoked {
+            web_sessions,
+            sign_in_tokens,
+            tokens: signed_in.len() as u64 - sign_in_tokens,
+            service_credentials,
+            access_sessions: 0,
+            invitations,
+            verification_links,
+        })
+    }
+
+    async fn device_generation(&self) -> Result<Option<String>> {
+        sqlx::query_scalar("SELECT generation FROM device_generation")
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db)
+    }
+
     async fn revoke_sign_in_tokens(&self, user: &UserId, now: DateTime<Utc>) -> Result<()> {
         sqlx::query(
             "UPDATE tokens SET revoked_at = COALESCE(revoked_at, $2) WHERE user_id = $1 AND sign_in",
@@ -2060,37 +2270,10 @@ impl AccessStore for PgMetadataStore {
     }
 
     async fn create_service_credential(&self, record: ServiceCredentialRecord) -> Result<bool> {
-        let done = sqlx::query(
-            "INSERT INTO service_credentials (id, name, secret_hash, scopes, created_by, created_at, revoked_at, last_used_at,
-                                          last_used_from, expires_at, allowed_sources, rate_limit_per_minute)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) ON CONFLICT (name) DO NOTHING",
-        )
-        .bind(&record.id.0)
-        .bind(&record.name)
-        .bind(&record.secret_hash)
-        .bind(
-            record
-                .scopes
-                .iter()
-                .map(|s| s.as_str().to_string())
-                .collect::<Vec<_>>(),
-        )
-        .bind(record.created_by.as_str())
-        .bind(record.created_at)
-        .bind(record.revoked_at)
-        .bind(record.last_used_at)
-        .bind(&record.last_used_from)
-        .bind(record.expires_at)
-        .bind(&record.allowed_sources)
-        .bind(
-            record
-                .rate_limit_per_minute
-                .map(|n| column_i32(n, "rate limit"))
-                .transpose()?,
-        )
-        .execute(&self.pool)
-        .await
-        .map_err(db)?;
+        let done = insert_service_credential(&record)?
+            .execute(&self.pool)
+            .await
+            .map_err(db)?;
         Ok(done.rows_affected() > 0)
     }
 
@@ -3546,30 +3729,10 @@ impl AccessStore for PgMetadataStore {
         started_by: Option<&str>,
     ) -> Result<IdentityLink> {
         let mut tx = self.pool.begin().await.map_err(db)?;
-        if let Some(key) = started_by {
-            let (user, now) = (identity.user.as_str(), identity.created_at);
-            // The row lock holds off an end or a revoke until the link is committed.
-            let live = match key.split_once(':') {
-                Some(("session", id_hash)) => sqlx::query(
-                    "SELECT 1 FROM sessions WHERE id_hash = $1 AND user_id = $2
-                     AND expires_at > $3 AND last_used_at > $4 FOR UPDATE",
-                )
-                .bind(id_hash)
-                .bind(user)
-                .bind(now)
-                .bind(now - SESSION_IDLE),
-                Some(("token", id)) => sqlx::query(
-                    "SELECT 1 FROM tokens WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
-                     AND (expires_at IS NULL OR expires_at > $3) FOR UPDATE",
-                )
-                .bind(id)
-                .bind(user)
-                .bind(now),
-                _ => return Ok(IdentityLink::CredentialEnded),
-            };
-            if live.fetch_optional(&mut *tx).await.map_err(db)?.is_none() {
-                return Ok(IdentityLink::CredentialEnded);
-            }
+        if let Some(key) = started_by
+            && !credential_live(&mut tx, key, &identity.user, identity.created_at).await?
+        {
+            return Ok(IdentityLink::CredentialEnded);
         }
         let done = insert_identity(&identity)
             .execute(&mut *tx)

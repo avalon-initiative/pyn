@@ -94,6 +94,7 @@ pub enum AuditAction {
     RecoveryCodesRegenerated,
     RecoveryCodeUsed,
     TwoFactorReset,
+    AllSessionsRevoked,
     PasskeyAdded,
     PasskeyRemoved,
     PasskeyCloneSuspected,
@@ -147,7 +148,7 @@ pub enum AuditAction {
 }
 
 impl AuditAction {
-    pub const ALL: [AuditAction; 115] = [
+    pub const ALL: [AuditAction; 116] = [
         AuditAction::Checkout,
         AuditAction::Release,
         AuditAction::Checkin,
@@ -213,6 +214,7 @@ impl AuditAction {
         AuditAction::RecoveryCodesRegenerated,
         AuditAction::RecoveryCodeUsed,
         AuditAction::TwoFactorReset,
+        AuditAction::AllSessionsRevoked,
         AuditAction::PasskeyAdded,
         AuditAction::PasskeyRemoved,
         AuditAction::PasskeyCloneSuspected,
@@ -332,6 +334,7 @@ impl AuditAction {
             Self::RecoveryCodesRegenerated => "recovery_codes_regenerated",
             Self::RecoveryCodeUsed => "recovery_code_used",
             Self::TwoFactorReset => "two_factor_reset",
+            Self::AllSessionsRevoked => "all_sessions_revoked",
             Self::PasskeyAdded => "passkey_added",
             Self::PasskeyRemoved => "passkey_removed",
             Self::PasskeyCloneSuspected => "passkey_clone_suspected",

@@ -7057,6 +7057,177 @@ pub async fn sessions_are_found_deleted_and_swept_when_expired(store: Access) {
     assert!(!store.delete_session("two").await.unwrap());
 }
 
+pub async fn revoking_everything_ends_sessions_and_sign_ins_and_tokens_only_when_asked(
+    store: Access,
+) {
+    for name in ["alice", "bob"] {
+        store.ensure_user(&user(name), at(0)).await.unwrap();
+    }
+    store
+        .create_session(SessionRecord {
+            id_hash: "one".into(),
+            user: user("alice"),
+            csrf_token: "csrf".into(),
+            created_at: at(0),
+            expires_at: at(100),
+            last_used_at: at(0),
+        })
+        .await
+        .unwrap();
+    let signed_in = TokenRecord {
+        sign_in: true,
+        ..token("aaaaaaaaaaaa", "alice", 1)
+    };
+    let created = token("bbbbbbbbbbbb", "bob", 1);
+    store.create_token(signed_in.clone()).await.unwrap();
+    store.create_token(created.clone()).await.unwrap();
+    store
+        .create_server_invitation(server_invitation("cccccccccccc", 0, 100))
+        .await
+        .unwrap();
+    store
+        .create_invite(invite("dddddddddddd", 0, 100), None)
+        .await
+        .unwrap();
+    let acme = user("acme");
+    store
+        .create_org(&acme, &user("alice"), at(0))
+        .await
+        .unwrap();
+    store
+        .create_org_invitation(&OrgInvitation {
+            org: acme.clone(),
+            user: user("bob"),
+            role: OrgRole::Member,
+            invited_by: user("alice"),
+            created_at: at(0),
+            expires_at: at(100),
+        })
+        .await
+        .unwrap();
+    assert!(
+        store
+            .create_service_credential(ServiceCredentialRecord {
+                created_by: user("alice"),
+                ..service_credential("eeeeeeeeeeee", "billing", 0)
+            })
+            .await
+            .unwrap()
+    );
+    store
+        .put_verification(verification("link", "alice", 100))
+        .await
+        .unwrap();
+    store.put_oidc_flow(flow("state", 100)).await.unwrap();
+    store
+        .put_challenge(crate::two_factor::ChallengeRecord {
+            id: "challenge".into(),
+            user: Some(user("alice")),
+            purpose: crate::two_factor::ChallengePurpose::Verify,
+            challenge: vec![1],
+            expires_at: at(100),
+        })
+        .await
+        .unwrap();
+    store
+        .mark_fresh("session:one", &user("alice"), at(100), at(0))
+        .await
+        .unwrap();
+    assert_eq!(store.device_generation().await.unwrap(), None);
+
+    let mut revoke = crate::RevokeAll {
+        now: at(5),
+        include_tokens: false,
+        device_generation: "first".into(),
+        notice: "everything ended".into(),
+    };
+    let done = store.revoke_all(&revoke).await.unwrap();
+    assert_eq!(
+        done,
+        crate::Revoked {
+            web_sessions: 1,
+            sign_in_tokens: 1,
+            invitations: 3,
+            verification_links: 1,
+            ..crate::Revoked::default()
+        }
+    );
+    assert!(store.get_session("one").await.unwrap().is_none());
+    assert!(store.org_invitations(&acme).await.unwrap().is_empty());
+    assert!(store.take_verification("link").await.unwrap().is_none());
+    assert!(store.take_oidc_flow("state").await.unwrap().is_none());
+    let challenge = store.take_challenge("challenge", at(6)).await.unwrap();
+    assert!(challenge.is_none());
+    assert!(store.fresh_until("session:one").await.unwrap().is_none());
+    let revoked_at = async |id: &TokenId| store.get_token(id).await.unwrap().unwrap().revoked_at;
+    assert_eq!(revoked_at(&signed_in.id).await, Some(at(5)));
+    assert_eq!(revoked_at(&created.id).await, None);
+    assert_eq!(
+        store.device_generation().await.unwrap().as_deref(),
+        Some("first")
+    );
+
+    revoke.now = at(6);
+    revoke.include_tokens = true;
+    revoke.device_generation = "second".into();
+    let done = store.revoke_all(&revoke).await.unwrap();
+    assert_eq!(
+        done,
+        crate::Revoked {
+            tokens: 1,
+            service_credentials: 1,
+            ..crate::Revoked::default()
+        }
+    );
+    assert_eq!(revoked_at(&signed_in.id).await, Some(at(5)));
+    assert_eq!(revoked_at(&created.id).await, Some(at(6)));
+    assert_eq!(
+        store.device_generation().await.unwrap().as_deref(),
+        Some("second")
+    );
+    for name in ["alice", "bob"] {
+        let notices = store.notices_of(&user(name)).await.unwrap();
+        assert_eq!(notices.len(), 1, "one notice, not one per revocation");
+        assert_eq!(notices[0].kind, "sessions_revoked");
+        assert_eq!(notices[0].created_at, at(6));
+    }
+}
+
+pub async fn a_credential_is_stored_only_while_the_one_that_asked_still_works(store: Access) {
+    use crate::CredentialInsert::{Created, CreatorEnded, NameTaken};
+    store.ensure_user(&user("alice"), at(0)).await.unwrap();
+    let signed_in = TokenRecord {
+        sign_in: true,
+        ..token("aaaaaaaaaaaa", "alice", 1)
+    };
+    store.create_token(signed_in.clone()).await.unwrap();
+    let key = format!("token:{}", signed_in.id);
+    let made = token("bbbbbbbbbbbb", "alice", 2);
+    let service = |id: &str, name: &str| ServiceCredentialRecord {
+        created_by: user("alice"),
+        ..service_credential(id, name, 2)
+    };
+    let billing = service("cccccccccccc", "billing");
+    assert_eq!(store.create_token_from(made, &key).await.unwrap(), Created);
+    for (id, outcome) in [("cccccccccccc", Created), ("dddddddddddd", NameTaken)] {
+        let record = service(id, &billing.name);
+        let got = store.create_service_credential_from(record, &key).await;
+        assert_eq!(got.unwrap(), outcome);
+    }
+
+    store.revoke_token(&signed_in.id, at(3)).await.unwrap();
+    for key in [key.as_str(), "session:gone", "nonsense"] {
+        let late = token("eeeeeeeeeeee", "alice", 4);
+        let got = store.create_token_from(late.clone(), key).await.unwrap();
+        assert_eq!(got, CreatorEnded, "{key}");
+        assert!(store.get_token(&late.id).await.unwrap().is_none());
+        let record = service("ffffffffffff", "late");
+        let got = store.create_service_credential_from(record, key).await;
+        assert_eq!(got.unwrap(), CreatorEnded, "{key}");
+    }
+    assert_eq!(store.list_service_credentials().await.unwrap().len(), 1);
+}
+
 /// Day settings past the calendar saturate expiries at `DateTime::MAX_UTC`; a store keeps that value
 /// (to the microsecond, as Postgres does).
 pub async fn expiries_saturated_at_the_calendar_end_are_stored_and_still_live(store: Access) {
@@ -10214,13 +10385,15 @@ pub async fn a_token_mints_nothing_that_outlives_it(store: Access) {
         .await
         .unwrap();
     access.add_creator(&game, &user("alice")).await.unwrap();
+    let signed_in = TokenRecord {
+        sign_in: true,
+        grants: TokenRecord::full_grants(),
+        ..token("tk", "alice", 0)
+    };
+    store.create_token(signed_in.clone()).await.unwrap();
     let full = Identity {
         user: user("alice"),
-        credential: Credential::Token(TokenRecord {
-            sign_in: true,
-            grants: TokenRecord::full_grants(),
-            ..token("tk", "alice", 0)
-        }),
+        credential: Credential::Token(signed_in),
     };
     let expiry = |asked| {
         let (access, full, game) = (&access, &full, game.clone());
@@ -11221,6 +11394,8 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; the_server_requirement_is_stored_with_the_settings);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; an_organization_requirement_is_its_own_and_reaches_only_its_members);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; notices_are_listed_oldest_first_dismissed_once_and_follow_the_account);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; revoking_everything_ends_sessions_and_sign_ins_and_tokens_only_when_asked);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_credential_is_stored_only_while_the_one_that_asked_still_works);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; disabling_or_purging_an_account_revokes_the_invitations_it_created);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_purge_clears_its_addresses_from_server_invitations);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_rename_keeps_the_factors_and_a_purge_removes_them);

@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::two_factor::{
-    AttemptState, ChallengeRecord, FactorRecord, FactorRemoval, NoticeRecord, PasskeyRecord,
-    TwoFactorPolicy, count_attempt,
+    AttemptState, ChallengeRecord, FactorRecord, FactorRemoval, NOTICE_SESSIONS_REVOKED,
+    NoticeRecord, PasskeyRecord, TwoFactorPolicy, count_attempt,
 };
 
 #[derive(Default)]
@@ -78,6 +78,23 @@ impl TwoFactorState {
             Some(p) => self.org_policies.insert(org.clone(), p),
             None => self.org_policies.remove(org),
         }
+    }
+
+    /// Drops pending ceremonies and fresh checks and replaces each account's revocation notice.
+    pub(super) fn end_all(&mut self, users: Vec<UserId>, revoke: &crate::RevokeAll) -> Result<()> {
+        self.challenges.clear();
+        self.fresh.clear();
+        self.notices.retain(|n| n.kind != NOTICE_SESSIONS_REVOKED);
+        for user in users {
+            self.notices.push(NoticeRecord {
+                id: crate::access::token::random_hex(6)?,
+                user,
+                kind: NOTICE_SESSIONS_REVOKED.to_string(),
+                detail: revoke.notice.clone(),
+                created_at: revoke.now,
+            });
+        }
+        Ok(())
     }
 
     pub(super) fn add_notice(&mut self, notice: NoticeRecord) {

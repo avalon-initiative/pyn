@@ -88,6 +88,8 @@ mod profile;
 mod recovery;
 mod repo_policy;
 mod repo_restriction;
+mod revoke_all;
+pub use revoke_all::{CredentialInsert, RevokeAll, Revoked};
 mod requirements;
 mod resource_owners;
 mod self_service;
@@ -749,6 +751,14 @@ pub trait AccessStore: Send + Sync {
 
     async fn create_token(&self, token: TokenRecord) -> Result<()>;
 
+    /// Like `create_token`, only while `started_by` (`session:<id hash>` or `token:<id>`) of the token's account
+    /// works at its creation time, checked atomically.
+    async fn create_token_from(
+        &self,
+        token: TokenRecord,
+        started_by: &str,
+    ) -> Result<CredentialInsert>;
+
     async fn get_token(&self, id: &TokenId) -> Result<Option<TokenRecord>>;
 
     /// A user's tokens, newest first.
@@ -763,6 +773,13 @@ pub trait AccessStore: Send + Sync {
 
     /// Stores the credential; false if its name is already taken, revoked or not.
     async fn create_service_credential(&self, record: ServiceCredentialRecord) -> Result<bool>;
+
+    /// Like `create_service_credential`, only while `started_by` of its creator works, as `create_token_from`.
+    async fn create_service_credential_from(
+        &self,
+        record: ServiceCredentialRecord,
+        started_by: &str,
+    ) -> Result<CredentialInsert>;
 
     async fn get_service_credential(&self, id: &TokenId)
     -> Result<Option<ServiceCredentialRecord>>;
@@ -1131,6 +1148,14 @@ pub trait AccessStore: Send + Sync {
     async fn take_verification(&self, token_hash: &str) -> Result<Option<VerificationRecord>>;
 
     async fn delete_sessions_of(&self, user: &UserId) -> Result<()>;
+
+    /// In one step: deletes every web session, revokes every sign-in token (with `include_tokens`, every token and
+    /// service credential), revokes open invitations, deletes pending organization invitations, drops pending links, sign-in flows and fresh checks, replaces
+    /// the device generation and leaves each user account the notice. Access sessions are not touched.
+    async fn revoke_all(&self, revoke: &RevokeAll) -> Result<Revoked>;
+
+    /// The value device proofs are authenticated with beside the password hash; none until the first revocation.
+    async fn device_generation(&self) -> Result<Option<String>>;
 
     /// Deletes the user's sessions except the one with `keep_id_hash`.
     async fn delete_other_sessions(&self, user: &UserId, keep_id_hash: &str) -> Result<()>;
@@ -1652,6 +1677,12 @@ struct IssuedToken<'a> {
     grants: BTreeMap<TokenResource, GrantLevel>,
     expires_at: Option<DateTime<Utc>>,
     sign_in: bool,
+    /// The credential that asked, which must still work when the token is stored.
+    started_by: Option<String>,
+}
+
+fn creator_ended() -> PynError {
+    unauthenticated("the credential that asked for this has ended")
 }
 
 fn org_cannot_sign_in() -> PynError {
@@ -2082,6 +2113,16 @@ impl AccessService {
         actor: &Identity,
         req: NewToken,
     ) -> Result<(TokenRecord, String)> {
+        self.create_token_with_cookie(actor, None, req).await
+    }
+
+    /// Like `create_token`, refused if the asking credential (`cookie` for a web session) ends meanwhile.
+    pub async fn create_token_with_cookie(
+        &self,
+        actor: &Identity,
+        cookie: Option<&str>,
+        req: NewToken,
+    ) -> Result<(TokenRecord, String)> {
         actor.require_full_scope()?;
         self.require_token_owner(actor, &req.owner).await?;
         let grants = Self::token_grants(&req)?;
@@ -2118,6 +2159,7 @@ impl AccessService {
                     grants,
                     expires_at,
                     sign_in: false,
+                    started_by: Self::fresh_key(actor, cookie),
                 },
             )
             .await?;
@@ -2401,7 +2443,15 @@ impl AccessService {
             last_used_at: None,
             sign_in: t.sign_in,
         };
-        self.store.create_token(record.clone()).await?;
+        match &t.started_by {
+            None => self.store.create_token(record.clone()).await?,
+            Some(key) => {
+                let made = self.store.create_token_from(record.clone(), key).await?;
+                if made != CredentialInsert::Created {
+                    return Err(creator_ended());
+                }
+            }
+        }
         Ok((record, full))
     }
 
@@ -2868,7 +2918,11 @@ impl AccessService {
         let user = UserId::new(account::normalize_name(username));
         let stored = self.store.password_hash(&user).await?;
         let known = match (&stored, device) {
-            (Some(hash), Some(proof)) => device_proof::verify(hash, &user, proof, self.clock.now()),
+            (Some(hash), Some(proof)) => {
+                let generation = self.store.device_generation().await?;
+                let secret = device_proof::secret(hash, generation.as_deref());
+                device_proof::verify(&secret, &user, proof, self.clock.now())
+            }
             _ => None,
         };
         // A known device is counted by its proof, so a copied one is no way round the limits.
@@ -2957,6 +3011,7 @@ impl AccessService {
                 grants: TokenRecord::full_grants(),
                 expires_at: Some(expires),
                 sign_in: true,
+                started_by: None,
             },
         )
         .await
@@ -2977,7 +3032,7 @@ impl AccessService {
     /// none. A failure only leaves the device unfamiliar, so it is logged.
     pub async fn device_proof(&self, user: &UserId) -> Option<String> {
         match self.store.password_hash(user).await {
-            Ok(hash) => self.device_proof_for(user, &hash?),
+            Ok(hash) => self.device_proof_for(user, &hash?).await,
             Err(error) => {
                 tracing::warn!(%error, "could not issue a device proof");
                 None
@@ -2986,8 +3041,15 @@ impl AccessService {
     }
 
     /// The proof tied to `hash`, the password the device has just shown or set.
-    pub(super) fn device_proof_for(&self, user: &UserId, hash: &str) -> Option<String> {
-        device_proof::issue(hash, user, self.clock.now()).unwrap_or_else(|error| {
+    pub(super) async fn device_proof_for(&self, user: &UserId, hash: &str) -> Option<String> {
+        let issued = match self.store.device_generation().await {
+            Ok(generation) => {
+                let secret = device_proof::secret(hash, generation.as_deref());
+                device_proof::issue(&secret, user, self.clock.now())
+            }
+            Err(error) => Err(error),
+        };
+        issued.unwrap_or_else(|error| {
             tracing::warn!(%error, "could not issue a device proof");
             None
         })
@@ -3723,7 +3785,7 @@ impl AccessService {
             None => self.store.delete_sessions_of(&actor.user).await?,
         }
         // The change revoked every proof; the device that made it gets a new one.
-        Ok(self.device_proof_for(&actor.user, &hash))
+        Ok(self.device_proof_for(&actor.user, &hash).await)
     }
 
     /// Creates a one-time invitation for `role`. The code is returned once and not stored.
@@ -3956,6 +4018,7 @@ impl AccessService {
                     grants: TokenRecord::full_grants(),
                     expires_at: None,
                     sign_in: true,
+                    started_by: None,
                 },
             )
             .await?;
@@ -3988,6 +4051,7 @@ impl AccessService {
                     grants: crate::fixtures::grants_for(&permissions),
                     expires_at: None,
                     sign_in: false,
+                    started_by: None,
                 },
             )
             .await?;
@@ -4348,6 +4412,19 @@ impl AccessService {
         scopes: BTreeSet<ServiceScope>,
         limits: ServiceCredentialLimits,
     ) -> Result<(ServiceCredentialRecord, String)> {
+        self.create_service_credential_with_cookie(actor, None, name, scopes, limits)
+            .await
+    }
+
+    /// Like `create_service_credential_with`, refused if the asking credential ends meanwhile.
+    pub async fn create_service_credential_with_cookie(
+        &self,
+        actor: &Identity,
+        cookie: Option<&str>,
+        name: &str,
+        scopes: BTreeSet<ServiceScope>,
+        limits: ServiceCredentialLimits,
+    ) -> Result<(ServiceCredentialRecord, String)> {
         self.require_server_admin(actor).await?;
         let name = service_credential::validate_name(name)?;
         if scopes.is_empty() {
@@ -4390,8 +4467,21 @@ impl AccessService {
             allowed_sources,
             rate_limit_per_minute: limits.rate_limit_per_minute,
         };
-        if !self.store.create_service_credential(record.clone()).await? {
-            return Err(PynError::ServiceCredentialExists(name));
+        let made = match Self::fresh_key(actor, cookie) {
+            Some(key) => {
+                self.store
+                    .create_service_credential_from(record.clone(), &key)
+                    .await?
+            }
+            None if self.store.create_service_credential(record.clone()).await? => {
+                CredentialInsert::Created
+            }
+            None => CredentialInsert::NameTaken,
+        };
+        match made {
+            CredentialInsert::Created => {}
+            CredentialInsert::NameTaken => return Err(PynError::ServiceCredentialExists(name)),
+            CredentialInsert::CreatorEnded => return Err(creator_ended()),
         }
         let mut detail = format!(
             "service credential {name} ({}): scopes [{}]",

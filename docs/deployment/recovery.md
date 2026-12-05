@@ -86,6 +86,52 @@ none, and it says so; a wrong current key therefore changes nothing. A retired w
 sealed under a key you lost) is left as it is, and the command says how many. Run it once; afterwards the old key no
 longer opens anything.
 
+### After a suspected compromise
+
+If the secret key, the database or a copy of either may have reached someone else, cut off every credential first, then
+replace what was exposed.
+
+1. End every session. On the host, with the server running or stopped:
+
+   ```bash
+   docker compose run --rm server revoke-all-sessions --include-tokens
+   ```
+
+   A server administrator can do the same over the API with `POST /v1/admin/revoke-all-sessions`
+   (`{"include_tokens": true}`), after a fresh second-factor check if the account has one; their own session ends with the
+   rest. Leave out `--include-tokens` (or `include_tokens`) to keep automation running when only sign-ins are in doubt.
+2. Change the database password and, if the key was exposed, [the secret key](#lost-secret-key) with `rotate-secret-key`.
+   Re-encrypting does not help against a copy already taken: also rotate each webhook secret (`pyn admin webhook rotate`)
+   and have users replace their authenticator enrolments.
+3. Have people change their passwords: password hashes in a copied database can be guessed offline.
+4. Review accounts, administrators, repository, team and organization memberships, second factors, passkeys, SSH keys, external identities, webhooks and the audit log
+   for anything you do not recognise.
+
+What `revoke-all-sessions` does with each kind of credential:
+
+| Kind | Effect |
+| --- | --- |
+| Web sessions | Ended, the caller's included |
+| Sign-in tokens (`pyn login`) | Revoked |
+| Fine-grained tokens | Revoked only with `--include-tokens` |
+| Service credentials | Revoked only with `--include-tokens` |
+| Administrator [access sessions](../concepts/access/tokens.md#administrator-access-sessions) | Ended, each recorded as usual |
+| Known-device proofs for the sign-in cap | Every device is unfamiliar again |
+| Fresh second-factor checks, passkey ceremonies, external sign-ins in progress | Dropped |
+| Email verification links | Dropped; ask for a new one |
+| Unused repository and server invitation codes | Revoked; invite again |
+| Pending organization invitations | Deleted; invite again |
+| Passwords, second factors, recovery codes, passkeys, SSH keys, linked identities, webhook secrets | Not changed |
+
+Every user account gets a `sessions_revoked` [notice](../concepts/access/sign-in.md#requiring-two-factor-authentication),
+shown in the web app until dismissed, and the server audit log records `all_sessions_revoked` with the counts. A token or service
+credential being created with a credential that the command ends is refused. A sign-in that is under way while the command
+runs can survive it, and so can an invitation, key or second factor being added at that moment: run the command again
+after changing passwords, then check the token, service credential, invitation and membership lists.
+
+Restoring a database dump taken before the command ran brings the revoked credentials back; run it again after any such
+restore.
+
 ### Lost database password
 
 The password is in the host's `.env` (`POSTGRES_PASSWORD`, and inside `PYN_DATABASE_URL` for a native install) and in the

@@ -370,8 +370,9 @@ pub(crate) async fn create_service_credential(
         .collect::<Result<_, _>>()?;
     let (record, secret) = s
         .access
-        .create_service_credential_with(
+        .create_service_credential_with_cookie(
             &who,
+            crate::session_api::session_cookie(&headers),
             &req.name,
             scopes,
             ServiceCredentialLimits {
