@@ -253,8 +253,6 @@ pub fn too_many(until: DateTime<Utc>, now: DateTime<Utc>) -> PynError {
 const CODE_ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
 const CODE_LEN: usize = 28;
 const CODE_GROUP: usize = 4;
-/// Codes of this length from earlier releases stay valid until used or replaced.
-const OLD_CODE_LEN: usize = 10;
 
 pub fn generate_recovery_codes() -> Result<Vec<String>> {
     (0..RECOVERY_CODE_COUNT)
@@ -289,7 +287,7 @@ pub fn normalize_recovery_code(text: &str) -> String {
 /// Whether `text` has the shape of a recovery code rather than an authenticator code.
 pub fn looks_like_recovery_code(text: &str) -> bool {
     let code = normalize_recovery_code(text);
-    matches!(code.len(), CODE_LEN | OLD_CODE_LEN) && code.bytes().all(|b| b.is_ascii_alphanumeric())
+    code.len() == CODE_LEN && code.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
 /// The hash a recovery code is stored under.
@@ -441,8 +439,8 @@ mod tests {
     }
 
     #[test]
-    fn a_code_from_an_earlier_release_keeps_its_shape_and_digest() {
-        assert!(looks_like_recovery_code("abcde-23456"));
+    fn a_ten_character_code_is_no_longer_a_recovery_code_but_the_digest_is_unchanged() {
+        assert!(!looks_like_recovery_code("abcde-23456"));
         assert_eq!(
             hash_recovery_code("ABCDE 23456"),
             hex::encode(Sha256::digest(b"pyn-recovery-code-v1:abcde23456"))

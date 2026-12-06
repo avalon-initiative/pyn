@@ -104,7 +104,7 @@ copy gains nothing. See [web sessions](concepts/access/sign-in.md#web-sessions) 
 | --- | --- |
 | Passwords | argon2id hash with a random salt |
 | Tokens, sessions, service credentials, access sessions, the setup token | SHA-256 of the secret; the secret itself is never stored |
-| Two-factor recovery codes | SHA-256 of the normalised code (140 random bits); each works once. Shorter codes from earlier releases should be [replaced](concepts/access/sign-in.md#two-factor-authentication) |
+| Two-factor recovery codes | SHA-256 of the normalised code (140 random bits); each works once. Shorter codes from releases before 0.4.1 are no longer accepted: [replace](concepts/access/sign-in.md#two-factor-authentication) them |
 | Webhook signing secrets and two-factor (TOTP) seeds | Encrypted with AES-256-GCM under `PYN_SECRET_KEY`, with the key's id stored beside each value so the key can be rotated |
 | The bootstrap file's service-credential secrets and initial password | Stored as above (SHA-256, argon2id) once applied; the file itself is read at start, never logged, redacted from debug output and never printed by `--check-config`; it is as strong as where it lives, so mount it from an encrypted secret store with a restrictive mode and remove the password after setup ([bootstrap file](configuration.md#bootstrap-file), [secrets](deployment/compose.md#bootstrap-from-secrets)) |
 | SMTP password, OpenID Connect client secret | Read from the environment at start, not stored by the server |
