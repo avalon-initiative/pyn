@@ -789,3 +789,23 @@ async fn organization_and_server_logs_are_verified_by_those_who_may_read_them() 
         assert_eq!(r.status, StatusCode::FORBIDDEN, "{url}");
     }
 }
+
+#[tokio::test]
+async fn audit_verification_is_rate_limited_per_account() {
+    let o = acme().await;
+    for url in ["/v1/orgs/acme/audit/verify", "/v1/admin/audit/verify"] {
+        let who = if url.starts_with("/v1/orgs") {
+            o.alice.as_str()
+        } else {
+            "root"
+        };
+        for _ in 0..30 {
+            assert_eq!(
+                call(&o.app, who, "GET", url, None).await.status,
+                StatusCode::OK
+            );
+        }
+        let r = call(&o.app, who, "GET", url, None).await;
+        assert_eq!(code(&r), (429, "too_many_attempts".into()), "{url}");
+    }
+}

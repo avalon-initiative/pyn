@@ -109,7 +109,7 @@ fn failed(why: impl Into<String>) -> PynError {
 /// HTTPS, except plain HTTP to this machine for local development and tests.
 fn require_secure(url: &str, what: &str) -> Result<Url> {
     let parsed = Url::parse(url).map_err(|_| failed(format!("{what} is not a URL")))?;
-    let loopback = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    let loopback = parsed.host_str().is_some_and(pyn_tls::is_loopback_host);
     match parsed.scheme() {
         "https" => Ok(parsed),
         "http" if loopback => Ok(parsed),
@@ -357,5 +357,29 @@ impl OidcProvider for HttpOidcProvider {
             .id_token
             .ok_or_else(|| failed("the provider returned no ID token"))?;
         self.validate_id_token(&discovery, &id_token, e.nonce).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::require_secure;
+
+    #[test]
+    fn plain_http_is_only_for_this_machine() {
+        for url in [
+            "http://localhost:8080",
+            "http://127.0.0.1/x",
+            "http://[::1]:9/x",
+        ] {
+            assert!(require_secure(url, "the issuer").is_ok(), "{url}");
+        }
+        for url in [
+            "http://localhost.evil.com",
+            "http://127.0.0.1.nip.io",
+            "http://10.0.0.5",
+        ] {
+            assert!(require_secure(url, "the issuer").is_err(), "{url}");
+        }
+        assert!(require_secure("https://idp.example.com", "the issuer").is_ok());
     }
 }
