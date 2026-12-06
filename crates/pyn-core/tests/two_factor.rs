@@ -306,7 +306,7 @@ async fn sign_in_asks_for_the_code_after_a_right_password_and_a_code_works_once(
 }
 
 #[tokio::test]
-async fn a_shorter_code_from_an_earlier_release_still_signs_in_once() {
+async fn a_shorter_code_from_an_earlier_release_no_longer_signs_in() {
     let w = world(Some(test_key()));
     signup(&w, "alice").await;
     enrol(&w, "alice").await;
@@ -316,10 +316,6 @@ async fn a_shorter_code_from_an_earlier_release_still_signs_in_once() {
         .await
         .unwrap();
 
-    w.access
-        .login_with("alice", PASSWORD, Some(old), None)
-        .await
-        .unwrap();
     is(
         w.access
             .login_with("alice", PASSWORD, Some(old), None)
