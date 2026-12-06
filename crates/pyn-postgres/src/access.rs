@@ -13,17 +13,17 @@ use pyn_core::{
     AccountPurge, AccountRecord, AccountStatus, AdminRevoke, Announcement, AnnouncementEdit,
     Avatar, CommitEmailChange, CommitEmailChoice, CreationEffect, CreationRule, CreationScope,
     CreationSubject, CredentialInsert, DeletionSchedule, EmailAdd, EmailRemove, EventDraft,
-    ExternalCreate, ExternalIdentity, GrantLevel, IdentityLink, IdentityUnlink, InvitationAccept,
-    InvitationCreate, InvitationGrant, InviteId, InviteRecord, LAST_USED_RESOLUTION, Limits,
-    LimitsChange, LimitsEvent, MemberCreation, NameReservation, NewAccount, NewAnnouncement,
-    NewExternalAccount, NewSecret, OVERFLOW_ROUTE, OidcFlow, OrgDeleteMark, OrgInvitation,
-    OrgMemberChange, OrgProfile, OrgProfileFields, OrgRole, OrgSettings, OwnerProfile, Permission,
-    Preferences, PreferencesUpdate, PrimaryChange, Profile, ProfileFields, ProfileVisibility,
-    PynError, QueuedRemoval, RateLimitStore, RateState, ReachNote, RegistrationMode, Removal,
-    RenameOutcome, RepoAccess, RepoId, RepoPolicy, Result, RevokeAll, Revoked, Role,
-    RoleDefinitions, RoleFacts, SESSION_IDLE, ServerInvitation, ServerSettings,
-    ServiceCredentialRecord, ServiceScope, SessionRecord, SignupStage, SocialFacts, SshKeyRecord,
-    SubjectKind, TeamId, TeamRecord, TokenId, TokenRecord, TokenResource, UserId,
+    ExternalCreate, ExternalIdentity, GrantLevel, HashScheme, IdentityLink, IdentityUnlink,
+    InvitationAccept, InvitationCreate, InvitationGrant, InviteId, InviteRecord,
+    LAST_USED_RESOLUTION, Limits, LimitsChange, LimitsEvent, MemberCreation, NameReservation,
+    NewAccount, NewAnnouncement, NewExternalAccount, NewSecret, OVERFLOW_ROUTE, OidcFlow,
+    OrgDeleteMark, OrgInvitation, OrgMemberChange, OrgProfile, OrgProfileFields, OrgRole,
+    OrgSettings, OwnerProfile, Permission, Preferences, PreferencesUpdate, PrimaryChange, Profile,
+    ProfileFields, ProfileVisibility, PynError, QueuedRemoval, RateLimitStore, RateState,
+    ReachNote, RegistrationMode, Removal, RenameOutcome, RepoAccess, RepoId, RepoPolicy, Result,
+    RevokeAll, Revoked, Role, RoleDefinitions, RoleFacts, SESSION_IDLE, ServerInvitation,
+    ServerSettings, ServiceCredentialRecord, ServiceScope, SessionRecord, SignupStage, SocialFacts,
+    SshKeyRecord, SubjectKind, TeamId, TeamRecord, TokenId, TokenRecord, TokenResource, UserId,
     VerificationRecord, WatchLevel, WebhookSecret,
 };
 use pyn_core::{Notification, OutboxEvent, ResourceOwner, ResourceOwnerDelete, ResourceOwnerMove};
@@ -31,6 +31,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, Row};
 
 use crate::num::{column, column_i32, row_limit, stored};
+use crate::schemes;
 use crate::{PgMetadataStore, db};
 
 /// Whether `key` (`session:<id hash>` or `token:<id>`) is a working credential of `user`. The row lock holds off
@@ -66,8 +67,8 @@ fn insert_token(
     token: &TokenRecord,
 ) -> Result<sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>> {
     Ok(sqlx::query(
-            "INSERT INTO tokens (id, user_id, name, secret_hash, description, owner, repo_access, grants, repos, created_at, expires_at, revoked_at, last_used_at, sign_in)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+            "INSERT INTO tokens (id, user_id, name, secret_hash, description, owner, repo_access, grants, repos, created_at, expires_at, revoked_at, last_used_at, sign_in, hash_scheme)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
         )
         .bind(&token.id.0)
         .bind(token.user.as_str())
@@ -82,7 +83,8 @@ fn insert_token(
         .bind(token.expires_at)
         .bind(token.revoked_at)
         .bind(token.last_used_at)
-        .bind(token.sign_in))
+        .bind(token.sign_in)
+        .bind(HashScheme::CURRENT.as_str()))
 }
 
 fn insert_service_credential(
@@ -90,8 +92,8 @@ fn insert_service_credential(
 ) -> Result<sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>> {
     Ok(sqlx::query(
             "INSERT INTO service_credentials (id, name, secret_hash, scopes, created_by, created_at, revoked_at, last_used_at,
-                                          last_used_from, expires_at, allowed_sources, rate_limit_per_minute)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) ON CONFLICT (name) DO NOTHING",
+                                          last_used_from, expires_at, allowed_sources, rate_limit_per_minute, hash_scheme)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) ON CONFLICT (name) DO NOTHING",
         )
         .bind(&record.id.0)
         .bind(&record.name)
@@ -115,7 +117,8 @@ fn insert_service_credential(
                 .rate_limit_per_minute
                 .map(|n| column_i32(n, "rate limit"))
                 .transpose()?,
-        ))
+        )
+        .bind(HashScheme::CURRENT.as_str()))
 }
 
 fn permissions(names: Vec<String>) -> Result<BTreeSet<Permission>> {
@@ -177,6 +180,7 @@ fn insert_identity(
 }
 
 fn service_credential_from(row: &PgRow) -> Result<ServiceCredentialRecord> {
+    schemes::check_hash_scheme(row)?;
     Ok(ServiceCredentialRecord {
         id: TokenId(row.get("id")),
         name: row.get("name"),
@@ -466,15 +470,16 @@ fn ssh_key_from(row: &PgRow) -> SshKeyRecord {
     }
 }
 
-fn session_from(row: &PgRow) -> SessionRecord {
-    SessionRecord {
+fn session_from(row: &PgRow) -> Result<SessionRecord> {
+    schemes::check_hash_scheme(row)?;
+    Ok(SessionRecord {
         id_hash: row.get("id_hash"),
         user: UserId::new(row.get::<String, _>("user_id")),
         csrf_token: row.get("csrf_token"),
         created_at: row.get("created_at"),
         expires_at: row.get("expires_at"),
         last_used_at: row.get("last_used_at"),
-    }
+    })
 }
 
 pub(crate) fn account_from(row: &PgRow) -> Result<AccountRecord> {
@@ -556,6 +561,7 @@ fn reservation_from(row: &PgRow) -> NameReservation {
 }
 
 fn token_from(row: &PgRow) -> Result<TokenRecord> {
+    schemes::check_hash_scheme(row)?;
     Ok(TokenRecord {
         id: TokenId(row.get("id")),
         user: UserId::new(row.get::<String, _>("user_id")),
@@ -2006,8 +2012,8 @@ impl AccessStore for PgMetadataStore {
 
     async fn create_session(&self, session: SessionRecord) -> Result<()> {
         sqlx::query(
-            "INSERT INTO sessions (id_hash, user_id, csrf_token, created_at, expires_at, last_used_at)
-             VALUES ($1, $2, $3, $4, $5, $6)",
+            "INSERT INTO sessions (id_hash, user_id, csrf_token, created_at, expires_at, last_used_at, hash_scheme)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
         )
         .bind(&session.id_hash)
         .bind(session.user.as_str())
@@ -2015,6 +2021,7 @@ impl AccessStore for PgMetadataStore {
         .bind(session.created_at)
         .bind(session.expires_at)
         .bind(session.last_used_at)
+        .bind(HashScheme::CURRENT.as_str())
         .execute(&self.pool)
         .await
         .map_err(db)?;
@@ -2023,14 +2030,14 @@ impl AccessStore for PgMetadataStore {
 
     async fn get_session(&self, id_hash: &str) -> Result<Option<SessionRecord>> {
         let row = sqlx::query(
-            "SELECT id_hash, user_id, csrf_token, created_at, expires_at, last_used_at
+            "SELECT id_hash, user_id, csrf_token, created_at, expires_at, last_used_at, hash_scheme
              FROM sessions WHERE id_hash = $1",
         )
         .bind(id_hash)
         .fetch_optional(&self.pool)
         .await
         .map_err(db)?;
-        Ok(row.as_ref().map(session_from))
+        row.as_ref().map(session_from).transpose()
     }
 
     async fn delete_session(&self, id_hash: &str) -> Result<bool> {
@@ -2054,14 +2061,14 @@ impl AccessStore for PgMetadataStore {
 
     async fn sessions_of(&self, user: &UserId) -> Result<Vec<SessionRecord>> {
         let rows = sqlx::query(
-            "SELECT id_hash, user_id, csrf_token, created_at, expires_at, last_used_at
+            "SELECT id_hash, user_id, csrf_token, created_at, expires_at, last_used_at, hash_scheme
              FROM sessions WHERE user_id = $1 ORDER BY created_at DESC, id_hash DESC",
         )
         .bind(user.as_str())
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
-        Ok(rows.iter().map(session_from).collect())
+        rows.iter().map(session_from).collect()
     }
 
     async fn touch_session(&self, id_hash: &str, now: DateTime<Utc>) -> Result<()> {
@@ -2087,7 +2094,7 @@ impl AccessStore for PgMetadataStore {
 
     async fn get_token(&self, id: &TokenId) -> Result<Option<TokenRecord>> {
         let row = sqlx::query(
-            "SELECT id, user_id, name, secret_hash, description, owner, repo_access, grants, repos, created_at, expires_at, revoked_at, last_used_at, sign_in
+            "SELECT id, user_id, name, secret_hash, description, owner, repo_access, grants, repos, created_at, expires_at, revoked_at, last_used_at, sign_in, hash_scheme
              FROM tokens WHERE id = $1",
         )
             .bind(&id.0)
@@ -2099,7 +2106,7 @@ impl AccessStore for PgMetadataStore {
 
     async fn list_tokens(&self, user: &UserId) -> Result<Vec<TokenRecord>> {
         let rows = sqlx::query(
-            "SELECT id, user_id, name, secret_hash, description, owner, repo_access, grants, repos, created_at, expires_at, revoked_at, last_used_at, sign_in
+            "SELECT id, user_id, name, secret_hash, description, owner, repo_access, grants, repos, created_at, expires_at, revoked_at, last_used_at, sign_in, hash_scheme
              FROM tokens WHERE user_id = $1 ORDER BY created_at DESC, id",
         )
         .bind(user.as_str())
@@ -2300,7 +2307,7 @@ impl AccessStore for PgMetadataStore {
     ) -> Result<Option<ServiceCredentialRecord>> {
         let row = sqlx::query(
             "SELECT id, name, secret_hash, scopes, created_by, created_at, revoked_at, last_used_at,
-                    last_used_from, expires_at, allowed_sources, rate_limit_per_minute
+                    last_used_from, expires_at, allowed_sources, rate_limit_per_minute, hash_scheme
              FROM service_credentials WHERE id = $1",
         )
         .bind(&id.0)
@@ -2313,7 +2320,7 @@ impl AccessStore for PgMetadataStore {
     async fn list_service_credentials(&self) -> Result<Vec<ServiceCredentialRecord>> {
         let rows = sqlx::query(
             "SELECT id, name, secret_hash, scopes, created_by, created_at, revoked_at, last_used_at,
-                    last_used_from, expires_at, allowed_sources, rate_limit_per_minute
+                    last_used_from, expires_at, allowed_sources, rate_limit_per_minute, hash_scheme
              FROM service_credentials ORDER BY created_at, id",
         )
         .fetch_all(&self.pool)
@@ -3632,14 +3639,16 @@ impl AccessStore for PgMetadataStore {
 
     async fn put_verification(&self, record: VerificationRecord) -> Result<()> {
         sqlx::query(
-            "INSERT INTO email_verifications (token_hash, user_id, email, expires_at) VALUES ($1, $2, $3, $4)
+            "INSERT INTO email_verifications (token_hash, user_id, email, expires_at, hash_scheme) VALUES ($1, $2, $3, $4, $5)
              ON CONFLICT (user_id, email) DO UPDATE SET
-                token_hash = EXCLUDED.token_hash, email = EXCLUDED.email, expires_at = EXCLUDED.expires_at",
+                token_hash = EXCLUDED.token_hash, email = EXCLUDED.email, expires_at = EXCLUDED.expires_at,
+                hash_scheme = EXCLUDED.hash_scheme",
         )
         .bind(record.token_hash)
         .bind(record.user.as_str())
         .bind(record.email)
         .bind(record.expires_at)
+        .bind(HashScheme::CURRENT.as_str())
         .execute(&self.pool)
         .await
         .map_err(db)?;
@@ -3649,18 +3658,22 @@ impl AccessStore for PgMetadataStore {
     async fn take_verification(&self, token_hash: &str) -> Result<Option<VerificationRecord>> {
         let row = sqlx::query(
             "DELETE FROM email_verifications WHERE token_hash = $1
-             RETURNING token_hash, user_id, email, expires_at",
+             RETURNING token_hash, user_id, email, expires_at, hash_scheme",
         )
         .bind(token_hash)
         .fetch_optional(&self.pool)
         .await
         .map_err(db)?;
-        Ok(row.map(|r| VerificationRecord {
-            token_hash: r.get("token_hash"),
-            user: UserId::new(r.get::<String, _>("user_id")),
-            email: r.get("email"),
-            expires_at: r.get("expires_at"),
-        }))
+        row.map(|r| {
+            schemes::check_hash_scheme(&r)?;
+            Ok(VerificationRecord {
+                token_hash: r.get("token_hash"),
+                user: UserId::new(r.get::<String, _>("user_id")),
+                email: r.get("email"),
+                expires_at: r.get("expires_at"),
+            })
+        })
+        .transpose()
     }
 
     async fn delete_sessions_of(&self, user: &UserId) -> Result<()> {

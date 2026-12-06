@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 
 use crate::access_service::AccessStore;
 use crate::error::{PynError, Result};
+use crate::schemes::SealScheme;
 use crate::two_factor::{reveal_seed, seal_seed};
 use crate::webhook::{NewSecret, WebhookSecret, WebhookStore};
 
@@ -129,6 +130,7 @@ pub fn reveal_secret(key: Option<&SecretKey>, stored: &WebhookSecret) -> Result<
             "a webhook secret was encrypted under a different PYN_SECRET_KEY".into(),
         ));
     }
+    let SealScheme::Aes256GcmV1 = stored.seal_scheme.unwrap_or(SealScheme::CURRENT);
     let Some((nonce, ciphertext)) = stored
         .secret
         .split_first_chunk::<NONCE_BYTES>()
@@ -252,6 +254,7 @@ mod tests {
     const KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 
     fn row(new: NewSecret) -> WebhookSecret {
+        let seal_scheme = new.scheme();
         let (secret, encrypted, key_id) = new.into_parts();
         WebhookSecret {
             id: 1,
@@ -259,6 +262,7 @@ mod tests {
             secret,
             encrypted,
             key_id,
+            seal_scheme,
             created_at: Utc::now(),
             retired_at: None,
         }

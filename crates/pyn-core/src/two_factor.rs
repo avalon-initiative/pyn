@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 
 use crate::access_service::AccessStore;
 use crate::error::{PynError, Result};
+use crate::schemes::{SealScheme, TotpAlgorithm};
 use crate::types::UserId;
 use crate::webhook::NewSecret;
 use crate::webhook_secret::SecretKey;
@@ -60,6 +61,9 @@ pub struct FactorRecord {
     pub secret: Vec<u8>,
     pub encrypted: bool,
     pub key_id: Option<String>,
+    /// How the seed was encrypted; unset for a plaintext row.
+    pub seal_scheme: Option<SealScheme>,
+    pub algorithm: TotpAlgorithm,
     pub created_at: DateTime<Utc>,
     pub confirmed_at: Option<DateTime<Utc>>,
     /// The latest time step accepted, so a code cannot be replayed.
@@ -327,6 +331,7 @@ pub fn reveal_seed(key: Option<&SecretKey>, factor: &FactorRecord) -> Result<Vec
             "a two-factor seed was encrypted under a different PYN_SECRET_KEY".into(),
         ));
     }
+    let SealScheme::Aes256GcmV1 = factor.seal_scheme.unwrap_or(SealScheme::CURRENT);
     key.open_bytes(&factor.secret, SEED_AAD)
 }
 
@@ -460,6 +465,7 @@ mod tests {
     }
 
     fn factor(sealed: NewSecret) -> FactorRecord {
+        let seal_scheme = sealed.scheme();
         let (secret, encrypted, key_id) = sealed.into_parts();
         FactorRecord {
             id: "f".into(),
@@ -469,6 +475,8 @@ mod tests {
             secret,
             encrypted,
             key_id,
+            seal_scheme,
+            algorithm: TotpAlgorithm::CURRENT,
             created_at: at(0),
             confirmed_at: None,
             last_step: None,

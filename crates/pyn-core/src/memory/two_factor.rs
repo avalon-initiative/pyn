@@ -378,6 +378,7 @@ impl TwoFactorState {
         let mut count = 0;
         for (row, new) in self.factors.iter_mut().zip(sealed) {
             if let Some(new) = new {
+                row.seal_scheme = new.scheme();
                 (row.secret, row.encrypted, row.key_id) = new.into_parts();
                 count += 1;
             }
@@ -400,6 +401,7 @@ impl TwoFactorState {
             .collect::<Result<Vec<_>>>()?;
         let count = sealed.len() as u64;
         for (row, new) in self.factors.iter_mut().zip(sealed) {
+            row.seal_scheme = new.scheme();
             (row.secret, row.encrypted, row.key_id) = new.into_parts();
         }
         Ok(count)

@@ -4370,6 +4370,7 @@ impl AccessStore for MemoryAccessStore {
         if let Some(h) = &mut hooks {
             for (row, new) in h.secrets.iter_mut().zip(sealed) {
                 if let Some(new) = new {
+                    row.seal_scheme = new.scheme();
                     (row.secret, row.encrypted, row.key_id) = new.into_parts();
                     secrets += 1;
                 }
@@ -4403,6 +4404,7 @@ impl AccessStore for MemoryAccessStore {
         if let Some(h) = &mut hooks {
             for (row, new) in h.secrets.iter_mut().zip(sealed) {
                 if let Some(new) = new {
+                    row.seal_scheme = new.scheme();
                     (row.secret, row.encrypted, row.key_id) = new.into_parts();
                     secrets += 1;
                 }
@@ -6124,6 +6126,7 @@ impl WebhookStore for MemoryWebhookStore {
             )));
         }
         s.next_secret += 1;
+        let seal_scheme = secret.scheme();
         let (secret, encrypted, key_id) = secret.into_parts();
         let row = WebhookSecret {
             id: s.next_secret,
@@ -6131,6 +6134,7 @@ impl WebhookStore for MemoryWebhookStore {
             secret,
             encrypted,
             key_id,
+            seal_scheme,
             created_at: now,
             retired_at: None,
         };
@@ -6179,6 +6183,7 @@ impl WebhookStore for MemoryWebhookStore {
             .collect::<Result<Vec<NewSecret>>>()?;
         let count = sealed.len() as u64;
         for (row, new) in s.secrets.iter_mut().zip(sealed) {
+            row.seal_scheme = new.scheme();
             (row.secret, row.encrypted, row.key_id) = new.into_parts();
         }
         Ok(count)

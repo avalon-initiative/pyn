@@ -6,6 +6,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{PynError, Result};
+use crate::schemes::SealScheme;
 use crate::types::UserId;
 
 /// Generates a random UUID for an event or delivery record.
@@ -170,6 +171,8 @@ pub struct WebhookSecret {
     pub secret: Vec<u8>,
     pub encrypted: bool,
     pub key_id: Option<String>,
+    /// How it was encrypted; unset for a plaintext row.
+    pub seal_scheme: Option<SealScheme>,
     pub created_at: DateTime<Utc>,
     pub retired_at: Option<DateTime<Utc>>,
 }
@@ -219,6 +222,11 @@ impl NewSecret {
 
     pub fn key_id(&self) -> Option<&str> {
         self.key_id.as_deref()
+    }
+
+    /// The scheme an encrypted value was sealed under.
+    pub fn scheme(&self) -> Option<SealScheme> {
+        self.encrypted().then_some(SealScheme::CURRENT)
     }
 
     /// The columns a store keeps: the bytes, whether they are encrypted and under which key.

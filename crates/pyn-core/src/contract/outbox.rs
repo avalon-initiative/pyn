@@ -9,7 +9,7 @@ use crate::memory::{MemoryAuditStore, MemoryObjectStore};
 use crate::{
     AccessConfig, AccessService, Credential, DeliveryQuery, EventDraft, Identity, LimitsChange,
     ManualClock, MemoryLimitEvents, NewSubscription, PynError, Registration, RegistrationMode,
-    RepoUpdate, Repositories, Role, Rules, UserId, WatchLevel, WebhookSettings,
+    RepoUpdate, Repositories, Role, Rules, TotpAlgorithm, UserId, WatchLevel, WebhookSettings,
 };
 
 fn t0() -> DateTime<Utc> {
@@ -116,6 +116,8 @@ pub async fn a_key_rotation_changes_seeds_and_webhook_secrets_together(
             secret: b"seed".to_vec(),
             encrypted: false,
             key_id: None,
+            seal_scheme: None,
+            algorithm: TotpAlgorithm::CURRENT,
             created_at: t0(),
             confirmed_at: None,
             last_step: None,
@@ -190,6 +192,8 @@ pub async fn only_unencrypted_rows_are_encrypted_and_once(access_store: Access, 
             secret: b"seed".to_vec(),
             encrypted: false,
             key_id: None,
+            seal_scheme: None,
+            algorithm: TotpAlgorithm::CURRENT,
             created_at: t0(),
             confirmed_at: None,
             last_step: None,
