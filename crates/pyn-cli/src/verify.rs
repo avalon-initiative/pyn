@@ -263,7 +263,9 @@ fn check_commits(commits: &[api::Commit]) -> Vec<Finding> {
     out
 }
 
-/// Recomputes every hash and checks each path's links, whatever order the revisions arrive in.
+/// Recomputes every hash and checks each path's links, whatever order the revisions arrive in. Numbers are allocated
+/// across branches and the history served is the default branch's, so a skipped number links to a record on another
+/// branch; the server's verify reads every branch and checks that link.
 fn check_chains(revs: &[api::Revision]) -> Vec<Finding> {
     let mut by_path: BTreeMap<&str, Vec<&api::Revision>> = BTreeMap::new();
     for r in revs {
@@ -282,10 +284,12 @@ fn check_chains(revs: &[api::Revision]) -> Vec<Finding> {
                 out.push(at("hash_mismatch"));
             }
             let linked = match prior {
-                None => r.previous.is_none() && r.id == 1,
-                Some(p) => {
+                None => r.previous.is_none() == (r.id == 1),
+                Some(p) if p.id.checked_add(1) == Some(r.id) => {
                     r.previous.as_deref() == Some(p.hash.as_str())
-                        && p.id.checked_add(1) == Some(r.id)
+                }
+                Some(p) => {
+                    r.id > p.id && r.previous.as_deref().is_some_and(|h| h != p.hash.as_str())
                 }
             };
             if !linked {
@@ -373,17 +377,44 @@ mod tests {
         );
     }
 
+    fn rev(id: u64, previous: Option<&str>) -> api::Revision {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "path": "a", "content": "c", "author": "x", "hash_version": 1,
+            "message": "m", "created_at": "2026-01-01T00:00:00Z", "restored_from": null,
+            "mode": null, "changeset": null, "file_mode": "100644", "commit": "k",
+            "hash": format!("h{id}"), "previous": previous,
+        }))
+        .unwrap()
+    }
+
+    fn links(revs: &[api::Revision]) -> usize {
+        check_chains(revs)
+            .iter()
+            .filter(|(kind, _, _)| kind == "broken_link")
+            .count()
+    }
+
+    #[test]
+    fn a_number_skipped_on_the_default_branch_is_not_a_broken_link() {
+        // r2 is on a branch: main serves r1 and r3, and r3 links to r2.
+        assert_eq!(links(&[rev(1, None), rev(3, Some("h2"))]), 0);
+        // a path first made on a branch and then on main starts at r2
+        assert_eq!(links(&[rev(2, Some("h1")), rev(3, Some("h2"))]), 0);
+    }
+
+    #[test]
+    fn a_tampered_or_missing_link_is_still_found() {
+        assert_eq!(links(&[rev(1, None), rev(2, Some("x"))]), 1);
+        assert_eq!(links(&[rev(1, None), rev(2, None)]), 1);
+        assert_eq!(links(&[rev(1, Some("x"))]), 1);
+        // a skipped number that links to the record before the gap
+        assert_eq!(links(&[rev(1, None), rev(3, Some("h1"))]), 1);
+        assert_eq!(links(&[rev(1, None), rev(3, None)]), 1);
+        assert_eq!(links(&[rev(2, None)]), 1);
+    }
+
     #[test]
     fn a_revision_id_at_the_limit_is_a_broken_link() {
-        let rev = |id: u64, previous: Option<&str>| -> api::Revision {
-            serde_json::from_value(serde_json::json!({
-                "id": id, "path": "a", "content": "c", "author": "x", "hash_version": 1,
-                "message": "m", "created_at": "2026-01-01T00:00:00Z", "restored_from": null,
-                "mode": null, "changeset": null, "file_mode": "100644", "commit": "k",
-                "hash": "h", "previous": previous,
-            }))
-            .unwrap()
-        };
         let found = check_chains(&[rev(u64::MAX, None), rev(u64::MAX, Some("h"))]);
         assert!(found.iter().any(|(kind, _, _)| kind == "broken_link"));
     }

@@ -169,6 +169,13 @@ recomputes every hash after it: the hashes are not keyed or signed. A client tha
   stored beside the revision and is not covered by the hash, so existing hashes stay valid. A commit whose pointer cache lacks a
   revision it made, repeats a path, or holds a revision that is neither its own nor, for a merge, a newer one from the other
   parents' history, is `pointer_mismatch`, reported with the `commit` id.
+- **Revision chains across branches.** A path's revision numbers are allocated across every branch, and `previous` is the hash of
+  the path's newest revision by number, whichever branch it was made on. A file changed on a feature branch and then on main
+  is r1 and r3 on main, with r3 linking to r2 on the branch. The server's check reads every revision of the path, so it
+  follows that chain exactly, and a record that was altered, removed or re-linked is still `broken_link` or `hash_mismatch`.
+  The history the CLI fetches is the default branch's, so it can skip a number: the CLI then requires the revision to link to
+  some other record (not to the one before the gap, and not to nothing) and leaves that link to the server, and an unbroken run
+  of numbers is checked as strictly as before. Stored hashes and the encoding are untouched.
 - Audit events are checked against their own hash when they are read, and the whole chain when verified.
 - `GET /v1/orgs/{org}/audit/verify` (organization owners) and `GET /v1/admin/audit/verify` (server administrators) check an
   organization's log and the server log, hashes and links, and report breaks by `event` id in the same report shape as a
