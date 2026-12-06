@@ -30,6 +30,10 @@ The `compose-tls` job of `ci.yml` runs on every pull request. It builds the serv
 `deploy/docker-compose.yml`: an upgrade of a database volume written without TLS, TLS 1.3 only, unencrypted TCP
 refused (also on PostgreSQL 15) and its opt-out, certificate and name verification, key file access, restarts, and a backup and restore.
 
+## Script tests
+
+The `script-tests` job of `ci.yml` runs on every pull request and is part of the required `ci` check. It runs `make release-test install-test`: the release scripts and the setup token extraction, `scripts/install.sh`, `scripts/check-env.sh`, the Compose files (rendered with Python and PyYAML; the real `docker compose config` step is skipped without Docker) and the bucket backup scripts, all against stubbed tools. Nothing needs Docker, a database or the network.
+
 ## Restore drills
 
 Running `ci.yml` by hand (`gh workflow run ci.yml --ref <branch>`) also runs `restore-drill` and `restore-bucket-drill`:
