@@ -59,6 +59,7 @@ pub mod repositories;
 pub mod resource_owner;
 pub mod review;
 pub mod rules;
+pub mod schemes;
 pub mod service;
 pub mod signing;
 pub mod source_range;
@@ -208,6 +209,7 @@ pub use resource_owner::{
     validate_resource_owner_name,
 };
 pub use rules::{Mode, PathFilter, PathMatch, RuleEntry, Rules};
+pub use schemes::{HashScheme, SealScheme, TotpAlgorithm};
 pub use service::{
     ARCHIVE_PAGE, ActivePolicy, ArchiveLimits, ArchiveSize, BranchStatus, BranchView,
     COMPARE_MAX_COMMITS, COMPARE_MAX_PATHS, ChangeEntry, ChangeKind, CommitDiff, CommitPage,

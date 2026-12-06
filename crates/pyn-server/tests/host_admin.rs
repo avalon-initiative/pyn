@@ -7,7 +7,7 @@ use std::sync::Arc;
 use chrono::Utc;
 use pyn_core::{
     AccessService, AccessStore, AccountId, AccountKind, NewAccount, SecretKey, ServerSettings,
-    SignupStage, SystemClock, UserId, WebhookStore, reveal_secret,
+    SignupStage, SystemClock, TotpAlgorithm, UserId, WebhookStore, reveal_secret,
     two_factor::{FactorKind, FactorRecord, reveal_seed, seal_seed},
 };
 use pyn_postgres::PgMetadataStore;
@@ -212,6 +212,7 @@ async fn rotate_secret_key_reencrypts_every_secret_on_postgres() {
     let owner = UserId::new("alice");
     store.ensure_user(&owner, Utc::now()).await.unwrap();
     let sealed = seal_seed(&old_key, b"01234567890123456789").unwrap();
+    let seal_scheme = sealed.scheme();
     let (secret, encrypted, key_id) = sealed.into_parts();
     store
         .create_factor(FactorRecord {
@@ -222,6 +223,8 @@ async fn rotate_secret_key_reencrypts_every_secret_on_postgres() {
             secret,
             encrypted,
             key_id,
+            seal_scheme,
+            algorithm: TotpAlgorithm::CURRENT,
             created_at: Utc::now(),
             confirmed_at: Some(Utc::now()),
             last_step: None,

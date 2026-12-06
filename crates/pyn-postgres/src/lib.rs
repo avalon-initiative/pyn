@@ -45,6 +45,7 @@ mod pools;
 mod profile;
 mod pulls;
 mod reviews;
+mod schemes;
 mod self_service;
 mod tls;
 mod tus;
@@ -5149,6 +5150,121 @@ mod tests {
         assert_eq!(
             verify_audit(&scope, &events),
             vec![(events[1].id, BreakKind::Version)]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs PYN_DATABASE_URL"]
+    async fn scheme_tags_fill_in_for_old_rows_and_earlier_release_inserts_still_read() {
+        use pyn_core::{AccessStore, SealScheme, TotpAlgorithm, WebhookStore};
+
+        let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+        let store = PgMetadataStore::connect_in_scratch_schema(&url)
+            .await
+            .unwrap();
+        for stmt in [
+            "ALTER TABLE webhook_secrets DROP COLUMN seal_scheme",
+            "ALTER TABLE account_factors DROP COLUMN seal_scheme, DROP COLUMN algorithm",
+            "ALTER TABLE sessions DROP COLUMN hash_scheme",
+            "ALTER TABLE recovery_codes DROP COLUMN hash_scheme",
+            "ALTER TABLE email_verifications DROP COLUMN hash_scheme",
+            "ALTER TABLE tokens DROP COLUMN hash_scheme",
+            "ALTER TABLE service_credentials DROP COLUMN hash_scheme",
+            "DELETE FROM _sqlx_migrations WHERE version = 102",
+            "INSERT INTO users (id, created_at) VALUES ('amy', now())",
+            "INSERT INTO webhook_subscriptions (id, name, url, created_at, updated_at, created_by)
+             VALUES (1, 'hook', 'https://example.test/h', now(), now(), 'amy')",
+            "INSERT INTO webhook_secrets (subscription_id, secret, encrypted, key_id, created_at)
+             VALUES (1, '\\x0102', true, 'k', now()), (1, '\\x0304', false, NULL, now())",
+            "INSERT INTO account_factors (id, user_id, kind, label, secret, encrypted, key_id, created_at, confirmed_at)
+             VALUES ('f1', 'amy', 'totp', 'a', '\\x0102', true, 'k', now(), now()),
+                    ('f2', 'amy', 'totp', 'b', '\\x0304', false, NULL, now(), now())",
+            "INSERT INTO sessions (id_hash, user_id, csrf_token, created_at, expires_at)
+             VALUES ('aa11', 'amy', 'c', now(), now() + interval '1 day')",
+            "INSERT INTO recovery_codes (user_id, code_hash, created_at) VALUES ('amy', 'bb22', now())",
+        ] {
+            sqlx::query(stmt).execute(&store.pool).await.unwrap();
+        }
+        migrate(&store).await;
+
+        async fn texts(store: &PgMetadataStore, sql: &str) -> Vec<Option<String>> {
+            sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_string()))
+                .fetch_all(&store.pool)
+                .await
+                .unwrap()
+        }
+        let tags = |tag: &str| vec![Some(tag.to_string())];
+        assert_eq!(
+            texts(
+                &store,
+                "SELECT seal_scheme FROM webhook_secrets ORDER BY id"
+            )
+            .await,
+            [Some("aes-256-gcm-v1".to_string()), None]
+        );
+        assert_eq!(
+            texts(
+                &store,
+                "SELECT seal_scheme FROM account_factors ORDER BY id"
+            )
+            .await,
+            [Some("aes-256-gcm-v1".to_string()), None]
+        );
+        assert_eq!(
+            texts(&store, "SELECT DISTINCT algorithm FROM account_factors").await,
+            tags("SHA1")
+        );
+        assert_eq!(
+            texts(&store, "SELECT hash_scheme FROM sessions").await,
+            tags("sha256")
+        );
+        assert_eq!(
+            texts(&store, "SELECT hash_scheme FROM recovery_codes").await,
+            tags("recovery-sha256-v1")
+        );
+        assert_eq!(
+            texts(&store, "SELECT id_hash FROM sessions").await,
+            tags("aa11"),
+            "digests are untouched"
+        );
+
+        // What an earlier release inserts: no scheme columns.
+        for stmt in [
+            "INSERT INTO sessions (id_hash, user_id, csrf_token, created_at, expires_at)
+             VALUES ('cc33', 'amy', 'c', now(), now() + interval '1 day')",
+            "INSERT INTO webhook_secrets (subscription_id, secret, encrypted, key_id, created_at)
+             VALUES (1, '\\x0506', true, 'k', now())",
+        ] {
+            sqlx::query(stmt).execute(&store.pool).await.unwrap();
+        }
+        assert!(store.get_session("cc33").await.unwrap().is_some());
+        let secrets = store.list_active_secrets(1).await.unwrap();
+        assert_eq!(
+            secrets.iter().map(|s| s.seal_scheme).collect::<Vec<_>>(),
+            [Some(SealScheme::CURRENT), None, Some(SealScheme::CURRENT)]
+        );
+        let factors = store
+            .factors_of(&pyn_core::UserId::new("amy"))
+            .await
+            .unwrap();
+        assert_eq!(factors[0].algorithm, TotpAlgorithm::Sha1);
+        assert_eq!(factors[0].seal_scheme, Some(SealScheme::CURRENT));
+        assert_eq!(factors[1].seal_scheme, None);
+
+        for stmt in [
+            "UPDATE sessions SET hash_scheme = 'sha3' WHERE id_hash = 'cc33'",
+            "UPDATE webhook_secrets SET seal_scheme = 'rot13' WHERE id = 1",
+            "UPDATE account_factors SET algorithm = 'MD5' WHERE id = 'f2'",
+        ] {
+            sqlx::query(stmt).execute(&store.pool).await.unwrap();
+        }
+        assert!(store.get_session("cc33").await.is_err());
+        assert!(store.list_active_secrets(1).await.is_err());
+        assert!(
+            store
+                .factors_of(&pyn_core::UserId::new("amy"))
+                .await
+                .is_err()
         );
     }
 

@@ -1,6 +1,7 @@
 //! Second factors (#1104, decision #1097): enrolment, the sign-in challenge, recovery codes and the fresh check.
 
 use super::*;
+use crate::schemes::TotpAlgorithm;
 use crate::totp;
 use crate::two_factor::{
     self, FRESH_MINUTES, FactorKind, FactorRecord, FactorRemoval, MAX_FACTORS, PasskeyRecord,
@@ -131,6 +132,7 @@ impl AccessService {
         now: DateTime<Utc>,
     ) -> Result<bool> {
         let seed = two_factor::reveal_seed(self.webhook_settings.secret_key.as_ref(), factor)?;
+        let TotpAlgorithm::Sha1 = factor.algorithm;
         let Some(step) = totp::verify(&seed, code, now.timestamp(), factor.last_step) else {
             return Ok(false);
         };
@@ -297,6 +299,7 @@ impl AccessService {
         let label = two_factor::validate_label(label.unwrap_or("Authenticator app"))?;
         let seed = totp::generate_secret()?;
         let sealed = two_factor::seal_seed(self.require_secret_key()?, &seed)?;
+        let seal_scheme = sealed.scheme();
         let (secret, encrypted, key_id) = sealed.into_parts();
         let factor = FactorRecord {
             id: token::random_hex(6)?,
@@ -306,6 +309,8 @@ impl AccessService {
             secret,
             encrypted,
             key_id,
+            seal_scheme,
+            algorithm: TotpAlgorithm::CURRENT,
             created_at: self.clock.now(),
             confirmed_at: None,
             last_step: None,

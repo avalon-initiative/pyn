@@ -109,6 +109,14 @@ copy gains nothing. See [web sessions](concepts/access/sign-in.md#web-sessions) 
 | The bootstrap file's service-credential secrets and initial password | Stored as above (SHA-256, argon2id) once applied; the file itself is read at start, never logged, redacted from debug output and never printed by `--check-config`; it is as strong as where it lives, so mount it from an encrypted secret store with a restrictive mode and remove the password after setup ([bootstrap file](configuration.md#bootstrap-file), [secrets](deployment/compose.md#bootstrap-from-secrets)) |
 | SMTP password, OpenID Connect client secret | Read from the environment at start, not stored by the server |
 
+Each stored secret names the algorithm behind it, so a stronger one can be added without rewriting what exists
+([signature algorithm agility](https://github.com/avalon-initiative/pyn/issues/1987)). An encrypted value records its
+scheme (`aes-256-gcm-v1`), an authenticator-app factor its algorithm (`SHA1`, the one authenticator apps use today), and
+the digest of every token, session, service credential, email-verification token and recovery code its hash scheme
+(`sha256`; `recovery-sha256-v1` for recovery codes). The digests themselves stay the plain hex they always were, with the
+scheme in a column beside them. Values stored before the columns existed read as the scheme they were written under. A
+scheme this release does not know is refused with a storage error, never guessed at.
+
 `PYN_SECRET_KEY` lives only in the environment (`.env`, or the native install's env file). Keep it in a secret store apart
 from backups: a backup holds the encrypted values, and the key is what makes them readable
 ([backups](deployment/backups.md#backups), [lost secret key](deployment/recovery.md#lost-secret-key)). Without it the server

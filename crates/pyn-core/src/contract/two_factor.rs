@@ -9,7 +9,7 @@ use crate::two_factor::{
     ChallengePurpose, ChallengeRecord, FREE_ATTEMPTS, FactorKind, FactorRecord, FactorRemoval,
     NoticeRecord, PasskeyRecord, TwoFactorPolicy,
 };
-use crate::{NewSecret, PynError, UserId};
+use crate::{NewSecret, PynError, TotpAlgorithm, UserId};
 use chrono::Duration;
 
 async fn active(store: &Access, name: &str) {
@@ -34,6 +34,8 @@ fn factor(id: &str, owner: &str, minute: i64) -> FactorRecord {
         secret: id.as_bytes().to_vec(),
         encrypted: false,
         key_id: None,
+        seal_scheme: None,
+        algorithm: TotpAlgorithm::CURRENT,
         created_at: at(minute),
         confirmed_at: None,
         last_step: None,

@@ -5,18 +5,20 @@ use chrono::{DateTime, Duration, Utc};
 use pyn_core::audit::brief;
 use pyn_core::{
     Delivery, DeliveryQuery, DeliveryStatus, DueDelivery, EventDraft, Jitter, MAX_ACTIVE_SECRETS,
-    NewSecret, NewSubscription, OutboxEvent, PynError, Result, Subscription, SubscriptionUpdate,
-    UserId, WebhookSecret, WebhookStore, retry_delay,
+    NewSecret, NewSubscription, OutboxEvent, PynError, Result, SealScheme, Subscription,
+    SubscriptionUpdate, UserId, WebhookSecret, WebhookStore, retry_delay,
 };
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
 use crate::num::{column_i32, stored};
+use crate::schemes;
 use crate::{PgMetadataStore, db};
 
 const SUBSCRIPTION: &str =
     "id, name, url, event_types, enabled, created_at, updated_at, created_by";
-const SECRET: &str = "id, subscription_id, secret, encrypted, key_id, created_at, retired_at";
+const SECRET: &str =
+    "id, subscription_id, secret, encrypted, key_id, seal_scheme, created_at, retired_at";
 const DELIVERY: &str = "id::text AS id, subscription_id, event_id, attempt_count, next_attempt_at, claimed_until, status, last_status_code, last_error, created_at, delivered_at, failed_at";
 
 fn subscription_from(row: &PgRow) -> Subscription {
@@ -44,7 +46,7 @@ pub(crate) async fn seal_plaintext_secrets_in(
     .await
     .map_err(db)?;
     for row in &rows {
-        let current = secret_from(row);
+        let current = secret_from(row)?;
         update_secret(tx, current.id, seal(&current)?).await?;
     }
     Ok(rows.len() as u64)
@@ -55,14 +57,16 @@ async fn update_secret(
     id: i64,
     new: NewSecret,
 ) -> Result<()> {
+    let scheme = new.scheme().map(SealScheme::as_str);
     let (secret, encrypted, key_id) = new.into_parts();
     sqlx::query(
-        "UPDATE webhook_secrets SET secret = $2, encrypted = $3, key_id = $4 WHERE id = $1",
+        "UPDATE webhook_secrets SET secret = $2, encrypted = $3, key_id = $4, seal_scheme = $5 WHERE id = $1",
     )
     .bind(id)
     .bind(secret)
     .bind(encrypted)
     .bind(key_id)
+    .bind(scheme)
     .execute(&mut **tx)
     .await
     .map_err(db)?;
@@ -87,7 +91,7 @@ pub(crate) async fn reseal_secrets_in(
     .map_err(db)?;
     let mut rewritten = 0;
     for row in &rows {
-        let current = secret_from(row);
+        let current = secret_from(row)?;
         let Some(new) = reseal(&current)? else {
             continue;
         };
@@ -97,16 +101,18 @@ pub(crate) async fn reseal_secrets_in(
     Ok(rewritten)
 }
 
-fn secret_from(row: &PgRow) -> WebhookSecret {
-    WebhookSecret {
+fn secret_from(row: &PgRow) -> Result<WebhookSecret> {
+    let encrypted = row.get("encrypted");
+    Ok(WebhookSecret {
         id: row.get("id"),
         subscription_id: row.get("subscription_id"),
         secret: row.get("secret"),
-        encrypted: row.get("encrypted"),
+        encrypted,
         key_id: row.get("key_id"),
+        seal_scheme: schemes::seal_scheme(row, encrypted)?,
         created_at: row.get("created_at"),
         retired_at: row.get("retired_at"),
-    }
+    })
 }
 
 fn delivery_from(row: &PgRow) -> Result<Delivery> {
@@ -348,21 +354,23 @@ impl WebhookStore for PgMetadataStore {
                 "a webhook has at most {MAX_ACTIVE_SECRETS} active secrets; retire one first"
             )));
         }
+        let scheme = secret.scheme().map(SealScheme::as_str);
         let (secret, encrypted, key_id) = secret.into_parts();
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "INSERT INTO webhook_secrets (subscription_id, secret, encrypted, key_id, created_at)
-             VALUES ($1, $2, $3, $4, COALESCE($5::timestamptz, now())) RETURNING {SECRET}"
+            "INSERT INTO webhook_secrets (subscription_id, secret, encrypted, key_id, seal_scheme, created_at)
+             VALUES ($1, $2, $3, $4, $6, COALESCE($5::timestamptz, now())) RETURNING {SECRET}"
         )))
         .bind(subscription_id)
         .bind(secret)
         .bind(encrypted)
         .bind(key_id)
         .bind(self.bound_now(now))
+        .bind(scheme)
         .fetch_one(&mut *tx)
         .await
         .map_err(db)?;
         tx.commit().await.map_err(db)?;
-        Ok(Some(secret_from(&row)))
+        secret_from(&row).map(Some)
     }
 
     async fn retire_secret(
@@ -393,7 +401,7 @@ impl WebhookStore for PgMetadataStore {
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
-        Ok(rows.iter().map(secret_from).collect())
+        rows.iter().map(secret_from).collect()
     }
 
     async fn reseal_secrets(

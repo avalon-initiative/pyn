@@ -5,18 +5,19 @@ use pyn_core::two_factor::{
     AttemptState, ChallengePurpose, ChallengeRecord, FactorKind, FactorRecord, FactorRemoval,
     NoticeRecord, PasskeyRecord, TwoFactorPolicy, count_attempt,
 };
-use pyn_core::{NewSecret, PynError, Result, UserId};
+use pyn_core::{HashScheme, NewSecret, PynError, Result, SealScheme, UserId};
 use sqlx::Row;
 use sqlx::postgres::PgRow;
 
 use crate::num::{column_i32, stored};
+use crate::schemes;
 use crate::{PgMetadataStore, db};
 
-const FACTOR: &str =
-    "id, user_id, kind, label, secret, encrypted, key_id, created_at, confirmed_at, last_step";
+const FACTOR: &str = "id, user_id, kind, label, secret, encrypted, key_id, seal_scheme, algorithm, created_at, confirmed_at, last_step";
 
 fn factor_from(row: &PgRow) -> Result<FactorRecord> {
     let kind: String = row.get("kind");
+    let encrypted = row.get("encrypted");
     Ok(FactorRecord {
         id: row.get("id"),
         user: UserId::new(row.get::<String, _>("user_id")),
@@ -24,8 +25,10 @@ fn factor_from(row: &PgRow) -> Result<FactorRecord> {
             .ok_or_else(|| PynError::Storage(format!("unknown factor kind {kind}")))?,
         label: row.get("label"),
         secret: row.get("secret"),
-        encrypted: row.get("encrypted"),
+        encrypted,
         key_id: row.get("key_id"),
+        seal_scheme: schemes::seal_scheme(row, encrypted)?,
+        algorithm: schemes::totp_algorithm(row)?,
         created_at: row.get("created_at"),
         confirmed_at: row.get("confirmed_at"),
         last_step: row.get("last_step"),
@@ -230,8 +233,8 @@ impl PgMetadataStore {
             .await
             .map_err(db)?;
         sqlx::query(
-            "INSERT INTO account_factors (id, user_id, kind, label, secret, encrypted, key_id, created_at, confirmed_at, last_step)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+            "INSERT INTO account_factors (id, user_id, kind, label, secret, encrypted, key_id, seal_scheme, algorithm, created_at, confirmed_at, last_step)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
         )
         .bind(&factor.id)
         .bind(factor.user.as_str())
@@ -240,6 +243,8 @@ impl PgMetadataStore {
         .bind(&factor.secret)
         .bind(factor.encrypted)
         .bind(&factor.key_id)
+        .bind(factor.seal_scheme.map(SealScheme::as_str))
+        .bind(factor.algorithm.as_str())
         .bind(factor.created_at)
         .bind(factor.confirmed_at)
         .bind(factor.last_step)
@@ -485,11 +490,12 @@ impl PgMetadataStore {
             .map_err(db)?;
         for hash in hashes {
             sqlx::query(
-                "INSERT INTO recovery_codes (user_id, code_hash, created_at) VALUES ($1, $2, $3)",
+                "INSERT INTO recovery_codes (user_id, code_hash, created_at, hash_scheme) VALUES ($1, $2, $3, $4)",
             )
             .bind(user.as_str())
             .bind(hash)
             .bind(now)
+            .bind(HashScheme::CURRENT_RECOVERY.as_str())
             .execute(&mut *tx)
             .await
             .map_err(db)?;
@@ -503,17 +509,29 @@ impl PgMetadataStore {
         hash: &str,
         now: DateTime<Utc>,
     ) -> Result<bool> {
-        let done = sqlx::query(
-            "UPDATE recovery_codes SET used_at = $3
-             WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL",
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let row = sqlx::query(
+            "SELECT hash_scheme FROM recovery_codes
+             WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL FOR UPDATE",
         )
         .bind(user.as_str())
         .bind(hash)
-        .bind(now)
-        .execute(&self.pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(db)?;
-        Ok(done.rows_affected() > 0)
+        let Some(row) = row else {
+            return Ok(false);
+        };
+        schemes::check_hash_scheme(&row)?;
+        sqlx::query("UPDATE recovery_codes SET used_at = $3 WHERE user_id = $1 AND code_hash = $2")
+            .bind(user.as_str())
+            .bind(hash)
+            .bind(now)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(true)
     }
 
     pub(crate) async fn unused_codes_count(&self, user: &UserId) -> Result<usize> {
@@ -658,14 +676,16 @@ async fn update_seed(
     id: &str,
     new: NewSecret,
 ) -> Result<()> {
+    let scheme = new.scheme().map(SealScheme::as_str);
     let (secret, encrypted, key_id) = new.into_parts();
     sqlx::query(
-        "UPDATE account_factors SET secret = $2, encrypted = $3, key_id = $4 WHERE id = $1",
+        "UPDATE account_factors SET secret = $2, encrypted = $3, key_id = $4, seal_scheme = $5 WHERE id = $1",
     )
     .bind(id)
     .bind(secret)
     .bind(encrypted)
     .bind(key_id)
+    .bind(scheme)
     .execute(&mut **tx)
     .await
     .map_err(db)?;
