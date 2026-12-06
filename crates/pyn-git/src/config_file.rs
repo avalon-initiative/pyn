@@ -258,10 +258,6 @@ impl ConfigFile {
         out
     }
 
-    pub fn has_section(&self, section: &str, sub: Option<&str>) -> bool {
-        (0..self.items.len()).any(|i| self.is_header(i, section, sub))
-    }
-
     /// Index one past the last item of the section whose header is at `h`.
     fn section_end(&self, h: usize) -> usize {
         (h + 1..self.items.len())
