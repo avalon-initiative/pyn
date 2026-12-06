@@ -1389,6 +1389,9 @@ const MAIL_WINDOW: Duration = Duration::hours(1);
 const PEOPLE_WINDOW: Duration = Duration::minutes(1);
 const SERVICE_WINDOW: Duration = Duration::minutes(1);
 const ARCHIVE_WINDOW: Duration = Duration::minutes(1);
+const VERIFY_WINDOW: Duration = Duration::minutes(1);
+/// Audit-log verification steps per account in a minute; each scans up to a full step of events.
+const VERIFY_PER_CALLER: u32 = 30;
 const MAX_SERVICE_SOURCES: usize = 64;
 
 /// Optional restrictions on a new service credential; the default is none.
@@ -2830,6 +2833,13 @@ impl AccessService {
             (None, None) => return Ok(()),
         };
         self.count_limited(&key, max, ARCHIVE_WINDOW).await
+    }
+
+    /// Counts an audit-log verification step against the account.
+    pub(crate) async fn limit_verify(&self, actor: &Identity) -> Result<()> {
+        let key = format!("verify:user:{}", bounded_key(actor.user.as_str()));
+        self.count_limited(&key, VERIFY_PER_CALLER, VERIFY_WINDOW)
+            .await
     }
 
     async fn count_limited(&self, key: &str, max: u32, window: Duration) -> Result<()> {
@@ -4451,6 +4461,7 @@ impl AccessService {
         budget: usize,
     ) -> Result<VerifyReport> {
         self.require_server_admin(actor).await?;
+        self.limit_verify(actor).await?;
         self.verify_log(&AuditScope::Server, cursor, budget).await
     }
 

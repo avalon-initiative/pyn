@@ -307,6 +307,7 @@ impl AccessService {
         actor.require_org_grant(name, ORG_AUDIT_READ)?;
         self.org(name).await?;
         self.require_org_owner(name, &actor.user).await?;
+        self.limit_verify(actor).await?;
         self.verify_log(&AuditScope::Org(name.clone()), cursor, budget)
             .await
     }

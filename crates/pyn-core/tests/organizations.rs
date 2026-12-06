@@ -1197,3 +1197,103 @@ async fn the_organization_log_is_verified_as_a_chain_in_steps() {
             .contains(&(BreakKind::Hash, oldest))
     );
 }
+
+#[tokio::test]
+async fn a_step_with_many_problems_ends_early_and_continues_through_next() {
+    let w = world();
+    w.access.admin_for_tests(&user("root")).await.unwrap();
+    let now = Utc.with_ymd_and_hms(2026, 10, 8, 9, 0, 0).unwrap();
+    for i in 0..1_500 {
+        w.audit
+            .record(
+                &AuditScope::Server,
+                pyn_core::NewAuditEvent {
+                    at: now,
+                    actor: user("root"),
+                    acting_admin: None,
+                    action: AuditAction::Checkout,
+                    path: None,
+                    detail: format!("event {i}"),
+                    times: Default::default(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let all: Vec<i64> = w
+        .audit
+        .list(
+            &AuditScope::Server,
+            &AuditQuery {
+                limit: 2_000,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|e| e.id)
+        .collect();
+    for id in &all {
+        w.audit.tamper(*id, |e| e.actor = user("mallory"));
+    }
+    let first = w
+        .access
+        .verify_server_audit(&session("root"), None, 20_000)
+        .await
+        .unwrap();
+    assert!(first.next.is_some(), "the step stopped early");
+    assert!(
+        (1_000..1_500).contains(&first.problems.len()),
+        "{}",
+        first.problems.len()
+    );
+    let (checked, problems) = verify_log(&w, None, 20_000).await;
+    assert_eq!(checked, all.len() as u64);
+    assert_eq!(problems.len(), all.len(), "nothing is lost across steps");
+}
+
+#[tokio::test]
+async fn verification_steps_are_limited_per_account() {
+    let w = world();
+    w.access.admin_for_tests(&user("root")).await.unwrap();
+    sign_up(&w, "alice").await;
+    w.access
+        .create_org(&session("alice"), "acme")
+        .await
+        .unwrap();
+    let verify = |who: &str| {
+        let who = session(who);
+        let w = &w;
+        async move { w.access.verify_server_audit(&who, None, 100).await }
+    };
+    for _ in 0..30 {
+        verify("root").await.unwrap();
+    }
+    let err = verify("root").await.unwrap_err();
+    assert!(matches!(err, PynError::TooManyAttempts { .. }), "{err}");
+    let err = w
+        .access
+        .verify_org_audit(&session("alice"), &user("acme"), None, 100)
+        .await;
+    assert!(err.is_ok(), "another account has its own count");
+
+    for _ in 0..29 {
+        w.access
+            .verify_org_audit(&session("alice"), &user("acme"), None, 100)
+            .await
+            .unwrap();
+    }
+    let err = w
+        .access
+        .verify_org_audit(&session("alice"), &user("acme"), None, 100)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::TooManyAttempts { .. }), "{err}");
+
+    let denied = verify("alice").await.unwrap_err();
+    assert!(
+        matches!(denied, PynError::ServerAdminRequired),
+        "a refused caller is not counted or let through: {denied}"
+    );
+}

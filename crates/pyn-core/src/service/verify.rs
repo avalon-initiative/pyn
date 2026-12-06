@@ -14,6 +14,8 @@ use crate::types::{Commit, RepoPath, Revision, RevisionId};
 
 /// Revisions, commits, audit events and tree entries one verification step examines.
 pub const VERIFY_BUDGET: usize = 20_000;
+/// Problems after which a step ends early and hands over the rest through `next`, so one report stays small.
+const STEP_PROBLEMS: usize = 1_000;
 const HEAD_PAGE: usize = 100;
 const COMMIT_PAGE: usize = 200;
 const SNAPSHOT_PAGE: usize = 5_000;
@@ -492,7 +494,7 @@ async fn walk_log(
             return Ok(None);
         }
         before = page.first().map(|e| e.id);
-        if budget.spent() {
+        if budget.spent() || report.problems.len() >= STEP_PROBLEMS {
             return Ok(Some(Position::Audit(before)));
         }
     }
