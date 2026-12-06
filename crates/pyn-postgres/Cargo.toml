@@ -23,7 +23,6 @@ tracing = "0.1.44"
 pyn-testkit = { path = "../pyn-testkit" }
 pyn-core = { path = "../pyn-core", features = ["contract", "test-support"] }
 hex = "0.4.3"
-sha2 = "0.11.0"
 tokio = { version = "1.53.2", features = ["macros", "rt-multi-thread"] }
 
 [lints]
