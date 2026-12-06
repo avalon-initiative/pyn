@@ -2440,7 +2440,6 @@ dependencies = [
  "hex",
  "pyn-core",
  "pyn-object",
- "sha2 0.11.1",
  "tempfile",
  "tokio",
  "tokio-util",
@@ -2578,7 +2577,6 @@ dependencies = [
  "pyn-testkit",
  "pyn-tls",
  "rustls",
- "sha2 0.11.1",
  "sqlx",
  "tokio",
  "tokio-rustls",
@@ -2631,7 +2629,6 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "chrono",
- "clap",
  "futures-util",
  "hex",
  "hmac 0.13.0",
@@ -2683,7 +2680,6 @@ dependencies = [
  "pyn-testkit",
  "pyn-tls",
  "tokio",
- "tracing",
 ]
 
 [[package]]
