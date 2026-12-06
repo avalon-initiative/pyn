@@ -146,6 +146,14 @@ request CI runs fmt, the lint checks, clippy, the sharded tests and the `quickst
 commands of `docs/quickstart.md` run as two users against a server built from the tree; see
 [the smoke test](releasing.md#smoke-test)) as separate jobs.
 
+## Required check
+
+The `ci` job is the one required status check. It runs even when a job fails (`if: always()`) and passes only if every
+job it needs finished `success`: `fmt-docs`, `clippy`, `test`, `quickstart`, `windows`, `helm`, `compose-tls` and `live`
+(the tests that need PostgreSQL). A skipped or cancelled job fails it too, so a job added to `needs` must run on every pull
+request. `deny` is its own job and `docker`, `restore-drill` and `restore-bucket-drill` run only on a manual run, so none
+of them is part of it.
+
 ## Windows
 
 The `windows` job (part of the required `ci` check) runs clippy and the tests of `pyn-cli` and the crates it is built from
