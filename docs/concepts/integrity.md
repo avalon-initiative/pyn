@@ -179,7 +179,8 @@ recomputes every hash after it: the hashes are not keyed or signed. A client tha
 - Audit events are checked against their own hash when they are read, and the whole chain when verified.
 - `GET /v1/orgs/{org}/audit/verify` (organization owners) and `GET /v1/admin/audit/verify` (server administrators) check an
   organization's log and the server log, hashes and links, and report breaks by `event` id in the same report shape as a
-  repository, with `paths`, `revisions` and `commits` at 0. `paged`, `cursor` and `next_cursor` work as under **Steps**.
+  repository, with `paths`, `revisions` and `commits` at 0. `paged`, `cursor` and `next_cursor` work as under **Steps**; a step that already reports about a thousand breaks ends early
+  and continues through `next_cursor`, and an account may make 30 steps a minute (`too_many_attempts` past that).
   No route verifies an account security log or the owner log of a personal account.
 - `GET /v1/repos/{owner}/{name}/verify?path=` (the form without `path` needs a signed-in caller) checks a path, or every path and the repository's audit log, and reports every
   break instead of stopping at the first. It needs `read`; the audit log is checked only for callers with `view_audit`.
