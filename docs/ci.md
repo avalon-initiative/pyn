@@ -25,10 +25,17 @@ The `deny` job runs `cargo deny check` against [`deny.toml`](https://github.com/
 
 ## Compose database TLS
 
-The `compose-tls` job of `ci.yml` runs on every pull request. It builds the server image from the tree and runs
-[`scripts/test-compose-tls.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/test-compose-tls.sh) against
-`deploy/docker-compose.yml`: an upgrade of a database volume written without TLS, TLS 1.3 only, unencrypted TCP
-refused (also on PostgreSQL 15) and its opt-out, certificate and name verification, key file access, restarts, and a backup and restore.
+[`deploy/docker-compose.yml`](https://github.com/avalon-initiative/pyn/blob/main/deploy/docker-compose.yml) is the source
+of the bundled database's TLS settings: the `db` service and the server's `PYN_DATABASE_URL`. `deploy/docker-compose.server.yml`
+and the root `docker-compose.yml` repeat them, since each file must work on its own. Change the source first, then the copies:
+`scripts/test-compose.py` (`make install-test`, the `script-tests` job) fails when they differ. Only the `db` image and log
+rotation may differ.
+
+The `compose-tls` job of `ci.yml` runs on every pull request. It runs
+[`scripts/test-compose-tls.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/test-compose-tls.sh), which builds
+the server image from the tree and runs it with `deploy/docker-compose.yml`, not the root file. It covers an upgrade of a
+database volume written without TLS, TLS 1.3 only, unencrypted TCP refused (also on PostgreSQL 15) and its opt-out,
+certificate and name verification, key file access, restarts, and a backup and restore.
 
 ## Script tests
 
