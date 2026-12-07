@@ -209,10 +209,10 @@ pub(crate) async fn file_lines(
     Query(q): Query<LinesQuery>,
 ) -> ApiResult<Json<api::FileLines>> {
     let path = RepoPath::new(q.path).map_err(|e: PynError| e)?;
-    let rev = q.rev.as_deref().unwrap_or(pyn_core::branch::DEFAULT_BRANCH);
+    let rev = repo.service.branch_or_default(q.rev.as_deref()).await?;
     let l = repo
         .service
-        .file_lines(rev, &path, q.start.unwrap_or(1), q.end)
+        .file_lines(&rev, &path, q.start.unwrap_or(1), q.end)
         .await?;
     Ok(Json(lines_dto(l)))
 }

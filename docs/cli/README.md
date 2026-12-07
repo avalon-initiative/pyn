@@ -55,7 +55,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`repo`](repo.md) | `pyn repo <COMMAND>` | Create, list and delete repositories. |
 | [`repo create`](repo.md#pyn-repo-create) | `pyn repo create [--visibility <VISIBILITY>] [--lease-hours <LEASE_HOURS>] [OPTIONS] <NAME>` | Create a repository in your namespace or an organization you own; you become its admin. |
 | [`repo show`](repo.md#pyn-repo-show) | `pyn repo show <NAME>` | Show a repository: its description, links, topics, languages, visibility, counts and your role. |
-| [`repo edit`](repo.md#pyn-repo-edit) | `pyn repo edit [--description <DESCRIPTION>] [--link <LINKS>... \| --no-links] [OPTIONS] <NAME>` | Change a repository's description, links or topics; an empty description clears it. Owner and admin only. |
+| [`repo edit`](repo.md#pyn-repo-edit) | `pyn repo edit [--description <DESCRIPTION>] [--link <LINKS>... \| --no-links] [OPTIONS] <NAME>` | Change a repository's description, links, topics or default branch; an empty description clears it. Owner and admin only. |
 | [`repo icon`](repo.md#pyn-repo-icon) | `pyn repo icon <COMMAND>` | Set or clear a repository's icon. Owner and admin only. |
 | [`repo icon set`](repo.md#pyn-repo-icon-set) | `pyn repo icon set <NAME> <FILE>` | Upload a png, jpeg or webp image of at most 1 MiB as the icon. |
 | [`repo icon clear`](repo.md#pyn-repo-icon-clear) | `pyn repo icon clear <NAME>` | Remove the icon; the owner's avatar shows instead. |

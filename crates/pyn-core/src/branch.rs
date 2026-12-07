@@ -6,12 +6,12 @@ use pyn_object::ObjectId;
 use crate::error::{PynError, Result};
 use crate::types::UserId;
 
-/// The branch every repository starts with; its `.pyn/pyn.toml` is the repository's policy.
+/// The default branch a repository starts with unless it names another; the store holds each repository's own.
 pub const DEFAULT_BRANCH: &str = "main";
 
 pub const MAX_BRANCH_NAME_LEN: usize = 200;
 
-/// A name pointing at a commit; `head` is `None` only for the default branch of a repository with no commits.
+/// A name pointing at a commit; `head` is `None` only for a default branch nothing has been committed to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Branch {
     pub name: String,

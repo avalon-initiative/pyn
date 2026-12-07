@@ -442,6 +442,9 @@ pub trait MetadataStore: Send + Sync {
 
     async fn get_branch(&self, repo: &RepoId, name: &str) -> Result<Option<Branch>>;
 
+    /// The repository's default branch; `None` only for a repository that was never registered or written to.
+    async fn default_branch(&self, repo: &RepoId) -> Result<Option<Branch>>;
+
     /// A branch at commit `at`; `BranchExists` if the name is taken, `CommitNotFound` if `at` is not a commit.
     async fn create_branch(
         &self,
@@ -775,14 +778,16 @@ pub trait MetadataStore: Send + Sync {
         repo: RepoRecord,
         max_repos: Option<u64>,
     ) -> Result<RepoRecord> {
-        self.create_repo_capped_with_events(repo, max_repos, &[])
+        self.create_repo_capped_with_events(repo, crate::branch::DEFAULT_BRANCH, max_repos, &[])
             .await
     }
 
-    /// Like `create_repo_capped`, queueing `events` in the same transaction; a refused create queues nothing.
+    /// Like `create_repo_capped` with `default_branch` as the empty default branch, queueing `events` in the same
+    /// transaction; a refused create queues nothing.
     async fn create_repo_capped_with_events(
         &self,
         repo: RepoRecord,
+        default_branch: &str,
         max_repos: Option<u64>,
         events: &[EventDraft],
     ) -> Result<RepoRecord>;
@@ -880,6 +885,8 @@ pub trait MetadataStore: Send + Sync {
     }
 
     /// `RepoNotFound` for an unknown id, `RepoExists` if the new name is taken; a rejected update changes nothing.
+    /// `default_branch` names a branch whose policy file revision equals the default's (`DefaultBranchPolicy`), else
+    /// `BranchNotFound`; a repository with no commits takes any name, and a replaced empty default is removed.
     async fn update_repo(&self, id: &RepoId, update: RepoUpdate) -> Result<RepoRecord> {
         self.update_repo_with_events(id, update, &[]).await
     }

@@ -928,13 +928,17 @@ enum RepoCommand {
         /// A topic; repeat for more.
         #[arg(long = "topic")]
         topics: Vec<String>,
+        /// The name of the default branch; `main` if omitted.
+        #[arg(long)]
+        default_branch: Option<String>,
     },
     /// Show a repository: its description, links, topics, languages, visibility, counts and your role.
     Show {
         /// `owner/name`.
         name: String,
     },
-    /// Change a repository's description, links or topics; an empty description clears it. Owner and admin only.
+    /// Change a repository's description, links, topics or default branch; an empty description clears it. Owner and
+    /// admin only.
     Edit {
         /// `owner/name`.
         name: String,
@@ -955,6 +959,10 @@ enum RepoCommand {
         /// Whether people who can read the repository may fork it while it is private.
         #[arg(long)]
         allow_private_forks: Option<bool>,
+        /// Make this branch the default. It must hold the same `.pyn/pyn.toml` revision as the current default, so
+        /// changing the default never changes the policy.
+        #[arg(long)]
+        default_branch: Option<String>,
     },
     /// Set or clear a repository's icon. Owner and admin only.
     #[command(subcommand)]
@@ -2222,13 +2230,21 @@ fn run(cli: Cli) -> Result<()> {
     let repo_name = repo.clone();
     let server_url = base.clone();
     let store = ws.as_ref().and_then(local_store::LocalStore::open);
-    let backend = PynServer::new(Api {
+    // The workspace's branch belongs to its own repository: not to a clone, nor to another one named for this run.
+    let cloning = matches!(cli.command, Command::Accounts(Accounts::Clone { .. }));
+    let own_repo = !cloning && (mine.repo.is_none() || repo == mine.repo);
+    let branch = match (own_repo, cloning) {
+        (true, _) => branch::api_branch(ws.as_ref()),
+        (_, true) => None,
+        _ => branch::current(ws.as_ref()),
+    };
+    let mut api = Api {
         transport: Box::new(http_transport::HttpTransport::new(base.clone())?),
         base,
         token,
         user: resolve(cli.user, mine.user.as_ref(), yours.user.as_ref(), None),
         repo,
-        branch: branch::api_branch(ws.as_ref()),
+        branch,
         on_git,
         part_size: resolve(
             None,
@@ -2239,8 +2255,15 @@ fn run(cli: Cli) -> Result<()> {
         .map_or(Ok(transfer::DEFAULT_PART_SIZE), |v| {
             transfer::parse_part_size(&v)
         })?,
-    })
-    .with_store(store);
+    };
+    if let Some(w) = &ws
+        && own_repo
+        && !runs_anywhere(&cli.command)
+        && !matches!(cli.command, Command::Identity(Identity::Config(_)))
+    {
+        branch::adopt_default(&mut api, w);
+    }
+    let backend = PynServer::new(api).with_store(store);
     let rp = |p: &str| -> Result<String> {
         match &ws {
             Some(w) => w.repo_path(&cwd, p),
@@ -4542,6 +4565,9 @@ fn show_repo(r: &api::RepoInfo) {
         api::Visibility::Private => "private",
     };
     println!("repository   {}/{}", r.owner, r.name);
+    if !r.default_branch.is_empty() {
+        println!("default      {}", r.default_branch);
+    }
     println!("description  {}", r.description.as_deref().unwrap_or("-"));
     match r.links.split_first() {
         None => println!("links        -"),
@@ -4576,6 +4602,18 @@ fn show_repo(r: &api::RepoInfo) {
     println!("your role    {}", r.role.as_deref().unwrap_or("-"));
 }
 
+/// An older server ignores `default_branch`, which its answer then lacks.
+fn require_default_branch(r: &api::RepoInfo, wanted: Option<&str>) -> Result<()> {
+    match wanted {
+        Some(wanted) if r.default_branch != wanted => bail!(
+            "the server did not make '{wanted}' the default branch of {}/{}; it may be too old to choose one",
+            r.owner,
+            r.name
+        ),
+        _ => Ok(()),
+    }
+}
+
 fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
     match cmd {
         RepoCommand::Create {
@@ -4589,6 +4627,7 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
             description,
             links,
             topics,
+            default_branch,
         } => {
             let file = match &policy {
                 Some(file) => Some(
@@ -4627,6 +4666,7 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
                 links: (!links.is_empty()).then_some(links),
                 topics: (!topics.is_empty()).then_some(topics),
                 allow_private_forks: None,
+                default_branch,
             };
             let org = body.owner.clone().unwrap_or_default();
             let made: api::RepoInfo = api
@@ -4634,6 +4674,7 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
                 .map_err(|e| explain_create_refusal(e, &org))?
                 .json()?;
             println!("created {}/{}", made.owner, made.name);
+            require_default_branch(&made, body.default_branch.as_deref())?;
             if starter {
                 println!("added {POLICY_PATH}");
             }
@@ -4659,6 +4700,7 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
             topics,
             no_topics,
             allow_private_forks,
+            default_branch,
         } => {
             let topics = (no_topics || !topics.is_empty()).then_some(topics);
             let links = (no_links || !links.is_empty()).then_some(links);
@@ -4666,9 +4708,10 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
                 && links.is_none()
                 && topics.is_none()
                 && allow_private_forks.is_none()
+                && default_branch.is_none()
             {
                 bail!(
-                    "nothing to change: give --description, --link, --no-links, --topic, --no-topics or --allow-private-forks"
+                    "nothing to change: give --description, --link, --no-links, --topic, --no-topics, --allow-private-forks or --default-branch"
                 );
             }
             let (owner, short) = address::split_repo(&name)?;
@@ -4677,6 +4720,7 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
                 links,
                 topics,
                 allow_private_forks,
+                default_branch,
                 ..Default::default()
             };
             let r: api::RepoInfo = api
@@ -4685,6 +4729,7 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
                         .json(&body),
                 )?
                 .json()?;
+            require_default_branch(&r, body.default_branch.as_deref())?;
             show_repo(&r);
         }
         RepoCommand::Icon(RepoIconCommand::Set { name, file }) => {

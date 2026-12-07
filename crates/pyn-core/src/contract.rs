@@ -98,6 +98,8 @@ mod outbox;
 pub use outbox::*;
 mod starter;
 pub use starter::*;
+mod default_branch;
+pub use default_branch::*;
 mod frozen;
 pub use frozen::*;
 mod repo_cap;
@@ -5167,6 +5169,10 @@ impl MetadataStore for HookedMeta {
         self.inner.list_branches(repo).await
     }
 
+    async fn default_branch(&self, repo: &RepoId) -> crate::Result<Option<crate::Branch>> {
+        self.inner.default_branch(repo).await
+    }
+
     async fn get_branch(&self, repo: &RepoId, name: &str) -> crate::Result<Option<crate::Branch>> {
         self.inner.get_branch(repo, name).await
     }
@@ -5618,6 +5624,7 @@ impl MetadataStore for HookedMeta {
     async fn create_repo_capped_with_events(
         &self,
         repo: RepoRecord,
+        default_branch: &str,
         max_repos: Option<u64>,
         events: &[crate::EventDraft],
     ) -> crate::Result<RepoRecord> {
@@ -5626,7 +5633,7 @@ impl MetadataStore for HookedMeta {
             hook().await;
         }
         self.inner
-            .create_repo_capped_with_events(repo, max_repos, events)
+            .create_repo_capped_with_events(repo, default_branch, max_repos, events)
             .await
     }
 

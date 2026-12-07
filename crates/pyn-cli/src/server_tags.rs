@@ -31,13 +31,13 @@ pub fn run(backend: &dyn Backend, ws: Option<&Workspace>, args: TagArgs) -> Resu
         _ => bail!("too many arguments to create a tag; the usage is `pyn tag <name> [<commit>]`"),
     };
     let target = match target {
-        Some(spec) => branch::start_point(backend, api, spec)?,
-        None => branch::name(ws),
+        Some(spec) => Some(branch::start_point(backend, api, spec)?),
+        None => ws.map(|_| branch::name(ws)),
     };
     let message = (!args.message.is_empty()).then(|| args.message.join("\n\n"));
     let body = api::CreateTagRequest {
         name: name.clone(),
-        target: Some(target),
+        target,
         message,
     };
     let made: api::Tag = api

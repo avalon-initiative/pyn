@@ -8,7 +8,7 @@ use pyn_object::ObjectId;
 use super::RepoService;
 use super::reviews::ReviewStatus;
 use crate::access::{Permission, Principal};
-use crate::branch::{Branch, DEFAULT_BRANCH};
+use crate::branch::Branch;
 use crate::enforce::{PolicyStamp, ReviewStamp, WriteGuard, WritePath, check_writable_path};
 use crate::error::{PynError, Result};
 use crate::rules::{POLICY_PATH, Rules};
@@ -95,8 +95,9 @@ impl RepoService {
     async fn enforcing_rules(&self, branch: &str) -> Result<Vec<Arc<Rules>>> {
         let mut rules = vec![self.current_policy().await?.0];
         // A branch the write creates has no head yet.
-        if branch != DEFAULT_BRANCH
-            && let Ok(Some(head)) = self.head_of(branch).await
+        if let Ok(found) = self.branch(branch).await
+            && !found.default
+            && let Some(head) = found.head
         {
             rules.push(self.rules_at(Some(&head)).await?);
         }
@@ -110,7 +111,7 @@ impl RepoService {
         who: &Principal,
         branch: &str,
     ) -> Result<Option<ReviewStamp>> {
-        if branch != DEFAULT_BRANCH || who.has(Permission::ManageRoles) {
+        if who.has(Permission::ManageRoles) || self.default_branch_name().await? != branch {
             return Ok(None);
         }
         let rule = self.review_rule().await?;
@@ -134,7 +135,14 @@ impl RepoService {
     /// The default branch's policy as stored now, whatever this process has applied, with the pointer it came from.
     pub(super) async fn current_policy(&self) -> Result<(Arc<Rules>, Option<RevisionId>)> {
         let tip = self.default_head().await?;
-        let Some(at) = self.policy_pointer_at(tip.as_ref()).await? else {
+        self.policy_of_default(tip.as_ref()).await
+    }
+
+    async fn policy_of_default(
+        &self,
+        tip: Option<&ObjectId>,
+    ) -> Result<(Arc<Rules>, Option<RevisionId>)> {
+        let Some(at) = self.policy_pointer_at(tip).await? else {
             return Ok((self.rules(), None));
         };
         if self.applied_revision() == Some(at) {
@@ -155,32 +163,44 @@ impl RepoService {
         branch: &str,
         head: Option<&ObjectId>,
     ) -> Result<PolicyStamp> {
-        let default = self
-            .policy_pointer_at(self.default_head().await?.as_ref())
-            .await?;
-        let branch = if branch == DEFAULT_BRANCH {
+        let tip = self.default_branch().await?;
+        let on_default = tip.name == branch;
+        let default = self.policy_pointer_at(tip.head.as_ref()).await?;
+        let branch = if on_default {
             default
         } else {
             self.policy_pointer_at(head).await?
         };
-        Ok(PolicyStamp { default, branch })
+        Ok(PolicyStamp {
+            default,
+            branch,
+            on_default,
+        })
     }
 
     /// The rules a write on `branch` is judged under and their stamp.
     pub(super) async fn judge(&self, branch: &str) -> Result<(Arc<Rules>, PolicyStamp)> {
-        if branch == DEFAULT_BRANCH {
-            let (rules, at) = self.current_policy().await?;
-            return Ok((
-                rules,
-                PolicyStamp {
-                    default: at,
-                    branch: at,
-                },
-            ));
+        let default = self.default_branch().await?;
+        if default.name == branch {
+            return self.default_judgement(default.head.as_ref()).await;
         }
         let head = self.head_of(branch).await?;
         let stamp = self.stamp_at(branch, head.as_ref()).await?;
         Ok((self.rules_at(head.as_ref()).await?, stamp))
+    }
+
+    /// The default branch's rules at `tip` and the stamp of a write on it.
+    pub(super) async fn default_judgement(
+        &self,
+        tip: Option<&ObjectId>,
+    ) -> Result<(Arc<Rules>, PolicyStamp)> {
+        let (rules, at) = self.policy_of_default(tip).await?;
+        let stamp = PolicyStamp {
+            default: at,
+            branch: at,
+            on_default: true,
+        };
+        Ok((rules, stamp))
     }
 
     /// The stamp of a merge into `target`.

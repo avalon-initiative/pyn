@@ -124,6 +124,7 @@ fn info(
     owner_identity: Option<api::PublicIdentity>,
 ) -> api::RepoInfo {
     let RepoFacts {
+        default_branch,
         owner_id,
         lock_limit: limit,
         read_only,
@@ -152,6 +153,7 @@ fn info(
         owner: r.owner.to_string(),
         owner_identity,
         name: r.name,
+        default_branch,
         description: r.about.description,
         links: r
             .about
@@ -335,7 +337,7 @@ pub(crate) async fn my_lock_summary(
 
 #[utoipa::path(post, tag = "Repositories", summary = "Create a repository", path = "/v1/repos", request_body = api::CreateRepoRequest, responses(
     (status = 201, body = api::RepoInfo, description = "the caller becomes its admin"),
-    (status = 400, body = api::ErrorBody, description = "invalid_repo_name or invalid_request (a lease or lock limit out of range, a description or link that does not validate)"),
+    (status = 400, body = api::ErrorBody, description = "invalid_repo_name, invalid_branch_name or invalid_request (a lease or lock limit out of range, a description or link that does not validate)"),
     (status = 403, body = api::ErrorBody, description = "not_namespace_owner; in an organization not_org_member or repo_create_forbidden (the policy refuses that visibility); or a token without manage_roles or limited to repositories"),
     (status = 409, body = api::ErrorBody, description = "repo_exists, or org_deleting: the organization is being deleted"),
 ))]
@@ -380,6 +382,7 @@ pub(crate) async fn create_repo(
                 topics: req.topics.unwrap_or_default(),
                 icon: None,
             },
+            req.default_branch.as_deref(),
         )
         .await?;
     Ok((
@@ -410,10 +413,10 @@ pub(crate) async fn get_repo(
 
 #[utoipa::path(patch, tag = "Repositories", summary = "Update a repository's name, visibility or settings", path = "/v1/repos/{owner}/{name}", params(RepoAddress), request_body = api::UpdateRepoRequest, responses(
     (status = 200, body = api::RepoInfo),
-    (status = 400, body = api::ErrorBody, description = "invalid_request, including a lock limit change while the policy file sets one and a description or link that does not validate"),
+    (status = 400, body = api::ErrorBody, description = "invalid_request, including a lock limit change while the policy file sets one and a description or link that does not validate, or invalid_branch_name"),
     (status = 403, body = api::ErrorBody, description = "only the owner, with admin rights in the repository"),
-    (status = 404, body = api::ErrorBody, description = "repo_not_found"),
-    (status = 409, body = api::ErrorBody, description = "repo_exists"),
+    (status = 404, body = api::ErrorBody, description = "repo_not_found, or branch_not_found for default_branch"),
+    (status = 409, body = api::ErrorBody, description = "repo_exists, or default_branch_policy_differs: making that branch the default would change the policy a branch reads"),
 ))]
 pub(crate) async fn update_repo(
     State(s): State<AppState>,
@@ -443,6 +446,7 @@ pub(crate) async fn update_repo(
         description: req.description,
         links: req.links.map(links_from),
         topics: req.topics,
+        default_branch: req.default_branch,
         ..RepoUpdate::default()
     };
     let record = s.repos.update(&who, &open.record, update).await?;

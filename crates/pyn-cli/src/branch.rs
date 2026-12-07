@@ -17,14 +17,14 @@ use crate::staging::Index;
 use crate::sync::{self, mode_name};
 use crate::workspace::{FileState, Workspace, set_read_only};
 
-/// The server's default branch, which a workspace is on until it switches.
+/// The default branch a repository starts with, and the one a workspace that records no branch is on.
 pub const DEFAULT_BRANCH: &str = "main";
 
 fn state_path(ws: &Workspace) -> PathBuf {
     ws.dir.join("local_only").join("state").join("branch")
 }
 
-/// The branch the workspace is on, if it has switched; `None` means the default branch.
+/// The branch the workspace records, if any.
 pub fn current(ws: Option<&Workspace>) -> Option<String> {
     let text = std::fs::read_to_string(state_path(ws?)).ok()?;
     Some(text.trim().to_string()).filter(|b| !b.is_empty())
@@ -43,12 +43,60 @@ pub fn server_branch(ws: Option<&Workspace>) -> Option<String> {
     }
 }
 
-/// The branch a request to the server is about: the workspace's, or the upstream of a local branch.
+/// Whether the workspace has taken files from a repository.
+fn holds_files(ws: &Workspace) -> bool {
+    ws.dir.join("local_only/state/files.toml").exists()
+}
+
+/// The branch a request to the server is about: the workspace's, or the upstream of a local branch. `None` leaves it
+/// to the server's default, for a workspace that holds nothing yet.
 pub fn api_branch(ws: Option<&Workspace>) -> Option<String> {
     match ws.and_then(LocalStore::open) {
         Some(store) => store.upstream(&name(ws)).ok().flatten(),
-        None => current(ws),
+        None => current(ws).or_else(|| ws.filter(|w| holds_files(w)).map(|_| name(ws))),
     }
+}
+
+/// The repository's default branch, which the listing has first.
+pub(crate) fn server_default(api: &Api) -> Result<String> {
+    let page: api::BranchPage = api
+        .send(
+            api.get(&api.repo_route("/branches")?)
+                .query(&[("limit", 1)]),
+        )?
+        .json()?;
+    page.branches
+        .into_iter()
+        .find(|b| b.default)
+        .map(|b| b.name)
+        .context("the server listed no default branch")
+}
+
+/// Puts a workspace that records no branch and holds nothing on the repository's default branch. A server that
+/// cannot be asked leaves it unrecorded.
+pub(crate) fn adopt_default(api: &mut Api, ws: &Workspace) {
+    if api.repo.is_none()
+        || current(Some(ws)).is_some()
+        || holds_files(ws)
+        || LocalStore::open(ws).is_some()
+    {
+        return;
+    }
+    if let Ok(default) = server_default(api)
+        && record(ws, &default).is_ok()
+    {
+        api.branch = Some(default);
+    }
+}
+
+/// Writes the workspace's branch, without remembering a previous one.
+pub(crate) fn record(ws: &Workspace, branch: &str) -> Result<()> {
+    let path = state_path(ws);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(&path, format!("{branch}\n"))
+        .with_context(|| format!("writing {}", path.display()))
 }
 
 fn previous_path(ws: &Workspace) -> PathBuf {
@@ -65,16 +113,13 @@ fn previous(ws: &Workspace) -> Option<String> {
 }
 
 pub(crate) fn set_current(ws: &Workspace, branch: &str) -> Result<()> {
-    let path = state_path(ws);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
     let here = name(Some(ws));
-    if here != branch && !is_detached(Some(ws)) {
+    let moved = here != branch && !is_detached(Some(ws));
+    record(ws, branch)?;
+    if moved {
         std::fs::write(previous_path(ws), format!("{here}\n"))?;
     }
-    std::fs::write(&path, format!("{branch}\n"))
-        .with_context(|| format!("writing {}", path.display()))
+    Ok(())
 }
 
 /// Refuses a command that reads or writes the server's branch when the workspace is on a local-only branch.
@@ -439,7 +484,10 @@ pub fn branch_command(
         bail!("choose one of --delete, --move and --list");
     }
     if show_current {
-        println!("{}", name(ws));
+        match ws {
+            Some(_) => println!("{}", name(ws)),
+            None => println!("{}", server_default(api)?),
+        }
         return Ok(());
     }
     if delete || force_delete {
@@ -500,9 +548,12 @@ fn list_branches(
     verbose: bool,
     scope: Scope,
 ) -> Result<()> {
-    let here = name(ws);
     let mut all = branches(api)?;
     all.sort_by(|a, b| a.name.cmp(&b.name));
+    let here = match (ws, all.iter().find(|b| b.default)) {
+        (None, Some(default)) => default.name.clone(),
+        _ => name(ws),
+    };
     let mut rows: Vec<(char, String, &api::Branch)> = Vec::new();
     if scope != Scope::Remote {
         rows.extend(all.iter().map(|b| {

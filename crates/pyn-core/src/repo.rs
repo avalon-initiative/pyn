@@ -311,6 +311,8 @@ pub struct RepoUpdate {
     pub icon: Option<Option<crate::profile::Avatar>>,
     /// `Some(None)` lifts an administrator's restriction.
     pub restriction: Option<Option<RepoRestriction>>,
+    /// Makes this branch the default; the store refuses one whose policy file revision differs from the current one's.
+    pub default_branch: Option<String>,
 }
 
 pub const MAX_DESCRIPTION_CHARS: usize = 350;
