@@ -581,6 +581,7 @@ const EXEMPT: &[(&str, &str)] = &[
     ("revoke_service_credential", "an operator action"),
     ("grant_admin", "an operator action"),
     ("set_access_mode", "an operator action"),
+    ("set_registration_mode", "an operator action"),
     ("revoke_admin", "an operator action"),
     ("approve", "an operator action"),
     ("add_account", "an operator action"),

@@ -32,7 +32,7 @@ keep needs at least `PYN_DATABASE_URL` and either `PYN_DATA_DIR` or an S3 bucket
 | `PYN_TOKEN` | Token the CLI signs in with, instead of the sign-in saved by `pyn login` (`PYN_USER` with `PYN_DEV_AUTH`); set but empty, it is ignored and the saved sign-in applies. Preferred over `--token`, whose value shows in the process list (the CLI warns); `--token -` reads the token from one line of standard input. The CLI [refuses](#plain-http-from-the-cli) an `http://` server on another machine unless allowed |
 | `PYN_ALLOW_PLAINTEXT` | CLI only: `true` or `false`. `true` allows a [pyn server, git remote or LFS endpoint](#plain-http-from-the-cli) on another machine over `http://`; unset, the `allow_plaintext` setting (pyn server) and `http.<url>.pynAllowPlaintext` (git and LFS) decide |
 | `PYN_ACCESS` | `private` (default) or `public`: whether signed-out visitors can read public things; the choice made in first-run setup or later by an administrator replaces it. See [server access mode](concepts/access/joining.md#server-access-mode) |
-| `PYN_REGISTRATION` | `invite` (default), `open` or `closed`: how people create accounts; the choice made in first-run setup replaces it |
+| `PYN_REGISTRATION` | `invite` (default), `open` or `closed`: how people create accounts; the choice made in first-run setup or later by an administrator replaces it. See [changing the registration mode](concepts/access/joining.md#changing-the-registration-mode) |
 | `PYN_ORG_CREATION` | `anyone` (default) or `admins`: who may create organizations; `admins` limits it to server administrators |
 | `PYN_OWNED_ORGS_CAP_ADMINS` | `true` applies the owned-organization [limit](concepts/limits.md#owned-organizations) to server administrators too; unset or `false` (default) exempts them |
 | `PYN_ORG_MEMBER_ADD` | `invite` (default) or `direct`: how adding an organization member works. `invite` creates a pending [invitation](concepts/repositories.md#invitations) the user accepts or declines; `direct` lets a server administrator who owns the organization add without consent (everyone else still invites) |
@@ -117,6 +117,7 @@ or `false` (default).
 | `PYN_BACKUP_S3_ALLOW_TLS12` | The backup bucket |
 | `PYN_OIDC_ALLOW_TLS12` | The OpenID Connect provider |
 | `PYN_WEBHOOKS_ALLOW_TLS12` | Webhook receivers, all of them |
+| `PYN_API_ALLOW_TLS12` | The web app container to an `https://` `PYN_API_URL`. Web releases after v0.4.2 only; earlier ones neither require TLS 1.3 nor check the certificate. With `PYN_API_CA_FILE` and `PYN_API_ALLOW_UNVERIFIED`: [web app only](deployment/compose.md#web-app-only-and-the-server-connection) |
 
 The release check (`PYN_UPDATE_CHECK`, api.github.com) and the certificate check of `PYN_PUBLIC_URL` have no override.
 The `pyn` command has none towards a PYN server; towards a git or Git LFS remote it follows git's own setting

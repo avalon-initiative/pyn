@@ -1370,6 +1370,58 @@
         "x-pyn-reach": "service:manage_limits"
       }
     },
+    "/v1/admin/registration": {
+      "put": {
+        "tags": [
+          "Administration"
+        ],
+        "summary": "Set who can create an account",
+        "operationId": "set_registration_mode",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServerRegistration"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "what is now in force, as `GET /v1/registration` reports it; setting the stored mode again changes nothing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegistrationInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: not open, invite or closed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "server_admin_required (also for any service credential), or fresh_check_required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "admin_only"
+      }
+    },
     "/v1/admin/repos/{owner}/{name}/restriction": {
       "get": {
         "tags": [
@@ -4302,6 +4354,78 @@
           }
         },
         "x-pyn-reach": "any_credential"
+      }
+    },
+    "/v1/me/audit/verify": {
+      "get": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "Verify your account's security log",
+        "operationId": "my_verify_audit",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "the previous step's next_cursor; omit for the first step",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "paged",
+            "in": "query",
+            "description": "true to accept a partial report with next_cursor; otherwise a log that needs more than one step is invalid_request",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "hash and link breaks, by event id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerifyReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request for a bad cursor, or when the check needs more than one step and paged is not set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden for a token that is not full scope; access_session_not_allowed for an access session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "too_many_attempts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "full_scope"
       }
     },
     "/v1/me/avatar": {
@@ -9276,7 +9400,7 @@
             }
           },
           "400": {
-            "description": "invalid_repo_name or invalid_request (a lease or lock limit out of range, a description or link that does not validate)",
+            "description": "invalid_repo_name, invalid_branch_name or invalid_request (a lease or lock limit out of range, a description or link that does not validate)",
             "content": {
               "application/json": {
                 "schema": {
@@ -9460,7 +9584,7 @@
             }
           },
           "400": {
-            "description": "invalid_request, including a lock limit change while the policy file sets one and a description or link that does not validate",
+            "description": "invalid_request, including a lock limit change while the policy file sets one and a description or link that does not validate, or invalid_branch_name",
             "content": {
               "application/json": {
                 "schema": {
@@ -9480,7 +9604,7 @@
             }
           },
           "404": {
-            "description": "repo_not_found",
+            "description": "repo_not_found, or branch_not_found for default_branch",
             "content": {
               "application/json": {
                 "schema": {
@@ -9490,7 +9614,7 @@
             }
           },
           "409": {
-            "description": "repo_exists",
+            "description": "repo_exists, default_branch_policy_differs: making that branch the default would change the policy a branch reads, or policy_changed: a branch moved while a default branch change was checked (send it again)",
             "content": {
               "application/json": {
                 "schema": {
@@ -20973,6 +21097,13 @@
             ],
             "description": "Whether people who can read the repository may fork it while it is private. Defaults to `false`."
           },
+          "default_branch": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name of the default branch, by git's ref rules. Defaults to `main`."
+          },
           "description": {
             "type": [
               "string",
@@ -26528,6 +26659,7 @@
           "owner_id",
           "owner",
           "name",
+          "default_branch",
           "description",
           "links",
           "topics",
@@ -26557,6 +26689,10 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "default_branch": {
+            "type": "string",
+            "description": "The branch whose `.pyn/pyn.toml` is the policy and that requests naming no branch use."
           },
           "description": {
             "type": [
@@ -27873,6 +28009,18 @@
           "revoked",
           "expired"
         ]
+      },
+      "ServerRegistration": {
+        "type": "object",
+        "description": "The registration mode an administrator sets.",
+        "required": [
+          "registration"
+        ],
+        "properties": {
+          "registration": {
+            "$ref": "#/components/schemas/RegistrationMode"
+          }
+        }
       },
       "ServiceCredentialInfo": {
         "type": "object",
@@ -29421,6 +29569,13 @@
               "null"
             ],
             "description": "Whether people who can read the repository may fork it while it is private."
+          },
+          "default_branch": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The branch to make the default. It must exist (any name while the repository has no commits) and hold the\nsame `.pyn/pyn.toml` revision as the current default branch."
           },
           "description": {
             "type": [

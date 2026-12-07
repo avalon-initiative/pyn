@@ -49,13 +49,35 @@ signed out, and what stops working at once) is a client concern; the API only do
 
 ## Joining a server
 
-The person running the server chooses how people join with `PYN_REGISTRATION`:
+The registration mode says who can create an account. It is chosen at [first-run setup](#first-run-setup) and a server
+administrator can [change it](#changing-the-registration-mode) afterwards:
 
 | Mode | Who can create an account |
 | --- | --- |
 | `invite` (default) | anyone with an invitation: from a member who has `manage_users` in a repository, or a [server invitation](#server-invitations-and-adding-an-account) from an administrator |
 | `open` | anyone; the account has no role in any repository (it can read public ones) until someone adds it. Meant for a public server; see [protecting open registration](#protecting-open-registration) before exposing it to the internet |
 | `closed` | nobody on their own; someone with `manage_users` adds people with `pyn user add`, or an administrator [adds an account](#server-invitations-and-adding-an-account) |
+
+### Changing the registration mode
+
+Registration and the [server access mode](#server-access-mode) are separate settings: every combination is valid, for
+example a `public` server that is `invite` only. A server administrator changes registration with
+`PUT /v1/admin/registration` and `{"registration": "open"|"invite"|"closed"}`, or `pyn admin registration <mode>`
+(`pyn admin registration` alone shows what is in force). It needs a full-scope administrator credential (a scoped token,
+a service credential or an ordinary account gets `403 server_admin_required`) and, for an account with a second factor, a
+[fresh check](sign-in.md#two-factor-authentication) (`403 fresh_check_required`). The answer is that of
+`GET /v1/registration`, so it says which [protections](#protecting-open-registration) apply to the new mode; opening
+registration also logs the warnings the server logs at start.
+
+The stored mode replaces `PYN_REGISTRATION`, which is only the default of a server that has none stored: one not yet set
+up, or one created before setup existed. Upgrading changes neither the stored value nor the default. The change applies to
+the next request on that server copy and to other copies within a minute. It is recorded in the
+[server audit log](#protecting-open-registration) as `server_registration_mode_changed` with the actor and both modes, and
+in the server log at `info`; setting the stored mode again records nothing.
+
+Changing the mode leaves accounts and codes as they are. Invitation codes work only in `invite` mode: they are kept
+while it is `open` or `closed` and work again if it returns, until they expire or are revoked. A sign-up accepted while the
+server was `open` can still follow its verification link, and one waiting for approval can still be approved.
 
 Someone with `manage_users` in a repository can add people to it by hand with `POST /v1/repos/{owner}/{name}/users`, but
 that creates an account, so it follows the registration policy: on a `closed` or `invite` server, or an `open` one that
@@ -245,10 +267,11 @@ is off, or on but nothing is delivered (the `log` sender).
 | `GET /v1/account/deletion`, `POST /v1/account/deletion`, `POST /v1/account/deletion/restore` | the signed-in account's own deletion: status, schedule (`{password}`) and restore; they also answer for a pending account |
 | `PUT /v1/admin/users/{user}/admin` | grants the flag; the updated account. `400 invalid_request` if the account is not active; granting again changes nothing |
 | `PUT /v1/admin/access` | `{access_mode}`: the [server access mode](#server-access-mode) now in force; administrators only, never a service credential |
+| `PUT /v1/admin/registration` | `{registration}`: [change who can create an account](#changing-the-registration-mode); the answer is that of `GET /v1/registration`. Administrators only, never a service credential; `403 fresh_check_required` |
 | `GET`/`PUT /v1/admin/two-factor`, `POST /v1/admin/users/{user}/two-factor/reset` | [requiring two-factor authentication](sign-in.md#requiring-two-factor-authentication) and an administrator's reset of an account's factors |
 | `DELETE /v1/admin/users/{user}/admin` | revokes the flag; the updated account. `409 last_server_admin` if no other active administrator would remain; revoking from a non-administrator changes nothing |
-| `GET /v1/admin/audit?before=&limit=` | `account_approved`, `account_disabled`, `account_enabled`, `account_deletion_scheduled`, `account_deletion_restored`, `account_deleted`, `admin_granted`, `admin_revoked`, `owner_limits_changed`, `owner_frozen`, `owner_unfrozen`, `server_setup_completed`, `server_access_mode_changed`, `external_account_created`, `external_identity_linked`, `external_identity_unlinked`, `account_added_by_admin`, `account_confirmation_resent`, `server_invitation_created`, `server_invitation_revoked`, `server_invitation_used`, `announcement_created`, `announcement_updated`, `announcement_deleted` and the `webhook_*` [webhook](../webhooks.md) events, same page shape as a repository's |, `repo_disabled`, `repo_made_read_only`, `repo_restriction_lifted`
-| `GET /v1/admin/audit?before=&limit=` | `account_approved`, `account_disabled`, `account_enabled`, `account_renamed`, `email_added`, `email_verified`, `email_primary_changed`, `email_removed`, `commit_email_changed`, `two_factor_added`, `two_factor_removed`, `recovery_codes_regenerated`, `recovery_code_used`, `two_factor_reset`, `passkey_added`, `passkey_removed`, `passkey_clone_suspected`, `server_two_factor_requirement_changed`, `admin_granted`, `admin_revoked`, `owner_limits_changed`, `owner_frozen`, `owner_unfrozen`, `server_setup_completed`, `server_access_mode_changed`, `external_account_created`, `external_identity_linked`, `external_identity_unlinked`, `account_added_by_admin`, `account_confirmation_resent`, `server_invitation_created`, `server_invitation_revoked`, `server_invitation_used`, `announcement_created`, `announcement_updated`, `announcement_deleted` and the `webhook_*` [webhook](../webhooks.md) events, same page shape as a repository's |, `repo_disabled`, `repo_made_read_only`, `repo_restriction_lifted`
+| `GET /v1/admin/audit?before=&limit=` | `account_approved`, `account_disabled`, `account_enabled`, `account_deletion_scheduled`, `account_deletion_restored`, `account_deleted`, `admin_granted`, `admin_revoked`, `owner_limits_changed`, `owner_frozen`, `owner_unfrozen`, `server_setup_completed`, `server_access_mode_changed`, `server_registration_mode_changed`, `external_account_created`, `external_identity_linked`, `external_identity_unlinked`, `account_added_by_admin`, `account_confirmation_resent`, `server_invitation_created`, `server_invitation_revoked`, `server_invitation_used`, `announcement_created`, `announcement_updated`, `announcement_deleted` and the `webhook_*` [webhook](../webhooks.md) events, same page shape as a repository's |, `repo_disabled`, `repo_made_read_only`, `repo_restriction_lifted`
+| `GET /v1/admin/audit?before=&limit=` | `account_approved`, `account_disabled`, `account_enabled`, `account_renamed`, `email_added`, `email_verified`, `email_primary_changed`, `email_removed`, `commit_email_changed`, `two_factor_added`, `two_factor_removed`, `recovery_codes_regenerated`, `recovery_code_used`, `two_factor_reset`, `passkey_added`, `passkey_removed`, `passkey_clone_suspected`, `server_two_factor_requirement_changed`, `admin_granted`, `admin_revoked`, `owner_limits_changed`, `owner_frozen`, `owner_unfrozen`, `server_setup_completed`, `server_access_mode_changed`, `server_registration_mode_changed`, `external_account_created`, `external_identity_linked`, `external_identity_unlinked`, `account_added_by_admin`, `account_confirmation_resent`, `server_invitation_created`, `server_invitation_revoked`, `server_invitation_used`, `announcement_created`, `announcement_updated`, `announcement_deleted` and the `webhook_*` [webhook](../webhooks.md) events, same page shape as a repository's |, `repo_disabled`, `repo_made_read_only`, `repo_restriction_lifted`
 
 On the command line (server administrators; each listing is an aligned table with the name last):
 
@@ -261,6 +284,7 @@ On the command line (server administrators; each listing is an aligned table wit
 | `pyn admin user add <name> [--password-stdin]`, `pyn admin user resend-confirmation <user>` | [add an account](#server-invitations-and-adding-an-account) with a one-time password (asked twice, or one line on standard input), and resend a confirmation link |
 | `pyn admin invite create [--email E] [--days N] [--repo owner/name \| --org O] [--role R]`, `list`, `revoke <id>` | [server invitations](#server-invitations-and-adding-an-account); `create` prints the code alone on stdout and says on stderr that it is shown once; `list` columns `STATE EXPIRES BY EMAIL GRANT ID` |
 | `pyn admin announcement add <title> [--link URL] [--body TEXT \| --body-file F] [--expires-in 12h\|3d \| --no-expiry]`, `update <id> [--title T] [--link URL] [--body TEXT \| --body-file F] [--expires-in 12h\|3d \| --no-expiry]`, `show <id>`, `list [--limit N] [--all]`, `remove <id>` | [instance announcements](#instance-announcements); `--body-file -` reads standard input, a blank `--link` or `--body` on `update` removes it, and `--expires-in` counts from now. `show` and `list` (any signed-in user may run them; `--all`, administrators only, adds expired ones) print the body and the columns `ID POSTED EXPIRES BY LINK TITLE`, newest first, `EXPIRES` being a time, `never` or `expired` |
+| `pyn admin registration [open\|invite\|closed]` | show or [change](#changing-the-registration-mode) who can create an account; on an `open` server it also says whether verification and approval are on |
 | `pyn admin grant <user>`, `pyn admin revoke <user>` | grant or revoke the administrator flag |
 | `pyn admin service-credential create <name> --scopes manage_accounts,manage_organizations,manage_limits,manage_webhooks,manage_freeze,delete_accounts [--expires-at T] [--allow-from ADDR,CIDR] [--rate-limit N]` | prints the secret alone on stdout; it is shown once. The options are [hardening](tokens.md#hardening-a-service-credential) |
 | `pyn admin service-credential list`, `revoke <name>` | columns `STATE CREATED LAST USED FROM BY SCOPES NAME`; `STATE` is `active`, `expired` or `revoked`, and revoked and expired ones are listed |
@@ -295,7 +319,8 @@ public address are re-read from the database every minute, so a copy picks up ch
 | `GET /v1/setup` | `{initialised, server_name?, public_url, registration, access_mode}`; no secrets. Before setup `public_url`, `registration` and `access_mode` are the configured defaults |
 | `POST /v1/setup` | `{token, username, password, email?, server_name?, public_url?, registration, access_mode?}` gives `201 {user}`; `403 invalid_setup_token`, `400 invalid_request`, `409 already_initialised`, `429 too_many_attempts` |
 
-`registration` is `open`, `invite` or `closed`; `access_mode` is `private` or `public` (see [server access mode](#server-access-mode)). What setup records replaces `PYN_REGISTRATION`, `PYN_ACCESS` and `PYN_PUBLIC_URL`; the
+`registration` is `open`, `invite` or `closed`; `access_mode` is `private` or `public` (see [server access mode](#server-access-mode)). What setup records replaces `PYN_REGISTRATION`, `PYN_ACCESS` and `PYN_PUBLIC_URL` (an administrator can later change the
+[registration](#changing-the-registration-mode) and [access](#server-access-mode) modes); the
 other registration settings (`PYN_EMAIL_VERIFICATION`, `PYN_REQUIRE_APPROVAL`) stay environment settings. The
 administrator signs in with the password it set (`pyn login`, or on the web) and creates repositories like anyone else.
 Setup is written to the [server audit log](#protecting-open-registration) as `server_setup_completed` with the

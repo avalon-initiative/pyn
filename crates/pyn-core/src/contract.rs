@@ -98,6 +98,8 @@ mod outbox;
 pub use outbox::*;
 mod starter;
 pub use starter::*;
+mod default_branch;
+pub use default_branch::*;
 mod frozen;
 pub use frozen::*;
 mod repo_cap;
@@ -4896,10 +4898,13 @@ pub async fn organizations_are_listed_by_name_with_member_counts_and_a_filter(st
 
 type Hook = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
 
-/// A store that runs a one-shot hook just before it inserts a repository or grants a lock, to place another call in
-/// that gap.
+/// A store that runs a one-shot hook just before it inserts, updates or forks a repository or grants a lock, or just
+/// after a chosen branch read, to place another call in that gap.
 struct HookedMeta {
     inner: Store,
+    after_read: Mutex<Option<(usize, Hook)>>,
+    before_update: Mutex<Option<Hook>>,
+    before_fork: Mutex<Option<Hook>>,
     before_create: Mutex<Option<Hook>>,
     before_acquire: Mutex<Option<Hook>>,
 }
@@ -4912,9 +4917,42 @@ impl HookedMeta {
     fn over(inner: Store) -> Arc<Self> {
         Arc::new(Self {
             inner,
+            after_read: Mutex::new(None),
+            before_update: Mutex::new(None),
+            before_fork: Mutex::new(None),
             before_create: Mutex::new(None),
             before_acquire: Mutex::new(None),
         })
+    }
+
+    /// Runs `hook` once `skip` branch reads have passed and the next one has returned.
+    fn after_branch_read(&self, skip: usize, hook: Hook) {
+        *self.after_read.lock().unwrap() = Some((skip, hook));
+    }
+
+    fn on_update(&self, hook: Hook) {
+        *self.before_update.lock().unwrap() = Some(hook);
+    }
+
+    fn on_fork(&self, hook: Hook) {
+        *self.before_fork.lock().unwrap() = Some(hook);
+    }
+
+    async fn branch_read(&self) {
+        let hook = {
+            let mut slot = self.after_read.lock().unwrap();
+            match slot.as_mut() {
+                Some((0, _)) => slot.take().map(|(_, hook)| hook),
+                Some((skip, _)) => {
+                    *skip -= 1;
+                    None
+                }
+                None => None,
+            }
+        };
+        if let Some(hook) = hook {
+            hook().await;
+        }
     }
 
     fn on_create(&self, hook: Hook) {
@@ -5167,8 +5205,16 @@ impl MetadataStore for HookedMeta {
         self.inner.list_branches(repo).await
     }
 
+    async fn default_branch(&self, repo: &RepoId) -> crate::Result<Option<crate::Branch>> {
+        let found = self.inner.default_branch(repo).await;
+        self.branch_read().await;
+        found
+    }
+
     async fn get_branch(&self, repo: &RepoId, name: &str) -> crate::Result<Option<crate::Branch>> {
-        self.inner.get_branch(repo, name).await
+        let found = self.inner.get_branch(repo, name).await;
+        self.branch_read().await;
+        found
     }
 
     async fn create_branch(
@@ -5594,6 +5640,10 @@ impl MetadataStore for HookedMeta {
         limits: crate::ForkLimits,
         events: &[crate::EventDraft],
     ) -> crate::Result<RepoRecord> {
+        let hook = self.before_fork.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook().await;
+        }
         self.inner
             .fork_repo_with_events(fork, copy, limits, events)
             .await
@@ -5618,6 +5668,7 @@ impl MetadataStore for HookedMeta {
     async fn create_repo_capped_with_events(
         &self,
         repo: RepoRecord,
+        default_branch: &str,
         max_repos: Option<u64>,
         events: &[crate::EventDraft],
     ) -> crate::Result<RepoRecord> {
@@ -5626,7 +5677,7 @@ impl MetadataStore for HookedMeta {
             hook().await;
         }
         self.inner
-            .create_repo_capped_with_events(repo, max_repos, events)
+            .create_repo_capped_with_events(repo, default_branch, max_repos, events)
             .await
     }
 
@@ -5677,6 +5728,10 @@ impl MetadataStore for HookedMeta {
         update: RepoUpdate,
         events: &[crate::EventDraft],
     ) -> crate::Result<RepoRecord> {
+        let hook = self.before_update.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook().await;
+        }
         self.inner.update_repo_with_events(id, update, events).await
     }
 
@@ -7674,6 +7729,33 @@ pub async fn the_access_mode_is_stored_with_setup_and_changes_after_it(store: Ac
     assert_eq!(mode().await, AccessMode::Public);
     assert!(store.set_access_mode(AccessMode::Private).await.unwrap());
     assert_eq!(mode().await, AccessMode::Private);
+}
+
+pub async fn a_change_of_registration_mode_returns_the_stored_one_it_replaced(store: Access) {
+    let set = |mode| store.set_registration_mode(mode);
+    assert_eq!(set(RegistrationMode::Open).await.unwrap(), None);
+    let settings = ServerSettings {
+        initialised_at: at(0),
+        server_name: None,
+        public_url: None,
+        registration: None,
+        access_mode: AccessMode::Private,
+        two_factor: None,
+    };
+    assert!(
+        store
+            .complete_setup(new_account("root", "root@example.org", 0), settings)
+            .await
+            .unwrap()
+    );
+    assert_eq!(set(RegistrationMode::Closed).await.unwrap(), Some(None));
+    assert_eq!(
+        set(RegistrationMode::InviteOnly).await.unwrap(),
+        Some(Some(RegistrationMode::Closed))
+    );
+    let stored = store.server_settings().await.unwrap().unwrap();
+    assert_eq!(stored.registration, Some(RegistrationMode::InviteOnly));
+    assert_eq!(stored.access_mode, AccessMode::Private);
 }
 
 pub async fn a_setup_that_fails_leaves_the_server_uninitialised(store: Access) {
@@ -11483,6 +11565,7 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; setup_stores_the_administrators_id);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_setup_that_fails_leaves_the_server_uninitialised);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; the_access_mode_is_stored_with_setup_and_changes_after_it);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_change_of_registration_mode_returns_the_stored_one_it_replaced);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_verified_address_belongs_to_one_account);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; accounts_can_be_approved_disabled_enabled_and_listed);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; revoking_admin_always_leaves_another_active_administrator);

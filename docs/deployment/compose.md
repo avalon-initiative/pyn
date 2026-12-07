@@ -87,6 +87,26 @@ For web-app-only, the server behind `PYN_API_URL` must list the web app's origin
 Healthchecks: the database and server files wait on PostgreSQL and the server image's check; `docker compose up --wait`
 on the web-only file waits on the web image's own check, if it has one. These files have not been run against a release yet.
 
+### Web app only and the server connection
+
+The web container forwards the API to `PYN_API_URL`. With an `http://` address on another machine, passwords, tokens and
+content cross the network unencrypted; the installer and `check-env.sh` warn, and nothing is refused.
+
+With an `https://` address, what is checked depends on the web app release:
+
+- **v0.4.2 and earlier** encrypt the connection but do not check the server's certificate, and ignore the settings below.
+- **Releases after v0.4.2** require TLS 1.3 and a certificate that names the host in `PYN_API_URL` and is signed by a public
+  authority, or by the one you give. Otherwise the API paths answer 502 ([the image](https://github.com/avalon-initiative/pyn-web/blob/main/docs/image.md)).
+  Before upgrading to one, an install whose server has a private or self-signed certificate needs `PYN_API_CA_FILE`.
+
+| Setting in `.env` | Meaning |
+| --- | --- |
+| `PYN_API_CA_FILE` | A PEM file **on this machine** (absolute, or relative to the Compose file) holding the authorities that may sign the server's certificate, in place of the public ones. The Compose file mounts it read-only and tells the web app where. It must be readable by uid 101 (`chmod 644`), and it does not excuse a certificate for another name. Recreate the container after replacing the file |
+| `PYN_API_ALLOW_TLS12` | `true` also accepts TLS 1.2 |
+| `PYN_API_ALLOW_UNVERIFIED` | `true` skips the certificate check: anyone on the path can read and change the traffic |
+
+An older `docker-compose.yml` passes none of them: refresh it (`scripts/install.sh --reuse refresh`).
+
 ### First run
 
 The easiest way is the browser: `docker compose up -d`, read the setup token from the logs, open the address, enter the token
@@ -136,7 +156,7 @@ On Kubernetes the same file is a `Secret` key mounted as a volume (set `defaultM
 | `PYN_WEBAUTHN_RP_ID` | Optional. [Passkeys](../concepts/access/sign-in.md#passkeys-and-security-keys) use `PYN_PUBLIC_URL`'s host as the WebAuthn relying-party id and its origin as the allowed origin, so that address must be a host name over `https://` (an IP address, or `http://` other than `localhost`, leaves authenticator apps as the only second factor). Set this to a parent domain of the host to share passkeys across subdomains. Choose it before people register passkeys: changing the host or the id makes them unusable |
 | `PYN_SECRET_KEY` | Encrypts webhook secrets at rest; compose refuses to start without it |
 | `PYN_ACCESS` | `private` (default) refuses every signed-out request except sign-in, sign-up and setup; `public` lets signed-out visitors read public repositories and profiles. Used by first-run setup and as the default until it; after setup the stored value wins and an administrator changes it at runtime (see [server access mode](../concepts/access/joining.md#server-access-mode)) |
-| `PYN_REGISTRATION` | `invite` (default) or `closed` for a private server; `open` needs the [sign-up protections](../concepts/access/joining.md#protecting-open-registration) |
+| `PYN_REGISTRATION` | `invite` (default) or `closed` for a private server; `open` needs the [sign-up protections](../concepts/access/joining.md#protecting-open-registration). After setup the stored value wins and an administrator changes it at runtime (see [changing the registration mode](../concepts/access/joining.md#changing-the-registration-mode)) |
 | `PYN_TRUSTED_PROXY_ADDRESSES` | The proxies whose `X-Forwarded-For` the server believes, so rate limits see client addresses. The files under `deploy/` set it (the web and caddy containers, or this host for a server-only file); add every other proxy: see [the layouts](https.md#public-address-and-client-addresses-per-layout) |
 | `PYN_BEHIND_PROXY=true` | For a TLS proxy or tunnel of your own in front of the web container, so it passes `X-Forwarded-Proto` and `-Host` on; set already with the Caddy option |
 | `PYN_ALLOWED_ORIGINS` | Required for a web app served from another origin, such as a web-only deployment pointing here (its address, no path) |
@@ -163,6 +183,7 @@ It checks, without Docker:
 - a Compose file older than the installer's expectations (it still reads `PYN_VERSION`, or has Caddy without the persistent `caddy-data` volume);
 - with a server newer than 0.4.0, a Compose file whose bundled database has no [TLS](#database-tls) (a problem, or a warning when `PYN_DATABASE_ALLOW_PLAINTEXT` is set);
 - with the `caddy` profile on: `./Caddyfile`, `PYN_SITE` as a bare host, a Compose file with the `caddy` service, an https `PYN_PUBLIC_URL` (an https address without Caddy is only a warning, since a TLS proxy elsewhere is valid), a `PYN_TRUSTED_PROXY_ADDRESSES` of your own that still lists the web and caddy containers (a warning), and ports 80 and 443 free (a warning, skipped while this install's own `caddy` container is running);
+- for a web-only file: a `PYN_API_URL` that is `http://` to another machine (a warning), and the [server connection settings](#web-app-only-and-the-server-connection): a `PYN_API_CA_FILE` that is not a file (a problem) or not readable by others, `PYN_API_ALLOW_UNVERIFIED` on, and a web release or Compose file that ignores them (warnings);
 - `PYN_TRUSTED_PROXY_ADDRESSES` entries are addresses or CIDR blocks, and a Compose file that sets no trusted proxies is a warning;
 - `PYN_*` keys the server does not read, with a suggestion for a misspelling. The known names are a list inside the script, kept equal to the server's by a test, so the server's own check stays authoritative.
 
@@ -196,7 +217,7 @@ docker compose --profile web up -d --wait
 ```
 
 The web container listens for plain HTTP on `127.0.0.1:8080` by default (`PYN_WEB_PUBLISH` changes it); put the TLS proxy in front of it ([HTTPS](https.md#https)), not in front of
-the server. `PYN_API_URL` (set to `http://server-api:7878`, the server's name on the proxy network, in the released Compose file) is the only setting the image reads; it must have no path.
+the server. `PYN_API_URL` (set to `http://server-api:7878`, the server's name on the proxy network, in the released Compose file) is where it forwards to; it must have no path.
 The two images are set separately (`PYN_IMAGE` and `PYN_WEB_IMAGE` here; `PYN_SERVER_VERSION` and `PYN_WEB_VERSION` in the
 released files under `deploy/`), their tags need not match, and either can be upgraded alone: change its line, then
 `docker compose pull` and `docker compose up -d`.

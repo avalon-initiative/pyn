@@ -16,6 +16,18 @@ services:
       PYN_API_URL: ${PYN_API_URL:?set PYN_API_URL in .env (the server address, for example https://pyn.example.com)}
       # Keeps the X-Forwarded-Proto and -Host of the proxy in front: on with Caddy (PYN_SITE); set true for a proxy of your own
       PYN_BEHIND_PROXY: ${PYN_BEHIND_PROXY:-${PYN_SITE:+true}}
+      # For an https PYN_API_URL; read by web releases after v0.4.2, ignored by older ones
+      PYN_API_CA_FILE: ${PYN_API_CA_FILE:+/etc/pyn/api-ca.pem}
+      PYN_API_ALLOW_UNVERIFIED: ${PYN_API_ALLOW_UNVERIFIED:-}
+      PYN_API_ALLOW_TLS12: ${PYN_API_ALLOW_TLS12:-}
+    volumes:
+      # The authority file PYN_API_CA_FILE names on this machine, or nothing
+      - type: bind
+        source: ${PYN_API_CA_FILE:-/dev/null}
+        target: /etc/pyn/api-ca.pem
+        read_only: true
+        bind:
+          create_host_path: false
     ports:
       - "${PYN_WEB_PUBLISH:-127.0.0.1:8080}:8080"
     networks:

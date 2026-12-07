@@ -5,9 +5,9 @@ use std::sync::Arc;
 use chrono::{TimeZone, Utc};
 use pyn_core::memory::{MemoryAccessStore, MemoryAuditStore};
 use pyn_core::{
-    AccessConfig, AccessMode, AccessService, AccessStore, AuditAction, AuditQuery, AuditScope,
-    AuditStore, Credential, Identity, ManualClock, PynError, Registration, RegistrationMode,
-    SetupRequest, UserId,
+    AccessConfig, AccessMode, AccessService, AccessStore, AccountId, AccountKind, AuditAction,
+    AuditQuery, AuditScope, AuditStore, Credential, Identity, ManualClock, NewAccount, PynError,
+    Registration, RegistrationMode, ServerSettings, SetupRequest, SignupStage, UserId,
 };
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
@@ -427,4 +427,111 @@ async fn only_an_administrator_changes_the_mode() {
         .unwrap_err();
     assert!(matches!(err, PynError::ServerAdminRequired));
     assert_eq!(w.svc.access_mode(), AccessMode::Private);
+}
+
+async fn server_events(w: &World) -> Vec<String> {
+    let query = AuditQuery {
+        limit: 20,
+        ..AuditQuery::default()
+    };
+    let events = w.audit.list(&AuditScope::Server, &query).await.unwrap();
+    events
+        .into_iter()
+        .filter(|e| e.action == AuditAction::ServerRegistrationModeChanged)
+        .map(|e| format!("{}: {}", e.actor, e.detail))
+        .collect()
+}
+
+#[tokio::test]
+async fn an_administrator_changes_registration_at_once_and_it_is_audited() {
+    let w = world();
+    let root = w.svc.complete_setup(request(TOKEN, "root")).await.unwrap();
+    for _ in 0..2 {
+        w.svc
+            .set_registration_mode(&admin(&root), RegistrationMode::Closed)
+            .await
+            .unwrap();
+    }
+    assert_eq!(w.svc.registration_mode(), RegistrationMode::Closed);
+    let err = w
+        .svc
+        .register(Registration::new("alice", PASSWORD))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::RegistrationClosed));
+    assert_eq!(
+        server_events(&w).await,
+        ["root: registration mode changed from open to closed"]
+    );
+}
+
+#[tokio::test]
+async fn only_an_administrator_changes_registration() {
+    let w = world();
+    w.svc.complete_setup(request(TOKEN, "root")).await.unwrap();
+    let err = w
+        .svc
+        .set_registration_mode(&admin(&UserId::new("nobody")), RegistrationMode::Closed)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::ServerAdminRequired));
+    assert_eq!(w.svc.registration_mode(), RegistrationMode::Open);
+    assert!(server_events(&w).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_change_made_through_another_copy_is_not_mistaken_for_no_change() {
+    let w = world();
+    let root = w.svc.complete_setup(request(TOKEN, "root")).await.unwrap();
+    // Another copy's write: this one still holds `open`.
+    w.store
+        .set_registration_mode(RegistrationMode::Closed)
+        .await
+        .unwrap();
+    w.svc
+        .set_registration_mode(&admin(&root), RegistrationMode::Open)
+        .await
+        .unwrap();
+    let stored = w.store.server_settings().await.unwrap().unwrap();
+    assert_eq!(stored.registration, Some(RegistrationMode::Open));
+    assert_eq!(
+        server_events(&w).await,
+        ["root: registration mode changed from closed to open"]
+    );
+}
+
+#[tokio::test]
+async fn a_stored_choice_replaces_the_configured_default_of_an_older_server() {
+    let w = world();
+    let root = UserId::new("root");
+    let settings = ServerSettings {
+        initialised_at: Utc::now(),
+        server_name: None,
+        public_url: None,
+        registration: None,
+        access_mode: AccessMode::Private,
+        two_factor: None,
+    };
+    let account = NewAccount {
+        id: AccountId::generate(AccountKind::User).unwrap(),
+        user: root.clone(),
+        email: None,
+        password_hash: String::new(),
+        signup: SignupStage::Complete,
+        created_at: Utc::now(),
+    };
+    assert!(w.store.complete_setup(account, settings).await.unwrap());
+    assert!(w.svc.load_setup().await.unwrap());
+    // `world` configures `closed`: what `PYN_REGISTRATION` is to a real server.
+    assert_eq!(w.svc.registration_mode(), RegistrationMode::Closed);
+    w.svc
+        .set_registration_mode(&admin(&root), RegistrationMode::Closed)
+        .await
+        .unwrap();
+    let stored = w.store.server_settings().await.unwrap().unwrap();
+    assert_eq!(stored.registration, Some(RegistrationMode::Closed));
+    assert_eq!(
+        server_events(&w).await,
+        ["root: registration mode stored as closed, until now the configured default"]
+    );
 }

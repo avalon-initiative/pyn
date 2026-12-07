@@ -144,6 +144,29 @@ The ingress sends everything to the web app, which proxies the API, so browsers 
 - Traefik takes its timeouts from its static configuration instead. Its `readTimeout` (60 seconds by default) covers the whole upload, not the idle time, so size it by the largest upload over the slowest link and set it on both entry points ([whole-request timeouts](../load-balancing.md#whole-request-timeouts)).
 - `config.publicUrl` is the address people use. Empty, it is `https://` (with `ingress.tls`) or `http://` plus `ingress.host`.
 
+## The web app's server connection
+
+By default the web pods reach the server `Service` over plain HTTP ([plaintext connections](../security.md#between-the-parts-of-an-install)). With an `https://` `web.apiUrl`, web app releases after v0.4.2 check the server's certificate and require TLS 1.3; v0.4.2 and earlier, including the chart's default `web.image.tag` at present, do not check it. For a private authority, mount its certificate and name the file:
+
+```yaml
+web:
+  image:
+    tag: v<release after 0.4.2>
+  apiUrl: https://pyn.internal.example
+  env:
+    PYN_API_CA_FILE: /etc/pyn/ca/ca.crt
+  extraVolumes:
+    - name: api-ca
+      configMap:
+        name: pyn-api-ca   # kubectl create configmap pyn-api-ca --from-file=ca.crt
+  extraVolumeMounts:
+    - name: api-ca
+      mountPath: /etc/pyn/ca
+      readOnly: true
+```
+
+`PYN_API_ALLOW_TLS12` and `PYN_API_ALLOW_UNVERIFIED` go in `web.env` too ([what they do](compose.md#web-app-only-and-the-server-connection)). The file is read when a web pod starts, so restart the pods after replacing it.
+
 ## Upgrading
 
 Without slots, an upgrade is a rolling update:
@@ -199,6 +222,8 @@ helm install pyn       deploy/helm/pyn -n pyn -f values.yaml --set mode=router -
 ### Migrations and rollback
 
 Two slots share one database, so a migration runs while the other release is still serving. Every migration must leave the schema usable by the previous release's server (decision #1821): changes are staggered over two releases, **expand** in release N (add only: new columns nullable or with a default, new tables and indexes) and **contract** in N+1 or later (drop or rename what N stopped using). A rollback to the previous release is safe only until its contract step has shipped; the release notes say when that point passes. Never swap back to a slot whose release predates a contract migration that already ran. Restoring a backup is the only way back past it ([backups](backups.md#restore)).
+
+One setting limits a rollback without any contract step: a release from before repositories could [choose their default branch](../concepts/branches.md#changing-the-default-branch) reads policy from `main`. Do not roll back to one, or swap to a slot running one, while any repository has another default branch.
 
 A server starts on a database that a newer release has migrated: it logs a warning naming the migrations it does not have, leaves them in place, and still refuses to start when a migration it does have differs from the one applied. Only releases after v0.3.3 do this. v0.3.3 and earlier stop at start with `migration <n> was previously applied but is missing in the resolved migrations`, so once a newer release has added a migration they cannot be restarted, rescheduled or rolled back to: running copies keep serving, and the way back to them is a backup. Rollback therefore works only to a release after v0.3.3, within the expand and contract limit above.
 

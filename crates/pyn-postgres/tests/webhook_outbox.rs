@@ -229,7 +229,7 @@ async fn a_failed_event_append_rolls_the_change_back() {
     assert_eq!(s.owner_limits(&alice).await.unwrap(), Limits::default());
 
     failed(
-        s.create_repo_capped_with_events(repo("r1", "game"), None, &[bad()])
+        s.create_repo_capped_with_events(repo("r1", "game"), "main", None, &[bad()])
             .await
             .map(|_| ()),
     );

@@ -21,6 +21,7 @@ mod audit_memory;
 mod bootstrap;
 mod chunking;
 mod commit_signatures;
+mod default_branch;
 mod deleted_content;
 mod external_sign_in;
 mod freeze;
