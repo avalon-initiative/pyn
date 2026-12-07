@@ -1,7 +1,8 @@
 //! Web sessions: an HttpOnly cookie plus a CSRF header on state-changing requests.
 
+use crate::extract::Path;
 use crate::json::Json;
-use axum::extract::{Path, Request, State};
+use axum::extract::{Request, State};
 use axum::http::header::{COOKIE, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
