@@ -186,6 +186,13 @@ the PostgreSQL client tools of the server's major version or newer (`PG_DUMP`, `
 receive `PYN_DATABASE_URL` on their command line; on a host other users can inspect, keep the password in a `~/.pgpass`
 file instead of the URL.
 
+A containerised `SERVER_BIN` also connects to the database: `prune-backup-objects` at the end of each backup,
+`check-objects` and `prune-deleted-objects` during a restore. Give the container `PYN_DATABASE_URL`, any
+`PYN_DATABASE_ALLOW_*` setting the server uses, the certificate file if the URL names one (`sslrootcert=`), a network
+route to the database (`localhost` inside a container is the container itself, unless it shares the host's network) and an
+access rule on the database for the address it connects from. Without them a backup is written in full and the script then
+exits 1, so a command chained after it does not run.
+
 On the bucket side the commands use only listing, `GET`, `HEAD`, single-key `DELETE` (pruning) and `PUT` (multipart above the multipart threshold, as the
 server writes), plus the start-up check the server also runs on a bucket it writes to (write, read back and delete a marker
 object). No versioning, replication, lifecycle or batch feature is involved, so RustFS, Spaces and other S3-compatible
