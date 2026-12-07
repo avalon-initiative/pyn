@@ -19,6 +19,7 @@ use pyn_proto as api;
 use super::GitHome;
 use super::convert::warn_lfs_in_commit;
 use super::convert_default::{Candidates, Choice, Upstream};
+use super::convert_plan::{self, Parents};
 use super::to_git::{ConvertArgs, fatal};
 use crate::backend::Backend;
 use crate::client::{Api, ApiError};
@@ -39,8 +40,6 @@ const BATCH_BYTES: usize = 16 << 20;
 const MAX_REPORTED: usize = 8;
 const UNVERIFIED_LIMIT: &str = "https://github.com/avalon-initiative/pyn/issues/1983";
 
-type Parents = HashMap<ObjectId, Vec<ObjectId>>;
-
 /// Everything about the source history in the server's object format, keyed by the source ids.
 struct Rewrite {
     from: Algorithm,
@@ -60,7 +59,7 @@ impl Problems {
     }
 }
 
-fn read_commit(git: &GitHome, id: &ObjectId) -> Result<(Vec<u8>, Commit)> {
+pub(super) fn read_commit(git: &GitHome, id: &ObjectId) -> Result<(Vec<u8>, Commit)> {
     let object = git.repo.objects().read(id)?;
     if object.kind != Kind::Commit {
         bail!("{id} is not a commit");
@@ -363,47 +362,12 @@ struct Pusher<'a> {
     git: &'a GitHome,
     rw: &'a Rewrite,
     api: &'a Api,
-    known: HashSet<ObjectId>,
     sent_trees: HashSet<ObjectId>,
-    temps: Vec<String>,
 }
 
 impl Pusher<'_> {
     fn parents(&self, id: &ObjectId) -> &[ObjectId] {
         self.rw.parents.get(id).map_or(&[], Vec::as_slice)
-    }
-
-    /// The first-parent chain ending at `tip`, oldest first: back to the first commit the server holds, or to the root.
-    fn chain(&self, tip: &ObjectId, through_known: bool) -> Vec<ObjectId> {
-        let (mut out, mut at) = (Vec::new(), Some(*tip));
-        while let Some(c) = at {
-            if !through_known && self.known.contains(&c) {
-                break;
-            }
-            out.push(c);
-            at = self.parents(&c).first().copied();
-        }
-        out.reverse();
-        out
-    }
-
-    /// A chain whose merged-in commits are all on the server, pushing those to temporary branches first.
-    fn ready_chain(&mut self, tip: &ObjectId, through_known: bool) -> Result<Vec<ObjectId>> {
-        loop {
-            let chain = self.chain(tip, through_known);
-            let missing = chain
-                .iter()
-                .filter(|c| !self.known.contains(c))
-                .filter_map(|c| self.parents(c).get(1).copied())
-                .find(|p| !self.known.contains(p));
-            let Some(second) = missing else {
-                return Ok(chain);
-            };
-            let name = format!("pyn-convert-{}", self.temps.len() + 1);
-            self.temps.push(name.clone());
-            let side = self.ready_chain(&second, false)?;
-            self.push_chain(&name, &side)?;
-        }
     }
 
     fn new_trees(
@@ -484,9 +448,7 @@ impl Pusher<'_> {
                 );
             }
             self.sent_trees.extend(trees.iter().map(|(id, _)| *id));
-            let (sent, after) = rest.split_at_checked(commits.len()).unwrap_or((rest, &[]));
-            self.known.extend(sent.iter().copied());
-            rest = after;
+            rest = rest.get(commits.len()..).unwrap_or_default();
         }
         Ok(())
     }
@@ -792,11 +754,23 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     warn_lfs_in_commit(&git, &current_tip)?;
 
     // the policy is the default branch's, whichever branch is checked out
-    let default_tip = names
+    let (local_default, default_tip) = names
         .iter()
         .find(|(_, server)| **server == default)
-        .and_then(|(local, _)| heads.get(local))
+        .and_then(|(local, _)| Some((local, heads.get(local)?)))
         .with_context(|| format!("branch '{default}' has no commit to move"))?;
+    let mut ordered = names
+        .iter()
+        .map(|(local, server)| {
+            let tip = heads
+                .get(local)
+                .with_context(|| format!("branch '{local}' is not under refs/heads"))?;
+            Ok((server.clone(), *tip))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    ordered.sort_by_key(|(server, _)| (*server != default, server.clone()));
+    let plan = convert_plan::plan(&rw.parents, &ordered);
+    convert_plan::check_policy_changes(&git, &rw.parents, &plan, &heads, local_default, &default)?;
     let default_tree = read_commit(&git, default_tip)?.1.tree;
     let tracked_policy = git
         .repo
@@ -891,33 +865,23 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             git: &git,
             rw: &rw,
             api,
-            known: HashSet::new(),
             sent_trees: HashSet::new(),
-            temps: Vec::new(),
         };
-        let mut ordered: Vec<(&String, &String)> = names.iter().collect();
-        ordered.sort_by_key(|(_, server)| (**server != default, server.to_string()));
-        for (local, server) in ordered {
-            let tip = heads
-                .get(local)
-                .with_context(|| format!("branch '{local}' is not under refs/heads"))?;
-            let is_default = *server == default;
-            let chain = pusher.ready_chain(tip, is_default)?;
-            if chain.is_empty() {
+        for step in &plan.steps {
+            if step.chain.is_empty() {
                 let body = api::CreateBranchRequest {
-                    name: server.clone(),
-                    start: Some(converted(&rw.commits, tip)?.to_hex()),
+                    name: step.branch.clone(),
+                    start: Some(converted(&rw.commits, &step.tip)?.to_hex()),
                 };
                 api.send(
                     api.request(Method::POST, &api.repo_route("/branches")?)
                         .json(&body),
                 )?;
             } else {
-                pusher.push_chain(server, &chain)?;
+                pusher.push_chain(&step.branch, &step.chain)?;
             }
         }
-        let temps = std::mem::take(&mut pusher.temps);
-        for name in &temps {
+        for name in &plan.temps {
             api.send(
                 api.request(
                     Method::DELETE,

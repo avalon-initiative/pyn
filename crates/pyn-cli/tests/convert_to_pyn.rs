@@ -843,3 +843,142 @@ fn refused_with(env: &Env, dir: &Path, flags: &[&str], needle: &str) {
         .unwrap();
     assert_eq!(probe.status().as_u16(), 404, "the repository was created");
 }
+
+const POLICY: &str = ".pyn/pyn.toml";
+const SHARED_V1: &[u8] = b"[meta]\ndefault = \"shared\"\n";
+const SHARED_V2: &[u8] = b"[meta]\ndefault = \"shared\"\n# 2\n";
+
+fn short(dir: &Path, rev: &str) -> String {
+    // the message names the commit by its id here, in `.git`
+    git(dir, &["rev-parse", rev])[..12].to_string()
+}
+
+/// Refused with each needle in the message, nothing created on the server and the folder untouched.
+fn refused_policy(env: &Env, dir: &Path, needles: &[&str]) {
+    let before = snapshot(dir);
+    let out = convert(env, dir, &MAIN);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(128), "{err}");
+    for needle in needles.iter().chain(&[POLICY, "nothing was changed"]) {
+        assert!(err.contains(needle), "{needle}: {err}");
+    }
+    assert!(!err.contains("This moves"), "{err}");
+    assert_eq!(snapshot(dir), before);
+    let probe = reqwest::blocking::Client::new()
+        .get(format!("{}/v1/repos/{NEW}/branches", env.url))
+        .header("x-pyn-user", "alice")
+        .send()
+        .unwrap();
+    assert_eq!(probe.status().as_u16(), 404, "the repository was created");
+}
+
+#[test]
+fn a_branch_that_touches_the_policy_is_refused_before_anything_is_sent() {
+    let env = start_empty();
+
+    let adds = plain(&env, "adds");
+    git(&adds, &["checkout", "-q", "-b", "tune"]);
+    commit(&adds, POLICY, SHARED_V1, "add");
+    commit(&adds, "b.txt", b"b\n", "more");
+    git(&adds, &["branch", "-q", "tune-copy"]);
+    let at = short(&adds, "tune~1");
+    refused_policy(
+        &env,
+        &adds,
+        &[
+            &format!("branch 'tune': commit {at} adds it"),
+            &format!("branch 'tune-copy': commit {at} adds it"),
+            "pyn branch -D",
+        ],
+    );
+
+    let changes = plain(&env, "changes");
+    commit(&changes, POLICY, SHARED_V1, "add");
+    git(&changes, &["checkout", "-q", "-b", "tune"]);
+    commit(&changes, POLICY, SHARED_V2, "change");
+    git(&changes, &["checkout", "-q", "-b", "drop", "main"]);
+    git(&changes, &["rm", "-q", POLICY]);
+    git(&changes, &["commit", "-q", "-m", "remove"]);
+    refused_policy(
+        &env,
+        &changes,
+        &[
+            &format!(
+                "branch 'tune': commit {} changes it",
+                short(&changes, "tune")
+            ),
+            &format!(
+                "branch 'drop': commit {} removes it",
+                short(&changes, "drop")
+            ),
+        ],
+    );
+
+    // what the message says to do
+    git(&changes, &["checkout", "-q", "main"]);
+    for name in ["tune", "drop"] {
+        env.ok(
+            &changes,
+            "alice",
+            &["tag", "--no-sign", &format!("keep/{name}"), name],
+        );
+        env.ok(&changes, "alice", &["branch", "-D", name]);
+    }
+    ok(&convert(&env, &changes, &MAIN));
+    assert_eq!(listed(&env, NEW), named(&[("main", true)]));
+}
+
+#[test]
+fn a_default_history_that_cannot_carry_the_policy_is_refused_before_anything_is_sent() {
+    let env = start_empty();
+
+    let twice = plain(&env, "twice");
+    commit(&twice, POLICY, SHARED_V1, "add");
+    commit(&twice, POLICY, SHARED_V2, "change");
+    let line = format!(
+        "default branch 'main': commit {} changes it",
+        short(&twice, "main")
+    );
+    refused_policy(&env, &twice, &[&line, "rewrite it"]);
+
+    let forked = plain(&env, "forked");
+    commit(&forked, POLICY, SHARED_V1, "add");
+    let added = short(&forked, "main");
+    git(&forked, &["checkout", "-q", "-b", "side"]);
+    commit(&forked, "s.txt", b"s\n", "side");
+    git(&forked, &["checkout", "-q", "main"]);
+    commit(&forked, "m.txt", b"m\n", "on main");
+    git(&forked, &["merge", "-q", "--no-ff", "-m", "merge", "side"]);
+    git(&forked, &["branch", "-q", "-d", "side"]);
+    let line = format!("default branch 'main': commit {added} touches it before a merged branch");
+    refused_policy(&env, &forked, &[&line]);
+}
+
+#[test]
+fn a_branch_that_only_merges_the_policy_in_is_moved() {
+    let env = start_empty();
+    let dir = plain(&env, "merged-in");
+    git(&dir, &["checkout", "-q", "-b", "feature"]);
+    commit(&dir, "f.txt", b"f\n", "feature");
+    git(&dir, &["checkout", "-q", "main"]);
+    commit(&dir, POLICY, SHARED_V1, "add");
+    git(&dir, &["checkout", "-q", "feature"]);
+    git(&dir, &["merge", "-q", "--no-ff", "-m", "update", "main"]);
+    ok(&convert(&env, &dir, &MAIN));
+    assert_eq!(server_heads(&env, NEW).len(), 2);
+}
+
+#[test]
+fn a_policy_that_lists_itself_shared_may_change_anywhere_after_it() {
+    let env = start_empty();
+    let shared =
+        |n: u8| format!("[meta]\ndefault = \"shared\"\n[shared]\npaths = [\"{POLICY}\"]\n# {n}\n");
+    let dir = plain(&env, "self-shared");
+    commit(&dir, POLICY, shared(1).as_bytes(), "add");
+    git(&dir, &["checkout", "-q", "-b", "tune"]);
+    commit(&dir, POLICY, shared(2).as_bytes(), "on the branch");
+    git(&dir, &["checkout", "-q", "main"]);
+    commit(&dir, POLICY, shared(3).as_bytes(), "on main");
+    ok(&convert(&env, &dir, &MAIN));
+    assert_eq!(server_heads(&env, NEW).len(), 2);
+}
