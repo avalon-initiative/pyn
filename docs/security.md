@@ -160,6 +160,27 @@ TLS 1.3, refuses unencrypted TCP, and the server verifies its certificate and na
 - Authentication. Certificates, signatures, SSH keys, passkeys and identity tokens use classical algorithms.
 - Stored data. This is about key exchange on connections only and does not make PYN "quantum secure".
 
+### Between the parts of an install
+
+The shipped setups do not yet encrypt all traffic between their own parts
+([#2004](https://github.com/avalon-initiative/pyn/issues/2004)). These connections are plain HTTP, and carry passwords,
+session cookies, tokens and content, so keep them on one host or a network you trust:
+
+| Connection | Where |
+| --- | --- |
+| Web app container to server | The full-stack Compose file; the Helm chart unless `web.apiUrl` is `https://` |
+| Caddy to the web app container | The Compose files' Caddy option |
+| Your own proxy or tunnel to the web app container or the server | Every such layout: neither serves TLS |
+| Ingress controller or Traefik to the web and server `Service`s | Kubernetes, direct API routes and canary releases included |
+| Load balancer to the web and server hosts, health checks included | [Load balancing](load-balancing.md), where the balancer forwards HTTP |
+| Web-only install to its server | Only if `PYN_API_URL` is `http://`; on another machine the installer and `check-env.sh` warn |
+
+The bundled database uses TLS, and the object storage and SMTP rules above apply to those connections.
+
+With an `https://` `PYN_API_URL`, web app releases after v0.4.2 require TLS 1.3 and verify the server's certificate and
+name, with opt-outs for TLS 1.2 and for verification. v0.4.2 and earlier do not verify it
+([web app only](deployment/compose.md#web-app-only-and-the-server-connection)).
+
 ## Audit and tamper evidence
 
 Repository changes (members, roles, tokens, invitations, locks, policy, the repository itself), organization changes and

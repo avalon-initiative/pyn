@@ -232,6 +232,8 @@ fn a_git_project_moves_to_a_pyn_server_is_locked_and_returns_to_git() {
             "pyn",
             "--exclusive",
             "Art/",
+            "--default-branch",
+            "main",
             "--yes",
         ],
     );

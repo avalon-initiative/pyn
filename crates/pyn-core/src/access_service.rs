@@ -1305,8 +1305,9 @@ pub trait AccessStore: Send + Sync {
         events: &[EventDraft],
     ) -> Result<bool>;
 
-    /// Stores the access mode. False while the server is uninitialised (no settings row).
-    async fn set_access_mode(&self, mode: AccessMode) -> Result<bool>;
+    /// Stores the access mode and returns the one it replaced. `None` while the server is uninitialised
+    /// (no settings row).
+    async fn set_access_mode(&self, mode: AccessMode) -> Result<Option<AccessMode>>;
 
     /// Stores the registration mode and returns the stored one it replaced. `None` while the server is
     /// uninitialised (no settings row).

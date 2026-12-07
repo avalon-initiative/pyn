@@ -122,7 +122,7 @@ factor and is not challenged, and neither are tokens or SSH keys: they are crede
 changing the password or the factors (adding, removing, new recovery codes), creating or revoking a token, adding or removing
 an SSH key, scheduling the account's deletion, linking or unlinking a provider identity, adding an email address or changing the
 primary one, and, for administrators, granting or revoking administrator, creating or revoking a service credential, starting
-an access session, creating a server invitation, changing the registration mode, creating a webhook, changing its URL or event types and adding or retiring its secrets. Linking is checked when it starts and again when the
+an access session, creating a server invitation, changing the server access mode or the registration mode, creating a webhook, changing its URL or event types and adding or retiring its secrets. Linking is checked when it starts and again when the
 provider sends the browser back (`/login?error=fresh_check_required` if the window has closed). The link is written only while the
 session or sign-in token that started it still works, checked in the same transaction. A linked identity signs in
 without a second factor, so the account gets an `identity_linked` notice and a message at its primary address. `POST

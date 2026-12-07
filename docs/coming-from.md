@@ -22,7 +22,7 @@ not need to be installed), and the commands that only a server provides say so.
 | Goal | How |
 | --- | --- |
 | Keep a git repository and still use pyn's commands | `pyn convert` in the work tree adopts it as a git home. Nothing git sees changes except what a command does. |
-| Add enforced locks to an existing git repository | `pyn convert --home pyn --server <url> --repo owner/name` moves the repository, with its history, to a pyn server. `--exclusive <glob>` (repeatable) makes those paths exclusive in the starter policy. |
+| Add enforced locks to an existing git repository | `pyn convert --home pyn --server <url> --repo owner/name` moves the repository, with its history, to a pyn server. It asks which branch is the [default](concepts/git/git-home.md#the-default-branch-of-a-moved-repository) (`--default-branch` without a terminal). `--exclusive <glob>` (repeatable) makes those paths exclusive in the starter policy. |
 | Use git LFS locks against pyn | A pyn server speaks the Git LFS Batch and Locks APIs, so stock `git lfs lock` and `git lfs push` work against it. See [Git LFS API](concepts/lfs.md). |
 | Leave | `pyn convert --home git` turns a server workspace into a git home and keeps the history; the command lists what is lost first. |
 

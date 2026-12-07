@@ -232,6 +232,9 @@ web:
   fontSet: default
   support: true
   env: {}
+  # Pod volumes and web container mounts, for example the authority of an https apiUrl (env.PYN_API_CA_FILE).
+  extraVolumes: []
+  extraVolumeMounts: []
   service:
     port: 8080
     annotations: {}

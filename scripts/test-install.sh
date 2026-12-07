@@ -418,6 +418,14 @@ expect "web shape sets PYN_API_URL without the trailing slash" has "$c/pyn/.env"
 expect "web shape makes no secrets" lacks "$c/pyn/.env" "PYN_SECRET_KEY"
 expect "web shape names PYN_ALLOWED_ORIGINS" has "$c/out" "PYN_ALLOWED_ORIGINS"
 expect "web shape prints no setup token" lacks "$c/out" "TOKEN-ABC-123"
+expect "web shape with https gives no plaintext warning" lacks "$c/out" "unencrypted"
+dock d3h --shape web --api-url http://pyn.example.com:7878
+expect "web shape over remote http still installs" ok_rc
+expect "and warns" has "$c/out" "warning: http://pyn.example.com:7878 is http:// to another machine"
+dock d3n --shape web --api-url http://pyn.example.com:7878 --no-check
+expect "the installer warns without the check too" has "$c/out" "unencrypted"
+dock d3l --shape web --api-url http://127.0.0.1:7878
+expect "web shape over loopback http gives no warning" lacks "$c/out" "unencrypted"
 
 dock d4 --shape web
 expect "--yes without a required answer fails" bad_rc

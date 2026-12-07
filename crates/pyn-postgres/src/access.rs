@@ -4393,13 +4393,18 @@ impl AccessStore for PgMetadataStore {
         Ok(true)
     }
 
-    async fn set_access_mode(&self, mode: AccessMode) -> Result<bool> {
-        let done = sqlx::query("UPDATE server_settings SET access_mode = $1")
-            .bind(mode.as_str())
-            .execute(&self.pool)
-            .await
-            .map_err(db)?;
-        Ok(done.rows_affected() > 0)
+    async fn set_access_mode(&self, mode: AccessMode) -> Result<Option<AccessMode>> {
+        let row = sqlx::query(
+            "UPDATE server_settings s SET access_mode = $1
+             FROM (SELECT singleton, access_mode FROM server_settings FOR UPDATE) old
+             WHERE s.singleton = old.singleton RETURNING old.access_mode",
+        )
+        .bind(mode.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)?;
+        row.map(|row| AccessMode::from_str(&row.get::<String, _>("access_mode")))
+            .transpose()
     }
 
     async fn set_registration_mode(

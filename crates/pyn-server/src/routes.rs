@@ -372,6 +372,11 @@ fn table() -> Vec<Entry> {
             access_session_api::mine,
         ),
         get(
+            "/v1/me/audit/verify",
+            Reach::FullScope,
+            access_session_api::verify_mine,
+        ),
+        get(
             "/v1/admin/limits",
             Reach::Service(ServiceScope::ManageLimits),
             limits_api::list_limits,
