@@ -1,7 +1,8 @@
 //! Organizations: namespaces that own repositories.
 
+use crate::extract::{Path, Query};
 use crate::json::Json;
-use axum::extract::{Path, Query, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use std::str::FromStr;

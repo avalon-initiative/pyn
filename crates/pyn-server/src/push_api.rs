@@ -1,9 +1,10 @@
 //! Receiving client-built commits, listing what a client lacks, and reading a blob by id.
 
+use crate::extract::Path;
 use crate::json::Json;
 use axum::Extension;
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use base64::Engine;

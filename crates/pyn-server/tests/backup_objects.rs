@@ -1,7 +1,6 @@
 //! `pyn-server backup-objects`, `restore-objects` and `check-objects` as the real binary, against the in-process S3
 //! server: a backup to a directory and to a second bucket, incremental re-runs, and restores into an empty store.
 
-use std::net::TcpListener;
 use std::process::{Command, Output};
 use std::sync::Arc;
 
@@ -27,10 +26,8 @@ fn noise(len: usize, seed: u64) -> Vec<u8> {
         .collect()
 }
 
-fn free_addr() -> String {
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    l.local_addr().unwrap().to_string()
-}
+/// Nothing can listen on port 0; a released port could be taken by a parallel test and answer as a server.
+const NO_SERVER: &str = "127.0.0.1:0";
 
 /// `PYN_S3_*` for the live bucket under `prefix`, and `PYN_BACKUP_S3_*` for the second bucket on the same server.
 fn env(s3: &Server, prefix: &str) -> Vec<(String, String)> {
@@ -52,7 +49,7 @@ fn env(s3: &Server, prefix: &str) -> Vec<(String, String)> {
             vars.push((format!("{family}{name}"), value.to_string()));
         }
     }
-    vars.push(("PYN_ADDR".into(), free_addr()));
+    vars.push(("PYN_ADDR".into(), NO_SERVER.into()));
     vars
 }
 

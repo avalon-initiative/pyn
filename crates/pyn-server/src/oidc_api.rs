@@ -1,9 +1,10 @@
 //! Sign-in with an external OpenID Connect provider. The browser is sent to the provider and comes back to
 //! `/v1/oidc/callback`, which ends in the same session cookie as a password sign-in.
 
+use crate::extract::{Path, Query};
 use crate::json::Json;
 use crate::two_factor_api::require_fresh;
-use axum::extract::{Path, Query, State};
+use axum::extract::State;
 use axum::http::header::{LOCATION, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};

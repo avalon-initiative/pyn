@@ -129,17 +129,17 @@ impl Pair {
     }
 
     /// An editor that drops git's help lines (their wording is git's), records the file and then runs `action`.
-    fn editor_script(&self, pyn: bool, action: &str) -> PathBuf {
+    /// Run through `sh`: executing a script just written fails with ETXTBSY when a parallel test forks.
+    fn editor_command(&self, pyn: bool, action: &str) -> String {
         let script = self
             .root
             .join(if pyn { "ed-ours.sh" } else { "ed-oracle.sh" });
         let body = format!(
-            "#!/bin/sh\ngrep -v -e '^# Please enter the commit message' -e \"^# with '#' will be\" -e '^# An empty message aborts' \"$1\" > \"$1.tmp\"\nmv \"$1.tmp\" \"$1\"\ncp \"$1\" '{}'\n{action}\n",
+            "grep -v -e '^# Please enter the commit message' -e \"^# with '#' will be\" -e '^# An empty message aborts' \"$1\" > \"$1.tmp\"\nmv \"$1.tmp\" \"$1\"\ncp \"$1\" '{}'\n{action}\n",
             self.seen(pyn).display()
         );
         fs::write(&script, body).unwrap();
-        fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        script
+        format!("sh '{}'", script.display())
     }
 
     fn command(
@@ -162,7 +162,7 @@ impl Pair {
         };
         dir_env(&mut c, &self.root);
         if let Some(action) = editor {
-            c.env("GIT_EDITOR", self.editor_script(pyn, action));
+            c.env("GIT_EDITOR", self.editor_command(pyn, action));
         }
         c.env("GIT_COMMITTER_DATE", "1700009999 +0000")
             .args(args)

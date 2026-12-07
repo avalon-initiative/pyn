@@ -1,7 +1,8 @@
 //! Branches: listing, creating, renaming and deleting them.
 
+use crate::extract::{Path, Query};
 use crate::json::Json;
-use axum::extract::{Path, Query, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use pyn_core::repositories::OpenRepo;
 use pyn_core::{
