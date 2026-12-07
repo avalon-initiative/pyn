@@ -96,6 +96,7 @@ FAIL_ON="pyn-server prune-backup-objects" backup "$b"
 expect "failed prune: fails" bad_rc
 expect "failed prune: keeps the finished backup" test -s "$(one_backup "$b")/SHA256SUMS"
 expect "failed prune: says the backup is complete" has "$work/err" "is complete, but"
+expect "failed prune: says SERVER_BIN needs the database" has "$work/err" "SERVER_BIN needs PYN_DATABASE_URL"
 
 rc=0
 env -u PYN_DATABASE_URL "$src/scripts/backup-bucket.sh" "$work/b5" >/dev/null 2>"$work/err" || rc=$?
