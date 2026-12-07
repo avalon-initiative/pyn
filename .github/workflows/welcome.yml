@@ -12,4 +12,4 @@ jobs:
     permissions:
       issues: write
       pull-requests: write
-    uses: avalon-initiative/.github/.github/workflows/welcome.yml@caaad5b81328328425b06a079019f163d683d264 # main
+    uses: avalon-initiative/.github/.github/workflows/welcome.yml@c1f61b12311f8218920bafd5c322c744a2d1326a # main
