@@ -507,7 +507,7 @@ async fn a_session_reaches_what_the_account_reaches() {
 #[tokio::test]
 async fn a_session_is_refused_where_it_could_outlast_itself_or_widen() {
     let s = scene().await;
-    let forbidden: [(&str, &str, Option<Value>); 16] = [
+    let forbidden: [(&str, &str, Option<Value>); 17] = [
         ("POST", "/v1/tokens", Some(json!({"name": "t"}))),
         ("GET", "/v1/tokens", None),
         (
@@ -538,6 +538,7 @@ async fn a_session_is_refused_where_it_could_outlast_itself_or_widen() {
             Some(json!({"password": "x"})),
         ),
         ("GET", "/v1/me/access-sessions", None),
+        ("GET", "/v1/me/audit/verify", None),
         (
             "POST",
             "/v1/admin/users/alice/access-sessions",
@@ -735,6 +736,63 @@ async fn start_end_and_reach_are_in_both_logs_in_the_hash_chain() {
         page.entries
             .iter()
             .any(|e| e.action == "access_session_started")
+    );
+}
+
+#[tokio::test]
+async fn the_account_verifies_its_security_log_and_no_other() {
+    async fn verify(s: &Scene, who: &str, query: &str) -> Reply {
+        let uri = format!("/v1/me/audit/verify{query}");
+        send(&s.w.app, who, "GET", &uri, None).await
+    }
+    let s = scene().await;
+    for repo in ["/v1/repos/alice/game", "/v1/repos/acme/tools"] {
+        send(&s.w.app, &s.session, "GET", repo, None).await;
+    }
+    let ids: Vec<i64> = log(&s.w, &account_log(&s.w, &account_id(&s.w, "alice").await))
+        .await
+        .iter()
+        .map(|e| e.id)
+        .collect();
+    assert_eq!(ids.len(), 3, "started and two routes: {ids:?}");
+
+    let report = verify(&s, &s.alice, "").await.json::<api::VerifyReport>();
+    assert_eq!(report.audit_events, Some(3));
+    assert!(report.problems.is_empty(), "{report:?}");
+    assert_eq!(report.next_cursor, None);
+
+    let bob = sign_up(&s.w, "bob").await;
+    let theirs = verify(&s, &bob, "").await.json::<api::VerifyReport>();
+    assert_eq!(theirs.audit_events, Some(0), "only the caller's own log");
+
+    let r = verify(&s, &s.alice, "?cursor=t:0").await;
+    assert!(
+        r.is(StatusCode::BAD_REQUEST, "invalid_request"),
+        "{}",
+        r.code()
+    );
+    let r = verify(&s, "", "").await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+
+    // A removed event passes the per-event check; only the link shows it.
+    s.w.audit.remove(ids[1]);
+    let report = verify(&s, &s.alice, "").await.json::<api::VerifyReport>();
+    let broken: Vec<_> = report
+        .problems
+        .iter()
+        .map(|p| (p.kind.as_str(), p.event))
+        .collect();
+    assert_eq!(broken, [("broken_link", Some(ids[2]))]);
+
+    // 3 steps so far for alice; the rest of the minute's allowance, then refused.
+    for _ in 3..30 {
+        assert_eq!(verify(&s, &s.alice, "").await.status, StatusCode::OK);
+    }
+    let r = verify(&s, &s.alice, "").await;
+    assert!(
+        r.is(StatusCode::TOO_MANY_REQUESTS, "too_many_attempts"),
+        "{}",
+        r.code()
     );
 }
 
