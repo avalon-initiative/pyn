@@ -429,6 +429,31 @@ async fn only_an_administrator_changes_the_mode() {
     assert_eq!(w.svc.access_mode(), AccessMode::Private);
 }
 
+#[tokio::test]
+async fn an_access_change_made_through_another_copy_is_not_mistaken_for_no_change() {
+    let w = world();
+    let root = w.svc.complete_setup(request(TOKEN, "root")).await.unwrap();
+    // Another copy's write: this one still holds `private`.
+    w.store.set_access_mode(AccessMode::Public).await.unwrap();
+    w.svc
+        .set_access_mode(&admin(&root), AccessMode::Private)
+        .await
+        .unwrap();
+    let stored = w.store.server_settings().await.unwrap().unwrap();
+    assert_eq!(stored.access_mode, AccessMode::Private);
+    let query = AuditQuery {
+        limit: 20,
+        ..AuditQuery::default()
+    };
+    let events = w.audit.list(&AuditScope::Server, &query).await.unwrap();
+    let changes: Vec<&str> = events
+        .iter()
+        .filter(|e| e.action == AuditAction::ServerAccessModeChanged)
+        .map(|e| e.detail.as_str())
+        .collect();
+    assert_eq!(changes, ["access mode changed from public to private"]);
+}
+
 async fn server_events(w: &World) -> Vec<String> {
     let query = AuditQuery {
         limit: 20,

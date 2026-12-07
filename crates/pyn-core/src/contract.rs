@@ -7708,7 +7708,8 @@ pub async fn setup_runs_once_and_creates_the_administrator_with_its_settings(sto
 }
 
 pub async fn the_access_mode_is_stored_with_setup_and_changes_after_it(store: Access) {
-    assert!(!store.set_access_mode(AccessMode::Public).await.unwrap());
+    let set = |mode| store.set_access_mode(mode);
+    assert_eq!(set(AccessMode::Public).await.unwrap(), None);
     let settings = ServerSettings {
         initialised_at: at(0),
         server_name: None,
@@ -7725,9 +7726,19 @@ pub async fn the_access_mode_is_stored_with_setup_and_changes_after_it(store: Ac
     );
     let mode = || async { store.server_settings().await.unwrap().unwrap().access_mode };
     assert_eq!(mode().await, AccessMode::Private);
-    assert!(store.set_access_mode(AccessMode::Public).await.unwrap());
+    assert_eq!(
+        set(AccessMode::Public).await.unwrap(),
+        Some(AccessMode::Private)
+    );
     assert_eq!(mode().await, AccessMode::Public);
-    assert!(store.set_access_mode(AccessMode::Private).await.unwrap());
+    assert_eq!(
+        set(AccessMode::Public).await.unwrap(),
+        Some(AccessMode::Public)
+    );
+    assert_eq!(
+        set(AccessMode::Private).await.unwrap(),
+        Some(AccessMode::Public)
+    );
     assert_eq!(mode().await, AccessMode::Private);
 }
 
