@@ -10,7 +10,7 @@ use crate::transport::Method;
 use anyhow::{Context, Result, bail};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use clap::Args;
+use clap::{Arg, ArgGroup, Args};
 use pyn_merge::{Outcome, merge_text, render_markers};
 use pyn_proto as api;
 use serde::{Deserialize, Serialize};
@@ -36,8 +36,21 @@ pub enum MessagePart {
     File(String),
 }
 
+/// The actions on a merge in progress.
+const IN_PROGRESS: [&str; 3] = ["abort", "continue_merge", "quit"];
+
+/// As in git, an action on the merge in progress takes no other option or argument.
+fn actions_stand_alone(arg: Arg) -> Arg {
+    if IN_PROGRESS.contains(&arg.get_id().as_str()) {
+        arg
+    } else {
+        arg.conflicts_with("control")
+    }
+}
+
 /// Merge a branch (or commit) into the workspace's branch.
 #[derive(Debug, Args, Default)]
+#[command(group(ArgGroup::new("control").args(IN_PROGRESS)), mut_args(actions_stand_alone))]
 pub struct MergeArgs {
     /// The branch, or commit, to merge into the current branch.
     pub(crate) source: Option<String>,
@@ -75,10 +88,10 @@ pub struct MergeArgs {
     #[arg(long, overrides_with = "squash")]
     pub(crate) no_squash: bool,
     /// Give up a merge in progress and put the files back.
-    #[arg(long, conflicts_with_all = ["source", "no_ff", "ff_only", "no_commit", "message", "preview", "continue_merge"])]
+    #[arg(long)]
     pub(crate) abort: bool,
     /// Conclude a merge in progress, as `pyn commit` does.
-    #[arg(long = "continue", conflicts_with_all = ["source", "no_ff", "ff_only", "no_commit", "preview"])]
+    #[arg(long = "continue")]
     pub(crate) continue_merge: bool,
     /// Show what would merge and what would conflict, and change nothing.
     #[arg(long)]
@@ -90,13 +103,18 @@ pub struct MergeArgs {
     #[arg(short = 'n', long, alias = "no-summary", overrides_with = "stat")]
     pub(crate) no_stat: bool,
     /// The merge strategy (a git repository only): ort, recursive, resolve, octopus, ours or subtree.
-    #[arg(short = 's', long = "strategy", value_name = "STRATEGY", conflicts_with_all = ["abort", "continue_merge"])]
+    #[arg(short = 's', long = "strategy", value_name = "STRATEGY")]
     pub(crate) strategy: Vec<String>,
     /// Accepted; git keeps the strategies named before it (a git repository only).
     #[arg(long)]
     pub(crate) no_strategy: bool,
     /// An option for the strategy, such as `ours` or `theirs` (a git repository only).
-    #[arg(short = 'X', long = "strategy-option", value_name = "OPTION", overrides_with = "no_strategy_option", conflicts_with_all = ["abort", "continue_merge"])]
+    #[arg(
+        short = 'X',
+        long = "strategy-option",
+        value_name = "OPTION",
+        overrides_with = "no_strategy_option"
+    )]
     pub(crate) strategy_option: Vec<String>,
     /// Forget the strategy options given so far (a git repository only).
     #[arg(long, overrides_with = "strategy_option")]
@@ -185,7 +203,7 @@ pub struct MergeArgs {
     #[arg(long, overrides_with = "verify_signatures")]
     pub(crate) no_verify_signatures: bool,
     /// Forget a merge in progress without touching the index or work tree (a git repository only).
-    #[arg(long, conflicts_with_all = ["source", "no_ff", "ff_only", "ff", "no_commit", "message", "preview", "abort", "continue_merge"])]
+    #[arg(long)]
     pub(crate) quit: bool,
     /// Print fewer messages (a git repository only).
     #[arg(short = 'q', long, overrides_with = "verbose")]
