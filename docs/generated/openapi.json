@@ -267,7 +267,7 @@
             }
           },
           "403": {
-            "description": "server_admin_required: also for any service credential",
+            "description": "server_admin_required (also for any service credential), or fresh_check_required",
             "content": {
               "application/json": {
                 "schema": {

@@ -318,17 +318,20 @@ impl AccessService {
     }
 
     /// Changes the access mode, recording it in the server audit and log. Server administrators only; setting
-    /// the current mode changes nothing.
+    /// the mode in force changes nothing.
     pub async fn set_access_mode(&self, actor: &Identity, mode: AccessMode) -> Result<AccessMode> {
         self.require_server_admin(actor).await?;
-        let previous = self.access_mode();
+        // Compared with what the store replaced: this copy's cache can be behind another's write.
+        let previous = match self.store.set_access_mode(mode).await? {
+            Some(replaced) => {
+                self.setup.set_access(mode);
+                replaced
+            }
+            None => (self.setup.unstored_access.locked().replace(mode))
+                .unwrap_or(self.config.access_mode),
+        };
         if previous == mode {
             return Ok(mode);
-        }
-        if self.store.set_access_mode(mode).await? {
-            self.setup.set_access(mode);
-        } else {
-            *self.setup.unstored_access.locked() = Some(mode);
         }
         tracing::info!(
             actor = %actor.user,

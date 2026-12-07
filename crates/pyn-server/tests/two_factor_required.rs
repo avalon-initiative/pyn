@@ -401,6 +401,26 @@ async fn changing_registration_needs_a_fresh_check() {
 }
 
 #[tokio::test]
+async fn changing_the_access_mode_needs_a_fresh_check() {
+    let s = server();
+    let root = s.admin().await;
+    s.enrol_session(&root).await;
+    s.clock.advance(Duration::minutes(16));
+    // The mode in force is refused too: a client without the check never reads success.
+    for mode in ["public", "private"] {
+        let body = Some(json!({"access_mode": mode}));
+        let r = s.call(&root, "PUT", "/v1/admin/access", body).await;
+        assert_eq!(
+            (status(&r), code_of(&r).as_str()),
+            (403, "fresh_check_required"),
+            "{mode}"
+        );
+    }
+    let r = s.call(&Cred::SignedOut, "GET", "/v1/setup", None).await;
+    assert_eq!(json::<api::SetupStatus>(&r).access_mode, "private");
+}
+
+#[tokio::test]
 async fn only_a_server_administrator_sets_the_server_requirement() {
     let s = server();
     let root = s.admin().await;

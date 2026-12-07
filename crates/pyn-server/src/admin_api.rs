@@ -202,13 +202,15 @@ pub(crate) async fn enable(
 #[utoipa::path(put, tag = "Administration", summary = "Set the server access mode", path = "/v1/admin/access", request_body = api::ServerAccess, responses(
     (status = 200, body = api::ServerAccess, description = "the mode now in force; it applies to the next request, and setting the current mode changes nothing"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: not private or public"),
-    (status = 403, body = api::ErrorBody, description = "server_admin_required: also for any service credential"),
+    (status = 403, body = api::ErrorBody, description = "server_admin_required (also for any service credential), or fresh_check_required"),
 ))]
 pub(crate) async fn set_access_mode(
     State(s): State<AppState>,
+    headers: HeaderMap,
     AdminCaller(who): AdminCaller,
     Json(req): Json<api::ServerAccess>,
 ) -> ApiResult<Json<api::ServerAccess>> {
+    require_fresh(&s, &who, &headers).await?;
     let mode = s
         .access
         .set_access_mode(&who, AccessMode::from_str(&req.access_mode)?)
