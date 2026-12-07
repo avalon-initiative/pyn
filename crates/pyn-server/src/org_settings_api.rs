@@ -1,9 +1,10 @@
 //! An organization's repository defaults.
 
+use crate::extract::Path;
 use crate::json::Json;
 use std::str::FromStr;
 
-use axum::extract::{Path, State};
+use axum::extract::State;
 use pyn_core::{OrgSettings, Role, UserId};
 use pyn_proto as api;
 

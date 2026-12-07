@@ -2,8 +2,9 @@
 
 use std::str::FromStr;
 
+use crate::extract::Path;
 use crate::json::Json;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use pyn_core::{Role, TeamDetail, UserId};
 use pyn_proto as api;

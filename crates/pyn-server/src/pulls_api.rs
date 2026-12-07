@@ -2,9 +2,10 @@
 
 use std::collections::HashMap;
 
+use crate::extract::{Path, Query};
 use crate::json::Json;
 use axum::Extension;
-use axum::extract::{Path, Query, State};
+use axum::extract::State;
 use pyn_core::merge::{ConflictKind, FastForward, MergeOutcome};
 use pyn_core::pull::{PullEdit, PullEvent, PullEventKind, PullFilter, PullRequest, PullState};
 use pyn_core::service::{DIFF_DEFAULT_CONTEXT, MergePull, OpenPull, PullDetail};

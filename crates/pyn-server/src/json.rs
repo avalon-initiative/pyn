@@ -4,10 +4,9 @@
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{FromRequest, Request};
 use axum::response::{IntoResponse, Response};
-use pyn_core::PynError;
 use serde::Serialize;
 
-use crate::ApiError;
+use crate::extract::Rejected;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Json<T>(pub(crate) T);
@@ -17,21 +16,14 @@ where
     axum::Json<T>: FromRequest<S, Rejection = JsonRejection>,
     S: Send + Sync,
 {
-    type Rejection = Response;
+    type Rejection = Rejected;
 
     async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
         match axum::Json::<T>::from_request(req, state).await {
             Ok(axum::Json(value)) => Ok(Self(value)),
-            Err(rejection) => Err(rejected(&rejection)),
+            Err(r) => Err(Rejected::new(r.status(), r.body_text())),
         }
     }
-}
-
-/// Keeps axum's status (400 syntax, 415 content type, 422 data) with an `invalid_request` body.
-fn rejected(rejection: &JsonRejection) -> Response {
-    let mut res = ApiError(PynError::InvalidRequest(rejection.body_text())).into_response();
-    *res.status_mut() = rejection.status();
-    res
 }
 
 impl<T: Serialize> IntoResponse for Json<T> {

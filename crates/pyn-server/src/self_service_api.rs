@@ -1,9 +1,10 @@
 //! The caller's own email addresses, username (#982) and preferences, the moved-address header and current author
 //! names.
 
+use crate::extract::Path;
 use crate::json::Json;
 use crate::two_factor_api::require_fresh;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use pyn_core::{
