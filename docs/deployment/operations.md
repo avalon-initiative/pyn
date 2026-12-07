@@ -175,6 +175,12 @@ Migrations run at server start and take a database lock, so an upgrade is a rest
 2. Set `PYN_IMAGE` in `.env` to the new tag, then `docker compose pull server && docker compose up --detach --wait`.
 3. Check `docker compose logs server` for the migration lines and `curl -fsS http://127.0.0.1:7878/healthz`.
 
+### Containerised bucket backups
+
+From v0.4.0 `backup-bucket.sh` removes deleted content from the backup copy, which reads the database. Coming from v0.3.3,
+a `SERVER_BIN` that runs in a container with only the object store settings writes the backup and then exits 1. Give it
+[database access](backups.md#a-deployment-on-a-bucket) before the next backup runs.
+
 ### Recorded object format
 
 Releases after v0.4.0 record the object format of each repository (a database column that defaults to `sha256`) and the
