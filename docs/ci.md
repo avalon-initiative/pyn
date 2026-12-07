@@ -23,6 +23,8 @@ Every `uses:` in the workflows, including the org's reusable workflows, is pinne
 
 The `deny` job runs `cargo deny check` against [`deny.toml`](https://github.com/avalon-initiative/pyn/blob/main/deny.toml) on every pull request and in the weekly scheduled run, so a new RustSec advisory fails CI without a code change. It checks advisories (a failing check), licenses (an allow-list compatible with Apache-2.0 distribution), duplicate crate versions (a warning) and sources (crates.io only). Every ignored advisory carries a reason, an issue and a review date.
 
+The job is part of the [required check](#required-check), so a new advisory blocks every pull request until one of them updates the dependency or adds an ignore entry to `deny.toml`.
+
 ## Compose database TLS
 
 [`deploy/docker-compose.yml`](https://github.com/avalon-initiative/pyn/blob/main/deploy/docker-compose.yml) is the source
@@ -160,10 +162,10 @@ commands of `docs/quickstart.md` run as two users against a server built from th
 ## Required check
 
 The `ci` job is the one required status check. It runs even when a job fails (`if: always()`) and passes only if every
-job it needs finished `success`: `fmt-docs`, `clippy`, `test`, `quickstart`, `windows`, `helm`, `compose-tls` and `live`
-(the tests that need PostgreSQL). A skipped or cancelled job fails it too, so a job added to `needs` must run on every pull
-request. `deny` is its own job and `docker`, `restore-drill` and `restore-bucket-drill` run only on a manual run, so none
-of them is part of it.
+job it needs finished `success`: `fmt-docs`, `clippy`, `test`, `quickstart`, `windows`, `helm`, `compose-tls`,
+`script-tests` (`make release-test install-test`), `deny` ([dependency checks](#dependency-checks)) and `live` (the tests
+that need PostgreSQL). A skipped or cancelled job fails it too, so a job added to `needs` must run on every pull
+request. `docker`, `restore-drill` and `restore-bucket-drill` run only on a manual run, so none of them is part of it.
 
 ## Windows
 
