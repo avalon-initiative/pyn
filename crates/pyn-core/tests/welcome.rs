@@ -77,7 +77,7 @@ async fn setup_mails_a_welcome_and_a_confirmation_when_verification_is_on() {
     let sent = w.mail.sent();
     assert_eq!(
         subjects(&w.mail),
-        ["Welcome to pyn", "Confirm your email address"]
+        ["Welcome to PYN", "Confirm your email address"]
     );
     assert!(sent.iter().all(|m| m.to == "root@example.org"));
     assert!(sent[0].body.contains("Hello root"));
@@ -101,7 +101,7 @@ async fn setup_mails_only_a_welcome_when_verification_is_off() {
         .complete_setup(setup_request(Some("root@example.org")))
         .await
         .unwrap();
-    assert_eq!(subjects(&w.mail), ["Welcome to pyn"]);
+    assert_eq!(subjects(&w.mail), ["Welcome to PYN"]);
 }
 
 #[tokio::test]
@@ -133,7 +133,7 @@ async fn open_sign_up_without_verification_still_mails_a_welcome() {
         .await
         .unwrap();
     let sent = w.mail.sent();
-    assert_eq!(subjects(&w.mail), ["Welcome to pyn"]);
+    assert_eq!(subjects(&w.mail), ["Welcome to PYN"]);
     assert_eq!(sent[0].to, "maya@example.org");
 
     w.svc
@@ -157,7 +157,7 @@ async fn open_sign_up_with_verification_mails_the_link_then_the_welcome() {
         .unwrap();
     assert_eq!(
         subjects(&w.mail),
-        ["Confirm your email address", "Welcome to pyn"]
+        ["Confirm your email address", "Welcome to PYN"]
     );
 }
 
@@ -183,7 +183,7 @@ async fn an_invited_sign_up_with_an_address_gets_a_welcome() {
         .await
         .unwrap();
     let sent = w.mail.sent();
-    assert_eq!(subjects(&w.mail), ["Welcome to pyn"]);
+    assert_eq!(subjects(&w.mail), ["Welcome to PYN"]);
     assert_eq!(sent[0].to, "alice@example.org");
 }
 
@@ -263,7 +263,7 @@ async fn a_test_email_goes_to_the_administrators_verified_address_and_reports_th
     let last = w.mail.sent().pop().unwrap();
     assert_eq!(
         (last.subject.as_str(), last.to.as_str()),
-        ("pyn test email", "root@example.org")
+        ("PYN test email", "root@example.org")
     );
     assert!(w.svc.email_status().last_sent_at.is_some());
 }

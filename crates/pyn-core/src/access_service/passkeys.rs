@@ -517,7 +517,7 @@ impl AccessService {
                 user: user.clone(),
                 kind: NOTICE_PASSKEY_CLONE_SUSPECTED.to_string(),
                 detail: format!(
-                    "the passkey {:?} reported a signature counter that did not increase and was refused; remove it if it is not yours or was copied",
+                    "The passkey {:?} reported a signature counter that did not increase and was refused. Remove it if it is not yours or was copied.",
                     passkey.name
                 ),
                 created_at: self.clock.now(),
