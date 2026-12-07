@@ -3,6 +3,10 @@ name: CI
 on:
   pull_request:
     types: [opened, reopened, synchronize]
+  # Only a run on main saves the Rust caches pull requests restore, and these files key them.
+  push:
+    branches: [main]
+    paths: [Cargo.lock, Cargo.toml, 'crates/*/Cargo.toml']
   workflow_dispatch:
   schedule:
     - cron: '17 4 * * 1'

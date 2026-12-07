@@ -19,6 +19,10 @@ off.
 
 Every `uses:` in the workflows, including the org's reusable workflows, is pinned to a full commit SHA with the tag it was resolved from in a trailing comment. `dtolnay/rust-toolchain` is pinned to a commit of its `stable` branch and takes `toolchain: stable` as an input. Dependabot's `github-actions` ecosystem moves the SHAs.
 
+## Rust caches
+
+Pull requests restore the Rust caches and never save them; only a run of `ci.yml` on `main` does. The caches hold third-party dependencies, keyed by the toolchain, `Cargo.lock` and the manifests, so `ci.yml` also runs on a push to `main` that changes `Cargo.lock` or a manifest. A new stable toolchain changes the key without a push: the weekly scheduled run covers it, or run `gh workflow run ci.yml --ref main`.
+
 ## Dependency checks
 
 The `deny` job runs `cargo deny check` against [`deny.toml`](https://github.com/avalon-initiative/pyn/blob/main/deny.toml) on every pull request and in the weekly scheduled run, so a new RustSec advisory fails CI without a code change. It checks advisories (a failing check), licenses (an allow-list compatible with Apache-2.0 distribution), duplicate crate versions (a warning) and sources (crates.io only). Every ignored advisory carries a reason, an issue and a review date.
