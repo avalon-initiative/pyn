@@ -55,7 +55,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`repo`](repo.md) | `pyn repo <COMMAND>` | Create, list and delete repositories. |
 | [`repo create`](repo.md#pyn-repo-create) | `pyn repo create [--visibility <VISIBILITY>] [--lease-hours <LEASE_HOURS>] [OPTIONS] <NAME>` | Create a repository in your namespace or an organization you own; you become its admin. |
 | [`repo show`](repo.md#pyn-repo-show) | `pyn repo show <NAME>` | Show a repository: its description, links, topics, languages, visibility, counts and your role. |
-| [`repo edit`](repo.md#pyn-repo-edit) | `pyn repo edit [--description <DESCRIPTION>] [--link <LINKS>... \| --no-links] [OPTIONS] <NAME>` | Change a repository's description, links or topics; an empty description clears it. Owner and admin only. |
+| [`repo edit`](repo.md#pyn-repo-edit) | `pyn repo edit [--description <DESCRIPTION>] [--link <LINKS>... \| --no-links] [OPTIONS] <NAME>` | Change a repository's description, links, topics or default branch; an empty description clears it. Owner and admin only. |
 | [`repo icon`](repo.md#pyn-repo-icon) | `pyn repo icon <COMMAND>` | Set or clear a repository's icon. Owner and admin only. |
 | [`repo icon set`](repo.md#pyn-repo-icon-set) | `pyn repo icon set <NAME> <FILE>` | Upload a png, jpeg or webp image of at most 1 MiB as the icon. |
 | [`repo icon clear`](repo.md#pyn-repo-icon-clear) | `pyn repo icon clear <NAME>` | Remove the icon; the owner's avatar shows instead. |
@@ -311,6 +311,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`admin access-session`](admin.md#pyn-admin-access-session) | `pyn admin access-session <COMMAND>` | List and end administrator access sessions; they start in the web app only. |
 | [`admin access-session end`](admin.md#pyn-admin-access-session-end) | `pyn admin access-session end <ID>` | End a session now. |
 | [`admin access-session list`](admin.md#pyn-admin-access-session-list) | `pyn admin access-session list [--user <USER>] [--limit <LIMIT>]` | List sessions, newest first, with the routes each called. |
+| [`admin registration`](admin.md#pyn-admin-registration) | `pyn admin registration [MODE]` | Show who can create an account, or change it. |
 | [`admin grant`](admin.md#pyn-admin-grant) | `pyn admin grant <USER>` | Make an active account a server administrator. |
 | [`admin revoke`](admin.md#pyn-admin-revoke) | `pyn admin revoke <USER>` | Take the administrator flag away; the last active administrator cannot be revoked. |
 | [`admin service-credential`](admin.md#pyn-admin-service-credential) | `pyn admin service-credential <COMMAND>` | Create, list and revoke service credentials for automation. |

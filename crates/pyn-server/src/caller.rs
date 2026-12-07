@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use axum::extract::{FromRequestParts, Path};
+use axum::extract::FromRequestParts;
 use std::net::IpAddr;
 
 use axum::http::header::AUTHORIZATION;
@@ -19,6 +19,7 @@ use pyn_core::{
 use pyn_proto as api;
 
 use crate::client::source_ip;
+use crate::extract::Path;
 use crate::routes::{Declared, Reach};
 use crate::{ApiError, ApiResult, AppState, open_visible, session_api};
 

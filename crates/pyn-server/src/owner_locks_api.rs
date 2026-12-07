@@ -1,12 +1,13 @@
 //! Locks across one owner's repositories: the filtered list and the forced release of what it selects.
 
-use axum::extract::{Path, Query, State};
+use axum::extract::State;
 use chrono::Duration;
 use pyn_core::{ExpiringWithin, OwnerLock, OwnerLockFilter, PynError, UserId};
 use pyn_proto as api;
 use serde::Deserialize;
 
 use crate::caller::AnyCaller;
+use crate::extract::{Path, Query};
 use crate::json::Json;
 use crate::owner_path::typed_owner;
 use crate::{ApiResult, AppState, lock_dto};

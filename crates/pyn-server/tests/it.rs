@@ -67,6 +67,7 @@ mod profiles;
 mod push;
 mod reach;
 mod readyz;
+mod rejections;
 mod repo_about;
 mod repo_icon;
 mod repo_restriction;

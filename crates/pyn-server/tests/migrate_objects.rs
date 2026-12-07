@@ -48,10 +48,8 @@ fn noise(len: usize, seed: u64) -> Vec<u8> {
         .collect()
 }
 
-fn free_addr() -> String {
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    l.local_addr().unwrap().to_string()
-}
+/// Nothing can listen on port 0; a released port could be taken by a parallel test and answer as a server.
+const NO_SERVER: &str = "127.0.0.1:0";
 
 fn s3_env(s3: &Server) -> Vec<(String, String)> {
     [
@@ -61,7 +59,7 @@ fn s3_env(s3: &Server) -> Vec<(String, String)> {
         ("PYN_S3_ACCESS_KEY_ID", ACCESS_KEY.into()),
         ("PYN_S3_SECRET_ACCESS_KEY", SECRET_KEY.into()),
         ("PYN_S3_MAX_RETRIES", "0".into()),
-        ("PYN_ADDR", free_addr()),
+        ("PYN_ADDR", NO_SERVER.into()),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_string(), v))
@@ -259,6 +257,7 @@ async fn an_interrupted_copy_resumes_and_copies_only_what_is_missing() {
     let env = s3_env(&s3);
     let from = src.path().to_str().unwrap();
     let all = run(&["--from-data-dir", from, "--to-s3"], &env);
+    assert!(all.status.success(), "{}", err(&all));
     let total = count(&out(&all), "copied");
 
     let files = files_below(&bucket_dir(&s3));

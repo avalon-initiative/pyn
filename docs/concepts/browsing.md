@@ -59,7 +59,7 @@ nothing yet does not make a folder `mixed`.
 branch when omitted; `404 branch_not_found` for an unknown one), or `ref` for a branch, tag or commit, picks what `files`,
 `exclusive_files`, `shared_files` and `updated_at` describe; `default_branch`, `branch_count`, `locks` and `activity` are repository-wide:
 
-- `default_branch` and `branch_count`: the default branch's name (`main`) and how many [branches](branches.md) the repository has.
+- `default_branch` and `branch_count`: the [default branch](branches.md#branches-and-the-default-branch)'s name and how many [branches](branches.md) the repository has.
   Tags are not counted.
 - `files`, `exclusive_files`, `shared_files`: paths that exist in the commit read (the default branch's head unless `branch`
   or `ref` names another), split by the policy in force now. The

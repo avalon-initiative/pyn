@@ -8,12 +8,12 @@ use pyn_object::{FileMode, Kind, ObjectId, TreeEntry, hash_object, parse_tree};
 
 use super::enforce::Admission;
 use super::push_merge::Chain;
-use super::{DEFAULT_BRANCH, RepoService, changeset_id};
+use super::{RepoService, changeset_id};
 use crate::access::{Permission, Principal};
 use crate::audit::{AuditAction, brief};
 use crate::branch::{conflicts, validate_branch_name};
 use crate::commit_record::TreeChange;
-use crate::enforce::{PolicyStamp, WritePath};
+use crate::enforce::WritePath;
 use crate::error::{PynError, Result};
 use crate::rules::{Mode, POLICY_PATH, Rules};
 use crate::stranded::StrandedVersion;
@@ -153,7 +153,8 @@ impl RepoService {
                 "a push holds at most {MAX_PUSH_MERGES} merge commits"
             )));
         }
-        let on_default = branch == DEFAULT_BRANCH;
+        let default = self.default_branch().await?;
+        let on_default = default.name == branch;
         let created = self.meta.get_branch(&self.repo, branch).await?.is_none() && !on_default;
         if created {
             self.require_new_branch_name(branch).await?;
@@ -165,16 +166,16 @@ impl RepoService {
             self.head_of(branch).await?
         };
         let (mut rules, stamp) = if on_default {
-            let (rules, at) = self.current_policy().await?;
-            let stamp = PolicyStamp {
-                default: at,
-                branch: at,
-            };
-            (rules, stamp)
+            self.default_judgement(default.head.as_ref()).await?
         } else {
-            let head = if created { None } else { tip };
-            let stamp = self.stamp_at(branch, head.as_ref()).await?;
-            (self.rules_at(tip.as_ref()).await?, stamp)
+            let (rules, mut stamp) = self
+                .judge_beside(default.head.as_ref(), tip.as_ref())
+                .await?;
+            // A branch the push creates has no head for the store to read.
+            if created {
+                stamp.branch = None;
+            }
+            (rules, stamp)
         };
         let policy_path = RepoPath::new(POLICY_PATH)?;
         let mut has_policy = on_default && self.pointer_on(branch, &policy_path).await?.is_some();

@@ -17,6 +17,11 @@ pub enum AdminCommand {
     /// List and end administrator access sessions; they start in the web app only.
     #[command(subcommand)]
     AccessSession(crate::access_session::AccessSessionCommand),
+    /// Show who can create an account, or change it.
+    Registration {
+        /// `open`, `invite` or `closed`.
+        mode: Option<String>,
+    },
     /// Make an active account a server administrator.
     Grant { user: String },
     /// Take the administrator flag away; the last active administrator cannot be revoked.
@@ -324,9 +329,33 @@ pub fn setup(api: &Api, args: SetupArgs, interactive: bool) -> Result<()> {
     Ok(())
 }
 
+fn registration(api: &Api, mode: Option<String>) -> Result<()> {
+    let info: api::RegistrationInfo = match mode {
+        Some(registration) => api.send_sensitive(
+            api.request(Method::PUT, "/v1/admin/registration")
+                .json(&api::ServerRegistration { registration }),
+        )?,
+        None => api.send(api.request(Method::GET, "/v1/registration"))?,
+    }
+    .json()?;
+    println!("registration: {}", info.registration);
+    if info.registration == "open" {
+        let on = |set| if set { "on" } else { "off" };
+        println!("email verification: {}", on(info.email_verification));
+        println!("administrator approval: {}", on(info.approval));
+        if !info.email_verification && !info.approval {
+            eprintln!(
+                "warning: anyone who can reach this server can create an account that works at once"
+            );
+        }
+    }
+    Ok(())
+}
+
 pub fn run(api: &Api, cmd: AdminCommand) -> Result<()> {
     match cmd {
         AdminCommand::User(cmd) => user(api, cmd),
+        AdminCommand::Registration { mode } => registration(api, mode),
         AdminCommand::Grant { user } => {
             let who: api::AccountInfo = api
                 .send_sensitive(api.request(Method::PUT, &format!("/v1/admin/users/{user}/admin")))?

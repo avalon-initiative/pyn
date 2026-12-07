@@ -1,8 +1,9 @@
 //! Webhook subscriptions: administrators and service credentials with `manage_webhooks`.
 
+use crate::extract::{Path, Query};
 use crate::json::Json;
 use crate::two_factor_api::require_fresh;
-use axum::extract::{Path, Query, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use pyn_core::{
     CreateWebhook, Delivery, DeliveryStatus, PynError, SubscriptionUpdate, WebhookDetail,

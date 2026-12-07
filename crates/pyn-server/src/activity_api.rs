@@ -1,11 +1,12 @@
 //! Recent activity across the caller's repositories, for the dashboard.
 
-use axum::extract::{Query, State};
+use axum::extract::State;
 use pyn_core::{ActivityKind, ActivityQuery};
 use pyn_proto as api;
 use serde::Deserialize;
 
 use crate::caller::AnyCaller;
+use crate::extract::Query;
 use crate::json::Json;
 use crate::outsiders::Hide;
 use crate::{ApiResult, AppState, audit_entry_dto};

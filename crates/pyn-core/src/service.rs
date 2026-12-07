@@ -492,15 +492,15 @@ impl RepoService {
 
     /// The effective policy of `branch`: the default branch's policy as of the latest policy commit the branch contains.
     async fn rules_on(&self, branch: &str) -> Result<Arc<Rules>> {
-        if branch == DEFAULT_BRANCH {
+        let branch = self.branch(branch).await?;
+        if branch.default {
             return Ok(self.rules());
         }
-        let head = self.head_of(branch).await?;
-        self.rules_at(head.as_ref()).await
+        self.rules_at(branch.head.as_ref()).await
     }
 
     async fn rules_for(&self, at: &ReadAt) -> Result<Arc<Rules>> {
-        if at.is_branch() && at.name == DEFAULT_BRANCH {
+        if at.is_branch() && self.branch(&at.name).await?.default {
             return Ok(self.rules());
         }
         self.rules_at(at.commit.as_ref()).await
@@ -532,14 +532,23 @@ impl RepoService {
     /// The highest-numbered revision of the policy file in `commit`'s ancestry that is a policy commit, that is, on the
     /// default branch's history.
     async fn policy_revision_at(&self, commit: &ObjectId) -> Result<Option<Revision>> {
+        match self.default_head().await? {
+            Some(tip) => self.policy_revision_under(commit, &tip).await,
+            None => Ok(None),
+        }
+    }
+
+    /// `policy_revision_at` as it would be with the default branch at `tip`.
+    async fn policy_revision_under(
+        &self,
+        commit: &ObjectId,
+        tip: &ObjectId,
+    ) -> Result<Option<Revision>> {
         let policy = RepoPath::new(POLICY_PATH)?;
-        let Some(tip) = self.default_head().await? else {
-            return Ok(None);
-        };
         let Some(top) = self.meta.revision_at(&self.repo, commit, &policy).await? else {
             return Ok(None);
         };
-        if self.meta.is_ancestor(&self.repo, &top.commit, &tip).await? {
+        if self.meta.is_ancestor(&self.repo, &top.commit, tip).await? {
             return Ok(Some(top));
         }
         for rev in self
@@ -549,7 +558,7 @@ impl RepoService {
             .into_iter()
             .rev()
         {
-            if rev.id < top.id && self.meta.is_ancestor(&self.repo, &rev.commit, &tip).await? {
+            if rev.id < top.id && self.meta.is_ancestor(&self.repo, &rev.commit, tip).await? {
                 return Ok(Some(rev));
             }
         }
@@ -770,7 +779,8 @@ impl RepoService {
         new: &Rules,
     ) -> Result<Option<Revision>> {
         for _ in 0..3 {
-            let Some(current) = self.revision_on(DEFAULT_BRANCH, path).await? else {
+            let default = self.default_branch_name().await?;
+            let Some(current) = self.revision_on(&default, path).await? else {
                 return Ok(None);
             };
             let size = self
@@ -797,7 +807,7 @@ impl RepoService {
                     who,
                     Admission {
                         path: WritePath::Conversion,
-                        branch: DEFAULT_BRANCH,
+                        branch: &default,
                         stamp: None,
                         present: Vec::new(),
                         removed: Vec::new(),
@@ -815,7 +825,7 @@ impl RepoService {
                 .meta
                 .commit_changeset_on_with_events(
                     &self.repo,
-                    DEFAULT_BRANCH,
+                    &default,
                     vec![item],
                     self.clock.now(),
                     None,
@@ -960,7 +970,8 @@ impl RepoService {
         user: impl Into<Actor<'a>>,
         base: Option<RevisionId>,
     ) -> Result<Lock> {
-        self.checkout_on(DEFAULT_BRANCH, path, user, base).await
+        let default = self.default_branch_name().await?;
+        self.checkout_on(&default, path, user, base).await
     }
 
     /// Like `checkout`, for a commit on `branch`: the path must be exclusive under the branch's effective policy or the
@@ -1073,8 +1084,9 @@ impl RepoService {
     pub async fn lock_path<'a>(&self, path: &RepoPath, user: impl Into<Actor<'a>>) -> Result<Lock> {
         let user = user.into();
         if self.mode_for(path) == Mode::Exclusive {
-            let head = self.pointer_on(DEFAULT_BRANCH, path).await?.map(|r| r.id);
-            return self.checkout_on(DEFAULT_BRANCH, path, user, head).await;
+            let default = self.default_branch_name().await?;
+            let head = self.pointer_on(&default, path).await?.map(|r| r.id);
+            return self.checkout_on(&default, path, user, head).await;
         }
         self.ensure_writable().await?;
         self.take_lock(path, user, None).await
@@ -1283,11 +1295,11 @@ impl RepoService {
         } else {
             None
         };
-        let on_default = branch == DEFAULT_BRANCH;
-        let bootstrap = policy && on_default && base.is_none();
         self.head(path).await?;
-        let base = self.effective_base(branch, path, base).await?;
         let (rules, stamp) = self.judge(branch).await?;
+        let on_default = stamp.on_default;
+        let bootstrap = policy && on_default && base.is_none();
+        let base = self.effective_base(branch, path, base).await?;
         let mode = match &parsed {
             Some(new) if bootstrap => new.mode_for(path),
             _ => rules.mode_for(path),
@@ -1387,7 +1399,8 @@ impl RepoService {
         base: Option<RevisionId>,
         message: String,
     ) -> Result<Revision> {
-        self.checkin_on(DEFAULT_BRANCH, who, path, content, file_mode, base, message)
+        let default = self.default_branch_name().await?;
+        self.checkin_on(&default, who, path, content, file_mode, base, message)
             .await
     }
 
@@ -1458,7 +1471,8 @@ impl RepoService {
         entries: Vec<ChangeEntry>,
         message: String,
     ) -> Result<Vec<Revision>> {
-        self.checkin_changeset_on(DEFAULT_BRANCH, who, entries, message)
+        let default = self.default_branch_name().await?;
+        self.checkin_changeset_on(&default, who, entries, message)
             .await
     }
 
@@ -1677,7 +1691,8 @@ impl RepoService {
         confirm: &str,
         message: Option<String>,
     ) -> Result<Revision> {
-        self.restore_on(DEFAULT_BRANCH, who, path, source, base, confirm, message)
+        let default = self.default_branch_name().await?;
+        self.restore_on(&default, who, path, source, base, confirm, message)
             .await
     }
 
@@ -1773,7 +1788,8 @@ impl RepoService {
 
     /// Paths with a revision or a live lock, ordered by path, starting after `after`.
     pub async fn files(&self, after: Option<&RepoPath>, limit: usize) -> Result<Vec<FileEntry>> {
-        self.files_on(DEFAULT_BRANCH, after, limit).await
+        let default = self.default_branch_name().await?;
+        self.files_on(&default, after, limit).await
     }
 
     /// Like `files`, with each path's revision as of the head of `branch`.
@@ -1838,7 +1854,8 @@ impl RepoService {
     /// `Mixed` unless every file under it has the same mode. The heads are read a page at a time and folded into the
     /// children, so memory follows the children; one listing reads at most `TREE_MAX_PATHS` heads.
     pub async fn tree(&self, dir: Option<&RepoPath>) -> Result<Vec<TreeEntry>> {
-        self.tree_on(DEFAULT_BRANCH, dir).await
+        let default = self.default_branch_name().await?;
+        self.tree_on(&default, dir).await
     }
 
     /// Like `tree`, as of the head of `branch`.
@@ -1980,7 +1997,7 @@ impl RepoService {
         branch: Option<&str>,
         activity_limit: usize,
     ) -> Result<RepoSummary> {
-        let at = self.branch_at(branch.unwrap_or(DEFAULT_BRANCH)).await?;
+        let at = self.read_at(branch, None).await?;
         self.summary_at(&at, activity_limit).await
     }
 
@@ -2001,7 +2018,7 @@ impl RepoService {
         };
         let activity = check_events(&scope, self.audit.list(&scope, &query).await?)?;
         Ok(RepoSummary {
-            default_branch: DEFAULT_BRANCH.to_string(),
+            default_branch: self.default_branch_name().await?,
             branch_count: crate::types::count_u32(self.branches().await?.len()),
             files: counts.files,
             exclusive_files: counts.exclusive_files,
@@ -2014,7 +2031,7 @@ impl RepoService {
 
     /// Bytes per language at the head of the default branch, largest first; computed once per head.
     pub async fn languages(&self) -> Result<Arc<Vec<LanguageShare>>> {
-        let Some(head) = self.head_of(DEFAULT_BRANCH).await? else {
+        let Some(head) = self.default_head().await? else {
             return Ok(Arc::default());
         };
         if let Some((at, shares)) = &*self.languages.locked()
@@ -2086,7 +2103,8 @@ impl RepoService {
         path: &RepoPath,
         revision: Option<RevisionId>,
     ) -> Result<(Revision, Vec<u8>)> {
-        self.read_on(DEFAULT_BRANCH, path, revision).await
+        let default = self.default_branch_name().await?;
+        self.read_on(&default, path, revision).await
     }
 
     /// Like `read`, taking the path's revision at the head of `branch` when `revision` is `None`.
@@ -2136,8 +2154,8 @@ impl RepoService {
         revision: Option<RevisionId>,
         range: Option<std::ops::Range<u64>>,
     ) -> Result<(Revision, crate::ObjectRead)> {
-        self.read_stream_on(DEFAULT_BRANCH, path, revision, range)
-            .await
+        let default = self.default_branch_name().await?;
+        self.read_stream_on(&default, path, revision, range).await
     }
 
     /// A blob by id, or the byte `range` of it, if a revision of this repository has it.
@@ -2387,8 +2405,8 @@ impl RepoService {
         before: Option<&HistoryCursor>,
         limit: Option<usize>,
     ) -> Result<HistoryPage> {
-        self.repo_history_on(DEFAULT_BRANCH, filter, before, limit)
-            .await
+        let default = self.default_branch_name().await?;
+        self.repo_history_on(&default, filter, before, limit).await
     }
 
     /// Like `repo_history`, limited to the revisions `branch` contains.
@@ -2477,7 +2495,72 @@ impl RepoService {
     }
 
     async fn default_head(&self) -> Result<Option<ObjectId>> {
-        self.head_of(DEFAULT_BRANCH).await
+        Ok(self.default_branch().await?.head)
+    }
+
+    /// The repository's default branch; a repository written to without being registered has an empty `main`.
+    pub async fn default_branch(&self) -> Result<Branch> {
+        let stored = self.meta.default_branch(&self.repo).await?;
+        Ok(stored.unwrap_or_else(|| self.empty_default()))
+    }
+
+    pub async fn default_branch_name(&self) -> Result<String> {
+        Ok(self.default_branch().await?.name)
+    }
+
+    /// `branch` when it names one, else the default branch's name.
+    pub async fn branch_or_default(&self, branch: Option<&str>) -> Result<String> {
+        match branch {
+            Some(name) => Ok(name.to_string()),
+            None => self.default_branch_name().await,
+        }
+    }
+
+    /// Refuses making `to` the default branch when any branch would read another policy for it; returns the heads
+    /// checked, which the store holds the change to. A repository with no commits may take any name.
+    pub(crate) async fn check_default_change(&self, to: &str) -> Result<Vec<ObjectId>> {
+        validate_branch_name(to)?;
+        let all = self.branches().await?;
+        let checked: Vec<ObjectId> = all.iter().filter_map(|b| b.head).collect();
+        let Some(from) = all.iter().find(|b| b.default) else {
+            return Err(PynError::BranchNotFound(to.to_string()));
+        };
+        let Some(target) = all.iter().find(|b| b.name == to) else {
+            if from.head.is_none() && all.len() == 1 {
+                return Ok(checked);
+            }
+            return Err(PynError::BranchNotFound(to.to_string()));
+        };
+        let refuse = |stale: Option<String>| PynError::DefaultBranchPolicy {
+            target: to.to_string(),
+            current: from.name.clone(),
+            stale,
+        };
+        let pointer = |head: Option<ObjectId>| async move {
+            match head {
+                Some(head) => self.meta.policy_pointer(&self.repo, &head).await,
+                None => Ok(None),
+            }
+        };
+        let current = pointer(from.head).await?;
+        if pointer(target.head).await? != current {
+            return Err(refuse(None));
+        }
+        let (Some(old), Some(new)) = (from.head, target.head) else {
+            return Ok(checked);
+        };
+        for branch in &all {
+            let Some(head) = branch.head else { continue };
+            if pointer(Some(head)).await? == current {
+                continue;
+            }
+            let before = self.policy_revision_under(&head, &old).await?;
+            let after = self.policy_revision_under(&head, &new).await?;
+            if before.map(|r| r.content) != after.map(|r| r.content) {
+                return Err(refuse(Some(branch.name.clone())));
+            }
+        }
+        Ok(checked)
     }
 
     /// The head of `branch`; `BranchNotFound` unless it is the default branch, which exists from the start.
@@ -2505,7 +2588,7 @@ impl RepoService {
         if let Some(b) = self.meta.get_branch(&self.repo, spec).await? {
             return Ok(at(RefKind::Branch, &b.name, b.head));
         }
-        if spec == DEFAULT_BRANCH {
+        if spec == DEFAULT_BRANCH && self.default_branch().await?.name == spec {
             return Ok(at(RefKind::Branch, spec, None));
         }
         if let Some(t) = self.meta.get_tag(&self.repo, spec).await? {
@@ -2525,7 +2608,7 @@ impl RepoService {
                 "branch and ref exclude each other".into(),
             )),
             (None, Some(spec)) => self.resolve_read(spec).await,
-            (branch, None) => self.branch_at(branch.unwrap_or(DEFAULT_BRANCH)).await,
+            (branch, None) => self.branch_at(&self.branch_or_default(branch).await?).await,
         }
     }
 
@@ -2549,10 +2632,13 @@ impl RepoService {
 
     /// A branch by name. The default branch always exists, empty until its first commit.
     pub async fn branch(&self, name: &str) -> Result<Branch> {
-        match self.meta.get_branch(&self.repo, name).await? {
-            Some(b) => Ok(b),
-            None if name == DEFAULT_BRANCH => Ok(self.empty_default()),
-            None => Err(PynError::BranchNotFound(name.to_string())),
+        if let Some(found) = self.meta.get_branch(&self.repo, name).await? {
+            return Ok(found);
+        }
+        let default = self.default_branch().await?;
+        match default.name == name {
+            true => Ok(default),
+            false => Err(PynError::BranchNotFound(name.to_string())),
         }
     }
 
@@ -2776,7 +2862,8 @@ impl RepoService {
         before: Option<&ObjectId>,
         limit: Option<usize>,
     ) -> Result<CommitPage> {
-        self.commits_on(DEFAULT_BRANCH, before, limit).await
+        let default = self.default_branch_name().await?;
+        self.commits_on(&default, before, limit).await
     }
 
     /// The commits `branch` contains, newest first, paged like `commits`.

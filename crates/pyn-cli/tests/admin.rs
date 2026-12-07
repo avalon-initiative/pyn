@@ -670,3 +670,35 @@ fn an_announcement_has_a_body_from_a_file_and_an_expiry_that_is_extended_and_cle
     let all = cell_rows(&env.ok(&home, "root", &["admin", "announcement", "list", "--all"]));
     assert_eq!(all.len(), 3);
 }
+
+#[test]
+fn an_administrator_shows_and_changes_registration() {
+    let (env, home) = set_up();
+    let shown = env.ok(&home, "root", &["admin", "registration"]);
+    assert!(shown.contains("registration: open"), "{shown}");
+
+    let set = env.ok(&home, "root", &["admin", "registration", "closed"]);
+    assert!(set.contains("registration: closed"), "{set}");
+    let late = env.run_stdin(
+        &home,
+        "-",
+        &["register", "carol", "--password-stdin"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(!late.status.success());
+    assert!(
+        text(&late).contains("registration_closed"),
+        "{}",
+        text(&late)
+    );
+    // Last: a saved sign-in outranks the dev user the commands above run as.
+    let login = env.run_stdin(
+        &home,
+        "-",
+        &["login", "alice", "--password-stdin"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(login.status.success(), "{}", text(&login));
+    let denied = env.fails(&home, "-", &["admin", "registration", "open"]);
+    assert!(denied.contains("server_admin_required"), "{denied}");
+}

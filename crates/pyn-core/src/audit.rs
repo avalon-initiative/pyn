@@ -81,6 +81,7 @@ pub enum AuditAction {
     ServiceCredentialRefused,
     ServerSetupCompleted,
     ServerAccessModeChanged,
+    ServerRegistrationModeChanged,
     AdminGranted,
     AdminRevoked,
     AccountRenamed,
@@ -148,7 +149,7 @@ pub enum AuditAction {
 }
 
 impl AuditAction {
-    pub const ALL: [AuditAction; 116] = [
+    pub const ALL: [AuditAction; 117] = [
         AuditAction::Checkout,
         AuditAction::Release,
         AuditAction::Checkin,
@@ -201,6 +202,7 @@ impl AuditAction {
         AuditAction::ServiceCredentialRefused,
         AuditAction::ServerSetupCompleted,
         AuditAction::ServerAccessModeChanged,
+        AuditAction::ServerRegistrationModeChanged,
         AuditAction::AdminGranted,
         AuditAction::AdminRevoked,
         AuditAction::AccountRenamed,
@@ -321,6 +323,7 @@ impl AuditAction {
             Self::ServiceCredentialRefused => "service_credential_refused",
             Self::ServerSetupCompleted => "server_setup_completed",
             Self::ServerAccessModeChanged => "server_access_mode_changed",
+            Self::ServerRegistrationModeChanged => "server_registration_mode_changed",
             Self::AdminGranted => "admin_granted",
             Self::AdminRevoked => "admin_revoked",
             Self::AccountRenamed => "account_renamed",

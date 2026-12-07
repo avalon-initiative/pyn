@@ -1,7 +1,7 @@
 //! Tags: listing, creating and deleting immutable names that point at a commit.
 
+use crate::extract::Path;
 use crate::json::Json;
-use axum::extract::Path;
 use axum::http::StatusCode;
 use pyn_core::Tag;
 use pyn_core::repositories::OpenRepo;

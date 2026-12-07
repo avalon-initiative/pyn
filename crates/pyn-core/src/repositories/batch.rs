@@ -7,6 +7,7 @@ use crate::watch::WatchState;
 /// Everything a repository's listing entry shows beside its record, as one viewer sees it.
 #[derive(Debug)]
 pub struct RepoFacts {
+    pub default_branch: String,
     pub owner_id: crate::types::AccountId,
     pub lock_limit: LockLimit,
     pub read_only: crate::ReadOnlyDefault,
@@ -169,11 +170,12 @@ impl Repositories {
                     }
                 },
             };
-            let branch = service.branch(crate::branch::DEFAULT_BRANCH).await?;
+            let branch = service.default_branch().await?;
             let owner_id = owner_ids
                 .get(&record.owner)
                 .ok_or_else(|| PynError::UserNotFound(record.owner.to_string()))?;
             out.push(RepoFacts {
+                default_branch: branch.name.clone(),
                 owner_id: owner_id.clone(),
                 lock_limit: service.lock_limit(),
                 read_only,

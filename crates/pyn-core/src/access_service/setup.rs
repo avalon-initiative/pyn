@@ -25,6 +25,7 @@ pub(super) struct SetupState {
     read_at: Mutex<Option<DateTime<Utc>>>,
     /// Set by an administrator on a server that never ran setup (nothing to store it in).
     unstored_access: Mutex<Option<AccessMode>>,
+    unstored_registration: Mutex<Option<RegistrationMode>>,
     unstored_two_factor: Mutex<Option<TwoFactorPolicy>>,
 }
 
@@ -37,6 +38,16 @@ impl SetupState {
         if let Some(settings) = self.settings.locked().as_mut() {
             settings.access_mode = mode;
         }
+    }
+
+    fn set_registration(&self, mode: RegistrationMode) {
+        if let Some(settings) = self.settings.locked().as_mut() {
+            settings.registration = Some(mode);
+        }
+    }
+
+    pub(super) fn unstored_registration(&self) -> Option<RegistrationMode> {
+        *self.unstored_registration.locked()
     }
 
     fn set_two_factor(&self, policy: Option<TwoFactorPolicy>) -> bool {
@@ -333,6 +344,59 @@ impl AccessService {
                 previous.as_str(),
                 mode.as_str()
             ),
+        )
+        .await?;
+        Ok(mode)
+    }
+
+    /// Stores who may create accounts, replacing `PYN_REGISTRATION` from then on. Server administrators only;
+    /// setting the stored mode again changes nothing.
+    pub async fn set_registration_mode(
+        &self,
+        actor: &Identity,
+        mode: RegistrationMode,
+    ) -> Result<RegistrationMode> {
+        self.require_server_admin(actor).await?;
+        // Compared with what the store replaced: this copy's cache can be behind another's write.
+        let replaced = match self.store.set_registration_mode(mode).await? {
+            Some(replaced) => {
+                self.setup.set_registration(mode);
+                replaced
+            }
+            None => self.setup.unstored_registration.locked().replace(mode),
+        };
+        if replaced == Some(mode) {
+            return Ok(mode);
+        }
+        let previous = replaced.unwrap_or(self.config.registration);
+        tracing::info!(
+            actor = %actor.user,
+            from = previous.as_str(),
+            to = mode.as_str(),
+            "server registration mode changed"
+        );
+        for warning in self
+            .config
+            .open_registration_warnings(mode, self.email.delivers())
+        {
+            tracing::warn!("{warning}");
+        }
+        let detail = if previous == mode {
+            format!(
+                "registration mode stored as {}, until now the configured default",
+                mode.as_str()
+            )
+        } else {
+            format!(
+                "registration mode changed from {} to {}",
+                previous.as_str(),
+                mode.as_str()
+            )
+        };
+        self.record_server(
+            actor.into(),
+            AuditAction::ServerRegistrationModeChanged,
+            detail,
         )
         .await?;
         Ok(mode)
