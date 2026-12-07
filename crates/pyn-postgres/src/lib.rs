@@ -5223,20 +5223,35 @@ mod tests {
         let store = PgMetadataStore::connect_in_scratch_schema(&url)
             .await
             .unwrap();
+        let repo = RepoId::new("r");
+        let rev = NewRevision {
+            path: RepoPath::new("a").unwrap(),
+            content: ObjectId::from_hex(REPO_ALGORITHM, &"1".repeat(64)).unwrap(),
+            file_mode: FileMode::Regular,
+            author: UserId::new("u"),
+            person: Person::for_user(&UserId::new("u"), None),
+            message: "m".into(),
+            created_at: Utc::now(),
+            restored_from: None,
+            mode: Mode::Shared,
+            deleted: false,
+            size: 1,
+            changeset: None,
+        };
+        store
+            .commit_revision(&repo, rev, None, None, Utc::now())
+            .await
+            .unwrap();
+        // As a repository with an empty default `trunk` looks after a push to another branch.
         for stmt in [
-            "INSERT INTO branches (repo, name, head, is_default, created_at, created_by) VALUES
-               ('r', 'trunk', NULL, true, now(), 'u'), ('r', 'side', repeat('1', 64), false, now(), 'u')",
-            "INSERT INTO commits (repo, seq, id, tree, parents, author_name, message, created_at, authored_at, raw)
-             VALUES ('r', 1, repeat('1', 64), repeat('2', 64), '{}', 'u', 'm', now(), now(), '\\x00')",
+            "UPDATE branches SET name = 'side', is_default = false",
+            "INSERT INTO branches (repo, name, head, is_default, created_at, created_by)
+             VALUES ('r', 'trunk', NULL, true, now(), 'u')",
         ] {
             sqlx::query(stmt).execute(&store.pool).await.unwrap();
         }
         assert_eq!(store.migrate_branches().await.unwrap().branches, 0);
-        let default = store
-            .default_branch(&RepoId::new("r"))
-            .await
-            .unwrap()
-            .unwrap();
+        let default = store.default_branch(&repo).await.unwrap().unwrap();
         assert_eq!((default.name.as_str(), default.head), ("trunk", None));
     }
 
