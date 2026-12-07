@@ -7,7 +7,9 @@ use axum::extract::{Path, Query, State};
 use axum::http::header::SET_COOKIE;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use pyn_core::{AccessSessionRecord, AccessSessionView, TokenId, UserId, session_credential};
+use pyn_core::{
+    AccessSessionRecord, AccessSessionView, TokenId, UserId, VERIFY_BUDGET, session_credential,
+};
 use pyn_proto as api;
 use serde::Deserialize;
 
@@ -175,6 +177,31 @@ pub(crate) async fn mine(
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
     let views = s.access.my_access_sessions(&who, limit).await?;
     Ok(Json(views.into_iter().map(info).collect()))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct VerifyParams {
+    cursor: Option<String>,
+    paged: Option<bool>,
+}
+
+#[utoipa::path(get, tag = "Account", summary = "Verify your account's security log", path = "/v1/me/audit/verify", operation_id = "my_verify_audit",
+    params(("cursor" = Option<String>, Query, description = "the previous step's next_cursor; omit for the first step"),
+           ("paged" = Option<bool>, Query, description = "true to accept a partial report with next_cursor; otherwise a log that needs more than one step is invalid_request")),
+    responses((status = 200, body = api::VerifyReport, description = "hash and link breaks, by event id"),
+              (status = 400, body = api::ErrorBody, description = "invalid_request for a bad cursor, or when the check needs more than one step and paged is not set"),
+              (status = 403, body = api::ErrorBody, description = "forbidden for a token that is not full scope; access_session_not_allowed for an access session"),
+              (status = 429, body = api::ErrorBody, description = "too_many_attempts")))]
+pub(crate) async fn verify_mine(
+    State(s): State<AppState>,
+    FullScopeCaller(who): FullScopeCaller,
+    Query(q): Query<VerifyParams>,
+) -> ApiResult<Json<api::VerifyReport>> {
+    let report = s
+        .access
+        .verify_my_audit(&who, q.cursor.as_deref(), VERIFY_BUDGET)
+        .await?;
+    crate::verify_response(report, q.paged)
 }
 
 #[derive(Deserialize)]

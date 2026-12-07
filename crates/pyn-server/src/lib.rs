@@ -273,6 +273,7 @@ struct RepoAddress {
         access_session_api::list,
         access_session_api::end,
         access_session_api::mine,
+        access_session_api::verify_mine,
         limits_api::list_limits,
         limits_api::owner_limits,
         limits_api::set_owner_limits,

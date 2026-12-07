@@ -4304,6 +4304,78 @@
         "x-pyn-reach": "any_credential"
       }
     },
+    "/v1/me/audit/verify": {
+      "get": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "Verify your account's security log",
+        "operationId": "my_verify_audit",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "the previous step's next_cursor; omit for the first step",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "paged",
+            "in": "query",
+            "description": "true to accept a partial report with next_cursor; otherwise a log that needs more than one step is invalid_request",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "hash and link breaks, by event id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerifyReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request for a bad cursor, or when the check needs more than one step and paged is not set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden for a token that is not full scope; access_session_not_allowed for an access session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "too_many_attempts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "full_scope"
+      }
+    },
     "/v1/me/avatar": {
       "put": {
         "tags": [
