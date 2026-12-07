@@ -9,7 +9,8 @@ audience: user
 Errors from the server arrive as `{code, message}`; the CLI prints the message and the code is what scripts match. Codes are API
 surface: they are added, never renamed. A request body that is not valid JSON, lacks a field or has one of the wrong type is
 `invalid_request` with the status that names the problem (`400` for syntax, `415` without `Content-Type: application/json`, `422`
-for a missing or mistyped field), and the message names the field. The usual ones, with what to do.
+for a missing or mistyped field), and the message names the field. A query parameter or a part of the address that does not parse
+is `400 invalid_request` too. The usual ones, with what to do.
 
 ## Locks and commits
 

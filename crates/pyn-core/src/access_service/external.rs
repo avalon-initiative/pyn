@@ -2,7 +2,7 @@
 //! same web session a password sign-in opens.
 
 use super::*;
-use crate::email::identity_linked_message;
+use crate::email::{identity_linked_detail, identity_linked_message};
 use crate::oidc::{
     AuthorizationRequest, CodeExchange, ExternalClaims, FlowSecrets, username_candidates,
     validate_return_to,
@@ -282,9 +282,7 @@ impl AccessService {
 
     /// Tells the account that a new way to sign in to it exists.
     async fn notify_identity_linked(&self, user: &UserId, issuer: &str) -> Result<()> {
-        let detail = format!(
-            "an identity at {issuer} was linked and can now sign in to this account; unlink it if that was not you"
-        );
+        let detail = identity_linked_detail(issuer);
         self.store
             .add_notice(NoticeRecord {
                 id: token::random_hex(6)?,

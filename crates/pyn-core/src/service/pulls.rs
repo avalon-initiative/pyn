@@ -9,7 +9,6 @@ use super::RepoService;
 use super::diff::{Diff, DiffOptions};
 use super::enforce::PullReview;
 use crate::access::{Permission, Principal};
-use crate::branch::DEFAULT_BRANCH;
 use crate::error::{PynError, Result};
 use crate::merge::{ConflictKind, FastForward, MergeOutcome, MergeRequest};
 use crate::pull::{
@@ -74,7 +73,7 @@ impl RepoService {
         self.ensure_writable().await?;
         let title = validate_title(&req.title)?;
         validate_body(&req.body)?;
-        let base = req.base.unwrap_or_else(|| DEFAULT_BRANCH.to_string());
+        let base = self.branch_or_default(req.base.as_deref()).await?;
         if base == req.head {
             return Err(PynError::InvalidRequest(
                 "a pull request needs two different branches".into(),

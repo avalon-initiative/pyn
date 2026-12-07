@@ -59,6 +59,8 @@ impl WritePath {
 pub struct PolicyStamp {
     pub default: Option<RevisionId>,
     pub branch: Option<RevisionId>,
+    /// Whether the written branch is the default one, which decides the policy and review rules it was held to.
+    pub on_default: bool,
 }
 
 /// The review state a write was judged under: the repository's rule and, for a pull request's merge, its reviews.
@@ -266,6 +268,7 @@ mod tests {
         let at = PolicyStamp {
             default: Some(RevisionId(3)),
             branch: None,
+            on_default: true,
         };
         let g = WriteGuard::new(UserId::new("a"), Some(at), None, Vec::new());
         g.check_stamp(at).unwrap();

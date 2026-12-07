@@ -2,13 +2,16 @@
 
 use std::str::FromStr;
 
+use crate::access_api::registration_info;
+use crate::extract::{Path, Query};
 use crate::json::Json;
 use crate::two_factor_api::require_fresh;
-use axum::extract::{Path, Query, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use pyn_core::{
     AccessMode, AccountDeletion, AccountRecord, AccountStatus, AuditQuery, OrgRole,
-    ServiceCredentialLimits, ServiceCredentialRecord, ServiceScope, UserId, VERIFY_BUDGET,
+    RegistrationMode, ServiceCredentialLimits, ServiceCredentialRecord, ServiceScope, UserId,
+    VERIFY_BUDGET,
 };
 use pyn_proto as api;
 use serde::Deserialize;
@@ -213,6 +216,25 @@ pub(crate) async fn set_access_mode(
     Ok(Json(api::ServerAccess {
         access_mode: mode.as_str().to_string(),
     }))
+}
+
+#[utoipa::path(put, tag = "Administration", summary = "Set who can create an account", path = "/v1/admin/registration", request_body = api::ServerRegistration, responses(
+    (status = 200, body = api::RegistrationInfo, description = "what is now in force, as `GET /v1/registration` reports it; setting the stored mode again changes nothing"),
+    (status = 400, body = api::ErrorBody, description = "invalid_request: not open, invite or closed"),
+    (status = 403, body = api::ErrorBody, description = "server_admin_required (also for any service credential), or fresh_check_required"),
+))]
+pub(crate) async fn set_registration_mode(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    AdminCaller(who): AdminCaller,
+    Json(req): Json<api::ServerRegistration>,
+) -> ApiResult<Json<api::RegistrationInfo>> {
+    require_fresh(&s, &who, &headers).await?;
+    let mode = s
+        .access
+        .set_registration_mode(&who, RegistrationMode::from_str(&req.registration)?)
+        .await?;
+    Ok(Json(registration_info(&s, mode)))
 }
 
 #[utoipa::path(put, tag = "Administration", summary = "Make a user a server administrator", path = "/v1/admin/users/{user}/admin",

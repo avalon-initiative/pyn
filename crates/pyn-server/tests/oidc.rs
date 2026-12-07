@@ -740,4 +740,5 @@ async fn linking_needs_a_fresh_check_when_it_starts_and_when_it_returns() {
         .json::<Vec<api::Notice>>();
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].kind, "identity_linked");
+    assert!(notices[0].detail.starts_with(char::is_uppercase));
 }

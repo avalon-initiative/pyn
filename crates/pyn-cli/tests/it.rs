@@ -47,6 +47,7 @@ mod config_git_home;
 mod convert_home;
 #[cfg(unix)]
 mod convert_to_pyn;
+mod default_branch;
 mod e2e;
 mod e2e_day_one;
 mod e2e_second;

@@ -5,7 +5,7 @@ use pyn_object::{FoldGroup, fold_groups};
 
 use super::branch_status::BranchStatus;
 use super::{RepoService, TREE_PAGE};
-use crate::branch::{Branch, DEFAULT_BRANCH};
+use crate::branch::Branch;
 use crate::error::{PynError, Result};
 use crate::paging::cut;
 use crate::read_at::ReadAt;
@@ -100,7 +100,7 @@ impl RepoService {
             None => None,
             Some(a) => Some(match self.meta.get_branch(&self.repo, a).await? {
                 Some(b) if b.default => String::new(),
-                None if a == DEFAULT_BRANCH => String::new(),
+                None if self.default_branch_name().await? == a => String::new(),
                 _ => a.to_string(),
             }),
         };

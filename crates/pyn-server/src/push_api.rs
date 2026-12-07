@@ -1,9 +1,10 @@
 //! Receiving client-built commits, listing what a client lacks, and reading a blob by id.
 
+use crate::extract::Path;
 use crate::json::Json;
 use axum::Extension;
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use base64::Engine;
@@ -16,8 +17,8 @@ use crate::caller::{RepoCaller, RepoReader};
 use crate::request_limits::WriteSlots;
 use crate::self_service_api::{annotate, annotate_revisions};
 use crate::{
-    ApiResult, AppState, FileContent, RepoAddress, branch_of, lock_dto, parse_object_id,
-    parse_range, range_not_satisfiable, revision_dto, stranded_dto,
+    ApiResult, AppState, FileContent, RepoAddress, lock_dto, parse_object_id, parse_range,
+    range_not_satisfiable, revision_dto, stranded_dto,
 };
 
 /// The largest push body: the encoded commits and trees, never file content.
@@ -112,7 +113,10 @@ pub(crate) async fn push(
 ) -> ApiResult<Json<api::PushResponse>> {
     let _permit = s.repos.upload_permit(&who.user)?;
     let req = read_json::<DecodedPush>(body, MAX_PUSH_BYTES).await?;
-    let branch = branch_of(req.branch.as_deref());
+    let branch = &repo
+        .service
+        .branch_or_default(req.branch.as_deref())
+        .await?;
     let objects = PushObjects {
         commits: objects_of(repo.service.algorithm(), req.commits)?,
         trees: objects_of(repo.service.algorithm(), req.trees)?,

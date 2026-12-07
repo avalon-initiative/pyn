@@ -1,4 +1,5 @@
 //! One-time migration of repositories that predate branches: a default branch at the newest commit and the pointers.
+//! A default branch that already exists is left as it is, empty or not.
 
 use pyn_core::Result;
 
@@ -39,14 +40,6 @@ impl PgMetadataStore {
         .await
         .map_err(db)?
         .rows_affected();
-        sqlx::query(
-            "UPDATE branches b SET head = (SELECT c.id FROM commits c WHERE c.repo = b.repo ORDER BY c.seq DESC LIMIT 1)
-             WHERE b.is_default AND b.head IS NULL
-               AND EXISTS (SELECT 1 FROM commits c WHERE c.repo = b.repo)",
-        )
-        .execute(&mut *tx)
-        .await
-        .map_err(db)?;
         let pointers = sqlx::query(
             "INSERT INTO commit_pointers (repo, commit_id, path, revision)
              SELECT r.repo, r.commit_id, r.path, r.id FROM revisions r

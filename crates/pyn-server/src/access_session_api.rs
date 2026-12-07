@@ -1,9 +1,10 @@
 //! Administrator access sessions (decision #1024): an administrator acts as an account for at most an hour, and the
 //! account lists the sessions on it.
 
+use crate::extract::{Path, Query};
 use crate::json::Json;
 use crate::two_factor_api::require_fresh;
-use axum::extract::{Path, Query, State};
+use axum::extract::State;
 use axum::http::header::SET_COOKIE;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};

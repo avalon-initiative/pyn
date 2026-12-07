@@ -1,7 +1,7 @@
 //! The Git LFS Locks API over pyn locks, mounted under `/v1/repos/{owner}/{name}/info/lfs`. See docs/concepts/lfs.md.
 
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::State;
 use axum::http::header::{CONTENT_TYPE, WWW_AUTHENTICATE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 
 use crate::caller::{LfsCaller, with_bearer};
 use crate::client::ViaProxy;
+use crate::extract::{Path, Query, Rejected};
 use crate::{
     ApiError, AppState, MAX_OBJECT_BYTES, is_internal, parse_range, public_message,
     range_not_satisfiable, status_for, upload,
@@ -114,6 +115,7 @@ pub(crate) enum LfsError {
     Malformed(String),
     NotFound(String),
     UnsupportedMedia,
+    Rejected(Rejected),
 }
 
 impl LfsError {
@@ -121,6 +123,7 @@ impl LfsError {
         match self {
             Self::Malformed(m) | Self::NotFound(m) => m.clone(),
             Self::Pyn(e) => public_message(e),
+            Self::Rejected(r) => r.message.clone(),
             Self::UnsupportedMedia => format!("the request body must be {LFS_TYPE}"),
         }
     }
@@ -144,6 +147,7 @@ impl IntoResponse for LfsError {
             Self::Pyn(e) => (lfs_status(e), public_message(e), is_internal(e)),
             Self::Malformed(m) => (StatusCode::UNPROCESSABLE_ENTITY, m.clone(), false),
             Self::NotFound(m) => (StatusCode::NOT_FOUND, m.clone(), false),
+            Self::Rejected(r) => (r.status, r.message.clone(), false),
             Self::UnsupportedMedia => (
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
                 format!("the request body must be {LFS_TYPE}"),
@@ -316,8 +320,9 @@ pub(crate) async fn list_locks(
     caller: LfsCaller,
     headers: HeaderMap,
     Path((owner, name)): Path<(String, String)>,
-    Query(q): Query<ListQuery>,
+    q: Result<Query<ListQuery>, Rejected>,
 ) -> LfsResult {
+    let Query(q) = q.map_err(LfsError::Rejected)?;
     let (repo, viewer, _) = caller
         .authorize(&with_bearer(&headers), &owner, repo_name(&name))
         .await?;
