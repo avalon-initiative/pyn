@@ -570,10 +570,10 @@ Names and paths are ordered bytewise (`Zed` before `alpha`). The command line fo
 | --- | --- |
 | `GET /v1/repos` | repositories you belong to, including every one of an organization you own (`?owner=` narrows it), each with your role, [paged](#paged-lists) (`?after=owner/name`, `?limit=`) |
 | `GET /v1/explore/repos` | public repositories, signed in or not (`?after=owner/name`, `?limit=`); see [Visibility](#visibility) |
-| `POST /v1/repos` | create `{name, owner?, visibility?, lease_hours?, max_locks_per_user?}` |
+| `POST /v1/repos` | create `{name, owner?, visibility?, lease_hours?, max_locks_per_user?, default_branch?}` |
 | `GET /v1/repos/{owner}/{name}/collisions` | files that are one [where case is ignored](pyn-toml.md#paths-that-name-one-file) (`?branch=`, `?after=`, `?limit=`) |
 | `GET /v1/repos/{owner}/{name}` | one repository (`role` is null for a reader of a public repository) |
-| `PATCH /v1/repos/{owner}/{name}` | rename or change settings `{name?, visibility?, lease_hours?, max_locks_per_user?}` (`null` clears the lock limit) |
+| `PATCH /v1/repos/{owner}/{name}` | rename or change settings `{name?, visibility?, lease_hours?, max_locks_per_user?, default_branch?}` (`null` clears the lock limit; `default_branch` follows [the rules for changing it](branches.md#changing-the-default-branch)) |
 | `DELETE /v1/repos/{owner}/{name}` | delete |
 | `GET`, `PUT`, `DELETE /v1/repos/{owner}/{name}/icon` | the icon image, upload one (raw bytes), remove it; see [About](#about) |
 | `GET`, `PUT`, `DELETE /v1/repos/{owner}/{name}/star` | whether you starred it, star it, remove your star: each answers `{starred, count}` (full-scope credentials; see [Stars](#stars)) |

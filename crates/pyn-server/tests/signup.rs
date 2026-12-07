@@ -203,7 +203,7 @@ async fn sign_up_then_verify_then_sign_in() {
     .await;
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.json::<api::Registered>().status, "active");
-    assert_eq!(s.mail.sent()[1].subject, "Welcome to pyn");
+    assert_eq!(s.mail.sent()[1].subject, "Welcome to PYN");
     assert_eq!(
         send(&s.app, post("/v1/login", login, None)).await.status,
         StatusCode::OK

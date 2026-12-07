@@ -1606,6 +1606,10 @@ pub struct RepoInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_identity: Option<PublicIdentity>,
     pub name: String,
+    /// The branch whose `.pyn/pyn.toml` is the policy and that requests naming no branch use.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub default_branch: String,
     /// One line of plain text for the About block; null when unset.
     #[serde(default)]
     #[schema(required = true)]
@@ -1872,6 +1876,9 @@ pub struct CreateRepoRequest {
     /// Whether people who can read the repository may fork it while it is private. Defaults to `false`.
     #[serde(default)]
     pub allow_private_forks: Option<bool>,
+    /// The name of the default branch, by git's ref rules. Defaults to `main`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_branch: Option<String>,
 }
 
 /// A named link in a repository's About block.
@@ -1916,6 +1923,10 @@ pub struct UpdateRepoRequest {
     /// Whether people who can read the repository may fork it while it is private.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_private_forks: Option<bool>,
+    /// The branch to make the default. It must exist (any name while the repository has no commits) and hold the
+    /// same `.pyn/pyn.toml` revision as the current default branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_branch: Option<String>,
 }
 
 /// Tells an explicit `null` (`Some(None)`) from an absent field (`None`).
@@ -2453,6 +2464,13 @@ pub struct SetupStatus {
 pub struct ServerAccess {
     #[schema(value_type = AccessMode)]
     pub access_mode: String,
+}
+
+/// The registration mode an administrator sets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ServerRegistration {
+    #[schema(value_type = RegistrationMode)]
+    pub registration: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

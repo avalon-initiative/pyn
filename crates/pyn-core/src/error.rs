@@ -181,6 +181,13 @@ pub enum PynError {
         "the branch {0} is not fully merged into the default branch; delete it with force to discard it"
     )]
     BranchNotMerged(String),
+    #[error("{}", default_branch_refusal(target, current, stale.as_deref()))]
+    DefaultBranchPolicy {
+        target: String,
+        current: String,
+        /// A third branch whose policy the change would alter; `None` when `target` itself differs.
+        stale: Option<String>,
+    },
     #[error("merge conflicts in {}; resolve them and send the resolutions", paths_list(.0))]
     MergeConflict(Vec<RepoPath>),
     #[error("{0} moved since the merge was computed; merge again")]
@@ -476,6 +483,24 @@ fn blockers_message(repos: &[String], orgs: &[String]) -> String {
     format!("{}; transfer or delete them first", parts.join(" and "))
 }
 
+fn default_branch_refusal(target: &str, current: &str, stale: Option<&str>) -> String {
+    let (why, fix) = match stale {
+        None => (
+            format!("its .pyn/pyn.toml is not the revision {current} has"),
+            format!(
+                "merge {current} into {target}, and if {target} changed the file itself, merge it into {current} as well"
+            ),
+        ),
+        Some(other) => (
+            format!("branch {other} would then read another policy"),
+            format!("merge {current} into {other} or delete it"),
+        ),
+    };
+    format!(
+        "cannot make {target} the default branch: {why}, and changing the default branch never changes policy; {fix}, then try again"
+    )
+}
+
 fn paths_list(paths: &[RepoPath]) -> String {
     paths
         .iter()
@@ -581,6 +606,7 @@ impl PynError {
             Self::TagExists(_) => "tag_exists",
             Self::InvalidTagName(_) => "invalid_tag_name",
             Self::BranchNotMerged(_) => "branch_not_merged",
+            Self::DefaultBranchPolicy { .. } => "default_branch_policy_differs",
             Self::MergeConflict(_) => "merge_conflict",
             Self::MergeStale(_) => "merge_stale",
             Self::PullRequestNotFound(_) => "pull_request_not_found",

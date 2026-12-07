@@ -262,6 +262,7 @@ struct RepoAddress {
         admin_api::update_status,
         admin_api::grant_admin,
         admin_api::set_access_mode,
+        admin_api::set_registration_mode,
         admin_api::revoke_admin,
         admin_api::audit,
         admin_api::verify_audit,
@@ -586,6 +587,7 @@ struct RepoAddress {
         api::SetupStatus,
         api::ServerAccess,
         api::AccessMode,
+        api::ServerRegistration,
         api::SetupRequest,
         api::SetupCompleted,
         api::RegistrationInfo,
@@ -939,6 +941,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::BranchExists(_)
         | PynError::TagExists(_)
         | PynError::BranchNotMerged(_)
+        | PynError::DefaultBranchPolicy { .. }
         | PynError::MergeConflict(_)
         | PynError::MergeStale(_)
         | PynError::PullRequestExists(_)
@@ -1142,11 +1145,6 @@ pub(crate) async fn open_visible(
     name: &str,
 ) -> ApiResult<(OpenRepo, Principal)> {
     Ok(state.repos.open_visible(owner, name, who).await?)
-}
-
-/// The branch a request names, the default branch when it names none.
-fn branch_of(named: Option<&str>) -> &str {
-    named.unwrap_or(pyn_core::DEFAULT_BRANCH)
 }
 
 fn read_ref_dto(at: &pyn_core::ReadAt) -> api::ReadRef {
@@ -1395,7 +1393,12 @@ async fn checkout(
     caller: RepoCaller,
     Json(req): Json<api::CheckoutRequest>,
 ) -> ApiResult<Json<api::Lock>> {
-    let (branch, path) = (branch_of(req.branch.as_deref()), RepoPath::new(req.path)?);
+    let path = RepoPath::new(req.path)?;
+    let branch = &caller
+        .repo
+        .service
+        .branch_or_default(req.branch.as_deref())
+        .await?;
     let lock = match req.base_commit.as_deref() {
         Some(spec) => {
             caller.require(pyn_core::GrantNeed::new(
@@ -1491,7 +1494,10 @@ async fn checkin(
     let recorded = repo
         .service
         .checkin_recorded(
-            branch_of(req.branch.as_deref()),
+            &repo
+                .service
+                .branch_or_default(req.branch.as_deref())
+                .await?,
             &who,
             &RepoPath::new(req.path)?,
             parse_object_id(repo.service.algorithm(), &req.content)?,
@@ -1547,7 +1553,10 @@ async fn changeset(
     let revs = repo
         .service
         .checkin_changes_on(
-            branch_of(req.branch.as_deref()),
+            &repo
+                .service
+                .branch_or_default(req.branch.as_deref())
+                .await?,
             &who,
             entries,
             deletions,
@@ -1585,7 +1594,10 @@ async fn restore(
     let recorded = repo
         .service
         .restore_recorded(
-            branch_of(req.branch.as_deref()),
+            &repo
+                .service
+                .branch_or_default(req.branch.as_deref())
+                .await?,
             &who,
             &RepoPath::new(req.path)?,
             RevisionId(req.revision),
@@ -2076,7 +2088,7 @@ async fn list_commits(
     let page = repo
         .service
         .commits_filtered(
-            branch_of(q.branch.as_deref()),
+            &repo.service.branch_or_default(q.branch.as_deref()).await?,
             from.as_ref(),
             &filter,
             before.as_ref(),
@@ -2152,7 +2164,7 @@ async fn snapshot(
             );
         }
         (Some(spec), None) => Some(repo.service.resolve_commit(&spec).await?),
-        (None, branch) => repo.service.head_of(branch_of(branch.as_deref())).await?,
+        (None, branch) => repo.service.read_at(branch.as_deref(), None).await?.commit,
     };
     let snap = repo
         .service

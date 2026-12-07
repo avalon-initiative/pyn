@@ -248,6 +248,7 @@ fn create_on_server(
             max_locks: None,
             policy: Some(ws.dir.join("pyn.toml")),
             no_policy: false,
+            default_branch: None,
             default: None,
             description: None,
             links: Vec::new(),

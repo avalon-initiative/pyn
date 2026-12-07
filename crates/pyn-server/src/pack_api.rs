@@ -27,9 +27,7 @@ use crate::json::Json;
 use crate::push_api::{MAX_PUSH_BYTES, push_response};
 use crate::request_limits::WriteSlots;
 use crate::self_service_api::annotate_held;
-use crate::{
-    ApiResult, AppState, MAX_OBJECT_BYTES, RepoAddress, branch_of, file_entry_dto, parse_object_id,
-};
+use crate::{ApiResult, AppState, MAX_OBJECT_BYTES, RepoAddress, file_entry_dto, parse_object_id};
 
 /// The largest frame a packed push may carry; a larger file goes as chunks.
 const MAX_FRAME: u64 = 16 << 20;
@@ -144,7 +142,10 @@ pub(crate) async fn push_packed(
     who.require(Permission::Checkin)?;
     repo.service.ensure_writable().await?;
     let _permit = s.repos.upload_permit(&who.user)?;
-    let branch = branch_of(query.branch.as_deref());
+    let branch = &repo
+        .service
+        .branch_or_default(query.branch.as_deref())
+        .await?;
     let mut decoded = decode(body);
     let objects = match receive_push(&repo, &mut decoded.frames).await {
         Ok(objects) => objects,

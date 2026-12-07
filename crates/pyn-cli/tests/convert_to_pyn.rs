@@ -582,3 +582,33 @@ fn a_default_server_takes_the_move_because_a_new_repository_starts_shared() {
 
     assert!(!server_heads(&env, NEW).is_empty());
 }
+
+#[test]
+fn an_empty_repository_with_another_default_branch_receives_the_checked_out_branch_there() {
+    let env = start_empty();
+    env.ok(
+        &env.dir("home"),
+        "alice",
+        &[
+            "repo",
+            "create",
+            NEW,
+            "--no-policy",
+            "--default-branch",
+            "trunk",
+        ],
+    );
+    let dir = fixture(&env, "sha256");
+    ok(&convert(&env, &dir, &[]));
+    let page: api::BranchPage = get(&env, &format!("/v1/repos/{NEW}/branches"));
+    let names: Vec<_> = page
+        .branches
+        .iter()
+        .map(|b| (b.name.as_str(), b.default))
+        .collect();
+    assert_eq!(names, [("trunk", true), ("feature", false)]);
+    assert_eq!(
+        env.ok(&dir, "alice", &["branch", "--show-current"]),
+        "trunk\n"
+    );
+}

@@ -6,7 +6,6 @@ use super::RepoService;
 use super::compare::COMPARE_MAX_COMMITS;
 use super::fetch::FETCH_MAX_EXAMINED;
 use crate::branch::Branch;
-use crate::branch::DEFAULT_BRANCH;
 use crate::error::{PynError, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,7 +44,7 @@ impl RepoService {
             && commit
                 .as_ref()
                 .is_some_and(|c| self.clock.now() - c.created_at > stale_after);
-        let base = match self.meta.get_branch(&self.repo, DEFAULT_BRANCH).await? {
+        let base = match self.meta.default_branch(&self.repo).await? {
             Some(b) if !branch.default => b.head,
             _ => None,
         };
