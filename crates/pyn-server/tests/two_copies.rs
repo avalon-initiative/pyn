@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use pyn_postgres::PgMetadataStore;
 use pyn_s3::testing::{ACCESS_KEY, BUCKET, SECRET_KEY, Server as Bucket};
+use pyn_testkit::server::bound_addr;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -15,14 +16,6 @@ const SETUP_TOKEN: &str = "two-copies-setup-token";
 const PASSWORD: &str = "correct horse battery";
 const ORIGIN: &str = "http://localhost:5173";
 const POLICY: &str = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\"]\n";
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
 
 struct Copy {
     child: Child,
@@ -73,11 +66,10 @@ struct Copies {
 
 fn spawn(vars: &[(String, String)]) -> Copy {
     let dir = tempfile::tempdir().unwrap();
-    let addr = format!("127.0.0.1:{}", free_port());
     let policy = dir.path().join("policy.toml");
     std::fs::write(&policy, POLICY).unwrap();
-    let child = Command::new(env!("CARGO_BIN_EXE_pyn-server"))
-        .env("PYN_ADDR", &addr)
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pyn-server"))
+        .env("PYN_ADDR", "127.0.0.1:0")
         .env("PYN_PUBLIC_URL", ORIGIN)
         .env("PYN_REGISTRATION", "open")
         .env("PYN_EMAIL_VERIFICATION", "false")
@@ -93,6 +85,10 @@ fn spawn(vars: &[(String, String)]) -> Copy {
         .stderr(File::create(dir.path().join("err.log")).unwrap())
         .spawn()
         .unwrap();
+    let Some(addr) = bound_addr(&mut child, &dir.path().join("out.log")) else {
+        let err = std::fs::read_to_string(dir.path().join("err.log")).unwrap_or_default();
+        panic!("the server exited: {err}");
+    };
     Copy {
         child,
         url: format!("http://{addr}"),
