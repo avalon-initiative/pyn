@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Result, bail};
-use clap::Args;
+use clap::{ArgGroup, Args};
 use pyn_gitwork::{Entry, Pathspec};
 use pyn_object::ObjectId;
 
@@ -15,22 +15,26 @@ use crate::staging::{self, Index};
 use crate::workspace::{FileState, Workspace, hash_of, set_read_only};
 use crate::{branch, localfile, merging, sync};
 
+/// As in git the modes are alternatives and the last one given wins, so each overrides all of them.
+const MODES: [&str; 5] = ["soft", "mixed", "hard", "keep", "merge"];
+
 #[derive(Args, Debug, Default)]
+#[command(group(ArgGroup::new("mode").args(MODES)))]
 pub struct ResetArgs {
     /// Move only the branch; the index and files stay (a workspace: keep the dropped commits' changes staged).
-    #[arg(long, overrides_with_all = ["mixed", "hard", "keep", "merge"])]
+    #[arg(long, overrides_with_all = MODES)]
     soft: bool,
     /// Reset the index too, keeping the files (the default).
-    #[arg(long, overrides_with_all = ["soft", "hard", "keep", "merge"])]
+    #[arg(long, overrides_with_all = MODES)]
     mixed: bool,
     /// Reset the index and the files, discarding local changes.
-    #[arg(long, overrides_with_all = ["soft", "mixed", "keep", "merge"])]
+    #[arg(long, overrides_with_all = MODES)]
     hard: bool,
     /// Git repository: reset, but stop if a file with local changes would be overwritten.
-    #[arg(long, overrides_with_all = ["soft", "mixed", "hard", "merge"])]
+    #[arg(long, overrides_with_all = MODES)]
     keep: bool,
     /// Git repository: reset, keeping files whose changes are not staged; stop if one would be overwritten.
-    #[arg(long, overrides_with_all = ["soft", "mixed", "hard", "keep"])]
+    #[arg(long, overrides_with_all = MODES)]
     merge: bool,
     /// Git repository: do not list the changes left unstaged.
     #[arg(short, long)]
