@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 
+use axum::extract::rejection::RawPathParamsRejection;
 use axum::extract::{RawPathParams, Request, State};
 use axum::handler::Handler;
 use axum::http::Method;
@@ -19,6 +20,7 @@ use utoipa::openapi::extensions::Extensions;
 use utoipa::openapi::path::Operation;
 use utoipa::openapi::{ContentBuilder, Ref, RefOr, ResponseBuilder};
 
+use crate::extract::Rejected;
 use crate::json::Json;
 use crate::{
     AppState, access_api, access_session_api, admin_api, announcement_api, branch_api, caller,
@@ -1556,10 +1558,14 @@ pub fn declarations() -> Vec<Declaration> {
 /// routes.
 async fn enforce_access_mode(
     State((state, reach)): State<(AppState, Reach)>,
-    params: RawPathParams,
+    params: Result<RawPathParams, RawPathParamsRejection>,
     request: Request,
     next: Next,
 ) -> Response {
+    let params = match params {
+        Ok(params) => params,
+        Err(r) => return Rejected::new(r.status(), r.body_text()).into_response(),
+    };
     let repo = params
         .iter()
         .find(|(k, _)| *k == "owner")

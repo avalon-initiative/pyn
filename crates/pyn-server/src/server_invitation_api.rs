@@ -2,9 +2,10 @@
 
 use std::str::FromStr;
 
+use crate::extract::Path;
 use crate::json::Json;
 use crate::two_factor_api::require_fresh;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use pyn_core::{
     InvitationGrant, InviteId, NewServerInvitation, OrgRole, PynError, Role, ServerInvitation,

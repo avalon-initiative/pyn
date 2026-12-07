@@ -1,7 +1,8 @@
 //! Passkeys and security keys (#1105): registration, passkey sign-in, the fresh check, and managing the account's own.
 
+use crate::extract::Path;
 use crate::json::Json;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use base64::Engine;

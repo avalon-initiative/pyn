@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{Path, Query, State};
+use axum::extract::State;
 use axum::http::header::RETRY_AFTER;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -20,6 +20,7 @@ use utoipa::openapi::schema::{KnownFormat, ObjectBuilder, Schema, SchemaFormat, 
 use utoipa::{IntoParams, OpenApi, PartialSchema, ToSchema};
 
 use crate::caller::{RepoCaller, RepoReader};
+use crate::extract::{Path, Query};
 use crate::json::Json;
 
 mod access_api;
@@ -42,6 +43,7 @@ mod deletion_api;
 mod diff_api;
 pub mod email;
 pub mod events;
+mod extract;
 mod freeze_api;
 pub mod host_admin;
 mod json;

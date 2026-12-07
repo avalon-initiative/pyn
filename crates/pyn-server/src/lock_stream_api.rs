@@ -3,9 +3,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::extract::Query;
 use crate::json::Json;
 use axum::Extension;
-use axum::extract::{Query, State};
+use axum::extract::State;
 use pyn_core::{OutboxEvent, PynError, Repositories};
 use pyn_proto as api;
 use serde::Deserialize;

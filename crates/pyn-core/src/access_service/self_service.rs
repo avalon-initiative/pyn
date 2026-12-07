@@ -1,6 +1,7 @@
 //! Account self-service (#982): the signed-in user's own email addresses and username.
 
 use super::*;
+use crate::email::address_confirmation_message;
 
 /// Most addresses one account may hold, verified or not.
 pub const MAX_ACCOUNT_EMAILS: usize = 10;
@@ -295,15 +296,12 @@ impl AccessService {
             "{}/verify-email?token={raw}",
             self.public_url().trim_end_matches('/')
         );
-        self.deliver(EmailMessage {
-            to: address.to_string(),
-            subject: "Confirm your email address".into(),
-            body: format!(
-                "Confirm this address for the account {user} by opening this link:\n\n{link}\n\n\
-                 It works once and expires in {} hours. If you did not ask for it, ignore this message.",
-                self.config.verification_ttl.num_hours()
-            ),
-        })
+        self.deliver(address_confirmation_message(
+            address,
+            user.as_str(),
+            &link,
+            self.config.verification_ttl.num_hours(),
+        ))
         .await;
         Ok(())
     }

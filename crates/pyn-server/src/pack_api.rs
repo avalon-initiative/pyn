@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use axum::Extension;
 use axum::body::{Body, Bytes};
-use axum::extract::{Query, State};
+use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use futures_util::TryStreamExt;
@@ -22,6 +22,7 @@ use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinSet;
 
 use crate::caller::{RepoCaller, RepoReader};
+use crate::extract::Query;
 use crate::json::Json;
 use crate::push_api::{MAX_PUSH_BYTES, push_response};
 use crate::request_limits::WriteSlots;

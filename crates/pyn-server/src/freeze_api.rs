@@ -1,8 +1,9 @@
 //! Owner freeze: every write under a frozen user or organization is refused, reads continue. Repository restriction:
 //! one repository disabled, or read-only.
 
+use crate::extract::Path;
 use crate::json::Json;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use pyn_core::{AccountKind, RepoRecord, RepoRestriction, RestrictionMode, UserId};
 use pyn_proto as api;
 

@@ -1,7 +1,8 @@
 //! Line diffs between two revisions, and the lines of a file for the context controls.
 
+use crate::extract::{Path, Query};
 use crate::json::Json;
-use axum::extract::{Path, Query, State};
+use axum::extract::State;
 use pyn_core::{
     DIFF_DEFAULT_CONTEXT, Diff, DiffLineKind, DiffOptions, DiffStatus, FileDiff, FileLines,
     PynError, RepoPath,
