@@ -2,7 +2,8 @@
 # Back up a deployment whose file content is in an S3 bucket (PYN_S3_*) and whose database is any PostgreSQL:
 # a pg_dump, then a copy of the bucket's objects into a directory every backup shares, or into a second bucket. After
 # expired dumps are removed, content deleted before the oldest kept dump leaves that copy. SERVER_BIN gets the same
-# PYN_S3_*, or the same PYN_DATA_DIR when there is no bucket: a container image sets its own PYN_DATA_DIR.
+# PYN_S3_*, or the same PYN_DATA_DIR when there is no bucket: a container image sets its own PYN_DATA_DIR. It also needs
+# PYN_DATABASE_URL (and any PYN_DATABASE_ALLOW_*), a network route to that database and an access rule there.
 # Reads PYN_DATABASE_URL and PYN_S3_* (and PYN_BACKUP_S3_* with --to-bucket) from the environment, never copies them.
 # Usage: scripts/backup-bucket.sh [--to-bucket] [backup-dir]   (BACKUP_DIR, RETENTION_DAYS=14, SERVER_BIN, PG_DUMP,
 # BACKUP_RECIPIENT, which encrypts the dump only (encrypt the disk or bucket for the object copy), BACKUP_SIGNING_KEY)
@@ -67,5 +68,6 @@ else
 fi
 "${server[@]}" prune-backup-objects "${copy[@]}" --oldest-dump "$oldest" || {
 	echo "the backup in $out is complete, but deleted content was not pruned from the object copy (see above)" >&2
+	echo "pruning reads the database: SERVER_BIN needs PYN_DATABASE_URL and access to that database" >&2
 	exit 1
 }

@@ -209,12 +209,12 @@ jobs:
   # The required status check: passes only when every parallel job did.
   ci:
     if: always()
-    needs: [fmt-docs, clippy, test, quickstart, windows, helm, compose-tls, script-tests, live]
+    needs: [fmt-docs, clippy, test, quickstart, windows, helm, compose-tls, script-tests, deny, live]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: All jobs succeeded
-        run: test "${{ needs.fmt-docs.result }}${{ needs.clippy.result }}${{ needs.test.result }}${{ needs.quickstart.result }}${{ needs.windows.result }}${{ needs.helm.result }}${{ needs.compose-tls.result }}${{ needs.script-tests.result }}${{ needs.live.result }}" = successsuccesssuccesssuccesssuccesssuccesssuccesssuccesssuccess
+        run: test "${{ needs.fmt-docs.result }}${{ needs.clippy.result }}${{ needs.test.result }}${{ needs.quickstart.result }}${{ needs.windows.result }}${{ needs.helm.result }}${{ needs.compose-tls.result }}${{ needs.script-tests.result }}${{ needs.deny.result }}${{ needs.live.result }}" = successsuccesssuccesssuccesssuccesssuccesssuccesssuccesssuccesssuccess
 
   live:
     runs-on: ubuntu-24.04
