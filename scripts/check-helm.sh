@@ -90,6 +90,15 @@ done
   exit 1
 }
 
+# A private authority for an https web.apiUrl reaches the web pod, and only it.
+helm template pyn "$chart" --set-json 'web.extraVolumes=[{"name":"api-ca","configMap":{"name":"pyn-api-ca"}}]' \
+  --set-json 'web.extraVolumeMounts=[{"name":"api-ca","mountPath":"/etc/pyn/ca","readOnly":true}]' \
+  --show-only templates/web-deployment.yaml >"$out/web-ca.yaml"
+grep -q 'mountPath: /etc/pyn/ca' "$out/web-ca.yaml" && grep -q 'name: pyn-api-ca' "$out/web-ca.yaml" || {
+  echo "web.extraVolumes or web.extraVolumeMounts do not reach the web pod" >&2
+  exit 1
+}
+
 rejects() {
   local want=$1
   shift

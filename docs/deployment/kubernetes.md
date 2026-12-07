@@ -144,6 +144,29 @@ The ingress sends everything to the web app, which proxies the API, so browsers 
 - Traefik takes its timeouts from its static configuration instead. Its `readTimeout` (60 seconds by default) covers the whole upload, not the idle time, so size it by the largest upload over the slowest link and set it on both entry points ([whole-request timeouts](../load-balancing.md#whole-request-timeouts)).
 - `config.publicUrl` is the address people use. Empty, it is `https://` (with `ingress.tls`) or `http://` plus `ingress.host`.
 
+## The web app's server connection
+
+By default the web pods reach the server `Service` over plain HTTP ([plaintext connections](../security.md#between-the-parts-of-an-install)). With an `https://` `web.apiUrl`, web app releases after v0.4.2 check the server's certificate and require TLS 1.3; v0.4.2 and earlier, including the chart's default `web.image.tag` at present, do not check it. For a private authority, mount its certificate and name the file:
+
+```yaml
+web:
+  image:
+    tag: v<release after 0.4.2>
+  apiUrl: https://pyn.internal.example
+  env:
+    PYN_API_CA_FILE: /etc/pyn/ca/ca.crt
+  extraVolumes:
+    - name: api-ca
+      configMap:
+        name: pyn-api-ca   # kubectl create configmap pyn-api-ca --from-file=ca.crt
+  extraVolumeMounts:
+    - name: api-ca
+      mountPath: /etc/pyn/ca
+      readOnly: true
+```
+
+`PYN_API_ALLOW_TLS12` and `PYN_API_ALLOW_UNVERIFIED` go in `web.env` too ([what they do](compose.md#web-app-only-and-the-server-connection)). The file is read when a web pod starts, so restart the pods after replacing it.
+
 ## Upgrading
 
 Without slots, an upgrade is a rolling update:
