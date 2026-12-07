@@ -2,6 +2,7 @@
 name: pyn
 
 services:
+  # Same database service as deploy/docker-compose.yml: change it there first (scripts/test-compose.py compares them).
   db:
     image: postgres:16-bookworm@sha256:d81f7b51697014367236d07ec58b54153fc28f828b72bf247fe5c7487520bcb0
     restart: unless-stopped
