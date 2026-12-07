@@ -92,6 +92,11 @@ fn convert(env: &Env, dir: &Path, extra: &[&str]) -> std::process::Output {
     env.run(dir, "alice", &args)
 }
 
+/// Renames `master`, the branch the fixture is on, to `main`.
+const AS_MAIN: [&str; 4] = ["--default-branch", "main", "--default-from", "master"];
+/// Takes the repository's own `main`.
+const MAIN: [&str; 2] = ["--default-branch", "main"];
+
 fn ok(out: &std::process::Output) -> String {
     assert!(
         out.status.success(),
@@ -172,7 +177,11 @@ fn a_sha256_repository_keeps_every_commit_id() {
     let env = start_empty();
     let dir = fixture(&env, "sha256");
     let ids = lines(&git(&dir, &["log", "--all", "--format=%H"]));
-    let out = ok(&convert(&env, &dir, &["--exclusive", "assets/"]));
+    let out = ok(&convert(
+        &env,
+        &dir,
+        &[&AS_MAIN[..], &["--exclusive", "assets/"]].concat(),
+    ));
     assert!(out.contains("converted"), "{out}");
 
     let heads = server_heads(&env, NEW);
@@ -236,7 +245,7 @@ fn a_sha1_repository_is_rehashed_and_survives_the_round_trip() {
             .map(str::to_string)
             .collect::<Vec<_>>()
     };
-    let out = ok(&convert(&env, &dir, &[]));
+    let out = ok(&convert(&env, &dir, &AS_MAIN));
     assert!(out.contains("workspace on 'main'"), "{out}");
 
     let heads = server_heads(&env, NEW);
@@ -294,7 +303,7 @@ fn held_len(env: &Env) -> usize {
 
 fn refused(env: &Env, dir: &Path, code: i32, needle: &str) {
     let before = snapshot(dir);
-    let out = convert(env, dir, &[]);
+    let out = convert(env, dir, &MAIN);
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(code), "{err}");
     assert!(err.contains(needle), "{err}");
@@ -367,7 +376,11 @@ fn it_asks_first_and_needs_a_repository_and_a_git_home() {
     let env = start_empty();
     let dir = plain(&env, "ask");
     let before = snapshot(&dir);
-    let out = env.run(&dir, "alice", &["--repo", NEW, "convert", "--home", "pyn"]);
+    let out = env.run(
+        &dir,
+        "alice",
+        &[&["--repo", NEW, "convert", "--home", "pyn"][..], &MAIN].concat(),
+    );
     assert_eq!(out.status.code(), Some(128));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -394,10 +407,10 @@ fn it_asks_first_and_needs_a_repository_and_a_git_home() {
 fn a_repository_with_history_is_never_merged_into_and_an_empty_one_is_filled() {
     let env = start_empty();
     let first = plain(&env, "first");
-    ok(&convert(&env, &first, &[]));
+    ok(&convert(&env, &first, &MAIN));
     let second = plain(&env, "second");
     let before = snapshot(&second);
-    let out = convert(&env, &second, &[]);
+    let out = convert(&env, &second, &MAIN);
     assert_eq!(out.status.code(), Some(128));
     assert!(String::from_utf8_lossy(&out.stderr).contains("already has history"));
     assert_eq!(snapshot(&second), before);
@@ -407,7 +420,16 @@ fn a_repository_with_history_is_never_merged_into_and_an_empty_one_is_filled() {
     let out = env.run(
         &dir,
         "alice",
-        &["--repo", common::REPO, "convert", "--home", "pyn", "--yes"],
+        &[
+            "--repo",
+            common::REPO,
+            "convert",
+            "--home",
+            "pyn",
+            "--yes",
+            "--default-branch",
+            "main",
+        ],
     );
     ok(&out);
     assert_eq!(server_heads(&env, common::REPO).len(), 1);
@@ -417,7 +439,11 @@ fn a_repository_with_history_is_never_merged_into_and_an_empty_one_is_filled() {
 fn the_folder_works_as_a_pyn_home_afterwards() {
     let env = start_empty();
     let dir = fixture(&env, "sha256");
-    ok(&convert(&env, &dir, &["--exclusive", "assets/"]));
+    ok(&convert(
+        &env,
+        &dir,
+        &[&AS_MAIN[..], &["--exclusive", "assets/"]].concat(),
+    ));
     let status = env.ok(&dir, "alice", &["status"]);
     assert!(
         status.contains("On branch master") || status.contains("On branch main"),
@@ -492,7 +518,7 @@ fn a_long_history_goes_in_several_pushes() {
     git(&dir, &["checkout", "-q", "-f", "main"]);
     let count = lines(&git(&dir, &["rev-list", "--all"])).len();
     assert_eq!(count, 2102);
-    ok(&convert(&env, &dir, &[]));
+    ok(&convert(&env, &dir, &MAIN));
     assert_eq!(held_len(&env), count + 1);
     let heads = server_heads(&env, NEW);
     assert_eq!(heads.len(), 2);
@@ -503,7 +529,7 @@ fn a_policy_the_server_refuses_leaves_the_folder_a_git_home() {
     let env = start_empty();
     let dir = plain(&env, "bad-policy");
     write(&dir, ".pyn/pyn.toml", b"this is [not toml");
-    let out = convert(&env, &dir, &[]);
+    let out = convert(&env, &dir, &MAIN);
     assert_eq!(out.status.code(), Some(128));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -527,6 +553,11 @@ fn raw_commit(dir: &Path, file: &str, message: &str) {
     let body = format!(
         "tree {tree}\nparent {parent}\nauthor Ann <ann@example.com> 1700000000 +0000\ncommitter Cy <cy@example.com> 1700000000 +0000\n\n{message}"
     );
+    commit_raw(dir, &body);
+}
+
+/// Writes `body` as a commit object and moves HEAD to it.
+fn commit_raw(dir: &Path, body: &str) {
     let mut child = Command::new(crate::gitsrv::program("git"))
         .arg("-C")
         .arg(dir)
@@ -546,7 +577,7 @@ fn a_message_without_a_final_newline_is_converted_with_one() {
     let env = start_empty();
     let dir = plain(&env, "squashed");
     raw_commit(&dir, "b.txt", "Add b (#7)\n\nbody text");
-    let out = ok(&convert(&env, &dir, &[]));
+    let out = ok(&convert(&env, &dir, &MAIN));
     assert!(out.contains("converted"), "{out}");
     let messages: Vec<String> = server_commits(&env, NEW)
         .values()
@@ -578,7 +609,7 @@ fn a_default_server_takes_the_move_because_a_new_repository_starts_shared() {
     commit(&dir, "src/a.txt", b"one\n", "first");
     commit(&dir, "README.md", b"hi\n", "readme");
 
-    ok(&convert(&env, &dir, &[]));
+    ok(&convert(&env, &dir, &AS_MAIN));
 
     assert!(!server_heads(&env, NEW).is_empty());
 }
@@ -599,7 +630,11 @@ fn an_empty_repository_with_another_default_branch_receives_the_checked_out_bran
         ],
     );
     let dir = fixture(&env, "sha256");
-    ok(&convert(&env, &dir, &[]));
+    ok(&convert(
+        &env,
+        &dir,
+        &["--default-branch", "trunk", "--default-from", "master"],
+    ));
     let page: api::BranchPage = get(&env, &format!("/v1/repos/{NEW}/branches"));
     let names: Vec<_> = page
         .branches
@@ -611,4 +646,200 @@ fn an_empty_repository_with_another_default_branch_receives_the_checked_out_bran
         env.ok(&dir, "alice", &["branch", "--show-current"]),
         "trunk\n"
     );
+}
+
+/// The server's branches, the default first.
+fn listed(env: &Env, repo: &str) -> Vec<(String, bool)> {
+    let page: api::BranchPage = get(env, &format!("/v1/repos/{repo}/branches"));
+    page.branches
+        .into_iter()
+        .map(|b| (b.name, b.default))
+        .collect()
+}
+
+fn named(list: &[(&str, bool)]) -> Vec<(String, bool)> {
+    list.iter().map(|(n, d)| (n.to_string(), *d)).collect()
+}
+
+fn current(env: &Env, dir: &Path) -> String {
+    env.ok(dir, "alice", &["branch", "--show-current"])
+        .trim()
+        .to_string()
+}
+
+const WORK: &str = "acv-12-testing-pyn";
+
+#[test]
+fn without_a_terminal_or_a_flag_no_default_branch_is_chosen() {
+    let env = start_empty();
+    let dir = plain(&env, "unchosen");
+    git(&dir, &["checkout", "-q", "-b", WORK]);
+    refused_with(&env, &dir, &[], "--default-branch");
+    refused_with(
+        &env,
+        &dir,
+        &["--default-branch", "trunk"],
+        "there is no branch 'trunk'",
+    );
+    refused_with(
+        &env,
+        &dir,
+        &["--default-branch", "main", "--default-from", WORK],
+        "'main' is already a branch",
+    );
+    refused_with(
+        &env,
+        &dir,
+        &["--default-branch", "trunk", "--default-from", "gone"],
+        "no local branch 'gone'",
+    );
+}
+
+#[test]
+fn a_work_branch_is_renamed_into_the_default() {
+    let env = start_empty();
+    let dir = env.dir("renamed");
+    git(&dir, &["init", "-q", "-b", WORK]);
+    commit(&dir, "a.txt", b"a\n", "first");
+    let tip = git(&dir, &["rev-parse", "HEAD"]);
+    ok(&convert(
+        &env,
+        &dir,
+        &["--default-branch", "main", "--default-from", WORK],
+    ));
+    assert_eq!(listed(&env, NEW), named(&[("main", true)]));
+    assert_eq!(current(&env, &dir), "main");
+    assert_eq!(git(&dir, &["rev-parse", WORK]), tip);
+}
+
+#[test]
+fn a_default_only_on_the_remote_is_moved_with_the_local_branches() {
+    let env = start_empty();
+    let source = env.dir("source");
+    git(
+        &source,
+        &["init", "-q", "-b", "develop", "--object-format=sha256"],
+    );
+    commit(&source, "a.txt", b"a\n", "first");
+    let dir = env.dir("cloned");
+    git(&dir, &["clone", "-q", source.to_str().unwrap(), "."]);
+    git(&dir, &["checkout", "-q", "-b", WORK]);
+    commit(&dir, "b.txt", b"b\n", "work");
+    git(&dir, &["branch", "-q", "-D", "develop"]);
+
+    ok(&convert(&env, &dir, &["--default-branch", "develop"]));
+    assert_eq!(
+        listed(&env, NEW),
+        named(&[("develop", true), (WORK, false)])
+    );
+    // the starter policy sits on the default, so the work branch keeps its own tip
+    assert_eq!(
+        server_heads(&env, NEW)[WORK],
+        git(&dir, &["rev-parse", WORK]).trim()
+    );
+    assert_eq!(current(&env, &dir), WORK);
+}
+
+#[test]
+fn an_existing_empty_repository_takes_the_chosen_default() {
+    let env = start_empty();
+    env.ok(
+        &env.dir("home"),
+        "alice",
+        &["repo", "create", NEW, "--no-policy"],
+    );
+    let dir = plain(&env, "existing");
+    git(&dir, &["checkout", "-q", "-b", "develop"]);
+    commit(&dir, "b.txt", b"b\n", "develop work");
+    ok(&convert(&env, &dir, &["--default-branch", "develop"]));
+    assert_eq!(
+        listed(&env, NEW),
+        named(&[("develop", true), ("main", false)])
+    );
+}
+
+#[test]
+fn the_default_branchs_policy_stands_when_the_checked_out_branch_has_none() {
+    let env = start_empty();
+    let dir = plain(&env, "main-policy");
+    git(&dir, &["branch", "-q", WORK]);
+    let own = "[meta]\ndefault = \"shared\"\n\n[exclusive]\npaths = [\"b.txt\"]\n";
+    commit(&dir, ".pyn/pyn.toml", own.as_bytes(), "the team's policy");
+    git(&dir, &["checkout", "-q", WORK]);
+    ok(&convert(&env, &dir, &MAIN));
+    assert_eq!(get_file(&env, ".pyn/pyn.toml"), own);
+    assert_eq!(current(&env, &dir), WORK);
+}
+
+/// A commit on top of HEAD carrying `block` as its signature under `header`; nothing checks it here.
+fn signed_commit(dir: &Path, file: &str, header: &str, block: &str) {
+    let signature = format!("{header} -----BEGIN {block}-----\n c2ln\n -----END {block}-----\n");
+    write(dir, file, b"x\n");
+    git(dir, &["add", file]);
+    let tree = git(dir, &["write-tree"]).trim().to_string();
+    let parent = git(dir, &["rev-parse", "HEAD"]).trim().to_string();
+    let body = format!(
+        "tree {tree}\nparent {parent}\nauthor Ann <ann@example.com> 1700000000 +0000\ncommitter Cy <cy@example.com> 1700000000 +0000\n{signature}\n{file}\n"
+    );
+    commit_raw(dir, &body);
+}
+
+/// The confirmation `convert` prints before it stops for want of a terminal.
+fn confirmation(env: &Env, dir: &Path) -> String {
+    let args = [&["--repo", NEW, "convert", "--home", "pyn"][..], &MAIN].concat();
+    let out = env.run(dir, "alice", &args);
+    assert_eq!(out.status.code(), Some(128));
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+#[test]
+fn signed_commits_that_will_not_verify_are_counted_before_the_confirmation() {
+    let env = start_empty();
+    let unsigned = plain(&env, "unsigned");
+    assert!(!confirmation(&env, &unsigned).contains("unverified"));
+
+    let sha1 = plain(&env, "signed-sha1");
+    signed_commit(&sha1, "b.txt", "gpgsig", "PGP SIGNATURE");
+    signed_commit(&sha1, "c.txt", "gpgsig", "SSH SIGNATURE");
+    let text = confirmation(&env, &sha1);
+    assert!(
+        text.contains("2 signed commits will show as unverified"),
+        "{text}"
+    );
+    assert!(text.contains("issues/1983"), "{text}");
+    assert!(!text.contains("when you no longer need it"), "{text}");
+
+    // in a SHA-256 repository only an SSH signature stays one the server can check
+    let sha256 = env.dir("signed-sha256");
+    git(
+        &sha256,
+        &["init", "-q", "-b", "main", "--object-format=sha256"],
+    );
+    commit(&sha256, "a.txt", b"a\n", "first");
+    signed_commit(&sha256, "b.txt", "gpgsig-sha256", "SSH SIGNATURE");
+    assert!(!confirmation(&env, &sha256).contains("unverified"));
+    signed_commit(&sha256, "c.txt", "gpgsig-sha256", "PGP SIGNATURE");
+    let text = confirmation(&env, &sha256);
+    assert!(
+        text.contains("1 signed commit will show as unverified"),
+        "{text}"
+    );
+
+    let out = ok(&convert(&env, &sha256, &MAIN));
+    assert!(out.contains("keep it"), "{out}");
+}
+
+fn refused_with(env: &Env, dir: &Path, flags: &[&str], needle: &str) {
+    let before = snapshot(dir);
+    let out = convert(env, dir, flags);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(128), "{err}");
+    assert!(err.contains(needle), "{err}");
+    assert_eq!(snapshot(dir), before);
+    let probe = reqwest::blocking::Client::new()
+        .get(format!("{}/v1/repos/{NEW}/branches", env.url))
+        .header("x-pyn-user", "alice")
+        .send()
+        .unwrap();
+    assert_eq!(probe.status().as_u16(), 404, "the repository was created");
 }

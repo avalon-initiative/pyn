@@ -36,11 +36,12 @@ organization or repository invitation needs a signed-in account on both modes. T
 
 Anyone can read the mode without a credential: `GET /v1/setup` returns `access_mode`, so a client can choose its
 signed-out pages. A server administrator changes it with `PUT /v1/admin/access` and `{"access_mode": "private"|"public"}`
-(a full-scope administrator credential; a scoped token, a service credential or an ordinary account gets `403`). The
-change applies to the next request on that server copy, and to other copies within a minute (the settings are re-read
-every minute). It is recorded in the [server audit log](#protecting-open-registration) as `server_access_mode_changed`
-with the actor and both modes, and in the server log at `info`. Setting the mode already in force changes nothing and
-records nothing.
+(a full-scope administrator credential; a scoped token, a service credential or an ordinary account gets
+`403 server_admin_required`) and, for an account with a second factor, a
+[fresh check](sign-in.md#two-factor-authentication) (`403 fresh_check_required`). The change applies to the next request
+on that server copy, and to other copies within a minute (the settings are re-read every minute). It is recorded in the
+[server audit log](#protecting-open-registration) as `server_access_mode_changed` with the actor and both modes, and in
+the server log at `info`. Setting the stored mode again changes nothing and records nothing.
 
 First-run setup takes an optional `access_mode`. When it is omitted, `PYN_ACCESS` (`private` or `public`) is used, else
 `private`. After setup the stored value wins: `PYN_ACCESS` is only the default for a server that has no stored value,
@@ -266,7 +267,7 @@ is off, or on but nothing is delivered (the `log` sender).
 | `POST /v1/admin/users/{user}/delete` | `{reason, immediately?}` for a disabled account: `{user, deleted, purge_at}`; see [deleting an account](accounts.md#deleting-an-account). `409` `account_not_disabled`, `account_owns_resources`, `account_frozen`, `last_server_admin` |
 | `GET /v1/account/deletion`, `POST /v1/account/deletion`, `POST /v1/account/deletion/restore` | the signed-in account's own deletion: status, schedule (`{password}`) and restore; they also answer for a pending account |
 | `PUT /v1/admin/users/{user}/admin` | grants the flag; the updated account. `400 invalid_request` if the account is not active; granting again changes nothing |
-| `PUT /v1/admin/access` | `{access_mode}`: the [server access mode](#server-access-mode) now in force; administrators only, never a service credential |
+| `PUT /v1/admin/access` | `{access_mode}`: the [server access mode](#server-access-mode) now in force; administrators only, never a service credential; `403 fresh_check_required` |
 | `PUT /v1/admin/registration` | `{registration}`: [change who can create an account](#changing-the-registration-mode); the answer is that of `GET /v1/registration`. Administrators only, never a service credential; `403 fresh_check_required` |
 | `GET`/`PUT /v1/admin/two-factor`, `POST /v1/admin/users/{user}/two-factor/reset` | [requiring two-factor authentication](sign-in.md#requiring-two-factor-authentication) and an administrator's reset of an account's factors |
 | `DELETE /v1/admin/users/{user}/admin` | revokes the flag; the updated account. `409 last_server_admin` if no other active administrator would remain; revoking from a non-administrator changes nothing |

@@ -38,6 +38,9 @@ KNOWN_NAMES="
   PYN_ADDR
   PYN_ALLOWED_ORIGINS
   PYN_ALLOW_PLAINTEXT
+  PYN_API_ALLOW_TLS12
+  PYN_API_ALLOW_UNVERIFIED
+  PYN_API_CA_FILE
   PYN_API_URL
   PYN_BACKUP_S3_ALLOW_PLAINTEXT
   PYN_BACKUP_S3_ALLOW_TLS12
@@ -309,6 +312,51 @@ check_database_tls() {
   fi
 }
 
+is_loopback_host() {
+  case $1 in [Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt] | "::1" | "[::1]") return 0 ;; esac
+  [[ $1 =~ ^127(\.[0-9]{1,3}){3}$ ]]
+}
+
+http_host() { # the host of an http:// URL; fails for any other
+  [[ $1 =~ ^[Hh][Tt][Tt][Pp]://([^/?#]*@)?(\[[^]]*\]|[^/:?#]*) ]] || return 1
+  printf '%s' "${BASH_REMATCH[2]}"
+}
+
+# The web container's connection to its server; only web releases after 0.4.2 read the PYN_API_* https settings
+check_web_upstream() {
+  local k host ca path mode ver set_keys=""
+  if host=$(http_host "$(get_env "$env" PYN_API_URL)") && ! is_loopback_host "$host"; then
+    warn "PYN_API_URL is http:// to another machine, so passwords, tokens and content cross the network unencrypted: use https:// (docs/security.md#between-the-parts-of-an-install)"
+  fi
+  for k in PYN_API_CA_FILE PYN_API_ALLOW_UNVERIFIED PYN_API_ALLOW_TLS12; do
+    [ -n "$(get_env "$env" "$k")" ] || continue
+    set_keys="$set_keys $k"
+    [ ! -f "$compose" ] || grep -q "$k" "$compose" || warn "$compose does not pass $k to the web container: refresh it with scripts/install.sh --reuse refresh"
+  done
+  [ -n "$set_keys" ] || return 0
+  ver=$(get_env "$env" PYN_WEB_VERSION)
+  ver=${ver#v}
+  if [[ $ver =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] && ! ver_lt 0.4.2 "${BASH_REMATCH[0]}"; then
+    warn "web app $ver does not read$set_keys and never checks the server's certificate: run a web release after v0.4.2"
+  fi
+  case $(get_env "$env" PYN_API_ALLOW_UNVERIFIED | tr 'A-Z' 'a-z') in
+    true | on | yes | 1) warn "PYN_API_ALLOW_UNVERIFIED is on, so the certificate of PYN_API_URL is not checked" ;;
+  esac
+  ca=$(get_env "$env" PYN_API_CA_FILE)
+  [ -n "$ca" ] && [ -f "$compose" ] && grep -q 'PYN_API_CA_FILE' "$compose" || return 0
+  case $ca in /*) path=$ca ;; *) path=$dir/$ca ;; esac
+  if [ ! -f "$path" ]; then
+    problem "PYN_API_CA_FILE=$ca is not a file on this machine: set it to the PEM file of your authority, or delete the line"
+    return 0
+  fi
+  mode=$(stat -L -c %a "$path" 2>/dev/null || stat -L -f %Lp "$path") || return 0
+  case $mode in
+    *[4-7]) ;;
+    *) warn "$path (mode $mode) may not be readable by the web container (uid 101): run chmod 644 $path" ;;
+  esac
+  return 0
+}
+
 # Releases after 0.4.0 refuse http object storage on another machine without the opt-out
 check_object_store_tls() {
   local ver prefix url host
@@ -317,10 +365,8 @@ check_object_store_tls() {
   ver_lt 0.4.0 "${ver%%-*}" || return 0
   for prefix in PYN_S3 PYN_BACKUP_S3; do
     url=$(get_env "$env" "${prefix}_ENDPOINT")
-    [[ $url =~ ^[Hh][Tt][Tt][Pp]://(\[[^]]*\]|[^/:?#]*) ]] || continue
-    host=${BASH_REMATCH[1]}
-    case $host in [Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt] | "[::1]") continue ;; esac
-    [[ $host =~ ^127(\.[0-9]{1,3}){3}$ ]] && continue
+    host=$(http_host "$url") || continue
+    ! is_loopback_host "$host" || continue
     if [ "$(get_env "$env" "${prefix}_ALLOW_PLAINTEXT")" = true ]; then
       warn "${prefix}_ENDPOINT is http:// to another machine, so object content crosses the network unencrypted"
     else
@@ -338,8 +384,7 @@ check_smtp_tls() {
   ver_lt 0.4.0 "${ver%%-*}" || return 0
   [ "$(get_env "$env" PYN_MAILER)" = smtp ] && [ "$(get_env "$env" PYN_SMTP_TLS)" = none ] || return 0
   host=$(get_env "$env" PYN_SMTP_HOST)
-  case $host in "" | [Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt] | "::1" | "[::1]") return 0 ;; esac
-  [[ $host =~ ^127(\.[0-9]{1,3}){3}$ ]] && return 0
+  [ -n "$host" ] && ! is_loopback_host "$host" || return 0
   if [ "$(get_env "$env" PYN_SMTP_ALLOW_PLAINTEXT)" = true ]; then
     warn "PYN_SMTP_TLS=none to another machine, so mail and credentials cross the network unencrypted"
   else
@@ -581,6 +626,7 @@ main() {
     [ "$shape" = server ] || check_version_tag PYN_WEB_VERSION
     check_url_shape PYN_PUBLIC_URL
     [ "$shape" != web ] || check_url_shape PYN_API_URL
+    [ "$shape" != web ] || check_web_upstream
     check_caddy
     check_proxies
     check_database_tls

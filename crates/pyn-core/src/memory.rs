@@ -5111,9 +5111,12 @@ impl AccessStore for MemoryAccessStore {
         Ok(true)
     }
 
-    async fn set_access_mode(&self, mode: AccessMode) -> Result<bool> {
+    async fn set_access_mode(&self, mode: AccessMode) -> Result<Option<AccessMode>> {
         let mut st = self.state.locked();
-        Ok(st.settings.as_mut().map(|s| s.access_mode = mode).is_some())
+        Ok(st
+            .settings
+            .as_mut()
+            .map(|s| std::mem::replace(&mut s.access_mode, mode)))
     }
 
     async fn set_registration_mode(

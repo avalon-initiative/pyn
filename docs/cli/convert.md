@@ -19,5 +19,7 @@ pyn convert [OPTIONS]
 ## Options
 
 - `--home <HOME>`: Move the repository to this home, keeping its history: `git` from a pyn server workspace, `pyn` from a git repository to the server named by `--server` and `--repo`. Values: `git`, `pyn`.
-- `-y, --yes`: Do not ask before `--home git` or `--home pyn` converts.
+- `-y, --yes`: Do not ask for confirmation before `--home git` or `--home pyn` converts.
 - `--exclusive <GLOB>`: With `--home pyn`: make paths matching this glob exclusive in the starter policy (repeatable).
+- `--default-branch <BRANCH>`: With `--home pyn`: the repository's default branch, a local one or one fetched from the remote. Asked for on a terminal when omitted, and required without one.
+- `--default-from <BRANCH>`: With `--default-branch`: rename this local branch to it, making a default branch that does not exist yet.

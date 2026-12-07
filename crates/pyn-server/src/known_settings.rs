@@ -136,6 +136,9 @@ pub const KNOWN: &[&str] = &[
 /// `env_file: .env` hands the whole file to the server container, so these do reach it and must not be reported.
 pub const OTHER_COMPONENTS: &[&str] = &[
     "PYN_ALLOW_PLAINTEXT",
+    "PYN_API_ALLOW_TLS12",
+    "PYN_API_ALLOW_UNVERIFIED",
+    "PYN_API_CA_FILE",
     "PYN_API_URL",
     "PYN_BEHIND_PROXY",
     "PYN_CADDY_IMAGE",
