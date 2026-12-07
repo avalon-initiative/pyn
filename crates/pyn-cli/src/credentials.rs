@@ -131,37 +131,52 @@ struct Lock {
 
 impl Lock {
     fn acquire(dir: &Path) -> Result<Lock> {
+        Lock::acquire_with(dir, LOCK_WAIT, cfg!(windows), |path| {
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true).open(path).map(drop)
+        })
+    }
+
+    fn acquire_with(
+        dir: &Path,
+        wait: Duration,
+        windows: bool,
+        mut create: impl FnMut(&Path) -> std::io::Result<()>,
+    ) -> Result<Lock> {
         let path = dir.join(LOCK_NAME);
         let started = Instant::now();
         loop {
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-            {
-                Ok(_) => return Ok(Lock { path }),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let error = match create(&path) {
+                Ok(()) => return Ok(Lock { path }),
+                Err(e) => e,
+            };
+            match error.kind() {
+                std::io::ErrorKind::AlreadyExists => {
                     let age = std::fs::metadata(&path)
                         .and_then(|m| m.modified())
                         .ok()
                         .and_then(|t| t.elapsed().ok());
-                    if age.is_some_and(|a| a > LOCK_STALE) {
-                        let _ = std::fs::remove_file(&path);
+                    if age.is_some_and(|a| a > LOCK_STALE) && std::fs::remove_file(&path).is_ok() {
                         continue;
                     }
-                    if started.elapsed() > LOCK_WAIT {
-                        bail!(
-                            "another pyn command is updating {}; remove {} if none is running",
-                            dir.join(FILE_NAME).display(),
-                            path.display()
-                        );
-                    }
-                    std::thread::sleep(Duration::from_millis(20));
                 }
-                Err(e) => {
-                    return Err(e).with_context(|| format!("locking {}", path.display()));
+                // Windows reports this for a lock file whose deletion is still pending.
+                std::io::ErrorKind::PermissionDenied if windows => {}
+                _ => {
+                    return Err(error).with_context(|| format!("locking {}", path.display()));
                 }
             }
+            if started.elapsed() > wait {
+                if error.kind() == std::io::ErrorKind::PermissionDenied {
+                    return Err(error).with_context(|| format!("locking {}", path.display()));
+                }
+                bail!(
+                    "another pyn command is updating {}; remove {} if none is running",
+                    dir.join(FILE_NAME).display(),
+                    path.display()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 }
@@ -525,6 +540,71 @@ mod tests {
         save_in(tmp.path(), "https://b", entry("t")).unwrap();
         release.join().unwrap();
         assert_eq!(read_in(tmp.path()).unwrap().servers.len(), 2);
+    }
+
+    fn refused() -> std::io::Error {
+        std::io::ErrorKind::PermissionDenied.into()
+    }
+
+    #[test]
+    fn a_refusal_on_windows_is_waited_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut calls = 0;
+        let lock = Lock::acquire_with(tmp.path(), LOCK_WAIT, true, |_| {
+            calls += 1;
+            if calls < 3 { Err(refused()) } else { Ok(()) }
+        });
+        assert!(lock.is_ok());
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn a_lasting_refusal_on_windows_ends_in_the_cause() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wait = Duration::from_millis(100);
+        let started = Instant::now();
+        let e = Lock::acquire_with(tmp.path(), wait, true, |_| Err(refused()))
+            .err()
+            .unwrap();
+        assert!(started.elapsed() >= wait);
+        let text = format!("{e:#}");
+        assert!(text.contains(LOCK_NAME), "{text}");
+        let cause = e.downcast_ref::<std::io::Error>().unwrap();
+        assert_eq!(cause.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn a_refusal_elsewhere_fails_at_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut calls = 0;
+        let lock = Lock::acquire_with(tmp.path(), LOCK_WAIT, false, |_| {
+            calls += 1;
+            Err(refused())
+        });
+        assert!(lock.is_err());
+        assert_eq!(calls, 1);
+    }
+
+    /// A directory in the lock's place cannot be removed as a file.
+    #[cfg(unix)]
+    #[test]
+    fn a_stale_lock_that_cannot_be_removed_is_not_retried_forever() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(LOCK_NAME);
+        std::fs::create_dir(&path).unwrap();
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(120))
+            .unwrap();
+        let (sent, done) = std::sync::mpsc::channel();
+        let dir = tmp.path().to_path_buf();
+        std::thread::spawn(move || {
+            let lock = Lock::acquire_with(&dir, Duration::from_millis(100), false, |_| {
+                Err(std::io::ErrorKind::AlreadyExists.into())
+            });
+            let _ = sent.send(lock.is_err());
+        });
+        assert_eq!(done.recv_timeout(Duration::from_secs(5)), Ok(true));
     }
 
     #[test]
