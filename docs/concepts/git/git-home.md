@@ -97,6 +97,13 @@ without `--yes` it fails (`128`) with nothing changed. `--server` can come from
   UTF-8, or empty), more than one root commit, a shallow clone, and an operation in progress (merge, rebase, cherry-pick, revert, bisect).
   Then every file is uploaded, and each branch is pushed in batches inside the push limits. A commit merged into a branch whose
   branch is gone is pushed through a temporary branch, deleted at the end.
+- **The policy file in history:** the server takes `.pyn/pyn.toml` added once, by the default branch's own commits. The move
+  takes no locks, so these are also refused before anything is sent, naming the branches and commits: another branch that
+  adds, changes or removes the file (merging the default branch's version in is fine); a second change or a removal in the
+  default branch's history; and a default branch commit touching the file that a merged branch forked after. A change made
+  under a policy of the history that lists `.pyn/pyn.toml` as shared is taken, unless a temporary branch would carry it. For a branch, leave it out of the move (keep it as a tag in
+  `.git`, then delete it) and make its change on the server afterwards. For the default branch's history, rewrite it so that
+  no commit touches the file and keep the file in the folder untracked.
 - **The folder:** only after every branch is on the server does the command write `.pyn/local_only/config.toml` (server and
   repository), the revision each file is at, the branch the workspace is on, and `repo_tool = "pyn"`, last, which is what turns
   the folder into a pyn home. If the folder cannot be set up it stays a git home. If the server refuses midway, the repository
