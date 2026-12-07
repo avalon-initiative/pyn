@@ -50,7 +50,8 @@ empty default branch takes it.
 
 Only the name of the default branch moves. Commits that the old default has and the new one lacks stay on the old one,
 which becomes an ordinary branch (it can be deleted without `force` only once merged). Open pull requests keep their
-target. A write or merge being checked at the moment of the change is refused with `policy_changed`; send it again.
+target. A write or merge being checked at the moment of the change is refused with `policy_changed`; send it again. So is
+the change itself when a branch is created or committed to while it is being checked.
 
 A workspace stays on the branch it was on. `pyn clone` records the repository's default branch.
 
@@ -192,7 +193,8 @@ store on, plain `pyn tag` keeps its [local-only tags](workspace.md) apart from t
 ## Existing data
 
 Existing history is one mainline. A one-time, idempotent startup step (`migrate_branches`, after `migrate_history`)
-creates the default branch `main` of every repository that has none, pointing at the newest commit, and fills the pointer
+creates the default branch `main` of every repository that has none, pointing at the newest commit (a default branch
+that exists is left as it is, empty or not), and fills the pointer
 cache for commits migrated by an earlier version; `migrate_history` writes the pointers of the commits it creates itself. Repositories
 created afterwards get their default branch with the repository, and a repository written to before it is registered
 gets one on its first commit. The migration runs on the database the server is started against; tests run it in scratch

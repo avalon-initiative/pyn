@@ -408,16 +408,10 @@ pub(crate) fn start_point(backend: &dyn Backend, api: &Api, spec: &str) -> Resul
     }
 }
 
-fn create(
-    backend: &dyn Backend,
-    api: &Api,
-    ws: Option<&Workspace>,
-    new: &str,
-    start: Option<&str>,
-) -> Result<api::Branch> {
-    let start = match (start, current(ws)) {
-        (Some(s), _) => Some(start_point(backend, api, s)?),
-        (None, here) => here,
+fn create(backend: &dyn Backend, api: &Api, new: &str, start: Option<&str>) -> Result<api::Branch> {
+    let start = match start {
+        Some(s) => Some(start_point(backend, api, s)?),
+        None => api.branch.clone(),
     };
     let body = api::CreateBranchRequest {
         name: new.to_string(),
@@ -484,8 +478,8 @@ pub fn branch_command(
         bail!("choose one of --delete, --move and --list");
     }
     if show_current {
-        match ws {
-            Some(_) => println!("{}", name(ws)),
+        match &api.branch {
+            Some(here) => println!("{here}"),
             None => println!("{}", server_default(api)?),
         }
         return Ok(());
@@ -494,11 +488,17 @@ pub fn branch_command(
         if names.is_empty() {
             bail!("name the branches to delete");
         }
-        return delete_branches(api, ws, &names, force_delete);
+        return delete_branches(api, &names, force_delete);
     }
     if rename {
         let (old, new) = match names.as_slice() {
-            [new] => (name(ws), new.clone()),
+            [new] => (
+                match &api.branch {
+                    Some(here) => here.clone(),
+                    None => server_default(api)?,
+                },
+                new.clone(),
+            ),
             [old, new] => (old.clone(), new.clone()),
             _ => bail!("`pyn branch -m` takes `[<old>] <new>`"),
         };
@@ -508,7 +508,7 @@ pub fn branch_command(
                 .json(&body),
         )?;
         if let Some(w) = ws
-            && name(ws) == old
+            && api.branch.as_ref() == Some(&old)
         {
             set_current(w, &new)?;
         }
@@ -517,8 +517,8 @@ pub fn branch_command(
     match names.as_slice() {
         [] => list_branches(backend, api, ws, verbose > 0, Scope::of(all, remotes)),
         _ if list => bail!("`pyn branch --list` takes no branch names"),
-        [new] => create(backend, api, ws, new, None).map(drop),
-        [new, start] => create(backend, api, ws, new, Some(start)).map(drop),
+        [new] => create(backend, api, new, None).map(drop),
+        [new, start] => create(backend, api, new, Some(start)).map(drop),
         _ => crate::usage_error("`pyn branch` takes `<name> [<start>]`"),
     }
 }
@@ -550,10 +550,11 @@ fn list_branches(
 ) -> Result<()> {
     let mut all = branches(api)?;
     all.sort_by(|a, b| a.name.cmp(&b.name));
-    let here = match (ws, all.iter().find(|b| b.default)) {
-        (None, Some(default)) => default.name.clone(),
-        _ => name(ws),
-    };
+    let here = api
+        .branch
+        .clone()
+        .or_else(|| all.iter().find(|b| b.default).map(|b| b.name.clone()))
+        .unwrap_or_default();
     let mut rows: Vec<(char, String, &api::Branch)> = Vec::new();
     if scope != Scope::Remote {
         rows.extend(all.iter().map(|b| {
@@ -670,10 +671,9 @@ fn local_tip(ws: &Workspace, branch: &str) -> Result<Option<(String, String)>> {
     )))
 }
 
-fn delete_branches(api: &Api, ws: Option<&Workspace>, names: &[String], force: bool) -> Result<()> {
-    let here = name(ws);
+fn delete_branches(api: &Api, names: &[String], force: bool) -> Result<()> {
     for n in names {
-        if ws.is_some() && *n == here {
+        if api.branch.as_ref() == Some(n) {
             bail!(
                 "cannot delete branch '{n}': this workspace is on it; switch to another branch first"
             );
@@ -750,7 +750,7 @@ pub fn switch_command(
     }
     match (args.create, args.start) {
         (Some(new), start) => {
-            let made = create(backend, api, Some(ws), &new, start.as_deref())?;
+            let made = create(backend, api, &new, start.as_deref())?;
             go(backend, api, ws, &made.name, args.force)
         }
         (None, Some(target)) => {
@@ -852,13 +852,7 @@ pub fn checkout_command(
             let start = before.first().map(String::as_str);
             return crate::local_switch::create_and_go(backend, ws, store, (&new, start), force);
         }
-        let made = create(
-            backend,
-            api,
-            Some(ws),
-            &new,
-            before.first().map(String::as_str),
-        )?;
+        let made = create(backend, api, &new, before.first().map(String::as_str))?;
         return go(backend, api, ws, &made.name, force);
     }
     let found = match (&store, before.as_slice()) {

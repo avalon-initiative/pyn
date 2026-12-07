@@ -1,10 +1,12 @@
 //! A repository's own default branch, every `MetadataStore` and access store pair through `Repositories` (#2055).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::{TimeZone, Utc};
 
-use super::{Access, Store};
+use super::push::{Files, build_merge, objects};
+use super::{Access, HookedMeta, Store};
 use crate::branch::Branch;
 use crate::enforce::WritePath;
 use crate::memory::{MemoryAuditStore, MemoryObjectStore};
@@ -12,8 +14,9 @@ use crate::merge::{FastForward, MergeRequest, Resolution};
 use crate::service::OpenPull;
 use crate::{
     AccessService, AuditAction, AuditQuery, AuditScope, AuditStore, Credential, FileMode, Identity,
-    ManualClock, MemoryLimitEvents, Mode, Principal, PynError, RepoAbout, RepoPath, RepoRecord,
-    RepoService, RepoUpdate, Repositories, Revision, RevisionId, Rules, UserId, Visibility,
+    ManualClock, MemoryLimitEvents, Mode, Permission, Principal, PynError, RepoAbout, RepoPath,
+    RepoRecord, RepoService, RepoUpdate, Repositories, Revision, RevisionId, Rules, UserId,
+    Visibility,
 };
 
 const POLICY: &str = ".pyn/pyn.toml";
@@ -76,12 +79,21 @@ impl World {
         default: Option<&str>,
         starter: Option<Mode>,
     ) -> (RepoRecord, Arc<RepoService>) {
+        self.create_named("game", default, starter).await
+    }
+
+    async fn create_named(
+        &self,
+        name: &str,
+        default: Option<&str>,
+        starter: Option<Mode>,
+    ) -> (RepoRecord, Arc<RepoService>) {
         let record = self
             .repos
             .create_with_starter(
                 &alice(),
                 &alice().user,
-                "game",
+                name,
                 None,
                 None,
                 starter,
@@ -90,7 +102,7 @@ impl World {
             )
             .await
             .unwrap();
-        let service = self.repos.open("alice", "game").await.unwrap().service;
+        let service = self.repos.open("alice", name).await.unwrap().service;
         (record, service)
     }
 
@@ -411,4 +423,271 @@ pub async fn a_write_judged_before_the_default_changed_is_refused(
         Err(PynError::PolicyChanged)
     ));
     put(&svc, "trunk", "a.txt", "one\n", None).await.unwrap();
+}
+
+/// A write that brings a policy file to a branch while the default branch moves under it.
+#[derive(Debug, Clone, Copy)]
+enum Racing {
+    /// `trunk` becomes the default while someone without `edit_policy` brings it another policy.
+    FastForward,
+    Merge,
+    Push,
+    /// The default moves from `main` to `trunk` while `main` gets a policy releasing a lock.
+    CheckinOnDefault,
+    MergeIntoDefault,
+    /// `trunk` becomes the default while it gets a policy releasing a lock.
+    CheckinOnTarget,
+}
+
+fn without_edit_policy() -> Principal {
+    Principal {
+        user: UserId::new("alice"),
+        permissions: [Permission::Read, Permission::Checkin].into(),
+        email: None,
+        acting_admin: None,
+        outsider: false,
+        narrowed: false,
+    }
+}
+
+/// One run with the switch placed after the `skip`th branch read; false once the write makes no such read.
+async fn raced(w: &World, hooked: &HookedMeta, racing: Racing, skip: usize) -> bool {
+    let name = format!("{racing:?}-{skip}").to_lowercase();
+    let (record, svc) = w.create_named(&name, None, None).await;
+    let escalation = matches!(racing, Racing::FastForward | Racing::Merge | Racing::Push);
+    let (before, after) = match escalation {
+        true => (SHARED, LOCKED_TXT),
+        false => (LOCKED_TXT, SHARED),
+    };
+    put(&svc, "main", POLICY, before, None).await.unwrap();
+    let a = path("a.txt");
+    if !escalation {
+        svc.checkout(&a, &alice().user, None).await.unwrap();
+    }
+    fork_branch(&svc, "trunk", "main").await;
+    fork_branch(&svc, "change", "main").await;
+    if matches!(racing, Racing::Merge | Racing::Push) {
+        put(&svc, "trunk", "b.txt", "b\n", None).await.unwrap();
+    }
+    if matches!(
+        racing,
+        Racing::FastForward | Racing::Merge | Racing::Push | Racing::MergeIntoDefault
+    ) {
+        put(&svc, "change", POLICY, after, Some(1)).await.unwrap();
+    }
+    let target = match racing {
+        Racing::CheckinOnDefault | Racing::MergeIntoDefault => "main",
+        _ => "trunk",
+    };
+
+    let (switched, fired) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let hook = {
+        let (repos, svc) = (w.repos.clone(), svc.clone());
+        let (switched, fired) = (switched.clone(), fired.clone());
+        let head = svc.head_of(target).await.unwrap();
+        Box::new(move || {
+            Box::pin(async move {
+                // A switch after the write has landed is not this race.
+                if svc.head_of(target).await.unwrap() != head {
+                    return;
+                }
+                fired.store(true, Ordering::SeqCst);
+                let update = RepoUpdate {
+                    default_branch: Some("trunk".into()),
+                    ..RepoUpdate::default()
+                };
+                let done = repos.update(&alice(), &record, update).await.is_ok();
+                switched.store(done, Ordering::SeqCst);
+            }) as std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+        })
+    };
+    let pushed = match racing {
+        Racing::Push => {
+            let tips = [
+                svc.head_of("trunk").await.unwrap().unwrap(),
+                svc.head_of("change").await.unwrap().unwrap(),
+            ];
+            let mut files = Files::new();
+            for (branch, wanted) in [("trunk", None), ("change", Some(POLICY))] {
+                for e in svc.snapshot_on(branch).await.unwrap().entries {
+                    if wanted.is_none_or(|p| e.path.as_str() == p) {
+                        files.insert(
+                            e.path.to_string(),
+                            (e.revision.file_mode, e.revision.content),
+                        );
+                    }
+                }
+            }
+            Some(build_merge(&files, tips.to_vec(), "Merge change", 9))
+        }
+        _ => None,
+    };
+    let content = svc.upload_blob(after.as_bytes().to_vec()).await.unwrap();
+    hooked.after_branch_read(skip, hook);
+
+    let written = match racing {
+        Racing::FastForward | Racing::Merge => svc
+            .merge(
+                &without_edit_policy(),
+                merge_of("change", "trunk", Vec::new()),
+            )
+            .await
+            .map(drop),
+        Racing::MergeIntoDefault => svc
+            .merge(&who(), merge_of("change", "main", Vec::new()))
+            .await
+            .map(drop),
+        Racing::Push => svc
+            .push_commits_recorded(
+                &without_edit_policy(),
+                "trunk",
+                objects(&[pushed.as_ref().unwrap()]),
+            )
+            .await
+            .map(drop),
+        Racing::CheckinOnDefault | Racing::CheckinOnTarget => svc
+            .checkin_on(
+                target,
+                &who(),
+                &path(POLICY),
+                content,
+                FileMode::Regular,
+                Some(RevisionId(1)),
+                "release".into(),
+            )
+            .await
+            .map(drop),
+    };
+    if !fired.load(Ordering::SeqCst) {
+        hooked.after_branch_read(usize::MAX, Box::new(|| Box::pin(async {})));
+        return false;
+    }
+    let switched = switched.load(Ordering::SeqCst);
+    if escalation {
+        assert!(
+            !(switched && written.is_ok()),
+            "{racing:?} after read {skip}: a writer without edit_policy changed the policy"
+        );
+    } else {
+        let enforced = svc.active_policy().await.unwrap().rules.mode_for(&a);
+        assert_eq!(
+            svc.mode_for(&a),
+            enforced,
+            "{racing:?} after read {skip} ({written:?}): the applied policy is not the default's"
+        );
+        assert_eq!(
+            svc.lock_of(&a).await.unwrap().is_some(),
+            enforced == Mode::Exclusive,
+            "{racing:?} after read {skip} ({written:?}): the lock does not match the policy"
+        );
+    }
+    true
+}
+
+pub async fn a_default_change_anywhere_inside_a_policy_write_is_never_half_seen(
+    meta: Store,
+    access_store: Access,
+) {
+    let hooked = HookedMeta::over(meta);
+    let w = world(hooked.clone(), access_store).await;
+    for racing in [
+        Racing::FastForward,
+        Racing::Merge,
+        Racing::Push,
+        Racing::CheckinOnDefault,
+        Racing::MergeIntoDefault,
+        Racing::CheckinOnTarget,
+    ] {
+        let mut skip = 0;
+        while raced(&w, &hooked, racing, skip).await {
+            skip += 1;
+        }
+        assert!(skip > 0, "{racing:?} read no branch");
+    }
+}
+
+pub async fn a_branch_made_while_the_default_changes_is_checked_too(
+    meta: Store,
+    access_store: Access,
+) {
+    let hooked = HookedMeta::over(meta);
+    let w = world(hooked.clone(), access_store).await;
+    let (record, svc) = w.create(None, None).await;
+    put(&svc, "main", POLICY, SHARED, None).await.unwrap();
+    fork_branch(&svc, "side", "main").await;
+    put(&svc, "side", POLICY, LOCKED_TXT, Some(1))
+        .await
+        .unwrap();
+    let kept = "[meta]\ndefault = \"shared\"\n[shared]\npaths = [\".pyn/pyn.toml\", \"b.txt\"]\n";
+    put(&svc, "main", POLICY, kept, Some(1)).await.unwrap();
+    fork_branch(&svc, "next", "main").await;
+    let ours = Resolution {
+        path: path(POLICY),
+        content: svc.upload_blob(kept.as_bytes().to_vec()).await.unwrap(),
+        file_mode: FileMode::Regular,
+    };
+    svc.merge(&who(), merge_of("side", "main", vec![ours]))
+        .await
+        .unwrap();
+    let side = svc.head_of("side").await.unwrap().unwrap().to_hex();
+    svc.delete_branch(&who(), "side", true).await.unwrap();
+
+    let late = svc.clone();
+    hooked.on_update(Box::new(move || {
+        Box::pin(async move {
+            fork_branch(&late, "late", &side).await;
+        })
+    }));
+    let err = w.make_default(&record, "next").await.unwrap_err();
+    assert!(matches!(err, PynError::PolicyChanged), "{err}");
+    assert_eq!(svc.default_branch_name().await.unwrap(), "main");
+    let err = w.make_default(&record, "next").await.unwrap_err();
+    assert!(
+        matches!(&err, PynError::DefaultBranchPolicy { stale: Some(b), .. } if b == "late"),
+        "{err}"
+    );
+}
+
+pub async fn a_fork_taken_while_the_default_changes_keeps_one_branch(
+    meta: Store,
+    access_store: Access,
+) {
+    let hooked = HookedMeta::over(meta);
+    let w = world(hooked.clone(), access_store).await;
+    let (record, svc) = w.create(None, Some(Mode::Shared)).await;
+    fork_branch(&svc, "trunk", "main").await;
+    put(&svc, "trunk", "a.txt", "one\n", None).await.unwrap();
+    let forkable = RepoUpdate {
+        visibility: Some(Visibility::Public),
+        ..RepoUpdate::default()
+    };
+    let record = w.repos.update(&alice(), &record, forkable).await.unwrap();
+    let heads = [
+        ("main", svc.head_of("main").await.unwrap()),
+        ("trunk", svc.head_of("trunk").await.unwrap()),
+    ];
+
+    let repos = w.repos.clone();
+    hooked.on_fork(Box::new(move || {
+        Box::pin(async move {
+            let update = RepoUpdate {
+                default_branch: Some("trunk".into()),
+                ..RepoUpdate::default()
+            };
+            repos.update(&alice(), &record, update).await.unwrap();
+        })
+    }));
+    w.repos
+        .fork(&alice(), "alice", "game", &alice().user, Some("copy"), true)
+        .await
+        .unwrap();
+    assert_eq!(svc.default_branch_name().await.unwrap(), "trunk");
+    let copy = w.repos.open("alice", "copy").await.unwrap().service;
+    let found = copy.branches().await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!((found[0].name.as_str(), found[0].head), heads[0]);
+    assert!(found[0].default);
 }

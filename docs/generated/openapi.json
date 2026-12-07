@@ -9490,7 +9490,7 @@
             }
           },
           "409": {
-            "description": "repo_exists, or default_branch_policy_differs: making that branch the default would change the policy a branch reads",
+            "description": "repo_exists, default_branch_policy_differs: making that branch the default would change the policy a branch reads, or policy_changed: a branch moved while a default branch change was checked (send it again)",
             "content": {
               "application/json": {
                 "schema": {

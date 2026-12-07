@@ -349,10 +349,14 @@ impl State {
     }
 
     /// Refuses a default branch change `set_default` may not make.
-    fn check_default(&self, repo: &RepoId, to: &str) -> Result<()> {
+    fn check_default(&self, repo: &RepoId, to: &str, checked: &[ObjectId]) -> Result<()> {
         let current = self.default_name(repo);
         if current == to {
             return Ok(());
+        }
+        let mut heads = self.branches.get(repo).into_iter().flatten();
+        if heads.any(|b| b.head.is_some_and(|h| !checked.contains(&h))) {
+            return Err(PynError::PolicyChanged);
         }
         let head = self.default_of(repo).and_then(|b| b.head);
         let Ok(target) = self.branch(repo, to) else {
@@ -2526,9 +2530,12 @@ impl MetadataStore for MemoryMetadataStore {
         }
         let pick = match copy {
             ForkCopy::All => None,
-            ForkCopy::DefaultBranch { head, lfs } => {
+            ForkCopy::DefaultBranch { name, head, lfs } => {
+                st.branch(&source, name)
+                    .map_err(|_| PynError::PolicyChanged)?;
                 let lfs: HashSet<&str> = lfs.iter().map(String::as_str).collect();
-                Some((st.branch_pick(&source, head.as_ref())?, *head, lfs))
+                let at = (name.as_str(), *head);
+                Some((st.branch_pick(&source, head.as_ref())?, at, lfs))
             }
         };
         let keep_lfs = |oid: &str| pick.as_ref().is_none_or(|(_, _, lfs)| lfs.contains(oid));
@@ -2627,11 +2634,12 @@ impl MetadataStore for MemoryMetadataStore {
         copy_rows(&mut st.branches, |r, v| {
             let kept = match &pick {
                 None => v.clone(),
-                Some((_, head, _)) => v
+                Some((_, (name, head), _)) => v
                     .iter()
-                    .filter(|b| b.default)
+                    .filter(|b| b.name == *name)
                     .map(|b| Branch {
                         head: *head,
+                        default: true,
                         ..b.clone()
                     })
                     .collect(),
@@ -2817,7 +2825,7 @@ impl MetadataStore for MemoryMetadataStore {
             return Err(PynError::RepoExists(repo.address()));
         }
         if let Some(to) = &update.default_branch {
-            st.check_default(id, to)?;
+            st.check_default(id, to, &update.default_heads)?;
         }
         self.outbox.queue(events)?;
         if let Some(to) = &update.default_branch {

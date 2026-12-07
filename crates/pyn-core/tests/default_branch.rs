@@ -52,3 +52,24 @@ async fn a_write_judged_before_the_default_changed_is_refused() {
     let (meta, access) = memory();
     pyn_core::contract::a_write_judged_before_the_default_changed_is_refused(meta, access).await;
 }
+
+#[tokio::test]
+async fn a_default_change_anywhere_inside_a_policy_write_is_never_half_seen() {
+    let (meta, access) = memory();
+    pyn_core::contract::a_default_change_anywhere_inside_a_policy_write_is_never_half_seen(
+        meta, access,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_branch_made_while_the_default_changes_is_checked_too() {
+    let (meta, access) = memory();
+    pyn_core::contract::a_branch_made_while_the_default_changes_is_checked_too(meta, access).await;
+}
+
+#[tokio::test]
+async fn a_fork_taken_while_the_default_changes_keeps_one_branch() {
+    let (meta, access) = memory();
+    pyn_core::contract::a_fork_taken_while_the_default_changes_keeps_one_branch(meta, access).await;
+}

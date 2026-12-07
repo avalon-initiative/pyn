@@ -1091,6 +1091,7 @@ async fn set_default_branch(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     repo: &RepoId,
     to: &str,
+    checked: &[ObjectId],
 ) -> Result<()> {
     let rows: Vec<(String, Option<String>, bool)> =
         sqlx::query_as("SELECT name, head, is_default FROM branches WHERE repo = $1 FOR UPDATE")
@@ -1105,6 +1106,14 @@ async fn set_default_branch(
         .ok_or_else(|| PynError::BranchNotFound(to.to_string()))?;
     if current == to {
         return Ok(());
+    }
+    let checked: HashSet<String> = checked.iter().map(ObjectId::to_hex).collect();
+    if rows
+        .iter()
+        .filter_map(|(_, head, _)| head.as_ref())
+        .any(|head| !checked.contains(head))
+    {
+        return Err(PynError::PolicyChanged);
     }
     if !rows.iter().any(|(name, _, _)| name == to) {
         if head.is_some() || rows.len() > 1 {
@@ -2815,6 +2824,9 @@ impl MetadataStore for PgMetadataStore {
         if !known {
             return Err(PynError::CommitNotFound(at.to_string()));
         }
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        // A default change checks every branch, so none appears while it runs.
+        hold_commits(&mut tx, repo).await?;
         let inserted = sqlx::query(
             "INSERT INTO branches (repo, name, head, is_default, created_at, created_by)
              VALUES ($1, $2, $3, false, $4, $5)",
@@ -2824,16 +2836,19 @@ impl MetadataStore for PgMetadataStore {
         .bind(at.to_hex())
         .bind(now)
         .bind(by.as_str())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await;
         match inserted {
-            Ok(_) => Ok(Branch {
-                name: name.to_string(),
-                head: Some(*at),
-                default: false,
-                created_at: now,
-                created_by: by.clone(),
-            }),
+            Ok(_) => {
+                tx.commit().await.map_err(db)?;
+                Ok(Branch {
+                    name: name.to_string(),
+                    head: Some(*at),
+                    default: false,
+                    created_at: now,
+                    created_by: by.clone(),
+                })
+            }
             Err(e) if is_unique_violation(&e) => Err(PynError::BranchExists(name.to_string())),
             Err(e) => Err(db(e)),
         }
@@ -3931,7 +3946,7 @@ impl MetadataStore for PgMetadataStore {
                 .await
                 .map_err(db)?;
                 ensure_default_branch(&mut tx, &repo.id, &repo.owner, repo.created_at).await?;
-                set_default_branch(&mut tx, &repo.id, default_branch).await?;
+                set_default_branch(&mut tx, &repo.id, default_branch, &[]).await?;
                 self.queue_events(&mut tx, events).await?;
                 tx.commit().await.map_err(db)?;
                 Ok(repo)
@@ -4024,13 +4039,13 @@ impl MetadataStore for PgMetadataStore {
         };
         let picked = match copy {
             ForkCopy::All => None,
-            ForkCopy::DefaultBranch { head, lfs } => {
+            ForkCopy::DefaultBranch { name, head, lfs } => {
                 let commits = match head {
                     Some(h) => reachable_commits(&mut tx, &source, h).await?,
                     None => Vec::new(),
                 };
                 let trees = reachable_trees(&mut tx, &source, &commits).await?;
-                Some((commits, trees, lfs, head))
+                Some((commits, trees, lfs, (name, head)))
             }
         };
         sqlx::query(
@@ -4063,6 +4078,10 @@ impl MetadataStore for PgMetadataStore {
                 db(e)
             }
         })?;
+        let branch: Vec<String> = picked
+            .iter()
+            .map(|(_, _, _, (name, _))| (*name).clone())
+            .collect();
         for table in FORKED_TABLES {
             let columns: Vec<String> = sqlx::query_scalar(
                 "SELECT column_name::text FROM information_schema.columns
@@ -4097,7 +4116,7 @@ impl MetadataStore for PgMetadataStore {
                     "commit_pointers" | "repo_tags" => {
                         (format!("{all} AND src.commit_id = ANY($3)"), Some(commits))
                     }
-                    "branches" => (format!("{all} AND src.is_default"), None),
+                    "branches" => (format!("{all} AND src.name = ANY($3)"), Some(&branch)),
                     "trees" => (format!("{all} AND src.id = ANY($3)"), Some(trees)),
                     "lfs_objects" => (format!("{all} AND src.oid = ANY($3)"), Some(lfs)),
                     "repo_objects" => (
@@ -4127,13 +4146,18 @@ impl MetadataStore for PgMetadataStore {
         .execute(&mut *tx)
         .await
         .map_err(db)?;
-        if let Some((_, _, _, head)) = &picked {
-            sqlx::query("UPDATE branches SET head = $2 WHERE repo = $1")
-                .bind(fork.id.as_str())
-                .bind(head.as_ref().map(ObjectId::to_hex))
-                .execute(&mut *tx)
-                .await
-                .map_err(db)?;
+        if let Some((_, _, _, (_, head))) = &picked {
+            let kept =
+                sqlx::query("UPDATE branches SET head = $2, is_default = true WHERE repo = $1")
+                    .bind(fork.id.as_str())
+                    .bind(head.as_ref().map(ObjectId::to_hex))
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db)?;
+            // The source's branch was renamed or deleted since `head` was read.
+            if kept.rows_affected() != 1 {
+                return Err(PynError::PolicyChanged);
+            }
         }
         if used.is_some() || group_used.is_some() {
             let bytes: i64 = sqlx::query_scalar(
@@ -4449,7 +4473,7 @@ impl MetadataStore for PgMetadataStore {
                 .await
                 .map_err(db)?;
                 if let Some(to) = &update.default_branch {
-                    set_default_branch(&mut tx, id, to).await?;
+                    set_default_branch(&mut tx, id, to, &update.default_heads).await?;
                 }
                 self.queue_events(&mut tx, events).await?;
                 tx.commit().await.map_err(db)?;
@@ -5190,6 +5214,30 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(at.map(|r| r.id.0), Some(1));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs PYN_DATABASE_URL"]
+    async fn a_start_leaves_an_empty_default_branch_beside_other_branches_empty() {
+        let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+        let store = PgMetadataStore::connect_in_scratch_schema(&url)
+            .await
+            .unwrap();
+        for stmt in [
+            "INSERT INTO branches (repo, name, head, is_default, created_at, created_by) VALUES
+               ('r', 'trunk', NULL, true, now(), 'u'), ('r', 'side', repeat('1', 64), false, now(), 'u')",
+            "INSERT INTO commits (repo, seq, id, tree, parents, author_name, message, created_at, authored_at, raw)
+             VALUES ('r', 1, repeat('1', 64), repeat('2', 64), '{}', 'u', 'm', now(), now(), '\\x00')",
+        ] {
+            sqlx::query(stmt).execute(&store.pool).await.unwrap();
+        }
+        assert_eq!(store.migrate_branches().await.unwrap().branches, 0);
+        let default = store
+            .default_branch(&RepoId::new("r"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((default.name.as_str(), default.head), ("trunk", None));
     }
 
     #[tokio::test(flavor = "multi_thread")]

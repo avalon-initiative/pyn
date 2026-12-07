@@ -108,3 +108,33 @@ fn a_default_branch_that_would_change_the_policy_is_refused() {
     );
     assert!(err.contains("default_branch_policy_differs"), "{err}");
 }
+
+#[test]
+fn another_repository_named_for_one_run_is_read_at_its_own_default_branch() {
+    let env = start_empty();
+    create(&env, &[]);
+    let home = env.dir("home");
+    env.ok(&home, "alice", &["repo", "create", "alice/other"]);
+    let ws = clone(&env, "ws", &["--no-local-store"]);
+    env.ok(&ws, "alice", &["switch", "-c", "feature"]);
+
+    let other = ["--repo", "alice/other"];
+    let listed = env.ok(&ws, "alice", &[&other[..], &["branch"]].concat());
+    assert_eq!(listed, "* main\n");
+    env.ok(&ws, "alice", &[&other[..], &["files"]].concat());
+    env.ok(&ws, "alice", &[&other[..], &["branch", "side"]].concat());
+    env.ok(
+        &ws,
+        "alice",
+        &[&other[..], &["branch", "-m", "side", "feature"]].concat(),
+    );
+    env.ok(
+        &ws,
+        "alice",
+        &[&other[..], &["branch", "-d", "feature"]].concat(),
+    );
+    assert_eq!(current(&env, &ws), "feature");
+
+    let same = env.ok(&ws, "alice", &["--repo", "Alice/Trunked", "branch"]);
+    assert!(same.contains("* feature\n"), "{same}");
+}

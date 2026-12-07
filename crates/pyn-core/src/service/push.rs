@@ -168,9 +168,14 @@ impl RepoService {
         let (mut rules, stamp) = if on_default {
             self.default_judgement(default.head.as_ref()).await?
         } else {
-            let head = if created { None } else { tip };
-            let stamp = self.stamp_at(branch, head.as_ref()).await?;
-            (self.rules_at(tip.as_ref()).await?, stamp)
+            let (rules, mut stamp) = self
+                .judge_beside(default.head.as_ref(), tip.as_ref())
+                .await?;
+            // A branch the push creates has no head for the store to read.
+            if created {
+                stamp.branch = None;
+            }
+            (rules, stamp)
         };
         let policy_path = RepoPath::new(POLICY_PATH)?;
         let mut has_policy = on_default && self.pointer_on(branch, &policy_path).await?.is_some();

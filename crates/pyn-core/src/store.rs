@@ -886,7 +886,8 @@ pub trait MetadataStore: Send + Sync {
 
     /// `RepoNotFound` for an unknown id, `RepoExists` if the new name is taken; a rejected update changes nothing.
     /// `default_branch` names a branch whose policy file revision equals the default's (`DefaultBranchPolicy`), else
-    /// `BranchNotFound`; a repository with no commits takes any name, and a replaced empty default is removed.
+    /// `BranchNotFound`; a repository with no commits takes any name, and a replaced empty default is removed. A branch
+    /// head outside `default_heads` is `PolicyChanged`.
     async fn update_repo(&self, id: &RepoId, update: RepoUpdate) -> Result<RepoRecord> {
         self.update_repo_with_events(id, update, &[]).await
     }

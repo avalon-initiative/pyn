@@ -1295,11 +1295,11 @@ impl RepoService {
         } else {
             None
         };
-        let on_default = self.branch(branch).await?.default;
-        let bootstrap = policy && on_default && base.is_none();
         self.head(path).await?;
-        let base = self.effective_base(branch, path, base).await?;
         let (rules, stamp) = self.judge(branch).await?;
+        let on_default = stamp.on_default;
+        let bootstrap = policy && on_default && base.is_none();
+        let base = self.effective_base(branch, path, base).await?;
         let mode = match &parsed {
             Some(new) if bootstrap => new.mode_for(path),
             _ => rules.mode_for(path),
@@ -2516,17 +2516,18 @@ impl RepoService {
         }
     }
 
-    /// Refuses making `to` the default branch when any branch would read another policy for it. A repository with no
-    /// commits may take any name.
-    pub(crate) async fn check_default_change(&self, to: &str) -> Result<()> {
+    /// Refuses making `to` the default branch when any branch would read another policy for it; returns the heads
+    /// checked, which the store holds the change to. A repository with no commits may take any name.
+    pub(crate) async fn check_default_change(&self, to: &str) -> Result<Vec<ObjectId>> {
         validate_branch_name(to)?;
-        let from = self.default_branch().await?;
-        if from.name == to {
-            return Ok(());
-        }
-        let Some(target) = self.meta.get_branch(&self.repo, to).await? else {
-            if from.head.is_none() && self.branches().await?.len() == 1 {
-                return Ok(());
+        let all = self.branches().await?;
+        let checked: Vec<ObjectId> = all.iter().filter_map(|b| b.head).collect();
+        let Some(from) = all.iter().find(|b| b.default) else {
+            return Err(PynError::BranchNotFound(to.to_string()));
+        };
+        let Some(target) = all.iter().find(|b| b.name == to) else {
+            if from.head.is_none() && all.len() == 1 {
+                return Ok(checked);
             }
             return Err(PynError::BranchNotFound(to.to_string()));
         };
@@ -2546,9 +2547,9 @@ impl RepoService {
             return Err(refuse(None));
         }
         let (Some(old), Some(new)) = (from.head, target.head) else {
-            return Ok(());
+            return Ok(checked);
         };
-        for branch in self.branches().await? {
+        for branch in &all {
             let Some(head) = branch.head else { continue };
             if pointer(Some(head)).await? == current {
                 continue;
@@ -2556,10 +2557,10 @@ impl RepoService {
             let before = self.policy_revision_under(&head, &old).await?;
             let after = self.policy_revision_under(&head, &new).await?;
             if before.map(|r| r.content) != after.map(|r| r.content) {
-                return Err(refuse(Some(branch.name)));
+                return Err(refuse(Some(branch.name.clone())));
             }
         }
-        Ok(())
+        Ok(checked)
     }
 
     /// The head of `branch`; `BranchNotFound` unless it is the default branch, which exists from the start.

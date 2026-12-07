@@ -1201,7 +1201,7 @@ impl Repositories {
             let service = self.service_for(record).await?;
             let from = service.default_branch_name().await?;
             if from != to {
-                service.check_default_change(&to).await?;
+                update.default_heads = service.check_default_change(&to).await?;
                 moved_default = Some((from, to.clone()));
                 update.default_branch = Some(to);
             }

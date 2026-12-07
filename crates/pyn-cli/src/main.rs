@@ -2232,12 +2232,12 @@ fn run(cli: Cli) -> Result<()> {
     let store = ws.as_ref().and_then(local_store::LocalStore::open);
     // The workspace's branch belongs to its own repository: not to a clone, nor to another one named for this run.
     let cloning = matches!(cli.command, Command::Accounts(Accounts::Clone { .. }));
-    let own_repo = !cloning && (mine.repo.is_none() || repo == mine.repo);
-    let branch = match (own_repo, cloning) {
-        (true, _) => branch::api_branch(ws.as_ref()),
-        (_, true) => None,
-        _ => branch::current(ws.as_ref()),
-    };
+    let own_repo = !cloning
+        && mine
+            .repo
+            .as_deref()
+            .is_none_or(|own| repo.as_deref().is_some_and(|r| r.eq_ignore_ascii_case(own)));
+    let branch = own_repo.then(|| branch::api_branch(ws.as_ref())).flatten();
     let mut api = Api {
         transport: Box::new(http_transport::HttpTransport::new(base.clone())?),
         base,

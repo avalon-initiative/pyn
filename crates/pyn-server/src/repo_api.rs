@@ -416,7 +416,7 @@ pub(crate) async fn get_repo(
     (status = 400, body = api::ErrorBody, description = "invalid_request, including a lock limit change while the policy file sets one and a description or link that does not validate, or invalid_branch_name"),
     (status = 403, body = api::ErrorBody, description = "only the owner, with admin rights in the repository"),
     (status = 404, body = api::ErrorBody, description = "repo_not_found, or branch_not_found for default_branch"),
-    (status = 409, body = api::ErrorBody, description = "repo_exists, or default_branch_policy_differs: making that branch the default would change the policy a branch reads"),
+    (status = 409, body = api::ErrorBody, description = "repo_exists, default_branch_policy_differs: making that branch the default would change the policy a branch reads, or policy_changed: a branch moved while a default branch change was checked (send it again)"),
 ))]
 pub(crate) async fn update_repo(
     State(s): State<AppState>,

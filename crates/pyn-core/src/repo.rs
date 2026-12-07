@@ -244,6 +244,8 @@ pub enum ForkCopy {
     /// newest one it reaches (the revision chain needs the earlier ones), and the uploads those revisions name and the
     /// LFS objects among `lfs` (oids) with theirs.
     DefaultBranch {
+        /// The branch that was the default when `head` was read; the fork's default whatever the source's is now.
+        name: String,
         head: Option<ObjectId>,
         lfs: Vec<String>,
     },
@@ -313,6 +315,8 @@ pub struct RepoUpdate {
     pub restriction: Option<Option<RepoRestriction>>,
     /// Makes this branch the default; the store refuses one whose policy file revision differs from the current one's.
     pub default_branch: Option<String>,
+    /// The branch heads the change was checked against; `Repositories::update` fills them.
+    pub default_heads: Vec<ObjectId>,
 }
 
 pub const MAX_DESCRIPTION_CHARS: usize = 350;

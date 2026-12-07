@@ -8,6 +8,7 @@ use crate::backend::Backend;
 use crate::branch;
 use crate::client::Api;
 use crate::git_home::TagArgs;
+use crate::local_store::LocalStore;
 use crate::snapshot::short;
 use crate::transport::Method;
 use crate::workspace::Workspace;
@@ -32,7 +33,9 @@ pub fn run(backend: &dyn Backend, ws: Option<&Workspace>, args: TagArgs) -> Resu
     };
     let target = match target {
         Some(spec) => Some(branch::start_point(backend, api, spec)?),
-        None => ws.map(|_| branch::name(ws)),
+        None => ws
+            .filter(|w| api.branch.is_some() || LocalStore::open(w).is_some())
+            .map(|w| branch::name(Some(w))),
     };
     let message = (!args.message.is_empty()).then(|| args.message.join("\n\n"));
     let body = api::CreateTagRequest {

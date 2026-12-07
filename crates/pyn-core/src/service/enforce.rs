@@ -157,36 +157,38 @@ impl RepoService {
         Ok((self.rules_of(&rev).await?, Some(at)))
     }
 
-    /// The stamp of a write on `branch` at `head`, read before the rules the write is judged under.
-    pub(super) async fn stamp_at(
+    /// The stamp of a write on a branch the caller found not to be the default, whose head was `default`. The store
+    /// refuses it if that has changed, so whether a branch is the default is never read twice.
+    async fn stamp_beside(
         &self,
-        branch: &str,
+        default: Option<&ObjectId>,
         head: Option<&ObjectId>,
     ) -> Result<PolicyStamp> {
-        let tip = self.default_branch().await?;
-        let on_default = tip.name == branch;
-        let default = self.policy_pointer_at(tip.head.as_ref()).await?;
-        let branch = if on_default {
-            default
-        } else {
-            self.policy_pointer_at(head).await?
-        };
         Ok(PolicyStamp {
-            default,
-            branch,
-            on_default,
+            default: self.policy_pointer_at(default).await?,
+            branch: self.policy_pointer_at(head).await?,
+            on_default: false,
         })
     }
 
-    /// The rules a write on `branch` is judged under and their stamp.
+    /// The rules a write on `branch` is judged under and their stamp, which also says whether it is the default.
     pub(super) async fn judge(&self, branch: &str) -> Result<(Arc<Rules>, PolicyStamp)> {
         let default = self.default_branch().await?;
         if default.name == branch {
             return self.default_judgement(default.head.as_ref()).await;
         }
-        let head = self.head_of(branch).await?;
-        let stamp = self.stamp_at(branch, head.as_ref()).await?;
-        Ok((self.rules_at(head.as_ref()).await?, stamp))
+        self.judge_beside(default.head.as_ref(), self.head_of(branch).await?.as_ref())
+            .await
+    }
+
+    /// `judge` for a branch at `head` already found not to be the default.
+    pub(super) async fn judge_beside(
+        &self,
+        default: Option<&ObjectId>,
+        head: Option<&ObjectId>,
+    ) -> Result<(Arc<Rules>, PolicyStamp)> {
+        let stamp = self.stamp_beside(default, head).await?;
+        Ok((self.rules_at(head).await?, stamp))
     }
 
     /// The default branch's rules at `tip` and the stamp of a write on it.
@@ -203,9 +205,20 @@ impl RepoService {
         Ok((rules, stamp))
     }
 
-    /// The stamp of a merge into `target`.
+    /// The stamp of a merge into `target`, as the default or not as `target` was read.
     pub(super) async fn stamp_of(&self, target: &Branch) -> Result<PolicyStamp> {
-        self.stamp_at(&target.name, target.head.as_ref()).await
+        if !target.default {
+            let default = self.default_head().await?;
+            return self
+                .stamp_beside(default.as_ref(), target.head.as_ref())
+                .await;
+        }
+        let at = self.policy_pointer_at(target.head.as_ref()).await?;
+        Ok(PolicyStamp {
+            default: at,
+            branch: at,
+            on_default: true,
+        })
     }
 
     /// Runs the step a test set with `before_next_write` for `path`, once: another writer moving between check and write.
