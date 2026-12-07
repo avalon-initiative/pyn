@@ -100,7 +100,9 @@ for name, plain in (("docker-compose.yml", {"db", "server", "web"}), ("docker-co
           not any(re.search(r":(80|443)(/udp)?$", p) for k, v in svc.items() if "profiles" not in v for p in v.get("ports", [])))
 
     w = web(old_env)
-    check(f"{name}: web is plain HTTP on 8080 and reads only PYN_API_URL and PYN_BEHIND_PROXY", set(w["environment"]) == {"PYN_API_URL", "PYN_BEHIND_PROXY"})
+    upstream_tls = {"PYN_API_CA_FILE", "PYN_API_ALLOW_UNVERIFIED", "PYN_API_ALLOW_TLS12"} if name == "docker-compose.web.yml" else set()
+    check(f"{name}: web is plain HTTP on 8080 and reads only its address, proxy and upstream TLS settings",
+          set(w["environment"]) == {"PYN_API_URL", "PYN_BEHIND_PROXY"} | upstream_tls)
     behind = lambda extra, web=web: web(dict(base, **extra))["environment"]["PYN_BEHIND_PROXY"]
     check(f"{name}: forwarded headers are replaced without a proxy and kept with Caddy",
           behind({}) in ("", None) and behind({"PYN_SITE": "pyn.example.com"}) == "true")
@@ -112,7 +114,18 @@ for name, plain in (("docker-compose.yml", {"db", "server", "web"}), ("docker-co
     check(f"{name}: web is read-only with the nginx tmpfs entries, no capabilities and no new privileges",
           t["read_only"] is True and t["tmpfs"] == ["/tmp", "/etc/nginx/conf.d:uid=101,gid=101"] and t["cap_drop"] == ["ALL"]
           and "no-new-privileges:true" in t["security_opt"])
-    check(f"{name}: web has no volumes, secrets or sysctls", not ({"volumes", "secrets", "sysctls"} & set(t)))
+    check(f"{name}: web has no secrets or sysctls", not ({"secrets", "sysctls"} & set(t)))
+    if upstream_tls:
+        mount = {"type": "bind", "source": "/dev/null", "target": "/etc/pyn/api-ca.pem", "read_only": True, "bind": {"create_host_path": False}}
+        check(f"{name}: unset upstream TLS settings reach the web app empty, with nothing mounted",
+              all(not t["environment"][k] for k in upstream_tls) and t["volumes"] == [mount])
+        s = web(dict(base, PYN_API_CA_FILE="./ca.pem", PYN_API_ALLOW_UNVERIFIED="true", PYN_API_ALLOW_TLS12="true"))
+        check(f"{name}: PYN_API_CA_FILE is mounted and named by its path in the container",
+              s["volumes"] == [dict(mount, source="./ca.pem")] and s["environment"]["PYN_API_CA_FILE"] == "/etc/pyn/api-ca.pem")
+        check(f"{name}: the upstream opt-outs pass through",
+              (s["environment"]["PYN_API_ALLOW_UNVERIFIED"], s["environment"]["PYN_API_ALLOW_TLS12"]) == ("true", "true"))
+    else:
+        check(f"{name}: web has no volumes", "volumes" not in t)
     check(f"{name}: no TLS setting remains in the file", not removed.search(text))
     check(f"{name}: the image is nginx's: the conf.d tmpfs is there", "/etc/nginx/conf.d" in text)
 
@@ -224,8 +237,8 @@ with open(os.path.join(root, "docker-compose.server.yml")) as f:
     check("the server-only file has no web, caddy or nginx settings", not re.search(r"PYN_SITE|caddy|nginx|pyn-web", f.read()))
 
 
-def real_render(env_lines):
-    """With Docker present, renders the full file for real and returns the server's environment; None when Docker is missing."""
+def real_render(env_lines, name="docker-compose.yml", service="server"):
+    """With Docker present, renders a file for real and returns one service; None when Docker is missing."""
     import json
     import shutil
     import subprocess
@@ -234,14 +247,14 @@ def real_render(env_lines):
     if shutil.which("docker") is None or subprocess.run(["docker", "compose", "version"], capture_output=True).returncode != 0:
         return None
     with tempfile.TemporaryDirectory() as d:
-        shutil.copy(os.path.join(root, "docker-compose.yml"), d)
+        shutil.copy(os.path.join(root, name), os.path.join(d, "docker-compose.yml"))
         with open(os.path.join(d, ".env"), "w") as f:
             f.write("\n".join(env_lines) + "\n")
         out = subprocess.run(["docker", "compose", "--project-directory", d, "config", "--format", "json"], capture_output=True, text=True, cwd=d)
         if out.returncode != 0:
             print(out.stderr, file=sys.stderr)
             return {}
-        return json.loads(out.stdout)["services"]["server"]["environment"]
+        return json.loads(out.stdout)["services"][service]
 
 
 required = ["PYN_SERVER_VERSION=v0.1.2", "PYN_WEB_VERSION=v0.1.5", "POSTGRES_PASSWORD=x", "PYN_SECRET_KEY=y"]
@@ -252,10 +265,19 @@ for label, extra, want in (
     ("old", ["PYN_PUBLIC_URL=http://192.168.1.20:8080"], "http://192.168.1.20:8080"),
 ):
     got = real_render(required + extra)
+    got = got and got["environment"]
     if got is None:
         print("skip real docker compose config (Docker not available)")
         break
     check(f"docker compose config ({label}): PYN_PUBLIC_URL is {want}", got.get("PYN_PUBLIC_URL") == want and got.get("PYN_TRUSTED_PROXY_ADDRESSES") == "10.213.119.130,10.213.119.131")
+
+web_required = ["PYN_WEB_VERSION=v0.1.5", "PYN_API_URL=https://pyn.example.com"]
+for label, extra, source, path in (("unset", [], "/dev/null", ""), ("a CA file", ["PYN_API_CA_FILE=/etc/ssl/ca.pem"], "/etc/ssl/ca.pem", "/etc/pyn/api-ca.pem")):
+    got = real_render(web_required + extra, "docker-compose.web.yml", "web")
+    if got is None:
+        break
+    check(f"docker compose config (web only, {label}): the CA mount",
+          bool(got) and got["volumes"][0]["source"] == source and got["environment"].get("PYN_API_CA_FILE", "") == path)
 
 if failures:
     print(f"{failures} test(s) failed", file=sys.stderr)

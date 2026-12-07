@@ -377,6 +377,30 @@ async fn a_sign_in_token_is_shut_out_but_other_tokens_keep_working() {
 }
 
 #[tokio::test]
+async fn changing_registration_needs_a_fresh_check() {
+    let s = server();
+    let root = s.admin().await;
+    s.enrol_session(&root).await;
+    s.clock.advance(Duration::minutes(16));
+    let r = s
+        .call(
+            &root,
+            "PUT",
+            "/v1/admin/registration",
+            Some(json!({"registration": "closed"})),
+        )
+        .await;
+    assert_eq!(
+        (status(&r), code_of(&r).as_str()),
+        (403, "fresh_check_required")
+    );
+    let r = s
+        .call(&Cred::SignedOut, "GET", "/v1/registration", None)
+        .await;
+    assert_eq!(json::<api::RegistrationInfo>(&r).registration, "open");
+}
+
+#[tokio::test]
 async fn only_a_server_administrator_sets_the_server_requirement() {
     let s = server();
     let root = s.admin().await;

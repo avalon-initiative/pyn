@@ -1370,6 +1370,58 @@
         "x-pyn-reach": "service:manage_limits"
       }
     },
+    "/v1/admin/registration": {
+      "put": {
+        "tags": [
+          "Administration"
+        ],
+        "summary": "Set who can create an account",
+        "operationId": "set_registration_mode",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServerRegistration"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "what is now in force, as `GET /v1/registration` reports it; setting the stored mode again changes nothing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegistrationInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: not open, invite or closed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "server_admin_required (also for any service credential), or fresh_check_required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "admin_only"
+      }
+    },
     "/v1/admin/repos/{owner}/{name}/restriction": {
       "get": {
         "tags": [
@@ -4302,6 +4354,78 @@
           }
         },
         "x-pyn-reach": "any_credential"
+      }
+    },
+    "/v1/me/audit/verify": {
+      "get": {
+        "tags": [
+          "Account"
+        ],
+        "summary": "Verify your account's security log",
+        "operationId": "my_verify_audit",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "the previous step's next_cursor; omit for the first step",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "paged",
+            "in": "query",
+            "description": "true to accept a partial report with next_cursor; otherwise a log that needs more than one step is invalid_request",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "hash and link breaks, by event id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerifyReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request for a bad cursor, or when the check needs more than one step and paged is not set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden for a token that is not full scope; access_session_not_allowed for an access session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "too_many_attempts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "full_scope"
       }
     },
     "/v1/me/avatar": {
@@ -27885,6 +28009,18 @@
           "revoked",
           "expired"
         ]
+      },
+      "ServerRegistration": {
+        "type": "object",
+        "description": "The registration mode an administrator sets.",
+        "required": [
+          "registration"
+        ],
+        "properties": {
+          "registration": {
+            "$ref": "#/components/schemas/RegistrationMode"
+          }
+        }
       },
       "ServiceCredentialInfo": {
         "type": "object",

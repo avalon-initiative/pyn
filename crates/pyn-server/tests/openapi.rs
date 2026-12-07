@@ -102,6 +102,11 @@ fn closed_sets_are_enums() {
             "registration",
             &["open", "invite", "closed"],
         ),
+        (
+            "ServerRegistration",
+            "registration",
+            &["open", "invite", "closed"],
+        ),
         ("SetupStatus", "registration", &["open", "invite", "closed"]),
         (
             "SetupRequest",

@@ -311,6 +311,11 @@ fn table() -> Vec<Entry> {
             Reach::AdminOnly,
             admin_api::set_access_mode,
         ),
+        put(
+            "/v1/admin/registration",
+            Reach::AdminOnly,
+            admin_api::set_registration_mode,
+        ),
         get(
             "/v1/admin/repositories",
             Reach::AdminOnly,
@@ -365,6 +370,11 @@ fn table() -> Vec<Entry> {
             "/v1/me/access-sessions",
             Reach::FullScope,
             access_session_api::mine,
+        ),
+        get(
+            "/v1/me/audit/verify",
+            Reach::FullScope,
+            access_session_api::verify_mine,
         ),
         get(
             "/v1/admin/limits",

@@ -425,10 +425,7 @@ default_host() {
 }
 
 is_local_url() {
-  case $1 in
-    http://localhost* | http://127.* | http://\[::1\]*) return 0 ;;
-  esac
-  return 1
+  [[ $1 =~ ^http://(localhost|127(\.[0-9]{1,3}){3}|\[::1\])(:[0-9]+)?(/.*)?$ ]]
 }
 
 # Host and tools
@@ -1452,6 +1449,9 @@ main() {
   api_url=${api_url%/}
   if [ -n "$api_url" ] && [ "$shape" != cli ] && [[ ! $api_url =~ ^https?://[^[:space:]/]+(:[0-9]+)?$ ]]; then
     die "--api-url must be an address like https://pyn.example.com with no path"
+  fi
+  if [ "$shape" = web ] && [[ $api_url == http://* ]] && ! is_local_url "$api_url"; then
+    warn "$api_url is http:// to another machine, so passwords, tokens and content cross the network unencrypted; use https:// if the server has it"
   fi
   case $shape in
     full | web | server)

@@ -181,7 +181,9 @@ recomputes every hash after it: the hashes are not keyed or signed. A client tha
   organization's log and the server log, hashes and links, and report breaks by `event` id in the same report shape as a
   repository, with `paths`, `revisions` and `commits` at 0. `paged`, `cursor` and `next_cursor` work as under **Steps**; a step that already reports about a thousand breaks ends early
   and continues through `next_cursor`, and an account may make 30 steps a minute (`too_many_attempts` past that).
-  No route verifies an account security log or the owner log of a personal account.
+  `GET /v1/me/audit/verify` does the same for the signed-in account's own security log; it needs a web or `pyn login`
+  sign-in, and no one else can verify that log through the API. A personal account has no owner log of its own: what is
+  recorded about it as an owner goes to the server log or to the log of the repository concerned.
 - `GET /v1/repos/{owner}/{name}/verify?path=` (the form without `path` needs a signed-in caller) checks a path, or every path and the repository's audit log, and reports every
   break instead of stopping at the first. It needs `read`; the audit log is checked only for callers with `view_audit`.
 - **Steps.** One request examines at most 20,000 records (revisions, commits, audit events, and the files of a branch head whose tree

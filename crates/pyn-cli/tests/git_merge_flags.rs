@@ -625,6 +625,38 @@ fn quit() {
     });
 }
 
+#[test]
+fn an_action_on_a_merge_in_progress_takes_nothing_else() {
+    each_format(CONFLICT, |p| {
+        p.refused(&["merge", "side"]);
+        for action in ["--abort", "--continue", "--quit"] {
+            for extra in [
+                &["-m", "x"][..],
+                &["-F", "g"],
+                &["-q"],
+                &["--no-edit"],
+                &["--no-ff"],
+                &["--squash"],
+                &["--stat"],
+                &["-s", "ort"],
+                &["-S"],
+                &["--autostash"],
+                &["side"],
+                &[action],
+            ] {
+                let args = [&["merge", action], extra].concat();
+                assert_eq!(p.same(&args), (129, 129), "{args:?}");
+            }
+        }
+        p.works(&["merge", "--abort"]);
+    });
+    each_format(CONFLICT, |p| {
+        p.both_sh("git config branch.main.mergeoptions --no-ff");
+        p.refused(&["merge", "side"]);
+        p.works(&["merge", "--abort"]);
+    });
+}
+
 const SIGNED: &str = "ssh-keygen -q -t ed25519 -N '' -C t@example.com -f \"$HOME/k\"\n\
     echo \"t@example.com $(cat \"$HOME/k.pub\")\" >\"$HOME/allowed\"\n\
     git config gpg.format ssh\ngit config user.signingkey \"$HOME/k\"\n\
