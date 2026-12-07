@@ -580,7 +580,16 @@ pub fn pr_command(backend: &dyn Backend, cmd: PrCommand) -> Result<()> {
             base,
             head,
         } => {
-            let head = head.or_else(|| api.branch.clone()).context(
+            let head = match head {
+                Some(head) => Some(head),
+                None => match &api.branch {
+                    Some(here) if crate::branch::server_default(api)? != *here => {
+                        Some(here.clone())
+                    }
+                    _ => None,
+                },
+            }
+            .context(
                 "name the branch to propose with --head (the workspace is on the default branch)",
             )?;
             let req = api::CreatePullRequest {

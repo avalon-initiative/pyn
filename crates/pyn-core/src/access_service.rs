@@ -35,7 +35,10 @@ use crate::deletion::{
 };
 use crate::deletion::{QueuedRemoval, Removal};
 use crate::device_proof;
-use crate::email::{EmailMessage, EmailSender, MailerKind, NullEmailSender, welcome_message};
+use crate::email::{
+    EmailMessage, EmailSender, MailerKind, NullEmailSender, address_taken_message,
+    sign_up_confirmation_message, test_message, welcome_message,
+};
 use crate::error::{PynError, Result};
 use crate::integrity::VerifyReport;
 use crate::limit_events::{DomainEvent, LimitsEvent};
@@ -1305,6 +1308,13 @@ pub trait AccessStore: Send + Sync {
     /// Stores the access mode. False while the server is uninitialised (no settings row).
     async fn set_access_mode(&self, mode: AccessMode) -> Result<bool>;
 
+    /// Stores the registration mode and returns the stored one it replaced. `None` while the server is
+    /// uninitialised (no settings row).
+    async fn set_registration_mode(
+        &self,
+        mode: RegistrationMode,
+    ) -> Result<Option<Option<RegistrationMode>>>;
+
     /// Stores the server-wide second-factor requirement (`None` lifts it). False while the server is uninitialised.
     async fn set_server_two_factor(&self, policy: Option<TwoFactorPolicy>) -> Result<bool>;
 
@@ -1504,8 +1514,12 @@ impl Default for AccessConfig {
 
 impl AccessConfig {
     /// What to tell the operator about an open server that lacks protection; empty for other modes.
-    pub fn open_registration_warnings(&self, email_delivers: bool) -> Vec<String> {
-        if self.registration != RegistrationMode::Open {
+    pub fn open_registration_warnings(
+        &self,
+        mode: RegistrationMode,
+        email_delivers: bool,
+    ) -> Vec<String> {
+        if mode != RegistrationMode::Open {
             return Vec::new();
         }
         let mut out = vec![
@@ -1809,7 +1823,7 @@ impl AccessService {
     /// Warnings for the operator about how this server is set up.
     pub fn startup_warnings(&self) -> Vec<String> {
         self.config
-            .open_registration_warnings(self.email.delivers())
+            .open_registration_warnings(self.registration_mode(), self.email.delivers())
     }
 
     pub fn with_config(mut self, config: AccessConfig) -> Self {
@@ -1855,6 +1869,7 @@ impl AccessService {
         self.setup
             .settings()
             .and_then(|s| s.registration)
+            .or_else(|| self.setup.unstored_registration())
             .unwrap_or(self.config.registration)
     }
 
@@ -3424,15 +3439,7 @@ impl AccessService {
             .is_ok();
         if self.store.verified_email_owner(&email).await?.is_some() {
             if mail_allowed {
-                self.deliver(EmailMessage {
-                    to: email,
-                    subject: "Someone tried to sign up with your address".into(),
-                    body: "A sign-up was started with this email address, but it already belongs to an \
-                           account on this server. If that was you, sign in instead. Otherwise, ignore \
-                           this message."
-                        .into(),
-                })
-                .await;
+                self.deliver(address_taken_message(&email)).await;
             }
             return Ok(signup);
         }
@@ -3467,15 +3474,12 @@ impl AccessService {
             "{}/verify-email?token={raw}",
             self.public_url().trim_end_matches('/')
         );
-        self.deliver(EmailMessage {
-            to: email.to_string(),
-            subject: "Confirm your email address".into(),
-            body: format!(
-                "Finish creating the account {user} by opening this link:\n\n{link}\n\n\
-                 It works once and expires in {} hours. If you did not sign up, ignore this message.",
-                self.config.verification_ttl.num_hours()
-            ),
-        })
+        self.deliver(sign_up_confirmation_message(
+            email,
+            user.as_str(),
+            &link,
+            self.config.verification_ttl.num_hours(),
+        ))
         .await;
         Ok(())
     }
@@ -3579,13 +3583,7 @@ impl AccessService {
                     "the account has no verified address to send the test to".into(),
                 )
             })?;
-        let delivered = self
-            .deliver(EmailMessage {
-                to,
-                subject: "pyn test email".into(),
-                body: "This message confirms that the pyn server can send email.\n".into(),
-            })
-            .await;
+        let delivered = self.deliver(test_message(&to)).await;
         let error = if delivered {
             None
         } else {

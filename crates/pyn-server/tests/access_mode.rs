@@ -470,3 +470,65 @@ async fn a_change_is_audited_and_setting_the_same_mode_is_not() {
         "access mode changed from private to public"
     );
 }
+
+#[tokio::test]
+async fn an_administrator_makes_a_public_server_invite_only_and_it_is_audited() {
+    let w = world(AccessMode::Public).await;
+    let root = Cred::dev("root");
+    let set = |cred: Cred, mode: &str| {
+        let body = json!({"registration": mode}).to_string();
+        let app = w.app.clone();
+        async move {
+            call(
+                &app,
+                &cred,
+                Method::PUT,
+                "/v1/admin/registration",
+                Some(body),
+            )
+            .await
+        }
+    };
+    for (cred, status) in [
+        (Cred::SignedOut, StatusCode::UNAUTHORIZED),
+        (Cred::token(&w.alice_token), StatusCode::FORBIDDEN),
+    ] {
+        assert_eq!(set(cred, "closed").await.0, status);
+    }
+    let (status, body) = set(root.clone(), "nonsense").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body).as_deref(), Some("invalid_request"));
+
+    let (status, body) = set(root.clone(), "invite").await;
+    assert_eq!(status, StatusCode::OK);
+    let info: api::RegistrationInfo = serde_json::from_slice(&body).unwrap();
+    assert_eq!(info.registration, "invite");
+    assert!(!info.email_verification && !info.approval);
+    assert_eq!(mode_of(&w).await, "public", "access is a separate setting");
+    let sign_up = json!({"username": "mallory", "password": PASSWORD}).to_string();
+    let (status, body) = call(
+        &w.app,
+        &Cred::SignedOut,
+        Method::POST,
+        "/v1/register",
+        Some(sign_up),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body).as_deref(), Some("invalid_invite"));
+
+    let (_, body) = call(&w.app, &root, Method::GET, "/v1/admin/audit", None).await;
+    let events: Value = serde_json::from_slice(&body).unwrap();
+    let changes: Vec<&Value> = events["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["action"] == "server_registration_mode_changed")
+        .collect();
+    assert_eq!(changes.len(), 1, "{events}");
+    assert_eq!(changes[0]["actor"], "root");
+    assert_eq!(
+        changes[0]["detail"],
+        "registration mode changed from open to invite"
+    );
+}

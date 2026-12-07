@@ -78,11 +78,12 @@ the question, and without a terminal and without `--yes` it fails (`128`) with n
   and the confirmation says so. The server records only messages that end with a newline, so a message without one (every
   GitHub squash or web merge) gets a final newline appended, which changes that commit's id even in a SHA-256 repository; an
   empty message is refused.
-- **Branch names:** the server's default branch is `main`. The git branch called `main` becomes it; a repository with no
-  `main` has its checked-out branch pushed as `main` (the message says so), and the other branches keep their names. A
-  detached `HEAD` is refused.
+- **Branch names:** the server's [default branch](../branches.md#branches-and-the-default-branch) is `main` for a new
+  repository, or the one an existing empty repository has. The git branch of that name becomes it; a repository without
+  one has its checked-out branch pushed under that name (the message says so), and the other branches keep their names.
+  A detached `HEAD` is refused.
 - **Policy:** after the history, the starter policy `.pyn/pyn.toml` (`default = "shared"`, plus the `--exclusive <glob>`
-  paths) is committed to `main` and written into the folder, which makes the matching existing files exclusive and read-only
+  paths) is committed to the default branch and written into the folder, which makes the matching existing files exclusive and read-only
   until locked. A repository whose history already tracks `.pyn/pyn.toml` keeps it, and `--exclusive` is then a usage error. An
   untracked `.pyn/pyn.toml` in the folder is sent instead of the starter policy. The history is sent before the policy, so
   nothing in it needs a lock; a new repository starts under the server's initial policy (shared unless the operator's `PYN_CONFIG` says otherwise), so on a default server nothing in the history needs a lock; a server whose `PYN_CONFIG` makes a path of the history exclusive refuses the move for that reason.

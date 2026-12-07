@@ -8,6 +8,7 @@ use crate::backend::Backend;
 use crate::branch;
 use crate::client::Api;
 use crate::git_home::TagArgs;
+use crate::local_store::LocalStore;
 use crate::snapshot::short;
 use crate::transport::Method;
 use crate::workspace::Workspace;
@@ -31,13 +32,15 @@ pub fn run(backend: &dyn Backend, ws: Option<&Workspace>, args: TagArgs) -> Resu
         _ => bail!("too many arguments to create a tag; the usage is `pyn tag <name> [<commit>]`"),
     };
     let target = match target {
-        Some(spec) => branch::start_point(backend, api, spec)?,
-        None => branch::name(ws),
+        Some(spec) => Some(branch::start_point(backend, api, spec)?),
+        None => ws
+            .filter(|w| api.branch.is_some() || LocalStore::open(w).is_some())
+            .map(|w| branch::name(Some(w))),
     };
     let message = (!args.message.is_empty()).then(|| args.message.join("\n\n"));
     let body = api::CreateTagRequest {
         name: name.clone(),
-        target: Some(target),
+        target,
         message,
     };
     let made: api::Tag = api

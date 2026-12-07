@@ -31,6 +31,7 @@ pyn admin [OPTIONS] <COMMAND>
 - [`pyn admin access-session`](#pyn-admin-access-session)
 - [`pyn admin access-session end`](#pyn-admin-access-session-end)
 - [`pyn admin access-session list`](#pyn-admin-access-session-list)
+- [`pyn admin registration`](#pyn-admin-registration)
 - [`pyn admin grant`](#pyn-admin-grant)
 - [`pyn admin revoke`](#pyn-admin-revoke)
 - [`pyn admin service-credential`](#pyn-admin-service-credential)
@@ -233,6 +234,20 @@ pyn admin access-session list [OPTIONS]
 
 - `--user <USER>`: Only sessions on this account.
 - `--limit <LIMIT>`: Default: `50`.
+
+## pyn admin registration
+
+Show who can create an account, or change it.
+
+### Usage
+
+```text
+pyn admin registration [OPTIONS] [MODE]
+```
+
+### Arguments
+
+- `[<MODE>]`: `open`, `invite` or `closed`.
 
 ## pyn admin grant
 

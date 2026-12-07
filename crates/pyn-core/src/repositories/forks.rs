@@ -142,13 +142,10 @@ impl Repositories {
 
     /// The default branch of `source` at its head now, with the LFS objects the pointer files in the history kept name.
     async fn default_branch_copy(&self, source: &RepoRecord) -> Result<ForkCopy> {
-        let head = self
-            .meta
-            .list_branches(&source.id)
-            .await?
-            .into_iter()
-            .find(|b| b.default)
-            .and_then(|b| b.head);
+        let (name, head) = match self.meta.default_branch(&source.id).await? {
+            Some(b) => (b.name, b.head),
+            None => (crate::branch::DEFAULT_BRANCH.to_string(), None),
+        };
         let mut lfs = BTreeSet::new();
         let source_store = self.content_store(source).await?;
         if let Some(head) = &head
@@ -166,6 +163,7 @@ impl Repositories {
             }
         }
         Ok(ForkCopy::DefaultBranch {
+            name,
             head,
             lfs: lfs.into_iter().collect(),
         })

@@ -208,6 +208,9 @@ fn fill_clone(
         allow_plaintext: None,
     }
     .save(&ws.config_path())?;
+    if let Ok(api) = backend.pyn_server("clone") {
+        crate::branch::record(&ws, &crate::branch::server_default(api)?)?;
+    }
 
     if let Some(on) = backend.exclusive_read_only().ok().flatten() {
         ws.remember_exclusive_read_only(on)?;
