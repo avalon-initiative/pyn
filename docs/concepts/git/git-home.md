@@ -75,10 +75,15 @@ without `--yes` it fails (`128`) with nothing changed. `--server` can come from
 - **Kept:** every local branch (and the default branch, when only the remote has it) with its commits (author, committer, times, parents, message), trees and file contents, and the
   files on disk as they are. A SHA-256 git repository keeps every id. The server stores SHA-256, so a SHA-1 repository is
   rehashed: every commit, tree and file gets a new id, the parent links and trees follow, and all other bytes of a commit are
-  kept, but a signature on a commit no longer verifies (it signed the old bytes). Commit ids therefore change for SHA-1 sources
-  and the confirmation says so. The server records only messages that end with a newline, so a message without one (every
+  kept. Commit ids therefore change for SHA-1 sources and the confirmation says so. The server records only messages that end with a newline, so a message without one (every
   GitHub squash or web merge) gets a final newline appended, which changes that commit's id even in a SHA-256 repository; an
   empty message is refused.
+- **Signed commits can show as unverified:** a known limitation
+  ([#1983](https://github.com/avalon-initiative/pyn/issues/1983)). The server verifies [SSH signatures](../commits.md#signed-commits)
+  only, over the exact bytes that were signed, so every signed commit of a SHA-1 repository (rehashed) shows as
+  unverified, and so do OpenPGP and X.509 signatures in a SHA-256 one, including those a git host adds to commits made on
+  its web pages, and a signed commit whose id changed. The command counts them before it asks to continue. Keep the
+  original `.git` then: it is the only copy that can still verify them.
 - **Branch names:** every branch keeps its name, except one you rename into the default branch. A detached `HEAD` is
   refused.
 - **Policy:** after the history, the starter policy `.pyn/pyn.toml` (`default = "shared"`, plus the `--exclusive <glob>`
@@ -98,7 +103,7 @@ without `--yes` it fails (`128`) with nothing changed. `--server` can come from
   stays on the server partly filled; delete it or convert into another name. If nothing reached a repository this run created
   (a refusal while uploading or pushing the first branch), it is deleted again.
 - **`.git` is kept**, untouched, and ignored by pyn (a line in `.pyn/local_only/ignore`). Remove or move it when it is no longer
-  needed; `pyn convert --home git` refuses while one exists.
+  needed (keep a copy if it holds signed commits); `pyn convert --home git` refuses while one exists.
 - **Not carried over:** tags (the server has none; they stay in `.git`), stashes, the index (staged changes), hooks, remotes and
   other git configuration. Files tracked through Git LFS arrive as their pointer files, with a warning. Files whose content on disk
   differs from the committed content (line-ending or filter conversions) show as modified in `pyn status`.

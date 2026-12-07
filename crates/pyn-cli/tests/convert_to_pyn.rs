@@ -553,6 +553,11 @@ fn raw_commit(dir: &Path, file: &str, message: &str) {
     let body = format!(
         "tree {tree}\nparent {parent}\nauthor Ann <ann@example.com> 1700000000 +0000\ncommitter Cy <cy@example.com> 1700000000 +0000\n\n{message}"
     );
+    commit_raw(dir, &body);
+}
+
+/// Writes `body` as a commit object and moves HEAD to it.
+fn commit_raw(dir: &Path, body: &str) {
     let mut child = Command::new(crate::gitsrv::program("git"))
         .arg("-C")
         .arg(dir)
@@ -764,6 +769,64 @@ fn the_default_branchs_policy_stands_when_the_checked_out_branch_has_none() {
     ok(&convert(&env, &dir, &MAIN));
     assert_eq!(get_file(&env, ".pyn/pyn.toml"), own);
     assert_eq!(current(&env, &dir), WORK);
+}
+
+/// A commit on top of HEAD carrying `block` as its signature under `header`; nothing checks it here.
+fn signed_commit(dir: &Path, file: &str, header: &str, block: &str) {
+    let signature = format!("{header} -----BEGIN {block}-----\n c2ln\n -----END {block}-----\n");
+    write(dir, file, b"x\n");
+    git(dir, &["add", file]);
+    let tree = git(dir, &["write-tree"]).trim().to_string();
+    let parent = git(dir, &["rev-parse", "HEAD"]).trim().to_string();
+    let body = format!(
+        "tree {tree}\nparent {parent}\nauthor Ann <ann@example.com> 1700000000 +0000\ncommitter Cy <cy@example.com> 1700000000 +0000\n{signature}\n{file}\n"
+    );
+    commit_raw(dir, &body);
+}
+
+/// The confirmation `convert` prints before it stops for want of a terminal.
+fn confirmation(env: &Env, dir: &Path) -> String {
+    let args = [&["--repo", NEW, "convert", "--home", "pyn"][..], &MAIN].concat();
+    let out = env.run(dir, "alice", &args);
+    assert_eq!(out.status.code(), Some(128));
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+#[test]
+fn signed_commits_that_will_not_verify_are_counted_before_the_confirmation() {
+    let env = start_empty();
+    let unsigned = plain(&env, "unsigned");
+    assert!(!confirmation(&env, &unsigned).contains("unverified"));
+
+    let sha1 = plain(&env, "signed-sha1");
+    signed_commit(&sha1, "b.txt", "gpgsig", "PGP SIGNATURE");
+    signed_commit(&sha1, "c.txt", "gpgsig", "SSH SIGNATURE");
+    let text = confirmation(&env, &sha1);
+    assert!(
+        text.contains("2 signed commits will show as unverified"),
+        "{text}"
+    );
+    assert!(text.contains("issues/1983"), "{text}");
+    assert!(!text.contains("when you no longer need it"), "{text}");
+
+    // in a SHA-256 repository only an SSH signature stays one the server can check
+    let sha256 = env.dir("signed-sha256");
+    git(
+        &sha256,
+        &["init", "-q", "-b", "main", "--object-format=sha256"],
+    );
+    commit(&sha256, "a.txt", b"a\n", "first");
+    signed_commit(&sha256, "b.txt", "gpgsig-sha256", "SSH SIGNATURE");
+    assert!(!confirmation(&env, &sha256).contains("unverified"));
+    signed_commit(&sha256, "c.txt", "gpgsig-sha256", "PGP SIGNATURE");
+    let text = confirmation(&env, &sha256);
+    assert!(
+        text.contains("1 signed commit will show as unverified"),
+        "{text}"
+    );
+
+    let out = ok(&convert(&env, &sha256, &MAIN));
+    assert!(out.contains("keep it"), "{out}");
 }
 
 fn refused_with(env: &Env, dir: &Path, flags: &[&str], needle: &str) {

@@ -12,6 +12,7 @@ use pyn_chunk::SMALL_OBJECT;
 use pyn_gitwork::Pathspec;
 use pyn_object::{
     Algorithm, Commit, FileMode, Kind, ObjectId, TreeEntry, encode_tree, hash_object, parse_tree,
+    signed_payload,
 };
 use pyn_proto as api;
 
@@ -36,6 +37,7 @@ const BATCH_COMMITS: usize = 2_000;
 const BATCH_CHANGES: usize = 20_000;
 const BATCH_BYTES: usize = 16 << 20;
 const MAX_REPORTED: usize = 8;
+const UNVERIFIED_LIMIT: &str = "https://github.com/avalon-initiative/pyn/issues/1983";
 
 type Parents = HashMap<ObjectId, Vec<ObjectId>>;
 
@@ -47,6 +49,7 @@ struct Rewrite {
     commits: HashMap<ObjectId, ObjectId>,
     parents: Parents,
     changes: HashMap<ObjectId, usize>,
+    unverifiable: usize,
 }
 
 struct Problems(Vec<String>);
@@ -115,6 +118,25 @@ fn unpushable(body: &[u8]) -> Option<String> {
         return Some("its message or a name is not UTF-8".to_string());
     }
     (!commit.message.ends_with(b"\n")).then(|| "its message is empty".to_string())
+}
+
+/// Whether the server can still verify the signature of a commit it receives as `new`: SSH, over unchanged bytes.
+fn still_verifiable(old: &[u8], new: &[u8]) -> bool {
+    old == new
+        && signed_payload(TARGET, new)
+            .is_some_and(|(_, sig)| sig.starts_with(b"-----BEGIN SSH SIGNATURE-----"))
+}
+
+fn unverified_warning(commits: usize) -> String {
+    let (noun, pronoun) = if commits == 1 {
+        ("signed commit", "it")
+    } else {
+        ("signed commits", "them")
+    };
+    format!(
+        "Warning: {commits} {noun} will show as unverified on the server, a known limitation ({UNVERIFIED_LIMIT}).\n\
+         Keep the original `.git`: it is the only copy that can still verify {pronoun}."
+    )
 }
 
 /// The new id the conversion gave `id`.
@@ -235,6 +257,7 @@ fn analyse(git: &GitHome, tips: &[ObjectId]) -> Result<(Rewrite, Vec<ObjectId>)>
         commits: HashMap::new(),
         parents,
         changes: HashMap::new(),
+        unverifiable: 0,
     };
     let mut problems = Problems(Vec::new());
     let mut roots = 0;
@@ -277,6 +300,8 @@ fn analyse(git: &GitHome, tips: &[ObjectId]) -> Result<(Rewrite, Vec<ObjectId>)>
         if let Some(why) = unpushable(&new_body) {
             problems.add(format!("commit {shown}: {why}"));
         }
+        rw.unverifiable +=
+            usize::from(parsed.gpgsig().is_some() && !still_verifiable(&body, &new_body));
         rw.commits
             .insert(*id, hash_object(TARGET, Kind::Commit, &new_body)?);
     }
@@ -788,17 +813,26 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         "Object ids stay as they are (SHA-256)".to_string()
     } else {
         "Every commit, tree and file gets a new SHA-256 id because the server stores SHA-256 and this repository is SHA-1; \
-         authors, committers, times, messages and file contents stay, but a signature on a commit no longer verifies"
+         authors, committers, times, messages and file contents stay"
             .to_string()
+    };
+    let signed = rw.unverifiable > 0;
+    let (old_git, warning) = if signed {
+        ("", format!("\n{}", unverified_warning(rw.unverifiable)))
+    } else {
+        (
+            ": remove or move it when you no longer need it",
+            String::new(),
+        )
     };
     confirm(
         &format!(
             "This moves the git repository at {} to {repo} on {base}{}.\n\
              It pushes {} branches with {} commits. {about_default}\n\
              {ids}.\n\
-             The folder keeps its `.git`, unchanged and unused: remove or move it when you no longer need it.\n\
+             The folder keeps its `.git`, unchanged and unused{old_git}.\n\
              What is not carried over: tags ({tags} here; the server has none), stashes, the index (staged changes), \
-             hooks, remotes and any other git configuration. Files on disk are left as they are.",
+             hooks, remotes and any other git configuration. Files on disk are left as they are.{warning}",
             root.display(),
             if existing.is_some() {
                 " (it exists and is empty)"
@@ -964,7 +998,13 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     if tags > 0 {
         println!("{tags} tags stay in .git; the server has no tags");
     }
-    println!("the old .git is kept and ignored; remove or move it when you no longer need it");
+    if signed {
+        println!(
+            "the old .git is kept and ignored; keep it, as the signed commits verify only there"
+        );
+    } else {
+        println!("the old .git is kept and ignored; remove or move it when you no longer need it");
+    }
     Ok(())
 }
 
