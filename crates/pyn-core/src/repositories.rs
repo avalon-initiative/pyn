@@ -632,7 +632,7 @@ impl Repositories {
     /// The language breakdown of the default branch and the time of its newest commit. Callers check access first.
     pub async fn code_facts(&self, record: &RepoRecord) -> Result<CodeFacts> {
         let service = self.service_for(record).await?;
-        let branch = service.branch(crate::branch::DEFAULT_BRANCH).await?;
+        let branch = service.default_branch().await?;
         Ok(CodeFacts {
             languages: service.languages().await?,
             updated_at: service.branch_updated_at(&branch).await?,
@@ -811,12 +811,13 @@ impl Repositories {
             settings,
             None,
             RepoAbout::default(),
+            None,
         )
         .await
     }
 
     /// Like `create`; with `starter` the first commit holds `.pyn/pyn.toml` with the starter policy whose `default` is
-    /// that mode. Nothing is left behind when the commit fails.
+    /// that mode, on `default_branch` (`main` if `None`). Nothing is left behind when the commit fails.
     #[allow(clippy::too_many_arguments)]
     pub async fn create_with_starter(
         &self,
@@ -827,8 +828,11 @@ impl Repositories {
         settings: Option<RepoSettings>,
         starter: Option<Mode>,
         about: RepoAbout,
+        default_branch: Option<&str>,
     ) -> Result<RepoRecord> {
         actor.require_namespace_management()?;
+        let default_branch = default_branch.unwrap_or(crate::branch::DEFAULT_BRANCH);
+        crate::branch::validate_branch_name(default_branch)?;
         let visibility = visibility.unwrap_or(Visibility::Private);
         let target = self.creation_target(actor, owner, visibility).await?;
         let record = RepoRecord {
@@ -857,14 +861,18 @@ impl Repositories {
         })?;
         let result = self
             .meta
-            .create_repo_capped_with_events(record, max_repos, &[created])
+            .create_repo_capped_with_events(record, default_branch, max_repos, &[created])
             .await;
         let record = self
             .access
             .limit_result(owner, result, self.clock.now())
             .await?;
+        let named = match default_branch {
+            crate::branch::DEFAULT_BRANCH => String::new(),
+            other => format!(", default branch {other}"),
+        };
         let detail = format!(
-            "created {} ({}, lease {}h{})",
+            "created {} ({}, lease {}h{}{named})",
             record.address(),
             record.visibility,
             record.settings.lease_hours,
@@ -1188,6 +1196,16 @@ impl Repositories {
         if let Some(topics) = update.topics.take() {
             update.topics = Some(crate::languages::validate_topics(topics)?);
         }
+        let mut moved_default = None;
+        if let Some(to) = update.default_branch.take() {
+            let service = self.service_for(record).await?;
+            let from = service.default_branch_name().await?;
+            if from != to {
+                update.default_heads = service.check_default_change(&to).await?;
+                moved_default = Some((from, to.clone()));
+                update.default_branch = Some(to);
+            }
+        }
         let mut events = Vec::new();
         if let Some(name) = update.name.as_ref().filter(|n| **n != record.name) {
             let owner_id = self.access.account_id(&record.owner).await?;
@@ -1228,6 +1246,9 @@ impl Repositories {
         let changed: Vec<_> = about.iter().filter(|(_, c)| *c).map(|(f, _)| *f).collect();
         if !changed.is_empty() {
             detail.push_str(&format!(", changed {}", changed.join(", ")));
+        }
+        if let Some((from, to)) = moved_default {
+            detail.push_str(&format!(", default branch {from} -> {to}"));
         }
         self.record(&updated, actor.into(), AuditAction::RepoUpdated, detail)
             .await?;

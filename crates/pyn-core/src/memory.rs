@@ -329,7 +329,7 @@ impl State {
     ) -> Result<Option<RevisionId>> {
         let head = match self.branch(repo, branch) {
             Ok(b) => b.head,
-            Err(_) if branch == DEFAULT_BRANCH => None,
+            Err(_) if self.default_name(repo) == branch => None,
             Err(e) => return Err(e),
         };
         Ok(head.and_then(|h| self.pointers_at(repo, &h).get(path).copied()))
@@ -338,6 +338,63 @@ impl State {
     fn revision(&self, repo: &RepoId, path: &RepoPath, id: RevisionId) -> Option<Revision> {
         let revs = self.revisions.get(&(repo.clone(), path.clone()))?;
         revs.iter().find(|r| r.id == id).cloned()
+    }
+
+    fn default_of(&self, repo: &RepoId) -> Option<&Branch> {
+        self.branches.get(repo)?.iter().find(|b| b.default)
+    }
+
+    fn default_name(&self, repo: &RepoId) -> &str {
+        self.default_of(repo)
+            .map_or(DEFAULT_BRANCH, |b| b.name.as_str())
+    }
+
+    /// Refuses a default branch change `set_default` may not make.
+    fn check_default(&self, repo: &RepoId, to: &str, checked: &[ObjectId]) -> Result<()> {
+        let current = self.default_name(repo);
+        if current == to {
+            return Ok(());
+        }
+        let mut heads = self.branches.get(repo).into_iter().flatten();
+        if heads.any(|b| b.head.is_some_and(|h| !checked.contains(&h))) {
+            return Err(PynError::PolicyChanged);
+        }
+        let head = self.default_of(repo).and_then(|b| b.head);
+        let Ok(target) = self.branch(repo, to) else {
+            return match head.is_none() && self.branches.get(repo).is_none_or(|v| v.len() <= 1) {
+                true => Ok(()),
+                false => Err(PynError::BranchNotFound(to.to_string())),
+            };
+        };
+        let policy = RepoPath::from_stored(POLICY_PATH)?;
+        let at = |head: Option<ObjectId>| {
+            head.and_then(|h| self.pointers_at(repo, &h).get(&policy).copied())
+        };
+        if at(head) != at(target.head) {
+            return Err(PynError::DefaultBranchPolicy {
+                target: to.to_string(),
+                current: current.to_string(),
+                stale: None,
+            });
+        }
+        Ok(())
+    }
+
+    fn set_default(&mut self, repo: &RepoId, to: &str) {
+        let all = self.branches.entry(repo.clone()).or_default();
+        if all.iter().any(|b| b.default && b.name == to) {
+            return;
+        }
+        if !all.iter().any(|b| b.name == to) {
+            if let Some(old) = all.iter_mut().find(|b| b.default) {
+                old.name = to.to_string();
+            }
+            return;
+        }
+        all.retain(|b| !b.default || b.head.is_some());
+        for branch in all {
+            branch.default = branch.name == to;
+        }
     }
 
     /// A repository written to without being registered still has its default branch.
@@ -465,13 +522,15 @@ impl State {
                     .and_then(|b| b.head)?;
                 self.pointers_at(repo, &head).get(&policy).copied()
             };
-            let default = at(DEFAULT_BRANCH);
-            let branch = if branch == DEFAULT_BRANCH {
-                default
-            } else {
-                at(branch)
-            };
-            guard.check_stamp(PolicyStamp { default, branch })?;
+            let name = self.default_name(repo);
+            let on_default = name == branch;
+            let default = at(name);
+            let branch = if on_default { default } else { at(branch) };
+            guard.check_stamp(PolicyStamp {
+                default,
+                branch,
+                on_default,
+            })?;
         }
         if let Some(expected) = guard.review() {
             let number = expected.pull.map(|p| p.number);
@@ -1502,6 +1561,10 @@ impl MetadataStore for MemoryMetadataStore {
         Ok(all)
     }
 
+    async fn default_branch(&self, repo: &RepoId) -> Result<Option<Branch>> {
+        Ok(self.state.locked().default_of(repo).cloned())
+    }
+
     async fn get_branch(&self, repo: &RepoId, name: &str) -> Result<Option<Branch>> {
         let st = self.state.locked();
         Ok(st.branch(repo, name).ok().cloned())
@@ -2386,6 +2449,7 @@ impl MetadataStore for MemoryMetadataStore {
     async fn create_repo_capped_with_events(
         &self,
         repo: RepoRecord,
+        default_branch: &str,
         max_repos: Option<u64>,
         events: &[EventDraft],
     ) -> Result<RepoRecord> {
@@ -2409,6 +2473,7 @@ impl MetadataStore for MemoryMetadataStore {
         st.redirects
             .remove(&(repo.owner.clone(), repo.name.to_lowercase()));
         st.ensure_default_branch(&repo.id, &repo.owner, repo.created_at);
+        st.set_default(&repo.id, default_branch);
         st.repos.insert(repo.id.clone(), repo.clone());
         Ok(repo)
     }
@@ -2466,9 +2531,12 @@ impl MetadataStore for MemoryMetadataStore {
         }
         let pick = match copy {
             ForkCopy::All => None,
-            ForkCopy::DefaultBranch { head, lfs } => {
+            ForkCopy::DefaultBranch { name, head, lfs } => {
+                st.branch(&source, name)
+                    .map_err(|_| PynError::PolicyChanged)?;
                 let lfs: HashSet<&str> = lfs.iter().map(String::as_str).collect();
-                Some((st.branch_pick(&source, head.as_ref())?, *head, lfs))
+                let at = (name.as_str(), *head);
+                Some((st.branch_pick(&source, head.as_ref())?, at, lfs))
             }
         };
         let keep_lfs = |oid: &str| pick.as_ref().is_none_or(|(_, _, lfs)| lfs.contains(oid));
@@ -2567,11 +2635,12 @@ impl MetadataStore for MemoryMetadataStore {
         copy_rows(&mut st.branches, |r, v| {
             let kept = match &pick {
                 None => v.clone(),
-                Some((_, head, _)) => v
+                Some((_, (name, head), _)) => v
                     .iter()
-                    .filter(|b| b.default)
+                    .filter(|b| b.name == *name)
                     .map(|b| Branch {
                         head: *head,
+                        default: true,
                         ..b.clone()
                     })
                     .collect(),
@@ -2756,7 +2825,13 @@ impl MetadataStore for MemoryMetadataStore {
         }) {
             return Err(PynError::RepoExists(repo.address()));
         }
+        if let Some(to) = &update.default_branch {
+            st.check_default(id, to, &update.default_heads)?;
+        }
         self.outbox.queue(events)?;
+        if let Some(to) = &update.default_branch {
+            st.set_default(id, to);
+        }
         st.redirects
             .remove(&(repo.owner.clone(), repo.name.to_lowercase()));
         st.repos.insert(id.clone(), repo.clone());

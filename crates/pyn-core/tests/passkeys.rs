@@ -551,6 +551,7 @@ async fn a_counter_that_does_not_advance_is_refused_reported_and_not_stored() {
     let notices = w.access.notices(&session("alice")).await.unwrap();
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].kind, "passkey_clone_suspected");
+    assert!(notices[0].detail.starts_with(char::is_uppercase));
     let log = w
         .audit
         .list(
