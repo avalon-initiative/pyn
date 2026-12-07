@@ -1708,7 +1708,13 @@ fn parse_object_id(
     pyn_core::ObjectId::from_hex(algorithm, text)
         .ok()
         .filter(|_| lowercase)
-        .ok_or_else(|| PynError::InvalidRequest(format!("{text:?} is not a SHA-256 hex id")))
+        .ok_or_else(|| {
+            let hash = match algorithm {
+                pyn_core::Algorithm::Sha1 => "SHA-1",
+                pyn_core::Algorithm::Sha256 => "SHA-256",
+            };
+            PynError::InvalidRequest(format!("{text:?} is not a {hash} hex id"))
+        })
 }
 
 #[utoipa::path(post, tag = "Data transfer", summary = "Find which objects the server lacks", path = "/v1/repos/{owner}/{name}/objects/missing", params(RepoAddress), request_body = api::MissingObjectsRequest, responses(

@@ -124,7 +124,9 @@ impl StoredKey {
             Some(hex) => (hex, StoredKind::Manifest),
             None => (name, StoredKind::Object),
         };
-        if hex.len() != 64 || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        if hex.len() != REPO_ALGORITHM.digest_len() * 2
+            || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
             return None;
         }
         let id = ObjectId::from_hex(REPO_ALGORITHM, hex).ok()?;

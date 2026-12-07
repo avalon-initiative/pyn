@@ -97,8 +97,10 @@ pub fn init_git(args: &InitGitArgs, cwd: &Path) -> Result<()> {
     };
     GitHome::check_branch_name(&branch)?;
     let algorithm = match args.object_format.as_deref() {
-        Some("sha256") => Algorithm::Sha256,
-        _ => Algorithm::Sha1,
+        Some(name) => {
+            Algorithm::from_name(name).with_context(|| format!("unknown object format {name}"))?
+        }
+        None => Algorithm::Sha1,
     };
     if args.bare && args.separate_git_dir.is_some() {
         bail!("options '--separate-git-dir' and '--bare' cannot be used together");
@@ -175,11 +177,7 @@ fn move_git_dir(args: &InitGitArgs, root: &Path, cwd: &Path, dir: &Path) -> Resu
         bail!("invalid gitfile format: {}", dest.display());
     }
     if let Some(format) = &args.object_format {
-        let current = if home.algorithm() == Algorithm::Sha256 {
-            "sha256"
-        } else {
-            "sha1"
-        };
+        let current = home.algorithm().name();
         if format != current {
             bail!("attempt to reinitialize repository with different hash");
         }

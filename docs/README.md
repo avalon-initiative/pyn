@@ -77,6 +77,7 @@ These pages stay in the repository and are not published on the documentation si
 
 - [Architecture: the crates, the trait seams, the two homes, a lock and a push end to end](architecture.md)
 - [Releasing: from `make release` to the published image and binaries](releasing.md)
+- [Adding a hash algorithm: where SHA-256 is assumed and the steps to add another](hash-algorithms.md)
 - [CI and the pinned git: how the oracle git version is built, cached and moved](ci.md)
 
 `make docs-check` checks every page's front matter, that `_nav.yml` lists every published page, that links stay inside

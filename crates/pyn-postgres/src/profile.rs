@@ -3,7 +3,8 @@
 use chrono::{DateTime, Utc};
 use pyn_core::{
     AccountKind, AccountRecord, Avatar, ImageKind, ObjectId, OrgProfile, OrgProfileFields,
-    OwnerProfile, Profile, ProfileFields, ProfileVisibility, PynError, Result, UserId,
+    OwnerProfile, Profile, ProfileFields, ProfileVisibility, PynError, REPO_ALGORITHM, Result,
+    UserId,
 };
 use sqlx::Row;
 use sqlx::postgres::{PgConnection, PgRow};
@@ -211,7 +212,7 @@ pub(crate) fn image_of(row: &PgRow, prefix: &str) -> Result<Option<Avatar>> {
     let kind: Option<String> = row.get(format!("{prefix}_type").as_str());
     let size: Option<i64> = row.get(format!("{prefix}_size").as_str());
     Ok(Some(Avatar {
-        content: ObjectId::parse(&content).map_err(|_| corrupt("hash"))?,
+        content: ObjectId::from_hex(REPO_ALGORITHM, &content).map_err(|_| corrupt("hash"))?,
         kind: kind
             .as_deref()
             .and_then(ImageKind::from_media_type)

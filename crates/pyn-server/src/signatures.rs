@@ -77,7 +77,7 @@ pub(crate) async fn annotate_revisions<'a>(
         .map(|r| r.commit.as_str())
         .collect::<BTreeSet<_>>()
         .into_iter()
-        .filter_map(|id| ObjectId::parse(id).ok())
+        .filter_map(|id| ObjectId::from_hex(repo.algorithm(), id).ok())
         .collect();
     if ids.is_empty() {
         return Ok(());
