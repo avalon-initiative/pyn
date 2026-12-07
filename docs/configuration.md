@@ -117,6 +117,7 @@ or `false` (default).
 | `PYN_BACKUP_S3_ALLOW_TLS12` | The backup bucket |
 | `PYN_OIDC_ALLOW_TLS12` | The OpenID Connect provider |
 | `PYN_WEBHOOKS_ALLOW_TLS12` | Webhook receivers, all of them |
+| `PYN_API_ALLOW_TLS12` | The web app container to an `https://` `PYN_API_URL`. Web releases after v0.4.2 only; earlier ones neither require TLS 1.3 nor check the certificate. With `PYN_API_CA_FILE` and `PYN_API_ALLOW_UNVERIFIED`: [web app only](deployment/compose.md#web-app-only-and-the-server-connection) |
 
 The release check (`PYN_UPDATE_CHECK`, api.github.com) and the certificate check of `PYN_PUBLIC_URL` have no override.
 The `pyn` command has none towards a PYN server; towards a git or Git LFS remote it follows git's own setting

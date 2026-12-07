@@ -229,7 +229,8 @@ A web app can be added later: run the web-only file elsewhere (next paragraph).
 
 **Web app only.** Fill in `PYN_WEB_VERSION` and `PYN_API_URL`, the address of the server this web app talks to (for example
 `https://pyn.example.com`). There is no database and no secret; `docker compose up --detach --wait` starts just the web
-app, on `127.0.0.1:8080` unless `PYN_WEB_PUBLISH` says otherwise. Signing in checks the origin the browser loaded the page
+app, on `127.0.0.1:8080` unless `PYN_WEB_PUBLISH` says otherwise. Use an `https://` address for a server on another machine
+([what the web app checks](deployment/compose.md#web-app-only-and-the-server-connection), which depends on its release). Signing in checks the origin the browser loaded the page
 from, so the server must be told this web app's address: set `PYN_ALLOWED_ORIGINS` on the remote server to it, with the
 scheme and port and no path (`http://localhost:8080` for a web app on your own computer; several are comma-separated), and
 restart that server. Without it sign-in fails with `403 origin_not_allowed`. See
