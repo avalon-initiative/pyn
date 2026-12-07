@@ -126,6 +126,43 @@ fn stored_branches(git: &GitHome, t: &Target) -> Result<BTreeSet<String>> {
     Ok(found)
 }
 
+/// A remote's branches and the one its `HEAD` names.
+type Offered = (BTreeMap<String, ObjectId>, Option<String>);
+
+/// The branches of `name` as the last fetch left them, without asking it.
+pub(super) fn fetched_branches(git: &GitHome, name: &str) -> Result<Offered> {
+    let t = target(git, name);
+    let refs = git.repo.refs();
+    let mut found = BTreeMap::new();
+    for branch in stored_branches(git, &t)? {
+        if let Some(dst) = map_ref(&t.specs, &format!("{HEADS}{branch}"))
+            && let Some(id) = refs.resolve(&dst)?
+        {
+            found.insert(branch, id);
+        }
+    }
+    let prefix = format!("refs/remotes/{name}/");
+    let head = match refs.read(&format!("{prefix}HEAD"))? {
+        Some(Ref::Symbolic(to)) => to.strip_prefix(&prefix).map(str::to_owned),
+        _ => None,
+    };
+    Ok((found, head))
+}
+
+/// The branches of `name` as it reports them now.
+pub(super) fn live_branches(git: &GitHome, name: &str) -> Result<Offered> {
+    let refs = query_refs(git, &target(git, name).url)?;
+    let branches = remote_ids(&refs)
+        .into_iter()
+        .filter_map(|(n, id)| Some((n.strip_prefix(HEADS)?.to_owned(), id)))
+        .collect();
+    let head = match head_branches(&refs).as_slice() {
+        [one] => Some(one.clone()),
+        _ => None,
+    };
+    Ok((branches, head))
+}
+
 /// The text for `branch.<b>.rebase`, or `None` when the branch merges.
 fn rebase_verb(value: Option<&str>) -> Option<&'static str> {
     match value?.to_ascii_lowercase().as_str() {

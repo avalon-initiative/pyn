@@ -64,27 +64,31 @@ and asks `Continue? [y/N]`; `-y` or `--yes` skips the question, and without a te
 ## Moving to a pyn server
 
 `pyn convert --home pyn --server <url> --repo <owner/name>` (decision #562, issue #572) moves a git home repository to a
-repository on a pyn server and keeps the history. It shows what it will do and asks `Continue? [y/N]`; `-y` or `--yes` skips
-the question, and without a terminal and without `--yes` it fails (`128`) with nothing changed. `--server` can come from
+repository on a pyn server and keeps the history. It asks for the [default branch](#the-default-branch-of-a-moved-repository),
+shows what it will do and asks `Continue? [y/N]`; `-y` or `--yes` skips only that last question, and without a terminal and
+without `--yes` it fails (`128`) with nothing changed. `--server` can come from
 `PYN_SERVER` or the user config; `--repo` is required (`129` without it).
 
 - **The repository on the server:** created first (with the server's default settings and no policy) when it does not exist and
   the server lets the caller create it; an existing repository must be empty, and one with history is refused, because the
   command never merges histories.
-- **Kept:** every local branch with its commits (author, committer, times, parents, message), trees and file contents, and the
+- **Kept:** every local branch (and the default branch, when only the remote has it) with its commits (author, committer, times, parents, message), trees and file contents, and the
   files on disk as they are. A SHA-256 git repository keeps every id. The server stores SHA-256, so a SHA-1 repository is
   rehashed: every commit, tree and file gets a new id, the parent links and trees follow, and all other bytes of a commit are
-  kept, but a signature on a commit no longer verifies (it signed the old bytes). Commit ids therefore change for SHA-1 sources
-  and the confirmation says so. The server records only messages that end with a newline, so a message without one (every
+  kept. Commit ids therefore change for SHA-1 sources and the confirmation says so. The server records only messages that end with a newline, so a message without one (every
   GitHub squash or web merge) gets a final newline appended, which changes that commit's id even in a SHA-256 repository; an
   empty message is refused.
-- **Branch names:** the server's [default branch](../branches.md#branches-and-the-default-branch) is `main` for a new
-  repository, or the one an existing empty repository has. The git branch of that name becomes it; a repository without
-  one has its checked-out branch pushed under that name (the message says so), and the other branches keep their names.
-  A detached `HEAD` is refused.
+- **Signed commits can show as unverified:** a known limitation
+  ([#1983](https://github.com/avalon-initiative/pyn/issues/1983)). The server verifies [SSH signatures](../commits.md#signed-commits)
+  only, over the exact bytes that were signed, so every signed commit of a SHA-1 repository (rehashed) shows as
+  unverified, and so do OpenPGP and X.509 signatures in a SHA-256 one, including those a git host adds to commits made on
+  its web pages, and a signed commit whose id changed. The command counts them before it asks to continue. Keep the
+  original `.git` then: it is the only copy that can still verify them.
+- **Branch names:** every branch keeps its name, except one you rename into the default branch. A detached `HEAD` is
+  refused.
 - **Policy:** after the history, the starter policy `.pyn/pyn.toml` (`default = "shared"`, plus the `--exclusive <glob>`
   paths) is committed to the default branch and written into the folder, which makes the matching existing files exclusive and read-only
-  until locked. A repository whose history already tracks `.pyn/pyn.toml` keeps it, and `--exclusive` is then a usage error. An
+  until locked. A default branch whose history already tracks `.pyn/pyn.toml` keeps it, and `--exclusive` is then a usage error. An
   untracked `.pyn/pyn.toml` in the folder is sent instead of the starter policy. The history is sent before the policy, so
   nothing in it needs a lock; a new repository starts under the server's initial policy (shared unless the operator's `PYN_CONFIG` says otherwise), so on a default server nothing in the history needs a lock; a server whose `PYN_CONFIG` makes a path of the history exclusive refuses the move for that reason.
 - **How:** everything the server would refuse is checked first, and a refusal lists the commits and changes nothing, on the server
@@ -99,10 +103,46 @@ the question, and without a terminal and without `--yes` it fails (`128`) with n
   stays on the server partly filled; delete it or convert into another name. If nothing reached a repository this run created
   (a refusal while uploading or pushing the first branch), it is deleted again.
 - **`.git` is kept**, untouched, and ignored by pyn (a line in `.pyn/local_only/ignore`). Remove or move it when it is no longer
-  needed; `pyn convert --home git` refuses while one exists.
+  needed (keep a copy if it holds signed commits); `pyn convert --home git` refuses while one exists.
 - **Not carried over:** tags (the server has none; they stay in `.git`), stashes, the index (staged changes), hooks, remotes and
   other git configuration. Files tracked through Git LFS arrive as their pointer files, with a warning. Files whose content on disk
   differs from the committed content (line-ending or filter conversions) show as modified in `pyn status`.
+
+### The default branch of a moved repository
+
+The command never picks the [default branch](../branches.md#branches-and-the-default-branch) by itself. Its policy applies
+to the whole repository and clones start on it, so a branch you happen to have checked out does not become it unasked.
+
+On a terminal it asks, listing the local branches and those of the remote (`origin`, else the checked-out branch's remote,
+else the only one):
+
+```text
+Which branch is the default of acme/game? Its policy applies to the repository, and clones start on it.
+   1) develop             only on origin, origin's HEAD
+   2) acv-12-testing-pyn  checked out, not on origin
+   3) main                only on origin
+   +) a new branch: 'acv-12-testing-pyn' renamed
+Number, name, part of a name to search, or + [develop]:
+```
+
+- Enter takes the branch in brackets: the remote's `HEAD`, else the default of the existing empty repository, else
+  `main`, if one of them is a branch. Otherwise nothing is preselected.
+- Part of a name narrows the list. A name that matches no branch offers to rename the checked-out branch to it.
+- `+` renames the checked-out branch to a new name (`main` is suggested while no branch has it), which becomes the
+  default; the old name is not created on the server. The branches in `.git` are not renamed.
+
+`--default-branch <branch>` answers without asking, and `--default-from <branch>` added to it renames that local branch to
+the new name. Without a terminal `--default-branch` is required, `--yes` or not. A name that is not a branch, or a new
+name that already is one, fails (`128`) with nothing changed.
+
+A default that only the remote has is moved as the last fetch left it, so run `pyn fetch` first for newer commits (and
+when the list says a branch is not fetched). Where a local branch and the remote's differ, the local one moves, and the
+confirmation says so. The remote is asked for its branches only when the command asks you; if it does not answer, the
+list is what the last fetch saw. Other branches that exist only on the remote are not moved.
+
+An existing empty repository whose default branch is another one has it changed before the history is sent, which needs
+the administrator role. A server too old to choose a default branch accepts only `main`; with any other choice the
+command stops and leaves no repository behind.
 
 ## Commands
 

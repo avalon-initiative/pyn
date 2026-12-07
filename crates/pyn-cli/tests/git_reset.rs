@@ -286,6 +286,8 @@ fn default_mode_and_flag_forms() {
             &["--soft", "--mixed", "HEAD~1"],
             &["--mixed", "--hard", "HEAD~1"],
             &["--hard", "--soft", "HEAD~1"],
+            &["--soft", "--soft", "HEAD~1"],
+            &["--hard", "--mixed", "--hard", "HEAD~1"],
             &["HEAD~1", "--hard"],
             &["--hard", "HEAD~9"],
             &["nonexistent"],

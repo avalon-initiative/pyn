@@ -35,6 +35,7 @@ mod commit;
 mod config_flags;
 mod conflict_style;
 mod convert;
+mod convert_default;
 mod count_objects;
 mod decorate;
 mod describe;
