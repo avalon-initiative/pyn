@@ -124,6 +124,56 @@ newdir smtptls docker-compose.yml "${good[@]}" PYN_SERVER_VERSION=v0.5.0 PYN_MAI
 run --no-server
 expect "SMTP plaintext: a loopback relay passes" ok_rc
 
+# Web only: plain http to another machine warns, and the https settings need a web release that reads them
+web=(PYN_WEB_VERSION=v0.5.0)
+for url in http://pyn.example.com:7878 HTTP://192.168.1.20:7878 'http://[2001:db8::1]:7878' http://127.example.com; do
+  reset
+  newdir webplain docker-compose.web.yml "${web[@]}" "PYN_API_URL=$url"
+  run
+  expect "web upstream: $url passes" ok_rc
+  expect "web upstream: $url warns" has "$out" "unencrypted"
+done
+for url in https://pyn.example.com http://localhost:7878 http://127.0.0.1:7878 'http://[::1]:7878'; do
+  newdir webquiet docker-compose.web.yml "${web[@]}" "PYN_API_URL=$url"
+  run --strict
+  expect "web upstream: $url is quiet" ok_rc
+  expect "web upstream: $url has no warning" lacks "$out" "warning:"
+done
+newdir webfull docker-compose.yml "${good[@]}" PYN_API_URL=http://pyn.example.com:7878
+run
+expect "web upstream: the full stack is not checked" lacks "$out" "unencrypted"
+
+newdir webca docker-compose.web.yml "${web[@]}" PYN_API_URL=https://pyn.example.com PYN_API_CA_FILE=./ca.pem
+run
+expect "web CA: a missing file is a problem" bad_rc
+expect "web CA: and is named" has "$out" "PYN_API_CA_FILE=./ca.pem is not a file"
+echo cert >"$d/ca.pem"; chmod 644 "$d/ca.pem"
+run --strict
+expect "web CA: a file next to the Compose file passes" ok_rc
+chmod 600 "$d/ca.pem"
+run
+expect "web CA: a private file passes" ok_rc
+expect "web CA: with the chmod" has "$out" "chmod 644"
+chmod 644 "$d/ca.pem"
+printf '%s\n' PYN_API_ALLOW_UNVERIFIED=ON PYN_API_ALLOW_TLS12=true >>"$d/.env"
+run
+expect "web opt-outs pass" ok_rc
+expect "web opt-outs: unverified warns" has "$out" "is not checked"
+for v in v0.3.3 v0.4.2; do
+  newdir webold docker-compose.web.yml "PYN_WEB_VERSION=$v" PYN_API_URL=https://pyn.example.com PYN_API_ALLOW_TLS12=true
+  run
+  expect "web $v: the settings pass" ok_rc
+  expect "web $v: but are reported as unread" has "$out" "never checks the server's certificate"
+done
+newdir webolder docker-compose.web.yml PYN_WEB_VERSION=v0.4.2 PYN_API_URL=https://pyn.example.com
+run --strict
+expect "web v0.4.2 without the settings is quiet" ok_rc
+newdir webstale docker-compose.web.yml "${web[@]}" PYN_API_URL=https://pyn.example.com PYN_API_CA_FILE=/nowhere/ca.pem
+sed -i.bak '/PYN_API_/d' "$d/docker-compose.yml"
+run
+expect "web: an older Compose file passes" ok_rc
+expect "web: and the refresh is named" has "$out" "does not pass PYN_API_CA_FILE"
+
 # A clean install and the version gate
 reset
 newdir clean docker-compose.yml "${good[@]}"
