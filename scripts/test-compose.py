@@ -182,18 +182,30 @@ check("the server publish and volumes are as before",
       server["ports"] == ["127.0.0.1:7878:7878"] and "pyn-objects:/data" in server["volumes"])
 check("the full file's volumes are the database, objects and caddy's", set(load(full, base)["volumes"]) == {"pyn-db", "pyn-db-ca", "pyn-db-ca-key", "pyn-objects", "caddy-data", "caddy-config"})
 
-# The bundled database: TLS 1.3, verified by the server, the same in every file that ships one
+# The bundled database: TLS 1.3 and verified by the server. deploy/docker-compose.yml is the source for the other files.
 shipped = {n: load(n, base) for n in (full, "docker-compose.server.yml", os.path.join("..", "docker-compose.yml"))}
 script = shipped[full]["services"]["db"]["entrypoint"][2]
+
+
+def database(doc):
+    return {k: v for k, v in doc["services"]["db"].items() if k not in ("image", "logging")}
+
+
+def database_url(doc):
+    return doc["services"]["server"]["environment"]["PYN_DATABASE_URL"]
+
+
 check("the database serves TLS 1.3 only", "-c ssl=on -c ssl_min_protocol_version=TLSv1.3" in script)
 check("the database certificate names the service", "DNS:db," in script)
 check("the database refuses unencrypted TCP, and a command can replace the rules",
-      "'hostnossl all all all reject'" in script and '"$1" -c hba_file=/etc/pyn-db-server/pg_hba.conf "${@:2}"' in script)
+      "'hostnossl all all all reject'" in script and '"$1" -c hba_file=/etc/pyn-db-server/pg_hba.conf "${@:2}"' in script
+      and shipped[full]["services"]["db"]["command"] == ["postgres"])
 for name, doc in shipped.items():
     db, srv = doc["services"]["db"], doc["services"]["server"]
-    check(f"{name}: the database start script is the shared one", db["entrypoint"][2] == script and db["command"] == ["postgres"])
+    check(f"{name}: the database service is the source's, image and logging aside", database(doc) == database(shipped[full]))
+    check(f"{name}: the server's database URL is the source's", database_url(doc) == database_url(shipped[full]))
     check(f"{name}: the server verifies the database certificate and name",
-          srv["environment"]["PYN_DATABASE_URL"].endswith("@db:5432/pyn?sslmode=verify-full&sslrootcert=/run/pyn-db-ca/ca.crt"))
+          database_url(doc).endswith("@db:5432/pyn?sslmode=verify-full&sslrootcert=/run/pyn-db-ca/ca.crt"))
     check(f"{name}: no plaintext or TLS 1.2 opt-out", not any(k.startswith("PYN_DATABASE_ALLOW") for k in srv["environment"]))
     check(f"{name}: the server sees only the CA certificate, read-only",
           "pyn-db-ca:/run/pyn-db-ca:ro" in srv["volumes"] and not any("pyn-db-ca-key" in v for v in srv["volumes"]))
