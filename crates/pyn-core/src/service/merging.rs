@@ -254,7 +254,7 @@ impl RepoService {
     async fn merge_ends(&self, request: &MergeRequest) -> Result<(Branch, ObjectId, String)> {
         let target = match &request.target {
             Some(name) => self.branch(name).await?,
-            None => self.branch(crate::branch::DEFAULT_BRANCH).await?,
+            None => self.default_branch().await?,
         };
         let (source, label) = self.resolve_ref(&request.source).await?;
         Ok((target, source, label))

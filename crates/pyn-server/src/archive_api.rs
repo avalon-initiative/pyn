@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use axum::Extension;
 use axum::body::{Body, Bytes};
-use axum::extract::{Query, State};
+use axum::extract::State;
 use axum::http::{HeaderName, HeaderValue, header};
 use axum::response::Response;
 use pyn_core::sync::Locked;
@@ -20,6 +20,7 @@ use zip::{CompressionMethod, ZipWriter};
 
 use crate::caller::RepoReader;
 use crate::client::Client;
+use crate::extract::Query;
 use crate::request_limits::WriteSlots;
 use crate::{ApiResult, AppState, RepoAddress, content_type};
 

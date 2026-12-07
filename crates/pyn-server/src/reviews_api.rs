@@ -1,6 +1,6 @@
 //! Pull request reviews: submit and dismiss reviews, line comment threads, review requests and the review rule.
 
-use axum::extract::{Path, State};
+use axum::extract::State;
 use pyn_core::pull::PullRequest;
 use pyn_core::repositories::OpenRepo;
 use pyn_core::review::{Review, ReviewRequest, ReviewRule, ReviewState, Side, ThreadComment};
@@ -9,6 +9,7 @@ use pyn_core::{PynError, RepoPath, UserId};
 use pyn_proto as api;
 
 use crate::caller::{RepoCaller, RepoReader};
+use crate::extract::Path;
 use crate::json::Json;
 use crate::pulls_api::{Idents, hex, idents, who};
 use crate::{ApiResult, AppState, RepoAddress};

@@ -1,7 +1,7 @@
 //! The tus 1.0 core protocol (creation, HEAD, PATCH, termination) serving the LFS `tus` transfer adapter, one upload
 //! per oid at `.../objects/{oid}/tus`. See docs/concepts/lfs.md.
 
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, LOCATION};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -10,6 +10,7 @@ use pyn_core::{PynError, TusError, TusStatus};
 use super::{LfsError, check_oid, repo_name, request_origin};
 use crate::caller::{LfsCaller, with_bearer};
 use crate::client::ViaProxy;
+use crate::extract::Path;
 use crate::{AppState, MAX_OBJECT_BYTES, upload};
 
 const TUS_VERSION: &str = "1.0.0";

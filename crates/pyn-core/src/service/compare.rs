@@ -62,7 +62,7 @@ impl RepoService {
     pub async fn compare(&self, base: Option<&str>, head: &str) -> Result<Comparison> {
         let (base_commit, base_name) = match base {
             Some(spec) => self.resolve_ref(spec).await?,
-            None => self.resolve_ref(crate::branch::DEFAULT_BRANCH).await?,
+            None => self.resolve_ref(&self.default_branch_name().await?).await?,
         };
         let (head_commit, head_name) = self.resolve_ref(head).await?;
         let merge_base = self

@@ -4402,6 +4402,27 @@ impl AccessStore for PgMetadataStore {
         Ok(done.rows_affected() > 0)
     }
 
+    async fn set_registration_mode(
+        &self,
+        mode: RegistrationMode,
+    ) -> Result<Option<Option<RegistrationMode>>> {
+        let row = sqlx::query(
+            "UPDATE server_settings s SET registration = $1
+             FROM (SELECT singleton, registration FROM server_settings FOR UPDATE) old
+             WHERE s.singleton = old.singleton RETURNING old.registration",
+        )
+        .bind(mode.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)?;
+        row.map(|row| {
+            row.get::<Option<String>, _>("registration")
+                .map(|m| RegistrationMode::from_str(&m))
+                .transpose()
+        })
+        .transpose()
+    }
+
     async fn set_server_two_factor(&self, policy: Option<TwoFactorPolicy>) -> Result<bool> {
         self.set_server_two_factor_row(policy).await
     }

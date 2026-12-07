@@ -504,6 +504,7 @@ async fn an_administrator_reset_removes_the_factors_audits_and_leaves_a_notice()
     let notices = w.access.notices(&session("alice")).await.unwrap();
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].kind, "two_factor_reset");
+    assert!(notices[0].detail.starts_with(char::is_uppercase));
     assert!(notices[0].detail.contains("root"));
     let log = w
         .audit

@@ -1015,6 +1015,10 @@ impl MetadataStore for BudgetGateStore {
         self.inner.list_branches(repo).await
     }
 
+    async fn default_branch(&self, repo: &RepoId) -> crate::Result<Option<crate::Branch>> {
+        self.inner.default_branch(repo).await
+    }
+
     async fn get_branch(&self, repo: &RepoId, name: &str) -> crate::Result<Option<crate::Branch>> {
         self.inner.get_branch(repo, name).await
     }
@@ -1499,11 +1503,12 @@ impl MetadataStore for BudgetGateStore {
     async fn create_repo_capped_with_events(
         &self,
         repo: RepoRecord,
+        default_branch: &str,
         max_repos: Option<u64>,
         events: &[crate::EventDraft],
     ) -> crate::Result<RepoRecord> {
         self.inner
-            .create_repo_capped_with_events(repo, max_repos, events)
+            .create_repo_capped_with_events(repo, default_branch, max_repos, events)
             .await
     }
 

@@ -176,6 +176,20 @@ impl AccessService {
         .await
     }
 
+    /// One step of checking the hashes and links of the signed-in account's security log.
+    pub async fn verify_my_audit(
+        &self,
+        actor: &Identity,
+        cursor: Option<&str>,
+        budget: usize,
+    ) -> Result<VerifyReport> {
+        actor.require_full_scope()?;
+        self.limit_verify(actor).await?;
+        let account = self.existing_account(&actor.user).await?;
+        self.verify_log(&AuditScope::Account(account.id), cursor, budget)
+            .await
+    }
+
     async fn views(&self, records: Vec<AccessSessionRecord>) -> Result<Vec<AccessSessionView>> {
         let mut views = Vec::with_capacity(records.len());
         for record in records {

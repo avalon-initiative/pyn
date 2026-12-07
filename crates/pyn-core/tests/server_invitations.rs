@@ -473,7 +473,7 @@ async fn a_welcome_message_follows_confirmation_and_never_blocks_it() {
     let sent = w.mail.sent();
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[1].to, "alice@example.org");
-    assert_eq!(sent[1].subject, "Welcome to pyn");
+    assert_eq!(sent[1].subject, "Welcome to PYN");
     assert!(
         sent[1]
             .body
@@ -486,7 +486,7 @@ async fn a_welcome_message_follows_confirmation_and_never_blocks_it() {
     #[async_trait]
     impl EmailSender for Failing {
         async fn send(&self, message: EmailMessage) -> pyn_core::Result<()> {
-            if message.subject == "Welcome to pyn" {
+            if message.subject == "Welcome to PYN" {
                 Err(PynError::EmailDeliveryFailed("down".into()))
             } else {
                 Ok(())
