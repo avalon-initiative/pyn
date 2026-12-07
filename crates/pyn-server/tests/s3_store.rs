@@ -10,17 +10,10 @@ use pyn_proto as api;
 use pyn_s3::testing::{ACCESS_KEY, BUCKET, SECRET_KEY, Server};
 use pyn_s3::{S3ObjectStore, S3Settings};
 use pyn_server::storage::{StorageReport, spawn_monitor};
+use pyn_testkit::server::bound_addr;
 
 const SETUP_TOKEN: &str = "test-setup-token";
 const PASSWORD: &str = "correct horse battery";
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
 
 fn s3_env(s3: &Server) -> Vec<(String, String)> {
     [
@@ -60,9 +53,9 @@ impl Drop for Running {
     }
 }
 
-fn spawn(addr: &str, env: &[(String, String)], dir: &std::path::Path) -> Child {
+fn spawn(env: &[(String, String)], dir: &std::path::Path) -> Child {
     Command::new(env!("CARGO_BIN_EXE_pyn-server"))
-        .env("PYN_ADDR", addr)
+        .env("PYN_ADDR", "127.0.0.1:0")
         .env("PYN_SETUP_TOKEN", SETUP_TOKEN)
         .env("PYN_REGISTRATION", "open")
         .env("PYN_DEV_AUTH", "true")
@@ -83,24 +76,14 @@ fn spawn(addr: &str, env: &[(String, String)], dir: &std::path::Path) -> Child {
 /// Starts the server and sets it up.
 async fn start(env: &[(String, String)]) -> Running {
     let dir = tempfile::tempdir().unwrap();
-    let addr = format!("127.0.0.1:{}", free_port());
-    let child = spawn(&addr, env, dir.path());
+    let mut child = spawn(env, dir.path());
+    let addr = bound_addr(&mut child, &dir.path().join("out.log")).expect("the server started");
     let server = Running {
         child,
         url: format!("http://{addr}"),
         dir,
     };
     let http = reqwest::Client::new();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while http
-        .get(format!("{}/healthz", server.url))
-        .send()
-        .await
-        .is_err()
-    {
-        assert!(Instant::now() < deadline, "the server did not start");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
     let setup = serde_json::json!({
         "token": SETUP_TOKEN, "username": "root", "password": PASSWORD, "registration": "open"
     });
@@ -128,8 +111,7 @@ async fn storage_of(s: &Running) -> api::StorageSettings {
 /// Runs the server to its first exit and returns (success, standard error).
 fn exits(env: &[(String, String)]) -> (bool, String) {
     let dir = tempfile::tempdir().unwrap();
-    let addr = format!("127.0.0.1:{}", free_port());
-    let mut child = spawn(&addr, env, dir.path());
+    let mut child = spawn(env, dir.path());
     let deadline = Instant::now() + Duration::from_secs(10);
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
@@ -274,7 +256,8 @@ fn the_start_up_probe_fails_clearly_on_a_wrong_secret_or_an_unreachable_endpoint
     let down = with(
         s3_env(&s3),
         "PYN_S3_ENDPOINT",
-        &format!("http://127.0.0.1:{}", free_port()),
+        // Nothing can listen on port 0, so this is refused every time.
+        "http://127.0.0.1:0",
     );
     let err = refused(&down);
     assert!(

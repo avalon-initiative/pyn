@@ -7,15 +7,9 @@ use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-const SETUP_TOKEN: &str = "test-setup-token";
+use pyn_testkit::server::bound_addr;
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
+const SETUP_TOKEN: &str = "test-setup-token";
 
 struct Running {
     child: Child,
@@ -70,9 +64,8 @@ impl Drop for Running {
 
 async fn start(env: &[(&str, &str)]) -> Running {
     let dir = tempfile::tempdir().unwrap();
-    let addr = format!("127.0.0.1:{}", free_port());
-    let child = Command::new(env!("CARGO_BIN_EXE_pyn-server"))
-        .env("PYN_ADDR", &addr)
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pyn-server"))
+        .env("PYN_ADDR", "127.0.0.1:0")
         .env("PYN_SETUP_TOKEN", SETUP_TOKEN)
         .env("PYN_DEV_AUTH", "true")
         .env("PYN_PUBLIC_URL", "http://localhost:5173")
@@ -89,13 +82,9 @@ async fn start(env: &[(&str, &str)]) -> Running {
         .stderr(File::create(dir.path().join("err.log")).unwrap())
         .spawn()
         .unwrap();
+    let addr = bound_addr(&mut child, &dir.path().join("out.log")).expect("the server started");
     let server = Running { child, addr, dir };
     let http = reqwest::Client::new();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while http.get(server.url("/healthz")).send().await.is_err() {
-        assert!(Instant::now() < deadline, "the server did not start");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
     let setup = serde_json::json!({
         "token": SETUP_TOKEN, "username": "root", "password": "correct horse battery", "registration": "open"
     });
@@ -285,7 +274,7 @@ async fn no_grace_cuts_a_running_request_at_once_and_an_idle_server_exits_zero()
 #[test]
 fn a_bad_grace_value_stops_the_server_at_start() {
     let out = Command::new(env!("CARGO_BIN_EXE_pyn-server"))
-        .env("PYN_ADDR", format!("127.0.0.1:{}", free_port()))
+        .env("PYN_ADDR", "127.0.0.1:0")
         .env("PYN_SHUTDOWN_GRACE_SECS", "soon")
         .output()
         .unwrap();
@@ -418,7 +407,7 @@ async fn an_idle_server_with_a_long_delay_and_a_second_signal_exits_zero_at_once
 fn a_bad_drain_delay_stops_the_server_at_start() {
     for bad in ["soon", "-1", "3601", ""] {
         let out = Command::new(env!("CARGO_BIN_EXE_pyn-server"))
-            .env("PYN_ADDR", format!("127.0.0.1:{}", free_port()))
+            .env("PYN_ADDR", "127.0.0.1:0")
             .env("PYN_SHUTDOWN_DRAIN_DELAY_SECS", bad)
             .output()
             .unwrap();
@@ -433,7 +422,7 @@ fn a_bad_drain_delay_stops_the_server_at_start() {
 #[test]
 fn an_unreadable_trusted_proxy_stops_the_server_at_start() {
     let out = Command::new(env!("CARGO_BIN_EXE_pyn-server"))
-        .env("PYN_ADDR", format!("127.0.0.1:{}", free_port()))
+        .env("PYN_ADDR", "127.0.0.1:0")
         .env("PYN_TRUSTED_PROXY_ADDRESSES", "10.0.0.0/33")
         .output()
         .unwrap();
