@@ -30,7 +30,7 @@ use crate::transport::Method;
 use crate::workspace::{FileState, Settings, Workspace, hash_of, resolve, set_read_only};
 use crate::{address, branch, credentials, http_transport, sync, userconfig};
 
-const TARGET: Algorithm = Algorithm::Sha256;
+const TARGET: Algorithm = crate::local_store::ALGORITHM;
 const POLICY_PATH: &str = ".pyn/pyn.toml";
 const MAX_COMMIT_CHANGES: usize = 10_000;
 const MAX_TREE_ENTRIES: usize = 100_000;

@@ -84,7 +84,8 @@ holds SHA-256 keys. Commands that only read a store write nothing. A record nami
 to v0.4.0 ignore the object, so they keep working on a store that has it. It records what is already used: no key or hash
 changes.
 
-Each repository also records its object format in the database (`sha256`, the only one). A fork keeps its source's, and a
+Each repository also records its object format in the database (`sha256`, the only one; what
+[adding another](../hash-algorithms.md) takes). A fork keeps its source's, and a
 value the server does not know is refused.
 
 ## Streaming

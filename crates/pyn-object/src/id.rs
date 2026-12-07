@@ -62,11 +62,14 @@ impl Kind {
     }
 }
 
+/// The widest digest an id can hold.
+const MAX_DIGEST_LEN: usize = 32;
+
 /// A digest tagged with the algorithm that produced it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ObjectId {
     algorithm: Algorithm,
-    bytes: [u8; 32],
+    bytes: [u8; MAX_DIGEST_LEN],
 }
 
 impl ObjectId {
@@ -79,7 +82,7 @@ impl ObjectId {
                 raw.len()
             )));
         }
-        let mut bytes = [0; 32];
+        let mut bytes = [0; MAX_DIGEST_LEN];
         bytes
             .get_mut(..raw.len())
             .ok_or_else(|| Error::InvalidId(format!("{} digest bytes", raw.len())))?
@@ -99,7 +102,7 @@ impl ObjectId {
     pub fn zero(algorithm: Algorithm) -> Self {
         Self {
             algorithm,
-            bytes: [0; 32],
+            bytes: [0; MAX_DIGEST_LEN],
         }
     }
 
@@ -135,7 +138,9 @@ impl ObjectId {
     }
 
     pub fn as_bytes(&self) -> &[u8] {
-        let (digest, _) = self.bytes.split_at(self.algorithm.digest_len().min(32));
+        let (digest, _) = self
+            .bytes
+            .split_at(self.algorithm.digest_len().min(MAX_DIGEST_LEN));
         digest
     }
 

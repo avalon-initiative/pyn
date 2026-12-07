@@ -378,7 +378,7 @@ impl Tag {
 pub fn signed_payload(algorithm: Algorithm, body: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     let wanted: &[u8] = match algorithm {
         Algorithm::Sha1 => b"gpgsig ",
-        _ => b"gpgsig-sha256 ",
+        Algorithm::Sha256 => b"gpgsig-sha256 ",
     };
     let (mut payload, mut signature) = (Vec::new(), Vec::new());
     let (mut in_signature, mut other, mut saw) = (false, false, false);
