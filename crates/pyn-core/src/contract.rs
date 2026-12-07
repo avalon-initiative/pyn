@@ -7676,6 +7676,33 @@ pub async fn the_access_mode_is_stored_with_setup_and_changes_after_it(store: Ac
     assert_eq!(mode().await, AccessMode::Private);
 }
 
+pub async fn a_change_of_registration_mode_returns_the_stored_one_it_replaced(store: Access) {
+    let set = |mode| store.set_registration_mode(mode);
+    assert_eq!(set(RegistrationMode::Open).await.unwrap(), None);
+    let settings = ServerSettings {
+        initialised_at: at(0),
+        server_name: None,
+        public_url: None,
+        registration: None,
+        access_mode: AccessMode::Private,
+        two_factor: None,
+    };
+    assert!(
+        store
+            .complete_setup(new_account("root", "root@example.org", 0), settings)
+            .await
+            .unwrap()
+    );
+    assert_eq!(set(RegistrationMode::Closed).await.unwrap(), Some(None));
+    assert_eq!(
+        set(RegistrationMode::InviteOnly).await.unwrap(),
+        Some(Some(RegistrationMode::Closed))
+    );
+    let stored = store.server_settings().await.unwrap().unwrap();
+    assert_eq!(stored.registration, Some(RegistrationMode::InviteOnly));
+    assert_eq!(stored.access_mode, AccessMode::Private);
+}
+
 pub async fn a_setup_that_fails_leaves_the_server_uninitialised(store: Access) {
     store.ensure_user(&user("root"), at(0)).await.unwrap();
     let settings = ServerSettings {
@@ -11483,6 +11510,7 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; setup_stores_the_administrators_id);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_setup_that_fails_leaves_the_server_uninitialised);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; the_access_mode_is_stored_with_setup_and_changes_after_it);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_change_of_registration_mode_returns_the_stored_one_it_replaced);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_verified_address_belongs_to_one_account);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; accounts_can_be_approved_disabled_enabled_and_listed);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; revoking_admin_always_leaves_another_active_administrator);

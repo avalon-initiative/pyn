@@ -309,6 +309,11 @@ fn table() -> Vec<Entry> {
             Reach::AdminOnly,
             admin_api::set_access_mode,
         ),
+        put(
+            "/v1/admin/registration",
+            Reach::AdminOnly,
+            admin_api::set_registration_mode,
+        ),
         get(
             "/v1/admin/repositories",
             Reach::AdminOnly,

@@ -2455,6 +2455,13 @@ pub struct ServerAccess {
     pub access_mode: String,
 }
 
+/// The registration mode an administrator sets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ServerRegistration {
+    #[schema(value_type = RegistrationMode)]
+    pub registration: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct SetupRequest {
     /// The one-time setup token printed by the server on first run (stderr) or from its `PYN_SETUP_TOKEN` setting.

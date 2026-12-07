@@ -1305,6 +1305,13 @@ pub trait AccessStore: Send + Sync {
     /// Stores the access mode. False while the server is uninitialised (no settings row).
     async fn set_access_mode(&self, mode: AccessMode) -> Result<bool>;
 
+    /// Stores the registration mode and returns the stored one it replaced. `None` while the server is
+    /// uninitialised (no settings row).
+    async fn set_registration_mode(
+        &self,
+        mode: RegistrationMode,
+    ) -> Result<Option<Option<RegistrationMode>>>;
+
     /// Stores the server-wide second-factor requirement (`None` lifts it). False while the server is uninitialised.
     async fn set_server_two_factor(&self, policy: Option<TwoFactorPolicy>) -> Result<bool>;
 
@@ -1504,8 +1511,12 @@ impl Default for AccessConfig {
 
 impl AccessConfig {
     /// What to tell the operator about an open server that lacks protection; empty for other modes.
-    pub fn open_registration_warnings(&self, email_delivers: bool) -> Vec<String> {
-        if self.registration != RegistrationMode::Open {
+    pub fn open_registration_warnings(
+        &self,
+        mode: RegistrationMode,
+        email_delivers: bool,
+    ) -> Vec<String> {
+        if mode != RegistrationMode::Open {
             return Vec::new();
         }
         let mut out = vec![
@@ -1809,7 +1820,7 @@ impl AccessService {
     /// Warnings for the operator about how this server is set up.
     pub fn startup_warnings(&self) -> Vec<String> {
         self.config
-            .open_registration_warnings(self.email.delivers())
+            .open_registration_warnings(self.registration_mode(), self.email.delivers())
     }
 
     pub fn with_config(mut self, config: AccessConfig) -> Self {
@@ -1855,6 +1866,7 @@ impl AccessService {
         self.setup
             .settings()
             .and_then(|s| s.registration)
+            .or_else(|| self.setup.unstored_registration())
             .unwrap_or(self.config.registration)
     }
 
