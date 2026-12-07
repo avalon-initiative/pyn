@@ -8,11 +8,12 @@ use std::path::{Path, PathBuf};
 use crate::transport::Method;
 use anyhow::{Context, Result, bail};
 use pyn_chunk::{MAX_CHUNK, SMALL_OBJECT, cut_point};
-use pyn_object::{Algorithm, ObjectHasher};
+use pyn_object::ObjectHasher;
 use pyn_proto as api;
 use sha2::{Digest, Sha256};
 
 use crate::client::{Api, ApiError, HttpError};
+use crate::local_store::ALGORITHM;
 use crate::workspace::hash_of;
 
 const HASHES_PER_REQUEST: usize = 5000;
@@ -180,7 +181,7 @@ fn assemble(api: &Api, chunks: Vec<String>, expected: &str, what: &str) -> Resul
 
 /// Cuts the content into chunks, reading it once, and returns them with its blob id.
 fn pieces_of(file: &mut impl Read, len: u64) -> Result<(Vec<Piece>, String)> {
-    let mut whole = ObjectHasher::blob(Algorithm::Sha256, len);
+    let mut whole = ObjectHasher::blob(ALGORITHM, len);
     let mut pieces = Vec::new();
     let mut buf: Vec<u8> = Vec::new();
     let mut offset = 0u64;
@@ -313,7 +314,7 @@ fn open_part(part: &Path, append: bool) -> std::io::Result<File> {
 
 fn hash_file(path: &Path) -> Result<String> {
     let mut file = File::open(path)?;
-    let mut hasher = ObjectHasher::blob(Algorithm::Sha256, file.metadata()?.len());
+    let mut hasher = ObjectHasher::blob(ALGORITHM, file.metadata()?.len());
     let mut buf = vec![0u8; 256 << 10];
     loop {
         let n = file.read(&mut buf)?;

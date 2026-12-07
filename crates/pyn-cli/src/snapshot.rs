@@ -67,7 +67,8 @@ impl CommitRef {
 }
 
 fn is_hash(s: &str) -> bool {
-    (4..=64).contains(&s.len()) && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    (4..=crate::local_store::ALGORITHM.digest_len() * 2).contains(&s.len())
+        && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// `HEAD` or a hash, then any of `~N`, `~`, `^` and `^N`.

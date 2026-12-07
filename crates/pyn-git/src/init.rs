@@ -29,16 +29,19 @@ pub fn init(git_dir: &Path, bare: bool, algorithm: Algorithm, branch: &str) -> R
     let head = git_dir.join("HEAD");
     std::fs::write(&head, format!("ref: refs/heads/{branch}\n")).map_err(io_at(&head))?;
     let mut config = ConfigFile::default();
-    let sha256 = algorithm == Algorithm::Sha256;
-    let version = if sha256 { "1" } else { "0" };
+    // Format 0 is SHA-1 only; any other hash is named under `extensions`.
+    let (version, extension) = match algorithm {
+        Algorithm::Sha1 => ("0", None),
+        Algorithm::Sha256 => ("1", Some(algorithm.name())),
+    };
     config.set("core", None, "repositoryformatversion", version)?;
     config.set("core", None, "filemode", &cfg!(unix).to_string())?;
     config.set("core", None, "bare", &bare.to_string())?;
     if !bare {
         config.set("core", None, "logallrefupdates", "true")?;
     }
-    if sha256 {
-        config.set("extensions", None, "objectformat", algorithm.name())?;
+    if let Some(name) = extension {
+        config.set("extensions", None, "objectformat", name)?;
     }
     config.write(&git_dir.join("config"))
 }

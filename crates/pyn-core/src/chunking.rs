@@ -9,12 +9,13 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use async_trait::async_trait;
-use pyn_object::{Algorithm, ObjectId};
+use pyn_object::ObjectId;
 use tokio::io::{AsyncRead, AsyncReadExt, ReadBuf};
 
 use crate::error::{PynError, Result};
 use crate::object::{
-    KeyHasher, Keying, ObjectRead, ObjectReader, ObjectStore, Stored, StoredKey, clamp_range,
+    KeyHasher, Keying, ObjectRead, ObjectReader, ObjectStore, REPO_ALGORITHM, Stored, StoredKey,
+    clamp_range,
 };
 use crate::object_space::{ObjectBackend, Space, SpacePage};
 
@@ -47,7 +48,7 @@ impl Manifest {
         let mut chunks = Vec::new();
         for line in lines {
             let (hash, len) = line.split_once(' ').ok_or_else(bad)?;
-            let id = ObjectId::from_hex(Algorithm::Sha256, hash).map_err(|_| bad())?;
+            let id = ObjectId::from_hex(REPO_ALGORITHM, hash).map_err(|_| bad())?;
             chunks.push((id, len.parse().map_err(|_| bad())?));
         }
         if chunks.iter().map(|(_, len)| len).sum::<u64>() != total {
