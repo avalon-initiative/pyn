@@ -649,11 +649,12 @@ fn synopsis(cmd: &Command, name: &str) -> String {
     line(&kept, true)
 }
 
-/// `opts` split into sets of alternatives in declaration order, each with whether it is required: first the
-/// single-choice `ArgGroup`s, then for each remaining option the later ones that all conflict with it and each other.
+/// `opts` split into sets of alternatives, each with whether it is required: the single-choice `ArgGroup`s, then
+/// the later options conflicting with each remaining one. Declaration order, the `control` actions first.
 fn alternatives(cmd: &Command, opts: &[&Arg]) -> Vec<(Vec<usize>, bool)> {
     let mut placed = vec![false; opts.len()];
     let mut sets = Vec::new();
+    let mut control = None;
     for group in cmd.get_groups() {
         let mut group = group.clone();
         if group.is_multiple() {
@@ -668,6 +669,9 @@ fn alternatives(cmd: &Command, opts: &[&Arg]) -> Vec<(Vec<usize>, bool)> {
             if members.len() > 1 && members.iter().all(|&j| !placed[j]) {
                 for &j in &members {
                     placed[j] = true;
+                }
+                if group.get_id() == "control" {
+                    control = Some(members.clone());
                 }
                 sets.push((members, group.is_required_set()));
             }
@@ -697,7 +701,7 @@ fn alternatives(cmd: &Command, opts: &[&Arg]) -> Vec<(Vec<usize>, bool)> {
         let required = set.len() == 1 && opts[i].is_required_set();
         sets.push((set, required));
     }
-    sets.sort_by_key(|(set, _)| set[0]);
+    sets.sort_by_key(|(set, _)| (control.as_ref() != Some(set), set[0]));
     sets
 }
 

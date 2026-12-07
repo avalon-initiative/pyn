@@ -112,7 +112,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`branch`](branch.md) | `pyn branch [-d] [-D] [-m] [-M] [-c] [-C] [-f] [-u <UPSTREAM>] [--unset-upstream] [-l] [OPTIONS] [NAMES]...` | List, create, rename or delete branches. |
 | [`switch`](switch.md) | `pyn switch [-c <CREATE>] [-C <FORCE_CREATE>] [--orphan <ORPHAN>] [-f] [-d] [OPTIONS] [START]` | Switch the workspace to another branch. |
 | [`checkout`](checkout.md) | `pyn checkout [-b <CREATE>] [-B <RESET>] [-f] [--detach] [OPTIONS] [ARGS]... [-- <PATHS>...]` | Switch branches, or restore files from the workspace's revisions or from another commit (`pyn lock` takes a lock). |
-| [`merge`](merge.md) | `pyn merge [-m <MESSAGE>... \| --abort \| --quit] [--no-message] [OPTIONS] [SOURCE] [MORE_SOURCES]...` | Merge a branch into the current branch. |
+| [`merge`](merge.md) | `pyn merge [--abort \| --continue \| --quit] [-m <MESSAGE>...] [OPTIONS] [SOURCE] [MORE_SOURCES]...` | Merge a branch into the current branch. |
 | [`pr`](pr.md) | `pyn pr <COMMAND>` | Propose, discuss and merge changes between branches as pull requests. |
 | [`pr create`](pr.md#pyn-pr-create) | `pyn pr create -t <TITLE> [-b <BODY> \| -F <BODY_FILE>] [--draft] [--base <BASE>] [--head <HEAD>]` | Propose merging a branch into another; the current branch into the default branch unless told otherwise. |
 | [`pr list`](pr.md#pyn-pr-list) | `pyn pr list [--state <STATE>] [--author <AUTHOR>] [--base <BASE>] [--head <HEAD>] [--limit <LIMIT>]` | List pull requests, newest first. |
@@ -183,10 +183,10 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`lfs push`](lfs.md#pyn-lfs-push) | `pyn lfs push [REMOTE] [REVS]...` | Offer the objects of every commit reachable from the revisions (default `HEAD`) and upload those the server lacks. |
 | [`lfs status`](lfs.md#pyn-lfs-status) | `pyn lfs status` | List the Git LFS paths staged for commit and those changed in the work tree but not staged. |
 | [`lfs prune`](lfs.md#pyn-lfs-prune) | `pyn lfs prune [-n] [-v] [--days <DAYS>]` | Delete local objects that no recent or unpushed commit, `HEAD` or the index needs. |
-| [`rebase`](rebase.md) | `pyn rebase [--onto <NEWBASE>] [OPTIONS] [UPSTREAM] [BRANCH]` | Reapply the current branch's commits on top of another base (a git repository only). |
+| [`rebase`](rebase.md) | `pyn rebase [--continue \| --edit-todo \| --abort \| --skip \| --quit] [OPTIONS] [UPSTREAM] [BRANCH]` | Reapply the current branch's commits on top of another base (a git repository only). |
 | [`migrate`](migrate.md) | `pyn migrate` | Convert a workspace made before local commits to one that keeps them (a pyn server only). |
-| [`cherry-pick`](cherry-pick.md) | `pyn cherry-pick [-n] [-x] [-s] [-m <PARENT>] [--no-edit] [--strategy <STRATEGY>] [OPTIONS] [COMMITS]...` | Apply the changes of existing commits as new commits on the current branch. |
-| [`revert`](revert.md) | `pyn revert [-n] [-s] [-m <PARENT>] [--no-edit] [--strategy <STRATEGY>] [-X <OPTION>...] [OPTIONS] [COMMITS]...` | Undo the changes of existing commits with new commits on the current branch. |
+| [`cherry-pick`](cherry-pick.md) | `pyn cherry-pick [--continue \| --abort \| --skip \| --quit] [-n] [-x] [-s] [-m <PARENT>] [OPTIONS] [COMMITS]...` | Apply the changes of existing commits as new commits on the current branch. |
+| [`revert`](revert.md) | `pyn revert [--continue \| --abort \| --skip \| --quit] [-n] [-s] [-m <PARENT>] [--no-edit] [OPTIONS] [COMMITS]...` | Undo the changes of existing commits with new commits on the current branch. |
 | [`reset`](reset.md) | `pyn reset [--soft] [--mixed] [--hard] [--keep] [--merge] [-q] [-p] [--yes] [OPTIONS] [REVS]... [-- <PATHS>...]` | Drop unpublished local commits, keeping their changes staged (--soft) or in the files (default), or discarding them (--hard, asks for confirmation). |
 | [`remote`](remote.md) | `pyn remote [-v] [COMMAND]` | List and edit remotes; a pyn server has one, `origin`, set by `pyn config`. |
 | [`remote add`](remote.md#pyn-remote-add) | `pyn remote add [-f] [--mirror[=<fetch\|push>]] [-t <branch>...] [-m <master>] <NAME> <URL>` | Define a remote with one URL and the default fetch refspec. |
