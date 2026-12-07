@@ -12,8 +12,10 @@ and a branch moves only by committing on it. Decisions #233 and #245 set the mod
 
 ## Branches and the default branch
 
-- A repository has one **default branch**, `main`, created with the repository. Its `.pyn/pyn.toml` is the repository's
-  policy. The default branch cannot be deleted or renamed.
+- A repository has one **default branch**, created with the repository: `main` unless the creation names another
+  (`default_branch` in `POST /v1/repos`, `pyn repo create --default-branch`). Its `.pyn/pyn.toml` is the repository's
+  policy, and a request that names no branch uses it. The default branch cannot be deleted or renamed, and it can be
+  [changed](#changing-the-default-branch).
 - Any other branch is created from a commit (a branch's head, or any commit by id) and starts there. A repository with no
   commits has nothing to branch from, so only the default branch exists until the first commit.
 - A branch moves only by a commit made on it: there is no reset. Deleting a branch removes the name; its commits,
@@ -25,6 +27,36 @@ and a branch moves only by committing on it. Decisions #233 and #245 set the mod
   ending in `.lock`, and not `@` or `HEAD`. A name cannot also be a folder of another name (`a` and `a/b` do not coexist).
 - Creating, renaming and deleting a branch need the `checkin` permission and are written to the repository's
   [audit log](access.md) as `branch_created`, `branch_renamed` and `branch_deleted`.
+
+## Changing the default branch
+
+An administrator of the repository (whoever may change its [settings](repositories.md)) makes another branch the default
+with `PATCH /v1/repos/{owner}/{name}` `{default_branch}` or `pyn repo edit owner/name --default-branch <branch>`. The
+change is written to the [audit log](access.md) as `repo_updated`, ending `default branch <old> -> <new>`.
+
+Changing the default branch never changes policy: it changes no path's mode, releases no lock, converts nothing and moves
+no branch. Policy changes only through a [commit to the file](pyn-toml.md#changing-policy). The server therefore refuses
+the change with `409 default_branch_policy_differs`, and changes nothing, unless both hold:
+
+- The new branch's head has the same `.pyn/pyn.toml` revision as the default branch's head, or neither has the file. A
+  copy of the same text made as another revision is not enough. To get there, merge the default branch into the new
+  one; if the new branch changed the file itself, merge it into the default branch too, which applies that change as
+  policy.
+- No other branch would read another [effective policy](#the-effective-policy-of-a-branch) afterwards. The error names the
+  branch; merge the default branch into it or delete it.
+
+The new branch must exist (`404 branch_not_found`). While the repository has no commit, any valid name is accepted and the
+empty default branch takes it.
+
+Only the name of the default branch moves. Commits that the old default has and the new one lacks stay on the old one,
+which becomes an ordinary branch (it can be deleted without `force` only once merged). Open pull requests keep their
+target. A write or merge being checked at the moment of the change is refused with `policy_changed`; send it again. So is
+the change itself when a branch is created or committed to while it is being checked.
+
+A workspace stays on the branch it was on. `pyn clone` records the repository's default branch.
+
+Releases before this setting existed treat `main` as the default branch whatever the repository says. Before rolling a
+server back to one, set every repository's default branch back to `main`.
 
 ## Commits on a branch
 
@@ -161,8 +193,9 @@ store on, plain `pyn tag` keeps its [local-only tags](workspace.md) apart from t
 ## Existing data
 
 Existing history is one mainline. A one-time, idempotent startup step (`migrate_branches`, after `migrate_history`)
-creates the default branch of every repository pointing at the newest commit and fills the pointer cache for commits
-migrated by an earlier version; `migrate_history` writes the pointers of the commits it creates itself. Repositories
+creates the default branch `main` of every repository that has none, pointing at the newest commit (a default branch
+that exists is left as it is, empty or not), and fills the pointer
+cache for commits migrated by an earlier version; `migrate_history` writes the pointers of the commits it creates itself. Repositories
 created afterwards get their default branch with the repository, and a repository written to before it is registered
 gets one on its first commit. The migration runs on the database the server is started against; tests run it in scratch
 schemas only.
@@ -227,7 +260,9 @@ candidate paths. Whenever the list is not the whole set, `truncated` is true. A 
 
 ## Command line
 
-A workspace is on one branch, recorded in `.pyn/local_only/state/branch` (the default branch when the file is absent).
+A workspace is on one branch, recorded in `.pyn/local_only/state/branch`. A clone records the repository's default
+branch; a workspace that records none and holds no files takes it the first time it reaches the server, and one that
+already holds files is on `main`.
 Everything the workspace does, listing, `update`, `diff`, `log`, `commit`, `restore`, `get`, `lock`, is scoped to that branch.
 `pyn status` starts with `On branch <name>`, and `pyn log` prints it on standard error.
 

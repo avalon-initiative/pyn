@@ -120,7 +120,8 @@ you are inside the workspace and take paths relative to your current directory.
   rM`, with a line under the counts. The mark lapses by itself once the copy is recorded at another revision (an update
   after the changes are undone, for example). `pyn commit <path> --base N` and `--file` are left to the server, which
   refuses a stale base. A path changed in a local commit is not part of this: see [Local commits](#local-commits).
-- **Branches.** A workspace is on one [branch](branches.md), `main` until `pyn switch` or `pyn checkout` changes it, and every
+- **Branches.** A workspace is on one [branch](branches.md), the repository's default branch at the time of the clone until
+  `pyn switch` or `pyn checkout` changes it, and every
   command works on that branch. `pyn status` starts with `On branch <name>`.
 - **`pyn status`** prints a table of what differs, one row per file, with the columns `MODE`, `REV`, `STAGED`, `STATE`,
   `LOCK` and `PATH`, then a one-line summary of counts (staged, modified, behind, new, untracked, locked by you, locked by

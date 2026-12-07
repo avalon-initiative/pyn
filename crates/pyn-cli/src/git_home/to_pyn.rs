@@ -536,15 +536,19 @@ fn policy_text(globs: &[String]) -> String {
     )
 }
 
-/// Branch names as the server will have them: the checked-out branch becomes the server's default `main` when the
-/// repository has no `main` of its own.
-fn name_branches(heads: &BTreeMap<String, ObjectId>, current: &str) -> BTreeMap<String, String> {
-    let rename = !heads.contains_key(branch::DEFAULT_BRANCH) && current != branch::DEFAULT_BRANCH;
+/// Branch names as the server will have them: the checked-out branch becomes the server's `default` branch when the
+/// repository has none of that name.
+fn name_branches(
+    heads: &BTreeMap<String, ObjectId>,
+    current: &str,
+    default: &str,
+) -> BTreeMap<String, String> {
+    let rename = !heads.contains_key(default) && current != default;
     heads
         .keys()
         .map(|name| {
             let server = if rename && name == current {
-                branch::DEFAULT_BRANCH
+                default
             } else {
                 name
             };
@@ -642,7 +646,6 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         .into_iter()
         .map(|(n, id)| (n.trim_start_matches("refs/heads/").to_string(), id))
         .collect();
-    let names = name_branches(&heads, &current);
     let tips: Vec<ObjectId> = heads.values().copied().collect();
     let (rw, order) = analyse(&git, &tips)?;
     let current_tip = heads
@@ -669,6 +672,12 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             "{repo} on {base} already has history; convert into a repository that is empty or does not exist yet. Nothing was changed"
         ));
     }
+    let default = existing
+        .iter()
+        .flatten()
+        .find(|b| b.default)
+        .map_or_else(|| branch::DEFAULT_BRANCH.to_string(), |b| b.name.clone());
+    let names = name_branches(&heads, &current, &default);
     let tags = git.repo.refs().list("refs/tags/")?.len();
     let renamed = names
         .iter()
@@ -714,6 +723,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             links: None,
             topics: None,
             allow_private_forks: None,
+            default_branch: Some(default.clone()),
         };
         let _: api::RepoInfo = api
             .send(api.request(Method::POST, "/v1/repos").json(&body))
@@ -739,17 +749,12 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             temps: Vec::new(),
         };
         let mut ordered: Vec<(&String, &String)> = names.iter().collect();
-        ordered.sort_by_key(|(_, server)| {
-            (
-                server.as_str() != branch::DEFAULT_BRANCH,
-                server.to_string(),
-            )
-        });
+        ordered.sort_by_key(|(_, server)| (**server != default, server.to_string()));
         for (local, server) in ordered {
             let tip = heads
                 .get(local)
                 .with_context(|| format!("branch '{local}' is not under refs/heads"))?;
-            let is_default = server == branch::DEFAULT_BRANCH;
+            let is_default = *server == default;
             let chain = pusher.ready_chain(tip, is_default)?;
             if chain.is_empty() {
                 let body = api::CreateBranchRequest {
@@ -870,9 +875,7 @@ fn finish(
             allow_plaintext: None,
         }
         .save(&ws.config_path())?;
-        if workspace_branch != branch::DEFAULT_BRANCH {
-            branch::set_current(&ws, workspace_branch)?;
-        }
+        branch::record(&ws, workspace_branch)?;
         if let Some(bytes) = policy {
             std::fs::create_dir_all(ws.dir.as_path())?;
             std::fs::write(ws.dir.join("pyn.toml"), bytes)?;
@@ -939,7 +942,7 @@ fn api_for_branch(backend: &PynServer, branch: &str) -> Result<Api> {
         token: api.token.clone(),
         user: api.user.clone(),
         repo: api.repo.clone(),
-        branch: (branch != branch::DEFAULT_BRANCH).then(|| branch.to_string()),
+        branch: Some(branch.to_string()),
         on_git: false,
         part_size: api.part_size,
     })
@@ -990,12 +993,15 @@ mod tests {
             .into_iter()
             .map(|(n, c)| (n.to_string(), id(c)))
             .collect();
-        let names = name_branches(&heads, "master");
+        let names = name_branches(&heads, "master", "main");
         assert_eq!(names["master"], "main");
         assert_eq!(names["topic"], "topic");
         let mut with_main = heads.clone();
         with_main.insert("main".into(), id('c'));
-        assert_eq!(name_branches(&with_main, "master")["master"], "master");
+        assert_eq!(
+            name_branches(&with_main, "master", "main")["master"],
+            "master"
+        );
     }
 
     #[test]

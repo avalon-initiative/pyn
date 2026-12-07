@@ -295,6 +295,7 @@ pub async fn a_default_branch_fork_copies_only_what_the_default_branch_reaches(s
     );
 
     let copy = ForkCopy::DefaultBranch {
+        name: "main".to_string(),
         head,
         lfs: vec![main_asset.clone()],
     };

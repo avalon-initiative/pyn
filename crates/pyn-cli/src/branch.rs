@@ -17,14 +17,14 @@ use crate::staging::Index;
 use crate::sync::{self, mode_name};
 use crate::workspace::{FileState, Workspace, set_read_only};
 
-/// The server's default branch, which a workspace is on until it switches.
+/// The default branch a repository starts with, and the one a workspace that records no branch is on.
 pub const DEFAULT_BRANCH: &str = "main";
 
 fn state_path(ws: &Workspace) -> PathBuf {
     ws.dir.join("local_only").join("state").join("branch")
 }
 
-/// The branch the workspace is on, if it has switched; `None` means the default branch.
+/// The branch the workspace records, if any.
 pub fn current(ws: Option<&Workspace>) -> Option<String> {
     let text = std::fs::read_to_string(state_path(ws?)).ok()?;
     Some(text.trim().to_string()).filter(|b| !b.is_empty())
@@ -43,12 +43,60 @@ pub fn server_branch(ws: Option<&Workspace>) -> Option<String> {
     }
 }
 
-/// The branch a request to the server is about: the workspace's, or the upstream of a local branch.
+/// Whether the workspace has taken files from a repository.
+fn holds_files(ws: &Workspace) -> bool {
+    ws.dir.join("local_only/state/files.toml").exists()
+}
+
+/// The branch a request to the server is about: the workspace's, or the upstream of a local branch. `None` leaves it
+/// to the server's default, for a workspace that holds nothing yet.
 pub fn api_branch(ws: Option<&Workspace>) -> Option<String> {
     match ws.and_then(LocalStore::open) {
         Some(store) => store.upstream(&name(ws)).ok().flatten(),
-        None => current(ws),
+        None => current(ws).or_else(|| ws.filter(|w| holds_files(w)).map(|_| name(ws))),
     }
+}
+
+/// The repository's default branch, which the listing has first.
+pub(crate) fn server_default(api: &Api) -> Result<String> {
+    let page: api::BranchPage = api
+        .send(
+            api.get(&api.repo_route("/branches")?)
+                .query(&[("limit", 1)]),
+        )?
+        .json()?;
+    page.branches
+        .into_iter()
+        .find(|b| b.default)
+        .map(|b| b.name)
+        .context("the server listed no default branch")
+}
+
+/// Puts a workspace that records no branch and holds nothing on the repository's default branch. A server that
+/// cannot be asked leaves it unrecorded.
+pub(crate) fn adopt_default(api: &mut Api, ws: &Workspace) {
+    if api.repo.is_none()
+        || current(Some(ws)).is_some()
+        || holds_files(ws)
+        || LocalStore::open(ws).is_some()
+    {
+        return;
+    }
+    if let Ok(default) = server_default(api)
+        && record(ws, &default).is_ok()
+    {
+        api.branch = Some(default);
+    }
+}
+
+/// Writes the workspace's branch, without remembering a previous one.
+pub(crate) fn record(ws: &Workspace, branch: &str) -> Result<()> {
+    let path = state_path(ws);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(&path, format!("{branch}\n"))
+        .with_context(|| format!("writing {}", path.display()))
 }
 
 fn previous_path(ws: &Workspace) -> PathBuf {
@@ -65,16 +113,13 @@ fn previous(ws: &Workspace) -> Option<String> {
 }
 
 pub(crate) fn set_current(ws: &Workspace, branch: &str) -> Result<()> {
-    let path = state_path(ws);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
     let here = name(Some(ws));
-    if here != branch && !is_detached(Some(ws)) {
+    let moved = here != branch && !is_detached(Some(ws));
+    record(ws, branch)?;
+    if moved {
         std::fs::write(previous_path(ws), format!("{here}\n"))?;
     }
-    std::fs::write(&path, format!("{branch}\n"))
-        .with_context(|| format!("writing {}", path.display()))
+    Ok(())
 }
 
 /// Refuses a command that reads or writes the server's branch when the workspace is on a local-only branch.
@@ -363,16 +408,10 @@ pub(crate) fn start_point(backend: &dyn Backend, api: &Api, spec: &str) -> Resul
     }
 }
 
-fn create(
-    backend: &dyn Backend,
-    api: &Api,
-    ws: Option<&Workspace>,
-    new: &str,
-    start: Option<&str>,
-) -> Result<api::Branch> {
-    let start = match (start, current(ws)) {
-        (Some(s), _) => Some(start_point(backend, api, s)?),
-        (None, here) => here,
+fn create(backend: &dyn Backend, api: &Api, new: &str, start: Option<&str>) -> Result<api::Branch> {
+    let start = match start {
+        Some(s) => Some(start_point(backend, api, s)?),
+        None => api.branch.clone(),
     };
     let body = api::CreateBranchRequest {
         name: new.to_string(),
@@ -439,18 +478,27 @@ pub fn branch_command(
         bail!("choose one of --delete, --move and --list");
     }
     if show_current {
-        println!("{}", name(ws));
+        match &api.branch {
+            Some(here) => println!("{here}"),
+            None => println!("{}", server_default(api)?),
+        }
         return Ok(());
     }
     if delete || force_delete {
         if names.is_empty() {
             bail!("name the branches to delete");
         }
-        return delete_branches(api, ws, &names, force_delete);
+        return delete_branches(api, &names, force_delete);
     }
     if rename {
         let (old, new) = match names.as_slice() {
-            [new] => (name(ws), new.clone()),
+            [new] => (
+                match &api.branch {
+                    Some(here) => here.clone(),
+                    None => server_default(api)?,
+                },
+                new.clone(),
+            ),
             [old, new] => (old.clone(), new.clone()),
             _ => bail!("`pyn branch -m` takes `[<old>] <new>`"),
         };
@@ -460,7 +508,7 @@ pub fn branch_command(
                 .json(&body),
         )?;
         if let Some(w) = ws
-            && name(ws) == old
+            && api.branch.as_ref() == Some(&old)
         {
             set_current(w, &new)?;
         }
@@ -469,8 +517,8 @@ pub fn branch_command(
     match names.as_slice() {
         [] => list_branches(backend, api, ws, verbose > 0, Scope::of(all, remotes)),
         _ if list => bail!("`pyn branch --list` takes no branch names"),
-        [new] => create(backend, api, ws, new, None).map(drop),
-        [new, start] => create(backend, api, ws, new, Some(start)).map(drop),
+        [new] => create(backend, api, new, None).map(drop),
+        [new, start] => create(backend, api, new, Some(start)).map(drop),
         _ => crate::usage_error("`pyn branch` takes `<name> [<start>]`"),
     }
 }
@@ -500,9 +548,13 @@ fn list_branches(
     verbose: bool,
     scope: Scope,
 ) -> Result<()> {
-    let here = name(ws);
     let mut all = branches(api)?;
     all.sort_by(|a, b| a.name.cmp(&b.name));
+    let here = api
+        .branch
+        .clone()
+        .or_else(|| all.iter().find(|b| b.default).map(|b| b.name.clone()))
+        .unwrap_or_default();
     let mut rows: Vec<(char, String, &api::Branch)> = Vec::new();
     if scope != Scope::Remote {
         rows.extend(all.iter().map(|b| {
@@ -619,10 +671,9 @@ fn local_tip(ws: &Workspace, branch: &str) -> Result<Option<(String, String)>> {
     )))
 }
 
-fn delete_branches(api: &Api, ws: Option<&Workspace>, names: &[String], force: bool) -> Result<()> {
-    let here = name(ws);
+fn delete_branches(api: &Api, names: &[String], force: bool) -> Result<()> {
     for n in names {
-        if ws.is_some() && *n == here {
+        if api.branch.as_ref() == Some(n) {
             bail!(
                 "cannot delete branch '{n}': this workspace is on it; switch to another branch first"
             );
@@ -699,7 +750,7 @@ pub fn switch_command(
     }
     match (args.create, args.start) {
         (Some(new), start) => {
-            let made = create(backend, api, Some(ws), &new, start.as_deref())?;
+            let made = create(backend, api, &new, start.as_deref())?;
             go(backend, api, ws, &made.name, args.force)
         }
         (None, Some(target)) => {
@@ -801,13 +852,7 @@ pub fn checkout_command(
             let start = before.first().map(String::as_str);
             return crate::local_switch::create_and_go(backend, ws, store, (&new, start), force);
         }
-        let made = create(
-            backend,
-            api,
-            Some(ws),
-            &new,
-            before.first().map(String::as_str),
-        )?;
+        let made = create(backend, api, &new, before.first().map(String::as_str))?;
         return go(backend, api, ws, &made.name, force);
     }
     let found = match (&store, before.as_slice()) {

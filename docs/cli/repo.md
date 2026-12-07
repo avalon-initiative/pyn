@@ -62,6 +62,7 @@ pyn repo create [OPTIONS] <NAME>
 - `--description <DESCRIPTION>`: One line describing the repository.
 - `--link <LINKS>`: A named http or https link shown with the description, as `NAME=URL`; repeat for a second.
 - `--topic <TOPICS>`: A topic; repeat for more.
+- `--default-branch <DEFAULT_BRANCH>`: The name of the default branch; `main` if omitted.
 
 ## pyn repo show
 
@@ -79,7 +80,7 @@ pyn repo show [OPTIONS] <NAME>
 
 ## pyn repo edit
 
-Change a repository's description, links or topics; an empty description clears it. Owner and admin only.
+Change a repository's description, links, topics or default branch; an empty description clears it. Owner and admin only.
 
 ### Usage
 
@@ -99,6 +100,7 @@ pyn repo edit [OPTIONS] <NAME>
 - `--topic <TOPICS>`: Replace the topics with these; repeat for more.
 - `--no-topics`: Remove every topic.
 - `--allow-private-forks <ALLOW_PRIVATE_FORKS>`: Whether people who can read the repository may fork it while it is private. Values: `true`, `false`.
+- `--default-branch <DEFAULT_BRANCH>`: Make this branch the default. It must hold the same `.pyn/pyn.toml` revision as the current default, so changing the default never changes the policy.
 
 ## pyn repo icon
 
