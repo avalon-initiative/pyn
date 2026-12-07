@@ -1,8 +1,9 @@
 //! Account profiles: the public page of a user, the signed-in user's own edits, and avatars.
 
+use crate::extract::{Path, Query};
 use crate::json::Json;
 use axum::body::Body;
-use axum::extract::{Path, Query, State};
+use axum::extract::State;
 use axum::http::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, ETAG, IF_NONE_MATCH};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};

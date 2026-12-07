@@ -1,7 +1,8 @@
 //! Second factors (#1104): enrolment, recovery codes and the fresh check behind sensitive actions.
 
+use crate::extract::Path;
 use crate::json::Json;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use pyn_core::{FactorRecord, Identity};
 use pyn_proto as api;

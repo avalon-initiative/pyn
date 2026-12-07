@@ -1,11 +1,12 @@
 //! Resource owners: groups of owners sharing one storage budget, managed by operators.
 
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use pyn_core::{AccountKind, UserId};
 use pyn_proto as api;
 
 use crate::caller::ServiceCaller;
+use crate::extract::Path;
 use crate::json::Json;
 use crate::limits_api::{kind_dto, usage_dto};
 use crate::{ApiResult, AppState};
