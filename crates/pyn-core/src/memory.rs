@@ -9,9 +9,10 @@ use pyn_object::ObjectId;
 
 use crate::access::{
     AccessMode, AccountKind, AccountRecord, AccountStatus, InvitationAccept, InvitationCreate,
-    InviteId, InviteRecord, NewAccount, OrgInvitation, OrgRole, Permission, Role, RoleDefinitions,
-    ServerInvitation, ServerSettings, ServiceCredentialRecord, SessionRecord, SignupStage,
-    SshKeyRecord, TeamRecord, TokenId, TokenRecord, VerificationRecord, last_use_is_stale,
+    InviteId, InviteRecord, NewAccount, OrgInvitation, OrgRole, Permission, RegistrationMode, Role,
+    RoleDefinitions, ServerInvitation, ServerSettings, ServiceCredentialRecord, SessionRecord,
+    SignupStage, SshKeyRecord, TeamRecord, TokenId, TokenRecord, VerificationRecord,
+    last_use_is_stale,
 };
 use crate::access_service::{
     AccessStore, AccountDisable, AdminRevoke, CredentialInsert, OrgDeleteMark, OrgMemberChange,
@@ -5113,6 +5114,14 @@ impl AccessStore for MemoryAccessStore {
     async fn set_access_mode(&self, mode: AccessMode) -> Result<bool> {
         let mut st = self.state.locked();
         Ok(st.settings.as_mut().map(|s| s.access_mode = mode).is_some())
+    }
+
+    async fn set_registration_mode(
+        &self,
+        mode: RegistrationMode,
+    ) -> Result<Option<Option<RegistrationMode>>> {
+        let mut st = self.state.locked();
+        Ok(st.settings.as_mut().map(|s| s.registration.replace(mode)))
     }
 
     async fn set_server_two_factor(&self, policy: Option<TwoFactorPolicy>) -> Result<bool> {

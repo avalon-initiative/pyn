@@ -311,6 +311,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`admin access-session`](admin.md#pyn-admin-access-session) | `pyn admin access-session <COMMAND>` | List and end administrator access sessions; they start in the web app only. |
 | [`admin access-session end`](admin.md#pyn-admin-access-session-end) | `pyn admin access-session end <ID>` | End a session now. |
 | [`admin access-session list`](admin.md#pyn-admin-access-session-list) | `pyn admin access-session list [--user <USER>] [--limit <LIMIT>]` | List sessions, newest first, with the routes each called. |
+| [`admin registration`](admin.md#pyn-admin-registration) | `pyn admin registration [MODE]` | Show who can create an account, or change it. |
 | [`admin grant`](admin.md#pyn-admin-grant) | `pyn admin grant <USER>` | Make an active account a server administrator. |
 | [`admin revoke`](admin.md#pyn-admin-revoke) | `pyn admin revoke <USER>` | Take the administrator flag away; the last active administrator cannot be revoked. |
 | [`admin service-credential`](admin.md#pyn-admin-service-credential) | `pyn admin service-credential <COMMAND>` | Create, list and revoke service credentials for automation. |

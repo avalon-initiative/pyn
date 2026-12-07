@@ -231,12 +231,19 @@ pub(crate) async fn revoke_token(
 
 #[utoipa::path(get, tag = "Sign-in", summary = "Get how new accounts can register", path = "/v1/registration", responses((status = 200, body = api::RegistrationInfo)))]
 pub(crate) async fn registration(State(s): State<AppState>) -> Json<api::RegistrationInfo> {
-    let open = s.access.registration_mode() == pyn_core::RegistrationMode::Open;
-    Json(api::RegistrationInfo {
-        registration: s.access.registration_mode().as_str().to_string(),
+    Json(registration_info(&s, s.access.registration_mode()))
+}
+
+pub(crate) fn registration_info(
+    s: &AppState,
+    mode: pyn_core::RegistrationMode,
+) -> api::RegistrationInfo {
+    let open = mode == pyn_core::RegistrationMode::Open;
+    api::RegistrationInfo {
+        registration: mode.as_str().to_string(),
         email_verification: open && s.access.requires_email_verification(),
         approval: open && s.access.requires_approval(),
-    })
+    }
 }
 
 fn registered(up: SignUp) -> api::Registered {
