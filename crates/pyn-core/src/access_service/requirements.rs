@@ -189,7 +189,7 @@ impl AccessService {
                 id: token::random_hex(6)?,
                 user: user.clone(),
                 kind: NOTICE_TWO_FACTOR_RESET.to_string(),
-                detail: format!("{} reset your second factors", actor.user),
+                detail: format!("Your second factors were reset by {}.", actor.user),
                 created_at: now,
             })
             .await?;

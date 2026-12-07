@@ -87,12 +87,79 @@ impl EmailSender for MemoryEmailSender {
     }
 }
 
-pub fn identity_linked_message(to: &str, user: &str, detail: &str) -> EmailMessage {
+/// The text of both the notice and the email about a newly linked identity.
+pub(crate) fn identity_linked_detail(issuer: &str) -> String {
+    format!(
+        "An identity at {issuer} was linked and can now sign in to this account. Unlink it if that was not you."
+    )
+}
+
+pub(crate) fn identity_linked_message(to: &str, user: &str, detail: &str) -> EmailMessage {
     EmailMessage {
         to: to.to_string(),
-        subject: "A sign-in identity was linked to your pyn account".into(),
-        body: format!("Hello {user},\n\n{detail}.\n"),
+        subject: "A sign-in identity was linked to your PYN account".into(),
+        body: format!("Hello {user},\n\n{detail}\n"),
     }
+}
+
+/// Sent instead of a confirmation link when the address already belongs to an account.
+pub(crate) fn address_taken_message(to: &str) -> EmailMessage {
+    EmailMessage {
+        to: to.to_string(),
+        subject: "Someone tried to sign up with your address".into(),
+        body: "A sign-up was started with this email address, but it already belongs to an account on this server. \
+               If that was you, sign in instead. Otherwise, ignore this message.\n"
+            .into(),
+    }
+}
+
+/// The link that finishes an open sign-up.
+pub(crate) fn sign_up_confirmation_message(
+    to: &str,
+    user: &str,
+    link: &str,
+    expires_hours: i64,
+) -> EmailMessage {
+    EmailMessage {
+        to: to.to_string(),
+        subject: "Confirm your email address".into(),
+        body: format!(
+            "Finish creating the account {user} by opening this link:\n\n{link}\n\n\
+             The link works once and expires in {}. If you did not sign up, ignore this message.\n",
+            counted(expires_hours, "hour")
+        ),
+    }
+}
+
+/// The link that confirms an address added to an existing account.
+pub(crate) fn address_confirmation_message(
+    to: &str,
+    user: &str,
+    link: &str,
+    expires_hours: i64,
+) -> EmailMessage {
+    EmailMessage {
+        to: to.to_string(),
+        subject: "Confirm your email address".into(),
+        body: format!(
+            "Confirm this address for the account {user} by opening this link:\n\n{link}\n\n\
+             The link works once and expires in {}. If you did not ask for it, ignore this message.\n",
+            counted(expires_hours, "hour")
+        ),
+    }
+}
+
+pub(crate) fn test_message(to: &str) -> EmailMessage {
+    EmailMessage {
+        to: to.to_string(),
+        subject: "PYN test email".into(),
+        body: "This message confirms that the PYN server can send email.\n".into(),
+    }
+}
+
+fn counted(n: i64, unit: &str) -> String {
+    let plural = if n == 1 { "" } else { "s" };
+    format!("{n} {unit}{plural}")
 }
 
 /// The message sent when an account is created or its address confirmed. Plain text, no links that track.
@@ -105,9 +172,9 @@ pub fn welcome_message(
 ) -> EmailMessage {
     let url = public_url.trim_end_matches('/');
     let opening = if confirmed {
-        "your email address is confirmed."
+        "Your email address is confirmed."
     } else {
-        "your account is created."
+        "Your account is created."
     };
     let next = if pending_approval {
         "An administrator has to approve the account before you can sign in; you do not need to do anything until then."
@@ -116,10 +183,10 @@ pub fn welcome_message(
     };
     EmailMessage {
         to: to.to_string(),
-        subject: "Welcome to pyn".into(),
+        subject: "Welcome to PYN".into(),
         body: format!(
             "Hello {user},\n\n\
-             {opening} pyn keeps your files' history and locks the ones that cannot be merged, \
+             {opening} PYN keeps your files' history and locks the ones that cannot be merged, \
              so two people never overwrite each other's work.\n\n\
              {next}\n\n\
              Security settings, including two-factor authentication and passkeys, are at {url}/_/settings/security. \
@@ -138,13 +205,89 @@ pub fn invitation_message(
     let url = public_url.trim_end_matches('/');
     EmailMessage {
         to: to.to_string(),
-        subject: "You are invited to pyn".into(),
+        subject: "You are invited to PYN".into(),
         body: format!(
             "An administrator of {url} invited you to create an account.\n\n\
              Invitation code: {code}\n\n\
              Open {url} and enter the code when you sign up, or run:\n\n\
              pyn register <name> --invite {code} --server {url}\n\n\
-             The code works once and expires in {expires_days} days. If you did not expect this, ignore this message.\n"
+             The code works once and expires in {}. If you did not expect this, ignore this message.\n",
+            counted(expires_days, "day")
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const URL: &str = "https://pyn.example";
+
+    fn every_message() -> Vec<EmailMessage> {
+        let to = "alice@example.org";
+        let link = format!("{URL}/verify-email?token=abc");
+        let mut all = vec![
+            identity_linked_message(to, "alice", &identity_linked_detail("https://id.example")),
+            address_taken_message(to),
+            sign_up_confirmation_message(to, "alice", &link, 24),
+            address_confirmation_message(to, "alice", &link, 24),
+            test_message(to),
+            invitation_message(to, "code", URL, 7),
+        ];
+        for confirmed in [false, true] {
+            for pending in [false, true] {
+                all.push(welcome_message(to, "alice", URL, confirmed, pending));
+            }
+        }
+        all
+    }
+
+    fn capitalised(text: &str) -> bool {
+        text.chars().next().is_some_and(char::is_uppercase)
+    }
+
+    #[test]
+    fn every_subject_and_sentence_starts_with_a_capital() {
+        for message in every_message() {
+            assert!(capitalised(&message.subject), "{}", message.subject);
+            assert!(message.body.ends_with('\n'), "{}", message.body);
+            // A paragraph that is a link or a command is not a sentence.
+            let prose = message
+                .body
+                .trim_end()
+                .split("\n\n")
+                .filter(|p| !p.starts_with(URL) && !p.starts_with("pyn register "));
+            for paragraph in prose {
+                for sentence in paragraph.split(". ") {
+                    assert!(capitalised(sentence), "{}: {sentence:?}", message.subject);
+                }
+                assert!(
+                    paragraph.ends_with(['.', ':', ','])
+                        || paragraph.starts_with("Invitation code: "),
+                    "{}: {paragraph:?}",
+                    message.subject
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_single_day_or_hour_is_not_plural() {
+        let to = "alice@example.org";
+        assert!(
+            invitation_message(to, "code", URL, 1)
+                .body
+                .contains("in 1 day.")
+        );
+        assert!(
+            invitation_message(to, "code", URL, 2)
+                .body
+                .contains("in 2 days.")
+        );
+        assert!(
+            address_confirmation_message(to, "alice", URL, 1)
+                .body
+                .contains("in 1 hour.")
+        );
     }
 }
