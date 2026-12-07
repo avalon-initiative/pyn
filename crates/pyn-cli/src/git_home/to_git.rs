@@ -38,12 +38,19 @@ pub struct ConvertArgs {
     /// repository to the server named by `--server` and `--repo`.
     #[arg(long, value_enum)]
     pub home: Option<Home>,
-    /// Do not ask before `--home git` or `--home pyn` converts.
+    /// Do not ask for confirmation before `--home git` or `--home pyn` converts.
     #[arg(short = 'y', long)]
     pub yes: bool,
     /// With `--home pyn`: make paths matching this glob exclusive in the starter policy (repeatable).
     #[arg(long, value_name = "GLOB", requires = "home")]
     pub exclusive: Vec<String>,
+    /// With `--home pyn`: the repository's default branch, a local one or one fetched from the remote. Asked for on a
+    /// terminal when omitted, and required without one.
+    #[arg(long, value_name = "BRANCH", requires = "home")]
+    pub default_branch: Option<String>,
+    /// With `--default-branch`: rename this local branch to it, making a default branch that does not exist yet.
+    #[arg(long, value_name = "BRANCH", requires = "default_branch")]
+    pub default_from: Option<String>,
 }
 
 /// Removes the temporary directory unless the conversion finished.
@@ -352,6 +359,9 @@ fn write_index(git: &GitHome, head: &ObjectId) -> Result<usize> {
 }
 
 pub fn to_git(backend: &dyn Backend, ws: &Workspace, args: &ConvertArgs) -> Result<()> {
+    if args.default_branch.is_some() {
+        crate::usage_error("`--default-branch` applies to `--home pyn`");
+    }
     let git_dir = ws.root.join(".git");
     if git_dir.exists() {
         fatal(&format!(

@@ -17,6 +17,7 @@ use pyn_proto as api;
 
 use super::GitHome;
 use super::convert::warn_lfs_in_commit;
+use super::convert_default::{Candidates, Choice, Upstream};
 use super::to_git::{ConvertArgs, fatal};
 use crate::backend::Backend;
 use crate::client::{Api, ApiError};
@@ -479,13 +480,16 @@ fn explain(err: anyhow::Error, branch: &str) -> anyhow::Error {
     err.context(format!("pushing '{branch}' failed{hint}"))
 }
 
-/// Deletes the repository this run created when nothing reached it, so a refused move leaves nothing behind.
-fn discard_if_empty(api: &Api, owner: &str, name: &str) {
-    let empty = server_branches(api)
+fn is_empty(api: &Api) -> bool {
+    server_branches(api)
         .ok()
         .flatten()
-        .is_some_and(|b| b.iter().all(|b| b.commit.is_none()));
-    if empty {
+        .is_some_and(|b| b.iter().all(|b| b.commit.is_none()))
+}
+
+/// Deletes the repository this run created when nothing reached it, so a refused move leaves nothing behind.
+fn discard_if_empty(api: &Api, owner: &str, name: &str) {
+    if is_empty(api) {
         let _ = api.send(api.request(Method::DELETE, &format!("/v1/repos/{owner}/{name}")));
     }
 }
@@ -536,25 +540,96 @@ fn policy_text(globs: &[String]) -> String {
     )
 }
 
-/// Branch names as the server will have them: the checked-out branch becomes the server's `default` branch when the
-/// repository has none of that name.
-fn name_branches(
-    heads: &BTreeMap<String, ObjectId>,
-    current: &str,
-    default: &str,
-) -> BTreeMap<String, String> {
-    let rename = !heads.contains_key(default) && current != default;
+/// Branch names as the server will have them: only a branch renamed into the default changes its name.
+fn name_branches(heads: &BTreeMap<String, ObjectId>, choice: &Choice) -> BTreeMap<String, String> {
     heads
         .keys()
         .map(|name| {
-            let server = if rename && name == current {
-                default
+            let server = if choice.from.as_ref() == Some(name) {
+                &choice.name
             } else {
                 name
             };
-            (name.clone(), server.to_string())
+            (name.clone(), server.clone())
         })
         .collect()
+}
+
+/// The default branch from the flags, or asked on a terminal; without either the command stops here.
+fn choose_default(args: &ConvertArgs, candidates: &Candidates) -> Result<Choice> {
+    if let Some(name) = &args.default_branch {
+        return Ok(candidates
+            .resolve(name, args.default_from.as_deref())
+            .unwrap_or_else(|why| fatal(&format!("{why}. Nothing was changed"))));
+    }
+    if !std::io::stdin().is_terminal() {
+        fatal(
+            "`pyn convert --home pyn` does not choose the default branch itself and there is no terminal to ask on; \
+             pass --default-branch <branch>, adding --default-from <branch> to rename one to a new name. Nothing was changed",
+        );
+    }
+    match candidates.ask(&mut std::io::stdin().lock(), &mut std::io::stderr())? {
+        Some(choice) => Ok(choice),
+        None => {
+            eprintln!("\naborted; nothing was changed");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// What the confirmation says about where the default branch comes from, and how it stands against the remote.
+fn describe_default(
+    choice: &Choice,
+    heads: &BTreeMap<String, ObjectId>,
+    upstream: Option<&Upstream>,
+) -> String {
+    let name = &choice.name;
+    if let Some(from) = &choice.from {
+        return format!("The default branch is '{name}': your branch '{from}', renamed.");
+    }
+    let mut text = format!("The default branch is '{name}'.");
+    let Some(u) = upstream else {
+        return text;
+    };
+    let remote = &u.name;
+    match (heads.get(name), u.fetched.get(name), u.at(name)) {
+        (Some(here), _, Some(there)) if *here != there => text.push_str(&format!(
+            " Your local '{name}' differs from {remote}'s, and the local one is what moves."
+        )),
+        (None, Some(fetched), there) => {
+            text.push_str(&format!(" It is taken from {remote} as last fetched."));
+            if there.is_some_and(|t| t != *fetched) {
+                text.push_str(&format!(
+                    " {remote} has moved it since: run `pyn fetch {remote}` first to move the newer commits."
+                ));
+            }
+        }
+        _ => {}
+    }
+    text
+}
+
+/// Sends a default branch choice to a repository that exists; a server too old for the setting ignores it.
+fn set_default(api: &Api, owner: &str, name: &str, branch: &str) -> Result<()> {
+    let body = api::UpdateRepoRequest {
+        default_branch: Some(branch.to_string()),
+        ..Default::default()
+    };
+    let info: api::RepoInfo = api
+        .send(
+            api.request(Method::PATCH, &format!("/v1/repos/{owner}/{name}"))
+                .json(&body),
+        )?
+        .json()?;
+    honoured(&info, branch)
+}
+
+/// A server that predates the setting reports no default branch, and has `main`.
+fn honoured(info: &api::RepoInfo, wanted: &str) -> Result<()> {
+    if info.default_branch.is_empty() && wanted == branch::DEFAULT_BRANCH {
+        return Ok(());
+    }
+    crate::require_default_branch(info, Some(wanted))
 }
 
 fn refuse_unfit(git: &GitHome, root: &Path) -> Result<()> {
@@ -639,29 +714,16 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             fatal("HEAD is detached; switch to a branch first. Nothing was changed")
         }
     };
-    let heads: BTreeMap<String, ObjectId> = git
+    let mut heads: BTreeMap<String, ObjectId> = git
         .repo
         .refs()
         .list("refs/heads/")?
         .into_iter()
         .map(|(n, id)| (n.trim_start_matches("refs/heads/").to_string(), id))
         .collect();
-    let tips: Vec<ObjectId> = heads.values().copied().collect();
-    let (rw, order) = analyse(&git, &tips)?;
-    let current_tip = heads
+    let current_tip = *heads
         .get(&current)
         .with_context(|| format!("branch '{current}' is not under refs/heads"))?;
-    let tip_tree = read_commit(&git, current_tip)?.1.tree;
-    let tracked = git.repo.flatten(Some(&tip_tree), &Pathspec::default())?;
-    warn_lfs_in_commit(&git, current_tip)?;
-
-    let local_policy = std::fs::read(root.join(POLICY_PATH)).ok();
-    let tracked_policy = tracked.contains_key(POLICY_PATH.as_bytes());
-    if !args.exclusive.is_empty() && (tracked_policy || local_policy.is_some()) {
-        crate::usage_error(
-            "`--exclusive` writes the starter policy, and this repository already has a .pyn/pyn.toml",
-        );
-    }
 
     let existing = server_branches(&api)?;
     if existing
@@ -672,18 +734,56 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             "{repo} on {base} already has history; convert into a repository that is empty or does not exist yet. Nothing was changed"
         ));
     }
-    let default = existing
+    let repo_default = existing
         .iter()
         .flatten()
         .find(|b| b.default)
-        .map_or_else(|| branch::DEFAULT_BRANCH.to_string(), |b| b.name.clone());
-    let names = name_branches(&heads, &current, &default);
-    let tags = git.repo.refs().list("refs/tags/")?.len();
-    let renamed = names
+        .map(|b| b.name.clone());
+    let ask = args.default_branch.is_none() && std::io::stdin().is_terminal();
+    let upstream = Upstream::read(&git, &current, ask, &mut std::io::stderr())?;
+    let choice = choose_default(
+        args,
+        &Candidates {
+            heads: &heads,
+            current: &current,
+            upstream: upstream.as_ref(),
+            repo: &repo,
+            repo_default: repo_default.as_deref(),
+        },
+    )?;
+    let default = choice.name.clone();
+    let about_default = describe_default(&choice, &heads, upstream.as_ref());
+    if choice.from.is_none()
+        && !heads.contains_key(&default)
+        && let Some(id) = upstream.as_ref().and_then(|u| u.fetched.get(&default))
+    {
+        heads.insert(default.clone(), *id);
+    }
+    let names = name_branches(&heads, &choice);
+    let tips: Vec<ObjectId> = heads.values().copied().collect();
+    let (rw, order) = analyse(&git, &tips)?;
+    let tip_tree = read_commit(&git, &current_tip)?.1.tree;
+    let tracked = git.repo.flatten(Some(&tip_tree), &Pathspec::default())?;
+    warn_lfs_in_commit(&git, &current_tip)?;
+
+    // the policy is the default branch's, whichever branch is checked out
+    let default_tip = names
         .iter()
-        .find(|(from, to)| from != to)
-        .map(|(from, to)| format!(" ('{from}' becomes the server's default branch '{to}')"))
-        .unwrap_or_default();
+        .find(|(_, server)| **server == default)
+        .and_then(|(local, _)| heads.get(local))
+        .with_context(|| format!("branch '{default}' has no commit to move"))?;
+    let default_tree = read_commit(&git, default_tip)?.1.tree;
+    let tracked_policy = git
+        .repo
+        .flatten(Some(&default_tree), &Pathspec::default())?
+        .contains_key(POLICY_PATH.as_bytes());
+    let local_policy = std::fs::read(root.join(POLICY_PATH)).ok();
+    if !args.exclusive.is_empty() && (tracked_policy || local_policy.is_some()) {
+        crate::usage_error(
+            "`--exclusive` writes the starter policy, and this repository already has a .pyn/pyn.toml",
+        );
+    }
+    let tags = git.repo.refs().list("refs/tags/")?.len();
     let ids = if rw.from == TARGET {
         "Object ids stay as they are (SHA-256)".to_string()
     } else {
@@ -694,7 +794,8 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     confirm(
         &format!(
             "This moves the git repository at {} to {repo} on {base}{}.\n\
-             It pushes {} branches{renamed} with {} commits. {ids}.\n\
+             It pushes {} branches with {} commits. {about_default}\n\
+             {ids}.\n\
              The folder keeps its `.git`, unchanged and unused: remove or move it when you no longer need it.\n\
              What is not carried over: tags ({tags} here; the server has none), stashes, the index (staged changes), \
              hooks, remotes and any other git configuration. Files on disk are left as they are.",
@@ -725,10 +826,22 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             allow_private_forks: None,
             default_branch: Some(default.clone()),
         };
-        let _: api::RepoInfo = api
+        let made: api::RepoInfo = api
             .send(api.request(Method::POST, "/v1/repos").json(&body))
             .map_err(|e| crate::explain_create_refusal(e, owner))?
             .json()?;
+        if let Err(e) = honoured(&made, &default) {
+            discard_if_empty(&api, owner, name);
+            return Err(e.context("nothing was converted"));
+        }
+    }
+    let change = existing.is_some() && repo_default.as_ref() != Some(&default);
+    let previous = repo_default.filter(|_| change);
+    if change && let Err(e) = set_default(&api, owner, name, &default) {
+        if let Some(previous) = &previous {
+            let _ = set_default(&api, owner, name, previous);
+        }
+        return Err(e.context("nothing was converted"));
     }
 
     let backend = PynServer::new(api_for(&base, &token, &user, &repo, None)?);
@@ -803,6 +916,10 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         Err(e) => {
             if existing.is_none() {
                 discard_if_empty(api, owner, name);
+            } else if let Some(previous) = &previous
+                && is_empty(api)
+            {
+                let _ = set_default(api, owner, name, previous);
             }
             return Err(e);
         }
@@ -988,20 +1105,35 @@ mod tests {
     }
 
     #[test]
-    fn the_checked_out_branch_becomes_main_only_without_a_main() {
+    fn only_a_branch_renamed_into_the_default_changes_its_name() {
         let heads: BTreeMap<String, ObjectId> = [("master", 'a'), ("topic", 'b')]
             .into_iter()
             .map(|(n, c)| (n.to_string(), id(c)))
             .collect();
-        let names = name_branches(&heads, "master", "main");
+        let choice = |from: Option<&str>| Choice {
+            name: "main".into(),
+            from: from.map(str::to_string),
+        };
+        let names = name_branches(&heads, &choice(Some("master")));
         assert_eq!(names["master"], "main");
         assert_eq!(names["topic"], "topic");
-        let mut with_main = heads.clone();
-        with_main.insert("main".into(), id('c'));
-        assert_eq!(
-            name_branches(&with_main, "master", "main")["master"],
-            "master"
-        );
+        assert_eq!(name_branches(&heads, &choice(None))["master"], "master");
+    }
+
+    #[test]
+    fn a_server_that_ignores_the_default_branch_is_caught() {
+        let info = |default: &str| -> api::RepoInfo {
+            serde_json::from_value(serde_json::json!({
+                "id": "1", "owner_id": "2", "owner": "alice", "name": "moved", "visibility": "private",
+                "lease_hours": 24, "max_locks_per_user": 5, "max_locks_set_by_policy": false,
+                "default_branch": default, "created_at": "2026-01-01T00:00:00Z",
+            }))
+            .unwrap()
+        };
+        assert!(honoured(&info("trunk"), "trunk").is_ok());
+        assert!(honoured(&info(""), "main").is_ok());
+        assert!(honoured(&info(""), "trunk").is_err());
+        assert!(honoured(&info("main"), "trunk").is_err());
     }
 
     #[test]
