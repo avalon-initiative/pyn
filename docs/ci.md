@@ -23,12 +23,21 @@ Every `uses:` in the workflows, including the org's reusable workflows, is pinne
 
 The `deny` job runs `cargo deny check` against [`deny.toml`](https://github.com/avalon-initiative/pyn/blob/main/deny.toml) on every pull request and in the weekly scheduled run, so a new RustSec advisory fails CI without a code change. It checks advisories (a failing check), licenses (an allow-list compatible with Apache-2.0 distribution), duplicate crate versions (a warning) and sources (crates.io only). Every ignored advisory carries a reason, an issue and a review date.
 
+The job is part of the [required check](#required-check), so a new advisory blocks every pull request until one of them updates the dependency or adds an ignore entry to `deny.toml`.
+
 ## Compose database TLS
 
-The `compose-tls` job of `ci.yml` runs on every pull request. It builds the server image from the tree and runs
-[`scripts/test-compose-tls.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/test-compose-tls.sh) against
-`deploy/docker-compose.yml`: an upgrade of a database volume written without TLS, TLS 1.3 only, unencrypted TCP
-refused (also on PostgreSQL 15) and its opt-out, certificate and name verification, key file access, restarts, and a backup and restore.
+[`deploy/docker-compose.yml`](https://github.com/avalon-initiative/pyn/blob/main/deploy/docker-compose.yml) is the source
+of the bundled database's TLS settings: the `db` service and the server's `PYN_DATABASE_URL`. `deploy/docker-compose.server.yml`
+and the root `docker-compose.yml` repeat them, since each file must work on its own. Change the source first, then the copies:
+`scripts/test-compose.py` (`make install-test`, the `script-tests` job) fails when they differ. Only the `db` image and log
+rotation may differ.
+
+The `compose-tls` job of `ci.yml` runs on every pull request. It runs
+[`scripts/test-compose-tls.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/test-compose-tls.sh), which builds
+the server image from the tree and runs it with `deploy/docker-compose.yml`, not the root file. It covers an upgrade of a
+database volume written without TLS, TLS 1.3 only, unencrypted TCP refused (also on PostgreSQL 15) and its opt-out,
+certificate and name verification, key file access, restarts, and a backup and restore.
 
 ## Script tests
 
@@ -153,10 +162,10 @@ commands of `docs/quickstart.md` run as two users against a server built from th
 ## Required check
 
 The `ci` job is the one required status check. It runs even when a job fails (`if: always()`) and passes only if every
-job it needs finished `success`: `fmt-docs`, `clippy`, `test`, `quickstart`, `windows`, `helm`, `compose-tls` and `live`
-(the tests that need PostgreSQL). A skipped or cancelled job fails it too, so a job added to `needs` must run on every pull
-request. `deny` is its own job and `docker`, `restore-drill` and `restore-bucket-drill` run only on a manual run, so none
-of them is part of it.
+job it needs finished `success`: `fmt-docs`, `clippy`, `test`, `quickstart`, `windows`, `helm`, `compose-tls`,
+`script-tests` (`make release-test install-test`), `deny` ([dependency checks](#dependency-checks)) and `live` (the tests
+that need PostgreSQL). A skipped or cancelled job fails it too, so a job added to `needs` must run on every pull
+request. `docker`, `restore-drill` and `restore-bucket-drill` run only on a manual run, so none of them is part of it.
 
 ## Windows
 

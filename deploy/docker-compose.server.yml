@@ -8,6 +8,7 @@ x-logging: &logging
     max-file: "5"
 
 services:
+  # Same database service as deploy/docker-compose.yml: change it there first (scripts/test-compose.py compares them).
   db:
     image: postgres:${POSTGRES_VERSION:-16}
     restart: unless-stopped
