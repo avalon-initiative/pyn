@@ -129,7 +129,9 @@ other host, a container name included, is another machine:
 
 - TLS is required. A URL with no `sslmode`, `prefer` or `allow` is treated as `sslmode=require`; `disable` is refused.
 - `require` encrypts but does not check the certificate. Add `sslmode=verify-full` (with `sslrootcert=` for a private
-  authority) to also verify who answers; `verify-ca` and `verify-full` are used as written.
+  authority) to also verify who answers; `verify-ca` and `verify-full` are used as written. Below `verify-ca` the server
+  logs one warning at start, because an on-path attacker could then pose as the database. Use `sslmode=verify-full` for
+  any database outside a network you control.
 - `PYN_DATABASE_ALLOW_PLAINTEXT=true` removes the requirement: `sslmode` then means what PostgreSQL says it means,
   so `prefer` uses TLS when offered and clear text when not.
 - TLS 1.3 is required unless `PYN_DATABASE_ALLOW_TLS12=true`. The database library cannot set a minimum version, so the

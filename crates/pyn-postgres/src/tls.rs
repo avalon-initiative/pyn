@@ -76,9 +76,30 @@ pub fn check_url(url: &str, tls: DatabaseTls) -> std::result::Result<(), String>
     }
 }
 
+/// A database on another machine whose certificate sqlx will not verify: below `verify-ca`, TLS is on.
+pub fn unverified_remote(url: &str, tls: DatabaseTls) -> bool {
+    remote(url).is_some_and(|r| match r.options.get_ssl_mode() {
+        PgSslMode::Require => true,
+        PgSslMode::Prefer | PgSslMode::Allow => !tls.allow_plaintext,
+        _ => false,
+    })
+}
+
+fn warn_unverified_once() {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| {
+        tracing::warn!(
+            "the database is on another machine and its TLS certificate is not verified, so the connection is encrypted but the peer is not authenticated; use sslmode=verify-full with sslrootcert in PYN_DATABASE_URL"
+        );
+    });
+}
+
 /// The URL to give sqlx, after checking what the database offers; local databases are returned untouched.
 pub(crate) async fn secured_url(url: &str, tls: DatabaseTls) -> Result<String> {
     check_url(url, tls).map_err(storage)?;
+    if unverified_remote(url, tls) {
+        warn_unverified_once();
+    }
     let Some(remote) = remote(url) else {
         return Ok(url.to_string());
     };
@@ -239,6 +260,38 @@ mod tests {
         };
         assert!(check_url(url, allowed).is_ok());
         assert!(check_url("postgres://u@localhost/pyn?sslmode=disable", strict).is_ok());
+    }
+
+    #[test]
+    fn only_unverified_remote_urls_warn() {
+        let strict = DatabaseTls::default();
+        for url in [
+            "postgres://u:p@db/pyn",
+            "postgres://u:p@db/pyn?sslmode=prefer",
+            "postgres://u:p@db/pyn?sslmode=require",
+            "postgres://u:p@db/pyn?sslmode=require&sslrootcert=/ca.crt",
+        ] {
+            assert!(unverified_remote(url, strict), "{url}");
+        }
+        for url in [
+            "postgres://u:p@db/pyn?sslmode=verify-ca",
+            "postgres://u:p@db/pyn?sslmode=verify-full&sslrootcert=/ca.crt",
+            "postgres://u:p@db/pyn?sslmode=disable",
+            "postgres://u:p@localhost/pyn",
+            "postgres://u:p@[::1]/pyn?sslmode=require",
+            "postgres:///pyn?host=/var/run/postgresql",
+        ] {
+            assert!(!unverified_remote(url, strict), "{url}");
+        }
+        let plain = DatabaseTls {
+            allow_plaintext: true,
+            ..strict
+        };
+        assert!(!unverified_remote("postgres://u:p@db/pyn", plain));
+        assert!(unverified_remote(
+            "postgres://u:p@db/pyn?sslmode=require",
+            plain
+        ));
     }
 
     #[tokio::test]
