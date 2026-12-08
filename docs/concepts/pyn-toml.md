@@ -296,6 +296,14 @@ initial policy stops applying once the repository has its own file; the two are 
 is the fallback for a repository with no policy file (one created with the starter policy turned off); a repository
 created with the default options carries the starter file instead.
 
+### The import policy
+
+A repository created to receive existing history can be given an **import policy**: `import_policy` in `POST /v1/repos`, the
+text of a `pyn.toml`, which needs `starter_policy` `false` (`invalid_request` otherwise; text that does not parse is
+`invalid_rules`). It replaces the initial policy until the default branch has its first policy file, and from then on the
+initial policy applies as above, including to branches with no policy commit in their ancestry. A fork keeps its source's.
+[`pyn convert --home pyn`](git/git-home.md#moving-to-a-pyn-server) sets one that makes every path shared.
+
 ## `pyn.toml` is a tracked file
 
 `.pyn/pyn.toml` is an ordinary path in the repository, exclusive or shared as the team prefers. Unless it lists itself, it

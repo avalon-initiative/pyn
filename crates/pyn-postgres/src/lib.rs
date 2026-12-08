@@ -358,6 +358,7 @@ fn repo_from(row: &PgRow) -> Result<RepoRecord> {
             .transpose()?,
         object_format: ObjectFormat::from_str(row.get("object_format"))?,
         initial_policy: row.get("initial_policy"),
+        import_policy: row.get("import_policy"),
         created_at: row.get("created_at"),
         about: RepoAbout {
             description: row.get("description"),
@@ -3911,8 +3912,8 @@ impl MetadataStore for PgMetadataStore {
         let inserted = sqlx::query(
             "INSERT INTO repositories (id, owner, name, visibility, lease_hours, max_locks, max_storage_bytes, initial_policy,
                  created_at, description, link_names, link_urls, topics, allow_private_forks, fork_of, icon_content, icon_type,
-                 icon_size, object_format)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)",
+                 icon_size, object_format, import_policy)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)",
         )
         .bind(repo.id.as_str())
         .bind(repo.owner.as_str())
@@ -3933,6 +3934,7 @@ impl MetadataStore for PgMetadataStore {
         .bind(repo.about.icon.as_ref().map(|i| i.kind.media_type()))
         .bind(repo.about.icon.as_ref().map(|i| column(i.size, "icon size")).transpose()?)
         .bind(repo.object_format.as_str())
+        .bind(&repo.import_policy)
         .execute(&mut *tx)
         .await;
         match inserted {
@@ -4050,8 +4052,9 @@ impl MetadataStore for PgMetadataStore {
         };
         sqlx::query(
             "INSERT INTO repositories (id, owner, name, visibility, lease_hours, max_locks, max_storage_bytes, initial_policy,
-                 created_at, description, link_names, link_urls, topics, allow_private_forks, fork_of, object_format)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
+                 created_at, description, link_names, link_urls, topics, allow_private_forks, fork_of, object_format,
+                 import_policy)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
         )
         .bind(fork.id.as_str())
         .bind(owner)
@@ -4069,6 +4072,7 @@ impl MetadataStore for PgMetadataStore {
         .bind(fork.settings.allow_private_forks)
         .bind(source.as_str())
         .bind(fork.object_format.as_str())
+        .bind(&fork.import_policy)
         .execute(&mut *tx)
         .await
         .map_err(|e| {

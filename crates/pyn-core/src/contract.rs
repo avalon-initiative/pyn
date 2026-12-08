@@ -1507,6 +1507,7 @@ fn repo_record(id: &str, owner: &str, name: &str) -> RepoRecord {
         storage_cap: None,
         object_format: Default::default(),
         initial_policy: None,
+        import_policy: None,
         created_at: at(0),
         about: Default::default(),
         fork_of: None,
@@ -1569,6 +1570,29 @@ pub async fn a_repository_and_its_fork_keep_the_object_format(store: Store) {
     for id in ["r1", "r2"] {
         let found = store.get_repo(&RepoId::new(id)).await.unwrap().unwrap();
         assert_eq!(found.object_format, crate::ObjectFormat::Sha256, "{id}");
+    }
+}
+
+pub async fn a_repository_and_its_fork_keep_the_import_policy(store: Store) {
+    let mut moved = repo_record("r1", "alice", "moved");
+    moved.import_policy = Some("[meta]\ndefault = \"shared\"\n".to_string());
+    store.create_repo(moved.clone()).await.unwrap();
+    let mut fork = repo_record("r2", "bob", "moved");
+    fork.fork_of = Some(moved.id.clone());
+    fork.import_policy = moved.import_policy.clone();
+    store
+        .fork_repo_with_events(fork, &crate::ForkCopy::All, Default::default(), &[])
+        .await
+        .unwrap();
+    store
+        .create_repo(repo_record("r3", "alice", "plain"))
+        .await
+        .unwrap();
+    for (id, kept) in [("r1", true), ("r2", true), ("r3", false)] {
+        let found = store.get_repo(&RepoId::new(id)).await.unwrap().unwrap();
+        let want = moved.import_policy.clone().filter(|_| kept);
+        assert_eq!(found.import_policy, want, "{id}");
+        assert_eq!(found.initial_policy, None, "{id}");
     }
 }
 
@@ -3936,6 +3960,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_changeset_chains_each_of_its_paths);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; repositories_are_registered_found_and_listed_in_order);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_repository_keeps_its_initial_policy_or_none);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_repository_and_its_fork_keep_the_import_policy);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_repository_and_its_fork_keep_the_object_format);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; public_repositories_are_listed_in_pages_after_an_address);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; repositories_are_read_by_id_in_one_call);

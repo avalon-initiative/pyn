@@ -61,6 +61,7 @@ fn repo(id: &str, name: &str) -> RepoRecord {
         storage_cap: None,
         object_format: Default::default(),
         initial_policy: None,
+        import_policy: None,
         created_at: t0(),
         about: Default::default(),
         fork_of: None,
