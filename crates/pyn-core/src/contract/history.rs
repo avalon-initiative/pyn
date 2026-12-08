@@ -3,7 +3,7 @@
 use super::push::{Built, Files, build, objects, set};
 use super::{CountingStore, RULES, Store, blob, harness_on};
 use crate::memory::MemoryObjectStore;
-use crate::{HistoryBy, PathFilter, RepoId};
+use crate::{HistoryBy, PathFilter, PathSeek, RepoId};
 use std::sync::Arc;
 
 pub async fn a_scan_that_spends_its_budget_resumes_from_a_cursor(store: Store) {
@@ -307,6 +307,23 @@ pub async fn a_path_history_pages_by_revision_number_and_ends_exactly(store: Sto
         vec![1, 2, 4],
         "a branch's page skips what it does not contain and still checks the links"
     );
+    let at = h.svc.read_at(Some("feature"), None).await.unwrap();
+    let (mut seen, mut from) = (Vec::new(), None);
+    loop {
+        let seek = PathSeek::Before(from);
+        let page = h
+            .svc
+            .history_page_at(&at, &map, seek, Some(2))
+            .await
+            .unwrap();
+        seen.extend(ids(&page));
+        from = page.next;
+        if from.is_none() {
+            break;
+        }
+    }
+    assert_eq!(seen, vec![4, 2, 1], "newest first over the same revisions");
+
     let main = h
         .svc
         .history_page_on("main", &map, None, Some(1))

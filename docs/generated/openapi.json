@@ -11952,7 +11952,16 @@
           {
             "name": "path",
             "in": "query",
-            "description": "one path's revisions, oldest first, paged; excludes filter",
+            "description": "one path's revisions, oldest first unless order says otherwise, paged; excludes filter",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "description": "`oldest` (the default) or `newest`, the order of one path's revisions; with path only",
             "required": false,
             "schema": {
               "type": "string"
@@ -12028,7 +12037,7 @@
             }
           },
           "400": {
-            "description": "invalid_request for a bad filter, cursor or timestamp, path combined with filter, path combined with author, since or until, or ref with branch; ambiguous_commit for a ref abbreviating several commits",
+            "description": "invalid_request for a bad filter, cursor, order or timestamp, order without path, path combined with filter, path combined with author, since or until, or ref with branch; ambiguous_commit for a ref abbreviating several commits",
             "content": {
               "application/json": {
                 "schema": {

@@ -101,11 +101,20 @@ pub struct HistoryPage {
     pub next: Option<HistoryCursor>,
 }
 
-/// One page of a path's revisions on a branch, oldest first.
+/// The order of a path history page and the revision it continues from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathSeek {
+    /// Oldest first, numbered above the id when one is given.
+    After(Option<RevisionId>),
+    /// Newest first, numbered below the id when one is given.
+    Before(Option<RevisionId>),
+}
+
+/// One page of a path's revisions on a branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PathHistoryPage {
     pub revisions: Vec<Revision>,
-    /// Pass back as `after` for the next, newer page; `None` on the last page.
+    /// The last revision of the page, to seek on from in the same direction; `None` on the last page.
     pub next: Option<RevisionId>,
 }
 

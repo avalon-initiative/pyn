@@ -65,7 +65,7 @@ use crate::error::{PynError, Result};
 use crate::freeze::OwnerWrites;
 use crate::history::{
     HISTORY_DEFAULT_LIMIT, HISTORY_MAX_LIMIT, HISTORY_SCAN_BUDGET, HistoryBy, HistoryCursor,
-    HistoryPage, PathHistoryPage,
+    HistoryPage, PathHistoryPage, PathSeek,
 };
 use crate::integrity::{BreakKind, check_events, revision_breaks, verify_revisions};
 use crate::languages::LanguageShare;
@@ -2348,15 +2348,16 @@ impl RepoService {
         limit: Option<usize>,
     ) -> Result<PathHistoryPage> {
         let at = self.branch_at(branch).await?;
-        self.history_page_at(&at, path, after, limit).await
+        self.history_page_at(&at, path, PathSeek::After(after), limit)
+            .await
     }
 
-    /// Like `history_page_on`, for the history `at` contains.
+    /// Like `history_page_on`, for the history `at` contains and in either direction.
     pub async fn history_page_at(
         &self,
         at: &ReadAt,
         path: &RepoPath,
-        after: Option<RevisionId>,
+        seek: PathSeek,
         limit: Option<usize>,
     ) -> Result<PathHistoryPage> {
         let limit = limit
@@ -2370,7 +2371,7 @@ impl RepoService {
         };
         let mut revisions = self
             .meta
-            .history_page(&self.repo, path, Some(&tip), after, limit + 1)
+            .history_page(&self.repo, path, Some(&tip), seek, limit + 1)
             .await?;
         let next = (revisions.len() > limit)
             .then(|| {
@@ -2378,11 +2379,19 @@ impl RepoService {
                 revisions.last().map(|r| r.id)
             })
             .flatten();
+        let newest_first = matches!(seek, PathSeek::Before(_));
+        // the check reads a run oldest first
+        if newest_first {
+            revisions.reverse();
+        }
         if let Some((id, kind)) = self.run_breaks(path, &revisions).await?.first() {
             return Err(PynError::HistoryCorrupt(format!(
                 "{path}@r{id}: {}",
                 kind.as_str()
             )));
+        }
+        if newest_first {
+            revisions.reverse();
         }
         Ok(PathHistoryPage { revisions, next })
     }

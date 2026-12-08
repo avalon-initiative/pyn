@@ -8,7 +8,7 @@ use crate::branch::Branch;
 use crate::branch::DEFAULT_BRANCH;
 use crate::enforce::WriteGuard;
 use crate::error::Result;
-use crate::history::{HistoryBy, HistoryCursor, HistoryScan};
+use crate::history::{HistoryBy, HistoryCursor, HistoryScan, PathSeek};
 use crate::limit_events::LockEventBuilder;
 use crate::limits::{RepoBreakdown, RepoUsage, StorageCap, Usage};
 use crate::merge::{MergeWrite, MergeWritten};
@@ -734,14 +734,14 @@ pub trait MetadataStore: Send + Sync {
         within: Option<&ObjectId>,
     ) -> Result<Vec<Revision>>;
 
-    /// One path's revisions numbered above `after`, oldest first, at most `limit`; with `within`, only those made in
-    /// that commit or an ancestor.
+    /// At most `limit` of one path's revisions, in the order and from the revision `seek` says; with `within`, only
+    /// those made in that commit or an ancestor.
     async fn history_page(
         &self,
         repo: &RepoId,
         path: &RepoPath,
         within: Option<&ObjectId>,
-        after: Option<RevisionId>,
+        seek: PathSeek,
         limit: usize,
     ) -> Result<Vec<Revision>>;
 
