@@ -4057,6 +4057,13 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_arriving_by_merge_reports_the_versions_it_strands);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; merges_racing_into_one_branch_each_land_or_are_told_to_retry);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_on_one_side_and_a_folder_on_the_other_cannot_merge);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_removal_on_the_source_merges_into_an_unchanged_target);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_removal_on_the_target_stays_when_the_source_never_changed_it);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_exclusive_removal_on_the_source_merges);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_exclusive_removal_on_the_target_is_not_undone_by_a_merge);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_removal_against_an_edit_is_still_a_conflict);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_edit_kept_over_a_removal_on_the_source_merges);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_edit_kept_over_a_removal_on_the_target_merges);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_lands_its_commits_under_their_own_ids);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_must_fast_forward_the_branch);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_commit_already_on_another_branch_is_moved_onto_not_duplicated);

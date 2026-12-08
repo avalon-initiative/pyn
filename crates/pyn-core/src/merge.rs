@@ -221,7 +221,12 @@ pub enum Pick {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
-    Take { content: Pick, mode: Pick },
+    Take {
+        content: Pick,
+        mode: Pick,
+    },
+    /// One side removed the path and the other never changed it.
+    Remove,
     Conflict(ConflictKind),
 }
 
@@ -253,6 +258,9 @@ pub fn decide(
                 content: Pick::Ours,
                 mode: Pick::Ours,
             };
+        }
+        (Some(kept), None) | (None, Some(kept)) if base == Some(kept) => {
+            return Decision::Remove;
         }
         (Some(_), None) | (None, Some(_)) if base.is_some() => {
             return Decision::Conflict(ConflictKind::DeleteModify);
@@ -353,9 +361,11 @@ mod tests {
             Decision::Conflict(ConflictKind::DeleteModify)
         );
         assert_eq!(
-            decide(Some(&b), None, Some(&b)),
+            decide(Some(&b), None, Some(&a)),
             Decision::Conflict(ConflictKind::DeleteModify)
         );
+        assert_eq!(decide(Some(&b), None, Some(&b)), Decision::Remove);
+        assert_eq!(decide(Some(&b), Some(&b), None), Decision::Remove);
     }
 
     #[test]
