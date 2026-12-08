@@ -869,7 +869,7 @@ async fn commit(h: &Harness, p: &RepoPath, text: &str) {
         .unwrap();
 }
 
-/// Commits across paths; the first two share a timestamp to exercise the tie-break.
+/// Commits across paths; the first two share a timestamp.
 async fn seed_repo_history(h: &Harness) {
     for (p, text, tick) in [
         ("Source/a.ts", "a1", false),
@@ -903,10 +903,10 @@ pub async fn repo_history_is_newest_first_across_paths(store: Store) {
             "README.md@1",
             "Source/a.ts@2",
             "Source/deep/b.ts@1",
-            "Source/a.ts@1",
-            "Content/m.umap@1"
+            "Content/m.umap@1",
+            "Source/a.ts@1"
         ],
-        "equal timestamps order by path descending"
+        "equal timestamps keep the order of the commits"
     );
     assert!(page.next.is_none());
     let other = h.svc.history(&path("Source/a.ts")).await.unwrap();
@@ -915,6 +915,28 @@ pub async fn repo_history_is_newest_first_across_paths(store: Store) {
         ["Source/a.ts@1", "Source/a.ts@2"],
         "one path stays oldest first"
     );
+}
+
+pub async fn repo_history_never_lists_a_parent_above_its_child(store: Store) {
+    let h = harness(store);
+    // The child is stamped before its parent, as a pushed commit with whole seconds or a slow clock is.
+    for (p, text, minutes) in [
+        ("z.ts", "one", 0),
+        ("a.ts", "two", -5),
+        ("m.ts", "three", 1),
+    ] {
+        h.clock.advance(Duration::minutes(minutes));
+        commit(&h, &path(p), text).await;
+    }
+    let all = ["m.ts@1", "a.ts@1", "z.ts@1"];
+    let first = h.svc.repo_history(None, None, Some(1)).await.unwrap();
+    let rest = h
+        .svc
+        .repo_history(None, first.next.as_ref(), None)
+        .await
+        .unwrap();
+    assert_eq!(labels(&first.revisions), all[..1]);
+    assert_eq!(labels(&rest.revisions), all[1..]);
 }
 
 pub async fn repo_history_filters_by_glob(store: Store) {
@@ -3942,6 +3964,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; content_sizes_report_the_recorded_length_of_known_contents);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; old_revisions_can_be_read_back);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; repo_history_is_newest_first_across_paths);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; repo_history_never_lists_a_parent_above_its_child);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; repo_history_filters_by_glob);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; repo_history_pages_without_gaps_or_repeats);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; repo_history_filters_by_author_and_time);
