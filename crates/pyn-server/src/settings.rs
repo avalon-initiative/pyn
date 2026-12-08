@@ -74,6 +74,10 @@ impl Collector {
         self.take(name, result).unwrap_or_default()
     }
 
+    fn switch(&mut self, name: &'static str, default: bool) -> bool {
+        self.or_default(name, strict_flag(name, default), default)
+    }
+
     fn fail(&mut self, name: &'static str, message: impl Into<String>) {
         self.problems.push(Problem {
             name,
@@ -93,14 +97,6 @@ impl Collector {
 
 fn var(name: &str) -> Option<String> {
     std::env::var(name).ok()
-}
-
-pub fn flag(name: &str) -> bool {
-    flag_or(name, false)
-}
-
-pub fn flag_or(name: &str, default: bool) -> bool {
-    var(name).map_or(default, |v| v == "true")
 }
 
 /// The longest `PYN_LOCK_EXPIRING_MINUTES`: a day.
@@ -359,7 +355,7 @@ impl Settings {
             c.fail("PYN_ADDR", e);
         }
         let logging = parse_logging(c);
-        let dev_auth = flag("PYN_DEV_AUTH");
+        let dev_auth = c.switch("PYN_DEV_AUTH", false);
         let acknowledged = c.or(
             "PYN_DEV_AUTH_ALLOW_NON_LOOPBACK",
             strict_flag("PYN_DEV_AUTH_ALLOW_NON_LOOPBACK", false),
@@ -594,7 +590,7 @@ impl Settings {
                 "PYN_DEV_CLOCK_SPEED",
                 "PYN_DEV_CLOCK_SPEED must be at least 1",
             );
-        } else if !flag("PYN_DEV_AUTH") {
+        } else if strict_flag("PYN_DEV_AUTH", false) == Ok(false) {
             c.fail(
                 "PYN_DEV_CLOCK_SPEED",
                 "PYN_DEV_CLOCK_SPEED needs PYN_DEV_AUTH=true: a fast clock is for development only",
@@ -632,7 +628,7 @@ impl Settings {
         let tls = database_tls();
         let tls = c.or("PYN_DATABASE_ALLOW_PLAINTEXT", tls);
         c.take("PYN_DATABASE_URL", pyn_postgres::check_url(&url, tls));
-        let create = flag("PYN_CREATE_DATABASE");
+        let create = c.switch("PYN_CREATE_DATABASE", false);
         let mut pool = Self::parse_pool(c);
         pool.tls = tls;
         Some(Database { url, create, pool })
@@ -912,7 +908,7 @@ impl Settings {
             session_days,
             session_remember_days,
             require_email_verification: verification,
-            require_approval: flag("PYN_REQUIRE_APPROVAL"),
+            require_approval: c.switch("PYN_REQUIRE_APPROVAL", false),
             limits,
             public_url: var("PYN_PUBLIC_URL").unwrap_or_else(|| format!("http://{addr}")),
             allowed_origins,
@@ -926,10 +922,10 @@ impl Settings {
                 "PYN_MAX_INVITES_PER_ACCOUNT",
                 optional_number("PYN_MAX_INVITES_PER_ACCOUNT"),
             ),
-            owned_orgs_cap_admins: flag("PYN_OWNED_ORGS_CAP_ADMINS"),
+            owned_orgs_cap_admins: c.switch("PYN_OWNED_ORGS_CAP_ADMINS", false),
             external: ExternalPolicy {
-                create_accounts: flag("PYN_OIDC_CREATE_ACCOUNTS"),
-                password_sign_in: flag_or("PYN_PASSWORD_SIGN_IN", true),
+                create_accounts: c.switch("PYN_OIDC_CREATE_ACCOUNTS", false),
+                password_sign_in: c.switch("PYN_PASSWORD_SIGN_IN", true),
                 redirect_url: var("PYN_OIDC_REDIRECT_URL"),
             },
             deletion_window_days: c.or_default(
