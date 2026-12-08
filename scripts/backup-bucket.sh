@@ -55,7 +55,7 @@ fi
 sign "$out"
 trap - ERR
 echo "backup written to $out"
-echo "not included: the environment file and PYN_SECRET_KEY; without the key, webhook secrets in this dump cannot be read" >&2
+echo "not included: the environment file and PYN_SECRET_KEY; without the key, webhook secrets and two-factor seeds in this dump cannot be read" >&2
 
 find "$dir" -maxdepth 1 -type d -name 'pyn-????????T??????Z' -mtime "+$keep" -exec rm -rf {} +
 
