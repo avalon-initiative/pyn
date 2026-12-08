@@ -1,5 +1,6 @@
 //! `pyn pr`: pull requests on a pyn server (docs/concepts/pull-requests.md).
 
+use std::cell::RefCell;
 use std::io::{BufRead, Read, Write};
 
 use anyhow::{Context, Result, bail};
@@ -152,6 +153,16 @@ pub enum PrCommand {
         #[arg(long)]
         remove: bool,
     },
+    /// List who can be asked to review a pull request; needs to be its author or have the checkin permission.
+    Candidates {
+        number: u64,
+        /// Keep people and teams whose name or display name contains this text.
+        #[arg(long)]
+        search: Option<String>,
+        /// Keep the members of this team (a slug from the teams listed).
+        #[arg(long)]
+        team: Option<String>,
+    },
     /// Show the repository's review rule, or change it.
     Rule {
         /// Approvals a pull request needs to merge, 0 to 10.
@@ -276,6 +287,36 @@ fn threads(api: &Api, number: u64) -> Result<()> {
             println!("  {} {}", who(&c.author), time::local(c.created_at));
             print_body(&c.body);
         }
+    }
+    Ok(())
+}
+
+fn candidates(api: &Api, number: u64, search: Option<String>, team: Option<String>) -> Result<()> {
+    let mut req = api.get(&pull_route(api, number, "/reviewer-candidates")?);
+    if let Some(q) = &search {
+        req = req.query(&[("q", q)]);
+    }
+    if let Some(t) = &team {
+        req = req.query(&[("team", t)]);
+    }
+    let teams = RefCell::new(Vec::new());
+    let found = api.all_pages(&req, "after", |p: api::PullReviewerCandidates| {
+        *teams.borrow_mut() = p.teams;
+        (p.reviewers, p.next_after)
+    })?;
+    let rows: Vec<Vec<String>> = found
+        .into_iter()
+        .map(|r| vec![r.user, r.display_name.unwrap_or_default()])
+        .collect();
+    table::show(&["USER", "NAME"], &rows, "nobody to ask");
+    let rows: Vec<Vec<String>> = teams
+        .into_inner()
+        .into_iter()
+        .map(|t| vec![t.slug, t.name])
+        .collect();
+    if !rows.is_empty() {
+        println!();
+        table::show(&["TEAM", "NAME"], &rows, "no teams");
     }
     Ok(())
 }
@@ -857,6 +898,11 @@ pub fn pr_command(backend: &dyn Backend, cmd: PrCommand) -> Result<()> {
                 println!("review requested on #{number} from {}", names.join(", "));
             }
         }
+        PrCommand::Candidates {
+            number,
+            search,
+            team,
+        } => candidates(api, number, search, team)?,
         PrCommand::Rule {
             approvals,
             dismiss_stale,

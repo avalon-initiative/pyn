@@ -33,6 +33,7 @@ pyn pr [OPTIONS] <COMMAND>
 - [`pyn pr threads`](#pyn-pr-threads)
 - [`pyn pr resolve`](#pyn-pr-resolve)
 - [`pyn pr reviewers`](#pyn-pr-reviewers)
+- [`pyn pr candidates`](#pyn-pr-candidates)
 - [`pyn pr rule`](#pyn-pr-rule)
 
 ## pyn pr create
@@ -305,6 +306,25 @@ pyn pr reviewers [OPTIONS] <NUMBER> <USERS>...
 ### Options
 
 - `--remove`
+
+## pyn pr candidates
+
+List who can be asked to review a pull request; needs to be its author or have the checkin permission.
+
+### Usage
+
+```text
+pyn pr candidates [OPTIONS] <NUMBER>
+```
+
+### Arguments
+
+- `<NUMBER>`
+
+### Options
+
+- `--search <SEARCH>`: Keep people and teams whose name or display name contains this text.
+- `--team <TEAM>`: Keep the members of this team (a slug from the teams listed).
 
 ## pyn pr rule
 

@@ -37,8 +37,11 @@ Goal: propose the changes on a branch, get them reviewed, and merge them into th
 3. Optionally, ask for reviews:
 
    ```bash
+   pyn pr candidates 12
    pyn pr reviewers 12 bob carol
    ```
+
+   `candidates` lists who can be asked: everyone but the author who may check in.
 
 ## Review
 

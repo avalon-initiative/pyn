@@ -5,13 +5,15 @@ use pyn_core::pull::PullRequest;
 use pyn_core::repositories::OpenRepo;
 use pyn_core::review::{Review, ReviewRequest, ReviewRule, ReviewState, Side, ThreadComment};
 use pyn_core::service::{LineComment, ReviewBlock, SubmitReview, ThreadView};
-use pyn_core::{PynError, RepoPath, UserId};
+use pyn_core::{PynError, RepoPath, ReviewerSearch, UserId};
 use pyn_proto as api;
+use serde::Deserialize;
 
 use crate::caller::{RepoCaller, RepoReader};
-use crate::extract::Path;
+use crate::extract::{Path, Query};
 use crate::json::Json;
 use crate::pulls_api::{Idents, hex, idents, who};
+use crate::self_service_api::public_identity;
 use crate::{ApiResult, AppState, RepoAddress};
 
 pub(crate) fn state_dto(s: ReviewState) -> api::PullReviewState {
@@ -408,6 +410,69 @@ pub(crate) async fn unresolve_thread(
     Path((_, _, number, thread)): Path<(String, String, u64, u64)>,
 ) -> ApiResult<Json<api::PullThread>> {
     set_resolved(&s, caller, number, thread, false).await
+}
+
+#[derive(Deserialize)]
+pub(crate) struct CandidateQuery {
+    q: Option<String>,
+    team: Option<String>,
+    after: Option<String>,
+    limit: Option<usize>,
+}
+
+#[utoipa::path(get, tag = "Pull requests", path = "/v1/repos/{owner}/{name}/pulls/{number}/reviewer-candidates",
+    params(RepoAddress, ("number" = u64, Path, description = "the pull request's number"),
+           ("q" = Option<String>, Query, description = "keeps accounts whose name or visible display name, and teams whose slug or name, contain this text, ignoring case; at most 64 characters"),
+           ("team" = Option<String>, Query, description = "keeps the accounts in this team, one of `teams`"),
+           ("after" = Option<String>, Query, description = "return accounts after this account name"),
+           ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
+    responses((status = 200, body = api::PullReviewerCandidates, description = "active accounts other than the author whose role grants checkin, never with an email address, role or hidden field"),
+              (status = 400, body = api::ErrorBody, description = "invalid_request for a search over 64 characters"),
+              (status = 403, body = api::ErrorBody, description = "only the author while they have a role here, or someone with the checkin permission"),
+              (status = 404, body = api::ErrorBody, description = "pull_request_not_found, or team_not_found for a `team` that is not listed to the caller"),
+              (status = 409, body = api::ErrorBody, description = "pull_request_not_open")))]
+/// Who can be asked to review a pull request
+pub(crate) async fn reviewer_candidates(
+    State(s): State<AppState>,
+    RepoCaller {
+        repo,
+        principal: who_,
+        identity,
+    }: RepoCaller,
+    Path((_, _, number)): Path<(String, String, u64)>,
+    Query(q): Query<CandidateQuery>,
+) -> ApiResult<Json<api::PullReviewerCandidates>> {
+    let p = repo.service.reviewer_pull(&who_, number).await?;
+    let found = s
+        .access
+        .reviewer_candidates(
+            &identity,
+            &repo.record.id,
+            &p.author,
+            ReviewerSearch {
+                query: q.q.as_deref(),
+                team: q.team.as_deref(),
+                after: q.after.as_deref(),
+                limit: crate::page_size(q.limit),
+            },
+        )
+        .await?;
+    Ok(Json(api::PullReviewerCandidates {
+        reviewers: found
+            .reviewers
+            .into_iter()
+            .map(|(user, profile)| public_identity(&user, profile))
+            .collect(),
+        teams: found
+            .teams
+            .into_iter()
+            .map(|t| api::PullReviewerTeam {
+                slug: t.slug,
+                name: t.name,
+            })
+            .collect(),
+        next_after: found.next_after,
+    }))
 }
 
 #[utoipa::path(post, tag = "Pull requests", path = "/v1/repos/{owner}/{name}/pulls/{number}/reviewers",

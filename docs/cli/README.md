@@ -129,6 +129,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`pr threads`](pr.md#pyn-pr-threads) | `pyn pr threads <NUMBER>` | List a pull request's line comment threads. |
 | [`pr resolve`](pr.md#pyn-pr-resolve) | `pyn pr resolve [--undo] <NUMBER> <THREAD>` | Resolve a line comment thread, or reopen it with `--undo`. |
 | [`pr reviewers`](pr.md#pyn-pr-reviewers) | `pyn pr reviewers [--remove] <NUMBER> <USERS>...` | Ask people to review a pull request, or withdraw the request with `--remove`. |
+| [`pr candidates`](pr.md#pyn-pr-candidates) | `pyn pr candidates [--search <SEARCH>] [--team <TEAM>] <NUMBER>` | List who can be asked to review a pull request; needs to be its author or have the checkin permission. |
 | [`pr rule`](pr.md#pyn-pr-rule) | `pyn pr rule [--approvals <APPROVALS>] [--dismiss-stale <DISMISS_STALE>] [OPTIONS]` | Show the repository's review rule, or change it. |
 | [`tag`](tag.md) | `pyn tag [-a] [-m <MESSAGE>...] [-d] [-l] [-f] [-s] [-u <KEYID>] [--no-sign] [--server] [NAMES]...` | Create, list and delete tags; on a pyn server they stay in the local store and are never pushed. |
 | [`stash`](stash.md) | `pyn stash [-u] [-m <MESSAGE>] [-k \| --no-keep-index] [-p] [OPTIONS] [-- <PATHS>...] [COMMAND]` | Save, list and restore local changes (a git repository only). |

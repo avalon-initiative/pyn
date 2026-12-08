@@ -30,6 +30,7 @@ use crate::{
     MetadataStore, ObjectId, PynError, RepoId, RepoLink, RepoPath, RepoRecord, RepoService,
     RepoSettings, RepoUpdate, RevisionId, Rules, ServiceConfig, UserId, Visibility,
 };
+use crate::{ReviewerCandidates, ReviewerSearch};
 
 pub type Store = Arc<dyn MetadataStore>;
 pub type Access = Arc<dyn AccessStore>;
@@ -4062,6 +4063,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_review_rule_gates_the_merge);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; line_comments_thread_resolve_and_go_outdated);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; review_requests_are_listed_and_cleared_by_a_review);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; reviewers_are_looked_up_by_the_author_or_a_writer_while_the_pull_is_open);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; deleting_a_repository_removes_its_reviews);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_branch_reports_the_committed_time_of_its_head);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_summary_of_a_branch_counts_that_branchs_files);
@@ -6560,6 +6562,177 @@ pub async fn teams_hold_members_and_repository_roles_until_removed(store: Access
     assert!(store.delete_org(&acme).await.unwrap());
     assert!(store.teams(&acme).await.unwrap().is_empty());
     assert!(store.team_grants(&game).await.unwrap().is_empty());
+}
+
+pub async fn reviewer_candidates_are_the_active_accounts_whose_role_grants_checkin(store: Access) {
+    let meta = Arc::new(MemoryMetadataStore::new());
+    let clock = Arc::new(ManualClock::new(at(0)));
+    let access = Arc::new(
+        AccessService::new(
+            store.clone(),
+            clock.clone(),
+            Arc::new(crate::MemoryLimitEvents::new()),
+        )
+        .with_registry(meta.clone()),
+    );
+    let repos = Repositories::new(
+        meta.clone(),
+        Arc::new(MemoryObjectStore::new()),
+        Arc::new(MemoryAuditStore::new()),
+        access.clone(),
+        clock,
+        Rules::empty(),
+    );
+    let (acme, alice) = (user("acme"), session("alice"));
+    for name in ["alice", "bob", "carol", "dora", "erin", "gone", "mallory"] {
+        store.create_user(&user(name), at(0)).await.unwrap();
+    }
+    access.create_org(&alice, "acme").await.unwrap();
+    for name in ["bob", "carol", "dora", "erin", "gone", "mallory"] {
+        store
+            .add_org_member(&acme, &user(name), OrgRole::Member)
+            .await
+            .unwrap();
+    }
+    let game = repos
+        .create(&alice, &acme, "game", None, None)
+        .await
+        .unwrap()
+        .id;
+    let admin = access.principal(&game, &user("alice")).await.unwrap();
+    access.set_base_role(&admin, &game, None).await.unwrap();
+    for (slug, role, members) in [
+        ("art", Role::Writer, &["carol", "gone"][..]),
+        ("docs", Role::Reader, &["erin"][..]),
+        ("idle", Role::Writer, &[][..]),
+    ] {
+        access
+            .create_team(&alice, &acme, slug, None, None)
+            .await
+            .unwrap();
+        for name in members {
+            access
+                .add_team_member(&alice, &acme, slug, &user(name))
+                .await
+                .unwrap();
+        }
+        access
+            .set_team_access(&admin, &game, slug, role)
+            .await
+            .unwrap();
+    }
+    for (name, role) in [
+        ("bob", Role::Writer),
+        ("dora", Role::Maintainer),
+        ("erin", Role::Reader),
+    ] {
+        store.set_role(&game, &user(name), role).await.unwrap();
+    }
+    for (name, shown, visible) in [("bob", "Robert Stone", true), ("carol", "Quartz", false)] {
+        let fields = crate::profile::ProfileFields {
+            display_name: Some(shown.into()),
+            ..Default::default()
+        };
+        let visibility = crate::profile::ProfileVisibility {
+            display_name: visible,
+            ..Default::default()
+        };
+        store
+            .save_profile(&user(name), &fields, Some(&visibility), at(1))
+            .await
+            .unwrap();
+    }
+    store
+        .set_disabled(&user("gone"), Some((at(1), None)))
+        .await
+        .unwrap();
+
+    let search = |query, team, after, limit| ReviewerSearch {
+        query,
+        team,
+        after,
+        limit,
+    };
+    let ask = async |who: &str, author: &str, s: ReviewerSearch<'_>| {
+        access
+            .reviewer_candidates(&session(who), &game, &user(author), s)
+            .await
+    };
+    let names = |c: &ReviewerCandidates| {
+        c.reviewers
+            .iter()
+            .map(|(u, _)| u.to_string())
+            .collect::<Vec<_>>()
+    };
+    let slugs = |c: &ReviewerCandidates| c.teams.iter().map(|t| t.slug.clone()).collect::<Vec<_>>();
+
+    let all = ask("bob", "dora", search(None, None, None, 50))
+        .await
+        .unwrap();
+    assert_eq!(names(&all), ["alice", "bob", "carol"]);
+    assert_eq!(slugs(&all), ["art"], "no reader team and no empty one");
+    assert_eq!(all.next_after, None);
+    assert_eq!(all.reviewers[2].1.fields.display_name, None);
+
+    let first = ask("bob", "dora", search(None, None, None, 2))
+        .await
+        .unwrap();
+    assert_eq!(names(&first), ["alice", "bob"]);
+    assert_eq!(first.next_after.as_deref(), Some("bob"));
+    let rest = ask("bob", "dora", search(None, None, Some("bob"), 2))
+        .await
+        .unwrap();
+    assert_eq!(
+        (names(&rest), rest.next_after),
+        (vec!["carol".into()], None)
+    );
+
+    for (query, found) in [
+        (" ROBERT ", vec!["bob"]),
+        ("quartz", vec![]),
+        ("aro", vec!["carol"]),
+    ] {
+        let got = ask("bob", "dora", search(Some(query), None, None, 50))
+            .await
+            .unwrap();
+        assert_eq!(names(&got), found, "{query}");
+    }
+    let long = "x".repeat(65);
+    let err = ask("bob", "dora", search(Some(&long), None, None, 50))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "invalid_request");
+
+    let art = ask("bob", "dora", search(None, Some("art"), None, 50))
+        .await
+        .unwrap();
+    assert_eq!(names(&art), ["carol"]);
+    for slug in ["docs", "idle", "nothing"] {
+        let err = ask("bob", "dora", search(None, Some(slug), None, 50))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "team_not_found", "{slug}");
+    }
+
+    // Someone outside the organization learns no team.
+    store.create_user(&user("sam"), at(0)).await.unwrap();
+    let outside = ask("sam", "dora", search(None, None, None, 50))
+        .await
+        .unwrap();
+    assert!(outside.teams.is_empty());
+    let err = ask("sam", "dora", search(None, Some("art"), None, 50))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "team_not_found");
+
+    access
+        .set_base_role(&admin, &game, Some(Role::Writer))
+        .await
+        .unwrap();
+    let based = ask("bob", "bob", search(None, None, None, 50))
+        .await
+        .unwrap();
+    assert_eq!(names(&based), ["alice", "carol", "dora", "erin", "mallory"]);
 }
 
 fn session(name: &str) -> Identity {
@@ -11660,6 +11833,7 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_invitations_are_recorded_accepted_expired_and_removed_with_the_organization);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; removing_an_organization_member_drops_their_roles_in_the_given_repositories);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; teams_hold_members_and_repository_roles_until_removed);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; reviewer_candidates_are_the_active_accounts_whose_role_grants_checkin);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_team_slug_derived_from_its_name_is_unique_in_the_organization);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; effective_roles_resolve_across_direct_team_and_owner_grants);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; base_roles_reach_every_organization_member_and_new_repositories_take_the_default);
