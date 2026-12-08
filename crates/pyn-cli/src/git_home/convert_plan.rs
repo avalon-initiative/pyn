@@ -32,6 +32,11 @@ pub(super) struct Plan {
 struct Planner<'a> {
     parents: &'a Parents,
     known: HashSet<ObjectId>,
+    default: &'a str,
+    /// The commits the default branch holds so far.
+    held: HashSet<ObjectId>,
+    /// The commits on the default branch's first-parent line that change the policy file.
+    policy: &'a HashSet<ObjectId>,
     plan: Plan,
 }
 
@@ -40,13 +45,10 @@ impl Planner<'_> {
         self.parents.get(id).map_or(&[], Vec::as_slice)
     }
 
-    /// The first-parent chain ending at `tip`, oldest first: back to the first commit the server holds, or to the root.
-    fn chain(&self, tip: &ObjectId, through_known: bool) -> Vec<ObjectId> {
+    /// The first-parent chain ending at `tip`, oldest first: back to the first commit in `held`, or to the root.
+    fn chain(&self, tip: &ObjectId, held: &HashSet<ObjectId>) -> Vec<ObjectId> {
         let (mut out, mut at) = (Vec::new(), Some(*tip));
-        while let Some(c) = at {
-            if !through_known && self.known.contains(&c) {
-                break;
-            }
+        while let Some(c) = at.filter(|c| !held.contains(c)) {
             out.push(c);
             at = self.parents(&c).first().copied();
         }
@@ -55,9 +57,16 @@ impl Planner<'_> {
     }
 
     /// Adds the step for `branch`, after temporary branches for the merged-in commits the server does not hold yet.
-    fn push(&mut self, branch: String, tip: ObjectId, through_known: bool) {
+    fn push(&mut self, branch: String, tip: ObjectId) {
+        let on_default = branch == self.default;
         let chain = loop {
-            let chain = self.chain(&tip, through_known);
+            let held = if on_default { &self.held } else { &self.known };
+            let chain = self.chain(&tip, held);
+            // the server takes a policy change only from the default branch's own push of a commit it does not hold
+            if !on_default && let Some(at) = chain.iter().rev().find(|c| self.policy.contains(c)) {
+                self.push(self.default.to_string(), *at);
+                continue;
+            }
             let missing = chain
                 .iter()
                 .filter(|c| !self.known.contains(c))
@@ -68,22 +77,33 @@ impl Planner<'_> {
             };
             let name = format!("pyn-convert-{}", self.plan.temps.len() + 1);
             self.plan.temps.push(name.clone());
-            self.push(name, second, false);
+            self.push(name, second);
         };
         self.known.extend(chain.iter().copied());
+        if on_default {
+            self.held.extend(chain.iter().copied());
+        }
         self.plan.steps.push(Step { branch, tip, chain });
     }
 }
 
-/// The steps that put `branches` (name and tip, the default first) on an empty repository.
-pub(super) fn plan(parents: &Parents, branches: &[(String, ObjectId)]) -> Plan {
+/// The steps that put `branches` (name and tip, the default first) on an empty repository. The default branch is
+/// pushed in parts, up to a commit in `policy`, when another branch would otherwise carry that commit first.
+pub(super) fn plan(
+    parents: &Parents,
+    branches: &[(String, ObjectId)],
+    policy: &HashSet<ObjectId>,
+) -> Plan {
     let mut planner = Planner {
         parents,
         known: HashSet::new(),
+        default: branches.first().map_or("", |(name, _)| name),
+        held: HashSet::new(),
+        policy,
         plan: Plan::default(),
     };
-    for (n, (name, tip)) in branches.iter().enumerate() {
-        planner.push(name.clone(), *tip, n == 0);
+    for (name, tip) in branches {
+        planner.push(name.clone(), *tip);
     }
     planner.plan
 }
@@ -93,8 +113,6 @@ enum Change {
     Adds,
     Changes,
     Removes,
-    /// A default branch commit that a temporary or other branch would have to carry first.
-    SentEarly,
 }
 
 impl Change {
@@ -103,7 +121,6 @@ impl Change {
             Self::Adds => "adds it",
             Self::Changes => "changes it",
             Self::Removes => "removes it",
-            Self::SentEarly => "touches it before a merged branch forks off",
         }
     }
 }
@@ -127,6 +144,30 @@ fn policy_entry(git: &GitHome, commit: &ObjectId) -> Result<Entry> {
         at = (e.mode, e.id);
     }
     Ok((!at.0.is_tree()).then_some(at))
+}
+
+/// The commits on `tip`'s first-parent line that change the policy file.
+pub(super) fn policy_commits(
+    git: &GitHome,
+    parents: &Parents,
+    tip: &ObjectId,
+) -> Result<HashSet<ObjectId>> {
+    let mut out = HashSet::new();
+    let (mut at, mut own) = (*tip, policy_entry(git, tip)?);
+    loop {
+        let first = parents.get(&at).and_then(|p| p.first()).copied();
+        let before = match &first {
+            Some(p) => policy_entry(git, p)?,
+            None => None,
+        };
+        if own != before {
+            out.insert(at);
+        }
+        let Some(first) = first else {
+            return Ok(out);
+        };
+        (at, own) = (first, before);
+    }
 }
 
 /// Whether the policy in `entry` lists the policy file as shared, so changing it needs no lock.
@@ -168,11 +209,10 @@ fn refusals(
         Ok(found)
     };
     let first_parent = |id: &ObjectId| parents.get(id).and_then(|p| p.first());
-    let (mut sent, mut default_sent, mut out) = (HashSet::new(), false, Vec::new());
+    let (mut default_sent, mut out) = (false, Vec::new());
     for step in &plan.steps {
         let on_default = step.branch == default;
         for id in &step.chain {
-            let known = !sent.insert(*id);
             let (own, before) = (entry(Some(id))?, entry(first_parent(id))?);
             if own == before {
                 continue;
@@ -182,12 +222,6 @@ fn refusals(
                 (_, None) => Change::Removes,
                 _ => Change::Changes,
             };
-            // the server takes no policy change from a commit the default branch gets after holding it already
-            if known {
-                out.retain(|(c, _)| c != id);
-                out.push((*id, Change::SentEarly));
-                continue;
-            }
             let second = parents.get(id).and_then(|p| p.get(1));
             if own.is_some() && second.is_some() && entry(second)? == own {
                 continue;
@@ -310,7 +344,8 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let plan = plan(&parents, &[("main".into(), id(4)), ("old".into(), id(2))]);
+        let branches = [("main".into(), id(4)), ("old".into(), id(2))];
+        let plan = plan(&parents, &branches, &HashSet::new());
         let step = |branch: &str, tip: u8, chain: &[u8]| Step {
             branch: branch.into(),
             tip: id(tip),
@@ -325,5 +360,33 @@ mod tests {
             ]
         );
         assert_eq!(plan.temps, ["pyn-convert-1"]);
+    }
+
+    #[test]
+    fn the_default_branch_gets_a_policy_commit_before_a_branch_that_forked_after_it() {
+        let parents: Parents = [
+            (id(1), vec![]),
+            (id(2), vec![id(1)]),
+            (id(3), vec![id(2)]),
+            (id(4), vec![id(2)]),
+            (id(5), vec![id(4), id(3)]),
+        ]
+        .into_iter()
+        .collect();
+        let policy = HashSet::from([id(2)]);
+        let plan = plan(&parents, &[("main".into(), id(5))], &policy);
+        let chains: Vec<(&str, &[ObjectId])> = plan
+            .steps
+            .iter()
+            .map(|s| (s.branch.as_str(), s.chain.as_slice()))
+            .collect();
+        assert_eq!(
+            chains,
+            [
+                ("main", &[id(1), id(2)][..]),
+                ("pyn-convert-1", &[id(3)][..]),
+                ("main", &[id(4), id(5)][..]),
+            ]
+        );
     }
 }
