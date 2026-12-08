@@ -132,14 +132,28 @@ pub fn start_without_packed_objects() -> Env {
     )
 }
 
-/// How a test server differs from the current one: how much of packed transfer it has, or a cap on unreferenced
-/// uploads per repository.
+/// A server with `alice/game` registered whose merge reports predate the `removed` list.
+pub fn start_without_merge_removals() -> Env {
+    build_full(
+        true,
+        &[],
+        None,
+        Arc::new(SystemClock),
+        false,
+        None,
+        Flavor::NoMergeRemovals,
+    )
+}
+
+/// How a test server differs from the current one: how much of packed transfer it has, a cap on unreferenced
+/// uploads per repository, or merge reports without removals.
 #[derive(Clone, Copy, PartialEq)]
 enum Flavor {
     All,
     NoObjects,
     None,
     UploadCap(u64),
+    NoMergeRemovals,
 }
 
 /// A server with `alice/game` registered that holds at most `bytes` of unreferenced uploads per repository.
@@ -345,7 +359,7 @@ async fn recorded(
     let path = req.uri().path().to_string();
     log.lock().unwrap().push(format!("{} {path}", req.method()));
     let gone = match flavor {
-        Flavor::All | Flavor::UploadCap(_) => false,
+        Flavor::All | Flavor::UploadCap(_) | Flavor::NoMergeRemovals => false,
         Flavor::NoObjects => path.ends_with("/objects/packed"),
         Flavor::None => path.ends_with("/packed"),
     };
@@ -356,7 +370,17 @@ async fn recorded(
         let old = serde_json::json!({"local_commits": true, "version": "0.3.0"});
         return axum::Json(old).into_response();
     }
-    front.handle(req, next).await
+    let response = front.handle(req, next).await;
+    let merge = path.ends_with("/merge") || path.ends_with("/merge/preview");
+    if flavor != Flavor::NoMergeRemovals || !merge || !response.status().is_success() {
+        return response;
+    }
+    let (mut parts, body) = response.into_parts();
+    let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+    let mut report: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    report.as_object_mut().unwrap().remove("removed");
+    parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+    (parts, serde_json::to_vec(&report).unwrap()).into_response()
 }
 
 impl Env {

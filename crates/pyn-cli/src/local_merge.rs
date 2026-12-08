@@ -500,6 +500,7 @@ fn record(
                 ours: None,
                 theirs: None,
                 line_head: None,
+                removed: false,
             },
         );
     }

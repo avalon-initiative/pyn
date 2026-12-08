@@ -317,6 +317,9 @@ pub(crate) struct Touched {
     /// The branch's revision of an exclusive path, which a lock must be based on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) line_head: Option<u64>,
+    /// The merge deletes the path.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) removed: bool,
 }
 
 /// The merge in progress.
@@ -429,6 +432,21 @@ pub fn conflicted(ws: &Workspace) -> BTreeSet<String> {
             s.paths
                 .into_iter()
                 .filter(|(_, t)| t.conflict.is_some())
+                .map(|(p, _)| p)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The paths the merge in progress deletes.
+pub fn removed_by_merge(ws: &Workspace) -> BTreeSet<String> {
+    load(ws)
+        .ok()
+        .flatten()
+        .map(|s| {
+            s.paths
+                .into_iter()
+                .filter(|(_, t)| t.removed)
                 .map(|(p, _)| p)
                 .collect()
         })
@@ -710,13 +728,14 @@ pub fn merge_command(backend: &dyn Backend, ws: Option<&Workspace>, args: MergeA
         "/merge/preview",
         &request(&source, &here, fast_forward),
     )?;
-    // Only a fast-forward's removals are known before it is written: they are what the source lacks.
-    let gone = match report.outcome {
-        api::MergeOutcome::FastForward => {
+    // A server that does not list removals still lets a fast-forward's be read from the two commits.
+    let gone: BTreeSet<String> = match (&report.removed, report.outcome) {
+        (Some(removed), _) => removed.iter().cloned().collect(),
+        (None, api::MergeOutcome::FastForward) => {
             let (_, snap) = backend.snapshot(Some(&report.source))?;
             dropped(backend, report.target_commit.as_deref(), &snap)?
         }
-        _ => BTreeSet::new(),
+        (None, _) => BTreeSet::new(),
     };
     if args.preview {
         print_preview(&report, &spec, &gone);
@@ -778,9 +797,9 @@ pub fn merge_command(backend: &dyn Backend, ws: Option<&Workspace>, args: MergeA
             );
             Ok(())
         }
-        api::MergeOutcome::Merge | api::MergeOutcome::Conflicted => {
-            begin(backend, api, ws, &report, &spec, &here, message, args.no_ff)
-        }
+        api::MergeOutcome::Merge | api::MergeOutcome::Conflicted => begin(
+            backend, api, ws, &report, &gone, &spec, &here, message, args.no_ff,
+        ),
     }
 }
 
@@ -865,6 +884,7 @@ fn begin(
     api: &Api,
     ws: &Workspace,
     report: &api::MergeReport,
+    gone: &BTreeSet<String>,
     spec: &str,
     here: &str,
     message: String,
@@ -872,8 +892,26 @@ fn begin(
 ) -> Result<()> {
     let locks = api.list_locks()?;
     let me = backend.whoami()?;
-    let mut state = ws.load_state()?;
+    let known = ws.load_state()?;
     let mut paths = BTreeMap::new();
+    for path in gone {
+        let Some(file) = known.get(path) else {
+            continue;
+        };
+        paths.insert(
+            path.clone(),
+            Touched {
+                mode: file.mode.clone(),
+                conflict: None,
+                ours: None,
+                theirs: None,
+                line_head: None,
+                removed: true,
+            },
+        );
+    }
+    drop_files(ws, gone)?;
+    let mut state = ws.load_state()?;
     for c in &report.changes {
         if c.inputs.is_some() {
             println!("Auto-merging {}", c.path);
@@ -887,6 +925,7 @@ fn begin(
                 ours: None,
                 theirs: None,
                 line_head: None,
+                removed: false,
             },
         );
     }
@@ -911,6 +950,7 @@ fn begin(
                 line_head: (c.mode == api::Mode::Exclusive)
                     .then_some(line_head)
                     .flatten(),
+                removed: false,
             },
         );
     }
@@ -1388,6 +1428,7 @@ mod tests {
                 }),
                 theirs: None,
                 line_head: None,
+                removed: false,
             },
         );
         let state = MergeState {

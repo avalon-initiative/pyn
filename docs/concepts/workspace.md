@@ -195,8 +195,10 @@ refers to. `pyn update` skips a staged file and says so. An index in a newer ver
 cleanly is done when the command returns, and the workspace follows it. A merge with conflicts, or one stopped with
 `--no-commit`, is **in progress** until `pyn commit` concludes it or `pyn merge --abort` gives it up.
 
-Files the merge deletes leave the working tree when the merge is committed, so a merge in progress still has them. A fast-forward
-that would delete a file with local changes is refused; a merge commit keeps such a file and names it.
+Files the merge deletes leave the working tree with the rest of the merge: `status` shows them as removed while it is in
+progress, and `--abort` brings them back. A merge that would delete a file with local changes is refused. Against a server
+that does not list removals, a merge in progress keeps those files until it is committed, and a merge commit keeps an edited one
+and names it.
 
 While a merge is in progress:
 
