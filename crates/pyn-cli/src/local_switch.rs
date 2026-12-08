@@ -482,7 +482,7 @@ fn apply(
     locks: &[api::Lock],
     me: &str,
 ) -> Result<()> {
-    for (path, step) in steps {
+    for (path, step) in branch::removals_first(steps) {
         match step {
             Step::Adopt(w) => {
                 state.insert(path, branch::state_of(&w));

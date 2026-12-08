@@ -9400,7 +9400,7 @@
             }
           },
           "400": {
-            "description": "invalid_repo_name, invalid_branch_name or invalid_request (a lease or lock limit out of range, a description or link that does not validate)",
+            "description": "invalid_repo_name, invalid_branch_name or invalid_request (a lease or lock limit out of range, a description or link that does not validate, import_policy without starter_policy false) or invalid_rules (import_policy does not parse)",
             "content": {
               "application/json": {
                 "schema": {
@@ -21110,6 +21110,13 @@
               "null"
             ],
             "description": "One line, at most 350 characters; blank means none."
+          },
+          "import_policy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`pyn.toml` text for importing history: it replaces the server's initial policy until the default branch has a\n`.pyn/pyn.toml`. Needs `starter_policy` `false`."
           },
           "lease_hours": {
             "type": [

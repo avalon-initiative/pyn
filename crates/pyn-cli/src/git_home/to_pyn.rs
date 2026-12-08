@@ -23,7 +23,7 @@ use super::convert_plan::{self, Parents};
 use super::to_git::{ConvertArgs, fatal};
 use crate::backend::Backend;
 use crate::client::{Api, ApiError};
-use crate::init_pyn::Remote;
+use crate::init_pyn::{self, Remote};
 use crate::pyn_server::PynServer;
 use crate::repo_tool::{self, RepoTool};
 use crate::transport::Method;
@@ -459,8 +459,9 @@ fn explain(err: anyhow::Error, branch: &str) -> anyhow::Error {
         .downcast_ref::<ApiError>()
         .is_some_and(|e| matches!(e.code.as_str(), "lock_required" | "lock_held"));
     let hint = if locked {
-        "; the repository's initial policy makes a path in this history exclusive, and a history move takes no locks, so \
-         the repository would need an initial policy that leaves it shared"
+        "; a path in this history is exclusive and a history move takes no locks. That happens when the repository \
+         already existed (convert into a new name), when the history's own .pyn/pyn.toml makes the path exclusive, or \
+         when the server is too old to import (upgrade it)"
     } else {
         ""
     };
@@ -500,31 +501,25 @@ fn confirm(text: &str, yes: bool) {
     }
 }
 
-const SHARED_POLICY: &str = "\
-# Collaboration policy: which paths are shared (merged) and which are exclusive (locked).
-[meta]
-default = \"shared\"
+/// What the server judges the history by while it is moved: every path shared, as a move takes no locks.
+const IMPORT_POLICY: &str = "[meta]\ndefault = \"shared\"\n";
 
-# [exclusive]
-# paths = [
-#   \"Content/\",
-#   \"**/*.uasset\",
-# ]
-";
-
+/// The starter policy with `globs` added to its exclusive list.
 fn policy_text(globs: &[String]) -> String {
-    if globs.is_empty() {
-        return SHARED_POLICY.to_string();
-    }
-    let paths: Vec<String> = globs
+    let added: String = globs
         .iter()
-        .map(|g| toml::Value::String(g.clone()).to_string())
+        .map(|g| format!("  {},\n", toml::Value::String(g.clone())))
         .collect();
-    format!(
-        "# Collaboration policy: which paths are shared (merged) and which are exclusive (locked).\n\
-         [meta]\ndefault = \"shared\"\n\n[exclusive]\npaths = [\n  {},\n]\n",
-        paths.join(",\n  ")
-    )
+    let list = "[exclusive]\npaths = [\n";
+    let mut text = init_pyn::POLICY.replacen(list, &format!("{list}{added}"), 1);
+    // the server refuses an entry in both lists
+    for glob in globs {
+        text = text.replace(
+            &format!("[shared]\npaths = [\n  \"{glob}\",\n"),
+            "[shared]\npaths = [\n",
+        );
+    }
+    text
 }
 
 /// Branch names as the server will have them: only a branch renamed into the default changes its name.
@@ -833,6 +828,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             topics: None,
             allow_private_forks: None,
             default_branch: Some(default.clone()),
+            import_policy: Some(IMPORT_POLICY.to_string()),
         };
         let made: api::RepoInfo = api
             .send(api.request(Method::POST, "/v1/repos").json(&body))
@@ -1078,6 +1074,17 @@ mod tests {
     }
 
     #[test]
+    fn exclusive_globs_join_the_starter_without_being_listed_twice() {
+        assert_eq!(policy_text(&[]), init_pyn::POLICY);
+        let globs = ["assets/".to_string(), "**/*.toml".to_string()];
+        let rules = pyn_core::Rules::from_toml(&policy_text(&globs)).unwrap();
+        for path in ["assets/m.bin", "a/x.toml", "x.png", POLICY_PATH] {
+            let path = pyn_core::RepoPath::new(path).unwrap();
+            assert_eq!(rules.mode_for(&path), pyn_core::Mode::Exclusive, "{path}");
+        }
+    }
+
+    #[test]
     fn only_the_tree_and_parent_lines_change() {
         let old = b"tree 1111\nparent 2222\nparent 3333\nauthor A <a@x> 1 +0000\ncommitter A <a@x> 1 +0000\ngpgsig -----BEGIN\n parent 9999\n -----END\n\nmessage\nparent 4444\n";
         let new = rewrite_commit(old, &id('a'), &[id('b'), id('c')]);
@@ -1138,13 +1145,5 @@ mod tests {
         assert!(honoured(&info(""), "main").is_ok());
         assert!(honoured(&info(""), "trunk").is_err());
         assert!(honoured(&info("main"), "trunk").is_err());
-    }
-
-    #[test]
-    fn exclusive_globs_are_written_as_toml() {
-        let text = policy_text(&["Content/".into(), "**/*.uasset".into()]);
-        let rules: toml::Value = toml::from_str(&text).unwrap();
-        assert_eq!(rules["exclusive"]["paths"].as_array().unwrap().len(), 2);
-        assert_eq!(rules["meta"]["default"].as_str(), Some("shared"));
     }
 }

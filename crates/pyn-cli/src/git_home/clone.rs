@@ -196,6 +196,26 @@ impl CloneOptions {
             ("--recurse-submodules", !self.recurse_submodules.is_empty()),
             ("--shallow-submodules", self.shallow_submodules),
             ("--no-shallow-submodules", self.no_shallow_submodules),
+            ("--depth", self.shallow.depth.is_some()),
+            ("--shallow-since", self.shallow.shallow_since.is_some()),
+            (
+                "--shallow-exclude",
+                !self.shallow.shallow_exclude.is_empty(),
+            ),
+            ("--sparse", self.sparse),
+            ("--also-filter-submodules", self.also_filter_submodules),
+            ("--reference", !self.reference.is_empty()),
+            ("--reference-if-able", !self.reference_if_able.is_empty()),
+            ("--dissociate", self.dissociate),
+            ("--template", self.template.is_some()),
+            ("--local", self.local),
+            ("--no-local", self.no_local),
+            ("--no-hardlinks", self.no_hardlinks),
+            ("--shared", self.shared),
+            ("--upload-pack", self.upload_pack.is_some()),
+            ("--server-option", !self.server_option.is_empty()),
+            ("--bundle-uri", self.bundle_uri.is_some()),
+            ("--ref-format", self.ref_format.is_some()),
         ];
         flags.into_iter().find(|(_, on)| *on).map(|(f, _)| f)
     }

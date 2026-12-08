@@ -140,6 +140,8 @@ pub struct RepoRecord {
     pub object_format: ObjectFormat,
     /// `pyn.toml` text in force for a branch with no policy commit; `None` (older repositories) uses the server fallback.
     pub initial_policy: Option<String>,
+    /// `pyn.toml` text used instead of `initial_policy` until the default branch has a policy file (decision #2092).
+    pub import_policy: Option<String>,
     pub created_at: DateTime<Utc>,
     pub about: RepoAbout,
     /// The repository this one was forked from; `None` for an original, or once the source is deleted.
