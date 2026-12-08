@@ -13,7 +13,7 @@ Everything **PYN** publishes is on the [latest release](https://github.com/avalo
 ## Pick the file
 
 Every archive name carries the release tag, `<name>-<tag>-<os>-<arch>.tar.gz` (`.zip` for Windows; for example
-`pyn-cli-v0.3.1-alpha-linux-x86_64.tar.gz`), so there is no fixed link to the newest archive: open the
+`pyn-cli-v0.4.2-linux-x86_64.tar.gz`), so there is no fixed link to the newest archive: open the
 [latest release](https://github.com/avalon-initiative/pyn/releases/latest), expand **Assets** and pick the file for your
 computer. A link to an exact file of a known release is
 `https://github.com/avalon-initiative/pyn/releases/download/<tag>/<file>`. The one file whose name has no tag,
@@ -35,21 +35,22 @@ The command-line client. You need it on every computer that works with a **PYN**
 | Windows, x86_64 | `pyn-cli-<tag>-windows-x86_64.zip` |
 
 Each archive holds one folder, `pyn-cli-<tag>-<os>-<arch>/`, with the `pyn` binary (`pyn.exe` on Windows) and the
-`LICENSE`. The Windows zip ships from the first release that includes it; an older release has no Windows asset, so use
-WSL2 with Ubuntu and the Linux x86_64 build there.
+`LICENSE`. Releases before v0.3.2 have no Windows asset; with one of those, use WSL2 with Ubuntu and the Linux x86_64
+build there.
 [Install the `pyn` command](install-cli.md) covers installing, updating and removing it and pointing it at a server.
 
 ## The server
 
 | Way to run it | What to get |
 | --- | --- |
-| Container image (Linux x86_64 and arm64) | `ghcr.io/avalon-initiative/pyn-core:v<version>`, for example `ghcr.io/avalon-initiative/pyn-core:v0.3.1` |
+| Container image (Linux x86_64 and arm64) | `ghcr.io/avalon-initiative/pyn-core:v<version>`, for example `ghcr.io/avalon-initiative/pyn-core:v0.4.2` |
 | Binary, Linux x86_64 | `pyn-server-<tag>-linux-x86_64.tar.gz` |
 | Binary, Linux arm64 | `pyn-server-<tag>-linux-arm64.tar.gz` |
 | From source | The [source code](https://github.com/avalon-initiative/pyn) at a release tag; see [build from source](#build-from-source) |
 
-The image is tagged with the version only, the tag without its suffix (`v0.3.1` for the release `v0.3.1-alpha`); there is
-no `latest` image tag, so an upgrade is always a version you choose. The server is not built for Windows or Intel Macs.
+The image is tagged with the version only, the tag without any name suffix (`v0.4.1` for the release
+`v0.4.1-Secure-by-default`). A `latest` tag also follows the newest release; name a version for a server you keep, so an
+upgrade is always one you choose. The server is not built for Windows or Intel Macs.
 On macOS, run the image with Docker Desktop.
 
 [Getting started](getting-started.md) runs the image with Docker Compose, and [native install](deployment/native.md)
@@ -61,7 +62,7 @@ rest.
 With a Rust toolchain (the version the `Dockerfile`'s build stage names) on Linux or macOS:
 
 ```bash
-TAG=v0.3.1-alpha   # a release tag
+TAG=v0.4.2   # a release tag
 curl -fsSL https://github.com/avalon-initiative/pyn/archive/refs/tags/$TAG.tar.gz | tar xz
 cd pyn-${TAG#v}
 cargo build --locked --release -p pyn-server -p pyn-cli

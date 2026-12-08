@@ -73,12 +73,13 @@ branch when omitted; `404 branch_not_found` for an unknown one), or `ref` for a 
 - `updated_at`: the time of the newest revision made on the default branch's line, a deletion included.
 - `locks`: every live lock with its holder, ordered by path.
 - `activity`: the newest `n` (default 10, at most 100) file and lock events from the [audit log](access.md): `checkout`,
-  `release`, `checkin`, `restore`, `force_unlock`. Administrative events (members, roles, tokens, repository changes) and
+  `release`, `checkin`, `delete`, `restore`, `force_unlock`. Administrative events (members, roles, tokens, repository changes) and
   the free-text detail stay behind `view_audit`.
 - For someone with no role in a public repository, each lock is only its `path` and each activity entry has no actor
   ([visibility](repositories.md#visibility)); the counts and entries are the same.
 
-Watchers, forks and tags do not exist on the server and are not reported.
+The summary does not report watchers, forks or tags; see [watching](repositories.md#watching), [forks](repositories.md#forks)
+and [tags](branches.md#tags).
 
 ## History
 

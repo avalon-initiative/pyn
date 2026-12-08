@@ -98,9 +98,6 @@ Invariant: no public tag or Release exists unless the gate passed or was legitim
 (unreachable by version) are pushed before that. The image and archives are built from the same tagged commit. A failed run
 publishes no release. If it fails after the manifest in step 4, fix forward with a new patch version rather than re-tagging.
 
-After the first push, the org owner must set the `pyn-core` package on ghcr.io to public (GitHub Packages settings);
-it starts private, and pulls need a login until then.
-
 ## When the gate is skipped
 
 The gate would repeat what CI already ran on the release pull request. [`scripts/ci-green-for-tree.sh`](https://github.com/avalon-initiative/pyn/blob/main/scripts/ci-green-for-tree.sh)
@@ -173,12 +170,13 @@ gh attestation verify oci://ghcr.io/avalon-initiative/pyn-core:v<version> --repo
 gh attestation verify pyn-cli-<tag>-linux-x86_64.tar.gz --repo avalon-initiative/pyn
 ```
 
-Releases cut before this was added carry no attestation. The attestation steps have not yet run in a real release.
+Releases cut before this was added carry no attestation.
 
 ## Using a release
 
-- Server: set `PYN_IMAGE=ghcr.io/avalon-initiative/pyn-core:v<version>` (for example `:v1.0.0`; the title is not part of the image tag) in `.env` and follow [deployment](deployment.md); an
-  upgrade is a new tag in the same place.
+- Server: set `PYN_SERVER_VERSION=v<version>` (for example `v1.0.0`; the title is not part of the image tag) in the `.env` beside
+  `deploy/docker-compose.yml` and follow [deployment](deployment.md); an upgrade is a new version in the same place. The
+  repository's root `docker-compose.yml` takes `PYN_IMAGE=ghcr.io/avalon-initiative/pyn-core:v<version>` instead.
 - CLI and server binaries: download the `pyn-cli-` and/or `pyn-server-` archive for your platform from the release page and check it with
   `sha256sum --check --ignore-missing SHA256SUMS` (on Windows, compare `Get-FileHash pyn-cli-<tag>-windows-x86_64.zip` with
   its line in `SHA256SUMS`).

@@ -8,6 +8,8 @@ audience: user
 
 Switch branches, or restore files from the workspace's revisions or from another commit (`pyn lock` takes a lock).
 
+On a pyn server, `-B`, `-q`, `-p`, `-t`, `--no-track` and `--recurse-submodules` are refused.
+
 See also: [Branches](../concepts/branches.md).
 
 ## Usage

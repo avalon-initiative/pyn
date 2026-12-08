@@ -8,6 +8,8 @@ audience: user
 
 Fetch, then merge the result into the current branch.
 
+On a pyn server it takes no repository or refspec, and of the options only `--rebase`, `--no-rebase`, `--abort`, `--continue` and `--skip`. A workspace cloned with `--no-local-store` only updates its files.
+
 See also: [Pull, clone and push](../concepts/git/pull-clone-push.md).
 
 ## Usage

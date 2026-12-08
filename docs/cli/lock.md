@@ -8,9 +8,11 @@ audience: user
 
 Take the lock on exclusive files, each on its own; with --renew, extend the leases of locks you already hold.
 
+In a git repository this takes a Git LFS lock on the remote's LFS server; `--base` and `--renew` need a pyn server.
+
 Takes `--json`: see [CLI JSON output](../cli-json.md#success) for the document it prints.
 
-See also: [Shared and exclusive paths](../concepts/shared-and-exclusive.md).
+See also: [Shared and exclusive paths](../concepts/shared-and-exclusive.md), [Git LFS](../concepts/git/lfs.md).
 
 ## Usage
 

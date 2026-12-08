@@ -19,8 +19,8 @@ used on every request, so a role change applies at once. `GET /v1/session` retur
 (what the user may do in one repository is `GET /v1/repos/{owner}/{name}/me`); `DELETE /v1/session` signs out and removes
 the session on the server.
 
-A request authenticated by the cookie alone must carry the CSRF token in an `X-Pyn-CSRF` header on every POST, PUT and
-DELETE, or the server answers 403 `csrf_failed`. The check is skipped only when the request is authenticated by a bearer
+A request authenticated by the cookie alone must carry the CSRF token in an `X-Pyn-CSRF` header on every POST, PUT, PATCH
+and DELETE, or the server answers 403 `csrf_failed`. The check is skipped only when the request is authenticated by a bearer
 token, or by the `X-Pyn-User` header on a server with development auth on; other `Authorization` schemes or a header the
 server does not honour do not skip it. While a browser is in an
 [access session](tokens.md#administrator-access-sessions), the token is that session's own.
@@ -99,9 +99,9 @@ working). An account may hold up to five factors, each with its own name. `GET /
 and how many recovery codes are left, never the seed or a code. `DELETE /v1/me/two-factor/{id}` removes a factor; removing the
 last one turns two-factor authentication off and drops the recovery codes.
 
-Each code carries 140 random bits, too many to search for from a copy of the database. Earlier releases issued shorter
-codes (`xxxxx-xxxxx`, 50 bits). They keep working until used or replaced, but someone holding a copy of the database could
-search for them: if your codes have that shape, generate new ones.
+Each code carries 140 random bits, too many to search for from a copy of the database. Releases before v0.4.1 issued
+shorter codes (`xxxxx-xxxxx`, 50 bits), which are no longer accepted from v0.4.2: if your codes have that shape,
+generate new ones with another factor still in hand.
 
 **Signing in.** `POST /v1/login` and `POST /v1/session` take an optional `code`: the app's six digits, or a recovery code
 (seven groups of four characters, `xxxx-xxxx-xxxx-xxxx-xxxx-xxxx-xxxx`; case, dashes and spaces do not
@@ -285,6 +285,8 @@ tokens limited to repositories they manage (below).
 Token management for another person is bounded by the same reach. A manager lists and revokes only the `selected` tokens whose
 repositories are all ones where the manager holds `manage_users`, and the repositories shown are those. Any other token
 (another repository, `all` or `public` access, or a sign-in token) is left out of the listing and revoking it reads
-as `404 token_not_found`; only a server administrator reaches those. A token id that does not exist, or that belongs to
-someone the caller cannot manage, gets the same answer. A bearer token with an unknown id and one with a wrong secret get
+as `404 token_not_found`. A server administrator reaches every token of a person, `all`, `public` and sign-in ones included,
+but only for a person who belongs to a repository where the administrator also holds `manage_users`; without that the listing answers
+`403 forbidden`. A token id that does not exist, or that belongs to someone the caller cannot manage, gets the same
+`404 token_not_found`. A bearer token with an unknown id and one with a wrong secret get
 the same `401`.

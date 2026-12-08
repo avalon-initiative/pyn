@@ -8,6 +8,8 @@ audience: user
 
 Upload commits and refs to a git remote, or publish local commits to the pyn server.
 
+On a pyn server the only remote is `origin`, a push is never forced, and the only options are `-u` and `-d` (`:<branch>` deletes too). A workspace cloned with `--no-local-store` has nothing to push, as `pyn commit` already publishes.
+
 See also: [Pull, clone and push](../concepts/git/pull-clone-push.md).
 
 ## Usage

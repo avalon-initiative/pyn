@@ -111,6 +111,6 @@ four characters), as git does, with its quirks (`1x` selects from item 1 to the 
 
 An unmerged path is listed as git lists it (`+0/-0` staged, the work tree against the `ours` stage as unstaged, `+0/-0` when `ours` is missing), `<path>: needs merge` is printed when the command starts and after a `revert` that leaves other unmerged paths (which then skips `reverted <n> path(s)`), `update` stages the work tree file and clears the conflict, `revert` puts the `HEAD` entry back, `diff` prints `* Unmerged path <path>` and `patch` says `ignoring unmerged: <path>` and leaves it out.
 
-Differences: colour (`color.interactive`), `interactive.diffFilter` and `interactive.singleKey` are not read; `diff.context` and `diff.interHunkContext` apply to `patch`; the text of the `diff` command comes from `pyn diff --cached`, which still shows an unmerged path as a deletion where git prints `* Unmerged path <path>` (and `U` / `Unmerged` in the name-status, raw and stat forms).
+Differences: colour (`color.interactive`), `interactive.diffFilter` and `interactive.singleKey` are not read; `diff.context` and `diff.interHunkContext` apply to `patch`.
 git 2.43 keeps a carriage return at the end of an input line, which later versions strip; pyn strips it. Covered by
 `git_add_interactive.rs`, which gives the same input to git and pyn in SHA-1 and SHA-256 repositories.

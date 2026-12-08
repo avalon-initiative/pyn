@@ -27,7 +27,7 @@ pyn tag [OPTIONS] [NAMES]...
 - `-d, --delete`: Delete the named tags.
 - `-l, --list`: List tags, all or those matching the patterns (the default with no arguments).
 - `-f, --force`: Replace a tag that exists.
-- `-s, --sign`: Make a signed annotated tag with `user.signingkey`.
-- `-u, --local-user <KEYID>`: Make a signed annotated tag with this key id.
+- `-s, --sign`: Make a signed annotated tag with `user.signingkey` (a git repository only).
+- `-u, --local-user <KEYID>`: Make a signed annotated tag with this key id (a git repository only).
 - `--no-sign`: Do not sign, whatever `tag.gpgsign` says.
 - `--server`: Use the server's tags, which are immutable and shared, instead of the local store's. A workspace without the local store always does.

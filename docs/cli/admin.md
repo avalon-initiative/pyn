@@ -8,7 +8,7 @@ audience: user
 
 Server administration (server administrators and service credentials only).
 
-Takes `--json`: see [CLI JSON output](../cli-json.md#success) for the document it prints.
+`pyn admin access-session end` and `list` take `--json`: see [CLI JSON output](../cli-json.md#success) for the document it prints.
 
 See also: [Administrator access sessions](../concepts/access/tokens.md#administrator-access-sessions), [Configuration](../configuration.md).
 

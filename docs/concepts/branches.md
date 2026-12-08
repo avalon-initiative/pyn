@@ -266,11 +266,15 @@ already holds files is on `main`.
 Everything the workspace does, listing, `update`, `diff`, `log`, `commit`, `restore`, `get`, `lock`, is scoped to that branch.
 `pyn status` starts with `On branch <name>`, and `pyn log` prints it on standard error.
 
+In a workspace with the [local store](workspace.md#the-local-store) (the default), `pyn branch` creates, renames and deletes
+**local** branches only ([local branches](workspace.md#local-branches)); without it, and in the web app, the same actions
+change the server's branches.
+
 | Command | What it does |
 | --- | --- |
 | `pyn branch` | list the branches, `*` marks the workspace's; `-v` adds each branch's commit and subject; `--show-current` prints the name |
 | `pyn branch <name> [<start>]` | create a branch at the workspace's branch (or at `<start>`: a branch, `HEAD~N`, a commit hash) |
-| `pyn branch -d <name>...`, `-D` | delete branches merged into the default branch, or any with `-D`; the workspace's own branch is refused |
+| `pyn branch -d <name>...`, `-D` | delete merged branches (merged into the default branch on the server; with the local store, into the upstream or the current branch), or any with `-D`; the workspace's own branch is refused |
 | `pyn branch -m [<old>] <new>`, `-M` | rename (the workspace's branch by default); `-M` replaces an existing `<new>` that is not the workspace's branch (local store only) |
 | `pyn switch <branch>`, `-c <new> [<start>]`, `-f` | bring the workspace to a branch's files |
 | `pyn switch -` | back to the branch the workspace was on before this one |

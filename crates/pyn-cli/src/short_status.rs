@@ -8,7 +8,7 @@ use clap::Args;
 /// Flags of `pyn status` that choose the output format and its pathspecs.
 #[derive(Debug, Args)]
 pub struct StatusArgs {
-    /// Compare with the repository as of this commit (`HEAD~N`, a commit hash) instead of the newest.
+    /// Compare with the repository as of this commit (`HEAD~N`, a commit hash) instead of the newest (a pyn server only).
     #[arg(long)]
     pub revision: Option<String>,
     /// Two-column `XY <path>` lines instead of the table.
@@ -26,7 +26,8 @@ pub struct StatusArgs {
     /// With `--short` or `--porcelain`, a `## <branch>...<upstream>` line first.
     #[arg(short = 'b', long)]
     pub branch: bool,
-    /// Ignore changes in submodules: `none`, `untracked`, `dirty` or `all` (the default for a bare flag).
+    /// Ignore changes in submodules: `none`, `untracked`, `dirty` or `all` (the default for a bare flag); a git
+    /// repository only.
     #[arg(
         long,
         num_args = 0..=1,

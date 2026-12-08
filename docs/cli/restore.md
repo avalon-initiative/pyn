@@ -8,6 +8,8 @@ audience: user
 
 Make an older revision the new head (needs the lock and the restore permission, asks for confirmation), or with --staged take paths out of the staged changes.
 
+On a pyn server only an exclusive file can be restored to an older revision; for a shared file, `pyn checkout <commit> -- <path>` brings the old content back to commit again. In a git repository this follows `git restore`.
+
 See also: [Commits, snapshots and diff](../concepts/commits.md).
 
 ## Usage

@@ -31,8 +31,8 @@ path is staged as the file is, which resolves it.
 
 **`commit`.** A linear commit on the current branch:
 
-1. It refuses, changing nothing, a detached `HEAD`, a merge, cherry-pick, revert, rebase or sequencer in progress,
-   unmerged index entries.
+1. It refuses, changing nothing, a cherry-pick, revert or sequencer in progress and unmerged index entries. A merge in
+   progress is concluded (see below), and `commit` works during a rebase and on a detached `HEAD`.
 2. The author and committer are `GIT_AUTHOR_*` and `GIT_COMMITTER_*` (name, email, date) when set, else `author.*` and
    `committer.*`, else `user.name` and `user.email`; without a name and email it stops. The time zone is the system's.
 3. With `-a`, every changed tracked file is staged first, in memory; the index is written only once the commit is built.
@@ -80,12 +80,14 @@ git would give the same tree, parent, identity, dates and message. `commit <path
 - `-C <commit>`, `--reuse-message=<commit>` takes the message and the author (name, email and date) from that commit; the committer
   is new. It combines with `-s`, `--trailer`, `--cleanup`, `--author`, `--date`, `--reset-author` and `--amend`, not with `-m` or `-F` (exit `128`),
   and an unknown commit exits `128`.
-- `-q` prints nothing on success; `-n`/`--no-verify`, `--verify`, `-v`, `--status` and `--no-status` are accepted and ignored.
+- `-q` prints nothing on success; `-n`/`--no-verify` skips the `pre-commit` and `commit-msg` hooks; `--verify`, `-v`,
+  `--status` and `--no-status` are accepted and ignored.
 - The output is `[<branch> <id>] <subject>`, an ` Author:` line when the author differs from the committer, and pyn's
   changed-file count; it has no `Date:` line.
 
 A pyn server refuses all of these except `-q`, `-n`, `--no-verify`, `--verify`, `-v`, `--status`, `--no-status`, `--no-edit` and `-F` with a
-usage error (`129`), because its commits are immutable and `--file` there is the content file.
+usage error (`129`), because its commits are immutable and `--file` there is the content file. A workspace with the local
+store also takes `--amend` (while the tip is unpublished), `--author` and `--date`, see [local commits](../workspace.md#local-commits).
 
 ### The commit editor on a git home
 
@@ -121,7 +123,7 @@ tree root, not the current folder; `status.showUntrackedFiles`, `status.displayC
 still refused (`Aborting commit due to empty commit message.`), deliberately, where git commits it under some modes.
 
 Not built, on either home: `-c`/`--reedit-message`, `-t`/`--template`, `--fixup`, `--squash`, `--dry-run`, `--short`,
-`--branch`, `--long`, `--porcelain`, `-z`, `--ahead-behind`, `-u`/`--untracked-files`, `-i`/`--include`, `-o`/`--only`, `-p`/`--patch`,
+`--branch`, `--long`, `--porcelain`, `-z`, `--ahead-behind`, `--untracked-files` (`-u` is pyn's `--untracked`), `-i`/`--include`, `-o`/`--only`, `-p`/`--patch`,
 `--interactive`, `-U`/`--unified`, `--inter-hunk-context`, `--pathspec-from-file`, `--pathspec-file-nul`, `--no-post-rewrite` and
 `--post-rewrite`.
 
@@ -129,7 +131,7 @@ Not built, on either home: `-c`/`--reedit-message`, `-t`/`--template`, `--fixup`
 without `-m` the message is `MERGE_MSG` with its `#` comment lines removed (what git's editor flow leaves; `git commit
 --no-edit` keeps them, so the `# Conflicts:` list stays in the commit and the id matches git's; git 2.43 and 2.55 agree on this, and `merge --continue` strips them). An empty merge is allowed, and unmerged entries are refused. `commit -a` stages a resolved file first.
 `add` of an unmerged path stages the file as it is (or its removal) and clears the conflict stages. `commit` removes `MERGE_HEAD`,
-`MERGE_MSG` and `MERGE_MODE`. A cherry-pick, revert or rebase in progress still stops it.
+`MERGE_MSG` and `MERGE_MODE`. A cherry-pick or revert in progress still stops it.
 
 **`restore --staged`.** Replaces the index entries under the paths with `HEAD`'s (or `--source`'s), removing entries `HEAD`
 lacks. The replaced entries carry no stat data, so git re-reads those files on its next status.
@@ -228,7 +230,7 @@ detached `HEAD`, a tag, a commit or a name that is not a ref set up nothing.
   `--track`; one with no target is `fatal` (`128`). `-t`/`--no-track` with `-d`, `-D`, `-m`, `-c`, `-u`, `--unset-upstream`, `--show-current` or a listing is ignored, as in git, while
   `checkout -t -- <path>` is `fatal` (`128`). `-q`/`--quiet` on `branch`, `checkout` and `switch` drops the progress lines (`Switched to ...`, `Deleted branch`, `branch '<x>' set up to track ...`, `Updated N paths from ...`, the list of local changes, the detached `HEAD` advice) and keeps errors.
 - Not built: on the pyn server and the local
-  store the tracking flags are usage errors, and the pyn server refuses `-q`; other `@{...}` forms (`@{yesterday}`) are refused. Differences: git has already created the branch when it stops on an ambiguous mapping, and when a
+  store the tracking flags are usage errors, and `checkout` and `switch` on a pyn server refuse `-q`; other `@{...}` forms (`@{yesterday}`) are refused. Differences: git has already created the branch when it stops on an ambiguous mapping, and when a
   `checkout -b` or `switch -c` fails after creating the branch (local changes in the way) or a `post-checkout` hook fails, git leaves the
   `branch.<name>.*` settings written; pyn writes them after the switch, so neither leaves them behind.
 Covered against the real git by `crates/pyn-cli/tests/git_branch_track.rs`.
@@ -322,7 +324,7 @@ prints `HEAD is now at <abbreviation> <subject>`, and `-q` silences both.
 `reset [<rev>] -- <path>...` replaces only the index entries under the paths with the revision's (default `HEAD`) and touches no
 ref, no work tree file and no merge state; it is the same as `restore --staged --source <rev>`, but a path that matches nothing is
 not an error. `reset <path>` works without `--` when the name is not a revision; a name that is both is `ambiguous argument`
-(`128`). Paths are literal files and folders relative to where you stand. Any mode but `--mixed` with paths is `Cannot do <mode>
+(`128`). Paths are git pathspecs (see [Pathspecs](files.md#pathspecs)), and a wildcard needs `--`. Any mode but `--mixed` with paths is `Cannot do <mode>
 reset with paths.` (`128`). On an unborn branch `HEAD` is the empty tree: `reset`, `--mixed`, `--hard` and `--merge` empty the index
 (and `--hard` and `--merge` remove the files), `--soft` does nothing, no ref or `ORIG_HEAD` is written, and `--keep` fails.
 

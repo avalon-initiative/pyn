@@ -8,6 +8,8 @@ audience: user
 
 Read and write settings, per workspace or for your user; on a git repository also git's `config` flag forms.
 
+`init`, `list`, `get` and `set` work on pyn's own settings. Without a subcommand, `pyn config` behaves as `git config`: it reads and writes git configuration files, whose keys are written `section.name`. A pyn server workspace has no repository git file, so writing that way there needs `--global`, `--system` or `--file`.
+
 See also: [Settings](../concepts/workspace.md#settings), [The user configuration file](../concepts/workspace.md#the-user-configuration-file).
 
 ## Usage

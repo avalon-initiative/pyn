@@ -8,6 +8,8 @@ audience: user
 
 Fetch new and newer files; files with local changes are left alone.
 
+For a pyn server workspace; in a git repository use `pyn pull`.
+
 See also: [Working in a workspace](../concepts/workspace.md#working-in-a-workspace).
 
 ## Usage

@@ -129,7 +129,7 @@ on the files in a work tree; modes, locks and what the server accepts are unchan
 | --- | --- | --- |
 | Exact file | `Config/ProductionConfig.cpp` | that file only |
 | Folder (trailing `/`) | `Content/` | everything beneath it, whole path segments only (`ContentExtra/` is not inside `Content/`) |
-| Glob | `**/*.uasset` | `*` stays within one segment, `**` crosses segments, `?` one character, `[abc]` a class |
+| Glob | `**/*.uasset` | `*` stays within one segment, `**` crosses segments, `?` one character, `[abc]` a class, `{psd,kra}` either one |
 
 Paths are repository-relative with `/` separators: no leading `/` or `./`, no `.` or `..` segments.
 
@@ -186,7 +186,8 @@ When several entries cover a path, the most specific wins:
 4. `meta.default`.
 
 The same exact file or folder in both lists is an error, not a silent choice. Unknown tables, unknown keys and
-invalid values are errors too: with a safe default, a typo like `[exlusive]` must not be quietly ignored.
+invalid values are errors too: with a safe default, a typo like `[exlusive]` must not be quietly ignored. So is a policy
+file larger than 1 MiB.
 
 ## Reading the active policy
 
@@ -241,8 +242,8 @@ Conversions are computed per path, so a folder rule converts path by path. Each 
 log as `mode_converted`, and the change itself as `policy_changed`. Storage is unaffected: nothing is copied or moved.
 
 - **Exclusive to shared** is always allowed. The path keeps its history. Live locks on it are released,
-  each recorded in the audit log as a `force_unlock` by whoever made the change. There is no notification to the holders
-  yet.
+  each recorded in the audit log as a `force_unlock` by whoever made the change, and each raises a `lock.forced`
+  [event](events/locks.md#lock-events) with the reason `now shared by policy`. Nothing else notifies the holders yet.
 - **Shared to exclusive**: the path's current content is recorded as the next revision of its history (a conversion
   revision, made under the exclusive mode and authored by whoever made the change), and later changes need the lock.
   It is never refused. Branches that hold diverged versions of the path become [stranded](#stranded-versions): their

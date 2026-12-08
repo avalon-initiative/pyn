@@ -181,16 +181,16 @@ pub fn note_branch(ws: Option<&Workspace>) {
 pub struct BranchArgs {
     /// `<name> [<start>]` creates a branch; with -d or -D the branches to delete; with -m `[<old>] <new>`.
     pub(crate) names: Vec<String>,
-    /// Delete a branch whose commits are all on the default branch.
+    /// Delete a branch merged into its upstream or the current branch (with `--no-local-store`, into the default branch).
     #[arg(short = 'd', long)]
     pub(crate) delete: bool,
-    /// Delete a branch even when it has commits the default branch lacks.
+    /// Delete a branch even when it is not merged.
     #[arg(short = 'D')]
     pub(crate) force_delete: bool,
     /// Rename a branch (the current one if only the new name is given).
     #[arg(short = 'm', long = "move")]
     pub(crate) rename: bool,
-    /// Rename a branch even if the new name exists (needs the local store).
+    /// Rename a branch even if the new name exists (a git repository or a local store).
     #[arg(short = 'M')]
     pub(crate) force_rename: bool,
     /// Copy a branch, its reflog and its `branch.<name>.*` settings (a git repository only).
@@ -202,10 +202,10 @@ pub struct BranchArgs {
     /// Create or reset a branch even if it exists (a git repository only).
     #[arg(short = 'f', long)]
     pub(crate) force: bool,
-    /// Make the branch track an upstream branch (a git repository only).
+    /// Make the branch track an upstream branch (a git repository or a local store).
     #[arg(short = 'u', long = "set-upstream-to", value_name = "UPSTREAM")]
     pub(crate) set_upstream_to: Option<String>,
-    /// Remove the branch's upstream information (a git repository only).
+    /// Remove the branch's upstream information (a git repository or a local store).
     #[arg(long)]
     pub(crate) unset_upstream: bool,
     /// List branches (the default with no arguments).
@@ -217,13 +217,13 @@ pub struct BranchArgs {
     /// Print the current branch's name.
     #[arg(long)]
     pub(crate) show_current: bool,
-    /// List local and remote-tracking branches (a pyn server only).
+    /// List local and remote-tracking branches.
     #[arg(short = 'a', long)]
     pub(crate) all: bool,
-    /// List remote-tracking branches (a pyn server only).
+    /// List remote-tracking branches.
     #[arg(short = 'r', long)]
     pub(crate) remotes: bool,
-    /// Suppress informational messages (a git repository only).
+    /// Suppress informational messages (a git repository or a local store).
     #[arg(short = 'q', long)]
     pub(crate) quiet: bool,
     #[command(flatten)]

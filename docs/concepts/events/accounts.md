@@ -16,7 +16,7 @@ A new account exists: sign-up, first sign-in with an external provider, or an ad
 
 ```json
 {
-  "id": "evt_01J9ZX3K5V8Q2M7R4T6N0B1C2D",
+  "id": "0f8e6c1a-4b2d-4e7a-9c35-1d6f8a2b7e40",
   "type": "account.created",
   "created_at": "2026-03-04T05:06:07Z",
   "server": "https://pyn.example.com",
@@ -37,7 +37,7 @@ An administrator approved an account that was waiting.
 
 ```json
 {
-  "id": "evt_01J9ZX3K5V8Q2M7R4T6N0B1C2D",
+  "id": "0f8e6c1a-4b2d-4e7a-9c35-1d6f8a2b7e40",
   "type": "account.approved",
   "created_at": "2026-03-04T05:06:07Z",
   "server": "https://pyn.example.com",
@@ -58,7 +58,7 @@ An administrator disabled an account.
 
 ```json
 {
-  "id": "evt_01J9ZX3K5V8Q2M7R4T6N0B1C2D",
+  "id": "0f8e6c1a-4b2d-4e7a-9c35-1d6f8a2b7e40",
   "type": "account.disabled",
   "created_at": "2026-03-04T05:06:07Z",
   "server": "https://pyn.example.com",
@@ -80,7 +80,7 @@ An administrator lifted a disable.
 
 ```json
 {
-  "id": "evt_01J9ZX3K5V8Q2M7R4T6N0B1C2D",
+  "id": "0f8e6c1a-4b2d-4e7a-9c35-1d6f8a2b7e40",
   "type": "account.enabled",
   "created_at": "2026-03-04T05:06:07Z",
   "server": "https://pyn.example.com",
@@ -101,7 +101,7 @@ An account was disabled and scheduled for deletion: by its holder (`by_owner` tr
 
 ```json
 {
-  "id": "evt_01J9ZX3K5V8Q2M7R4T6N0B1C2D",
+  "id": "0f8e6c1a-4b2d-4e7a-9c35-1d6f8a2b7e40",
   "type": "account.deletion_scheduled",
   "created_at": "2026-03-04T05:06:07Z",
   "server": "https://pyn.example.com",
@@ -125,7 +125,7 @@ The account holder cancelled a scheduled deletion; the account is enabled again.
 
 ```json
 {
-  "id": "evt_01J9ZX3K5V8Q2M7R4T6N0B1C2D",
+  "id": "0f8e6c1a-4b2d-4e7a-9c35-1d6f8a2b7e40",
   "type": "account.deletion_restored",
   "created_at": "2026-03-04T05:06:07Z",
   "server": "https://pyn.example.com",
@@ -145,7 +145,7 @@ An account was purged: its sessions, tokens, keys, linked identities, invitation
 
 ```json
 {
-  "id": "evt_01J9ZX3K5V8Q2M7R4T6N0B1C2D",
+  "id": "0f8e6c1a-4b2d-4e7a-9c35-1d6f8a2b7e40",
   "type": "account.deleted",
   "created_at": "2026-03-04T05:06:07Z",
   "server": "https://pyn.example.com",
@@ -167,7 +167,7 @@ An account changed its username ([renames](../access/accounts.md#changing-your-u
 
 ```json
 {
-  "id": "evt_01J9ZX3K5V8Q2M7R4T6N0B1C2D",
+  "id": "0f8e6c1a-4b2d-4e7a-9c35-1d6f8a2b7e40",
   "type": "account.renamed",
   "created_at": "2026-03-04T05:06:07Z",
   "server": "https://pyn.example.com",

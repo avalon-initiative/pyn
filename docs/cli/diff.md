@@ -8,6 +8,8 @@ audience: user
 
 Show changes between the workspace and a commit, between two commits, or since the last update.
 
+On a pyn server these need a git repository: `--raw`, `-z`, `--abbrev`, `--no-abbrev`, the whitespace options other than `-w`, `-W`, `--inter-hunk-context`, the prefix options, `--full-index`, `-a`, the algorithm and indent heuristic options, external diff and textconv, `-R`, `--diff-filter`, `--find-copies-harder`, color and word diff, `--stat-width` and the other diffstat sizes, `--compact-summary`, `--dirstat` and `--ignore-submodules`.
+
 See also: [Diffs](../concepts/diff.md).
 
 ## Usage

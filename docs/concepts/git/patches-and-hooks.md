@@ -30,7 +30,7 @@ ids, then `GIT binary patch` with a forward and a reverse section, each a `liter
 smaller), deflated and base85 encoded, so `git am` and `git apply` rebuild the same tree. The deflated bytes and sizes can
 differ from git's, which uses another zlib and delta search, so only the text around the data is compared with git's. The
 diffstat shows `Bin <old> -> <new> bytes` (`Bin` alone for a mode change). A commit that changes only gitlinks writes
-`Subproject commit <id>` hunks as git does. `diff --binary` and `--full-index`, `textconv` and `funcname` in `format-patch`,
+`Subproject commit <id>` hunks as git does. `diff --binary`, `format-patch --full-index`, `textconv` and `funcname` in `format-patch`,
 and applying a binary patch with `apply` or `am` are not built. `--cover-letter` is refused (`129`)
 when the range walks over a merge commit, because git's diffstat for that letter depends on what it walked. A commit message
 with a long first paragraph is joined and wrapped at 78 columns as git does.

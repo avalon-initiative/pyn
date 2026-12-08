@@ -56,6 +56,10 @@ Which to point at what:
   to keep serving or show its own error page.
 - A Kubernetes `livenessProbe` and `startupProbe`: `/healthz`.
 
+Watch free space on the `pyn-objects` and `pyn-db` volumes (with an S3 bucket, `GET /v1/admin/settings` reports whether
+the store answers). Content leaves the store only when its repository, account or organization is deleted, and
+[limits](../concepts/limits.md) on stored content are off by default.
+
 The balancer's own health check interval decides how soon it stops sending. Without a drain delay the server answers `503` only on connections that are still open when
 it starts draining, and then closes its listener, so a new probe gets a refused connection, which balancers also count as a failure. With `PYN_SHUTDOWN_DRAIN_DELAY_SECS` the listener stays open and `/readyz` answers `503 draining` on new connections too, until the delay ends.
 
@@ -114,8 +118,6 @@ stop_grace_period: 60s
 # Kubernetes pod spec, with PYN_SHUTDOWN_DRAIN_DELAY_SECS=20 and PYN_SHUTDOWN_GRACE_SECS=30
 terminationGracePeriodSeconds: 60
 ```
- Watch free space on the `pyn-objects` and `pyn-db`
-volumes (with an S3 bucket, `GET /v1/admin/settings` reports whether the store answers): content is only added, and [limits](../concepts/limits.md) are off by default on a self-hosted server.
 
 ## Shipping logs
 
@@ -172,8 +174,21 @@ parse each line as JSON, and forward it with the destination's output.
 Migrations run at server start and take a database lock, so an upgrade is a restart on the new image.
 
 1. [Back up](backups.md#backups).
-2. Set `PYN_IMAGE` in `.env` to the new tag, then `docker compose pull server && docker compose up --detach --wait`.
+2. Set the new tag in `.env`: `PYN_SERVER_VERSION` (and `PYN_WEB_VERSION` for the web app) with the files under `deploy/`,
+   or `PYN_IMAGE` with the repository's `docker-compose.yml`. Then `docker compose pull && docker compose up --detach --wait`
+   (`docker compose pull server` when `PYN_IMAGE` is the only image set).
 3. Check `docker compose logs server` for the migration lines and `curl -fsS http://127.0.0.1:7878/healthz`.
+
+### Forwarded addresses
+
+From v0.4.0 the server believes `X-Forwarded-For` only from the addresses in `PYN_TRUSTED_PROXY_ADDRESSES`, and the
+earlier proxy settings are ignored. Set it before upgrading behind a proxy
+([upgrading an existing install](https.md#upgrading-an-existing-install)).
+
+### Recovery codes
+
+From v0.4.2 the shorter two-factor recovery codes issued before v0.4.1 are no longer accepted. Before upgrading, ask
+people who enrolled before v0.4.1 to [make new codes](../concepts/access/sign-in.md#two-factor-authentication).
 
 ### Containerised bucket backups
 
@@ -226,6 +241,6 @@ stored unencrypted, and logs how many. An earlier release can still read them as
 the key they are left as they are, and each start warns how many remain.
 
 Migrations only move forward. A release after v0.3.3 starts on a database a newer release has migrated, so going back to
-one is a change of `PYN_IMAGE`, as long as no later release has dropped or renamed something it uses
+one is a change of the image tag, as long as no later release has dropped or renamed something it uses
 ([migrations and rollback](kubernetes.md#migrations-and-rollback); the release notes say when). To go back to v0.3.3 or
 earlier, or past such a change, restore the backup taken in step 1 onto the older image.

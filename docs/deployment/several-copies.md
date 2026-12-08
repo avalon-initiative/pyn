@@ -33,8 +33,7 @@ PostgreSQL. The example is DigitalOcean Spaces; another provider changes only th
 1. Create a Space in a region, for example `nyc3`, with file listing restricted (a private bucket: pyn never serves objects
    publicly), and a key pair (Spaces access key and secret) scoped to that Space if the
    provider allows it.
-2. Put the settings in the environment of every copy (the Compose file sets `PYN_DATA_DIR`, so remove that line and the
-   `pyn-objects` volume from a copy of it, or run the image from your own service definitions):
+2. Put the settings in the environment of every copy:
 
    ```
    PYN_INSTANCES=2
@@ -45,6 +44,20 @@ PostgreSQL. The example is DigitalOcean Spaces; another provider changes only th
    PYN_S3_ACCESS_KEY_ID_FILE=/run/secrets/spaces_key_id
    PYN_S3_SECRET_ACCESS_KEY_FILE=/run/secrets/spaces_secret
    ```
+
+   The container image sets `PYN_DATA_DIR=/data`, and the shipped Compose files set it too. The server refuses it beside
+   a bucket, even empty, so removing the line from the Compose file is not enough. Start the server without it, with a
+   `docker-compose.override.yml` next to the Compose file:
+
+   ```yaml
+   services:
+     server:
+       entrypoint: [env, -u, PYN_DATA_DIR, pyn-server]
+   ```
+
+   The shipped files also set `PYN_DATABASE_URL` to their bundled database, and a value in `.env` does not replace it: to
+   use another database, set it under `environment:` of `server` in the same override. In your own service definitions,
+   unset `PYN_DATA_DIR` the same way (the [Helm chart](kubernetes.md) already does).
 
    Use `https://<region>.digitaloceanspaces.com` as the endpoint (without the Space's name: with the default
    virtual-host addressing the server puts the bucket in front of the host itself). Keep `PYN_S3_PATH_STYLE` unset for
@@ -116,8 +129,8 @@ Cutover from a data directory to a bucket:
    `docker compose run --rm -e PYN_S3_ENDPOINT=... server migrate-objects --from-data-dir /data --to-s3 --verify`
    with the data volume mounted.
 4. Run it once more: it should report `copied: 0` and `failed: 0`.
-5. Switch the configuration: remove `PYN_DATA_DIR` and set `PYN_S3_*` (the server refuses both together), then start the
-   server. Check `GET /v1/admin/settings` shows `storage` kind `s3` and clone a repository.
+5. Switch the configuration: set `PYN_S3_*` and unset `PYN_DATA_DIR` (the server refuses both together; in a container
+   see the override [above](#several-copies-on-a-bucket)), then start the server. Check `GET /v1/admin/settings` shows `storage` kind `s3` and clone a repository.
 6. Keep the old directory until you have used the new store for a while; it is untouched and the way back
    (`--from-s3 --to-data-dir /data`) works the same way.
 

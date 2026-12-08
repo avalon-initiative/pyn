@@ -66,7 +66,7 @@ pub(super) struct PushArgs {
     /// Choose the hunks to stash, one at a time.
     #[arg(short = 'p', long)]
     pub(super) patch: bool,
-    /// Stash only these paths (literal, not patterns).
+    /// Stash only what these pathspecs match.
     #[arg(last = true)]
     pub(super) paths: Vec<String>,
     #[command(flatten)]

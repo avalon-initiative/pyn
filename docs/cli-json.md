@@ -21,7 +21,7 @@ Every command's arguments and options are in the [CLI reference](cli/README.md).
 Every document is one line holding an object with `"version": 1`. Within a version, fields are only ever added, so ignore
 fields you do not know. A change that removes or renames a field, or changes its meaning, raises `version`. Timestamps are
 RFC 3339 in UTC, and paths are repository-relative. The wire types come from the API (`docs/generated/openapi.json`), so a
-field here means what it means there. Shapes are provisional until the first release that ships them.
+field here means what it means there.
 
 ## Success
 
@@ -49,10 +49,12 @@ field here means what it means there. Shapes are provisional until the first rel
 | `audit --collisions` | `{"version", "collisions": [CollisionGroup]}`; `CollisionGroup` is `{key, names}`, each entry of `names` being one path with its spellings |
 
 `Lock` is `{path, owner, acquired_at, expires_at}`, only `{path}` in a public repository where the caller has no role
-(the server leaves the rest out; text output shows the holder as `someone`); `MyLock` adds `name` (the repository) next to `owner`. `OwnerLock` is `{owner, name, lock: Lock}`, `owner` and `name` naming the repository. `FileEntry` is
+(the server leaves the rest out; text output shows the holder as `someone`). Where the server lists locks (`locks`,
+`files`, `ls`, `summary`, `OwnerLock` and a `lock_held` error) it also carries `identity`, the holder's public
+`{user, display_name, avatar_url}`. `MyLock` adds `name` (the repository) next to `owner`. `OwnerLock` is `{owner, name, lock: Lock}`, `owner` and `name` naming the repository. `FileEntry` is
 `{path, mode, revision, file_mode, lock}` with `mode` `shared` or `exclusive`, `revision` null when the path has none yet
 and `lock` null when unlocked. `TreeEntry` is `{name, path, kind, mode, last_change, lock, locked_count}` (`locked_count` on folders only). `AccessSessionInfo` is `{id, admin, user, reason, notes, started_at, expires_at, ended_at, state, reached: [{method, route, target, refused, count, first_at, last_at}]}`. `RepoSummary` is
-`{default_branch, branch_count, files, exclusive_files, shared_files, updated_at, locks, activity}`. `RecentActivity` is
+`{default_branch, branch_count, files, exclusive_files, shared_files, updated_at, locks, activity, ref}`. `RecentActivity` is
 `{id, at, owner, name, kind, action, actor?, actor_current?, actor_public?, acting_admin?, path, detail, times?}` (see
 [Recent activity](concepts/repositories.md#recent-activity)).
 
@@ -64,6 +66,7 @@ and `lock` null when unlocked. `TreeEntry` is `{name, path, kind, mode, last_cha
   "branch": "main",
   "head": "3f9c...",
   "detached": false,
+  "exclusive_read_only": true,
   "files": [
     {
       "path": "Content/m.umap",
@@ -82,7 +85,8 @@ and `lock` null when unlocked. `TreeEntry` is `{name, path, kind, mode, last_cha
 ```
 
 `branch` is the workspace's current branch, null when its HEAD is detached. `head` is the full id of the commit HEAD is at (null
-without a [local store](concepts/workspace.md#the-local-store) or before the first commit) and `detached` is true when HEAD is on a commit rather than a branch. Like the table, `files` lists only paths that differ, are staged or are locked. `revision` is null for a file the
+without a [local store](concepts/workspace.md#the-local-store) or before the first commit) and `detached` is true when HEAD is on a commit rather than a branch. `exclusive_read_only` says whether exclusive files are kept
+read-only until locked ([read-only default](concepts/pyn-toml.md#read-only-default)). Like the table, `files` lists only paths that differ, are staged or are locked. `mode` is `-` for an untracked file, and `revision` is null for a file the
 workspace has not synced. `staged` is `-`, `added`, `modified` or `deleted`. `states` holds stable tokens: `modified`,
 `behind`, `ahead`, `deleted_locally`, `untracked`, `new`, `locked_unpublished`, `local_commit`, `unmerged`, `merged`,
 `needs_lock`, `blocked_by_lock` and `needs_resolve`. `needs_lock` and `blocked_by_lock` are for an exclusive file that is modified, deleted, staged or in a local

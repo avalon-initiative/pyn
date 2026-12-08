@@ -8,7 +8,7 @@ audience: operator
 
 Run a pyn server from a release, set it up in the browser and connect the `pyn` command to it. The quickest way is the
 installer script, which asks what you want, checks the host and does the rest. The numbered steps further down are what
-it does, so you can also follow them by hand. Provisional: written against the `v0.2.x-alpha` releases.
+it does, so you can also follow them by hand.
 
 ## The installer script
 
@@ -34,10 +34,10 @@ It asks:
    [native install](deployment/native.md#native-install-systemd)). The web app is Docker-only for now, because its proxy
    configuration ships in the image.
 3. **Which release**: the latest release (the default), or a specific
-   version you type: a full tag such as `v0.1.2-alpha`, or a bare `0.1.2`, which maps to the matching release tag. The entry is checked against the published releases, and the resolved tag is shown before anything starts.
+   version you type: a full tag such as `v0.4.1-Secure-by-default`, or a bare `0.4.1`, which maps to the matching release tag. The entry is checked against the published releases, and the resolved tag is shown before anything starts.
    For a web app it then picks the pyn-web release, which is versioned separately: by default the newest one that works with the chosen server
    (each web release declares the oldest server it needs, in its `min-server.json` and its release notes; a release that declares none counts as compatible), and the plan names it next to the server's, for example
-   `pyn-web v0.1.8 (the newest web release that works with server 0.1.5)`. You can choose another one (a prompt like the server's, or `--web-version`); if the pair falls below that release's declared minimum the script warns that it may not work and asks to continue
+   `pyn-web v0.4.3 (the newest web release that works with server 0.4.2)`. You can choose another one (a prompt like the server's, or `--web-version`); if the pair falls below that release's declared minimum the script warns that it may not work and asks to continue
    (`--yes` continues with the warning). If the compatibility information cannot be read it uses the latest web release and says so.
 4. **Where it lives**: for Docker, the folder holding the Compose file and `.env` (default: the folder you ran the script
    from; if that is `/`, your home folder or a source checkout it warns and uses a `pyn` subfolder instead); for native,
@@ -66,7 +66,7 @@ tools without asking), and a required answer with no default (such as `--api-url
 rather than a hang:
 
 ```bash
-sudo bash install.sh --yes --shape server --method docker --version 0.1.2 --public-url https://pyn.example.com
+sudo bash install.sh --yes --shape server --method docker --version 0.4.2 --public-url https://pyn.example.com
 sudo bash install.sh --yes --shape full --caddy --site pyn.example.com   # public name: Caddy in front, automatic certificates
 sudo bash install.sh --yes --shape full --caddy --site 192.168.1.20      # address: Caddy's local authority, trust its root once
 ```
@@ -136,45 +136,35 @@ Step 3 uses the first row; the other rows change only the two downloads, see [Ot
 
 Open the [releases page](https://github.com/avalon-initiative/pyn/releases) and pick a release. Two names matter:
 
-- the **version**, the first part of the tag: for the tag `v0.2.2-alpha` it is `v0.2.2` (the images are tagged with the
-  version only);
-- the **tag**, the whole name (`v0.2.2-alpha`), which you use to download the Compose file.
+- the **tag**, the whole release name (`v0.4.2`), which you use to download the Compose file;
+- the **version**, the tag without any name suffix: for the tag `v0.4.1-Secure-by-default` it is `v0.4.1` (the images are
+  tagged with the version only). Most tags have no suffix, so the two are the same.
 
 ## 2. Let Docker pull the images
 
-The images are `ghcr.io/avalon-initiative/pyn-core` (server) and `ghcr.io/avalon-initiative/pyn-web` (web app). Try a
-pull first (use your version):
+The images are `ghcr.io/avalon-initiative/pyn-core` (server) and `ghcr.io/avalon-initiative/pyn-web` (web app). They are
+public, so no registry sign-in is needed. Try a pull first (use your version):
 
 ```bash
-docker pull ghcr.io/avalon-initiative/pyn-core:v0.2.2
+docker pull ghcr.io/avalon-initiative/pyn-core:v0.4.2
 ```
-
-If it downloads, skip to step 3. If you get `denied` or `unauthorized`, the packages are not public yet. Sign in to the
-GitHub container registry with a personal access token:
-
-1. On GitHub open **Settings → Developer settings → Personal access tokens → Tokens (classic) → Generate new token
-   (classic)**.
-2. Give it a name, tick only **`read:packages`**, and create it. Copy the token (GitHub shows it once).
-3. Run `docker login ghcr.io -u <your GitHub user name>` and paste the token at the password prompt.
-
-This GitHub token is only for pulling images. It has nothing to do with the *setup token* in step 5.
 
 ## 3. Download the Compose file and fill in the settings
 
 ```bash
 mkdir pyn && cd pyn
-TAG=v0.2.2-alpha        # the tag from step 1
+TAG=v0.4.2              # the tag from step 1
 curl -fsSL https://raw.githubusercontent.com/avalon-initiative/pyn/$TAG/deploy/docker-compose.yml -o docker-compose.yml
 curl -fsSL https://raw.githubusercontent.com/avalon-initiative/pyn/$TAG/deploy/.env.example -o .env
 ```
 
-Fill in the generated secrets and the two versions (a version is the tag without its suffix, as in step 1). The server and the
+Fill in the generated secrets and the two versions (a version is the tag without any suffix, as in step 1). The server and the
 web app are versioned separately, so `PYN_WEB_VERSION` is a release of [pyn-web](https://github.com/avalon-initiative/pyn-web/releases) (the installer picks the newest one that works with the server),
 which need not equal the server's (see [compatibility](deployment/compose.md#compatibility)):
 
 ```bash
-sed -i "s/^PYN_SERVER_VERSION=.*/PYN_SERVER_VERSION=v0.2.2/" .env
-sed -i "s/^PYN_WEB_VERSION=.*/PYN_WEB_VERSION=v0.2.2/" .env
+sed -i "s/^PYN_SERVER_VERSION=.*/PYN_SERVER_VERSION=v0.4.2/" .env
+sed -i "s/^PYN_WEB_VERSION=.*/PYN_WEB_VERSION=v0.4.3/" .env
 sed -i "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(openssl rand -hex 24)/" .env
 sed -i "s/^PYN_SECRET_KEY=.*/PYN_SECRET_KEY=$(openssl rand -hex 32)/" .env
 ```
@@ -188,8 +178,8 @@ On macOS use `sed -i ''` instead of `sed -i`. Then edit `.env` for your network:
 | `COMPOSE_PROFILES`, `PYN_SITE` | Optional, to put Caddy in front for https: `COMPOSE_PROFILES=caddy`, with `PYN_SITE` the host name or address people use (no scheme or port) and a `./Caddyfile`; delete the `PYN_PUBLIC_URL` line then, because Compose uses `https://<PYN_SITE>`. The installer does all of it ([HTTPS](deployment/https.md#https)). Ports 80 and 443 must be free on this computer. Leave them unset for plain HTTP. |
 | `PYN_WEB_PUBLISH` | Remove the `#` and set `0.0.0.0:8080` so other computers can reach it. Leave it commented to keep the server on this computer only. |
 
-`.env` holds secrets and must not be committed or shared. Copy `PYN_SECRET_KEY` somewhere safe: webhook secrets stored in
-the database cannot be read without it. Also keep a copy of `.env` itself, and add a second administrator after setup;
+`.env` holds secrets and must not be committed or shared. Copy `PYN_SECRET_KEY` somewhere safe: webhook secrets and
+two-factor seeds stored in the database cannot be read without it. Also keep a copy of `.env` itself, and add a second administrator after setup;
 if the only one is lost, [recovery](deployment/recovery.md#recovery) explains the way back.
 
 ## 4. Start it
@@ -223,7 +213,7 @@ curl -fsSL https://raw.githubusercontent.com/avalon-initiative/pyn/$TAG/deploy/.
 server's own address, for example `http://192.168.1.20:7878` (the API listens on port 7878; set `PYN_SERVER_PUBLISH=0.0.0.0:7878`
 to reach it from other computers). Setup (step 5) then happens with the `pyn` command instead of the browser, and step 7
 points `pyn` at this address:
-`PYN_ALLOW_PLAINTEXT=true PYN_SETUP_TOKEN="<token>" pyn --server http://192.168.1.20:7878 setup admin --public-url http://192.168.1.20:7878`
+`PYN_ALLOW_PLAINTEXT=true PYN_SETUP_TOKEN="<token>" pyn --server http://192.168.1.20:7878 setup <your user name> --public-url http://192.168.1.20:7878`
 (`PYN_ALLOW_PLAINTEXT` because that address has no TLS).
 A web app can be added later: run the web-only file elsewhere (next paragraph).
 

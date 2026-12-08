@@ -234,7 +234,7 @@ with `fatal: not a git repository (or any of the parent directories): .git` (`12
 | `shortlog` | `-n`, `-s`, `-e`, `-c`, a revision range and `-- <path>...`; with no revision it reads a `git log` on standard input unless that is a terminal, then it uses `HEAD`. Names and emails (of the committer with `-c`) are mapped by the [mailmap](#mailmap), also from a log on standard input, and outside a repository from a `.mailmap` in the current folder. |
 | `check-mailmap` | `<contact>...` and `--stdin`, each as `Name <user@host>` or `<user@host>`; the canonical form is printed. A contact without angle brackets is a fatal error. |
 | `describe` | `--tags`, `--all`, `--always`, `--long`, `--abbrev=<n>`, `--dirty[=<mark>]`, `--match`, `--exclude`, `--exact-match`, `--candidates=<n>`, and commit-ishes. The nearest tag is chosen by the walk git uses, including its limit of candidate tags. Describing a blob and `--first-parent`, `--contains` and `--broken` are not built. |
-| `name-rev` | `--tags`, `--name-only`, `--no-undefined`, `--always` and commit-ishes. `--all`, `--stdin`, `--annotate-stdin`, `--refs` and `--exclude` are not built, and `name-rev` with no commit is a usage error where git prints nothing. |
+| `name-rev` | `--tags`, `--name-only`, `--no-undefined`, `--always` and commit-ishes. `--all`, `--stdin`, `--annotate-stdin`, `--refs` and `--exclude` are not built; with no commit it prints nothing, as git. |
 
 Every abbreviated id these commands print (`--short`, `--abbrev`, `--hash=<n>`, `describe`, `name-rev --always`, the `blame` id
 column, `worktree list`) follows the [abbreviation policy](log-and-status.md#log-on-a-git-home): `core.abbrev` read as git reads it, the

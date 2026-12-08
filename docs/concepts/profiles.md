@@ -62,7 +62,9 @@ copy a client already displays outlives it.
 | `GET /v1/me/preferences`, `PATCH /v1/me/preferences` | Your [preferences](#preferences); the `PATCH` changes only the fields it carries. |
 | `GET /v1/me` | Your account, with `has_password`, your `profile` and `commit_email`. A credential that is not full-scope gets only the account `id`, `user`, `commit_email` and the public view of the profile. |
 
-Editing needs a full-scope credential (a session, or a sign-in token from `pyn login`; a fine-grained token never is, whatever it holds).
+Editing the profile and avatar needs a full-scope credential (a session, or a sign-in token from `pyn login`) or a token of
+your own account with the [`account_profile` write](access/tokens.md#tokens) permission. Preferences need a full-scope
+credential.
 
 `GET /v1/me` through a credential that is not full-scope (a repository-scoped or read-only token) answers "who am I" and nothing
 more: the account name and id, `admin` false, the [commit email](access/accounts.md#your-commit-email) its commits already
@@ -153,7 +155,8 @@ at most 1 MiB, judged from the bytes) and shares their storage. When an organiza
 | `DELETE /v1/orgs/{org}/avatar` | Removes the avatar. |
 | `GET /v1/orgs/{org}/avatar` | The image, readable signed out on a `public` server so it can sit in an `<img>`; `404 avatar_not_found` when none. |
 
-Editing is for organization owners with a full-scope credential (`403 not_org_owner` for anyone else), and is refused while
+Editing is for organization owners (`403 not_org_owner` for anyone else), with a full-scope credential or a token owned by
+the organization with [`org_administration` write](access/tokens.md#tokens) (any other token is `403 forbidden`). It is refused while
 the organization is [frozen](limits.md#freezing-an-owner). An organization may change its avatar 30 times an hour. The
 `avatar_url` has the form `/v1/orgs/{org}/avatar?v=<hash start>`, cached like a user's. Deleting an organization deletes its
 profile and its stored avatars. Edits are written to the organization's audit log as `org_profile_updated` (written only when something changed; the detail lists the changed fields, `description`, `display_name` and `url`), `org_avatar_set` and

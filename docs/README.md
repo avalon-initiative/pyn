@@ -79,6 +79,7 @@ These pages stay in the repository and are not published on the documentation si
 - [Releasing: from `make release` to the published image and binaries](releasing.md)
 - [Adding a hash algorithm: where SHA-256 is assumed and the steps to add another](hash-algorithms.md)
 - [CI and the pinned git: how the oracle git version is built, cached and moved](ci.md)
+- [Fuzzing: the libFuzzer targets, the nightly run and what to do with a crash](fuzzing.md)
 
 `make docs-check` checks every page's front matter, that `_nav.yml` lists every published page, that links stay inside
 `docs/` (anything else is a full repository link), and every relative link and anchor in the repository.

@@ -1,12 +1,14 @@
 ---
 title: "pyn rebase"
-description: "Reapply the current branch's commits on top of another base (a git repository only)."
+description: "Reapply the current branch's commits on top of another base."
 audience: user
 ---
 
 # pyn rebase
 
-Reapply the current branch's commits on top of another base (a git repository only).
+Reapply the current branch's commits on top of another base.
+
+On a pyn server only unpublished local commits are rewritten, so published history never changes. A workspace cloned with `--no-local-store` has none to rebase.
 
 See also: [Cherry-pick, revert and rebase](../concepts/git/rebase.md).
 
@@ -38,15 +40,15 @@ pyn rebase [OPTIONS] [UPSTREAM] [BRANCH]
 - `--no-autosquash`
 - `--no-rebase-merges`
 - `--no-update-refs`
-- `-i, --interactive`: Edit the list of commits (`pick`, `reword`, `edit`, `squash`, `fixup`, `drop`, `exec`, `label`, `reset`, `merge`, `update-ref`) before replaying them.
-- `-r, --rebase-merges[=<MODE>]`: Recreate merge commits instead of flattening them; `=rebase-cousins` also rebases branches that do not start at the upstream.
-- `--root`: Replay every commit down to the root; the first positional argument is then the branch.
+- `-i, --interactive`: Edit the list of commits (`pick`, `reword`, `edit`, `squash`, `fixup`, `drop`, `exec`, `label`, `reset`, `merge`, `update-ref`) before replaying them. A pyn server workspace also takes `break`, and not `label`, `reset`, `merge` or `update-ref`.
+- `-r, --rebase-merges[=<MODE>]`: Recreate merge commits instead of flattening them; `=rebase-cousins` also rebases branches that do not start at the upstream (a git repository only).
+- `--root`: Replay every commit down to the root; the first positional argument is then the branch (a git repository only).
 - `-x, --exec <CMD>`: Run this command after every commit that is made (repeatable).
 - `-s, --strategy <STRATEGY>`: The merge strategy for the replayed commits (a git repository only): `ort` or `recursive`.
 - `-X, --strategy-option <OPTION>`: An option for the merge, such as `ours` or `theirs` (a git repository only).
 - `--autosquash`: With `-i`, move `fixup!` and `squash!` commits under the commit they name.
-- `--fork-point`: Take the commits to replay from where the upstream was in its reflog (the default without an upstream argument).
-- `--update-refs`: Move the other branches that point into the replayed commits.
+- `--fork-point`: Take the commits to replay from where the upstream was in its reflog (the default without an upstream argument; a git repository only).
+- `--update-refs`: Move the other branches that point into the replayed commits (a git repository only).
 - `--no-verify`: Do not run the `pre-rebase` hook.
 - `--verify`
 - `-S, --gpg-sign[=<KEYID>]`: Sign the commits with `user.signingkey` or the given key id (git repository only).

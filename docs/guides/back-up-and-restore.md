@@ -48,7 +48,8 @@ chmod +x scripts/backup.sh scripts/restore.sh
    ```
 
 3. Copy the backup folder off the host. Keep it apart from `.env`. The folder is readable only by its owner; to encrypt it as well, see
-   [permissions and encryption](../deployment/backups.md#permissions-and-encryption).
+   [permissions and encryption](../deployment/backups.md#permissions-and-encryption), and to let a restore check who made it, see
+   [signing](../deployment/backups.md#signing).
 
 ## Restore
 
@@ -69,16 +70,29 @@ chmod +x scripts/backup.sh scripts/restore.sh
    and objects beside the current ones, swaps them in, starts the server, and prints `restored from <folder>`. If any step
    fails, the current data is kept ([restore](../deployment/backups.md#restore)).
 
-3. Check the server and the history:
+3. Before letting anyone in, end every session and token. A restore brings back access revoked since the dump
+   ([what a restored server does](../deployment/backups.md#what-a-restored-server-does)):
 
    ```bash
+   docker compose run --rm server revoke-all-sessions --include-tokens
+   ```
+
+   Everyone signs in again, and tokens and service credentials have to be created anew. Passwords and SSH keys are not
+   touched: repeat any password change, key removal, role change, disable or deletion made since the dump.
+
+4. Start the rest of the stack (the script starts only the database and the server, so on a new host the web app is not
+   running yet), then sign in again and check the server and the history:
+
+   ```bash
+   docker compose up --detach --wait
    curl -fsS http://localhost:8080/healthz
+   pyn login alice
    pyn verify -v --repo alice/game
    ```
 
    `pyn verify` prints nothing for intact history, and with `-v` ends `... : ok`; a break is printed as a row and exits 1.
 
-4. Restore into a throwaway deployment now and then: a backup that has not been restored is not yet a backup. Give that
+5. Restore into a throwaway deployment now and then: a backup that has not been restored is not yet a backup. Give that
    deployment its own `.env` with `PYN_WEBHOOK_WORKER=false`: a restored server otherwise sends pending webhooks to the
    real receivers, and credentials revoked since the dump work on it again
    ([restore drills](../deployment/backups.md#restore-drills)).

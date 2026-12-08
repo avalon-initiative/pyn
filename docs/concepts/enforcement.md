@@ -50,8 +50,8 @@ the extension or in Unicode form (`409 path_collision`). A lock covers every cas
 
 **Paths.** A write may not bring a path onto a branch that a client could not write into a work tree on every platform:
 under `.pyn/` only `.pyn/pyn.toml` and `.pyn/ignore`, spelled exactly so (only the `.pyn` component is compared
-ignoring case, so `.PYN/x` and `.pyn/PYN.toml` are refused too), no `.git` or `git~N` component, no Windows
-device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1` to `COM9`, `LPT1` to `LPT9`, with any extension), no `:`, `<`, `>`, `"`,
+ignoring case, so `.PYN/x` and `.pyn/PYN.toml` are refused too; its Windows short name `pyn~N` at the root is refused), no `.git` or `git~N` component, no Windows
+device name (`CON`, `PRN`, `AUX`, `NUL`, `COM0` to `COM9`, `LPT0` to `LPT9`, with any extension), no `:`, `<`, `>`, `"`,
 `|`, `?` or `*`, no component ending in a dot or a space, and no drive prefix. Such a path is refused with
 `400 invalid_path`, also when a merge or fast-forward would bring it from a branch an older server let it onto. Removing
 one is always allowed, so a repository that has one can be cleaned up. The rules are the ones `pyn update`, `pull` and

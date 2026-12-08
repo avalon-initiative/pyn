@@ -22,7 +22,7 @@ pub struct GitCommitArgs {
     /// Read the commit message from a file (`-` is standard input); `--file` does the same on a git repository.
     #[arg(short = 'F', value_name = "FILE")]
     message_file: Option<PathBuf>,
-    /// Commit even when nothing changed.
+    /// Commit even when nothing changed (a git repository only).
     #[arg(long)]
     allow_empty: bool,
     /// The author, as `Name <email>`.
@@ -31,13 +31,13 @@ pub struct GitCommitArgs {
     /// The author date: `<seconds> <+hhmm>`, ISO 8601, RFC 2822 or a day.
     #[arg(long, value_name = "DATE")]
     date: Option<String>,
-    /// Add a `Signed-off-by:` line for the committer.
+    /// Add a `Signed-off-by:` line for the committer (a git repository only).
     #[arg(short = 's', long)]
     signoff: bool,
     /// Replace the tip commit with a new one, keeping its message unless `-m` or `-F` gives another.
     #[arg(long)]
     amend: bool,
-    /// Open the editor on the message even when `-m`, `-F` or `-C` gave one.
+    /// Open the editor on the message even when `-m`, `-F` or `-C` gave one (a git repository only).
     #[arg(short = 'e', long, overrides_with = "no_edit")]
     edit: bool,
     /// Keep the message and do not open the editor.
@@ -63,19 +63,19 @@ pub struct GitCommitArgs {
     /// Opposite of `--status`.
     #[arg(long, overrides_with = "status")]
     no_status: bool,
-    /// Allow a commit whose message is empty.
+    /// Allow a commit whose message is empty (a git repository only).
     #[arg(long)]
     allow_empty_message: bool,
-    /// How the message is cleaned: `strip`, `whitespace`, `verbatim`, `scissors` or `default`.
+    /// How the message is cleaned: `strip`, `whitespace`, `verbatim`, `scissors` or `default` (a git repository only).
     #[arg(long, value_name = "MODE")]
     cleanup: Option<String>,
-    /// With `--amend` or `-C`, take the author from now on instead of the commit's.
+    /// With `--amend` or `-C`, take the author from now on instead of the commit's (a git repository only).
     #[arg(long)]
     reset_author: bool,
-    /// Add a trailer, `Token: value` or `Token=value`; repeatable.
+    /// Add a trailer, `Token: value` or `Token=value`; repeatable (a git repository only).
     #[arg(long, value_name = "TRAILER")]
     trailer: Vec<String>,
-    /// Reuse the message and the author of a commit.
+    /// Reuse the message and the author of a commit (a git repository only).
     #[arg(short = 'C', long, value_name = "COMMIT")]
     reuse_message: Option<String>,
 }

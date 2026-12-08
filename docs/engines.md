@@ -11,9 +11,10 @@ versions, so treat the lists as starting points and check them against the engin
 
 ## State of editor support
 
-pyn has no editor plug-in yet; locks are taken from the command line or the web app. Editor integrations (Godot, Unity, Unreal) are
-planned work. What exists today for building one: `--json` output for `status`, `locks`, `lock` and `unlock` and a live
-`pyn locks --watch` stream ([CLI JSON output](cli-json.md)), the read-only bit on exclusive files without their lock, and the
+No editor plug-in has been released yet; locks are taken from the command line or the web app. Integrations are being built in
+[pyn-extensions](https://github.com/avalon-initiative/pyn-extensions), whose README gives the state of each (VS Code, Godot,
+Unreal, Unity, Blender). What an integration builds on: `--json` output for `status`, `files`, `locks`, `lock`, `unlock` and
+other commands, a live `pyn locks --watch` stream ([CLI JSON output](cli-json.md)), the read-only bit on exclusive files without their lock, and the
 Git LFS Batch and Locks API ([Git LFS API](concepts/lfs.md)), which git-based engine tooling already understands.
 
 Large files are stored as content-defined chunks (about 1 MiB average) with deduplication, compression where it pays, and uploads

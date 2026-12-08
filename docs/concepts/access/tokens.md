@@ -262,8 +262,8 @@ tokens are untouched and keep working as before while a session runs and after i
 - **Notification**: `GET /v1/me/access-sessions` lists every access session on the signed-in account, newest first, with the
   administrator, reason, notes, times, state (`active`, `ended`, `expired`) and the routes it called. It cannot be turned off or
   dismissed: there is no setting, and no route that edits or deletes an entry, so a session started on an account always
-  appears there, including one that has ended. It needs a full-scope credential and is refused to a session. Email does not exist yet
-  (it will send the same facts once the optional email capability is there, and it will not be optional either). A web app
+  appears there, including one that has ended. It needs a full-scope credential and is refused to a session. No email is sent for an
+  access session. A web app
   shows a banner while a session is `active`, and the list as the account's security history.
 
 ## Service credentials
@@ -279,14 +279,15 @@ stays listed and its name is never reused.
 | `manage_accounts` | list accounts, and approve, disable and enable those that are not server administrators (`/v1/admin/users*`) |
 | `delete_accounts` | delete a disabled account that is not a server administrator, at once or after the recovery window (`POST /v1/admin/users/{user}/delete`) |
 | `manage_organizations` | create an organization for an existing user who is not an administrator and delete an empty one (`/v1/admin/orgs*`) |
-| `manage_limits` | set per-owner [limits](../limits.md) and read any owner's limits and usage (`/v1/admin/limits`, `/v1/admin/owners/{owner}/limits`, `/v1/owners/{owner}/limits`, `/v1/owners/{owner}/usage`) |
+| `manage_limits` | set per-owner [limits](../limits.md) and read any owner's limits and usage (`/v1/admin/limits`, `/v1/admin/owners/{owner}/limits`, `/v1/owners/{owner}/limits`, `/v1/owners/{owner}/usage`), manage [resource owners](../limits.md#resource-owners) (`/v1/admin/resource-owners*`) and set a repository's storage cap (`PUT /v1/repos/{owner}/{name}/storage-cap`) |
 | `manage_freeze` | [freeze](../limits.md#freezing-an-owner) and unfreeze an owner, and read any owner's frozen state (`/v1/admin/owners/{owner}/freeze`, `/v1/owners/{owner}/freeze`); [restrict a repository](roles.md#restricting-a-repository) and lift it (`/v1/admin/repos/{owner}/{name}/restriction`) |
 | `manage_webhooks` | create, change and delete [webhook subscriptions](../webhooks.md) and rotate their secrets (`/v1/admin/webhooks*`) |
 
 Scope names are only ever added, and a credential holds exactly the scopes it was given. Server administrators pass every
-scope check. A credential is accepted only on the routes its scopes cover (`/v1/admin/*`, and the owner limits, usage and freeze reads); elsewhere it gets
-`403 service_credential_not_allowed`. It can neither manage service credentials nor read the server log
-(`403 server_admin_required`).
+scope check. A credential is accepted only on the routes its scopes cover (the ones in the table above) and the [open routes](route-reach.md#route-reach). A route
+reserved for server administrators answers it `403 server_admin_required` (so it can neither manage service credentials nor
+read the server log), a route of another scope `403 service_scope_required`, and a route for people
+`403 service_credential_not_allowed`.
 
 Creating and revoking a credential, and every action taken with one, go to the [server audit log](joining.md#protecting-open-registration)
 with the actor `@service:<name>`; organization actions also appear in that organization's log.
@@ -314,7 +315,7 @@ usage, freeze state and repository restrictions. An organization is its own name
 belongs to is managed like any other.
 
 The server settings (`GET /v1/admin/settings`) and the test email (`POST /v1/admin/email/test`)
-are for server administrators only, and answer a credential `403 service_credential_not_allowed`.
+are for server administrators only, and answer a credential `403 server_admin_required`.
 
 `manage_accounts` credentials created before `delete_accounts` existed no longer delete accounts (neither at once nor
 scheduled), read the settings or send the test email, and are not given the new scope. Their other actions on accounts that

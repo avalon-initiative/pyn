@@ -8,9 +8,11 @@ audience: user
 
 List live locks in the repository, with --mine yours in every repository, or with --all those across an owner's repositories (--repo then takes a repository name to narrow to).
 
+In a git repository this lists the Git LFS locks of the remote, with `--mine` only yours there; `--watch` needs a pyn server.
+
 Takes `--json`: see [CLI JSON output](../cli-json.md#success) for the document it prints.
 
-See also: [Shared and exclusive paths](../concepts/shared-and-exclusive.md), [Lock events](../concepts/events/locks.md#lock-events).
+See also: [Shared and exclusive paths](../concepts/shared-and-exclusive.md), [Lock events](../concepts/events/locks.md#lock-events), [Git LFS](../concepts/git/lfs.md).
 
 ## Usage
 

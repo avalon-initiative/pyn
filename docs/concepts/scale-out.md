@@ -8,7 +8,7 @@ audience: operator
 
 Audit of in-process state, for a shared multi-tenant server. The question for each item is
 whether it stays correct when several server processes share one PostgreSQL database. Findings are tracked as issues; this
-page records the current state, as of 2026-10-30. To put a load balancer in front, see [load balancing](../load-balancing.md).
+page records the current state. To put a load balancer in front, see [load balancing](../load-balancing.md).
 
 ## Safe with several copies on Postgres
 
@@ -29,7 +29,7 @@ page records the current state, as of 2026-10-30. To put a load balancer in fron
 | Account deletion task | `account_deletions`, `name_reservations` tables, disabled times on `users` | Every copy runs the hourly pass. It reads due schedules from the database and each purge is one transaction, so two copies purging the same account never both succeed: the second finds it gone and logs a refusal. The timers use the copy's clock, so keep clocks in sync ([deleting an account](access/accounts.md#deleting-an-account)). |
 | Rolling restarts and deploys | `SIGTERM` handling, `GET /readyz` | A copy that gets a stop signal turns `/readyz` to `503 draining`, keeps accepting connections for `PYN_SHUTDOWN_DRAIN_DELAY_SECS` (default 0) so a balancer can notice, stops accepting, lets running requests finish for `PYN_SHUTDOWN_GRACE_SECS` (default 30, counted from the close), ends lock streams so clients reconnect to another copy, stops its background loops and exits 0 (1 if requests were cut off). `/readyz` also fails while the metadata store does not answer or the object store failed its probe, so a balancer can keep traffic off a copy that cannot serve it; `/healthz` stays a pure liveness check. Restart copies one at a time so the others keep serving. See [deployment](../deployment/operations.md#stopping-and-restarting). |
 | Password hashing limit | Per process | Holds no correctness state. |
-| Upload and expensive-request limits | Per process, on purpose | None of them is a rate. Each bounds how many requests run at once so one process keeps its memory and CPU in check: `PYN_MAX_CONCURRENT_EXPENSIVE` (fetch, history, verify, snapshot, summary, compare, collision listing, merge preview), `PYN_MAX_UPLOADS` and `PYN_MAX_UPLOADS_PER_USER` (uploads running at once), `PYN_MAX_CONCURRENT_MERGES` and the password hashing limit. A copy's load is its own to bound, so sharing the count would add a database round trip per request and a leaked slot whenever a copy dies, for no gain in safety: N copies carry N times the cap by design, as N times the hardware does. The limits that must hold across copies are shared already: the open resumable uploads per owner (counted in `tus_sessions` under an advisory lock), the unreferenced-upload ceiling per repository (an atomic database hold, see [limits](limits.md#unreferenced-uploads)) and the rate windows above. No upload or expensive route has a hits-per-window limit. |
+| Upload and expensive-request limits | Per process, on purpose | None of them is a rate. Each bounds how many requests run at once so one process keeps its memory and CPU in check: `PYN_MAX_CONCURRENT_EXPENSIVE` (the costly reads, pushes and merges listed in [limits](limits.md#per-request-bounds)), the lock-event waiters (`PYN_MAX_LOCK_WAITERS`), `PYN_MAX_UPLOADS` and `PYN_MAX_UPLOADS_PER_USER` (uploads running at once), `PYN_MAX_CONCURRENT_MERGES` and the password hashing limit. A copy's load is its own to bound, so sharing the count would add a database round trip per request and a leaked slot whenever a copy dies, for no gain in safety: N copies carry N times the cap by design, as N times the hardware does. The limits that must hold across copies are shared already: the open resumable uploads per user (counted in `tus_sessions` under an advisory lock), the unreferenced-upload ceiling per repository (an atomic database hold, see [limits](limits.md#unreferenced-uploads)) and the rate windows above. No upload or expensive route has a hits-per-window limit. |
 
 ## Proven by a test with two copies
 
@@ -44,9 +44,9 @@ page records the current state, as of 2026-10-30. To put a load balancer in fron
 - `SIGTERM` to one copy exits 0 while the other keeps answering `/readyz` and API calls.
 - A copy whose bucket stops answering turns `/readyz` to 503 (within the 30 second probe interval) while `/healthz` stays 200.
 
-## Not safe yet
+## Needs configuration
 
-| State | Problem | Issue |
-| --- | --- | --- |
-| Setup token | One generated token per process unless `PYN_SETUP_TOKEN` is shared; any one completes setup. Documented in [access](access.md). | #182 |
-| Filesystem and in-memory object stores | Single-process or not durable. `pyn-server migrate-objects` moves an existing filesystem store into a bucket and back (see [deployment](../deployment/several-copies.md#moving-the-object-store)). Setting `PYN_INSTANCES` above 1 makes the server refuse to start without `PYN_DATABASE_URL` and shared content storage: `PYN_S3_BUCKET` (every copy shares the bucket, see [deployment](../deployment/several-copies.md#several-copies-on-a-bucket)), or `PYN_DATA_DIR`, which must then be shared storage. | #183 |
+| State | What several copies need |
+| --- | --- |
+| Setup token | One token is generated per process unless `PYN_SETUP_TOKEN` is shared, so set the same one on every copy until setup is done. See [access](access.md). |
+| Filesystem and in-memory object stores | The in-memory store is not shared or durable. Use a bucket (`PYN_S3_BUCKET`), or a `PYN_DATA_DIR` on shared storage. With `PYN_INSTANCES` above 1 the server refuses to start without `PYN_DATABASE_URL` and one of these. `pyn-server migrate-objects` [moves a filesystem store into a bucket and back](../deployment/several-copies.md#moving-the-object-store). |

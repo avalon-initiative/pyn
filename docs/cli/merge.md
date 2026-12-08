@@ -8,6 +8,8 @@ audience: user
 
 Merge a branch into the current branch.
 
+On a pyn server, `-m`, `--no-ff`, `--ff-only`, `--no-commit`, `--preview`, `--abort` and `--continue` apply; the strategy, squash, signing, editor, diffstat and progress options, `--quit` and most others are refused there.
+
 See also: [Merging](../concepts/merging.md), [Merging on a git home](../concepts/git/merge.md).
 
 ## Usage
@@ -34,7 +36,7 @@ pyn merge [OPTIONS] [SOURCE] [MORE_SOURCES]...
 - `--no-squash`: Make the usual merge (the default).
 - `--abort`: Give up a merge in progress and put the files back.
 - `--continue`: Conclude a merge in progress, as `pyn commit` does.
-- `--preview`: Show what would merge and what would conflict, and change nothing.
+- `--preview`: Show what would merge and what would conflict, and change nothing (a pyn server only).
 - `--stat`: Print the diffstat after the merge (git's default; `merge.stat` turns it off).
 - `-n, --no-stat`: Print no diffstat after the merge.
 - `-s, --strategy <STRATEGY>`: The merge strategy (a git repository only): ort, recursive, resolve, octopus, ours or subtree.

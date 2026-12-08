@@ -483,7 +483,7 @@ An account can watch a repository to be told what happens in it (decision #1282,
 queues the events for the notification inbox; the inbox itself and email are separate work.
 
 - **Levels.** `all` (every event of the repository), `locks` (the pyn-specific one: `lock.acquired`, `lock.released`,
-  `lock.expired` and `lock.forced`) and `ignore` (nothing). An account with no level watches nothing, which is the default,
+  `lock.expiring`, `lock.expired` and `lock.forced`) and `ignore` (nothing). An account with no level watches nothing, which is the default,
   except that the account that creates a repository starts at `all` on it and can change that. Contributing does not start a watch.
 - **Who can watch.** A signed-in, full-scope credential (a session or a sign-in token; a fine-grained token or a service
   credential never) on a repository it can read, public or private. A repository the caller cannot see answers
@@ -570,10 +570,10 @@ Names and paths are ordered bytewise (`Zed` before `alpha`). The command line fo
 | --- | --- |
 | `GET /v1/repos` | repositories you belong to, including every one of an organization you own (`?owner=` narrows it), each with your role, [paged](#paged-lists) (`?after=owner/name`, `?limit=`) |
 | `GET /v1/explore/repos` | public repositories, signed in or not (`?after=owner/name`, `?limit=`); see [Visibility](#visibility) |
-| `POST /v1/repos` | create `{name, owner?, visibility?, lease_hours?, max_locks_per_user?, default_branch?}` |
+| `POST /v1/repos` | create `{name, owner?, visibility?, lease_hours?, max_locks_per_user?, default_branch?, description?, links?, topics?, allow_private_forks?, starter_policy?, starter_default?}` ([the starter policy](pyn-toml.md#pyntoml-is-a-tracked-file)) |
 | `GET /v1/repos/{owner}/{name}/collisions` | files that are one [where case is ignored](pyn-toml.md#paths-that-name-one-file) (`?branch=`, `?after=`, `?limit=`) |
 | `GET /v1/repos/{owner}/{name}` | one repository (`role` is null for a reader of a public repository) |
-| `PATCH /v1/repos/{owner}/{name}` | rename or change settings `{name?, visibility?, lease_hours?, max_locks_per_user?, default_branch?}` (`null` clears the lock limit; `default_branch` follows [the rules for changing it](branches.md#changing-the-default-branch)) |
+| `PATCH /v1/repos/{owner}/{name}` | rename or change settings `{name?, visibility?, lease_hours?, max_locks_per_user?, default_branch?, description?, links?, topics?, allow_private_forks?}` (`null` clears the lock limit; `default_branch` follows [the rules for changing it](branches.md#changing-the-default-branch)) |
 | `DELETE /v1/repos/{owner}/{name}` | delete |
 | `GET`, `PUT`, `DELETE /v1/repos/{owner}/{name}/icon` | the icon image, upload one (raw bytes), remove it; see [About](#about) |
 | `GET`, `PUT`, `DELETE /v1/repos/{owner}/{name}/star` | whether you starred it, star it, remove your star: each answers `{starred, count}` (full-scope credentials; see [Stars](#stars)) |
@@ -598,7 +598,7 @@ Names and paths are ordered bytewise (`Zed` before `alpha`). The command line fo
 | `GET /v1/orgs/{org}/audit` | the organization's audit log (owners; `?before=`, `?limit=`) |
 | `GET /v1/repos/{owner}/{name}/me` | who you are and what you may do there: your `permissions` (the role as the token narrows it) and `can_delete`, the delete rule's answer for this caller and credential |
 | `GET /v1/repos/{owner}/{name}/{tree,summary}` | [folder listing and summary](browsing.md) |
-| `/v1/repos/{owner}/{name}/{locks,files,content,checkout,release,checkin,changesets,restore,force-unlock,audit,objects,history}` | the file and lock operations |
+| `/v1/repos/{owner}/{name}/{locks,files,content,checkout,renew,release,checkin,changesets,restore,force-unlock,audit,objects,history}` | the file and lock operations |
 | `GET /v1/owners/{owner}/locks`, `POST /v1/owners/{owner}/force-unlock` | locks across an owner's repositories, filtered and paged, and their forced removal; see [across an owner's repositories](README.md#across-an-owners-repositories) |
 | `/v1/repos/{owner}/{name}/{commits,commits/{commit},commits/{commit}/diff,snapshot}` | [commits and snapshots](commits.md) |
 | `/v1/repos/{owner}/{name}/{members,roles,invites,users,teams,base-role}` | who has access ([base role](access/roles.md#base-role)) |
@@ -618,6 +618,6 @@ Counts come without the list, for badges that must not page through everything:
 - `GET /v1/repos/{owner}/{name}/locks/summary` answers `{live}`, the repository's live lock count, readable like the lock
   list.
 
-On the command line: `pyn repo create [owner/]name [--visibility public|private] [--lease-hours N] [--max-locks N] [--policy FILE | --no-policy] [--description TEXT] [--link NAME=URL ...] [--topic T ...]`, `pyn repo show owner/name`, `pyn repo edit owner/name` (see [About](#about)), `pyn repo list`, `pyn repo explore`,
+On the command line: `pyn repo create [owner/]name [--visibility public|private] [--lease-hours N] [--max-locks N] [--policy FILE | --no-policy] [--default shared|exclusive] [--default-branch NAME] [--description TEXT] [--link NAME=URL ...] [--topic T ...]`, `pyn repo show owner/name`, `pyn repo edit owner/name` (see [About](#about)), `pyn repo list`, `pyn repo explore`,
 `pyn repo visibility owner/name public|private`, `pyn repo base-role owner/name [<role>|none]` (shows or sets the [base role](access/roles.md#base-role)), `pyn repo delete owner/name [--yes]` (checks `can_delete`, then asks you to type the name), `pyn locks --mine` (your locks in every repository: repository, acquired, expires, path), and `pyn clone <server>/owner/name [dir]`. A workspace records its repository in
 `.pyn/local_only/config.toml`, so commands inside it need no flag; see [the `.pyn/` folder](workspace.md).

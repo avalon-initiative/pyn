@@ -8,6 +8,8 @@ audience: user
 
 Download a repository into a new folder: from a pyn server, or from a git URL into a git repository.
 
+`--revision`, `--local-store` and `--no-local-store` are for a pyn server; the other options are for a git source.
+
 See also: [Pull, clone and push](../concepts/git/pull-clone-push.md), [The .pyn/ folder](../concepts/workspace.md).
 
 ## Usage
@@ -18,7 +20,7 @@ pyn clone [OPTIONS] <SOURCE> [DIR]
 
 ## Arguments
 
-- `<SOURCE>`: `<server>/owner/name` or `owner/name` for a pyn server; an `https://`, `ssh://` or `user@host:path` URL for git.
+- `<SOURCE>`: `<server>/owner/name` or `owner/name` for a pyn server; for git, an `https://`, `ssh://` or `file://` URL, `user@host:path`, or the path of a repository on this machine (`./name`, `/srv/name`).
 - `[<DIR>]`: Where to put it; defaults to a folder named after the repository.
 
 ## Options

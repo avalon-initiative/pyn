@@ -42,7 +42,7 @@ pyn key add [OPTIONS] [FILE]
 
 ## pyn key list
 
-List your keys, or another user's with --for (needs manage_users in a repository they belong to).
+List your keys, or another user's with --for (server administrators only).
 
 ### Usage
 

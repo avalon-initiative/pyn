@@ -54,7 +54,7 @@ be recorded, leaves no stored bytes behind, apart from bytes that were already s
 user and for the server process. An upload past either is refused with `429 uploads_busy` and a `Retry-After` of 5
 seconds before its body is read. Both must be at least 1, and an invalid value stops the server at start. The counts
 are per process on purpose: they protect one copy's memory, so with several copies each enforces its own and the total
-is the cap times the copies ([scale-out](scale-out.md)). A push, JSON or packed, counts as an upload from before its body is read until it is answered. Resumable (LFS) uploads are counted per owner in the database.
+is the cap times the copies ([scale-out](scale-out.md)). A push, JSON or packed, counts as an upload from before its body is read until it is answered. Resumable (LFS) uploads are counted in the database instead: at most 32 open per user.
 
 ## Where a limit comes from
 
@@ -236,7 +236,7 @@ several folders or paths counts in each, so their sums can pass `stored_bytes`. 
 owner's repositories largest first (then by address), each with its cap; a service credential with `manage_limits` reads it for any owner.
 
 A change of cap is recorded as `repo_storage_cap_changed` in the repository's audit log and raises the
-[`repository.storage_cap_changed`](events/repositories.md#repositorystoragecapchanged) event, which carries the owner's and the
+[`repository.storage_cap_changed`](events/repositories.md#repositorystorage_cap_changed) event, which carries the owner's and the
 repository's stable ids. The owner's own request is refused with `403 owner_frozen` while the owner is frozen; an
 administrator's or a `manage_limits` credential's request is not a write under the owner and keeps working.
 

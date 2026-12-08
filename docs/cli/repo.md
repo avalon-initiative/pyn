@@ -39,7 +39,7 @@ pyn repo [OPTIONS] <COMMAND>
 
 ## pyn repo create
 
-Create a repository in your namespace or an organization you own; you become its admin.
+Create a repository in your namespace, or in an organization that lets you; you become its admin.
 
 ### Usage
 
@@ -49,7 +49,7 @@ pyn repo create [OPTIONS] <NAME>
 
 ### Arguments
 
-- `<NAME>`: `name`, or `owner/name` where owner is you or an organization you own.
+- `<NAME>`: `name`, or `owner/name` where owner is you or an organization you may create repositories in.
 
 ### Options
 

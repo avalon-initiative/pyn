@@ -8,16 +8,16 @@ audience: operator
 
 New here? [Getting started](getting-started.md) leads with an installer script (`scripts/install.sh`) and keeps the step-by-step version, with image-only Compose files in
 [`deploy/`](https://github.com/avalon-initiative/pyn/blob/main/deploy/docker-compose.yml). This page covers running a server you keep: one node with Docker Compose, TLS in front, upgrades, several copies, and backups with a
-tested restore. Provisional: the default image-only Compose file in `deploy/` has been run against the releases `v0.1.0-alpha` to `v0.1.3-alpha` (the smoke test starts it from the published images and completes setup); the server-only and web-only files have not been run against a release yet.
+tested restore. A smoke test starts the default image-only Compose file in `deploy/` from each release's published images and completes setup. Provisional: the server-only and web-only files are not part of that test.
 
 ## What runs
 
 - `pyn-server`: the HTTP API, one static-config process. State lives in two places only: PostgreSQL (accounts, history,
-  locks, sessions, policy) and the object store directory `PYN_DATA_DIR` (file content).
+  locks, sessions, policy) and the object store (file content): the directory `PYN_DATA_DIR` or an S3 bucket.
 - PostgreSQL 16.
-- The `pyn` CLI is a client; install it from the release archives ([releasing](releasing.md)).
+- The `pyn` CLI is a client; install it from the release archives ([install the CLI](install-cli.md)).
 
-The server image is `ghcr.io/avalon-initiative/pyn-core`, tagged with the plain version only (`v1.0.0`, also for a release titled `v1.0.0-first-stable`). There is no `latest`.
+The server image is `ghcr.io/avalon-initiative/pyn-core`, tagged with the plain version (`v1.0.0`, also for a release titled `v1.0.0-first-stable`). A `latest` tag moves to the newest version; pin a version for a server you keep.
 The [`Dockerfile`](https://github.com/avalon-initiative/pyn/blob/main/Dockerfile) builds it with `--locked` from pinned base images (tag and digest); it runs as the
 non-root user `pyn` (uid 10001) and works with a read-only root filesystem: it writes only to `/data` (a volume) and
 `/tmp`. It has a `HEALTHCHECK` on `GET /healthz`. `make docker-build` builds `pyn-core:local` from a checkout for anyone

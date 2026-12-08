@@ -7,8 +7,8 @@ audience: user
 # Install the `pyn` command
 
 The `pyn` command is how you work with a **PYN** server from a terminal: clone, lock, commit and push. It runs on Linux
-(x86_64 and arm64), on macOS with Apple silicon and on Windows (x86_64; see [Windows](#windows)). The Windows zip ships
-from the first release that includes it; with an older release, install the Linux build inside WSL2 with Ubuntu. There is
+(x86_64 and arm64), on macOS with Apple silicon and on Windows (x86_64; see [Windows](#windows)). Releases before
+v0.3.2 have no Windows zip; with one of those, install the Linux build inside WSL2 with Ubuntu. There is
 no build for Intel Macs yet. The files themselves are listed on
 [Downloads](downloads.md#the-pyn-command).
 
@@ -26,7 +26,7 @@ says so when that folder is not on your `PATH`. Useful flags:
 
 | Flag | Meaning |
 | --- | --- |
-| `--version TAG` | A specific release, as a full tag (`v0.3.1-alpha`) or a bare version (`0.3.1`), instead of the latest |
+| `--version TAG` | A specific release, as a full tag (`v0.4.1-Secure-by-default`) or a bare version (`0.4.1`), instead of the latest |
 | `--api-url URL` | The server you will use, so the next steps it prints name it |
 | `--yes` | Never ask |
 

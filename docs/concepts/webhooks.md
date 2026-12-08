@@ -39,7 +39,7 @@ scheduled for deletion or purged. Subscriptions created by a service credential 
 | Route | Does |
 | --- | --- |
 | `GET /v1/admin/webhooks/event-types` | `[{name, description}]`: every type a subscription may list, in the order of the [events page](events.md#event-types). The same set is the enum of `event_types` in the OpenAPI document |
-| `POST /v1/admin/webhooks` | `{name, url, event_types?, enabled?}`; `201` with `{webhook, secret}`. The secret is shown here once |
+| `POST /v1/admin/webhooks` | `{name, url, event_types?, enabled?}`; `201` with `{webhook, secret}`. The secret is shown here once. Needs a [fresh check](access/sign-in.md#two-factor-authentication) |
 | `GET /v1/admin/webhooks` | every subscription, oldest first |
 | `GET /v1/admin/webhooks/{id}` | one subscription; `404 webhook_not_found` |
 | `PATCH /v1/admin/webhooks/{id}` | any of `name`, `url`, `event_types`, `enabled`; fields left out stay; an empty body is `400 invalid_request`. Sending `url` or `event_types` needs a [fresh check](access/sign-in.md#two-factor-authentication) |
@@ -149,6 +149,7 @@ From the CLI: `pyn admin webhook deliveries <id> [--status failed] [--limit N] [
   reserved or multicast addresses. The address is checked when connecting and the connection is pinned to it, so a name
   that changes its answer between the check and the connection gains nothing.
 - Redirects are never followed; no proxy is used.
+- An `https` receiver must offer TLS 1.3. `PYN_WEBHOOKS_ALLOW_TLS12=true` also accepts TLS 1.2.
 - Connecting takes at most 5 seconds and the whole request 10; at most 16 KiB of the response is read.
 - `PYN_WEBHOOKS_ALLOWED_HOSTS` (comma separated, `example.com` or `*.example.com`), when set, limits deliveries to those
   hosts. It narrows the targets; it never lifts the address rules above.

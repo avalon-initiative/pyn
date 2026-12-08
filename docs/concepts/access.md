@@ -6,8 +6,9 @@ audience: user
 
 # Access: roles, permissions and tokens
 
-Every request is checked against a permission. Health, the OpenAPI document and registration are open, and so is reading
-a [public repository](repositories.md#visibility); everything else needs credentials. Accounts belong to the server, but roles, permissions, tokens' reach and invitations are per
+Every request is checked against a permission. Health, the OpenAPI document, setup, registration and sign-in are open, and on a
+`public` [server](access/joining.md#server-access-mode) so is reading public content such as a
+[public repository](repositories.md#visibility); everything else needs credentials. Accounts belong to the server, but roles, permissions, tokens' reach and invitations are per
 [repository](repositories.md): being an `admin` of `alice/game` says nothing about `bob/tools`.
 
 ## Pages

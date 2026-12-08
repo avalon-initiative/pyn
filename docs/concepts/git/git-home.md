@@ -25,7 +25,7 @@ are compared with what git left on disk for the same commands.
 
 pyn looks upward from the working directory, folder by folder, and the first (nearest) folder that makes a claim decides:
 
-1. a `repo_tool` marker in `.pyn/local_only/repo.toml` ([the marker](../workspace.md#the-repotool-marker)) wins over everything
+1. a `repo_tool` marker in `.pyn/local_only/repo.toml` ([the marker](../workspace.md#the-repo_tool-marker)) wins over everything
    else in its folder: `pyn` makes it a pyn home even when a `.git` is there, and `git` makes it a git home even when it also
    looks like a pyn server workspace. A `git` marker needs a `.git` in the same folder; without one it decides nothing and the
    search goes on;
@@ -54,7 +54,8 @@ and asks `Continue? [y/N]`; `-y` or `--yes` skips the question, and without a te
   come along from the local store; a branch that has diverged from the server's is refused (`pull` or `rebase` first).
 - **Lost:** locks (a lock held on the server stays there and no longer applies), revision numbers, the shared and exclusive
   modes (`.pyn/pyn.toml` stays as local state that a git home ignores), changes staged with `pyn add`, and the record of which
-  revision each file is at. Files that were read-only because of the exclusive mode become writable.
+  revision each file is at. The server's [tags](../branches.md#tags) are not copied. Files that were read-only because of
+  the exclusive mode become writable.
 - **How:** the commits and trees come through the fetch route (all branches), each file by its id, verified by hash. The new
   `.git` is built in `.git.pyn-convert` and renamed into place only when complete, so an error leaves the workspace as it was.
   The index is written from `HEAD`, so unmodified files are clean and edited ones show as modified. The command then records
@@ -63,11 +64,11 @@ and asks `Continue? [y/N]`; `-y` or `--yes` skips the question, and without a te
 
 ## Moving to a pyn server
 
-`pyn convert --home pyn --server <url> --repo <owner/name>` (decision #562, issue #572) moves a git home repository to a
+`pyn --server <url> convert --home pyn --repo <owner/name>` (decision #562, issue #572) moves a git home repository to a
 repository on a pyn server and keeps the history. It asks for the [default branch](#the-default-branch-of-a-moved-repository),
 shows what it will do and asks `Continue? [y/N]`; `-y` or `--yes` skips only that last question, and without a terminal and
-without `--yes` it fails (`128`) with nothing changed. `--server` can come from
-`PYN_SERVER` or the user config; `--repo` is required (`129` without it).
+without `--yes` it fails (`128`) with nothing changed. `--server` goes before `convert` (after it, it is a usage error)
+and can come from `PYN_SERVER` or the user config instead; `--repo` is required (`129` without it).
 
 - **The repository on the server:** created first (with the server's default settings and no policy) when it does not exist and
   the server lets the caller create it; an existing repository must be empty, and one with history is refused, because the
@@ -111,7 +112,7 @@ without `--yes` it fails (`128`) with nothing changed. `--server` can come from
   (a refusal while uploading or pushing the first branch), it is deleted again.
 - **`.git` is kept**, untouched, and ignored by pyn (a line in `.pyn/local_only/ignore`). Remove or move it when it is no longer
   needed (keep a copy if it holds signed commits); `pyn convert --home git` refuses while one exists.
-- **Not carried over:** tags (the server has none; they stay in `.git`), stashes, the index (staged changes), hooks, remotes and
+- **Not carried over:** tags (they stay in `.git`), stashes, the index (staged changes), hooks, remotes and
   other git configuration. Files tracked through Git LFS arrive as their pointer files, with a warning. Files whose content on disk
   differs from the committed content (line-ending or filter conversions) show as modified in `pyn status`.
 
@@ -180,9 +181,9 @@ command stops and leaves no repository behind.
 | `sparse-checkout` | See [Sparse checkout](work-trees.md#sparse-checkout). |
 | `format-patch`, `apply`, `am` | See [Patches](patches-and-hooks.md#patches). |
 | `init` | See above. `pyn init` starts a pyn repository; `pyn init-git` starts a git one. |
-| `login`, `logout`, `register`, `password`, `key`, `token`, `user`, `org`, `team`, `repo`, `usage`, `setup`, `admin`, `whoami`, `member`, `role`, `invite` | Run as anywhere else; see [Refused commands](#refused-commands). |
+| `login`, `logout`, `register`, `password`, `account`, `profile`, `key`, `token`, `user`, `org`, `invitation`, `team`, `repo`, `watch`, `unwatch`, `watching`, `activity`, `usage`, `setup`, `admin`, `whoami`, `version`, `member`, `role`, `invite` | Run as anywhere else; see [Refused commands](#refused-commands). |
 | `lock`, `unlock`, `locks` | The Git LFS Locks API client, see [Git LFS](lfs.md). |
-| `policy`, `audit`, `verify`, `summary` | Refuse; see [Refused commands](#refused-commands). |
+| `policy`, `audit`, `verify`, `summary`, `pr` | Refuse; see [Refused commands](#refused-commands). |
 | `config`, `clone` | Unchanged: they do not depend on the repository's home. A clone from a pyn server made inside a git repository is its own pyn workspace; a clone from a git URL is its own git repository. |
 
 Revisions are `HEAD`, `@`, a branch, a tag (annotated tags are followed to their commit), a full or abbreviated id of 4 or
@@ -209,11 +210,10 @@ Differences from git, all deliberate or not yet done:
 
 - Line endings and `ident` are converted as git does (see [Attributes and line endings](files.md#attributes-and-line-endings));
   `working-tree-encoding` is not applied.
-- `log` and `show` print no color on a terminal.
+- In color, `log` and `show` paint only the `commit` line and the diff; colored decorations and graphs are not built.
 - A nested repository that the index does not track is one untracked `dir/`.
-- Conflicts are not refined beyond the lines both sides share at their edges (git also splits a conflict where the two sides agree in the middle), and `stash apply` merges only when
-  there is one merge base; `stash apply` does not write `AUTO_MERGE`; `switch` and `checkout` print their own wording where git's differs (`Fast-forward` without a diffstat, the status
-  after `stash pop` in pyn's table).
+- `stash apply` does not write `AUTO_MERGE`; `switch` and `checkout` print their own wording where git's differs, and the
+  status after `stash pop` is pyn's table.
 
 ## Refused commands
 
@@ -224,12 +224,12 @@ home that has them:
 fatal: `pyn policy` needs a pyn server, and this repository is a git repository; `pyn convert --home pyn` will move it to one
 ```
 
-These are `policy` (except `policy lint`, which runs on a git home), `audit`, `verify` and `summary`. `lock`, `unlock` and `locks` run on a git home against the LFS server's Locks API, see [Git LFS](lfs.md).
+These are `policy` (except `policy lint`, which runs on a git home), `audit`, `verify`, `summary` and `pr`. `lock`, `unlock` and `locks` run on a git home against the LFS server's Locks API, see [Git LFS](lfs.md).
 
 The account and server-level commands run from anywhere, including inside a git repository, because they address a server
 through the global config (`--server`, `PYN_SERVER`, the user config file) and not the repository in the working directory:
-`login`, `logout`, `register`, `password`, `key`, `token`, `user`, `org`, `team`, `repo`, `usage`, `setup`, `admin` and
-`whoami`. So are `member`, `role` and `invite`, which address one repository on a server: a git home has no workspace to name
+`login`, `logout`, `register`, `password`, `account`, `profile`, `key`, `token`, `user`, `org`, `invitation`, `team`,
+`repo`, `watch`, `unwatch`, `watching`, `activity`, `usage`, `setup`, `admin`, `whoami` and `version`. So are `member`, `role` and `invite`, which address one repository on a server: a git home has no workspace to name
 it, so the repository comes from `--repo owner/name`, `PYN_REPO` or the user config, and without one they fail with
 `no repository: this is a git repository, so pass --repo owner/name (or set PYN_REPO)` instead of the refusal above. The same
 holds for `user add`, `whoami` (it prints the account when no repository is given) and `token create` without `--repos`. A

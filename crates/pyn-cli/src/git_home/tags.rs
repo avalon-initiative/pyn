@@ -32,10 +32,10 @@ pub struct TagArgs {
     /// Replace a tag that exists.
     #[arg(short = 'f', long)]
     pub(crate) force: bool,
-    /// Make a signed annotated tag with `user.signingkey`.
+    /// Make a signed annotated tag with `user.signingkey` (a git repository only).
     #[arg(short = 's', long, overrides_with_all = ["local_user", "no_sign"])]
     pub(crate) sign: bool,
-    /// Make a signed annotated tag with this key id.
+    /// Make a signed annotated tag with this key id (a git repository only).
     #[arg(short = 'u', long, value_name = "KEYID", overrides_with_all = ["sign", "no_sign"])]
     pub(crate) local_user: Option<String>,
     /// Do not sign, whatever `tag.gpgsign` says.

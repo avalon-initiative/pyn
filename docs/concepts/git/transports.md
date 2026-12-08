@@ -13,8 +13,8 @@ implemented in `pyn-gittransport`, `pyn-gitwire` and `pyn-git`. **git does not n
 program; `make boundary-check` fails when non-test source under `crates/` spawns one. The programs pyn can start are the system
 `ssh` client, and the credential helpers and askpass programs your own configuration names.
 
-`pyn ls-remote`, `pyn fetch`, `pyn pull`, `pyn push`, `pyn remote add -f` and `pyn clone <git url>` use them; the rest of the remote commands arrive on top of the same
-connections (epic #301). The library functions `fetch_objects` and `push_objects` (thin packs and offset deltas on fetch, a
+`pyn ls-remote`, `pyn fetch`, `pyn pull`, `pyn push`, `pyn clone <git url>`, the `pyn remote` commands that ask a remote and the
+submodule commands that clone or fetch use them. The library functions `fetch_objects` and `push_objects` (thin packs and offset deltas on fetch, a
 streamed pack file on push) are what those commands call.
 
 Tests use real git as the oracle server (tests only, never at runtime): `crates/pyn-testkit/src/gitsrv.rs` holds

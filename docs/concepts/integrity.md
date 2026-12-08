@@ -22,6 +22,7 @@ primitives below are used, so the encoding is unambiguous and needs no escaping.
 | `opt_str(s)` | `00` when absent, else `01` followed by `str(s)` |
 | `opt_u64(n)` | `00` when absent, else `01` followed by `n` as 8 big-endian bytes |
 | `u64(n)` | `n` as 8 big-endian bytes |
+| `i32(n)` | `n` as a signed 32-bit big-endian integer |
 | `time(t)` | microseconds since the Unix epoch, as a signed 64-bit big-endian integer (sub-microsecond digits are dropped) |
 
 **Revision**, in this order:

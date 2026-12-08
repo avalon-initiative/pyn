@@ -19,7 +19,7 @@ pyn stash [OPTIONS] [-- <PATHS>...]
 
 ## Arguments
 
-- `[<PATHS>...]`: Stash only these paths (literal, not patterns).
+- `[<PATHS>...]`: Stash only what these pathspecs match.
 
 ## Options
 
@@ -56,7 +56,7 @@ pyn stash push [OPTIONS] [-- <PATHS>...]
 
 ### Arguments
 
-- `[<PATHS>...]`: Stash only these paths (literal, not patterns).
+- `[<PATHS>...]`: Stash only what these pathspecs match.
 
 ### Options
 

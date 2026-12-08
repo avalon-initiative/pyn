@@ -10,7 +10,8 @@ A server can let people sign in with an OpenID Connect provider, such as a compa
 password. It is opt-in: with no provider configured nothing changes, no route behaves differently and no setting applies.
 The provider is only ever a way to prove who someone is. What they may do is decided by the same
 [accounts, roles and permissions](access.md) as for any account, and a session opened through the provider is the same
-web session as a password sign-in (cookie, CSRF token, expiry). Personal access tokens work as they do for
+web session as a password sign-in (cookie, CSRF token, expiry). A sign-in through the provider is not asked for the
+account's PYN [second factor](access/sign-in.md#two-factor-authentication), so require one at the provider. Personal access tokens work as they do for
 every account, and the command line keeps using them (and `pyn login`); [SSH keys](access/sign-in.md#ssh-keys) can be linked but do not sign anyone in yet.
 
 ## Configuring a provider
@@ -28,6 +29,7 @@ how `pyn-web` reaches the API.
 | `PYN_OIDC_CREATE_ACCOUNTS` | `true` lets a first sign-in create the account. Default `false`: only people who have linked the provider to an account can use it |
 | `PYN_OIDC_REDIRECT_URL` | The redirect URL, if it is not `{PYN_PUBLIC_URL}/v1/oidc/callback` |
 | `PYN_PASSWORD_SIGN_IN` | `false` turns password sign-in off (see below); needs a provider. Default `true` |
+| `PYN_OIDC_ALLOW_TLS12` | `true` allows a provider that offers no TLS 1.3. Default `false` ([TLS versions](../configuration.md#tls-versions)) |
 
 The provider is contacted lazily, so a server starts even when the provider is down; sign-in then answers
 `502 external_provider_unavailable` until it is back. The client secret is never logged or returned by the API.
@@ -72,7 +74,8 @@ An account is linked to the provider's **issuer and subject**, which never chang
   (`email_verified`) and no other account has verified the same address; the account then counts as verified.
 - **Linking an existing account.** A signed-in person sends `POST /v1/oidc/link` (CSRF token required, optional
   `return_to`) and navigates to the returned `url`; the identity the provider then signs in as is linked to their
-  account and their session is unchanged. A provider identity links to one account only (`external_identity_taken`);
+  account and their session is unchanged. An account with a second factor must pass a
+  [fresh check](access/sign-in.md#two-factor-authentication) first (`403 fresh_check_required`). A provider identity links to one account only (`external_identity_taken`);
   linking it again to the same account is harmless.
 - **Seeing and removing links.** `GET /v1/me/identities` lists them; `DELETE /v1/me/identities/{id}` removes one. The only
   way into an account cannot be removed: with no password and no other link the answer is `409 last_sign_in_method`.
@@ -97,7 +100,7 @@ set one with `PUT /v1/me/password` (no current password needed), which only matt
 | `GET /v1/sign-in-options` | `{password, external: {name, sign_in_url} \| null}` |
 | `GET /v1/oidc/authorize?return_to=` | `302` to the provider and a `pyn_oidc` cookie; `404 oidc_not_configured` without a provider |
 | `GET /v1/oidc/callback` | `302` to the web app, always: see [the flow](#the-flow) |
-| `POST /v1/oidc/link?return_to=` | `{url}`; signed in only |
+| `POST /v1/oidc/link?return_to=` | `{url}`; signed in only; `403 fresh_check_required` |
 | `GET /v1/me/identities` | `[{id, issuer, subject, email, created_at, last_sign_in_at}]`, oldest first |
 | `DELETE /v1/me/identities/{id}` | `204`; `404 external_identity_not_found`, `409 last_sign_in_method` |
 
