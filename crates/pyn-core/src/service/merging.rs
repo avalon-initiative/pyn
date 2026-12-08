@@ -284,6 +284,12 @@ impl RepoService {
         Ok(revisions.into_iter().map(|r| (r.path.clone(), r)).collect())
     }
 
+    async fn removal_at(&self, commit: &ObjectId, path: &RepoPath) -> Result<Option<Revision>> {
+        let found = self.meta.revision_at(&self.repo, commit, path).await?;
+        found.iter().try_for_each(Revision::verify)?;
+        Ok(found.filter(|r| r.deleted))
+    }
+
     async fn plan_merge(
         &self,
         target: &Branch,
@@ -346,7 +352,7 @@ impl RepoService {
             {
                 return Err(PynError::InvalidRequest(format!(
                     "{path} is a file on one side and a folder on the other; \
-                     a pyn server cannot record deletions yet, so the branches cannot be merged"
+                     such branches cannot be merged"
                 )));
             }
         }
@@ -359,9 +365,26 @@ impl RepoService {
             }
             let mode = rules.mode_for(path);
             let b = base.tree.get(path);
+            // A side without a path the base had holds the revision that removed it.
+            let gone_o = match (o, b) {
+                (None, Some(_)) => self.removal_at(&head, path).await?,
+                _ => None,
+            };
+            let gone_t = match (t, b) {
+                (None, Some(_)) => self.removal_at(&source, path).await?,
+                _ => None,
+            };
             let verdict = match mode {
-                Mode::Shared => self.shared_verdict(b, o, t).await?,
-                Mode::Exclusive => self.exclusive_verdict(o, t, head, source).await?,
+                Mode::Shared => self.shared_verdict(b, o, t, gone_t.as_ref()).await?,
+                Mode::Exclusive => {
+                    self.exclusive_verdict(
+                        o.or(gone_o.as_ref()),
+                        t.or(gone_t.as_ref()),
+                        head,
+                        source,
+                    )
+                    .await?
+                }
             };
             plan.paths.push(PathPlan {
                 path: path.clone(),
@@ -454,6 +477,7 @@ impl RepoService {
             );
             let entry = match decide(bv.as_ref(), ov.as_ref(), tv.as_ref()) {
                 Decision::Conflict(_) => o.or(t).cloned(),
+                Decision::Remove => None,
                 Decision::Take { content, mode } => {
                     let side = |p: Pick| if p == Pick::Theirs { t.or(o) } else { o.or(t) };
                     let file_mode = side(mode).map(|e| e.file_mode);
@@ -561,11 +585,19 @@ impl RepoService {
         base: Option<&Entry>,
         ours: Option<&Revision>,
         theirs: Option<&Revision>,
+        removed_by_theirs: Option<&Revision>,
     ) -> Result<Verdict> {
         let bv = base.map(|e| e.version(self.algorithm())).transpose()?;
         let (ov, tv) = (ours.map(version_of), theirs.map(version_of));
         let (content, mode) = match decide(bv.as_ref(), ov.as_ref(), tv.as_ref()) {
             Decision::Conflict(kind) => return Ok(Verdict::Conflict(kind)),
+            Decision::Remove => {
+                return Ok(match (ours, removed_by_theirs) {
+                    (None, _) => Verdict::Keep,
+                    (Some(_), Some(r)) => Verdict::Point(Box::new(r.clone())),
+                    (Some(_), None) => Verdict::Conflict(ConflictKind::DeleteModify),
+                });
+            }
             Decision::Take { content, mode } => (content, mode),
         };
         let file_mode = match (mode, ours, theirs) {
@@ -605,7 +637,7 @@ impl RepoService {
             (Some(_), None) | (None, None) => Ok(Verdict::Keep),
             (None, Some(t)) => Ok(Verdict::Point(Box::new(t.clone()))),
             (Some(o), Some(t)) => {
-                let same = version_of(o) == version_of(t);
+                let same = o.deleted == t.deleted && (o.deleted || version_of(o) == version_of(t));
                 if !same
                     && (self.is_diverged(o, &source).await?
                         || self.is_diverged(t, &ours_head).await?)
@@ -623,6 +655,8 @@ impl RepoService {
                     Ok(Verdict::Keep)
                 } else if self.descends(t, o).await? {
                     Ok(Verdict::Point(Box::new(t.clone())))
+                } else if o.deleted != t.deleted {
+                    Ok(Verdict::Conflict(ConflictKind::DeleteModify))
                 } else {
                     Ok(Verdict::Conflict(ConflictKind::Binary))
                 }
@@ -724,8 +758,10 @@ impl RepoService {
             };
             self.referenced_size(&r.content).await?;
             p.verdict = if p.mode == Mode::Exclusive
-                && matches!(p.verdict, Verdict::Conflict(ConflictKind::Binary))
-            {
+                && matches!(
+                    p.verdict,
+                    Verdict::Conflict(ConflictKind::Binary | ConflictKind::DeleteModify)
+                ) {
                 Verdict::Write(Content::Blob(r.content), r.file_mode)
             } else {
                 settle(
@@ -813,6 +849,8 @@ impl RepoService {
                     });
                     continue;
                 }
+                // A report lists contents the target gains; a removed path has none.
+                Verdict::Point(r) if r.deleted => continue,
                 Verdict::Point(r) => (r.content, r.file_mode, Some(r.id)),
                 Verdict::Write(c, fm) => (c.id(self.algorithm())?, *fm, None),
             };
@@ -1066,10 +1104,12 @@ impl RepoService {
                         .size(&blob)
                         .await?
                         .ok_or_else(|| PynError::ObjectMissing(blob.to_string()))?;
-                    let (expected_head, lock_holder) = match p.mode {
-                        Mode::Shared => (p.ours.as_ref().map(|r| r.id), None),
-                        Mode::Exclusive => (p.ours.as_ref().map(|r| r.id), Some(who.user.clone())),
+                    // A target that removed the path has the removal as its head.
+                    let expected_head = match &p.ours {
+                        Some(r) => Some(r.id),
+                        None => self.removal_at(&head, &p.path).await?.map(|r| r.id),
                     };
+                    let lock_holder = (p.mode == Mode::Exclusive).then(|| who.user.clone());
                     items.push(ChangesetItem {
                         revision: NewRevision {
                             path: p.path.clone(),

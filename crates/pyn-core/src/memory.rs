@@ -1463,7 +1463,7 @@ impl MetadataStore for MemoryMetadataStore {
                 path: r.path.clone(),
                 mode: r.file_mode,
                 id: r.content,
-                removed: false,
+                removed: r.deleted,
             })
             .chain(merge.items.iter().map(|i| i.revision.tree_change()))
             .collect();

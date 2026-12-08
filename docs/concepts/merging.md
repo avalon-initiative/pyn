@@ -69,6 +69,7 @@ Three-way by content, on the base, ours and theirs versions of the path:
   whose merge would cost too much (the lines of the three versions times 2000 above a billion, about 500000 lines in
   all): a **whole-file conflict**; a binary file is never merged. Text merges run off the request threads, at most
   `PYN_MAX_CONCURRENT_MERGES` at a time (see [configuration](../configuration.md));
+- one side removed the path and the other never changed it: the path is removed;
 - one side removed the path and the other edited it: a whole-file conflict. Resolving it by removing the file is not
   supported yet in a server merge;
 - a path that is a file on one side and a folder on the other cannot merge (`invalid_request`);
@@ -83,10 +84,11 @@ branch's pointer is its revision at the branch head (decision #299, #245 item 9)
 - the same content, or one pointer **descends** from the other (through the recorded bases, or because the commit that
   made it has the other's commit in its history, as a merge's choice has): the merge takes the descendant. It needs no
   lock and writes no revision, but is refused with `lock_held` while another account holds a live lock on the path
-  ([write rules](enforcement.md#the-rules));
+  ([write rules](enforcement.md#the-rules)). A removal is such a revision, so removing a file on one branch merges
+  into a branch that left it alone;
 - **diverged** pointers, each branch having changed the file since they split: no automatic pick. The path is a conflict
-  that is never merged (reported as `binary`, the whole-file conflict kind, with mode `exclusive`; both revisions and the
-  base are given) and blocks only itself. A person chooses a side, or new content, and takes the lock; the choice is
+  that is never merged (reported as `binary`, the whole-file conflict kind, or `delete_modify` when one side removed the
+  file, with mode `exclusive`; the base and the revisions present are given) and blocks only itself. A person chooses a side, or new content, and takes the lock; the choice is
   always recorded as a new revision based on the target's pointer, so it follows both sides and later merges between
   the branches do not conflict again.
 
