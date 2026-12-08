@@ -210,7 +210,7 @@ Differences from git, all deliberate or not yet done:
 
 - Line endings and `ident` are converted as git does (see [Attributes and line endings](files.md#attributes-and-line-endings));
   `working-tree-encoding` is not applied.
-- In color, `log` and `show` paint only the `commit` line and the diff; colored decorations and graphs are not built.
+- In color, `log` and `show` paint the `commit` line, the ref names (`color.decorate.<slot>`) and the diff; the lines of `--graph` are not colored.
 - A nested repository that the index does not track is one untracked `dir/`.
 - `stash apply` does not write `AUTO_MERGE`; `switch` and `checkout` print their own wording where git's differs, and the
   status after `stash pop` is pyn's table.

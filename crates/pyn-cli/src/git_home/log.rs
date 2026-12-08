@@ -10,7 +10,7 @@ use regex::Regex;
 
 use super::GitHome;
 use super::commands::{add_changes, add_unchanged, emit, head_or_refuse, message_lines};
-use super::decorate::{DecorateArgs, with_decoration};
+use super::decorate::{DecorateArgs, decoration, with_decoration};
 use super::log_gate::{Gate, Pickaxe};
 use super::log_graph::{Graph, topo_order};
 use super::log_match::{Dialect, compile_as, compile_ere, parse_date, parse_filter_date};
@@ -632,9 +632,9 @@ pub(super) fn log(
     let positional: Vec<String> = path.into_iter().chain(args.more.iter().cloned()).collect();
     let selection = select(git, cwd, positional, args.dashed.clone(), args.all)?;
     let decorate = args.decorate.resolve(git, &pretty)?;
-    let commit_color = diff::commit_color(git, &parts.opts, decorate.on(), args.graph);
+    let commit_color = diff::commit_color(git, &parts.opts);
     let spec = git.pathspec(cwd, &selection.paths, false)?;
-    let decorated = decorate.names(git, pretty.uses_decorations())?;
+    let decorated = decorate.names(git, &pretty, commit_color.as_deref())?;
     let abbreviations =
         crate::commit_format::IdFormat::Git(git.repo.abbreviations(args.abbrev.abbreviation())?);
     let ctx = Context {
@@ -884,7 +884,7 @@ impl Printer<'_> {
             .get(&entry.id)
             .filter(|_| self.decorate);
         let names = names
-            .map(|n| format!(" ({})", n.join(", ")))
+            .map(|n| decoration(n, self.ctx.commit_color))
             .unwrap_or_default();
         let message = match self.pretty {
             Pretty::User { .. } => text,
@@ -1029,7 +1029,12 @@ impl Printer<'_> {
             }
             let text = render(self.pretty, self.ctx, &entry.id, c);
             let text = if self.decorate {
-                with_decoration(text, self.pretty, self.ctx.decorations.get(&entry.id))
+                with_decoration(
+                    text,
+                    self.pretty,
+                    self.ctx.decorations.get(&entry.id),
+                    self.ctx.commit_color,
+                )
             } else {
                 text
             };

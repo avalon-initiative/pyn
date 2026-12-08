@@ -1575,3 +1575,50 @@ fn show_format_errors_match_git() {
         assert!(out.is_empty(), "{args:?}");
     }
 }
+
+fn uncolored(text: &str) -> String {
+    let mut parts = text.split('\x1b');
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        out.push_str(part.split_once('m').map_or(part, |(_, rest)| rest));
+    }
+    out
+}
+
+// What a terminal asks for: color with the ref names on.
+#[test]
+fn colored_output_keeps_the_decorations_and_graph() {
+    each_format(|f| {
+        for (cmd, args) in [
+            ("log", &["--decorate"][..]),
+            ("log", &["--decorate", "--oneline"]),
+            ("log", &["--decorate=full", "--oneline"]),
+            ("log", &["--decorate", "--oneline", "--graph"]),
+            ("log", &["--format=%h%d"]),
+            ("show", &["--decorate"]),
+        ] {
+            let run = |color: &str| {
+                let mut all = vec![color];
+                all.extend_from_slice(args);
+                let (code, out, err) = f.pyn_cmd(cmd, &f.repo, &all);
+                assert_eq!(code, 0, "{} {cmd} {all:?}: {err}", f.format);
+                out
+            };
+            let colored = run("--color=always");
+            assert_eq!(uncolored(&colored), run("--color=never"), "{cmd} {args:?}");
+        }
+        let args = ["--color=always", "--decorate", "--oneline", "-n", "1"];
+        let (_, out, _) = f.pyn(&f.repo, &args);
+        assert!(
+            out.contains("\x1b[1;36mHEAD -> \x1b[m\x1b[1;32mmain\x1b[m"),
+            "{out:?}"
+        );
+        f.git(
+            ("t", "t@example.com"),
+            "1700009000 +0000",
+            &["config", "color.decorate.branch", "red"],
+        );
+        let (_, out, _) = f.pyn(&f.repo, &args);
+        assert!(out.contains("\x1b[31mmain\x1b[m"), "{out:?}");
+    });
+}
