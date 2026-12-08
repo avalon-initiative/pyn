@@ -643,7 +643,7 @@ fn refuse_unfit(git: &GitHome, root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// What conversion reads or writes under `.pyn`, and whether it is a folder.
+/// What a conversion reads, writes or removes under `.pyn`, and whether it is a folder.
 const OWN_PATHS: [(&str, bool); 9] = [
     ("", true),
     ("pyn.toml", false),
@@ -656,36 +656,46 @@ const OWN_PATHS: [(&str, bool); 9] = [
     ("local_only/cache", true),
 ];
 
-/// Stops unless the `.pyn` folder holds only folders and regular files, so no read or write there can leave it.
-fn refuse_irregular(dir: &Path) -> Result<()> {
-    let refuse = |path: &Path| -> ! {
-        fatal(&format!(
-            "{} is not a regular file or folder as expected there; move it away first. Nothing was changed",
-            path.display()
-        ))
-    };
-    let kind = |path: &Path| match std::fs::symlink_metadata(path) {
+fn refuse_entry(path: &Path) -> ! {
+    fatal(&format!(
+        "{} is not a regular file or folder as expected there; move it away first. Nothing was changed",
+        path.display()
+    ))
+}
+
+fn kind(path: &Path) -> Result<Option<std::fs::FileType>> {
+    match std::fs::symlink_metadata(path) {
         Ok(m) => Ok(Some(m.file_type())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
-    };
+    }
+}
+
+/// Stops unless each of `expected` under `dir` is absent, or the folder or regular file it should be.
+pub(super) fn refuse_unexpected(dir: &Path, expected: &[(&str, bool)]) -> Result<()> {
     // parents come first, so nothing is looked up through a link
-    for (name, folder) in OWN_PATHS {
+    for (name, folder) in expected {
         let path = if name.is_empty() {
             dir.to_path_buf()
         } else {
             dir.join(name)
         };
         if let Some(found) = kind(&path)?
-            && !(if folder {
+            && !(if *folder {
                 found.is_dir()
             } else {
                 found.is_file()
             })
         {
-            refuse(&path);
+            refuse_entry(&path);
         }
     }
+    Ok(())
+}
+
+/// Stops unless the `.pyn` folder holds only folders and regular files, so no read or write there can leave it.
+fn refuse_irregular(dir: &Path) -> Result<()> {
+    refuse_unexpected(dir, &OWN_PATHS)?;
     let mut folders = vec![dir.to_path_buf()];
     while let Some(folder) = folders.pop() {
         if kind(&folder)?.is_none() {
@@ -699,7 +709,7 @@ fn refuse_irregular(dir: &Path) -> Result<()> {
             if found.is_dir() {
                 folders.push(entry.path());
             } else if !found.is_file() {
-                refuse(&entry.path());
+                refuse_entry(&entry.path());
             }
         }
     }
