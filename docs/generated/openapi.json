@@ -23448,6 +23448,13 @@
           "outcome": {
             "$ref": "#/components/schemas/MergeOutcome"
           },
+          "removed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Paths the target has and the merged result does not, ordered by path; absent from a server that predates it."
+          },
           "source": {
             "type": "string"
           },

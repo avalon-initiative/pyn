@@ -1228,10 +1228,18 @@ async fn merges_a_one_sided_removal(store: Store, gone: &str, from: &str, into: 
     let preview = h.svc.merge_preview(&request(from, into)).await.unwrap();
     assert_eq!(preview.outcome, MergeOutcome::Merge);
     assert!(preview.conflicts.is_empty(), "{:?}", preview.conflicts);
-    h.svc
+    let lost = if from == "feature" {
+        vec![path(gone)]
+    } else {
+        Vec::new()
+    };
+    assert_eq!(preview.removed, lost);
+    let done = h
+        .svc
         .merge(&who("alice"), request(from, into))
         .await
         .unwrap();
+    assert_eq!(done.removed, lost);
     assert_eq!(paths_on(&h, into).await, ["Source/kept.cpp"]);
     assert_eq!(text_on(&h, into, "Source/kept.cpp").await, "k2\n");
     verified(&h).await;
@@ -1251,6 +1259,30 @@ pub async fn an_exclusive_removal_on_the_source_merges(store: Store) {
 
 pub async fn an_exclusive_removal_on_the_target_is_not_undone_by_a_merge(store: Store) {
     merges_a_one_sided_removal(store, "Content/gone.umap", "main", "feature").await;
+}
+
+pub async fn a_fast_forward_lists_the_paths_it_removes(store: Store) {
+    let h = harness(store);
+    let (gone, kept) = (path("Source/gone.cpp"), path("Source/kept.cpp"));
+    put_on(&h, "main", "alice", &gone, "g\n", None).await;
+    put_on(&h, "main", "alice", &kept, "k\n", None).await;
+    branch_at(&h, "feature", "main").await;
+    remove_on(&h, "feature", &gone, 1).await;
+    let preview = h
+        .svc
+        .merge_preview(&request("feature", "main"))
+        .await
+        .unwrap();
+    assert_eq!(preview.outcome, MergeOutcome::FastForward);
+    assert_eq!(preview.removed, std::slice::from_ref(&gone));
+    assert!(preview.changes.is_empty(), "{:?}", preview.changes);
+    let done = h
+        .svc
+        .merge(&who("alice"), request("feature", "main"))
+        .await
+        .unwrap();
+    assert_eq!(done.removed, [gone]);
+    verified(&h).await;
 }
 
 pub async fn a_removal_against_an_edit_is_still_a_conflict(store: Store) {
