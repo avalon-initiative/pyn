@@ -43,6 +43,12 @@ fn commit_msg(env: &Env, ws: &Path, path: &str, text: &str, message: &str) {
     env.ok(ws, "alice", &["commit", path, "-m", message]);
 }
 
+fn local_commit(env: &Env, ws: &Path, path: &str, text: &str) {
+    write(ws, path, text);
+    env.ok(ws, "alice", &["add", path]);
+    env.ok(ws, "alice", &["commit", "-m", &format!("edit {path}")]);
+}
+
 /// Runs the command and returns what it printed on standard output and standard error, and its exit code.
 fn run(env: &Env, ws: &Path, args: &[&str]) -> (Option<i32>, String, String) {
     let out = env.run(ws, "alice", args);
@@ -772,6 +778,64 @@ fn a_merge_in_progress_has_already_removed_the_files_the_branch_deleted() {
     env.ok(&ws, "alice", &["add", "-A"]);
     env.ok(&ws, "alice", &["commit", "-m", "merge"]);
     assert_b_is_gone(&env, &ws);
+}
+
+#[test]
+fn an_abort_keeps_a_new_file_where_the_merge_removed_one() {
+    let (env, ws) = deleting_branch();
+    commit(&env, &ws, "Source/a.cpp", "a from main\n");
+    env.ok(&ws, "alice", &["merge", "--no-commit", "feature"]);
+    for staged in [false, true] {
+        write(&ws, "Source/b.cpp", "mine\n");
+        if staged {
+            env.ok(&ws, "alice", &["add", "Source/b.cpp"]);
+        }
+        let (code, _, _) = run(&env, &ws, &["merge", "--abort"]);
+        assert_eq!(code, Some(128), "staged={staged}");
+        assert_eq!(read(&ws, "Source/b.cpp"), "mine\n");
+    }
+    std::fs::remove_file(ws.join("Source/b.cpp")).unwrap();
+    std::fs::create_dir(ws.join("Source/b.cpp")).unwrap();
+    write(&ws, "Source/b.cpp/inside", "mine\n");
+    let (code, _, _) = run(&env, &ws, &["merge", "--abort"]);
+    assert_eq!(code, Some(128));
+    assert_eq!(read(&ws, "Source/b.cpp/inside"), "mine\n");
+
+    std::fs::remove_dir_all(ws.join("Source/b.cpp")).unwrap();
+    env.ok(&ws, "alice", &["merge", "--abort"]);
+    assert_eq!(read(&ws, "Source/b.cpp"), "b\n");
+}
+
+#[test]
+fn an_abort_with_a_local_store_keeps_a_new_file_where_the_merge_removed_one() {
+    let env = start();
+    env.seed("alice", "Source/a.cpp", "a\n", None);
+    env.seed("alice", "Source/b.cpp", "b\n", None);
+    let ws = env.dir("stored");
+    env.ok(
+        &env.dir("home"),
+        "alice",
+        &["clone", &env.source(REPO), ws.to_str().unwrap()],
+    );
+    let ws = pyn_git::canonicalize(&ws).unwrap();
+    let other = clone(&env, "other");
+    env.ok(&other, "alice", &["rm", "Source/b.cpp"]);
+    env.ok(&other, "alice", &["commit", "-m", "drop b"]);
+    commit(&env, &other, "Source/a.cpp", "a from the server\n");
+    local_commit(&env, &ws, "Source/a.cpp", "a from here\n");
+    let (code, _, err) = run(&env, &ws, &["pull", "--no-rebase"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(!ws.join("Source/b.cpp").exists());
+
+    write(&ws, "Source/b.cpp", "mine\n");
+    let (code, _, _) = run(&env, &ws, &["merge", "--abort"]);
+    assert_ne!(code, Some(0));
+    assert_eq!(read(&ws, "Source/b.cpp"), "mine\n");
+
+    std::fs::remove_file(ws.join("Source/b.cpp")).unwrap();
+    env.ok(&ws, "alice", &["merge", "--abort"]);
+    assert_eq!(read(&ws, "Source/b.cpp"), "b\n");
+    assert_eq!(read(&ws, "Source/a.cpp"), "a from here\n");
 }
 
 #[test]
