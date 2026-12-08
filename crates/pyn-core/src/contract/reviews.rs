@@ -800,3 +800,28 @@ pub async fn a_rename_carries_authors_and_reviewers_to_the_new_name(store: Store
         }
     }
 }
+
+pub async fn reviewers_are_looked_up_by_the_author_or_a_writer_while_the_pull_is_open(
+    store: Store,
+) {
+    let h = proposed(store).await;
+    for who in [writer("bob"), writer("alice"), reader("alice")] {
+        assert_eq!(h.svc.reviewer_pull(&who, 1).await.unwrap().number, 1);
+    }
+    let public_reader = |name: &str| Principal {
+        outsider: true,
+        ..reader(name)
+    };
+    for who in [reader("rita"), public_reader("sam"), public_reader("alice")] {
+        let err = h.svc.reviewer_pull(&who, 1).await.unwrap_err();
+        assert!(
+            matches!(err, PynError::Forbidden(Permission::Checkin)),
+            "{err}"
+        );
+    }
+    let err = h.svc.reviewer_pull(&writer("bob"), 7).await.unwrap_err();
+    assert!(matches!(err, PynError::PullRequestNotFound(7)), "{err}");
+    h.svc.close_pull(&writer("alice"), 1).await.unwrap();
+    let err = h.svc.reviewer_pull(&writer("bob"), 1).await.unwrap_err();
+    assert_eq!(err.code(), "pull_request_not_open");
+}

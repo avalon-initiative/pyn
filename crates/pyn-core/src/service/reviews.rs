@@ -546,6 +546,24 @@ impl RepoService {
             .await
     }
 
+    /// The open pull request `who` may look up reviewers for: its author or anyone with `checkin`, and never someone
+    /// who only reads a public repository, even as its author.
+    pub async fn reviewer_pull(&self, who: &Principal, number: u64) -> Result<PullRequest> {
+        who.require(Permission::Read)?;
+        let p = self.get_pull(number).await?;
+        if who.outsider {
+            return Err(PynError::Forbidden(Permission::Checkin));
+        }
+        self.require_pull_manager(who, &p)?;
+        if p.state != PullState::Open {
+            return Err(PynError::PullRequestNotOpen {
+                number,
+                state: p.state.as_str().to_string(),
+            });
+        }
+        Ok(p)
+    }
+
     pub async fn remove_review_request(
         &self,
         who: &Principal,

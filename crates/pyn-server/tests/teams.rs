@@ -809,3 +809,170 @@ async fn audit_verification_is_rate_limited_per_account() {
         assert_eq!(code(&r), (429, "too_many_attempts".into()), "{url}");
     }
 }
+
+#[tokio::test]
+async fn reviewer_candidates_reach_the_author_and_writers_and_name_nothing_more() {
+    let (app, root) = server_with_root(OrgCreation::Anyone).await;
+    let app = &app;
+    let mut tokens = Vec::new();
+    for name in ["alice", "bob", "carol", "dora", "sam"] {
+        tokens.push(token_for(app, name).await);
+    }
+    let [alice, bob, carol, dora, sam] = &tokens[..] else {
+        unreachable!()
+    };
+    post(app, alice, "/v1/orgs", json!({"name": "acme"})).await;
+    for (u, token) in [("bob", bob), ("carol", carol), ("dora", dora)] {
+        post(app, alice, "/v1/orgs/acme/members", json!({"user": u})).await;
+        post(app, token, "/v1/me/invitations/acme/accept", json!({})).await;
+    }
+    let repo = "/v1/repos/acme/game";
+    let r = post(
+        app,
+        alice,
+        "/v1/repos",
+        json!({"starter_policy": true, "owner": "acme", "name": "game"}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED);
+    post(app, alice, "/v1/orgs/acme/teams", json!({"name": "art"})).await;
+    for (method, uri, body) in [
+        ("PUT", "/v1/orgs/acme/teams/art/members/bob".into(), None),
+        (
+            "PUT",
+            format!("{repo}/teams/art"),
+            Some(json!({"role": "writer"})),
+        ),
+        (
+            "PUT",
+            format!("{repo}/members/carol"),
+            Some(json!({"role": "reader"})),
+        ),
+        (
+            "PUT",
+            format!("{repo}/members/dora"),
+            Some(json!({"role": "writer"})),
+        ),
+    ] {
+        let r = call(app, alice, method, &uri, body).await;
+        assert!(r.status.is_success(), "{uri}");
+    }
+    let put = Request::builder()
+        .method("PUT")
+        .uri(format!("{repo}/objects"))
+        .cred(&Cred::bearer(dora))
+        .body(Body::from("one"))
+        .unwrap();
+    let r = app.clone().oneshot(put).await.unwrap();
+    let blob: api::PutObjectResponse =
+        serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    for (uri, body) in [
+        (
+            "checkin",
+            json!({"path": "a.txt", "content": blob.content, "base_revision": null, "message": "a"}),
+        ),
+        ("branches", json!({"name": "topic"})),
+        (
+            "checkin",
+            json!({"path": "b.txt", "content": blob.content, "base_revision": null, "message": "b", "branch": "topic"}),
+        ),
+        ("pulls", json!({"title": "b", "head": "topic"})),
+    ] {
+        let r = post(app, dora, &format!("{repo}/{uri}"), body.clone()).await;
+        let said = String::from_utf8_lossy(&r.body);
+        assert!(r.status.is_success(), "{uri} {said}");
+    }
+    let uri = format!("{repo}/pulls/1/reviewer-candidates");
+    let listed = |r: &Reply| {
+        assert_eq!(r.status, StatusCode::OK);
+        let page: api::PullReviewerCandidates = r.json();
+        let users: Vec<String> = page.reviewers.into_iter().map(|u| u.user).collect();
+        let teams: Vec<String> = page.teams.into_iter().map(|t| t.slug).collect();
+        (users, teams, page.next_after)
+    };
+
+    for who in [alice, bob, dora] {
+        let got = listed(&call(app, who, "GET", &uri, None).await);
+        assert_eq!(got.0, ["alice", "bob"], "never the author or a reader");
+        assert_eq!(got.1, ["art"]);
+    }
+    let body: serde_json::Value = call(app, bob, "GET", &uri, None).await.json();
+    let mut keys: Vec<&String> = body["reviewers"][0].as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["avatar_url", "display_name", "user"]);
+    let paged = listed(&call(app, bob, "GET", &format!("{uri}?limit=1"), None).await);
+    assert_eq!((paged.0.len(), paged.2.as_deref()), (1, Some("alice")));
+    let filtered = listed(&call(app, bob, "GET", &format!("{uri}?team=art&q=bo"), None).await);
+    assert_eq!(filtered.0, ["bob"]);
+
+    assert_eq!(
+        code(&call(app, carol, "GET", &uri, None).await),
+        (403, "forbidden".into())
+    );
+    assert_eq!(
+        code(&call(app, sam, "GET", &uri, None).await),
+        (404, "repo_not_found".into())
+    );
+    let anonymous = || {
+        let req = Request::builder().uri(&uri).body(Body::empty()).unwrap();
+        app.clone().oneshot(req)
+    };
+    assert_eq!(
+        anonymous().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    // A repository token without the organization's teams grant sees people, not teams.
+    let r = post(
+        app,
+        bob,
+        "/v1/tokens",
+        json!({"name": "ci", "owner": "acme",
+            "repository_access": {"mode": "selected", "repos": ["acme/game"]},
+            "permissions": [{"resource": "contents", "level": "write"}]}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let narrow = r.json::<api::CreatedToken>().token;
+    let got = listed(&call(app, &narrow, "GET", &uri, None).await);
+    assert_eq!((got.0, got.1), (vec!["alice".into(), "bob".into()], vec![]));
+    assert_eq!(
+        code(&call(app, &narrow, "GET", &format!("{uri}?team=art"), None).await),
+        (404, "team_not_found".into())
+    );
+
+    // A public repository opens nothing: neither to an outsider nor to an author who lost their role.
+    let r = call(
+        app,
+        alice,
+        "PATCH",
+        repo,
+        Some(json!({"visibility": "public"})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let r = call(app, alice, "DELETE", "/v1/orgs/acme/members/dora", None).await;
+    assert!(r.status.is_success());
+    for who in [sam, dora] {
+        assert_eq!(
+            code(&call(app, who, "GET", &uri, None).await),
+            (403, "forbidden".into())
+        );
+    }
+    assert_eq!(
+        anonymous().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    // A read still answers under a freeze.
+    let r = call(
+        app,
+        &root,
+        "PUT",
+        "/v1/admin/owners/acme/freeze",
+        Some(json!({"reason": "review"})),
+    )
+    .await;
+    assert!(r.status.is_success());
+    listed(&call(app, bob, "GET", &uri, None).await);
+}
