@@ -148,3 +148,23 @@ fn an_untracked_file_in_the_folder_stops_the_merge_before_the_branch_moves() {
     assert!(plain.join("d/sub/mine").is_file());
     assert_eq!(env.ok(&plain, "alice", &["log", "--commits"]), head);
 }
+
+#[test]
+fn commits_without_a_local_store_turn_a_folder_into_a_file_and_back() {
+    let env = start();
+    env.seed("alice", "d/sub/x", "x\n", None);
+    let ws = clone(&env, "ws", "--no-local-store");
+    env.ok(&ws, "alice", &["rm", "d/sub/x"]);
+    std::fs::write(ws.join("d"), "file\n").unwrap();
+    env.ok(&ws, "alice", &["add", "d"]);
+    env.ok(&ws, "alice", &["commit", "-m", "flatten"]);
+    assert_file(&clone(&env, "flat", "--no-local-store"));
+
+    env.ok(&ws, "alice", &["rm", "d"]);
+    std::fs::create_dir_all(ws.join("d/sub")).unwrap();
+    std::fs::write(ws.join("d/sub/x"), "x\n").unwrap();
+    env.ok(&ws, "alice", &["add", "d/sub/x"]);
+    env.ok(&ws, "alice", &["commit", "-m", "folder again"]);
+    assert_folder(&clone(&env, "nested", "--no-local-store"));
+    assert_eq!(env.ok(&ws, "alice", &["verify"]), "");
+}

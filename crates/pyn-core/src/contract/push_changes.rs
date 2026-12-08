@@ -7,8 +7,8 @@ use super::push::{Files, build, objects, set};
 use super::{Harness, Store, blob, harness, path, put_on, user, who};
 use crate::audit::{AuditAction, AuditQuery};
 use crate::{
-    MAX_COMMIT_CHANGES, MAX_PUSH_CHANGES, Mode, ObjectId, Permission, Principal, PynError,
-    RevisionId,
+    ChangeEntry, Deletion, FileMode, MAX_COMMIT_CHANGES, MAX_PUSH_CHANGES, Mode, ObjectId,
+    Permission, Principal, PynError, RevisionId,
 };
 
 const POLICY: &str = ".pyn/pyn.toml";
@@ -153,6 +153,49 @@ pub async fn a_file_turned_into_a_folder_or_back_deletes_and_adds(store: Store) 
         changed,
         [("Source/b.cpp", false), ("Source/b.cpp/inner.cpp", true)]
     );
+    let report = h.svc.verify(None, true).await.unwrap();
+    assert!(report.problems.is_empty(), "{report:?}");
+}
+
+pub async fn a_changeset_turns_a_folder_into_a_file_and_back(store: Store) {
+    let h = harness(store);
+    seeded(&h).await;
+    let n = blob(&h, "nested").await;
+    let entry = |p: &str| ChangeEntry {
+        path: path(p),
+        content: n,
+        file_mode: FileMode::Regular,
+        base: None,
+    };
+    let delete = |p: &str, base: u64| Deletion {
+        path: path(p),
+        base: Some(RevisionId(base)),
+    };
+    let alice = who("alice");
+    let commit = |entries, deletions| {
+        h.svc
+            .checkin_changes_on("main", &alice, entries, deletions, "swap".into())
+    };
+
+    let before = head(&h, "main").await;
+    let err = commit(vec![entry("Source")], vec![delete("Source/b.cpp", 1)])
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::InvalidRequest(_)), "{err}");
+    assert_eq!(head(&h, "main").await, before);
+
+    let all = vec![
+        delete("Source/a.cpp", 1),
+        delete("Source/b.cpp", 1),
+        delete("Source/sub/c.cpp", 1),
+    ];
+    commit(vec![entry("Source")], all).await.unwrap();
+    assert_eq!(live_paths(&h, "main").await, ["Source"]);
+
+    commit(vec![entry("Source/sub/c.cpp")], vec![delete("Source", 1)])
+        .await
+        .unwrap();
+    assert_eq!(live_paths(&h, "main").await, ["Source/sub/c.cpp"]);
     let report = h.svc.verify(None, true).await.unwrap();
     assert!(report.problems.is_empty(), "{report:?}");
 }
