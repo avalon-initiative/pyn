@@ -254,6 +254,64 @@ fn unpublished_local_commits_are_kept() {
     assert_eq!(env.ok(&ws, "alice", &["status", "--short"]), "");
 }
 
+fn write(ws: &Path, path: &str, text: &str) {
+    let file = ws.join(path);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, text).unwrap();
+}
+
+#[test]
+fn the_ignore_rules_become_gits() {
+    let (env, ws) = fixture();
+    write(&ws, ".pyn/ignore", "build/\n*.log\n!keep.log\n");
+    write(&ws, ".pyn/local_only/ignore", ".git/\nnotes.txt\n");
+    for file in ["build/out.o", "x.log", "keep.log", "notes.txt"] {
+        write(&ws, file, "data\n");
+    }
+    convert(&env, &ws);
+    assert_eq!(
+        std::fs::read_to_string(ws.join(".gitignore")).unwrap(),
+        "build/\n*.log\n!keep.log\n/.pyn/\n"
+    );
+    let exclude = std::fs::read_to_string(ws.join(".git/info/exclude")).unwrap();
+    assert!(
+        exclude.contains("notes.txt\n") && !exclude.contains(".git/"),
+        "{exclude}"
+    );
+    assert_eq!(
+        env.ok(&ws, "alice", &["status", "--short"]),
+        "?? .gitignore\n?? keep.log\n"
+    );
+}
+
+#[test]
+fn an_existing_gitignore_is_not_changed() {
+    let (env, ws) = fixture();
+    commit(&env, &ws, ".gitignore", b"mine\n", "my gitignore");
+    write(&ws, ".pyn/ignore", "*.log\n");
+    write(&ws, "x.log", "data\n");
+    let out = env.ok(&ws, "alice", &["convert", "--home", "git", "--yes"]);
+    assert!(out.contains(".gitignore was kept"), "{out}");
+    assert_eq!(std::fs::read(ws.join(".gitignore")).unwrap(), b"mine\n");
+    assert_eq!(env.ok(&ws, "alice", &["status", "--short"]), "");
+}
+
+#[cfg(unix)]
+#[test]
+fn ignore_files_that_are_symlinks_are_neither_read_nor_written() {
+    let (env, ws) = fixture();
+    let outside = env.dir("outside");
+    write(&outside, "rules", "*.log\n");
+    std::fs::create_dir_all(ws.join(".pyn")).unwrap();
+    std::os::unix::fs::symlink(outside.join("rules"), ws.join(".pyn/ignore")).unwrap();
+    std::os::unix::fs::symlink(outside.join("made"), ws.join(".gitignore")).unwrap();
+    write(&ws, "x.log", "data\n");
+    convert(&env, &ws);
+    assert!(!outside.join("made").exists());
+    let exclude = std::fs::read_to_string(ws.join(".git/info/exclude")).unwrap();
+    assert!(!exclude.contains("*.log"), "{exclude}");
+}
+
 #[test]
 fn without_yes_and_without_a_terminal_it_refuses() {
     let (env, ws) = fixture();

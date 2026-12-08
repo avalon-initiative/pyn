@@ -13,6 +13,7 @@ use pyn_object::{Commit, FileMode, Kind, ObjectId, Tag, hash_object, parse_tree}
 use pyn_proto as api;
 
 use super::GitHome;
+use super::restore_ignore;
 use super::stage::{raw_mode, stat_fields};
 use crate::backend::Backend;
 use crate::branch;
@@ -77,7 +78,8 @@ fn confirm(ws: &Workspace, yes: bool) {
          What is lost: locks (a lock held on the server stays there and no longer applies here), revision numbers,\n\
          the shared and exclusive modes (`.pyn/pyn.toml` stays as local state a git repository ignores), changes\n\
          staged with `pyn add`, and the record of which revision each file is at. Files on disk are left as they\n\
-         are; changes not yet committed show as git changes.",
+         are; changes not yet committed show as git changes. The `.pyn/ignore` rules go to a new `.gitignore`\n\
+         (to `.git/info/exclude` if there is one already), and the personal ones to `.git/info/exclude`.",
         ws.root.display()
     );
     if yes {
@@ -375,6 +377,7 @@ pub fn to_git(backend: &dyn Backend, ws: &Workspace, args: &ConvertArgs) -> Resu
         );
     }
     confirm(ws, args.yes);
+    let ignores = restore_ignore::plan(&ws.root, &ws.dir)?;
 
     let temp = ws.root.join(TEMP);
     let _ = std::fs::remove_dir_all(&temp);
@@ -421,6 +424,7 @@ pub fn to_git(backend: &dyn Backend, ws: &Workspace, args: &ConvertArgs) -> Resu
             None => 0,
         };
         super::commands::hide_pyn(&git)?;
+        ignores.write_exclude(&git_dir)?;
         Ok(writable)
     };
     let writable = match finish() {
@@ -444,6 +448,7 @@ pub fn to_git(backend: &dyn Backend, ws: &Workspace, args: &ConvertArgs) -> Resu
         ws.root.display(),
         plan.heads.len()
     );
+    ignores.finish(&ws.root);
     for u in &plan.unpublished {
         println!("kept unpublished local work: {u}");
     }

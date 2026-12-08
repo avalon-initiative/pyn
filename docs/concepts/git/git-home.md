@@ -56,6 +56,9 @@ and asks `Continue? [y/N]`; `-y` or `--yes` skips the question, and without a te
   modes (`.pyn/pyn.toml` stays as local state that a git home ignores), changes staged with `pyn add`, and the record of which
   revision each file is at. The server's [tags](../branches.md#tags) are not copied. Files that were read-only because of
   the exclusive mode become writable.
+- **Ignore rules:** `.pyn/ignore` becomes `.gitignore`, to be committed. A `.gitignore` already there is not changed: rules
+  it lacks go to `.git/info/exclude`, for this clone only. `.pyn/local_only/ignore` goes to `.git/info/exclude`. A symlink in
+  place of any of these files is neither read nor written through.
 - **How:** the commits and trees come through the fetch route (all branches), each file by its id, verified by hash. The new
   `.git` is built in `.git.pyn-convert` and renamed into place only when complete, so an error leaves the workspace as it was.
   The index is written from `HEAD`, so unmodified files are clean and edited ones show as modified. The command then records
