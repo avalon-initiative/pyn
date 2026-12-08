@@ -349,7 +349,8 @@ enum Inspection {
     /// word diff, `--stat-width` and the other diffstat sizes, `--compact-summary`, `--dirstat` and
     /// `--ignore-submodules`.
     Diff {
-        /// Up to two commits (`HEAD`, `HEAD~2`, `HEAD^`, a commit hash, or `a1b2c3d4..HEAD`), then paths.
+        /// Up to two commits (`HEAD`, `HEAD~2`, `HEAD^`, a commit hash, or `a1b2c3d4..HEAD`), then paths. On a pyn
+        /// server a side left out of `..` is `HEAD`, and `a...b` is refused.
         args: Vec<String>,
         /// Paths to limit the diff to, after `--`.
         #[arg(last = true)]
@@ -4116,6 +4117,24 @@ fn is_commit_arg(arg: &str) -> bool {
     snapshot::parse_commit(arg).is_some() && !std::path::Path::new(arg).exists()
 }
 
+/// The commits of `a..b`, where a side left out is `HEAD`.
+fn range_sides(arg: &str) -> Option<(&str, &str)> {
+    let (a, b) = arg.split_once("..")?;
+    if a.is_empty() && b.is_empty() {
+        return None;
+    }
+    let [a, b] = [a, b].map(|s| if s.is_empty() { "HEAD" } else { s });
+    (is_commit_arg(a) && is_commit_arg(b)).then_some((a, b))
+}
+
+/// An argument written as a range that is neither a pathspec nor a file here.
+fn is_unread_range(arg: &str) -> bool {
+    arg.contains("..")
+        && !arg.starts_with(':')
+        && arg.split('/').all(|part| part != "..")
+        && !std::path::Path::new(arg).exists()
+}
+
 /// What `pyn diff` was asked to compare: the commits and paths named, and whether it is the staged changes.
 struct DiffArgs<'a> {
     args: &'a [String],
@@ -4145,12 +4164,15 @@ fn diff_command(
     while refs.len() < 2
         && let Some((first, tail)) = rest.split_first()
     {
-        if let Some((a, b)) = first.split_once("..")
+        if let Some((a, b)) = range_sides(first)
             && refs.is_empty()
-            && is_commit_arg(a)
-            && is_commit_arg(b)
         {
             refs.extend([a.to_string(), b.to_string()]);
+        } else if is_unread_range(first) {
+            usage_error(&format!(
+                "{first}: a pyn server takes `a..b` between two commits (HEAD, HEAD~N or a hash), \
+                 not `a...b`; put a path after `--`"
+            ));
         } else if is_commit_arg(first) {
             refs.push(first.clone());
         } else {
@@ -4789,6 +4811,7 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
                 topics: (!topics.is_empty()).then_some(topics),
                 allow_private_forks: None,
                 default_branch,
+                import_policy: None,
             };
             let org = body.owner.clone().unwrap_or_default();
             let made: api::RepoInfo = api

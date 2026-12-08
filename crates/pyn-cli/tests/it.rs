@@ -58,6 +58,7 @@ mod editor_setting;
 mod exclusive_behind;
 mod exclusive_refusals;
 mod filemodes;
+mod folder_file;
 mod freeze;
 #[cfg(unix)]
 mod git_abbrev;

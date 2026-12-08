@@ -342,7 +342,7 @@ A fork is a copy of a repository under another owner, to work on without access 
   path made on another branch comes along with them, later ones do not. Other branches, their tags and what only they name stay
   behind. With `default_branch_only: false` everything is copied: every branch and tag, their commits, trees and revisions, the
   recorded uploads and the LFS objects. The policy
-  comes along as part of the content (`.pyn/pyn.toml` at each copied branch head, and the source's initial policy), so the fork has its own
+  comes along as part of the content (`.pyn/pyn.toml` at each copied branch head, and the source's initial and import policies), so the fork has its own
   copy from then on; its lease and lock limit settings and its description are copied too, its topics, links, icon and storage cap are not.
   Nothing else is: **no locks** (a lock on the source means nothing to the fork, and the fork's locks mean nothing to the source),
   no members, roles, invitations, tokens, watches, stars, upload sessions or pull requests. The caller becomes the fork's `admin`
@@ -405,7 +405,8 @@ the moment a new revision of the file lands; see [Changing policy](pyn-toml.md#c
 commits a first policy file for it, on by default (the [starter policy](pyn-toml.md#the-starter-policy), the `starter_policy` field of `POST /v1/repos`; `pyn repo create --no-policy` turns it off, `--policy` uses a given file).
 Until a repository has a policy file, its initial policy applies: the server's `PYN_CONFIG` file as of its creation, or
 the [starter policy](pyn-toml.md#the-starter-policy) (shared, with unmergeable kinds exclusive) if that is unset (see [`pyn.toml`](pyn-toml.md)). A repository created before initial policies existed uses the
-`PYN_CONFIG` file, or everything exclusive.
+`PYN_CONFIG` file, or everything exclusive. A repository created to receive history can take an
+[import policy](pyn-toml.md#the-import-policy) that stands in for the initial policy until the first policy file.
 
 ## Moving from a single-repository server
 
@@ -570,7 +571,7 @@ Names and paths are ordered bytewise (`Zed` before `alpha`). The command line fo
 | --- | --- |
 | `GET /v1/repos` | repositories you belong to, including every one of an organization you own (`?owner=` narrows it), each with your role, [paged](#paged-lists) (`?after=owner/name`, `?limit=`) |
 | `GET /v1/explore/repos` | public repositories, signed in or not (`?after=owner/name`, `?limit=`); see [Visibility](#visibility) |
-| `POST /v1/repos` | create `{name, owner?, visibility?, lease_hours?, max_locks_per_user?, default_branch?, description?, links?, topics?, allow_private_forks?, starter_policy?, starter_default?}` ([the starter policy](pyn-toml.md#pyntoml-is-a-tracked-file)) |
+| `POST /v1/repos` | create `{name, owner?, visibility?, lease_hours?, max_locks_per_user?, default_branch?, description?, links?, topics?, allow_private_forks?, starter_policy?, starter_default?, import_policy?}` ([the starter policy](pyn-toml.md#pyntoml-is-a-tracked-file)) |
 | `GET /v1/repos/{owner}/{name}/collisions` | files that are one [where case is ignored](pyn-toml.md#paths-that-name-one-file) (`?branch=`, `?after=`, `?limit=`) |
 | `GET /v1/repos/{owner}/{name}` | one repository (`role` is null for a reader of a public repository) |
 | `PATCH /v1/repos/{owner}/{name}` | rename or change settings `{name?, visibility?, lease_hours?, max_locks_per_user?, default_branch?, description?, links?, topics?, allow_private_forks?}` (`null` clears the lock limit; `default_branch` follows [the rules for changing it](branches.md#changing-the-default-branch)) |
