@@ -26,9 +26,9 @@ how `pyn-web` reaches the API.
 | `PYN_OIDC_CLIENT_ID`, `PYN_OIDC_CLIENT_SECRET` | The client's credentials. All three variables must be set together; setting some of them is a startup error |
 | `PYN_OIDC_NAME` | What the sign-in button calls the provider, default `Single sign-on` |
 | `PYN_OIDC_USERNAME_CLAIM` | The ID-token claim a new account's user name comes from, default `preferred_username` |
-| `PYN_OIDC_CREATE_ACCOUNTS` | `true` lets a first sign-in create the account. Default `false`: only people who have linked the provider to an account can use it |
+| `PYN_OIDC_CREATE_ACCOUNTS` | `true` lets a first sign-in create the account. Default `false`: only people who have linked the provider to an account can use it. Any other value than `true` or `false` stops the server |
 | `PYN_OIDC_REDIRECT_URL` | The redirect URL, if it is not `{PYN_PUBLIC_URL}/v1/oidc/callback` |
-| `PYN_PASSWORD_SIGN_IN` | `false` turns password sign-in off (see below); needs a provider. Default `true` |
+| `PYN_PASSWORD_SIGN_IN` | `false` turns password sign-in off (see below); needs a provider. Default `true`; any other value than `true` or `false` stops the server |
 | `PYN_OIDC_ALLOW_TLS12` | `true` allows a provider that offers no TLS 1.3. Default `false` ([TLS versions](../configuration.md#tls-versions)) |
 
 The provider is contacted lazily, so a server starts even when the provider is down; sign-in then answers
