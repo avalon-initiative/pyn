@@ -17,11 +17,11 @@ use pyn_core::{
     BREAKDOWN_PATHS, Branch, ChangesetItem, Commit, CommitFilter, EventDraft, FileMode,
     FolderUsage, ForkCopy, ForkLimits, HeadCounts, HistoryBy, HistoryCursor, HistoryScan,
     LeaseRenewal, LfsObject, Lock, LockBase, LockChange, LockEventBuilder, MetadataStore, Mode,
-    ObjectFormat, ObjectId, PathFilter, PathUsage, Person, PolicyStamp, PullReviews, PushedCommit,
-    PynError, REPO_ALGORITHM, RepoAbout, RepoBreakdown, RepoId, RepoLink, RepoPath, RepoRecord,
-    RepoRestriction, RepoSettings, RepoUpdate, RepoUsage, RestrictionMode, Result, ReviewStamp,
-    Revision, RevisionHash, RevisionId, StorageCap, Tag, TusCancel, TusClaim, TusSession,
-    UploadReservation, Usage, UserId, Visibility, WriteGuard, subtree_ids,
+    ObjectFormat, ObjectId, PathFilter, PathSeek, PathUsage, Person, PolicyStamp, PullReviews,
+    PushedCommit, PynError, REPO_ALGORITHM, RepoAbout, RepoBreakdown, RepoId, RepoLink, RepoPath,
+    RepoRecord, RepoRestriction, RepoSettings, RepoUpdate, RepoUsage, RestrictionMode, Result,
+    ReviewStamp, Revision, RevisionHash, RevisionId, StorageCap, Tag, TusCancel, TusClaim,
+    TusSession, UploadReservation, Usage, UserId, Visibility, WriteGuard, subtree_ids,
 };
 use sqlx::migrate::MigrateDatabase;
 use sqlx::postgres::{PgPoolOptions, PgRow};
@@ -3766,20 +3766,24 @@ impl MetadataStore for PgMetadataStore {
         repo: &RepoId,
         path: &RepoPath,
         within: Option<&ObjectId>,
-        after: Option<RevisionId>,
+        seek: PathSeek,
         limit: usize,
     ) -> Result<Vec<Revision>> {
+        let (past, order, from) = match seek {
+            PathSeek::After(a) => ("id > $4", "id", a.map_or(0, |a| key(a.0))),
+            PathSeek::Before(b) => ("id < $4", "id DESC", b.map_or(i64::MAX, |b| key(b.0))),
+        };
         let rows = sqlx::query(AssertSqlSafe(format!(
             "{ANCESTORS}
              SELECT {REVISION_COLUMNS} FROM revisions
-             WHERE repo = $2 AND path = $3 AND id > $4
+             WHERE repo = $2 AND path = $3 AND {past}
                AND ($1::text IS NULL OR commit_id IN (SELECT id FROM anc))
-             ORDER BY id LIMIT $5"
+             ORDER BY {order} LIMIT $5"
         )))
         .bind(within.map(ObjectId::to_hex))
         .bind(repo.as_str())
         .bind(path.as_str())
-        .bind(after.map_or(0, |a| key(a.0)))
+        .bind(from)
         .bind(row_limit(limit))
         .fetch_all(&self.pool)
         .await
@@ -3806,21 +3810,26 @@ impl MetadataStore for PgMetadataStore {
         };
         let mut rows = sqlx::query(AssertSqlSafe(format!(
             "{ANCESTORS}
-             SELECT {REVISION_COLUMNS} FROM revisions
+             SELECT {REVISION_COLUMNS} FROM
+                 (SELECT r.*, c.seq AS commit_seq FROM revisions r
+                  JOIN commits c ON c.repo = r.repo AND c.id = r.commit_id) AS placed
              WHERE repo = $2
                AND ($1::text IS NULL OR commit_id IN (SELECT id FROM anc))
-               AND ($3::timestamptz IS NULL
-                    OR (created_at, path COLLATE \"C\", id) < ($3, $4::text COLLATE \"C\", $5::bigint))
+               AND ($3::text IS NULL
+                    OR (commit_seq <= (SELECT seq FROM commits WHERE repo = $2 AND id = $3)
+                        AND (commit_seq, path COLLATE \"C\", id)
+                            < ((SELECT seq FROM commits WHERE repo = $2 AND id = $3),
+                               $4::text COLLATE \"C\", $5::bigint)))
                AND ($7::text IS NULL OR starts_with(path, $7))
                AND (cardinality($8::text[]) = 0 OR author = ANY($8))
                AND ($9::timestamptz IS NULL OR created_at >= $9)
                AND ($10::timestamptz IS NULL OR created_at <= $10)
-             ORDER BY created_at DESC, path COLLATE \"C\" DESC, id DESC
+             ORDER BY commit_seq DESC, path COLLATE \"C\" DESC, id DESC
              LIMIT $6"
         )))
         .bind(within.map(ObjectId::to_hex))
         .bind(repo.as_str())
-        .bind(before.map(|c| c.created_at))
+        .bind(before.map(|c| c.commit.to_hex()))
         .bind(before.map(|c| c.path.as_str().to_string()))
         .bind(before.map(|c| key(c.id.0)))
         .bind(row_limit(rows_wanted))

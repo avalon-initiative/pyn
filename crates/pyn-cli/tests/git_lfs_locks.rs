@@ -237,6 +237,21 @@ fn unlocking_an_unlocked_path_says_so() {
 }
 
 #[test]
+fn server_lock_options_are_refused_without_a_request() {
+    let r = Repo::seeded();
+    let refused: [&[&str]; 4] = [
+        &["locks", "--all"],
+        &["lock", "--keep-mine", "art/hero.psd"],
+        &["lock", "--take-theirs", "art/hero.psd"],
+        &["unlock", "--force", "--reason", "gone", "--all", "--yes"],
+    ];
+    for args in refused {
+        assert_eq!(r.pyn(args).code, 129, "{args:?}");
+    }
+    assert_eq!(r.srv.count("POST") + r.srv.count("GET"), 0);
+}
+
+#[test]
 fn base_is_a_pyn_server_option() {
     let r = Repo::seeded();
     let o = r.pyn(&["lock", "--base", "3", "art/hero.psd"]);

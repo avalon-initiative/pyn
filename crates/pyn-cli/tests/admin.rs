@@ -679,6 +679,7 @@ fn an_administrator_shows_and_changes_registration() {
 
     let set = env.ok(&home, "root", &["admin", "registration", "closed"]);
     assert!(set.contains("registration: closed"), "{set}");
+    assert!(set.contains("email verification: off"), "{set}");
     let late = env.run_stdin(
         &home,
         "-",

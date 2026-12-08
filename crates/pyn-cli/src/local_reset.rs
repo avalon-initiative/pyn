@@ -281,6 +281,19 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
             }
         }
     }
+    if kind == Kind::Hard {
+        let here = |kept: bool| {
+            paths
+                .iter()
+                .filter(move |(_, (old, _))| old.is_some() == kept)
+                .map(|(p, _)| p.as_str())
+        };
+        ws.check_replacing(
+            paths.keys().map(String::as_str),
+            here(true),
+            &here(false).collect(),
+        )?;
+    }
     let files = backend.list_files()?;
     let me = backend.whoami()?;
     let served: BTreeMap<String, u64> = crate::local_switch::entries_at(backend, &store, &target)?
@@ -288,7 +301,9 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
         .filter(|e| e.revision > 0)
         .map(|e| (e.path, e.revision))
         .collect();
-    for (path, (old, new)) in paths {
+    let mut order: Vec<_> = paths.into_iter().collect();
+    order.sort_by_key(|(_, (old, _))| old.is_some());
+    for (path, (old, new)) in order {
         let previous = state.remove(&path);
         let revision = served
             .get(&path)

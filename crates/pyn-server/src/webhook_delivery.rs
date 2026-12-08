@@ -6,7 +6,8 @@ use std::time::Duration as StdDuration;
 use chrono::{DateTime, Duration, Utc};
 use futures_util::StreamExt;
 use pyn_core::{
-    Clock, DueDelivery, Jitter, PynError, Result, SecretKey, WebhookStore, reveal_secret,
+    AccessService, Clock, DueDelivery, Jitter, PynError, Result, SecretKey, WebhookStore,
+    reveal_secret,
 };
 
 mod addresses;
@@ -69,6 +70,7 @@ pub struct DeliveryWorker {
     jitter: Arc<dyn Jitter>,
     key: Option<SecretKey>,
     server: String,
+    access: Option<Arc<AccessService>>,
     config: WorkerConfig,
 }
 
@@ -90,8 +92,15 @@ impl DeliveryWorker {
             jitter,
             key,
             server,
+            access: None,
             config,
         }
+    }
+
+    /// Sends the address `access` gives at each delivery, so one recorded at setup applies without a restart.
+    pub fn following(mut self, access: Arc<AccessService>) -> Self {
+        self.access = Some(access);
+        self
     }
 
     /// One pass: claims due deliveries and attempts each, recording success or failure.
@@ -185,7 +194,12 @@ impl DeliveryWorker {
                 ("Pyn-Signature", signature),
                 ("Pyn-Delivery", due.delivery.id.clone()),
                 ("Pyn-Event", due.event.event_type.clone()),
-                ("Pyn-Server", self.server.clone()),
+                (
+                    "Pyn-Server",
+                    self.access
+                        .as_ref()
+                        .map_or_else(|| self.server.clone(), |a| a.public_url()),
+                ),
             ],
             body,
         })

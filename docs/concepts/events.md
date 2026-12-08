@@ -20,7 +20,7 @@ Every event is one JSON object:
 | `id` | A UUID, unique per event; a redelivery keeps it, so receivers can deduplicate on it. |
 | `type` | A dotted name such as `repository.created`. |
 | `created_at` | When the event happened, RFC 3339 in UTC. |
-| `server` | The server's configured public base URL (`PYN_PUBLIC_URL`). |
+| `server` | The server's public base URL: the one recorded at first-run setup, else `PYN_PUBLIC_URL`. |
 | `version` | The envelope version, `1` today. |
 | `data` | The payload for `type`, described below. |
 

@@ -98,8 +98,9 @@ impl Api {
         let reply = self
             .transport
             .send(self.anonymous(Method::GET, "/v1/capabilities"))?;
-        let supported = reply.is_success()
-            && reply
+        // A server without the route is old; any other refusal, such as `not_initialised`, is its own answer.
+        let supported = reply.status != 404
+            && ok(reply)?
                 .json::<api::ServerCapabilities>()
                 .is_ok_and(|c| c.local_commits);
         if !supported {
