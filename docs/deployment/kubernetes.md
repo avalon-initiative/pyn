@@ -158,7 +158,7 @@ The ingress sends everything to the web app, which proxies the API, so browsers 
 
 ## The web app's server connection
 
-By default the web pods reach the server `Service` over plain HTTP ([plaintext connections](../security.md#between-the-parts-of-an-install)). With an `https://` `web.apiUrl`, web app releases from v0.4.3 (the chart's default `web.image.tag`) check the server's certificate and require TLS 1.3; v0.4.2 and earlier do not check it. For a private authority, mount its certificate and name the file:
+By default the web pods reach the server `Service` over plain HTTP ([plaintext connections](../security.md#between-the-parts-of-an-install)). With an `https://` `web.apiUrl`, web app releases from v0.4.3 check the server's certificate and require TLS 1.3; v0.4.2 and earlier do not check it. For a private authority, mount its certificate and name the file:
 
 ```yaml
 web:
