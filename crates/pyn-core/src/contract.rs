@@ -3866,6 +3866,59 @@ pub async fn a_conversion_on_the_default_branch_reaches_a_branch_when_it_picks_u
     );
 }
 
+pub async fn a_policy_change_converts_its_paths_in_one_commit(store: Store) {
+    let h = harness(store);
+    let (a, b, policy) = (
+        path("Source/a.cpp"),
+        path("Source/b.cpp"),
+        path(".pyn/pyn.toml"),
+    );
+    put_on(&h, "main", "alice", &a, "a", None).await;
+    put_on(&h, "main", "alice", &b, "b", None).await;
+    h.svc
+        .create_branch(&who("alice"), "one", None)
+        .await
+        .unwrap();
+    h.svc
+        .create_branch(&who("alice"), "two", None)
+        .await
+        .unwrap();
+    put_on(&h, "one", "bob", &b, "b on one", Some(1)).await;
+    put_on(&h, "two", "bob", &b, "b on two", Some(1)).await;
+    put_on(&h, "two", "bob", &a, "a on two", Some(1)).await;
+
+    let text = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Source/\"]\n";
+    let preview = h.svc.preview_policy(&who("alice"), text).await.unwrap();
+    let stranded: Vec<(String, &str)> = preview
+        .stranded
+        .iter()
+        .map(|v| (v.path.to_string(), v.branch.as_str()))
+        .collect();
+    assert_eq!(
+        stranded,
+        vec![
+            ("Source/a.cpp".to_string(), "two"),
+            ("Source/b.cpp".to_string(), "one"),
+            ("Source/b.cpp".to_string(), "two"),
+        ]
+    );
+
+    let exclusive = blob(&h, text).await;
+    h.svc
+        .checkin(&who("alice"), &policy, exclusive, None, "exclusive".into())
+        .await
+        .unwrap();
+    let converted_a = h.svc.history(&a).await.unwrap().pop().unwrap();
+    let converted_b = h.svc.history(&b).await.unwrap().pop().unwrap();
+    assert_eq!(converted_a.mode, Some(crate::Mode::Exclusive));
+    assert_eq!(converted_b.mode, Some(crate::Mode::Exclusive));
+    assert_eq!(converted_a.commit, converted_b.commit);
+    assert!(converted_a.changeset.is_some());
+    assert_eq!(converted_a.changeset, converted_b.changeset);
+    let report = h.svc.verify(None, true).await.unwrap();
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
+}
+
 pub async fn verify_checks_every_branch_and_a_commit_names_its_parent(store: Store) {
     let h = harness(store);
     let (a, b) = (path("Source/a.cpp"), path("Source/b.cpp"));
@@ -4103,6 +4156,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; shared_to_exclusive_strands_diverged_branches_without_refusing);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_after_a_conversion_shows_what_happened_and_when);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_version_made_on_a_stale_branch_after_the_conversion_is_still_diverged);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_change_converts_its_paths_in_one_commit);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; exclusive_to_shared_releases_locks_and_never_strands);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_arriving_by_merge_reports_the_versions_it_strands);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; merges_racing_into_one_branch_each_land_or_are_told_to_retry);
@@ -12233,6 +12287,28 @@ pub async fn audit_events_are_hash_chained_per_scope(store: Audit) {
     }
 }
 
+pub async fn audit_events_appended_together_chain_in_order(store: Audit) {
+    let scope = AuditScope::Repo(RepoId::new("game"));
+    let at = |minute| event("alice", AuditAction::Checkout, None, minute);
+    store.record(&scope, at(0)).await.unwrap();
+    store.record_all(&scope, vec![at(1), at(2)]).await.unwrap();
+    store.record_all(&scope, Vec::new()).await.unwrap();
+    let mut events = store
+        .list(
+            &scope,
+            &AuditQuery {
+                limit: 10,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    events.reverse();
+    assert_eq!(events.len(), 3);
+    assert!(events.windows(2).all(|w| w[0].at < w[1].at));
+    assert!(crate::integrity::verify_audit(&scope, &events).is_empty());
+}
+
 pub async fn audit_events_keep_the_acting_administrator_inside_the_chain(store: Audit) {
     let scope = AuditScope::Repo(RepoId::new("game"));
     for (minute, admin) in [None, Some("root"), None].into_iter().enumerate() {
@@ -12340,6 +12416,7 @@ macro_rules! audit_contract_tests {
         $crate::audit_contract_tests!(@one $factory; [$(#[$attr])*]; audit_events_list_across_scopes_newest_first);
         $crate::audit_contract_tests!(@one $factory; [$(#[$attr])*]; audit_scopes_keep_repository_organization_and_server_logs_apart);
         $crate::audit_contract_tests!(@one $factory; [$(#[$attr])*]; audit_events_are_hash_chained_per_scope);
+        $crate::audit_contract_tests!(@one $factory; [$(#[$attr])*]; audit_events_appended_together_chain_in_order);
         $crate::audit_contract_tests!(@one $factory; [$(#[$attr])*]; audit_events_keep_the_acting_administrator_inside_the_chain);
         $crate::audit_contract_tests!(@one $factory; [$(#[$attr])*]; audit_events_keep_named_times_inside_the_chain);
         $crate::audit_contract_tests!(@one $factory; [$(#[$attr])*]; racing_audit_records_keep_one_unbroken_chain);

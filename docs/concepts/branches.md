@@ -143,7 +143,7 @@ policy simply reads the path under its new mode.
 Because a branch keeps its policy until it picks up a later one:
 
 - **Shared to exclusive on the default branch.** The default branch records a conversion revision (the next revision of the
-  path's line). A branch that has not picked it up still treats the path as shared: it may keep committing the path without a
+  path's line). All the paths one policy change converts share one commit, split every 10,000 paths. A branch that has not picked it up still treats the path as shared: it may keep committing the path without a
   lock, and each of those revisions is a shared revision outside the default branch's history, a **diverged version**. When
   the branch picks the policy commit up, the diverged version meets the conversion revision and the path is a conflict that
   is never merged automatically ([merging](merging.md#exclusive-paths)). The data is in the revisions: each records the mode
