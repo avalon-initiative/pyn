@@ -20,7 +20,7 @@ pyn diff [OPTIONS] [ARGS]... [-- <PATHS>...]
 
 ## Arguments
 
-- `[<ARGS>...]`: Up to two commits (`HEAD`, `HEAD~2`, `HEAD^`, a commit hash, or `a1b2c3d4..HEAD`), then paths.
+- `[<ARGS>...]`: Up to two commits (`HEAD`, `HEAD~2`, `HEAD^`, a commit hash, or `a1b2c3d4..HEAD`), then paths. On a pyn server a side left out of `..` is `HEAD`, and `a...b` is refused.
 - `[<PATHS>...]`: Paths to limit the diff to, after `--`.
 
 ## Options
