@@ -7,6 +7,7 @@ use crate::two_factor_api::require_fresh;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
+use pyn_core::profile::Profile;
 use pyn_core::{
     AccountEmail, CommentOrder, Preferences, PreferencesUpdate, Principal, PynError, UserId,
 };
@@ -360,6 +361,15 @@ impl Named for api::AuditEntry {
     }
 }
 
+pub(crate) fn public_identity(user: &UserId, profile: Profile) -> api::PublicIdentity {
+    let p = crate::profile_api::profile_dto(user, profile, false);
+    api::PublicIdentity {
+        user: user.to_string(),
+        display_name: p.display_name,
+        avatar_url: p.avatar_url,
+    }
+}
+
 /// The public identity of each account, one lookup per distinct name; `None` where no active account holds it.
 pub(crate) async fn identities(
     s: &AppState,
@@ -374,16 +384,11 @@ pub(crate) async fn identities(
     let found = s.access.public_profiles(&distinct).await?;
     let known: std::collections::HashMap<_, _> = distinct
         .into_iter()
-        .zip(found.into_iter().map(|f| {
-            f.map(|(user, profile)| {
-                let p = crate::profile_api::profile_dto(&user, profile, false);
-                api::PublicIdentity {
-                    user: user.to_string(),
-                    display_name: p.display_name,
-                    avatar_url: p.avatar_url,
-                }
-            })
-        }))
+        .zip(
+            found
+                .into_iter()
+                .map(|f| f.map(|(user, profile)| public_identity(&user, profile))),
+        )
         .collect();
     Ok(users
         .iter()

@@ -11,6 +11,17 @@ pub const MAX_PEOPLE_QUERY_CHARS: usize = 64;
 /// Avatar changes one account may make per hour.
 const AVATAR_CHANGES_PER_HOUR: u32 = 30;
 
+/// A search as it is matched: trimmed and lowercased, `None` when blank.
+pub(super) fn search_term(query: Option<&str>) -> Result<Option<String>> {
+    let query = query.map(str::trim).filter(|q| !q.is_empty());
+    if query.is_some_and(|q| q.chars().count() > MAX_PEOPLE_QUERY_CHARS) {
+        return Err(PynError::InvalidRequest(format!(
+            "a search is at most {MAX_PEOPLE_QUERY_CHARS} characters"
+        )));
+    }
+    Ok(query.map(str::to_lowercase))
+}
+
 impl AccessService {
     /// The active user account named `user`. A missing account, an organization, and one that is disabled or
     /// not yet approved are the same `UserNotFound`.
@@ -64,13 +75,7 @@ impl AccessService {
         after: Option<&UserId>,
         limit: usize,
     ) -> Result<(Vec<(UserId, Profile)>, Option<String>)> {
-        let query = query.map(str::trim).filter(|q| !q.is_empty());
-        if query.is_some_and(|q| q.chars().count() > MAX_PEOPLE_QUERY_CHARS) {
-            return Err(PynError::InvalidRequest(format!(
-                "a search is at most {MAX_PEOPLE_QUERY_CHARS} characters"
-            )));
-        }
-        let query = query.map(str::to_lowercase);
+        let query = search_term(query)?;
         let limit = limit.max(1);
         let mut found = self
             .store

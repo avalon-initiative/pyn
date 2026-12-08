@@ -1456,6 +1456,11 @@ fn table() -> Vec<Entry> {
             Reach::RepoScoped(need(Contents, Read)),
             reviews_api::unresolve_thread,
         ),
+        get(
+            "/v1/repos/{owner}/{name}/pulls/{number}/reviewer-candidates",
+            Reach::RepoScoped(need(Contents, Read)),
+            reviews_api::reviewer_candidates,
+        ),
         post(
             "/v1/repos/{owner}/{name}/pulls/{number}/reviewers",
             Reach::RepoScoped(need(Contents, Read)),

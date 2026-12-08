@@ -97,6 +97,7 @@ mod revoke_all;
 pub use revoke_all::{CredentialInsert, RevokeAll, Revoked};
 mod requirements;
 mod resource_owners;
+mod reviewers;
 mod self_service;
 mod server_invitations;
 mod setup;
@@ -121,6 +122,7 @@ pub use passkeys::{
     PasskeyAssertion, PasskeyAttestation, PasskeyCreation, PasskeyRegistered, PasskeyRequest,
 };
 pub use recovery::{AdminRecovery, HOST_RECOVERY_ACTOR};
+pub use reviewers::{ReviewerCandidates, ReviewerSearch};
 pub use self_service::{AccountRename, CommitEmail, MAX_ACCOUNT_EMAILS};
 pub use server_invitations::{CreatedServerInvitation, NewServerInvitation};
 pub use setup::{SetupRequest, SetupStatus, generate_setup_token};
@@ -2720,6 +2722,15 @@ impl AccessService {
     /// of the owning organization and, with a base role, its members, each with the effective role and its source.
     pub async fn members(&self, actor: &Principal, repo: &RepoId) -> Result<Vec<RepoMember>> {
         actor.require(Permission::ManageUsers)?;
+        Ok(self
+            .role_holders(repo)
+            .await?
+            .into_iter()
+            .map(|(user, (role, source))| RepoMember { user, role, source })
+            .collect())
+    }
+
+    async fn role_holders(&self, repo: &RepoId) -> Result<BTreeMap<UserId, (Role, RoleSource)>> {
         let mut best: BTreeMap<UserId, (Role, RoleSource)> = BTreeMap::new();
         let mut add = |user: UserId, candidate: (Role, RoleSource)| {
             let current = best.get(&user).copied();
@@ -2755,10 +2766,7 @@ impl AccessService {
                 }
             }
         }
-        Ok(best
-            .into_iter()
-            .map(|(user, (role, source))| RepoMember { user, role, source })
-            .collect())
+        Ok(best)
     }
 
     /// One page of `members`, after the user named `after`, and the name to pass back for the next page.

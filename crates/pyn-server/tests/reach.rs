@@ -1208,6 +1208,11 @@ const REPOSITORY_ROUTES: &[(&str, &str, &str)] = &[
         "repo_scoped:contents:read",
     ),
     (
+        "GET",
+        "/pulls/{number}/reviewer-candidates",
+        "repo_scoped:contents:read",
+    ),
+    (
         "POST",
         "/pulls/{number}/reviewers",
         "repo_scoped:contents:read",

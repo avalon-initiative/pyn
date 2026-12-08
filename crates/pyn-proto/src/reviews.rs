@@ -132,6 +132,26 @@ pub struct RequestPullReviewers {
     pub reviewers: Vec<String>,
 }
 
+/// A team of the owning organization whose role here lets its members review. Reviews are requested from people,
+/// so list its members with `team`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PullReviewerTeam {
+    pub slug: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PullReviewerCandidates {
+    /// Accounts that can be asked to review, ordered by name.
+    pub reviewers: Vec<PublicIdentity>,
+    /// Every matching team, on each page; empty for a personal repository, and for a caller who may not list the
+    /// organization's teams.
+    pub teams: Vec<PullReviewerTeam>,
+    /// Pass as `after` to fetch the next page; null on the last page.
+    #[schema(required = true)]
+    pub next_after: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct PullReviewRequest {
     pub reviewer: PublicIdentity,
