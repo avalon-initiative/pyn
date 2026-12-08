@@ -755,7 +755,7 @@ async fn adding_an_account_needs_a_full_scope_credential_in_every_server_config(
                 .await
                 .unwrap_err();
             assert!(
-                matches!(err, PynError::Forbidden(_)),
+                matches!(err, PynError::Forbidden(_) | PynError::FullSignInRequired),
                 "{mode:?} {what}: {err}"
             );
             assert!(

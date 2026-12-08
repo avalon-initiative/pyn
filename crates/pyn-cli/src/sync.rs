@@ -751,6 +751,35 @@ pub fn update(
     update_pinned(backend, ws, only, commit, None)
 }
 
+/// Checks every selected path before the first change, counting the unchanged files this update removes.
+fn check_incoming(
+    ws: &Workspace,
+    state: &BTreeMap<String, FileState>,
+    entries: &[api::FileEntry],
+    only: &[String],
+    kept: impl Fn(&str) -> bool,
+) -> Result<()> {
+    let selected = |p: &str| only.is_empty() || only.iter().any(|o| o == p);
+    let chosen = || entries.iter().filter(|e| selected(&e.path));
+    let live = || {
+        chosen()
+            .filter(|e| e.revision.is_some())
+            .map(|e| e.path.as_str())
+    };
+    let staying: BTreeSet<&str> = live().collect();
+    let mut removed = BTreeSet::new();
+    for (path, known) in state {
+        if !selected(path) || staying.contains(path.as_str()) || kept(path) {
+            continue;
+        }
+        let target = ws.abs(path);
+        if !localfile::exists(&target) || !local_changes(known, &target)? {
+            removed.insert(path.as_str());
+        }
+    }
+    ws.check_replacing(chosen().map(|e| e.path.as_str()), live(), &removed)
+}
+
 /// `update`; with `pinned` (the server head a fetch just brought, for `commit` `None`) the files come from its
 /// listing and the blobs from the store where it holds them.
 pub(crate) fn update_pinned(
@@ -766,25 +795,24 @@ pub(crate) fn update_pinned(
     let index = staging::Index::load(ws)?;
     let (mut updated, mut removed, mut skipped) = (0, 0, Vec::new());
     let pinned = pinned.filter(|_| commit.is_none());
-    let entries = match pinned {
+    let mut entries = match pinned {
         Some(p) => p.files.clone(),
         None => entries_at(backend, commit)?,
     };
+    // Files that leave the commit go first, so a folder can take a file's place or a file a folder's.
+    entries.sort_by_key(|e| e.revision.is_some());
     let opened = pinned.and_then(|_| LocalStore::open(ws));
     let stored = match (&opened, pinned) {
         (Some(store), Some(p)) => Some(Stored::at(store, p)?),
         _ => None,
     };
-    ws.check_paths(
-        entries
-            .iter()
-            .map(|e| &e.path)
-            .filter(|p| only.is_empty() || only.contains(p)),
-    )?;
     let held = match LocalStore::open(ws) {
         Some(store) => store.unpublished(&crate::branch::name(Some(ws)))?.paths,
         None => BTreeMap::new(),
     };
+    check_incoming(ws, &state, &entries, only, |p| {
+        held.contains_key(p) || index.entries.contains_key(p)
+    })?;
     // What the workspace tracks afterwards: the selected live files, those left alone and uncommitted work.
     let selected = |p: &String| only.is_empty() || only.contains(p);
     ws.check_collisions(

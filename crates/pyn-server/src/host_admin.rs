@@ -152,13 +152,16 @@ pub(crate) async fn connect() -> anyhow::Result<Arc<PgMetadataStore>> {
     ))
 }
 
-fn host_service(store: Arc<PgMetadataStore>, public_url: String) -> AccessService {
-    AccessService::new(
-        store.clone(),
-        Arc::new(SystemClock),
-        Arc::new(WebhookLimitEvents::new(store.clone(), public_url)),
+async fn host_service(
+    store: Arc<PgMetadataStore>,
+    configured_url: String,
+) -> anyhow::Result<AccessService> {
+    let recorded = store.server_settings().await?.and_then(|s| s.public_url);
+    let events = WebhookLimitEvents::new(store.clone(), recorded.unwrap_or(configured_url));
+    Ok(
+        AccessService::new(store.clone(), Arc::new(SystemClock), Arc::new(events))
+            .with_audit(store),
     )
-    .with_audit(store)
 }
 
 /// Ends every session and sign-in token, and with `include_tokens` every token and service credential.
@@ -167,7 +170,7 @@ pub async fn revoke_all_sessions(
     public_url: String,
     include_tokens: bool,
 ) -> anyhow::Result<Revoked> {
-    let service = host_service(store, public_url);
+    let service = host_service(store, public_url).await?;
     Ok(service
         .revoke_all_sessions_from_host(include_tokens)
         .await?)
@@ -184,7 +187,7 @@ pub async fn recover_admin(
         store.server_settings().await?.is_some(),
         "this server is not set up yet; finish first-run setup with the setup token instead"
     );
-    let service = host_service(store, public_url);
+    let service = host_service(store, public_url).await?;
     let generated = match password {
         Some(_) => None,
         None => Some(account::generate_password()?),

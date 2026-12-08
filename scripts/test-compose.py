@@ -215,6 +215,7 @@ check("the database refuses unencrypted TCP, and a command can replace the rules
       and shipped[full]["services"]["db"]["command"] == ["postgres"])
 for name, doc in shipped.items():
     db, srv = doc["services"]["db"], doc["services"]["server"]
+    check(f"{name}: the server gets longer to stop than its 30s shutdown grace", srv.get("stop_grace_period") == "45s")
     check(f"{name}: the database service is the source's, image and logging aside", database(doc) == database(shipped[full]))
     check(f"{name}: the server's database URL is the source's", database_url(doc) == database_url(shipped[full]))
     check(f"{name}: the server verifies the database certificate and name",
@@ -224,6 +225,10 @@ for name, doc in shipped.items():
           "pyn-db-ca:/run/pyn-db-ca:ro" in srv["volumes"] and not any("pyn-db-ca-key" in v for v in srv["volumes"]))
     check(f"{name}: the CA and its key are kept in volumes",
           {"pyn-db-ca-key:/var/lib/pyn-db-ca", "pyn-db-ca:/run/pyn-db-ca"} <= set(db["volumes"]) and {"pyn-db-ca", "pyn-db-ca-key"} <= set(doc["volumes"]))
+
+web_env = lambda env: load(os.path.join("..", "docker-compose.yml"), env)["services"]["web"]["environment"]
+check("the checkout's file passes PYN_BEHIND_PROXY to the web app, empty unless set",
+      web_env(base)["PYN_BEHIND_PROXY"] in ("", None) and web_env(dict(base, PYN_BEHIND_PROXY="true"))["PYN_BEHIND_PROXY"] == "true")
 
 for example in (".env.example", ".env.web.example"):
     with open(os.path.join(root, example)) as f:

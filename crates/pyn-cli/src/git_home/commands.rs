@@ -375,15 +375,23 @@ pub fn run(command: Command, git: &GitHome, cwd: &Path) -> Result<()> {
         Command::Workspaces(Workspaces::Update { .. }) => refuse("update"),
         Command::Editing(Editing::Get { .. }) => refuse("get"),
         Command::Locking(Locking::Locks { watch: true, .. }) => refuse("locks --watch"),
+        Command::Locking(Locking::Locks { all: true, .. }) => needs_server("locks --all"),
         Command::Locking(Locking::Locks { mine, .. }) => super::lfs_lock::locks(git, mine),
         Command::Locking(Locking::Lock { base: Some(_), .. }) => {
             bail!("`pyn lock --base` compares revisions, which a git repository does not have")
         }
         Command::Locking(Locking::Lock { renew: true, .. }) => server_only("lock --renew"),
+        Command::Locking(Locking::Lock {
+            keep_mine: true, ..
+        }) => needs_server("lock --keep-mine"),
+        Command::Locking(Locking::Lock {
+            take_theirs: true, ..
+        }) => needs_server("lock --take-theirs"),
         Command::Locking(Locking::Lock { paths, .. }) => {
             crate::each_path(&paths, "locked", |p| super::lfs_lock::lock(git, cwd, p))
         }
         Command::Locking(Locking::Edit { paths }) => super::lfs_lock::edit(git, cwd, &paths),
+        Command::Locking(Locking::Unlock { all: true, .. }) => needs_server("unlock --all"),
         Command::Locking(Locking::Unlock { paths, force, .. }) => {
             crate::each_path(&paths, "unlocked", |p| {
                 super::lfs_lock::unlock(git, cwd, p, force)
@@ -467,6 +475,12 @@ fn needs_work_tree(command: &Command) -> bool {
         | Command::Plumbing(Plumbing::Am(_)) => true,
         _ => false,
     }
+}
+
+fn needs_server(option: &str) -> ! {
+    crate::usage_error(&format!(
+        "`pyn {option}` needs a pyn server; it does not apply to a git repository"
+    ))
 }
 
 fn refuse(name: &str) -> ! {
