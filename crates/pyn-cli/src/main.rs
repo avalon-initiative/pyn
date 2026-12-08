@@ -1978,6 +1978,86 @@ fn subcommand_refused_on_git() -> Option<String> {
     (unsupported::REFUSED_BEFORE_PARSING.contains(&name.as_str()) && in_git_home()).then_some(name)
 }
 
+/// The commands that end with git's "not a git repository" outside one.
+macro_rules! needs_git_repository {
+    () => {
+        Command::Inspection(Inspection::RevParse(_))
+            | Command::Inspection(Inspection::CheckAttr(_))
+            | Command::Inspection(Inspection::LsFiles(_))
+            | Command::Inspection(Inspection::LsTree(_))
+            | Command::Inspection(Inspection::CatFile(_))
+            | Command::Inspection(Inspection::VerifyCommit(_))
+            | Command::Inspection(Inspection::VerifyTag(_))
+            | Command::Inspection(Inspection::ShowRef(_))
+            | Command::Inspection(Inspection::SparseCheckout(_))
+            | Command::Plumbing(Plumbing::CountObjects(_))
+            | Command::Plumbing(Plumbing::Fsck(_))
+            | Command::Plumbing(Plumbing::Prune(_))
+            | Command::Plumbing(Plumbing::Gc(_))
+            | Command::Plumbing(Plumbing::PackRefs(_))
+            | Command::Plumbing(Plumbing::PrunePacked(_))
+            | Command::Plumbing(Plumbing::PackObjects(_))
+            | Command::Plumbing(Plumbing::UnpackObjects(_))
+            | Command::Plumbing(Plumbing::Maintenance(_))
+            | Command::Plumbing(Plumbing::Repack(_))
+            | Command::Plumbing(Plumbing::Shortlog(_))
+            | Command::Plumbing(Plumbing::CheckMailmap(_))
+            | Command::Plumbing(Plumbing::Describe(_))
+            | Command::Plumbing(Plumbing::NameRev(_))
+            | Command::Branching(Branching::Bisect(_))
+            | Command::Plumbing(Plumbing::FormatPatch(_))
+            | Command::Plumbing(Plumbing::Apply(_))
+            | Command::Plumbing(Plumbing::Am(_))
+    };
+}
+
+/// Ends a command only a git repository has, before anything asks for a server.
+fn refuse_off_git(command: &Command) {
+    match command {
+        Command::Branching(Branching::Stash(_)) => {
+            eprintln!("{}", unsupported::message("stash"));
+            std::process::exit(1);
+        }
+        Command::Branching(Branching::Worktree(_)) => {
+            eprintln!("{}", unsupported::message("worktree"));
+            std::process::exit(1);
+        }
+        Command::Branching(Branching::Submodule(_)) => {
+            eprintln!("{}", unsupported::message("submodule"));
+            std::process::exit(1);
+        }
+        Command::Branching(Branching::Clean(_)) => {
+            eprintln!("{}", unsupported::message("clean"));
+            std::process::exit(1);
+        }
+        Command::Branching(Branching::Grep(_)) => {
+            eprintln!("{}", unsupported::message("grep"));
+            std::process::exit(1);
+        }
+        Command::Branching(Branching::Blame(_)) => {
+            eprintln!("{}", unsupported::message("blame"));
+            std::process::exit(1);
+        }
+        Command::Branching(Branching::Annotate(_)) => {
+            eprintln!("{}", unsupported::message("annotate"));
+            std::process::exit(1);
+        }
+        Command::Branching(Branching::Reflog(_)) => {
+            eprintln!("{}", unsupported::message("reflog"));
+            std::process::exit(1);
+        }
+        Command::Branching(Branching::Lfs(_)) => {
+            eprintln!("{}", unsupported::message("lfs"));
+            std::process::exit(1);
+        }
+        needs_git_repository!() => {
+            eprintln!("fatal: not a git repository (or any of the parent directories): .git");
+            std::process::exit(128);
+        }
+        _ => {}
+    }
+}
+
 /// Commands that address a server through the global config, so a git repository does not stop them.
 fn runs_anywhere(command: &Command) -> bool {
     matches!(
@@ -2222,6 +2302,7 @@ fn run(cli: Cli) -> Result<()> {
         return git_home::run(cli.command, git, &cwd);
     }
     let on_git = git.is_some();
+    refuse_off_git(&cli.command);
     if let Command::Workspaces(Workspaces::Convert(args)) = &cli.command {
         let server_workspace = Workspace::discover(&cwd).is_some();
         if args.home != Some(git_home::Home::Git) || !server_workspace {
@@ -2380,7 +2461,19 @@ fn run(cli: Cli) -> Result<()> {
             | Workspaces::InitGit(_)
             | Workspaces::LsRemote(_)
             | Workspaces::Bundle(_),
-        ) => bail!("this command runs before a server is consulted"),
+        )
+        | Command::Branching(Branching::Stash(_))
+        | Command::Branching(Branching::Worktree(_))
+        | Command::Branching(Branching::Submodule(_))
+        | Command::Branching(Branching::Clean(_))
+        | Command::Branching(Branching::Grep(_))
+        | Command::Branching(Branching::Blame(_))
+        | Command::Branching(Branching::Annotate(_))
+        | Command::Branching(Branching::Reflog(_))
+        | Command::Branching(Branching::Lfs(_))
+        | needs_git_repository!() => {
+            bail!("this command runs before a server is consulted")
+        }
         Command::Workspaces(Workspaces::Convert(args)) => {
             git_home::to_git(&backend, in_workspace("convert")?, &args)?
         }
@@ -2858,72 +2951,6 @@ fn run(cli: Cli) -> Result<()> {
             local_pick::revert(&backend, in_workspace("revert")?, args)?;
         }
         Command::Branching(Branching::Tag(args)) => local_tags::run(&backend, ws.as_ref(), args)?,
-        Command::Branching(Branching::Stash(_)) => {
-            eprintln!("{}", unsupported::message("stash"));
-            std::process::exit(1);
-        }
-        Command::Branching(Branching::Worktree(_)) => {
-            eprintln!("{}", unsupported::message("worktree"));
-            std::process::exit(1);
-        }
-        Command::Branching(Branching::Submodule(_)) => {
-            eprintln!("{}", unsupported::message("submodule"));
-            std::process::exit(1);
-        }
-        Command::Branching(Branching::Clean(_)) => {
-            eprintln!("{}", unsupported::message("clean"));
-            std::process::exit(1);
-        }
-        Command::Branching(Branching::Grep(_)) => {
-            eprintln!("{}", unsupported::message("grep"));
-            std::process::exit(1);
-        }
-        Command::Branching(Branching::Blame(_)) => {
-            eprintln!("{}", unsupported::message("blame"));
-            std::process::exit(1);
-        }
-        Command::Branching(Branching::Annotate(_)) => {
-            eprintln!("{}", unsupported::message("annotate"));
-            std::process::exit(1);
-        }
-        Command::Branching(Branching::Reflog(_)) => {
-            eprintln!("{}", unsupported::message("reflog"));
-            std::process::exit(1);
-        }
-        Command::Branching(Branching::Lfs(_)) => {
-            eprintln!("{}", unsupported::message("lfs"));
-            std::process::exit(1);
-        }
-        Command::Inspection(Inspection::RevParse(_))
-        | Command::Inspection(Inspection::CheckAttr(_))
-        | Command::Inspection(Inspection::LsFiles(_))
-        | Command::Inspection(Inspection::LsTree(_))
-        | Command::Inspection(Inspection::CatFile(_))
-        | Command::Inspection(Inspection::VerifyCommit(_))
-        | Command::Inspection(Inspection::VerifyTag(_))
-        | Command::Inspection(Inspection::ShowRef(_))
-        | Command::Inspection(Inspection::SparseCheckout(_))
-        | Command::Plumbing(Plumbing::CountObjects(_))
-        | Command::Plumbing(Plumbing::Fsck(_))
-        | Command::Plumbing(Plumbing::Prune(_))
-        | Command::Plumbing(Plumbing::Gc(_))
-        | Command::Plumbing(Plumbing::PackRefs(_))
-        | Command::Plumbing(Plumbing::PrunePacked(_))
-        | Command::Plumbing(Plumbing::PackObjects(_))
-        | Command::Plumbing(Plumbing::UnpackObjects(_))
-        | Command::Plumbing(Plumbing::Maintenance(_))
-        | Command::Plumbing(Plumbing::Repack(_))
-        | Command::Plumbing(Plumbing::Shortlog(_))
-        | Command::Plumbing(Plumbing::CheckMailmap(_))
-        | Command::Plumbing(Plumbing::Describe(_))
-        | Command::Plumbing(Plumbing::NameRev(_))
-        | Command::Branching(Branching::Bisect(_))
-        | Command::Plumbing(Plumbing::FormatPatch(_))
-        | Command::Plumbing(Plumbing::Apply(_))
-        | Command::Plumbing(Plumbing::Am(_)) => {
-            eprintln!("fatal: not a git repository (or any of the parent directories): .git");
-            std::process::exit(128);
-        }
         Command::Syncing(Syncing::Rebase(args)) => {
             if ws.as_ref().is_some_and(|w| w.settings().local_store_on()) {
                 local_rebase::rebase(&backend, in_workspace("rebase")?, &args)?;
@@ -4426,7 +4453,7 @@ fn read_at_commit(
     pyn_server::read_at(api, path, at.as_deref(), out)
 }
 
-/// A pyn server remote has no options yet: anything but the bare command is a usage error.
+/// Whatever the pyn server forms of `fetch`, `pull` and `push` did not take is a usage error.
 fn require_bare<T: std::fmt::Debug>(given: &T, name: &str) {
     let bare = Cli::try_parse_from(["pyn", name])
         .ok()
@@ -4438,7 +4465,7 @@ fn require_bare<T: std::fmt::Debug>(given: &T, name: &str) {
         });
     if bare.as_deref() != Some(&format!("{given:?}")) {
         usage_error(&format!(
-            "`pyn {name}` takes no arguments on a pyn server; it runs `pyn update`"
+            "`pyn {name}` does not take this option or argument in a pyn server workspace; see `pyn {name} --help`"
         ));
     }
 }
@@ -4497,6 +4524,20 @@ fn restore_target(args: &[String], source: Option<&str>) -> (String, u64) {
     }
 }
 
+/// Whether the listing says `path` is shared; a path it does not list is left for the server to judge.
+fn is_shared(backend: &dyn Backend, path: &str) -> bool {
+    let (folder, name) = path
+        .rsplit_once('/')
+        .map_or((None, path), |(f, n)| (Some(f), n));
+    backend.tree(folder).is_ok_and(|listing| {
+        listing.entries.iter().any(|e| {
+            e.name == name
+                && e.kind != api::TreeEntryKind::Folder
+                && e.mode == api::TreeMode::Shared
+        })
+    })
+}
+
 fn restore(
     backend: &dyn Backend,
     path: String,
@@ -4504,6 +4545,12 @@ fn restore(
     message: Option<String>,
     yes: bool,
 ) -> Result<()> {
+    if is_shared(backend, &path) {
+        bail!(
+            "not_exclusive: {path} is shared, and restore applies to exclusive files; \
+             take an older version with `pyn checkout <commit> -- {path}`"
+        );
+    }
     let revs = backend.path_history(&path)?;
     let head = revs
         .last()

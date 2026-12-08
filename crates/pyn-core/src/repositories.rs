@@ -1263,6 +1263,7 @@ impl Repositories {
                 PynError::NotNamespaceOwner(_)
                 | PynError::NotOrgOwner(_)
                 | PynError::Forbidden(_)
+                | PynError::FullSignInRequired
                 | PynError::OwnerFrozen { .. }
                 | PynError::RepoReadOnly { .. },
             ) => Ok(false),

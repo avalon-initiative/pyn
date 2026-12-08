@@ -42,7 +42,7 @@ pub fn permission(text: &str) -> Result<api::TokenPermission> {
         (_, "admin") => bail!("{resource} has no admin level; only locks does"),
         ("policy" | "account_profile", "read") => bail!("{resource} takes write only"),
         ("metadata", "write") => bail!("metadata takes read only"),
-        ("org_audit" | "account_locks", "write") => bail!("{resource} takes read only"),
+        ("audit" | "org_audit" | "account_locks", "write") => bail!("{resource} takes read only"),
         _ => {}
     }
     Ok(api::TokenPermission {
@@ -212,6 +212,7 @@ mod tests {
             "contents:admin",
             "account_locks:write",
             "org_audit:write",
+            "audit:write",
             "account_profile:read",
         ] {
             assert!(p(bad).is_err(), "{bad}");

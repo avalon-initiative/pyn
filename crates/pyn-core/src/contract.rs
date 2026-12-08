@@ -9101,7 +9101,7 @@ pub async fn creation_rules_are_validated_audited_and_dropped_with_their_subject
         )
         .await
         .unwrap_err();
-    assert!(matches!(err, PynError::Forbidden(_)), "{err}");
+    assert!(matches!(err, PynError::FullSignInRequired), "{err}");
     let err = w
         .access
         .repo_policy(&alice, &user("nobody"))
@@ -10484,7 +10484,7 @@ pub async fn account_routes_need_a_full_scope_credential(store: Access) {
         ];
         for err in refused {
             assert!(
-                matches!(err, Some(PynError::Forbidden(_))),
+                matches!(err, Some(PynError::FullSignInRequired)),
                 "{who:?}: {err:?}"
             );
         }
@@ -10604,7 +10604,10 @@ pub async fn managers_cannot_act_on_admins_or_repository_owners(store: Access) {
         let err = access.list_tokens(&bob, &user(target)).await.unwrap_err();
         assert!(matches!(err, PynError::Forbidden(_)), "{target}: {err}");
         let err = access.list_ssh_keys(&bob, &user(target)).await.unwrap_err();
-        assert!(matches!(err, PynError::Forbidden(_)), "{target}: {err}");
+        assert!(
+            matches!(err, PynError::ServerAdminRequired),
+            "{target}: {err}"
+        );
     }
     assert!(access.list_tokens(&root, &user("alice")).await.is_ok());
     assert!(access.is_server_admin(&root).await.unwrap());
@@ -11277,7 +11280,7 @@ pub async fn only_a_sign_in_token_is_full_scope_and_reaches_every_owner(store: A
     );
     assert!(matches!(
         fine.require_full_scope(),
-        Err(PynError::Forbidden(_))
+        Err(PynError::FullSignInRequired)
     ));
     let held = match &fine.credential {
         Credential::Token(t) => t.permissions(),
@@ -11300,7 +11303,7 @@ pub async fn only_a_sign_in_token_is_full_scope_and_reaches_every_owner(store: A
         .await
         .unwrap_err();
     assert!(
-        matches!(err, PynError::Forbidden(_)),
+        matches!(err, PynError::FullSignInRequired),
         "a fine-grained token mints none"
     );
 }

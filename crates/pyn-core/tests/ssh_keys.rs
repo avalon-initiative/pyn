@@ -186,13 +186,13 @@ async fn other_peoples_keys_are_only_for_administrators() {
     let bob = session(bob.as_str());
     assert!(matches!(
         w.svc.list_ssh_keys(&bob, &UserId::new("alice")).await,
-        Err(PynError::Forbidden(Permission::ManageUsers))
+        Err(PynError::ServerAdminRequired)
     ));
     assert!(matches!(
         w.svc
             .delete_ssh_key(&bob, &UserId::new("alice"), &key.id)
             .await,
-        Err(PynError::Forbidden(Permission::ManageUsers))
+        Err(PynError::ServerAdminRequired)
     ));
     w.svc
         .delete_ssh_key(&root, &UserId::new("alice"), &key.id)
@@ -213,11 +213,11 @@ async fn repository_managers_never_reach_account_keys() {
     let a = UserId::new("alice");
     assert!(matches!(
         w.svc.list_ssh_keys(&bob, &a).await,
-        Err(PynError::Forbidden(_))
+        Err(PynError::ServerAdminRequired)
     ));
     assert!(matches!(
         w.svc.delete_ssh_key(&bob, &a, &key.id).await,
-        Err(PynError::Forbidden(_))
+        Err(PynError::ServerAdminRequired)
     ));
     assert_eq!(w.svc.list_ssh_keys(&alice, &a).await.unwrap().len(), 1);
 }
