@@ -3,7 +3,7 @@
 use super::{Harness, Store, blob, harness, path, put_on, user, who};
 use crate::access::{Permission, Principal};
 use crate::merge::{ConflictKind, FastForward, MergeOutcome, MergeRequest, Resolution};
-use crate::{FileMode, Mode, ObjectId, PynError, RevisionId};
+use crate::{Deletion, FileMode, Mode, ObjectId, PynError, RepoPath, RevisionId};
 
 fn request(source: &str, target: &str) -> MergeRequest {
     MergeRequest {
@@ -1176,4 +1176,116 @@ pub async fn a_text_merge_over_the_cost_bound_is_left_to_a_person(store: Store) 
     assert_eq!(preview.outcome, MergeOutcome::Conflicted);
     assert_eq!(preview.conflicts.len(), 1);
     assert_eq!(preview.conflicts[0].kind, ConflictKind::Binary);
+}
+
+async fn remove_on(h: &Harness, branch: &str, p: &RepoPath, base: u64) {
+    let gone = Deletion {
+        path: p.clone(),
+        base: Some(RevisionId(base)),
+    };
+    h.svc
+        .checkin_changes_on(
+            branch,
+            &who("alice"),
+            Vec::new(),
+            vec![gone],
+            "remove".into(),
+        )
+        .await
+        .unwrap();
+}
+
+async fn paths_on(h: &Harness, branch: &str) -> Vec<String> {
+    revision_numbers(h, branch)
+        .await
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect()
+}
+
+/// `main` and `feature` both start with `gone` and `kept`; `feature` removes `gone` and `main` moves on elsewhere.
+async fn removed_setup(h: &Harness, gone: &RepoPath) {
+    let kept = path("Source/kept.cpp");
+    if gone.as_str().starts_with("Content/") {
+        h.svc.checkout(gone, &user("alice"), None).await.unwrap();
+    }
+    put_on(h, "main", "alice", gone, "g\n", None).await;
+    put_on(h, "main", "alice", &kept, "k1\n", None).await;
+    branch_at(h, "feature", "main").await;
+    if gone.as_str().starts_with("Content/") {
+        h.svc
+            .checkout_on("feature", gone, &user("alice"), Some(RevisionId(1)))
+            .await
+            .unwrap();
+    }
+    remove_on(h, "feature", gone, 1).await;
+    put_on(h, "main", "alice", &kept, "k2\n", Some(1)).await;
+}
+
+async fn merges_a_one_sided_removal(store: Store, gone: &str, from: &str, into: &str) {
+    let h = harness(store);
+    removed_setup(&h, &path(gone)).await;
+    let preview = h.svc.merge_preview(&request(from, into)).await.unwrap();
+    assert_eq!(preview.outcome, MergeOutcome::Merge);
+    assert!(preview.conflicts.is_empty(), "{:?}", preview.conflicts);
+    h.svc
+        .merge(&who("alice"), request(from, into))
+        .await
+        .unwrap();
+    assert_eq!(paths_on(&h, into).await, ["Source/kept.cpp"]);
+    assert_eq!(text_on(&h, into, "Source/kept.cpp").await, "k2\n");
+    verified(&h).await;
+}
+
+pub async fn a_removal_on_the_source_merges_into_an_unchanged_target(store: Store) {
+    merges_a_one_sided_removal(store, "Source/gone.cpp", "feature", "main").await;
+}
+
+pub async fn a_removal_on_the_target_stays_when_the_source_never_changed_it(store: Store) {
+    merges_a_one_sided_removal(store, "Source/gone.cpp", "main", "feature").await;
+}
+
+pub async fn an_exclusive_removal_on_the_source_merges(store: Store) {
+    merges_a_one_sided_removal(store, "Content/gone.umap", "feature", "main").await;
+}
+
+pub async fn an_exclusive_removal_on_the_target_is_not_undone_by_a_merge(store: Store) {
+    merges_a_one_sided_removal(store, "Content/gone.umap", "main", "feature").await;
+}
+
+pub async fn a_removal_against_an_edit_is_still_a_conflict(store: Store) {
+    let h = harness(store);
+    let gone = path("Source/gone.cpp");
+    removed_setup(&h, &gone).await;
+    put_on(&h, "main", "alice", &gone, "edited\n", Some(1)).await;
+    for (from, into) in [("feature", "main"), ("main", "feature")] {
+        let preview = h.svc.merge_preview(&request(from, into)).await.unwrap();
+        assert_eq!(preview.outcome, MergeOutcome::Conflicted, "{from}");
+        assert_eq!(preview.conflicts.len(), 1);
+        assert_eq!(preview.conflicts[0].kind, ConflictKind::DeleteModify);
+    }
+}
+
+async fn keeps_an_edit_over_a_removal(store: Store, from: &str, into: &str) {
+    let h = harness(store);
+    let gone = path("Source/gone.cpp");
+    removed_setup(&h, &gone).await;
+    let edit = put_on(&h, "main", "alice", &gone, "edited\n", Some(1)).await;
+    let mut keep = request(from, into);
+    keep.resolutions = vec![Resolution {
+        path: gone.clone(),
+        content: edit.content,
+        file_mode: FileMode::Regular,
+    }];
+    h.svc.merge(&who("alice"), keep).await.unwrap();
+    assert_eq!(text_on(&h, into, "Source/gone.cpp").await, "edited\n");
+    verified(&h).await;
+}
+
+pub async fn an_edit_kept_over_a_removal_on_the_source_merges(store: Store) {
+    keeps_an_edit_over_a_removal(store, "feature", "main").await;
+}
+
+pub async fn an_edit_kept_over_a_removal_on_the_target_merges(store: Store) {
+    keeps_an_edit_over_a_removal(store, "main", "feature").await;
 }
