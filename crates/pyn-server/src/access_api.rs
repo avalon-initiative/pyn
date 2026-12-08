@@ -231,18 +231,23 @@ pub(crate) async fn revoke_token(
 
 #[utoipa::path(get, tag = "Sign-in", summary = "Get how new accounts can register", path = "/v1/registration", responses((status = 200, body = api::RegistrationInfo)))]
 pub(crate) async fn registration(State(s): State<AppState>) -> Json<api::RegistrationInfo> {
-    Json(registration_info(&s, s.access.registration_mode()))
+    let mode = s.access.registration_mode();
+    let open = mode == pyn_core::RegistrationMode::Open;
+    let mut info = registration_info(&s, mode);
+    info.email_verification &= open;
+    info.approval &= open;
+    Json(info)
 }
 
+/// The configured protections, whatever the mode; the open route masks them unless registration is open.
 pub(crate) fn registration_info(
     s: &AppState,
     mode: pyn_core::RegistrationMode,
 ) -> api::RegistrationInfo {
-    let open = mode == pyn_core::RegistrationMode::Open;
     api::RegistrationInfo {
         registration: mode.as_str().to_string(),
-        email_verification: open && s.access.requires_email_verification(),
-        approval: open && s.access.requires_approval(),
+        email_verification: s.access.requires_email_verification(),
+        approval: s.access.requires_approval(),
     }
 }
 

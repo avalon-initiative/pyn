@@ -2439,10 +2439,10 @@ pub struct RegistrationInfo {
     #[schema(value_type = RegistrationMode)]
     pub registration: String,
     /// With `open` registration: sign-up needs an email address, and the account stays inactive until its
-    /// link is followed.
+    /// link is followed. `/v1/registration` reports false in other modes; `/v1/admin/registration` does not.
     #[serde(default)]
     pub email_verification: bool,
-    /// With `open` registration: an administrator approves each new account after it is verified.
+    /// With `open` registration: an administrator approves each new account after it is verified. Reported as above.
     #[serde(default)]
     pub approval: bool,
 }
