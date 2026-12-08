@@ -239,6 +239,33 @@ loading or checking fails. Into an empty database a failed check leaves the load
 ([integrity](../concepts/integrity.md)): `check-objects` proves the content is there, `pyn verify` that the history is intact. A
 [restore drill](#restore-drills) is the same run into a throwaway database and bucket.
 
+#### With the bundled database
+
+Provisional: not yet run against a Docker deployment. The Compose files' database publishes no port, so the dump and the
+server commands run inside the Compose project. From the folder that holds the Compose file and `.env`, with the `PYN_S3_*` settings in `.env` and the override that
+[unsets `PYN_DATA_DIR`](several-copies.md#several-copies-on-a-bucket) in place:
+
+```bash
+export PYN_DATABASE_URL="postgres://pyn:$(sed -n 's/^POSTGRES_PASSWORD=//p' .env)@db:5432/pyn?sslmode=verify-full&sslrootcert=/run/pyn-db-ca/ca.crt"
+export PG_DUMP="docker compose exec -T db pg_dump"
+export SERVER_BIN="docker compose run --rm --no-deps -T --user $(id -u):$(id -g) -v /srv/pyn-backups:/srv/pyn-backups --entrypoint env server -u PYN_DATA_DIR pyn-server"
+mkdir -p /srv/pyn-backups
+/path/to/pyn/scripts/backup-bucket.sh /srv/pyn-backups
+```
+
+The address names `db` because both containers that use it reach the database by that name. The backup directory is
+mounted at the same path inside the server container, which runs as your user so that it can write there. With
+`--to-bucket`, also `export PYN_BACKUP_S3_BUCKET=<the backup bucket>`: the script records the name beside the dump, and the
+server container reads the rest of `PYN_BACKUP_S3_*` from `.env`.
+
+To restore a backup made this way, stop `server` and `web` and leave `db` running, then set the same variables and these
+two before [`restore-bucket.sh`](#restore-a-bucket-backup):
+
+```bash
+export PSQL="docker compose exec -T db psql"
+export PG_RESTORE="docker compose exec -T db pg_restore"
+```
+
 #### The commands
 
 ```text
