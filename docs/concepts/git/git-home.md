@@ -94,6 +94,16 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
   records the change of mode, and a different version of one on another branch is
   [stranded](../pyn-toml.md#changing-policy). An untracked `.pyn/pyn.toml` in the folder is sent instead of the starter policy.
   A default branch whose history already tracks `.pyn/pyn.toml` keeps it, and `--exclusive` is then a usage error.
+- **Ignore rules:** the `.gitignore` files in the folder (those of the checked-out branch, uncommitted edits included) are
+  written to [`.pyn/ignore`](../workspace.md#the-ignore-file) and committed to the default branch, before the policy and as
+  its own commit. A nested file's rules are rewritten to apply from its folder, and deeper files follow shallower ones, so
+  negations keep their effect. A line that only hides `.pyn/` is left out. `.git/info/exclude`, git's global excludes file
+  and any `.gitignore` that git itself ignores (as a virtual environment writes) go to `.pyn/local_only/ignore`, which is
+  not shared. An existing `.pyn/ignore` is never overwritten: one the default branch's history tracks stays as it is, and
+  an untracked one in the folder is committed instead of the `.gitignore` rules. Other branches get the file when the
+  default branch is merged into them; until then it shows as untracked on a branch without it. If the repository's policy
+  makes `.pyn/ignore` exclusive during the move, the command warns and leaves it in the folder to lock and commit. The
+  `.gitignore` files stay, and PYN no longer reads them.
 - **No locks during the move:** the history is sent before the policy, under the new repository's
   [import policy](../pyn-toml.md#the-import-policy), so nothing in it needs a lock, whatever the server's initial policy
   makes exclusive. Until the policy is committed, anyone who can write to the new repository can push to it without locks, and

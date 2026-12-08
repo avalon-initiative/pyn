@@ -281,7 +281,7 @@ fn plan(ws: &Workspace, index: &Index, specs: &Specs, args: &AddArgs) -> Result<
         }
         let prefix = &String::from_utf8_lossy(text.strip_suffix(b"/").unwrap_or(text)).into_owned();
         if !prefix.is_empty()
-            && localfile::exists(&ws.abs(prefix))
+            && std::fs::symlink_metadata(ws.abs(prefix)).is_ok()
             && !state.contains_key(prefix)
             && !args.force
             && ws.is_ignored(prefix)?

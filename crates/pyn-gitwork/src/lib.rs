@@ -25,7 +25,7 @@ pub use convert::{Conversion, Converted, SafeCrlf, Settings, ToGit, Unsupported,
 pub use error::{Error, Result};
 pub use filter::{Driver, External, Filters, Op};
 pub use history::{Log, LogEntry, Walked};
-pub use ignore::{Ignore, Level, Rule, parse_rules, verdict};
+pub use ignore::{Ignore, Level, Rule, parse_rules, rebase_rules, verdict};
 pub use mailmap::Mailmap;
 pub use pathspec::{
     MagicSet, Match, Pathspec, PathspecContext, PathspecError, PathspecOptions, Tracker,

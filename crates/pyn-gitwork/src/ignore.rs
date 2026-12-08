@@ -82,6 +82,33 @@ impl Rule {
     }
 }
 
+/// The rules of the ignore file of folder `base` (`dir/`), as lines of an ignore file at the root that mean the same.
+pub fn rebase_rules(text: &[u8], base: &[u8]) -> Vec<u8> {
+    let mut folder = vec![b'/'];
+    for &b in base {
+        if matches!(b, b'*' | b'?' | b'[' | b'\\') {
+            folder.push(b'\\');
+        }
+        folder.push(b);
+    }
+    let mut out = Vec::new();
+    for rule in parse_rules(text) {
+        if rule.negated {
+            out.push(b'!');
+        }
+        out.extend_from_slice(&folder);
+        if rule.basename {
+            out.extend_from_slice(b"**/");
+        }
+        out.extend_from_slice(&rule.pattern);
+        if rule.dir_only {
+            out.push(b'/');
+        }
+        out.push(b'\n');
+    }
+    out
+}
+
 /// The rules of the ignore file in one folder; `base` is that folder (`""` for the root, else `dir/`).
 #[derive(Debug, Clone)]
 pub struct Level {
@@ -210,6 +237,26 @@ mod tests {
         let rules = vec![Level::new(b"", parse_rules(b"README\n"))];
         assert!(!Ignore::default().is_ignored(&rules, b"readme", false));
         assert!(Ignore::new(vec![], vec![], true).is_ignored(&rules, b"readme", false));
+    }
+
+    #[test]
+    fn rebased_rules_stay_inside_their_folder() {
+        let text = String::from_utf8(rebase_rules(
+            b"# c\n*.log\n!/keep.log\nout/\na/b\n",
+            b"s[1]/",
+        ))
+        .unwrap();
+        assert_eq!(
+            text,
+            "/s\\[1]/**/*.log\n!/s\\[1]/keep.log\n/s\\[1]/**/out/\n/s\\[1]/a/b\n"
+        );
+        assert!(ignored(&text, "s[1]/x.log", false));
+        assert!(ignored(&text, "s[1]/d/x.log", false));
+        assert!(ignored(&text, "s[1]/d/out", true));
+        assert!(!ignored(&text, "s1/x.log", false));
+        assert!(!ignored(&text, "x.log", false));
+        assert!(!ignored(&text, "s[1]/keep.log", false));
+        assert!(!ignored(&text, "s[1]/d/a/b", false));
     }
 
     #[test]

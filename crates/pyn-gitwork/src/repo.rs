@@ -291,7 +291,7 @@ impl Repo {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(e) => Err(io_at(path)(e)),
         };
-        let exclude = read(&self.git.common_dir().join("info/exclude"))?;
+        let exclude = read(&self.exclude_path())?;
         let global = match self.global_excludes_path() {
             Some(path) => read(&path)?,
             None => Vec::new(),
@@ -469,7 +469,11 @@ impl Repo {
         Ok(self.conversion_under(&*self.attributes()?, path))
     }
 
-    fn global_excludes_path(&self) -> Option<PathBuf> {
+    pub fn exclude_path(&self) -> PathBuf {
+        self.git.common_dir().join("info/exclude")
+    }
+
+    pub fn global_excludes_path(&self) -> Option<PathBuf> {
         let home = self.home.as_deref();
         match self.config.get("core.excludesfile") {
             Some(p) if !p.is_empty() => Some(match p.strip_prefix("~/") {

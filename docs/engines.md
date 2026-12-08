@@ -23,7 +23,7 @@ on a pyn server are not available yet: a clone takes everything.
 
 ## Where the ignore rules live
 
-On a pyn server repository the shared ignore file is `.pyn/ignore` (patterns, one per line; see
+On a pyn server repository the shared ignore file is `.pyn/ignore`, with gitignore matching (see
 [the ignore file](concepts/workspace.md#the-ignore-file)). In a git home, the usual `.gitignore` files apply.
 
 ## Godot 4
