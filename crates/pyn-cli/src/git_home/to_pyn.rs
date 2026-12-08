@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::IsTerminal;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use base64::Engine;
@@ -29,7 +29,7 @@ use crate::pyn_server::PynServer;
 use crate::repo_tool::{self, RepoTool};
 use crate::transport::Method;
 use crate::workspace::{FileState, Settings, Workspace, hash_of, resolve, set_read_only};
-use crate::{address, branch, credentials, http_transport, sync, userconfig};
+use crate::{address, branch, credentials, http_transport, localfile, sync, userconfig};
 
 const TARGET: Algorithm = crate::local_store::ALGORITHM;
 const POLICY_PATH: &str = ".pyn/pyn.toml";
@@ -641,6 +641,69 @@ fn refuse_unfit(git: &GitHome, root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// What conversion reads or writes under `.pyn`, and whether it is a folder.
+const OWN_PATHS: [(&str, bool); 9] = [
+    ("", true),
+    ("pyn.toml", false),
+    ("ignore", false),
+    ("local_only", true),
+    ("local_only/ignore", false),
+    ("local_only/config.toml", false),
+    ("local_only/repo.toml", false),
+    ("local_only/state", true),
+    ("local_only/cache", true),
+];
+
+/// Stops unless the `.pyn` folder holds only folders and regular files, so no read or write there can leave it.
+fn refuse_irregular(dir: &Path) -> Result<()> {
+    let refuse = |path: &Path| -> ! {
+        fatal(&format!(
+            "{} is not a regular file or folder as expected there; move it away first. Nothing was changed",
+            path.display()
+        ))
+    };
+    let kind = |path: &Path| match std::fs::symlink_metadata(path) {
+        Ok(m) => Ok(Some(m.file_type())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    };
+    // parents come first, so nothing is looked up through a link
+    for (name, folder) in OWN_PATHS {
+        let path = if name.is_empty() {
+            dir.to_path_buf()
+        } else {
+            dir.join(name)
+        };
+        if let Some(found) = kind(&path)?
+            && !(if folder {
+                found.is_dir()
+            } else {
+                found.is_file()
+            })
+        {
+            refuse(&path);
+        }
+    }
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        if kind(&folder)?.is_none() {
+            continue;
+        }
+        for entry in
+            std::fs::read_dir(&folder).with_context(|| format!("reading {}", folder.display()))?
+        {
+            let entry = entry?;
+            let found = entry.file_type()?;
+            if found.is_dir() {
+                folders.push(entry.path());
+            } else if !found.is_file() {
+                refuse(&entry.path());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn upload_blobs(backend: &PynServer, git: &GitHome, rw: &Rewrite, scratch: &Path) -> Result<usize> {
     let mut sent = 0;
     for (old, new) in &rw.blobs {
@@ -671,6 +734,11 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     };
     let root = git.repo.root()?.to_path_buf();
     refuse_unfit(&git, &root)?;
+    // the folder the workspace is written to, which `PYN_DIR` can move
+    let own =
+        std::env::var("PYN_DIR").map_or_else(|_| root.join(crate::workspace::DIR), PathBuf::from);
+    refuse_irregular(&root.join(crate::workspace::DIR))?;
+    refuse_irregular(&own)?;
 
     let yours = Settings::load(&userconfig::path()?).unwrap_or_default();
     let Some(server) = resolve(remote.server, None, yours.server.as_ref(), None) else {
@@ -879,7 +947,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     let api = backend.pyn_server("convert")?;
     let ws = Workspace {
         root: root.clone(),
-        dir: root.join(crate::workspace::DIR),
+        dir: own,
     };
     let sent = (|| -> Result<usize> {
         let uploaded = upload_blobs(&backend, &git, &rw, &ws.dir.join("local_only/cache"))?;
@@ -1104,9 +1172,12 @@ fn finish(
             let (Some(revision), Some(hash)) = (entry.revision, blob_of(&entry.path)) else {
                 continue;
             };
-            let file = ws.abs(&entry.path);
-            match std::fs::read(&file) {
-                Ok(bytes) if hash_of(&bytes) == hash => {
+            // a tracked link is read as its target text, and nothing is reached through a linked folder
+            let found = ws
+                .dest(&entry.path)
+                .and_then(|file| Ok((localfile::read(&file)?.1, file)));
+            match found {
+                Ok((bytes, file)) if hash_of(&bytes) == hash => {
                     set_read_only(&file, sync::wants_read_only(&ws, &entry, &me))?;
                 }
                 _ => differ += 1,

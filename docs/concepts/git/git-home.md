@@ -104,6 +104,8 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
   default branch is merged into them; until then it shows as untracked on a branch without it. If the repository's policy
   makes `.pyn/ignore` exclusive during the move, the command warns and leaves it in the folder to lock and commit. The
   `.gitignore` files stay, and PYN no longer reads them.
+- **Regular files only:** the command reads and writes under `.pyn/` only folders and regular files. A symbolic link or
+  anything else there, or a folder where a file belongs, stops it with nothing changed.
 - **No locks during the move:** the history is sent before the policy, under the new repository's
   [import policy](../pyn-toml.md#the-import-policy), so nothing in it needs a lock, whatever the server's initial policy
   makes exclusive. Until the policy is committed, anyone who can write to the new repository can push to it without locks, and

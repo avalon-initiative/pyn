@@ -1275,3 +1275,66 @@ fn an_ignore_file_that_needs_a_lock_is_left_in_the_folder() {
     env.ok(&dir, "alice", &["commit", ".pyn/ignore", "-m", "ignore"]);
     assert_eq!(get_file(&env, ".pyn/ignore"), ignore);
 }
+
+#[cfg(unix)]
+fn link(target: &Path, at: &Path) {
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(target, at).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn conversion_only_uses_regular_files_under_the_pyn_folder() {
+    let env = start_empty();
+    let outside = env.dir("outside");
+    write(&outside, "held", b"outside\n");
+    let before = snapshot(&outside);
+    let cases = [
+        (".pyn/ignore", "held"),
+        (".pyn/ignore", "missing"),
+        (".pyn/pyn.toml", "held"),
+        (".pyn/pyn.toml", "missing"),
+        (".pyn/local_only/ignore", "held"),
+        (".pyn/local_only/ignore", "missing"),
+        (".pyn/local_only/config.toml", "missing"),
+        (".pyn/local_only/cache/upload", "held"),
+        (".pyn/local_only", ""),
+        (".pyn", ""),
+    ];
+    for (n, (path, target)) in cases.into_iter().enumerate() {
+        let dir = plain(&env, &format!("case-{n}"));
+        commit(&dir, ".gitignore", b"*.log\n", "rules");
+        link(&outside.join(target), &dir.join(path));
+        refused(&env, &dir, 128, "Nothing was changed");
+        assert_eq!(snapshot(&outside), before, "{path} -> {target}");
+    }
+
+    let tracked = plain(&env, "tracked-link");
+    link(&outside.join("held"), &tracked.join(".pyn/ignore"));
+    git(&tracked, &["add", ".pyn/ignore"]);
+    git(&tracked, &["commit", "-q", "-m", "a link"]);
+    refused(&env, &tracked, 128, "Nothing was changed");
+
+    let folder = plain(&env, "folder-for-a-file");
+    std::fs::create_dir_all(folder.join(".pyn/ignore")).unwrap();
+    refused(&env, &folder, 128, "Nothing was changed");
+    assert_eq!(snapshot(&outside), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn files_reached_through_a_link_are_left_alone() {
+    let env = start_empty();
+    let outside = env.dir("elsewhere");
+    write(&outside, "art.png", b"pixels\n");
+    let dir = plain(&env, "linked-folder");
+    commit(&dir, "art/art.png", b"pixels\n", "art");
+    link(&outside.join("art.png"), &dir.join("shortcut.png"));
+    git(&dir, &["add", "shortcut.png"]);
+    git(&dir, &["commit", "-q", "-m", "a link"]);
+    std::fs::remove_dir_all(dir.join("art")).unwrap();
+    link(&outside, &dir.join("art"));
+    ok(&convert(&env, &dir, &MAIN));
+    let meta = outside.join("art.png").metadata().unwrap();
+    assert!(!meta.permissions().readonly());
+}
