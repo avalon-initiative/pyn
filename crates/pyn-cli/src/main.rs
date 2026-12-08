@@ -4622,6 +4622,11 @@ const POLICY_PATH: &str = ".pyn/pyn.toml";
 
 /// Checks in the repository's first policy file, which the server accepts without a lock.
 fn submit_policy(api: &Api, repo: &str, bytes: Vec<u8>) -> Result<()> {
+    submit_file(api, repo, POLICY_PATH, bytes, "Initial policy")
+}
+
+/// Checks in a file that is new on the default branch.
+fn submit_file(api: &Api, repo: &str, path: &str, bytes: Vec<u8>, message: &str) -> Result<()> {
     let put: api::PutObjectResponse = api
         .send(
             api.request(Method::PUT, &format!("{repo}/objects"))
@@ -4629,11 +4634,11 @@ fn submit_policy(api: &Api, repo: &str, bytes: Vec<u8>) -> Result<()> {
         )?
         .json()?;
     let body = api::CheckinRequest {
-        path: POLICY_PATH.into(),
+        path: path.into(),
         content: put.content,
         file_mode: None,
         base_revision: None,
-        message: "Initial policy".into(),
+        message: message.into(),
         branch: None,
     };
     api.send(

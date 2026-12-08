@@ -1025,3 +1025,325 @@ fn a_policy_that_lists_itself_shared_may_change_anywhere_after_it() {
     ok(&convert(&env, &dir, &MAIN));
     assert_eq!(server_heads(&env, NEW).len(), 2);
 }
+
+/// git with `home` holding its global excludes file; standard output.
+fn git_at(home: &Path, dir: &Path, args: &[&str]) -> String {
+    let out = Command::new(crate::gitsrv::program("git"))
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("XDG_CONFIG_HOME", home)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+fn git_untracked(home: &Path, dir: &Path) -> BTreeSet<String> {
+    git_at(
+        home,
+        dir,
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+    )
+    .split('\0')
+    .filter(|p| !p.is_empty())
+    .map(str::to_string)
+    .collect()
+}
+
+fn pyn_untracked(env: &Env, dir: &Path) -> BTreeSet<String> {
+    env.ok(dir, "alice", &["status", "--porcelain"])
+        .lines()
+        .filter_map(|l| l.strip_prefix("?? "))
+        .map(|p| p.trim_matches('"').to_string())
+        .collect()
+}
+
+const IGNORED_CASES: [&str; 34] = [
+    "keep.log",
+    "a.log",
+    "src/deep/b.log",
+    "target/debug/app",
+    "web/node_modules/x/y.js",
+    "web/dist/app.js",
+    "web/keep/dist/app.js",
+    "web/local.env",
+    "web/src/local.env",
+    "web/src/keep.log",
+    "web/src/trace.log",
+    "web/anchored.txt",
+    "web/src/anchored.txt",
+    "native/a.c",
+    "native/a.o",
+    "native/sub/b.c",
+    "native/sub/b.o",
+    "native/sub/notes.txt",
+    "odd [1]/x.tmp",
+    "odd [1]/y.txt",
+    "odd 1/x.tmp",
+    "docs/a/private/n.md",
+    "docs/private.md",
+    ".env",
+    ".venv/lib/site.py",
+    "mine.txt",
+    "src/scratch/s.txt",
+    "everywhere.swp",
+    "src/everywhere.swp",
+    "build",
+    "src/build/out.bin",
+    "src/new.txt",
+    "top.txt",
+    "src/top.txt",
+];
+
+/// A repository whose ignore rules sit in nested `.gitignore` files, `info/exclude` and the global excludes file.
+fn ignoring_repository(env: &Env) -> (PathBuf, PathBuf) {
+    let home = env.dir("home");
+    write(&home, "git/ignore", b"*.swp\n");
+    let dir = plain(env, "ignoring");
+    commit(
+        &dir,
+        ".gitignore",
+        b"*.log\n!keep.log\ntarget/\n/top.txt\n.env\nbuild/\ndocs/**/private/\n",
+        "root rules",
+    );
+    commit(
+        &dir,
+        "web/.gitignore",
+        b"node_modules/\ndist\n!keep/dist\nlocal.env\n/anchored.txt\n",
+        "web rules",
+    );
+    commit(&dir, "web/src/.gitignore", b"!*.log\ntrace.log\n", "deeper");
+    // tracked although it ignores itself, so its rules are still the repository's
+    write(&dir, "native/.gitignore", b"*\n!*/\n!*.c\n");
+    git(&dir, &["add", "-f", "native/.gitignore"]);
+    git(&dir, &["commit", "-q", "-m", "allow list"]);
+    commit(&dir, "odd [1]/.gitignore", b"*.tmp\n", "odd folder");
+    write(&dir, "target/kept.txt", b"tracked\n");
+    git(&dir, &["add", "-f", "target/kept.txt"]);
+    git(
+        &dir,
+        &["commit", "-q", "-m", "tracked in an ignored folder"],
+    );
+    write(
+        &dir,
+        ".git/info/exclude",
+        b"# personal\n.pyn/\nmine.txt\nscratch/\n",
+    );
+    write(&dir, ".venv/.gitignore", b"*\n");
+    for path in IGNORED_CASES {
+        write(&dir, path, b"x\n");
+    }
+    (home, dir)
+}
+
+#[test]
+fn the_folder_ignores_after_conversion_what_git_ignored_before() {
+    let env = start_empty();
+    let (home, dir) = ignoring_repository(&env);
+    let untracked = git_untracked(&home, &dir);
+    assert!(untracked.len() > 5 && untracked.len() < IGNORED_CASES.len() - 10);
+    // a checkout of the same commit with only the repository's own rules
+    let teammate = env.dir("teammate");
+    git(&teammate, &["clone", "-q", dir.to_str().unwrap(), "."]);
+    let nothing = env.dir("no-home");
+    for path in IGNORED_CASES {
+        write(&teammate, path, b"x\n");
+    }
+    let shared_only = git_untracked(&nothing, &teammate);
+    assert_ne!(shared_only, untracked);
+    write(&dir, "target/kept.txt", b"changed\n");
+    let named = [
+        "web/node_modules",
+        "src/deep/b.log",
+        "target",
+        "src/new.txt",
+        "src",
+    ];
+    let accepted_by_git = named.map(|path| {
+        Command::new(crate::gitsrv::program("git"))
+            .arg("-C")
+            .arg(&dir)
+            .args(["add", "--dry-run", path])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("XDG_CONFIG_HOME", &home)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    });
+    git(&dir, &["checkout", "-q", "target/kept.txt"]);
+
+    let mut args = vec!["--repo", NEW, "convert", "--home", "pyn", "--yes"];
+    args.extend(MAIN);
+    let xdg = [("XDG_CONFIG_HOME", home.to_str().unwrap())];
+    ok(&env.run_with_vars(&dir, "alice", &args, "UTC", &xdg));
+
+    assert_eq!(pyn_untracked(&env, &dir), untracked);
+    let status = env.ok(&dir, "alice", &["status", "--porcelain"]);
+    assert!(status.lines().all(|l| l.starts_with("?? ")), "{status}");
+    let shared = std::fs::read_to_string(dir.join(".pyn/ignore")).unwrap();
+    assert_eq!(get_file(&env, ".pyn/ignore"), shared);
+    assert!(!shared.contains("mine.txt") && !shared.contains(".venv"));
+
+    let clones = env.dir("clones");
+    let clone = clones.join("one");
+    env.ok(&clones, "alice", &["clone", NEW, clone.to_str().unwrap()]);
+    for path in IGNORED_CASES {
+        write(&clone, path, b"x\n");
+    }
+    let mut seen = pyn_untracked(&env, &clone);
+    // the clone has no file for a path the original never committed
+    seen.retain(|p| shared_only.contains(p));
+    assert_eq!(seen, shared_only);
+    assert!(
+        pyn_untracked(&env, &clone)
+            .iter()
+            .all(|p| shared_only.contains(p))
+    );
+
+    write(&dir, "target/kept.txt", b"changed\n");
+    let accepted = named.map(|path| {
+        env.run(&dir, "alice", &["add", "--dry-run", path])
+            .status
+            .success()
+    });
+    assert_eq!(accepted, accepted_by_git, "{named:?}");
+    write(&dir, "target/kept.txt", b"tracked\n");
+
+    env.ok(&dir, "alice", &["commit", "-u", "-m", "everything new"]);
+    assert!(pyn_untracked(&env, &dir).is_empty());
+    let files = env.ok(&dir, "alice", &["files"]);
+    assert!(
+        !files.contains(".env") && !files.contains("node_modules"),
+        "{files}"
+    );
+}
+
+#[test]
+fn an_existing_ignore_file_is_sent_as_it_is() {
+    let env = start_empty();
+    let dir = plain(&env, "own-ignore");
+    commit(&dir, ".gitignore", b"*.log\n", "rules");
+    write(&dir, ".pyn/ignore", b"*.tmp\n");
+    ok(&convert(&env, &dir, &MAIN));
+    assert_eq!(get_file(&env, ".pyn/ignore"), "*.tmp\n");
+    assert_eq!(std::fs::read(dir.join(".pyn/ignore")).unwrap(), b"*.tmp\n");
+}
+
+#[test]
+fn an_ignore_file_the_history_tracks_is_not_replaced() {
+    let env = start_empty();
+    let dir = plain(&env, "tracked-ignore");
+    commit(&dir, ".gitignore", b"*.log\n", "rules");
+    commit(&dir, ".pyn/ignore", b"*.tmp\n", "own rules");
+    let ids = lines(&git(&dir, &["log", "--format=%H"])).len();
+    ok(&convert(&env, &dir, &MAIN));
+    assert_eq!(get_file(&env, ".pyn/ignore"), "*.tmp\n");
+    assert_eq!(std::fs::read(dir.join(".pyn/ignore")).unwrap(), b"*.tmp\n");
+    // only the policy is added to the history
+    assert_eq!(held_len(&env), ids + 1);
+}
+
+#[test]
+fn the_ignore_file_is_committed_before_a_policy_that_locks_it() {
+    let env = start_empty();
+    let dir = plain(&env, "locked-ignore");
+    commit(&dir, ".gitignore", b"*.log\n", "rules");
+    write(&dir, ".pyn/pyn.toml", b"[meta]\ndefault = \"exclusive\"\n");
+    ok(&convert(&env, &dir, &MAIN));
+    assert!(get_file(&env, ".pyn/ignore").contains("*.log"));
+    assert!(
+        dir.join(".pyn/ignore")
+            .metadata()
+            .unwrap()
+            .permissions()
+            .readonly()
+    );
+}
+
+#[test]
+fn an_ignore_file_that_needs_a_lock_is_left_in_the_folder() {
+    let env = start_empty();
+    let dir = plain(&env, "needs-lock");
+    commit(&dir, ".gitignore", b"*.log\n", "rules");
+    commit(
+        &dir,
+        ".pyn/pyn.toml",
+        b"[meta]\ndefault = \"exclusive\"\n",
+        "own policy",
+    );
+    ok(&convert(&env, &dir, &MAIN));
+    assert!(!get_file(&env, ".pyn/ignore").contains("*.log"));
+    let ignore = std::fs::read_to_string(dir.join(".pyn/ignore")).unwrap();
+    assert!(ignore.contains("*.log"));
+    env.ok(&dir, "alice", &["lock", ".pyn/ignore"]);
+    env.ok(&dir, "alice", &["commit", ".pyn/ignore", "-m", "ignore"]);
+    assert_eq!(get_file(&env, ".pyn/ignore"), ignore);
+}
+
+#[cfg(unix)]
+fn link(target: &Path, at: &Path) {
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(target, at).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn conversion_only_uses_regular_files_under_the_pyn_folder() {
+    let env = start_empty();
+    let outside = env.dir("outside");
+    write(&outside, "held", b"outside\n");
+    let before = snapshot(&outside);
+    let cases = [
+        (".pyn/ignore", "held"),
+        (".pyn/ignore", "missing"),
+        (".pyn/pyn.toml", "held"),
+        (".pyn/pyn.toml", "missing"),
+        (".pyn/local_only/ignore", "held"),
+        (".pyn/local_only/ignore", "missing"),
+        (".pyn/local_only/config.toml", "missing"),
+        (".pyn/local_only/cache/upload", "held"),
+        (".pyn/local_only", ""),
+        (".pyn", ""),
+    ];
+    for (n, (path, target)) in cases.into_iter().enumerate() {
+        let dir = plain(&env, &format!("case-{n}"));
+        commit(&dir, ".gitignore", b"*.log\n", "rules");
+        link(&outside.join(target), &dir.join(path));
+        refused(&env, &dir, 128, "Nothing was changed");
+        assert_eq!(snapshot(&outside), before, "{path} -> {target}");
+    }
+
+    let tracked = plain(&env, "tracked-link");
+    link(&outside.join("held"), &tracked.join(".pyn/ignore"));
+    git(&tracked, &["add", ".pyn/ignore"]);
+    git(&tracked, &["commit", "-q", "-m", "a link"]);
+    refused(&env, &tracked, 128, "Nothing was changed");
+
+    let folder = plain(&env, "folder-for-a-file");
+    std::fs::create_dir_all(folder.join(".pyn/ignore")).unwrap();
+    refused(&env, &folder, 128, "Nothing was changed");
+    assert_eq!(snapshot(&outside), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn files_reached_through_a_link_are_left_alone() {
+    let env = start_empty();
+    let outside = env.dir("elsewhere");
+    write(&outside, "art.png", b"pixels\n");
+    let dir = plain(&env, "linked-folder");
+    commit(&dir, "art/art.png", b"pixels\n", "art");
+    link(&outside.join("art.png"), &dir.join("shortcut.png"));
+    git(&dir, &["add", "shortcut.png"]);
+    git(&dir, &["commit", "-q", "-m", "a link"]);
+    std::fs::remove_dir_all(dir.join("art")).unwrap();
+    link(&outside, &dir.join("art"));
+    ok(&convert(&env, &dir, &MAIN));
+    let meta = outside.join("art.png").metadata().unwrap();
+    assert!(!meta.permissions().readonly());
+}
