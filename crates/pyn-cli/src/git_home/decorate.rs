@@ -6,7 +6,9 @@ use anyhow::{Result, bail};
 use pyn_gitwork::{Head, wildmatch};
 
 use super::GitHome;
+use crate::backend::Backend;
 use crate::commit_format::{Decorations, Pretty};
+use crate::diff_color::{RESET, parse_color};
 
 /// The decoration flags `log` and `show` share.
 #[derive(clap::Args, Debug, Default)]
@@ -96,10 +98,24 @@ impl Decorate {
         self.style != Style::Off
     }
 
-    /// The names by commit; `%d` needs them too, so `wanted` loads them even when the style is off.
-    pub fn names(&self, git: &GitHome, wanted: bool) -> Result<Decorations> {
-        if self.on() || wanted {
-            names(git, self.style == Style::Full, &self.filter)
+    /// The names by commit, loaded for `%d` even when the style is off. They are painted when the output is colored
+    /// and the format is a built-in one: `%d` in a user format stays plain.
+    pub fn names(
+        &self,
+        git: &GitHome,
+        pretty: &Pretty,
+        commit_color: Option<&str>,
+    ) -> Result<Decorations> {
+        if self.on() || pretty.uses_decorations() {
+            let colors = commit_color
+                .filter(|_| !matches!(pretty, Pretty::User { .. }))
+                .map(|_| Colors::load(git));
+            names(
+                git,
+                self.style == Style::Full,
+                &self.filter,
+                colors.as_ref(),
+            )
         } else {
             Ok(Decorations::new())
         }
@@ -200,7 +216,57 @@ impl Filter {
     }
 }
 
-fn names(git: &GitHome, full: bool, filter: &Filter) -> Result<Decorations> {
+/// Git's colors for ref names, each replaceable through `color.decorate.<slot>`.
+struct Colors {
+    head: String,
+    branch: String,
+    remote: String,
+    tag: String,
+    stash: String,
+}
+
+impl Colors {
+    fn load(git: &GitHome) -> Self {
+        let slot = |name: &str, default: &str| {
+            git.diff_setting(&format!("color.decorate.{name}"))
+                .and_then(|v| parse_color(&v))
+                .unwrap_or_else(|| default.to_string())
+        };
+        Self {
+            head: slot("head", "\x1b[1;36m"),
+            branch: slot("branch", "\x1b[1;32m"),
+            remote: slot("remotebranch", "\x1b[1;31m"),
+            tag: slot("tag", "\x1b[1;33m"),
+            stash: slot("stash", "\x1b[1;35m"),
+        }
+    }
+
+    fn of(&self, name: &str) -> Option<&str> {
+        [
+            ("refs/heads/", &self.branch),
+            ("refs/remotes/", &self.remote),
+            ("refs/tags/", &self.tag),
+            ("refs/stash", &self.stash),
+        ]
+        .into_iter()
+        .find(|(prefix, _)| name.starts_with(prefix))
+        .map(|(_, color)| color.as_str())
+    }
+}
+
+fn painted(text: String, color: Option<&str>) -> String {
+    match color {
+        Some(color) => format!("{color}{text}{RESET}"),
+        None => text,
+    }
+}
+
+fn names(
+    git: &GitHome,
+    full: bool,
+    filter: &Filter,
+    colors: Option<&Colors>,
+) -> Result<Decorations> {
     let head = git.repo.head()?;
     let head_kept = filter.keeps("HEAD");
     let current = match &head {
@@ -224,18 +290,27 @@ fn names(git: &GitHome, full: bool, filter: &Filter) -> Result<Decorations> {
         } else if let Some(n) = short("refs/heads/").or(short("refs/remotes/")) {
             n.to_string()
         } else {
-            name
+            name.clone()
         };
-        map.entry(id).or_default().push(label);
+        let color = colors.and_then(|c| c.of(&name));
+        map.entry(id).or_default().push(painted(label, color));
     }
+    let head_color = colors.map(|c| c.head.as_str());
+    let branch_color = colors.map(|c| c.branch.as_str());
+    let alone = || painted("HEAD".to_string(), head_color);
     let first = match (&head, head.id()) {
         _ if !head_kept => None,
-        (Head::Branch { name, .. }, Some(id)) if joined && full => {
-            Some((id, format!("HEAD -> refs/heads/{name}")))
+        (Head::Branch { name, .. }, Some(id)) if joined => {
+            let branch = if full {
+                format!("refs/heads/{name}")
+            } else {
+                name.clone()
+            };
+            let arrow = painted("HEAD -> ".to_string(), head_color);
+            Some((id, format!("{arrow}{}", painted(branch, branch_color))))
         }
-        (Head::Branch { name, .. }, Some(id)) if joined => Some((id, format!("HEAD -> {name}"))),
-        (Head::Detached(id), _) => Some((*id, "HEAD".to_string())),
-        (_, Some(id)) => Some((id, "HEAD".to_string())),
+        (Head::Detached(id), _) => Some((*id, alone())),
+        (_, Some(id)) => Some((id, alone())),
         _ => None,
     };
     if let Some((id, label)) = first {
@@ -244,11 +319,18 @@ fn names(git: &GitHome, full: bool, filter: &Filter) -> Result<Decorations> {
     Ok(map)
 }
 
-/// Inserts ` (names)` after the id on the first line of a built-in format.
+/// ` (names)`, with the punctuation in the commit color when there is one.
+pub(super) fn decoration(names: &[String], color: Option<&str>) -> String {
+    let paint = |text: &str| painted(text.to_string(), color);
+    format!("{}{}{}", paint(" ("), names.join(&paint(", ")), paint(")"))
+}
+
+/// Inserts the names after the id on the first line of a built-in format.
 pub(super) fn with_decoration(
     mut text: String,
     pretty: &Pretty,
     names: Option<&Vec<String>>,
+    color: Option<&str>,
 ) -> String {
     let Some(names) = names else { return text };
     let end = match pretty {
@@ -256,10 +338,7 @@ pub(super) fn with_decoration(
         Pretty::Oneline { .. } => text.find([' ', '\n']),
         _ => text.find('\n'),
     };
-    text.insert_str(
-        end.unwrap_or(text.len()),
-        &format!(" ({})", names.join(", ")),
-    );
+    text.insert_str(end.unwrap_or(text.len()), &decoration(names, color));
     text
 }
 

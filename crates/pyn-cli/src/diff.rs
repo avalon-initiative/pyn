@@ -577,18 +577,9 @@ fn rewrite_hunk(old: &[u8], new: &[u8]) -> String {
     out
 }
 
-/// The color of the `commit` line when output is colored; colored decorations and graphs are not built.
-pub fn commit_color(
-    backend: &dyn Backend,
-    opts: &Opts,
-    decorating: bool,
-    graph: bool,
-) -> Option<String> {
-    let style = Style::resolve(opts, &|k| backend.diff_setting(k))?;
-    if decorating || graph {
-        crate::usage_error("colored output with decorations or a graph is not built");
-    }
-    Some(style.palette.commit)
+/// The color of the `commit` line when output is colored.
+pub fn commit_color(backend: &dyn Backend, opts: &Opts) -> Option<String> {
+    Style::resolve(opts, &|k| backend.diff_setting(k)).map(|style| style.palette.commit)
 }
 
 /// `--check` for one file: the problems in its added lines, with the colors of `style` when there is one.

@@ -1338,7 +1338,7 @@ fn show(
     }
     let decorate = decorate.resolve(git, &pretty)?;
     let plan = merges.plan(git, first_parent, true)?;
-    let commit_color = diff::commit_color(git, &format.opts, decorate.on(), false);
+    let commit_color = diff::commit_color(git, &format.opts);
     if signatures
         && items
             .as_ref()
@@ -1358,7 +1358,7 @@ fn show(
         }
     };
     let spec = git.pathspec(cwd, &[loose.as_slice(), paths].concat(), false)?;
-    let names = decorate.names(git, pretty.uses_decorations())?;
+    let names = decorate.names(git, &pretty, commit_color.as_deref())?;
     let mailmap = git.mailmap()?;
     // `--no-abbrev` shows whole commit ids; the patch keeps `format.opts.abbrev`.
     let width = if format.opts.no_abbrev {
@@ -1462,7 +1462,7 @@ fn show(
             shown = true;
             let text = render(&pretty, &ctx, id, &c);
             let text = if decorate.on() {
-                with_decoration(text, &pretty, names.get(id))
+                with_decoration(text, &pretty, names.get(id), commit_color.as_deref())
             } else {
                 text
             };
