@@ -94,6 +94,7 @@ mod remote_query;
 mod remove;
 mod repack;
 mod reset;
+mod restore_ignore;
 mod rev_parse;
 mod rewrite;
 mod shallow;
