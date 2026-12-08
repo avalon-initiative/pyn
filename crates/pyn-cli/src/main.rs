@@ -4742,6 +4742,7 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
                 topics: (!topics.is_empty()).then_some(topics),
                 allow_private_forks: None,
                 default_branch,
+                import_policy: None,
             };
             let org = body.owner.clone().unwrap_or_default();
             let made: api::RepoInfo = api

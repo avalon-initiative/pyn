@@ -1879,6 +1879,10 @@ pub struct CreateRepoRequest {
     /// The name of the default branch, by git's ref rules. Defaults to `main`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_branch: Option<String>,
+    /// `pyn.toml` text for importing history: it replaces the server's initial policy until the default branch has a
+    /// `.pyn/pyn.toml`. Needs `starter_policy` `false`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import_policy: Option<String>,
 }
 
 /// A named link in a repository's About block.

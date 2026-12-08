@@ -49,6 +49,7 @@ async fn deletions_are_recorded_with_their_time() {
         storage_cap: None,
         object_format: Default::default(),
         initial_policy: None,
+        import_policy: None,
         created_at: now,
         about: Default::default(),
         fork_of: None,
