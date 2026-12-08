@@ -51,6 +51,7 @@ mod default_branch;
 mod e2e;
 mod e2e_day_one;
 mod e2e_second;
+mod early_refusals;
 // Driven by `/bin/sh` editor scripts.
 #[cfg(unix)]
 mod editor_setting;

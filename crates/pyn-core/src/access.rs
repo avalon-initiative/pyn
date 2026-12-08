@@ -251,15 +251,7 @@ impl Identity {
         match &self.credential {
             Credential::Service(_) => Err(PynError::ServiceCredentialNotAllowed),
             Credential::AccessSession(_) => Err(PynError::AccessSessionNotAllowed),
-            Credential::Token(t) => {
-                let held = t.permissions();
-                Err(PynError::Forbidden(
-                    Permission::ALL
-                        .into_iter()
-                        .find(|p| !held.contains(p))
-                        .unwrap_or(Permission::ManageRoles),
-                ))
-            }
+            Credential::Token(_) => Err(PynError::FullSignInRequired),
             _ => Ok(()),
         }
     }

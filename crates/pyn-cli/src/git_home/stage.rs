@@ -1007,15 +1007,24 @@ pub(super) fn refuse_states(git: &GitHome, states: &[&str]) -> Result<()> {
                  or give it up with `pyn merge --abort`"
             );
         }
-        if *name == "rebase-merge" {
+        if dir.join("rebase-merge").exists() {
             bail!(
                 "a rebase is in progress ({name}); conclude it with `pyn rebase --continue`, \
                  `--skip` or `--abort`"
             );
         }
+        let verb = match *name {
+            "CHERRY_PICK_HEAD" => "cherry-pick",
+            "REVERT_HEAD" => "revert",
+            "sequencer" => "cherry-pick",
+            _ if dir.join("rebase-apply/applying").exists() => "am",
+            _ => bail!(
+                "a rebase with git's apply backend is in progress ({name}); finish or abort it with git first"
+            ),
+        };
         bail!(
-            "a merge, cherry-pick, revert or rebase is in progress ({name}); \
-             pyn cannot continue it, so finish or abort it with git first"
+            "`pyn {verb}` is in progress ({name}); conclude it with `pyn {verb} --continue`, \
+             `--skip` or `--abort`"
         );
     }
     Ok(())
