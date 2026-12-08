@@ -118,3 +118,33 @@ fn update_and_pull_bring_the_change_both_ways() {
     env.ok(&pulled, "alice", &["pull"]);
     assert_folder(&pulled);
 }
+
+#[test]
+fn a_fast_forward_merge_turns_a_folder_into_a_file_and_back() {
+    let (env, ws) = setup();
+    let plain = clone(&env, "plain", "--no-local-store");
+    env.ok(&plain, "alice", &["merge", "flat"]);
+    assert_file(&plain);
+    env.ok(&ws, "alice", &["rm", "d"]);
+    env.ok(&ws, "alice", &["commit", "-m", "drop"]);
+    std::fs::create_dir_all(ws.join("d/sub")).unwrap();
+    std::fs::write(ws.join("d/sub/x"), "x\n").unwrap();
+    env.ok(&ws, "alice", &["add", "d/sub/x"]);
+    env.ok(&ws, "alice", &["commit", "-m", "folder again"]);
+    env.ok(&ws, "alice", &["push"]);
+    env.ok(&plain, "alice", &["merge", "flat"]);
+    assert_folder(&plain);
+}
+
+#[test]
+fn an_untracked_file_in_the_folder_stops_the_merge_before_the_branch_moves() {
+    let (env, _) = setup();
+    let plain = clone(&env, "plain", "--no-local-store");
+    let head = env.ok(&plain, "alice", &["log", "--commits"]);
+    std::fs::write(plain.join("d/sub/mine"), "mine\n").unwrap();
+    let out = env.run(&plain, "alice", &["merge", "flat"]);
+    assert_eq!(out.status.code(), Some(128));
+    assert_folder(&plain);
+    assert!(plain.join("d/sub/mine").is_file());
+    assert_eq!(env.ok(&plain, "alice", &["log", "--commits"]), head);
+}
