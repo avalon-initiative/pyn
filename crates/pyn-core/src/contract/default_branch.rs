@@ -99,6 +99,7 @@ impl World {
                 starter,
                 RepoAbout::default(),
                 default,
+                None,
             )
             .await
             .unwrap();
@@ -171,6 +172,7 @@ pub async fn a_repository_takes_the_default_branch_it_is_created_with(
             None,
             RepoAbout::default(),
             Some("a..b"),
+            None,
         )
         .await;
     assert!(matches!(refused, Err(PynError::InvalidBranchName(_))));

@@ -601,17 +601,51 @@ fn an_empty_message_is_refused_before_the_repository_is_created() {
 }
 
 #[test]
-fn a_default_server_takes_the_move_because_a_new_repository_starts_shared() {
+fn a_default_server_takes_a_history_with_files_the_starter_policy_locks() {
     let env = common::start_default_server();
-    let dir = env.dir("plain");
+    let dir = env.dir("art");
     git(&dir, &["init", "-q", "-b", "master"]);
-    commit(&dir, ".dockerignore", b"target\n", "dotfile");
     commit(&dir, "src/a.txt", b"one\n", "first");
-    commit(&dir, "README.md", b"hi\n", "readme");
+    commit(&dir, "art/hero.png", b"\x89PNG1", "art");
+    commit(&dir, "art/hero.png", b"\x89PNG2", "new art");
+    git(&dir, &["checkout", "-q", "-b", "feature"]);
+    commit(&dir, "art/hero.png", b"\x89PNG3", "art on a branch");
+    git(&dir, &["checkout", "-q", "master"]);
 
     ok(&convert(&env, &dir, &AS_MAIN));
 
-    assert!(!server_heads(&env, NEW).is_empty());
+    assert!(server_heads(&env, NEW).contains_key("feature"));
+    let policy = get_file(&env, ".pyn/pyn.toml");
+    assert_eq!(policy, pyn_core::rules::DEFAULT_INITIAL_POLICY);
+    assert!(
+        dir.join("art/hero.png")
+            .metadata()
+            .unwrap()
+            .permissions()
+            .readonly()
+    );
+    std::fs::remove_file(dir.join("art/hero.png")).unwrap();
+    write(&dir, "art/hero.png", b"\x89PNG4");
+    let refused = env.run(&dir, "alice", &["commit", "art/hero.png", "-m", "unlocked"]);
+    assert!(!refused.status.success());
+    let err = String::from_utf8_lossy(&refused.stderr);
+    assert!(err.contains("lock"), "{err}");
+}
+
+#[test]
+fn an_existing_empty_repository_keeps_its_policy_for_the_move() {
+    let env = common::start_default_server();
+    env.ok(
+        &env.dir("home"),
+        "alice",
+        &["repo", "create", NEW, "--no-policy"],
+    );
+    let dir = env.dir("art");
+    git(&dir, &["init", "-q", "-b", "main"]);
+    commit(&dir, "hero.png", b"\x89PNG", "art");
+    let out = convert(&env, &dir, &MAIN);
+    assert_eq!(out.status.code(), Some(128));
+    assert!(server_heads(&env, NEW).is_empty());
 }
 
 #[test]
