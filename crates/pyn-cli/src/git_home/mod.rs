@@ -24,6 +24,7 @@ mod blame_rename;
 mod blame_walk;
 mod branches;
 mod bundle;
+mod carry_ignore;
 mod cat_file;
 mod check_attr;
 mod clean;

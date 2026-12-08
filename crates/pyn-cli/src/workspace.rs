@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use globset::{Glob, GlobSet, GlobSetBuilder};
+use pyn_gitwork::{Ignore, Level, parse_rules};
 use pyn_object::Kind;
 use pyn_proto as api;
 use serde::{Deserialize, Serialize};
@@ -224,8 +224,10 @@ impl Workspace {
         self.dir.join(LOCAL_ONLY).join("state").join("files.toml")
     }
 
+    /// Whether the path, or a folder above it, is ignored.
     pub fn is_ignored(&self, repo_path: &str) -> Result<bool> {
-        Ok(self.ignore_set()?.is_match(repo_path))
+        let is_dir = std::fs::symlink_metadata(self.abs(repo_path)).is_ok_and(|m| m.is_dir());
+        Ok(self.ignore_rules()?.hides(repo_path, is_dir))
     }
 
     fn ignore_path(&self) -> PathBuf {
@@ -536,14 +538,18 @@ impl Workspace {
         Ok(repo.join("/"))
     }
 
-    /// Patterns from `.pyn/ignore` plus the personal `.pyn/local_only/ignore`, one per line; `#` starts a comment.
-    /// `dir/` ignores a folder anywhere, a pattern without a `/` matches at any depth, and a pattern with one is
-    /// relative to the workspace root.
-    pub fn ignore_set(&self) -> Result<GlobSet> {
-        let mut text = std::fs::read_to_string(self.ignore_path()).unwrap_or_default();
-        text.push('\n');
-        text.push_str(&std::fs::read_to_string(self.personal_ignore_path()).unwrap_or_default());
-        build_ignore(&text)
+    /// `.pyn/ignore` over the personal `.pyn/local_only/ignore`, with git's matching.
+    pub fn ignore_rules(&self) -> Result<IgnoreRules> {
+        let read = |path: PathBuf| match std::fs::read(&path) {
+            Ok(bytes) => Ok(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        Ok(IgnoreRules::new(
+            &read(self.ignore_path())?,
+            &read(self.personal_ignore_path())?,
+            self.case_insensitive()?,
+        ))
     }
 
     /// Every file in the workspace that is not ignored and not local-only, as repository paths.
@@ -553,10 +559,10 @@ impl Workspace {
 
     /// Like [`Self::scan`]; without `respect_ignore` the ignored files are listed too.
     pub fn scan_with(&self, respect_ignore: bool) -> Result<Vec<String>> {
-        let ignore = if respect_ignore {
-            self.ignore_set()?
+        let rules = if respect_ignore {
+            Some(self.ignore_rules()?)
         } else {
-            build_ignore("")?
+            None
         };
         let local_only = self.dir.join(LOCAL_ONLY);
         let mut found = Vec::new();
@@ -567,22 +573,27 @@ impl Workspace {
             {
                 let entry = entry?;
                 let path = entry.path();
-                if path == local_only {
+                if path == local_only || entry.file_name().eq_ignore_ascii_case(".git") {
                     continue;
                 }
                 let kind = entry.file_type()?;
+                let rel = path.strip_prefix(&self.root)?;
+                let repo = rel
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                // an ignored folder is not entered, so nothing in it can be re-included
+                if rules
+                    .as_ref()
+                    .is_some_and(|r| r.matches(&repo, kind.is_dir()))
+                {
+                    continue;
+                }
                 if kind.is_dir() {
                     stack.push(path);
                 } else if kind.is_file() || kind.is_symlink() {
-                    let rel = path.strip_prefix(&self.root)?;
-                    let repo = rel
-                        .components()
-                        .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                        .collect::<Vec<_>>()
-                        .join("/");
-                    if !ignore.is_match(&repo) {
-                        found.push(repo);
-                    }
+                    found.push(repo);
                 }
             }
         }
@@ -591,29 +602,30 @@ impl Workspace {
     }
 }
 
-pub fn build_ignore(text: &str) -> Result<GlobSet> {
-    let mut builder = GlobSetBuilder::new();
-    for line in text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-    {
-        let globs: Vec<String> = if let Some(dir) = line.strip_suffix('/') {
-            if dir.contains('/') {
-                vec![format!("{dir}/**")]
-            } else {
-                vec![format!("{dir}/**"), format!("**/{dir}/**")]
-            }
-        } else if line.contains('/') {
-            vec![line.trim_start_matches('/').to_string()]
-        } else {
-            vec![format!("**/{line}")]
-        };
-        for glob in globs {
-            builder.add(Glob::new(&glob).with_context(|| format!("bad ignore pattern {line:?}"))?);
+pub struct IgnoreRules {
+    ignore: Ignore,
+    shared: [Level; 1],
+}
+
+impl IgnoreRules {
+    pub fn new(shared: &[u8], personal: &[u8], fold_case: bool) -> Self {
+        Self {
+            ignore: Ignore::new(parse_rules(personal), Vec::new(), fold_case),
+            shared: [Level::new(b"", parse_rules(shared))],
         }
     }
-    Ok(builder.build()?)
+
+    /// Whether a rule ignores this entry itself; the folders above it are not checked.
+    fn matches(&self, path: &str, is_dir: bool) -> bool {
+        self.ignore
+            .is_ignored(&self.shared, path.as_bytes(), is_dir)
+    }
+
+    pub fn hides(&self, path: &str, is_dir: bool) -> bool {
+        path.match_indices('/')
+            .any(|(at, _)| path.get(..at).is_some_and(|dir| self.matches(dir, true)))
+            || self.matches(path, is_dir)
+    }
 }
 
 /// Exclusive files are read-only unless the person holds the lock; shared files are always writable.
@@ -748,10 +760,11 @@ mod tests {
 
     #[test]
     fn ignore_patterns_follow_the_documented_rules() {
-        let set = build_ignore(
-            "# build output\n*.log\nnode_modules/\n/Saved/cache.bin\nIntermediate/Build/\n\n",
-        )
-        .unwrap();
+        let rules = IgnoreRules::new(
+            b"# build output\n*.log\n!keep.log\nnode_modules/\n/Saved/cache.bin\nIntermediate/Build/\nout\n!out/x\n",
+            b"mine.txt\n!a.log\n",
+            false,
+        );
         for ignored in [
             "a.log",
             "dir/deep/b.log",
@@ -759,17 +772,21 @@ mod tests {
             "pkg/node_modules/z.js",
             "Saved/cache.bin",
             "Intermediate/Build/o.obj",
+            "out/x",
+            "mine.txt",
         ] {
-            assert!(set.is_match(ignored), "{ignored} should be ignored");
+            assert!(rules.hides(ignored, false), "{ignored} should be ignored");
         }
         for kept in [
             "a.cpp",
+            "keep.log",
             "Source/log.cpp",
             "other/Saved/cache.bin",
             "Intermediate/keep.txt",
             "x/Intermediate/Build/o.obj",
+            "node_modules",
         ] {
-            assert!(!set.is_match(kept), "{kept} should be kept");
+            assert!(!rules.hides(kept, false), "{kept} should be kept");
         }
     }
 

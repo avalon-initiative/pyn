@@ -195,8 +195,10 @@ refers to. `pyn update` skips a staged file and says so. An index in a newer ver
 cleanly is done when the command returns, and the workspace follows it. A merge with conflicts, or one stopped with
 `--no-commit`, is **in progress** until `pyn commit` concludes it or `pyn merge --abort` gives it up.
 
-Files the merge deletes leave the working tree when the merge is committed, so a merge in progress still has them. A fast-forward
-that would delete a file with local changes is refused; a merge commit keeps such a file and names it.
+Files the merge deletes leave the working tree with the rest of the merge: `status` shows them as removed while it is in
+progress, and `--abort` brings them back. A merge that would delete a file with local changes is refused. Against a server
+that does not list removals, a merge in progress keeps those files until it is committed, and a merge commit keeps an edited one
+and names it.
 
 While a merge is in progress:
 
@@ -252,17 +254,24 @@ month (`Jun 09 2026`), a time is `HH:MM` on a 24-hour clock with no seconds or f
 
 ## The ignore file
 
-`.pyn/ignore` lists paths that `pyn status` should not report as untracked, one pattern per line, with `#` for comments.
-A pattern ending in `/` ignores that folder wherever it appears (`node_modules/`), a pattern without a `/` matches at any
-depth (`*.log`), and a pattern containing a `/` is relative to the workspace root (`Saved/cache.bin`). The file is shared
-like the rest of `.pyn/`, so a team keeps one list.
+`.pyn/ignore` lists paths that PYN should not report as untracked or add by itself. It follows
+[gitignore](https://git-scm.com/docs/gitignore) matching, as the one ignore file at the workspace root: one pattern per
+line with `#` for comments, `!` to include a path again (the last matching line wins), a trailing `/` for folders only,
+a pattern without a `/` (`*.log`) at any depth, one with a `/` (`Saved/cache.bin`) from the root, and `*`, `?`, `[abc]`
+and `**`, where only `**` crosses folders. Nothing inside an ignored folder can be included again. On a disk that ignores
+case, matching does too. The file is shared like the rest of `.pyn/`, so a team keeps one list.
+
+`pyn add` and `pyn commit` leave out ignored files; naming an ignored file or folder is refused without `-f`. A file the
+repository already tracks stays tracked and its changes show, whatever the rules say. A `.git` folder is never listed.
+`.gitignore` files are not read in a pyn workspace;
+[moving a git repository](git/git-home.md#moving-to-a-pyn-server) writes their rules to `.pyn/ignore`.
 
 ### Personal ignore
 
 `.pyn/local_only/ignore` has the same syntax and is for exclusions that are yours alone, as `.git/info/exclude` is in
-git. It is applied in addition to `.pyn/ignore`: a path is ignored if either file matches, and there are no negations,
-so neither file can un-ignore what the other lists. It is never versioned or pushed and affects only that workspace.
-`pyn status` and commit read both files. `.pyn/local_only/` itself is always ignored and never needs an entry.
+git. `.pyn/ignore` takes precedence: a line there, `!` or not, decides a path it matches, and the personal file decides the
+rest. It is never versioned or pushed and affects only that workspace. `.pyn/local_only/` itself is always ignored and
+never needs an entry.
 
 The split elsewhere in `.pyn/` follows the same rule: the policy (`pyn.toml`) and the shared ignore are repository
 content, while `config.toml`, `state/` and `cache/` are per-machine and live only in `local_only/`.

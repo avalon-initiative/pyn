@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::IsTerminal;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use base64::Engine;
@@ -17,6 +17,7 @@ use pyn_object::{
 use pyn_proto as api;
 
 use super::GitHome;
+use super::carry_ignore;
 use super::convert::warn_lfs_in_commit;
 use super::convert_default::{Candidates, Choice, Upstream};
 use super::convert_plan::{self, Parents};
@@ -28,10 +29,11 @@ use crate::pyn_server::PynServer;
 use crate::repo_tool::{self, RepoTool};
 use crate::transport::Method;
 use crate::workspace::{FileState, Settings, Workspace, hash_of, resolve, set_read_only};
-use crate::{address, branch, credentials, http_transport, sync, userconfig};
+use crate::{address, branch, credentials, http_transport, localfile, sync, userconfig};
 
 const TARGET: Algorithm = crate::local_store::ALGORITHM;
 const POLICY_PATH: &str = ".pyn/pyn.toml";
+const IGNORE_PATH: &str = ".pyn/ignore";
 const MAX_COMMIT_CHANGES: usize = 10_000;
 const MAX_TREE_ENTRIES: usize = 100_000;
 const BATCH_COMMITS: usize = 2_000;
@@ -639,6 +641,69 @@ fn refuse_unfit(git: &GitHome, root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// What conversion reads or writes under `.pyn`, and whether it is a folder.
+const OWN_PATHS: [(&str, bool); 9] = [
+    ("", true),
+    ("pyn.toml", false),
+    ("ignore", false),
+    ("local_only", true),
+    ("local_only/ignore", false),
+    ("local_only/config.toml", false),
+    ("local_only/repo.toml", false),
+    ("local_only/state", true),
+    ("local_only/cache", true),
+];
+
+/// Stops unless the `.pyn` folder holds only folders and regular files, so no read or write there can leave it.
+fn refuse_irregular(dir: &Path) -> Result<()> {
+    let refuse = |path: &Path| -> ! {
+        fatal(&format!(
+            "{} is not a regular file or folder as expected there; move it away first. Nothing was changed",
+            path.display()
+        ))
+    };
+    let kind = |path: &Path| match std::fs::symlink_metadata(path) {
+        Ok(m) => Ok(Some(m.file_type())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    };
+    // parents come first, so nothing is looked up through a link
+    for (name, folder) in OWN_PATHS {
+        let path = if name.is_empty() {
+            dir.to_path_buf()
+        } else {
+            dir.join(name)
+        };
+        if let Some(found) = kind(&path)?
+            && !(if folder {
+                found.is_dir()
+            } else {
+                found.is_file()
+            })
+        {
+            refuse(&path);
+        }
+    }
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        if kind(&folder)?.is_none() {
+            continue;
+        }
+        for entry in
+            std::fs::read_dir(&folder).with_context(|| format!("reading {}", folder.display()))?
+        {
+            let entry = entry?;
+            let found = entry.file_type()?;
+            if found.is_dir() {
+                folders.push(entry.path());
+            } else if !found.is_file() {
+                refuse(&entry.path());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn upload_blobs(backend: &PynServer, git: &GitHome, rw: &Rewrite, scratch: &Path) -> Result<usize> {
     let mut sent = 0;
     for (old, new) in &rw.blobs {
@@ -669,6 +734,11 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     };
     let root = git.repo.root()?.to_path_buf();
     refuse_unfit(&git, &root)?;
+    // the folder the workspace is written to, which `PYN_DIR` can move
+    let own =
+        std::env::var("PYN_DIR").map_or_else(|_| root.join(crate::workspace::DIR), PathBuf::from);
+    refuse_irregular(&root.join(crate::workspace::DIR))?;
+    refuse_irregular(&own)?;
 
     let yours = Settings::load(&userconfig::path()?).unwrap_or_default();
     let Some(server) = resolve(remote.server, None, yours.server.as_ref(), None) else {
@@ -768,10 +838,35 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     let plan = convert_plan::plan(&rw.parents, &ordered, &policy_commits);
     convert_plan::check_policy_changes(&git, &rw.parents, &plan, &heads, local_default, &default)?;
     let default_tree = read_commit(&git, default_tip)?.1.tree;
-    let tracked_policy = git
+    let on_default = git
         .repo
-        .flatten(Some(&default_tree), &Pathspec::default())?
-        .contains_key(POLICY_PATH.as_bytes());
+        .flatten(Some(&default_tree), &Pathspec::default())?;
+    let tracked_policy = on_default.contains_key(POLICY_PATH.as_bytes());
+    let tracked_ignore = on_default.contains_key(IGNORE_PATH.as_bytes());
+    let carried = carry_ignore::carried(&git)?;
+    let local_ignore = std::fs::read(root.join(IGNORE_PATH)).ok();
+    let kept_ignore = tracked_ignore || local_ignore.is_some();
+    let shared_ignore = match local_ignore {
+        _ if tracked_ignore => None,
+        Some(bytes) => Some(bytes),
+        None => (!carried.shared.is_empty()).then(|| carried.shared.clone()),
+    };
+    let mut about_ignore = String::new();
+    if !carried.shared.is_empty() {
+        about_ignore.push_str(&if kept_ignore {
+            "\nThe existing .pyn/ignore is kept; the `.gitignore` rules are not added to it."
+                .to_string()
+        } else {
+            format!(
+                "\nThe `.gitignore` rules are written to .pyn/ignore and committed to '{default}'."
+            )
+        });
+    }
+    if !carried.personal.is_empty() {
+        about_ignore.push_str(
+            "\nThe exclude rules only this machine has are written to .pyn/local_only/ignore.",
+        );
+    }
     let local_policy = std::fs::read(root.join(POLICY_PATH)).ok();
     if !args.exclusive.is_empty() && (tracked_policy || local_policy.is_some()) {
         crate::usage_error(
@@ -802,7 +897,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
              {ids}.\n\
              The folder keeps its `.git`, unchanged and unused{old_git}.\n\
              What is not carried over: tags ({tags} here; `pyn tag --server` makes them on the server), stashes, the index (staged changes), \
-             hooks, remotes and any other git configuration. Files on disk are left as they are.{warning}",
+             hooks, remotes and any other git configuration. Files on disk are left as they are.{about_ignore}{warning}",
             root.display(),
             if existing.is_some() {
                 " (it exists and is empty)"
@@ -853,7 +948,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     let api = backend.pyn_server("convert")?;
     let ws = Workspace {
         root: root.clone(),
-        dir: root.join(crate::workspace::DIR),
+        dir: own,
     };
     let sent = (|| -> Result<usize> {
         let uploaded = upload_blobs(&backend, &git, &rw, &ws.dir.join("local_only/cache"))?;
@@ -920,6 +1015,12 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         }
     };
 
+    // before the policy, while the import policy still has every path shared
+    let ignore_committed = match &shared_ignore {
+        Some(bytes) => commit_ignore(api, &repo, bytes)?,
+        None => false,
+    };
+
     let policy = match (&local_policy, tracked_policy) {
         (_, true) => None,
         (Some(bytes), false) => Some(bytes.clone()),
@@ -931,14 +1032,27 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     }
 
     let workspace_branch = names.get(&current).unwrap_or(&current).clone();
+    let new_ignore = shared_ignore
+        .as_ref()
+        .filter(|_| ignore_committed && workspace_branch == default);
     let blob_of = |path: &str| -> Option<String> {
         if path == POLICY_PATH {
             return policy.as_ref().map(|b| hash_of(b));
+        }
+        if path == IGNORE_PATH
+            && let Some(bytes) = new_ignore
+        {
+            return Some(hash_of(bytes));
         }
         tracked
             .get(path.as_bytes())
             .and_then(|e| rw.blobs.get(&e.id))
             .map(ObjectId::to_hex)
+    };
+    let files = Written {
+        policy: policy.as_deref(),
+        ignore: shared_ignore.as_deref(),
+        personal: &carried.personal,
     };
     finish(
         &backend,
@@ -946,7 +1060,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         &repo,
         &workspace_branch,
         &ws,
-        &policy,
+        &files,
         blob_of,
     )?;
 
@@ -969,6 +1083,54 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     Ok(())
 }
 
+/// Commits the shared ignore file to the default branch; false when the repository's policy wants a lock for it.
+fn commit_ignore(api: &Api, repo: &str, bytes: &[u8]) -> Result<bool> {
+    let sent = crate::submit_file(
+        api,
+        &format!("/v1/repos/{repo}"),
+        IGNORE_PATH,
+        bytes.to_vec(),
+        "Add the ignore file",
+    );
+    match sent {
+        Ok(()) => Ok(true),
+        Err(e)
+            if e.downcast_ref::<ApiError>()
+                .is_some_and(|a| matches!(a.code.as_str(), "lock_required" | "lock_held")) =>
+        {
+            eprintln!(
+                "warning: {IGNORE_PATH} was not committed, as it is exclusive here; \
+                 it is in the folder: `pyn lock {IGNORE_PATH}`, then commit it"
+            );
+            Ok(false)
+        }
+        Err(e) => Err(e.context(
+            "the history is on the server, but .pyn/ignore was not accepted; the folder was not changed",
+        )),
+    }
+}
+
+/// The files conversion adds to the folder.
+struct Written<'a> {
+    policy: Option<&'a [u8]>,
+    ignore: Option<&'a [u8]>,
+    personal: &'a [u8],
+}
+
+/// The personal ignore file: the carried rules below any already there, and the line hiding `.git`.
+fn personal_ignore(carried: &[u8], existing: &[u8]) -> Vec<u8> {
+    let held = carried.is_empty() || existing.windows(carried.len()).any(|w| w == carried);
+    let mut text = if held { Vec::new() } else { carried.to_vec() };
+    text.extend_from_slice(existing);
+    if !text.split(|b| *b == b'\n').any(|l| l == b".git/") {
+        if !text.is_empty() && !text.ends_with(b"\n") {
+            text.push(b'\n');
+        }
+        text.extend_from_slice(b".git/\n");
+    }
+    text
+}
+
 /// Writes the workspace: its config, the revision each file is at, the policy file, and last the marker that makes
 /// the folder a pyn home.
 fn finish(
@@ -977,9 +1139,11 @@ fn finish(
     repo: &str,
     workspace_branch: &str,
     ws: &Workspace,
-    policy: &Option<Vec<u8>>,
+    files: &Written<'_>,
     blob_of: impl Fn(&str) -> Option<String>,
 ) -> Result<()> {
+    let ignore_file = ws.dir.join("ignore");
+    let new_ignore = files.ignore.filter(|_| !ignore_file.exists());
     let result = (|| -> Result<usize> {
         let ws = Workspace::create(&ws.root)?;
         Settings {
@@ -994,9 +1158,12 @@ fn finish(
         }
         .save(&ws.config_path())?;
         branch::record(&ws, workspace_branch)?;
-        if let Some(bytes) = policy {
+        if let Some(bytes) = files.policy {
             std::fs::create_dir_all(ws.dir.as_path())?;
             std::fs::write(ws.dir.join("pyn.toml"), bytes)?;
+        }
+        if let Some(bytes) = new_ignore {
+            std::fs::write(&ignore_file, bytes)?;
         }
         let on_branch = PynServer::new(api_for_branch(backend, workspace_branch)?);
         let me = on_branch.whoami()?;
@@ -1006,9 +1173,12 @@ fn finish(
             let (Some(revision), Some(hash)) = (entry.revision, blob_of(&entry.path)) else {
                 continue;
             };
-            let file = ws.abs(&entry.path);
-            match std::fs::read(&file) {
-                Ok(bytes) if hash_of(&bytes) == hash => {
+            // a tracked link is read as its target text, and nothing is reached through a linked folder
+            let found = ws
+                .dest(&entry.path)
+                .and_then(|file| Ok((localfile::read(&file)?.1, file)));
+            match found {
+                Ok((bytes, file)) if hash_of(&bytes) == hash => {
                     set_read_only(&file, sync::wants_read_only(&ws, &entry, &me))?;
                 }
                 _ => differ += 1,
@@ -1025,12 +1195,9 @@ fn finish(
             );
         }
         ws.save_state(&state)?;
-        let ignore = ws.dir.join("local_only/ignore");
-        let mut text = std::fs::read_to_string(&ignore).unwrap_or_default();
-        if !text.lines().any(|l| l == ".git/") {
-            text.push_str(".git/\n");
-            std::fs::write(&ignore, text)?;
-        }
+        let personal = ws.dir.join("local_only/ignore");
+        let existing = std::fs::read(&personal).unwrap_or_default();
+        std::fs::write(&personal, personal_ignore(files.personal, &existing))?;
         repo_tool::set(&ws, RepoTool::Pyn)?;
         Ok(differ)
     })();
@@ -1045,6 +1212,9 @@ fn finish(
         Err(e) => {
             let _ = std::fs::remove_file(ws.dir.join("local_only/state/files.toml"));
             let _ = std::fs::remove_file(ws.config_path());
+            if new_ignore.is_some() {
+                let _ = std::fs::remove_file(&ignore_file);
+            }
             Err(e.context(
                 "the history is on the server, but the folder could not be set up; it is as it was",
             ))

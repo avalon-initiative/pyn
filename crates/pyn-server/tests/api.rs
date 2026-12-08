@@ -5664,6 +5664,7 @@ async fn a_merge_is_previewed_written_and_refused_with_stable_codes() {
     assert!(preview.conflicts.is_empty() && preview.commit.is_none());
     let paths: Vec<_> = preview.changes.iter().map(|c| c.path.as_str()).collect();
     assert_eq!(paths, ["a.txt", "c.txt"]);
+    assert_eq!(preview.removed, Some(Vec::new()));
     let merged = &preview.changes[0];
     assert!(merged.revision.is_none());
     let inputs = merged.inputs.as_ref().unwrap();
