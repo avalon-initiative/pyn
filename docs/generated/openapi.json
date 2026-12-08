@@ -1371,6 +1371,36 @@
       }
     },
     "/v1/admin/registration": {
+      "get": {
+        "tags": [
+          "Administration"
+        ],
+        "summary": "Get who can create an account and how sign-up is protected",
+        "operationId": "registration_settings",
+        "responses": {
+          "200": {
+            "description": "email_verification and approval are the configured values in every mode, so they can be checked before registration is opened",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegistrationInfo"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "server_admin_required (also for any service credential)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "admin_only"
+      },
       "put": {
         "tags": [
           "Administration"
@@ -1389,7 +1419,7 @@
         },
         "responses": {
           "200": {
-            "description": "what is now in force, as `GET /v1/registration` reports it; setting the stored mode again changes nothing",
+            "description": "the stored mode and the configured protections, as `GET /v1/admin/registration` reports them; setting the stored mode again changes nothing",
             "content": {
               "application/json": {
                 "schema": {
@@ -11952,7 +11982,16 @@
           {
             "name": "path",
             "in": "query",
-            "description": "one path's revisions, oldest first, paged; excludes filter",
+            "description": "one path's revisions, oldest first unless order says otherwise, paged; excludes filter",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "description": "`oldest` (the default) or `newest`, the order of one path's revisions; with path only",
             "required": false,
             "schema": {
               "type": "string"
@@ -12028,7 +12067,7 @@
             }
           },
           "400": {
-            "description": "invalid_request for a bad filter, cursor or timestamp, path combined with filter, path combined with author, since or until, or ref with branch; ambiguous_commit for a ref abbreviating several commits",
+            "description": "invalid_request for a bad filter, cursor, order or timestamp, order without path, path combined with filter, path combined with author, since or until, or ref with branch; ambiguous_commit for a ref abbreviating several commits",
             "content": {
               "application/json": {
                 "schema": {
@@ -23409,6 +23448,13 @@
           "outcome": {
             "$ref": "#/components/schemas/MergeOutcome"
           },
+          "removed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Paths the target has and the merged result does not, ordered by path; absent from a server that predates it."
+          },
           "source": {
             "type": "string"
           },
@@ -26453,11 +26499,11 @@
         "properties": {
           "approval": {
             "type": "boolean",
-            "description": "With `open` registration: an administrator approves each new account after it is verified."
+            "description": "With `open` registration: an administrator approves each new account after it is verified. Reported as above."
           },
           "email_verification": {
             "type": "boolean",
-            "description": "With `open` registration: sign-up needs an email address, and the account stays inactive until its\nlink is followed."
+            "description": "With `open` registration: sign-up needs an email address, and the account stays inactive until its\nlink is followed. `/v1/registration` reports false in other modes; `/v1/admin/registration` does not."
           },
           "registration": {
             "$ref": "#/components/schemas/RegistrationMode"

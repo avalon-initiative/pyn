@@ -317,6 +317,9 @@ pub(crate) struct Touched {
     /// The branch's revision of an exclusive path, which a lock must be based on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) line_head: Option<u64>,
+    /// The merge deletes the path.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) removed: bool,
 }
 
 /// The merge in progress.
@@ -435,6 +438,21 @@ pub fn conflicted(ws: &Workspace) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
+/// The paths the merge in progress deletes.
+pub fn removed_by_merge(ws: &Workspace) -> BTreeSet<String> {
+    load(ws)
+        .ok()
+        .flatten()
+        .map(|s| {
+            s.paths
+                .into_iter()
+                .filter(|(_, t)| t.removed)
+                .map(|(p, _)| p)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// The paths a merge in progress touched cleanly, which `status` marks as merged.
 pub fn merged_cleanly(ws: &Workspace) -> BTreeSet<String> {
     load(ws)
@@ -514,7 +532,7 @@ fn unmerged_label(kind: api::MergeConflictKind) -> &'static str {
     }
 }
 
-fn print_preview(report: &api::MergeReport, source: &str) {
+fn print_preview(report: &api::MergeReport, source: &str, gone: &BTreeSet<String>) {
     println!("Merging {source} into {}", report.target);
     match report.outcome {
         api::MergeOutcome::UpToDate => println!("Already up to date."),
@@ -537,6 +555,7 @@ fn print_preview(report: &api::MergeReport, source: &str) {
             vec![how.to_string(), c.path.clone()]
         })
         .collect();
+    rows.extend(gone.iter().map(|p| vec!["removed".to_string(), p.clone()]));
     rows.extend(report.conflicts.iter().map(|c| {
         vec![
             format!("conflict ({})", conflict_label(c.kind)),
@@ -551,7 +570,49 @@ fn print_preview(report: &api::MergeReport, source: &str) {
     }
 }
 
-fn clean_or_bail(ws: &Workspace, report: &api::MergeReport) -> Result<()> {
+/// The paths the commit `before` has and `after` does not: what moving between them removes.
+fn dropped(
+    backend: &dyn Backend,
+    before: Option<&str>,
+    after: &[api::SnapshotEntry],
+) -> Result<BTreeSet<String>> {
+    let Some(before) = before.filter(|c| !c.is_empty()) else {
+        return Ok(BTreeSet::new());
+    };
+    let kept: BTreeSet<&str> = after.iter().map(|e| e.path.as_str()).collect();
+    let (_, snap) = backend.snapshot(Some(before))?;
+    Ok(snap
+        .into_iter()
+        .map(|e| e.path)
+        .filter(|p| !kept.contains(p.as_str()))
+        .collect())
+}
+
+/// Removes the workspace's copies of the paths a merge deleted, leaving and naming those with local changes.
+fn drop_files(ws: &Workspace, gone: &BTreeSet<String>) -> Result<()> {
+    let mut state = ws.load_state()?;
+    for path in gone {
+        let Some(known) = state.get(path) else {
+            continue;
+        };
+        if localfile::exists(&ws.abs(path)) {
+            let target = ws.dest(path)?;
+            let (file_mode, bytes) = localfile::read(&target)?;
+            if known.changed(file_mode, &bytes) {
+                println!("skipped {path}: local changes; the merge deleted it");
+                continue;
+            }
+            set_read_only(&target, false)?;
+            std::fs::remove_file(&target).with_context(|| format!("removing {path}"))?;
+            branch::remove_empty_parents(ws, path);
+        }
+        state.remove(path);
+    }
+    ws.save_state(&state)
+}
+
+/// Refuses a merge that would overwrite or delete local work; `gone` is what it is already known to delete.
+fn clean_or_bail(ws: &Workspace, report: &api::MergeReport, gone: &BTreeSet<String>) -> Result<()> {
     let state = ws.load_state()?;
     let mut blocked = Vec::new();
     let touched = report
@@ -559,8 +620,24 @@ fn clean_or_bail(ws: &Workspace, report: &api::MergeReport) -> Result<()> {
         .iter()
         .map(|c| &c.path)
         .chain(report.conflicts.iter().map(|c| &c.path));
-    for path in touched.clone() {
-        ws.dest(path)?;
+    let removed: BTreeSet<&str> = gone
+        .iter()
+        .filter(|p| state.contains_key(*p))
+        .map(String::as_str)
+        .collect();
+    ws.check_replacing(
+        touched.clone().chain(gone).map(String::as_str),
+        touched.clone().map(String::as_str),
+        &removed,
+    )?;
+    for path in gone {
+        let abs = ws.abs(path);
+        if let Some(known) = state.get(path).filter(|_| localfile::exists(&abs)) {
+            let (file_mode, bytes) = localfile::read(&abs)?;
+            if known.changed(file_mode, &bytes) {
+                blocked.push(format!("\t{path}"));
+            }
+        }
     }
     for path in touched {
         let abs = ws.abs(path);
@@ -651,15 +728,24 @@ pub fn merge_command(backend: &dyn Backend, ws: Option<&Workspace>, args: MergeA
         "/merge/preview",
         &request(&source, &here, fast_forward),
     )?;
+    // A server that does not list removals still lets a fast-forward's be read from the two commits.
+    let gone: BTreeSet<String> = match (&report.removed, report.outcome) {
+        (Some(removed), _) => removed.iter().cloned().collect(),
+        (None, api::MergeOutcome::FastForward) => {
+            let (_, snap) = backend.snapshot(Some(&report.source))?;
+            dropped(backend, report.target_commit.as_deref(), &snap)?
+        }
+        (None, _) => BTreeSet::new(),
+    };
     if args.preview {
-        print_preview(&report, &spec);
+        print_preview(&report, &spec, &gone);
         return Ok(());
     }
     if report.outcome == api::MergeOutcome::UpToDate {
         println!("Already up to date.");
         return Ok(());
     }
-    clean_or_bail(ws, &report)?;
+    clean_or_bail(ws, &report, &gone)?;
     let message = if args.message.is_empty() {
         format!("Merge branch '{spec}' into {here}")
     } else {
@@ -682,8 +768,14 @@ pub fn merge_command(backend: &dyn Backend, ws: Option<&Workspace>, args: MergeA
                 report.target_commit.as_deref().map_or("", short),
                 short(&commit)
             );
-            for c in &report.changes {
-                println!(" {}", c.path);
+            let listed: BTreeSet<&String> = report
+                .changes
+                .iter()
+                .map(|c| &c.path)
+                .chain(&gone)
+                .collect();
+            for path in listed {
+                println!(" {path}");
             }
             stranded::print(
                 "The merged policy left shared versions on other branches that can no longer merge:",
@@ -705,9 +797,9 @@ pub fn merge_command(backend: &dyn Backend, ws: Option<&Workspace>, args: MergeA
             );
             Ok(())
         }
-        api::MergeOutcome::Merge | api::MergeOutcome::Conflicted => {
-            begin(backend, api, ws, &report, &spec, &here, message, args.no_ff)
-        }
+        api::MergeOutcome::Merge | api::MergeOutcome::Conflicted => begin(
+            backend, api, ws, &report, &gone, &spec, &here, message, args.no_ff,
+        ),
     }
 }
 
@@ -720,6 +812,10 @@ fn land(
     report: &api::MergeReport,
 ) -> Result<()> {
     let (_, snap) = backend.snapshot(Some(commit))?;
+    drop_files(
+        ws,
+        &dropped(backend, report.target_commit.as_deref(), &snap)?,
+    )?;
     let touched: BTreeSet<&str> = report
         .changes
         .iter()
@@ -788,6 +884,7 @@ fn begin(
     api: &Api,
     ws: &Workspace,
     report: &api::MergeReport,
+    gone: &BTreeSet<String>,
     spec: &str,
     here: &str,
     message: String,
@@ -795,8 +892,26 @@ fn begin(
 ) -> Result<()> {
     let locks = api.list_locks()?;
     let me = backend.whoami()?;
-    let mut state = ws.load_state()?;
+    let known = ws.load_state()?;
     let mut paths = BTreeMap::new();
+    for path in gone {
+        let Some(file) = known.get(path) else {
+            continue;
+        };
+        paths.insert(
+            path.clone(),
+            Touched {
+                mode: file.mode.clone(),
+                conflict: None,
+                ours: None,
+                theirs: None,
+                line_head: None,
+                removed: true,
+            },
+        );
+    }
+    drop_files(ws, gone)?;
+    let mut state = ws.load_state()?;
     for c in &report.changes {
         if c.inputs.is_some() {
             println!("Auto-merging {}", c.path);
@@ -810,6 +925,7 @@ fn begin(
                 ours: None,
                 theirs: None,
                 line_head: None,
+                removed: false,
             },
         );
     }
@@ -834,6 +950,7 @@ fn begin(
                 line_head: (c.mode == api::Mode::Exclusive)
                     .then_some(line_head)
                     .flatten(),
+                removed: false,
             },
         );
     }
@@ -1201,6 +1318,7 @@ pub fn finish(
     let done = post(api, "/merge", &body).map_err(|e| lock_hint(e, &state))?;
     let commit = done.commit.clone().context("the server wrote no commit")?;
     let (_, snap) = backend.snapshot(Some(&commit))?;
+    drop_files(ws, &dropped(backend, Some(&state.target_commit), &snap)?)?;
     let touched: BTreeSet<&str> = state.paths.keys().map(String::as_str).collect();
     adopt(backend, api, ws, &snap, &touched)?;
     Index::default().save(ws)?;
@@ -1310,6 +1428,7 @@ mod tests {
                 }),
                 theirs: None,
                 line_head: None,
+                removed: false,
             },
         );
         let state = MergeState {

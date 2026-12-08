@@ -853,3 +853,25 @@ async fn a_device_that_signed_in_is_outside_the_cap_on_unfamiliar_ones() {
     let set = changed.headers()["set-cookie"].to_str().unwrap();
     assert!(set.starts_with(api::DEVICE_COOKIE_PREFIX), "{set}");
 }
+
+#[tokio::test]
+async fn administrators_see_the_protections_before_opening_registration() {
+    let s = server_with(true, |c| c.require_approval = true);
+    let fields = |r: Reply| {
+        let i = r.json::<api::RegistrationInfo>();
+        (i.registration, i.email_verification, i.approval)
+    };
+    let closed = serde_json::json!({"registration": "closed"});
+    let set = as_admin("PUT", "/v1/admin/registration", Some(closed));
+    let set = send(&s.app, set).await;
+    assert_eq!(fields(set), ("closed".into(), true, true));
+    let seen = send(&s.app, as_admin("GET", "/v1/admin/registration", None)).await;
+    assert_eq!(fields(seen), ("closed".into(), true, true));
+    let public = Request::get("/v1/registration")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        fields(send(&s.app, public).await),
+        ("closed".into(), false, false)
+    );
+}

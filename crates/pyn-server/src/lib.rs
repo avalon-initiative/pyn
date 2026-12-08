@@ -10,8 +10,8 @@ use axum::response::{IntoResponse, Response};
 use pyn_core::repositories::OpenRepo;
 use pyn_core::{
     AccessService, AuditAction, AuditQuery, AuthProvider, ChangeEntry, Deletion, HistoryCursor,
-    Identity, Keying, ObjectBackend, PathFilter, Permission, Principal, PynError, RepoPath,
-    Repositories, RevisionId, VERIFY_BUDGET, decode_path_cursor, encode_path_cursor,
+    Identity, Keying, ObjectBackend, PathFilter, PathSeek, Permission, Principal, PynError,
+    RepoPath, Repositories, RevisionId, VERIFY_BUDGET, decode_path_cursor, encode_path_cursor,
 };
 use pyn_proto as api;
 use serde::Deserialize;
@@ -262,6 +262,7 @@ struct RepoAddress {
         admin_api::update_status,
         admin_api::grant_admin,
         admin_api::set_access_mode,
+        admin_api::registration_settings,
         admin_api::set_registration_mode,
         admin_api::revoke_admin,
         admin_api::audit,
@@ -1779,6 +1780,7 @@ struct HistoryQuery {
     limit: Option<usize>,
     since: Option<String>,
     until: Option<String>,
+    order: Option<String>,
 }
 
 impl HistoryQuery {
@@ -1800,6 +1802,7 @@ impl HistoryQuery {
                 .transpose()?,
             since: one("since"),
             until: one("until"),
+            order: one("order"),
         })
     }
 }
@@ -1818,7 +1821,8 @@ fn authors_param(raw: &[(String, String)]) -> Vec<String> {
     params(RepoAddress,
            ("branch" = Option<String>, Query, description = "the branch to read; the default branch if omitted"),
            ("ref" = Option<String>, Query, description = "a branch, tag or commit id (or unique abbreviation) to read at, tried in that order; excludes branch"),
-           ("path" = Option<String>, Query, description = "one path's revisions, oldest first, paged; excludes filter"),
+           ("path" = Option<String>, Query, description = "one path's revisions, oldest first unless order says otherwise, paged; excludes filter"),
+           ("order" = Option<String>, Query, description = "`oldest` (the default) or `newest`, the order of one path's revisions; with path only"),
            ("filter" = Option<String>, Query, description = "glob over paths for repository history; no slash matches at any depth"),
            ("before" = Option<String>, Query, description = "the previous page's next_cursor, for repository history and for path"),
            ("limit" = Option<usize>, Query, description = "page size, default 50, max 200"),
@@ -1827,7 +1831,7 @@ fn authors_param(raw: &[(String, String)]) -> Vec<String> {
            ("until" = Option<String>, Query, description = "keep revisions made at or before this RFC 3339 instant; repository history only")),
     responses((status = 200, body = api::HistoryPage),
               (status = 404, body = api::ErrorBody, description = "branch_not_found, or ref_not_found when ref names no branch, tag or commit"),
-              (status = 400, body = api::ErrorBody, description = "invalid_request for a bad filter, cursor or timestamp, path combined with filter, path combined with author, since or until, or ref with branch; ambiguous_commit for a ref abbreviating several commits")))]
+              (status = 400, body = api::ErrorBody, description = "invalid_request for a bad filter, cursor, order or timestamp, order without path, path combined with filter, path combined with author, since or until, or ref with branch; ambiguous_commit for a ref abbreviating several commits")))]
 async fn history(
     State(s): State<AppState>,
     RepoReader { repo, .. }: RepoReader,
@@ -1852,6 +1856,19 @@ async fn history(
             .map(|t| rfc3339("until", t))
             .transpose()?,
     };
+    let newest_first = match q.order.as_deref() {
+        None | Some("oldest") => false,
+        Some("newest") => true,
+        Some(other) => {
+            return Err(PynError::InvalidRequest(format!(
+                "order is oldest or newest, not {other:?}"
+            ))
+            .into());
+        }
+    };
+    if q.order.is_some() && q.path.is_none() {
+        return Err(PynError::InvalidRequest("order needs path".into()).into());
+    }
     if let Some(path) = q.path {
         if by.has_who_or_when() {
             return Err(PynError::InvalidRequest(
@@ -1864,10 +1881,15 @@ async fn history(
                 PynError::InvalidRequest("path cannot be combined with filter".into()).into(),
             );
         }
-        let after = q.before.as_deref().map(decode_path_cursor).transpose()?;
+        let from = q.before.as_deref().map(decode_path_cursor).transpose()?;
+        let seek = if newest_first {
+            PathSeek::Before(from)
+        } else {
+            PathSeek::After(from)
+        };
         let page = repo
             .service
-            .history_page_at(&at, &RepoPath::from_stored(path)?, after, q.limit)
+            .history_page_at(&at, &RepoPath::from_stored(path)?, seek, q.limit)
             .await?;
         let mut revisions: Vec<_> = page.revisions.into_iter().map(revision_dto).collect();
         self_service_api::annotate_revisions(&s, &mut revisions).await?;

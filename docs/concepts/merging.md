@@ -132,10 +132,10 @@ shared path from then on.
 The conflict state lives in the **client**; the server is stateless and stays the authority.
 
 1. The client asks for a preview: the outcome, the paths the merge changes (each with the content it ends up with, and
-   when that is new text the three inputs to merge it), and the conflicts. A conflict names the path, its mode, why it is a
+   when that is new text the three inputs to merge it), the paths it removes (`removed`), and the conflicts. A conflict names the path, its mode, why it is a
    conflict (`content`, `both_added`, `binary`, `delete_modify`, `file_mode`, `exclusive_conversion`) and the **base**,
    **ours** and **theirs** versions: revision, blob id, file mode.
-2. The client writes the working tree: clean changes applied, text conflicts as diff3 markers, binary and other
+2. The client writes the working tree: clean changes and removals applied, text conflicts as diff3 markers, binary and other
    whole-file conflicts left as ours. The merge is recorded locally so that `status`, `add`, `commit` and `merge --abort`
    know about it.
 3. The person resolves each conflicted path in the working tree and stages it with `pyn add`. Until then the path is

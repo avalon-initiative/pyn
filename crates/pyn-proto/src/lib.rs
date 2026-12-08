@@ -605,6 +605,10 @@ pub struct MergeReport {
     pub outcome: MergeOutcome,
     /// Paths whose content changes in the target, ordered by path.
     pub changes: Vec<MergeChange>,
+    /// Paths the target has and the merged result does not, ordered by path; absent from a server that predates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub removed: Option<Vec<String>>,
     pub conflicts: Vec<MergeConflict>,
     /// The commit the merge wrote; null for a preview and for an up-to-date merge.
     #[schema(required = true)]
@@ -2439,10 +2443,10 @@ pub struct RegistrationInfo {
     #[schema(value_type = RegistrationMode)]
     pub registration: String,
     /// With `open` registration: sign-up needs an email address, and the account stays inactive until its
-    /// link is followed.
+    /// link is followed. `/v1/registration` reports false in other modes; `/v1/admin/registration` does not.
     #[serde(default)]
     pub email_verification: bool,
-    /// With `open` registration: an administrator approves each new account after it is verified.
+    /// With `open` registration: an administrator approves each new account after it is verified. Reported as above.
     #[serde(default)]
     pub approval: bool,
 }

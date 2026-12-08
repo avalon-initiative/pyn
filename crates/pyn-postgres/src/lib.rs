@@ -17,11 +17,11 @@ use pyn_core::{
     BREAKDOWN_PATHS, Branch, ChangesetItem, Commit, CommitFilter, EventDraft, FileMode,
     FolderUsage, ForkCopy, ForkLimits, HeadCounts, HistoryBy, HistoryCursor, HistoryScan,
     LeaseRenewal, LfsObject, Lock, LockBase, LockChange, LockEventBuilder, MetadataStore, Mode,
-    ObjectFormat, ObjectId, PathFilter, PathUsage, Person, PolicyStamp, PullReviews, PushedCommit,
-    PynError, REPO_ALGORITHM, RepoAbout, RepoBreakdown, RepoId, RepoLink, RepoPath, RepoRecord,
-    RepoRestriction, RepoSettings, RepoUpdate, RepoUsage, RestrictionMode, Result, ReviewStamp,
-    Revision, RevisionHash, RevisionId, StorageCap, Tag, TusCancel, TusClaim, TusSession,
-    UploadReservation, Usage, UserId, Visibility, WriteGuard, subtree_ids,
+    ObjectFormat, ObjectId, PathFilter, PathSeek, PathUsage, Person, PolicyStamp, PullReviews,
+    PushedCommit, PynError, REPO_ALGORITHM, RepoAbout, RepoBreakdown, RepoId, RepoLink, RepoPath,
+    RepoRecord, RepoRestriction, RepoSettings, RepoUpdate, RepoUsage, RestrictionMode, Result,
+    ReviewStamp, Revision, RevisionHash, RevisionId, StorageCap, Tag, TusCancel, TusClaim,
+    TusSession, UploadReservation, Usage, UserId, Visibility, WriteGuard, subtree_ids,
 };
 use sqlx::migrate::MigrateDatabase;
 use sqlx::postgres::{PgPoolOptions, PgRow};
@@ -3766,20 +3766,24 @@ impl MetadataStore for PgMetadataStore {
         repo: &RepoId,
         path: &RepoPath,
         within: Option<&ObjectId>,
-        after: Option<RevisionId>,
+        seek: PathSeek,
         limit: usize,
     ) -> Result<Vec<Revision>> {
+        let (past, order, from) = match seek {
+            PathSeek::After(a) => ("id > $4", "id", a.map_or(0, |a| key(a.0))),
+            PathSeek::Before(b) => ("id < $4", "id DESC", b.map_or(i64::MAX, |b| key(b.0))),
+        };
         let rows = sqlx::query(AssertSqlSafe(format!(
             "{ANCESTORS}
              SELECT {REVISION_COLUMNS} FROM revisions
-             WHERE repo = $2 AND path = $3 AND id > $4
+             WHERE repo = $2 AND path = $3 AND {past}
                AND ($1::text IS NULL OR commit_id IN (SELECT id FROM anc))
-             ORDER BY id LIMIT $5"
+             ORDER BY {order} LIMIT $5"
         )))
         .bind(within.map(ObjectId::to_hex))
         .bind(repo.as_str())
         .bind(path.as_str())
-        .bind(after.map_or(0, |a| key(a.0)))
+        .bind(from)
         .bind(row_limit(limit))
         .fetch_all(&self.pool)
         .await

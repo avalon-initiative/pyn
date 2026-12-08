@@ -25,7 +25,7 @@ takes Latest from a higher version.
    requires `gh` to be logged in, runs `make check` unless [CI already passed on this tree](#when-the-gate-is-skipped), asks for the version (it must be greater than the current one) and an optional title, and refuses a tag
    that already exists locally or on origin, and any existing tag for the same `X.Y.Z`, whatever its title, since the image tag would be overwritten.
 2. It creates `release-v<version>`, bumps the workspace version and the intra-workspace requirements, refreshes
-   `Cargo.lock`, regenerates `docs/generated/openapi.json` (it embeds the version), sets the Helm chart's `version` and `appVersion` (`deploy/helm/pyn/Chart.yaml`, checked by `scripts/check-helm-versions.sh`) and commits
+   `Cargo.lock`, regenerates `docs/generated/openapi.json` (it embeds the version), sets the Helm chart's `version` and `appVersion` (`deploy/helm/pyn/Chart.yaml`, checked by `scripts/check-helm-versions.sh`), sets the chart's default `web.image.tag` to the newest pyn-web release (or to `WEB_VER`, which `make release-all` passes on) and commits
    `[RELEASE] - v<version>[-slug]`, which is also the pull request title. After a confirmation it pushes the branch and opens the pull request; declining
    prints the two commands to run later. Nothing is pushed to `main`, and a failure after the branch exists prints how to
    remove it. The pull request description has an empty `## TLDR` section and the script reminds you to fill it in before merging.

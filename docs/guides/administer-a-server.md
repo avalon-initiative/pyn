@@ -39,7 +39,7 @@ It is not a copy of the repository or organization logs.
 ## Control who can create accounts
 
 ```bash
-pyn admin registration            # show what is in force
+pyn admin registration            # show the mode and sign-up protections
 pyn admin registration invite     # open, invite or closed
 ```
 

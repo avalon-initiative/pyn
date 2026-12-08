@@ -974,18 +974,27 @@ fn a_default_history_that_cannot_carry_the_policy_is_refused_before_anything_is_
         short(&twice, "main")
     );
     refused_policy(&env, &twice, &[&line, "rewrite it"]);
+}
 
-    let forked = plain(&env, "forked");
-    commit(&forked, POLICY, SHARED_V1, "add");
-    let added = short(&forked, "main");
-    git(&forked, &["checkout", "-q", "-b", "side"]);
-    commit(&forked, "s.txt", b"s\n", "side");
-    git(&forked, &["checkout", "-q", "main"]);
-    commit(&forked, "m.txt", b"m\n", "on main");
-    git(&forked, &["merge", "-q", "--no-ff", "-m", "merge", "side"]);
-    git(&forked, &["branch", "-q", "-d", "side"]);
-    let line = format!("default branch 'main': commit {added} touches it before a merged branch");
-    refused_policy(&env, &forked, &[&line]);
+#[test]
+fn a_branch_forked_after_the_policy_was_added_and_merged_back_is_moved() {
+    let env = start_empty();
+    let dir = plain(&env, "forked");
+    commit(&dir, POLICY, SHARED_V1, "add");
+    git(&dir, &["checkout", "-q", "-b", "side"]);
+    commit(&dir, "s.txt", b"s\n", "side");
+    git(&dir, &["checkout", "-q", "main"]);
+    commit(&dir, "m.txt", b"m\n", "on main");
+    // the side branch takes main in, then main takes the side branch back
+    git(&dir, &["checkout", "-q", "side"]);
+    git(&dir, &["merge", "-q", "--no-ff", "-m", "update", "main"]);
+    git(&dir, &["checkout", "-q", "main"]);
+    git(&dir, &["merge", "-q", "--no-ff", "-m", "merge", "side"]);
+    git(&dir, &["branch", "-q", "-d", "side"]);
+    ok(&convert(&env, &dir, &MAIN));
+    assert_eq!(listed(&env, NEW), named(&[("main", true)]));
+    assert_eq!(get_file(&env, POLICY).as_bytes(), SHARED_V1);
+    assert_eq!(get_file(&env, "s.txt"), "s\n");
 }
 
 #[test]

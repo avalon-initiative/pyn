@@ -36,11 +36,14 @@ rand() { openssl rand -hex "$1"; }
 
 # Waits for a URL on a local port to answer 200 through a port-forward to a Service.
 check_url() {
-  local svc=$1 port=$2 path=$3 local_port=$4
-  k port-forward "svc/$svc" "$local_port:$port" >/dev/null &
-  local pid=$!
-  pf+=("$pid")
+  local svc=$1 port=$2 path=$3 local_port=$4 pid=""
   for _ in $(seq 1 30); do
+    # A forward is tied to one pod and exits when that pod goes, which may be one still being replaced.
+    if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
+      k port-forward "svc/$svc" "$local_port:$port" >/dev/null &
+      pid=$!
+      pf+=("$pid")
+    fi
     if curl -fsS "http://127.0.0.1:$local_port$path" >/dev/null 2>&1; then
       kill "$pid" 2>/dev/null || true
       return 0
@@ -129,6 +132,15 @@ if [ -z "$(git -C "$root" tag --list "$app" "$app-*")" ]; then
   [ -n "$released" ] || { echo "no release tag to take a server image from" >&2; exit 1; }
   echo "== $app is not released yet: using the $released server image"
   common+=(--set "server.image.tag=$released")
+fi
+# Likewise for a release made together with pyn-web.
+web=$(sed -n '/^web:/,/^[^ #]/ s/^    tag: *//p' "$chart/values.yaml")
+web_released=$("$root/scripts/web-releases.sh")
+if ! grep -qx "$web" <<<"$web_released"; then
+  released=$(tail -n 1 <<<"$web_released")
+  [ -n "$released" ] || { echo "no pyn-web release to take a web image from" >&2; exit 1; }
+  echo "== pyn-web $web is not released yet: using the $released web image"
+  common+=(--set "web.image.tag=$released")
 fi
 
 echo "== standalone"
@@ -227,7 +239,8 @@ upgrade --reuse-values --set server.canary.enabled=true --set server.canary.scal
   --set-json 'server.canary.steps=[{"setWeight":50},{"smokeCheck":true},{"pause":{}}]'
 expect rollout/pyn-server '{.status.phase}' Healthy
 k get deploy pyn-server >/dev/null
-k delete deploy pyn-server --wait
+# Foreground: the old pods match the Service too, so wait for them to go, not only for their owner.
+k delete deploy pyn-server --cascade=foreground --wait
 check_url pyn-server 7878 /readyz 18087
 check_url pyn-server-stable 7878 /readyz 18088
 
@@ -261,7 +274,7 @@ echo "== canary off again"
 keep rollout
 upgrade --reuse-values --set server.canary.enabled=false
 wait_rollout pyn-server
-k delete rollout pyn-server --wait
+k delete rollout pyn-server --cascade=foreground --wait
 check_url pyn-server 7878 /readyz 18091
 
 echo "helm kind test passed (previous: ${previous:-none})"

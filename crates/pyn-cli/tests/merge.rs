@@ -672,3 +672,144 @@ fn a_merge_that_only_moves_a_shared_path_to_a_later_revision_commits_on_a_curren
     commit(&env, &ws, "Source/a.cpp", "after\n");
     assert!(env.ok(&ws, "alice", &["verify"]).is_empty());
 }
+
+/// A branch `feature` that deletes `Source/b.cpp`, with the workspace back on `main`.
+fn deleting_branch() -> (common::Env, PathBuf) {
+    deleting_branch_on(start())
+}
+
+fn deleting_branch_on(env: common::Env) -> (common::Env, PathBuf) {
+    env.seed("alice", "Source/a.cpp", "a\n", None);
+    env.seed("alice", "Source/b.cpp", "b\n", None);
+    let ws = clone(&env, "ws");
+    env.ok(&ws, "alice", &["switch", "-c", "feature"]);
+    env.ok(&ws, "alice", &["rm", "Source/b.cpp"]);
+    env.ok(&ws, "alice", &["commit", "-m", "drop b"]);
+    env.ok(&ws, "alice", &["switch", "main"]);
+    assert_eq!(read(&ws, "Source/b.cpp"), "b\n");
+    (env, ws)
+}
+
+fn assert_b_is_gone(env: &Env, ws: &Path) {
+    assert!(!ws.join("Source/b.cpp").exists());
+    let status = env.ok(ws, "alice", &["status", "--porcelain"]);
+    assert!(!status.contains("b.cpp"), "{status}");
+}
+
+#[test]
+fn a_fast_forward_removes_the_files_the_branch_deleted() {
+    let (env, ws) = deleting_branch();
+    let preview = env.ok(&ws, "alice", &["merge", "--preview", "feature"]);
+    assert!(preview.contains("Source/b.cpp"), "{preview}");
+    assert_eq!(read(&ws, "Source/b.cpp"), "b\n");
+    let out = env.ok(&ws, "alice", &["merge", "feature"]);
+    assert!(out.contains("Source/b.cpp"), "{out}");
+    assert_b_is_gone(&env, &ws);
+}
+
+#[test]
+fn a_merge_commit_removes_the_files_the_branch_deleted() {
+    let (env, ws) = deleting_branch();
+    commit(&env, &ws, "Source/a.cpp", "a from main\n");
+    env.ok(&ws, "alice", &["merge", "feature"]);
+    assert_b_is_gone(&env, &ws);
+}
+
+#[test]
+fn a_merge_concluded_by_commit_removes_the_files_the_branch_deleted() {
+    let (env, ws) = deleting_branch();
+    commit(&env, &ws, "Source/a.cpp", "a from main\n");
+    env.ok(&ws, "alice", &["merge", "--no-commit", "feature"]);
+    env.ok(&ws, "alice", &["commit", "-m", "merge"]);
+    assert_b_is_gone(&env, &ws);
+}
+
+#[test]
+fn an_edit_to_a_file_the_merge_deletes_is_never_lost() {
+    let (env, ws) = deleting_branch();
+    for diverged in [false, true] {
+        if diverged {
+            write(&ws, "Source/b.cpp", "b\n");
+            commit(&env, &ws, "Source/a.cpp", "a from main\n");
+        }
+        write(&ws, "Source/b.cpp", "mine\n");
+        let before = commit_messages(&env, &ws);
+        for flags in [
+            &["merge", "feature"][..],
+            &["merge", "--no-commit", "feature"],
+        ] {
+            let (code, _, _) = run(&env, &ws, flags);
+            assert_eq!(code, Some(128), "{flags:?} diverged={diverged}");
+            assert_eq!(read(&ws, "Source/b.cpp"), "mine\n");
+            assert_eq!(
+                commit_messages(&env, &ws),
+                before,
+                "the branch did not move"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_merge_in_progress_has_already_removed_the_files_the_branch_deleted() {
+    let (env, ws) = deleting_branch();
+    commit(&env, &ws, "Source/a.cpp", "a from main\n");
+    let preview = env.ok(&ws, "alice", &["merge", "--preview", "feature"]);
+    assert!(preview.contains("Source/b.cpp"), "{preview}");
+    assert_eq!(read(&ws, "Source/b.cpp"), "b\n");
+
+    env.ok(&ws, "alice", &["merge", "--no-commit", "feature"]);
+    assert!(!ws.join("Source/b.cpp").exists());
+    let status = env.ok(&ws, "alice", &["status", "--porcelain"]);
+    assert!(status.lines().any(|l| l == "D  Source/b.cpp"), "{status}");
+
+    env.ok(&ws, "alice", &["merge", "--abort"]);
+    assert_eq!(read(&ws, "Source/b.cpp"), "b\n");
+    let status = env.ok(&ws, "alice", &["status", "--porcelain"]);
+    assert!(!status.contains("b.cpp"), "{status}");
+
+    env.ok(&ws, "alice", &["merge", "--no-commit", "feature"]);
+    env.ok(&ws, "alice", &["add", "-A"]);
+    env.ok(&ws, "alice", &["commit", "-m", "merge"]);
+    assert_b_is_gone(&env, &ws);
+}
+
+#[test]
+fn a_conflicted_merge_removes_the_files_the_branch_deleted() {
+    let (env, ws) = deleting_branch();
+    env.ok(&ws, "alice", &["switch", "feature"]);
+    commit(&env, &ws, "Source/a.cpp", "a from feature\n");
+    env.ok(&ws, "alice", &["switch", "main"]);
+    commit(&env, &ws, "Source/a.cpp", "a from main\n");
+    let (code, _, _) = run(&env, &ws, &["merge", "feature"]);
+    assert_eq!(code, Some(1));
+    assert!(!ws.join("Source/b.cpp").exists());
+    write(&ws, "Source/a.cpp", "both\n");
+    env.ok(&ws, "alice", &["add", "."]);
+    env.ok(&ws, "alice", &["commit", "-m", "merge"]);
+    assert_b_is_gone(&env, &ws);
+}
+
+#[test]
+fn a_server_that_lists_no_removals_still_merges_them() {
+    let (env, ws) = deleting_branch_on(common::start_without_merge_removals());
+    let preview = env.ok(&ws, "alice", &["merge", "--preview", "feature"]);
+    assert!(preview.contains("Source/b.cpp"), "{preview}");
+
+    commit(&env, &ws, "Source/a.cpp", "a from main\n");
+    let preview = env.ok(&ws, "alice", &["merge", "--preview", "feature"]);
+    assert!(!preview.contains("Source/b.cpp"), "{preview}");
+    env.ok(&ws, "alice", &["merge", "--no-commit", "feature"]);
+    assert_eq!(read(&ws, "Source/b.cpp"), "b\n");
+    env.ok(&ws, "alice", &["commit", "-m", "merge"]);
+    assert_b_is_gone(&env, &ws);
+}
+
+#[test]
+fn a_server_that_lists_no_removals_keeps_an_edit_through_a_merge_commit() {
+    let (env, ws) = deleting_branch_on(common::start_without_merge_removals());
+    commit(&env, &ws, "Source/a.cpp", "a from main\n");
+    write(&ws, "Source/b.cpp", "mine\n");
+    env.ok(&ws, "alice", &["merge", "feature"]);
+    assert_eq!(read(&ws, "Source/b.cpp"), "mine\n");
+}

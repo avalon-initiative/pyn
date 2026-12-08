@@ -123,6 +123,7 @@ fn report_dto(r: MergeReport) -> api::MergeReport {
             MergeOutcome::Conflicted => api::MergeOutcome::Conflicted,
         },
         changes: r.changes.into_iter().map(change_dto).collect(),
+        removed: Some(r.removed.iter().map(ToString::to_string).collect()),
         conflicts: r.conflicts.into_iter().map(conflict_dto).collect(),
         commit: r.commit.map(|c| c.to_hex()),
         stranded: r.stranded.into_iter().map(stranded_dto).collect(),

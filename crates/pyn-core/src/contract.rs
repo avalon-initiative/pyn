@@ -4109,6 +4109,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_removal_on_the_target_stays_when_the_source_never_changed_it);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_exclusive_removal_on_the_source_merges);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_exclusive_removal_on_the_target_is_not_undone_by_a_merge);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_fast_forward_lists_the_paths_it_removes);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_removal_against_an_edit_is_still_a_conflict);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_edit_kept_over_a_removal_on_the_source_merges);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_edit_kept_over_a_removal_on_the_target_merges);
@@ -4205,6 +4206,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_listing_reads_heads_a_page_at_a_time_and_stops_at_its_bound);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_deletes_shared_paths_and_whole_folders);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_turned_into_a_folder_or_back_deletes_and_adds);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_changeset_turns_a_folder_into_a_file_and_back);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; deleting_an_exclusive_path_in_a_push_needs_the_pushers_live_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_commit_on_the_default_branch_is_validated_and_applied);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_commit_changes_the_rules_for_the_commits_after_it);
@@ -5658,11 +5660,11 @@ impl MetadataStore for HookedMeta {
         repo: &RepoId,
         path: &RepoPath,
         within: Option<&ObjectId>,
-        after: Option<RevisionId>,
+        seek: crate::PathSeek,
         limit: usize,
     ) -> crate::Result<Vec<crate::Revision>> {
         self.inner
-            .history_page(repo, path, within, after, limit)
+            .history_page(repo, path, within, seek, limit)
             .await
     }
 

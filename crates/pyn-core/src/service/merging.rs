@@ -799,14 +799,15 @@ impl RepoService {
     /// The report of a plan: what changes in the target and what conflicts. `commit` is what was written, if anything.
     async fn report(&self, plan: &Plan, commit: Option<ObjectId>) -> Result<MergeReport> {
         let mut changes = Vec::new();
+        let mut removed = Vec::new();
         let mut conflicts = Vec::new();
         if plan.outcome == MergeOutcome::FastForward {
             if let Some(head) = plan.target.head {
-                let ours = self.snapshot_tree(&head).await?;
+                let mut ours = self.snapshot_tree(&head).await?;
                 for (path, t) in self.snapshot_tree(&plan.source).await? {
                     let same = ours
-                        .get(&path)
-                        .is_some_and(|o| version_of(o) == version_of(&t));
+                        .remove(&path)
+                        .is_some_and(|o| version_of(&o) == version_of(&t));
                     if !same {
                         changes.push(Change {
                             mode: plan.rules.mode_for(&path),
@@ -818,6 +819,7 @@ impl RepoService {
                         });
                     }
                 }
+                removed.extend(ours.into_keys());
             } else {
                 for (path, t) in self.snapshot_tree(&plan.source).await? {
                     changes.push(Change {
@@ -849,8 +851,12 @@ impl RepoService {
                     });
                     continue;
                 }
-                // A report lists contents the target gains; a removed path has none.
-                Verdict::Point(r) if r.deleted => continue,
+                Verdict::Point(r) if r.deleted => {
+                    if p.ours.is_some() {
+                        removed.push(p.path.clone());
+                    }
+                    continue;
+                }
                 Verdict::Point(r) => (r.content, r.file_mode, Some(r.id)),
                 Verdict::Write(c, fm) => (c.id(self.algorithm())?, *fm, None),
             };
@@ -890,6 +896,7 @@ impl RepoService {
             virtual_base: plan.virtual_base,
             outcome: plan.outcome,
             changes,
+            removed,
             conflicts,
             commit,
             stranded: Vec::new(),

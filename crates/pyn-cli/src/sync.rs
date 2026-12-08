@@ -400,6 +400,7 @@ pub fn status(
     let local: BTreeSet<String> = ws.scan()?.into_iter().collect();
     let unmerged = crate::merging::unmerged(ws)?;
     let merged = crate::merging::merged_cleanly(ws);
+    let merge_removed = crate::merging::removed_by_merge(ws);
     let me = backend.whoami()?;
     let unpublished = match LocalStore::open(ws) {
         Some(store) => store.unpublished(&crate::branch::name(Some(ws)))?,
@@ -514,6 +515,7 @@ pub fn status(
                 untracked += 1;
             }
             (None, false) if unpublished.paths.get(path) == Some(&Change::Deleted) => {}
+            (None, false) if merge_removed.contains(path) => notes.push("removed".into()),
             (None, false) if entry.is_some() => {
                 if entry.is_some_and(|e| e.revision.is_some()) {
                     notes.push("new".into());
@@ -565,6 +567,7 @@ pub fn status(
             "added" => 'A',
             "modified" => 'M',
             "deleted" => 'D',
+            _ if !on_disk && merge_removed.contains(path) => 'D',
             _ => ' ',
         };
         let (x, y) = match unmerged.get(path) {

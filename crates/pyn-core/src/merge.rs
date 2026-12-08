@@ -110,6 +110,8 @@ pub struct MergeReport {
     pub virtual_base: bool,
     pub outcome: MergeOutcome,
     pub changes: Vec<Change>,
+    /// Paths the target has and the merged result does not.
+    pub removed: Vec<RepoPath>,
     pub conflicts: Vec<Conflict>,
     /// The commit the merge wrote: the merge commit, or the source's commit for a fast-forward.
     pub commit: Option<ObjectId>,
