@@ -69,7 +69,21 @@ The server image is `ghcr.io/avalon-initiative/pyn-core:<appVersion>` and the we
    curl -fsS http://127.0.0.1:7878/readyz
    ```
 
-4. Finish first-run setup through the public address. Reference a `PYN_SETUP_TOKEN` Secret with `setupToken.existingSecret` when more than one copy runs, so every copy knows the same token ([several copies](several-copies.md#several-server-copies)); with one copy, the token is in its log.
+4. Finish first-run setup through the public address. The chart runs two server copies by default and each would generate its own token, so before installing create a Secret that all of them read and name it in the values (or [bootstrap from a Secret](#bootstrap-from-a-secret)):
+
+   ```bash
+   kubectl -n pyn create secret generic pyn-setup --from-literal=setup-token="$(openssl rand -hex 16)"
+   kubectl -n pyn get secret pyn-setup -o jsonpath='{.data.setup-token}' | base64 -d   # the token to enter at setup
+   ```
+
+   ```yaml
+   setupToken:
+     existingSecret: pyn-setup
+   ```
+
+   With one copy no Secret is needed: the token is in its log.
+
+`sslmode=require` in the URL above encrypts without checking the database's certificate; use `sslmode=verify-full` for a database outside a network you control ([below](#external-postgresql-and-the-bucket)).
 
 A server that cannot reach PostgreSQL or the bucket does not become ready, and the start-up probe gives it five minutes by default (`server.probes.startup`). The reason is in `kubectl logs`; the bucket is checked with a marker object at start ([several copies on a bucket](several-copies.md#several-copies-on-a-bucket)).
 
@@ -84,11 +98,9 @@ A server that cannot reach PostgreSQL or the bucket does not become ready, and t
 
 Size PostgreSQL's connection limit for every copy of every slot together, and add the lifecycle rule that aborts incomplete multipart uploads ([several copies on a bucket](several-copies.md#several-copies-on-a-bucket)).
 
-The image sets `PYN_DATA_DIR=/data`, which the server refuses together with a bucket. Until that is fixed the chart starts the server through `env -u PYN_DATA_DIR pyn-server`, as the Compose files do; `server.unsetDataDir: false` drops it.
+The image sets `PYN_DATA_DIR=/data`, which the server refuses together with a bucket. The chart therefore starts the server through `env -u PYN_DATA_DIR pyn-server` when it uses a bucket; `server.unsetDataDir: false` drops that.
 
 Other settings go in `server.env` as plain values (any `PYN_*` from [configuration](../configuration.md)) or `server.extraEnv` for entries that read a Secret. Email is `smtp.*` with the user and password by Secret reference ([email](compose.md#email)).
-
-The chart has a place for a declarative bootstrap file (first administrator, setup choices and service credentials mounted from a Secret), disabled and commented in `values.yaml`: the server has no setting for it yet, so it renders nothing.
 
 ## Bootstrap from a Secret
 
@@ -146,12 +158,10 @@ The ingress sends everything to the web app, which proxies the API, so browsers 
 
 ## The web app's server connection
 
-By default the web pods reach the server `Service` over plain HTTP ([plaintext connections](../security.md#between-the-parts-of-an-install)). With an `https://` `web.apiUrl`, web app releases after v0.4.2 check the server's certificate and require TLS 1.3; v0.4.2 and earlier, including the chart's default `web.image.tag` at present, do not check it. For a private authority, mount its certificate and name the file:
+By default the web pods reach the server `Service` over plain HTTP ([plaintext connections](../security.md#between-the-parts-of-an-install)). With an `https://` `web.apiUrl`, web app releases from v0.4.3 (the chart's default `web.image.tag`) check the server's certificate and require TLS 1.3; v0.4.2 and earlier do not check it. For a private authority, mount its certificate and name the file:
 
 ```yaml
 web:
-  image:
-    tag: v<release after 0.4.2>
   apiUrl: https://pyn.internal.example
   env:
     PYN_API_CA_FILE: /etc/pyn/ca/ca.crt
@@ -368,6 +378,8 @@ To turn it off, with no release in progress:
 helm uninstall pyn -n pyn          # in slots: the router, then pyn-blue and pyn-green
 kubectl delete namespace pyn       # the Secrets, if they are not used elsewhere
 ```
+
+Deleting the namespace deletes `pyn-secret-key` with it. If you keep the database or a backup of it, save the key first: without it the stored webhook secrets and two-factor seeds cannot be read ([lost secret key](recovery.md#lost-secret-key)).
 
 Nothing the chart does touches PostgreSQL or the bucket: dropping the database and emptying the bucket are yours to do, and are the end of the data.
 

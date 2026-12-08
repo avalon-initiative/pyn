@@ -110,7 +110,9 @@ new database `pyn_restore` and the archive into `/data/.pyn-restore`, and only w
 starts the server. The previous database and objects are removed once the new server is healthy; a failure at any step,
 including an unhealthy start, puts them back and starts the server again if it was running. Until then the host needs
 room for two copies of both. It refuses to run while something else is connected to the database. On a new host, first create `.env` with the original `PYN_SECRET_KEY` and a new
-`POSTGRES_PASSWORD`, run `docker compose up --detach --wait db`, then run the script. Afterwards run `pyn verify` against
+`POSTGRES_PASSWORD` (and the image tag lines the Compose file needs), run `docker compose up --detach --wait db`, then run
+the script. It starts the database and the server only, so on a new host finish with `docker compose up --detach --wait`
+to start the web app and anything else. Afterwards run `pyn verify` against
 a repository to check history integrity ([integrity](../concepts/integrity.md)).
 
 The scripts target the Compose deployment; for another setup the same two parts apply: `pg_dump --format custom` of the
@@ -125,9 +127,11 @@ A restored server is the server as it was when the dump was taken, and it acts o
   events: [`PYN_WEBHOOK_WORKER`](../configuration.md) defaults to on. Set `PYN_WEBHOOK_WORKER=false` before a restore
   whose server must not deliver.
 - **Revoked access returns.** Tokens, sessions and SSH keys removed after the dump work again, accounts disabled or
-  deleted since are active, and so are earlier passwords, roles and memberships. Nothing ends them at restore time
-  ([issue 1552](https://github.com/avalon-initiative/pyn/issues/1552) covers ending every session and token at once).
-  Before opening the restored server to users, repeat every revocation, disable and deletion made since the dump.
+  deleted since are active, and so are earlier passwords, roles and memberships. Restoring ends none of them. Before
+  opening the restored server to users, [end every session and token](recovery.md#after-a-suspected-compromise)
+  (`docker compose run --rm server revoke-all-sessions --include-tokens`, or `pyn-server revoke-all-sessions
+  --include-tokens` with the restored `PYN_DATABASE_URL`), which does not touch passwords or SSH keys, and repeat every
+  password change, key removal, role change, disable and deletion made since the dump.
 
 ### Restore drills
 
@@ -179,12 +183,15 @@ there at the same size is skipped without being read, since its key is the hash 
 `RETENTION_DAYS` (default 14) are removed; the object copy then loses what was
 [deleted](#deleted-content-and-retention) before the oldest dump still there. With `--to-bucket` the dumps
 still land in the backup directory: copy them off the host. The scripts need `pyn-server` from the server's release
-(`SERVER_BIN`, which may be a command such as `docker run --rm --env-file ... <image>` with the backup directory mounted;
-the release image sets `PYN_DATA_DIR=/data`, so a deployment keeping content in a directory rather than a bucket must
-mount that directory there or pass its own value) and
+(`SERVER_BIN`, which may be a command that runs the release image with the backup directory mounted) and
 the PostgreSQL client tools of the server's major version or newer (`PG_DUMP`, `PG_RESTORE`, `PSQL`). `pg_dump` and `psql`
 receive `PYN_DATABASE_URL` on their command line; on a host other users can inspect, keep the password in a `~/.pgpass`
 file instead of the URL.
+
+The release image sets `PYN_DATA_DIR=/data`, which is refused beside a bucket, so a containerised `SERVER_BIN` for a
+bucket deployment must unset it, for example
+`SERVER_BIN="docker run --rm --env-file /etc/pyn/backup.env -v /srv/pyn-backups:/srv/pyn-backups --entrypoint env <image> -u PYN_DATA_DIR pyn-server"`.
+The container writes as uid 10001, so that user needs write access to a directory copy.
 
 A containerised `SERVER_BIN` also connects to the database: `prune-backup-objects` at the end of each backup,
 `check-objects` and `prune-deleted-objects` during a restore. Give the container `PYN_DATABASE_URL`, any
@@ -401,7 +408,8 @@ the next run then refuses and nothing is lost.
 - **Bucket deployment**, schema `pyn_before_restore` present: it holds the previous data. To go back, run
   `DROP SCHEMA public CASCADE; ALTER SCHEMA pyn_before_restore RENAME TO public;` and start the server, or run the
   restore again afterwards.
-- **Compose**, database `pyn_previous` or `/data/.pyn-previous` present: stop the server. If `pyn_previous` exists, it is
+- **Compose**, database `pyn_previous` or `/data/.pyn-previous` present: stop the server (`docker compose run --rm
+  --no-deps --entrypoint sh server` then gives a shell on `/data`). If `pyn_previous` exists, it is
   the previous database: connected to the `postgres` database, rename `pyn` to `pyn_restore` and `pyn_previous` to `pyn`,
   then drop `pyn_restore`. If `/data/.pyn-previous` exists, it holds the previous objects: when `/data/.pyn-moved` also
   exists, delete everything else in `/data` except `.pyn-previous` and `.pyn-restore`; then move the contents of

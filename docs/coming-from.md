@@ -22,7 +22,7 @@ not need to be installed), and the commands that only a server provides say so.
 | Goal | How |
 | --- | --- |
 | Keep a git repository and still use pyn's commands | `pyn convert` in the work tree adopts it as a git home. Nothing git sees changes except what a command does. |
-| Add enforced locks to an existing git repository | `pyn convert --home pyn --server <url> --repo owner/name` moves the repository, with its history, to a pyn server. It asks which branch is the [default](concepts/git/git-home.md#the-default-branch-of-a-moved-repository) (`--default-branch` without a terminal). `--exclusive <glob>` (repeatable) makes those paths exclusive in the starter policy. |
+| Add enforced locks to an existing git repository | `pyn --server <url> convert --home pyn --repo owner/name` moves the repository, with its history, to a pyn server. It asks which branch is the [default](concepts/git/git-home.md#the-default-branch-of-a-moved-repository) (`--default-branch` without a terminal). `--exclusive <glob>` (repeatable) makes those paths exclusive in the starter policy. |
 | Use git LFS locks against pyn | A pyn server speaks the Git LFS Batch and Locks APIs, so stock `git lfs lock` and `git lfs push` work against it. See [Git LFS API](concepts/lfs.md). |
 | Leave | `pyn convert --home git` turns a server workspace into a git home and keeps the history; the command lists what is lost first. |
 
@@ -42,7 +42,7 @@ pyn uses a distributed workflow for everything not locked, and merges text like 
 | `p4 edit <file>` (exclusive checkout) | `pyn lock <path>` |
 | `p4 edit` on a file that merges | nothing: a `shared` path is just edited |
 | `p4 add`, `p4 delete` | `pyn add <path>` (a deleted tracked file is staged the same way) |
-| `p4 revert` | `pyn restore <path>`; `pyn unlock <path>` gives up the lock |
+| `p4 revert` | `pyn checkout -- <path>`; `pyn unlock <path>` gives up the lock |
 | `p4 submit` | `pyn commit`, then `pyn push` (publishing releases locks) |
 | `p4 opened`, `p4 fstat` | `pyn status` |
 | `p4 locks` | `pyn locks` (`--mine`, `--watch`, `--json`) |
@@ -69,6 +69,7 @@ repository, or going through git if the old repository can be exported to it.
 
 ## What is not the same
 
-- No built-in editor plug-ins yet; see [engines](engines.md) for the state of each.
-- Pull requests, reviews and CI are not built in yet.
-- Releases are alpha: interfaces and the `--json` shapes may still change.
+- No editor plug-in has been released yet; see [engines](engines.md#state-of-editor-support).
+- Pull requests and reviews are [built in](guides/review-and-merge-a-pull-request.md); CI is not, so builds run elsewhere with
+  [their own token](guides/token-for-ci.md).
+- pyn is alpha: interfaces may still change. The [`--json` documents](cli-json.md#versioning) carry a version number.

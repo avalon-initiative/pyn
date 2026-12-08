@@ -16,7 +16,7 @@ An organization was created, by a user or on behalf of one by an administrator o
 
 ```json
 {
-  "id": "evt_01J9ZX3K5V8Q2M7R4T6N0B1C2D",
+  "id": "0f8e6c1a-4b2d-4e7a-9c35-1d6f8a2b7e40",
   "type": "organization.created",
   "created_at": "2026-03-04T05:06:07Z",
   "server": "https://pyn.example.com",
@@ -39,7 +39,7 @@ An empty organization was deleted.
 
 ```json
 {
-  "id": "evt_01J9ZX3K5V8Q2M7R4T6N0B1C2D",
+  "id": "0f8e6c1a-4b2d-4e7a-9c35-1d6f8a2b7e40",
   "type": "organization.deleted",
   "created_at": "2026-03-04T05:06:07Z",
   "server": "https://pyn.example.com",
@@ -60,7 +60,7 @@ A repository was created.
 
 ```json
 {
-  "id": "evt_01J9ZX3K5V8Q2M7R4T6N0B1C2D",
+  "id": "0f8e6c1a-4b2d-4e7a-9c35-1d6f8a2b7e40",
   "type": "repository.created",
   "created_at": "2026-03-04T05:06:07Z",
   "server": "https://pyn.example.com",
@@ -78,13 +78,14 @@ A repository was created.
 
 ## `repository.renamed`
 
-A repository's name changed (the owner never does). Raised only for a name change, not for other setting changes.
+A repository's name changed (it never moves to another owner). Raised only for a name change, not for other setting changes;
+an [account rename](../access/accounts.md#changing-your-username) raises `account.renamed` and no event per repository.
 
 `data`: `repo_id` (unchanged), `owner`, `owner_id`, the new `name`, `previous_name`, `actor`.
 
 ```json
 {
-  "id": "evt_01J9ZX3K5V8Q2M7R4T6N0B1C2D",
+  "id": "0f8e6c1a-4b2d-4e7a-9c35-1d6f8a2b7e40",
   "type": "repository.renamed",
   "created_at": "2026-03-04T05:06:07Z",
   "server": "https://pyn.example.com",
@@ -108,7 +109,7 @@ A repository was deleted.
 
 ```json
 {
-  "id": "evt_01J9ZX3K5V8Q2M7R4T6N0B1C2D",
+  "id": "0f8e6c1a-4b2d-4e7a-9c35-1d6f8a2b7e40",
   "type": "repository.deleted",
   "created_at": "2026-03-04T05:06:07Z",
   "server": "https://pyn.example.com",
@@ -131,7 +132,7 @@ The owner, an administrator or a `manage_limits` service credential set or remov
 
 ```json
 {
-  "id": "evt_01J9ZX3K5V8Q2M7R4T6N0B1C2D",
+  "id": "0f8e6c1a-4b2d-4e7a-9c35-1d6f8a2b7e40",
   "type": "repository.storage_cap_changed",
   "created_at": "2026-03-04T05:06:07Z",
   "server": "https://pyn.example.com",

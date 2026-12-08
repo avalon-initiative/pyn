@@ -127,7 +127,7 @@ struct Cli {
     /// `--repo` as typed on the command line, not taken from `PYN_REPO`.
     #[arg(skip)]
     repo_typed: Option<String>,
-    /// Machine-readable output for whoami, version --check, status, branch, log, locks, lock, unlock, files, ls, summary, activity and admin access-session; see docs/cli-json.md.
+    /// Machine-readable output for whoami, version --check, status, branch, log, locks, lock, unlock, files, ls, summary, activity, audit --collisions and admin access-session; see docs/cli-json.md.
     #[arg(long, global = true)]
     json: bool,
     #[command(subcommand)]
@@ -195,8 +195,11 @@ enum Accounts {
         password_stdin: bool,
     },
     /// Download a repository into a new folder: from a pyn server, or from a git URL into a git repository.
+    ///
+    /// `--revision`, `--local-store` and `--no-local-store` are for a pyn server; the other options are for a git
+    /// source.
     Clone {
-        /// `<server>/owner/name` or `owner/name` for a pyn server; an `https://`, `ssh://` or `user@host:path` URL for git.
+        /// `<server>/owner/name` or `owner/name` for a pyn server; for git, an `https://`, `ssh://` or `file://` URL, `user@host:path`, or the path of a repository on this machine (`./name`, `/srv/name`).
         source: String,
         /// Where to put it; defaults to a folder named after the repository.
         dir: Option<std::path::PathBuf>,
@@ -229,12 +232,22 @@ enum Accounts {
 #[derive(Subcommand)]
 enum Branching {
     /// List, create, rename or delete branches.
+    ///
+    /// On a pyn server, `-t` and `--no-track` are refused.
     Branch(branch::BranchArgs),
     /// Switch the workspace to another branch.
+    ///
+    /// On a pyn server, `-C`, `--orphan`, `-q`, `-t`, `--no-track` and `--recurse-submodules` are refused.
     Switch(branch::SwitchArgs),
     /// Switch branches, or restore files from the workspace's revisions or from another commit (`pyn lock` takes a lock).
+    ///
+    /// On a pyn server, `-B`, `-q`, `-p`, `-t`, `--no-track` and `--recurse-submodules` are refused.
     Checkout(branch::CheckoutArgs),
     /// Merge a branch into the current branch.
+    ///
+    /// On a pyn server, `-m`, `--no-ff`, `--ff-only`, `--no-commit`, `--preview`, `--abort` and `--continue` apply;
+    /// the strategy, squash, signing, editor, diffstat and progress options, `--quit` and most others are refused
+    /// there.
     Merge(merging::MergeArgs),
     /// Propose, discuss and merge changes between branches as pull requests.
     #[command(subcommand)]
@@ -265,7 +278,10 @@ enum Branching {
 
 #[derive(Subcommand)]
 enum Syncing {
-    /// Reapply the current branch's commits on top of another base (a git repository only).
+    /// Reapply the current branch's commits on top of another base.
+    ///
+    /// On a pyn server only unpublished local commits are rewritten, so published history never changes. A workspace
+    /// cloned with `--no-local-store` has none to rebase.
     Rebase(git_home::RebaseArgs),
     /// Convert a workspace made before local commits to one that keeps them (a pyn server only).
     Migrate,
@@ -277,20 +293,31 @@ enum Syncing {
     /// (default), or discarding them (--hard, asks for confirmation).
     Reset(local_reset::ResetArgs),
     /// List and edit remotes; a pyn server has one, `origin`, set by `pyn config`.
+    ///
+    /// On a pyn server, listing (also with `-v`) and `get-url` work; the other subcommands are refused there.
     Remote(git_home::RemoteArgs),
     /// Download objects and refs from a git remote, or the server's new commits into the local store.
+    ///
+    /// On a pyn server it takes no arguments or options.
     Fetch(git_home::FetchArgs),
     /// Fetch, then merge the result into the current branch.
+    ///
+    /// On a pyn server it takes no repository or refspec, and of the options only `--rebase`, `--no-rebase`,
+    /// `--abort`, `--continue` and `--skip`. A workspace cloned with `--no-local-store` only updates its files.
     Pull(git_home::PullArgs),
     /// Upload commits and refs to a git remote, or publish local commits to the pyn server.
+    ///
+    /// On a pyn server the only remote is `origin`, a push is never forced, and the only options are `-u` and `-d`
+    /// (`:<branch>` deletes too). A workspace cloned with `--no-local-store` has nothing to push, as `pyn commit`
+    /// already publishes.
     Push(git_home::PushArgs),
 }
 
 #[derive(Subcommand)]
 enum Workspaces {
-    /// List the references in a remote git repository (ssh or smart HTTP; works anywhere).
+    /// List the references in a remote git repository (ssh, smart HTTP or a local path; works anywhere).
     LsRemote(ls_remote::LsRemoteArgs),
-    /// Create, verify and unpack git bundle files (works anywhere; creating needs a git repository).
+    /// Create, verify and unpack git bundle files (`list-heads` works anywhere; the rest need a git repository).
     Bundle(git_home::BundleArgs),
     /// Show what differs between this workspace and the server.
     Status(short_status::StatusArgs),
@@ -301,6 +328,8 @@ enum Workspaces {
     /// Adopt an existing git repository (hide `.pyn/` from git), or move it between homes keeping its history: `--home git` from a pyn server workspace, `--home pyn` from a git repository.
     Convert(git_home::ConvertArgs),
     /// Fetch new and newer files; files with local changes are left alone.
+    ///
+    /// For a pyn server workspace; in a git repository use `pyn pull`.
     Update {
         /// Only these paths; everything if omitted.
         paths: Vec<String>,
@@ -313,6 +342,12 @@ enum Workspaces {
 #[derive(Subcommand)]
 enum Inspection {
     /// Show changes between the workspace and a commit, between two commits, or since the last update.
+    ///
+    /// On a pyn server these need a git repository: `--raw`, `-z`, `--abbrev`, `--no-abbrev`, the whitespace options
+    /// other than `-w`, `-W`, `--inter-hunk-context`, the prefix options, `--full-index`, `-a`, the algorithm and
+    /// indent heuristic options, external diff and textconv, `-R`, `--diff-filter`, `--find-copies-harder`, color and
+    /// word diff, `--stat-width` and the other diffstat sizes, `--compact-summary`, `--dirstat` and
+    /// `--ignore-submodules`.
     Diff {
         /// Up to two commits (`HEAD`, `HEAD~2`, `HEAD^`, a commit hash, or `a1b2c3d4..HEAD`), then paths.
         args: Vec<String>,
@@ -432,10 +467,16 @@ enum Plumbing {
 #[derive(Subcommand)]
 enum Identity {
     /// Read and write settings, per workspace or for your user; on a git repository also git's `config` flag forms.
+    ///
+    /// `init`, `list`, `get` and `set` work on pyn's own settings. Without a subcommand, `pyn config` behaves as `git
+    /// config`: it reads and writes git configuration files, whose keys are written `section.name`. A pyn server
+    /// workspace has no repository git file, so writing that way there needs `--global`, `--system` or `--file`.
     Config(ConfigArgs),
     /// Show who you are signed in as and, in a repository, what you may do there.
     Whoami,
     /// Show the pyn version; with --check, ask the server you are signed in to whether a newer release exists.
+    ///
+    /// `--json` goes with `--check` only.
     Version {
         /// Ask the server (administrators only; the server must have its update check on).
         #[arg(long)]
@@ -447,7 +488,7 @@ enum Identity {
     /// Link SSH public keys to your account.
     #[command(subcommand)]
     Key(KeyCommand),
-    /// Create, list and revoke invitations.
+    /// Create, list and revoke invitation codes for a personal repository (needs manage_users).
     #[command(subcommand)]
     Invite(InviteCommand),
     /// Add accounts to the current repository (needs manage_users).
@@ -459,6 +500,9 @@ enum Identity {
 enum Locking {
     /// List live locks in the repository, with --mine yours in every repository, or with --all those across an owner's
     /// repositories (--repo then takes a repository name to narrow to).
+    ///
+    /// In a git repository this lists the Git LFS locks of the remote, with `--mine` only yours there; `--watch` needs a
+    /// pyn server.
     Locks {
         #[arg(long)]
         mine: bool,
@@ -482,13 +526,16 @@ enum Locking {
     /// List a folder of the repository (the root by default) with each entry's mode, last change and lock.
     Ls {
         path: Option<String>,
-        /// List it at a branch, tag or commit id (tried in that order) instead of the workspace's branch.
+        /// List it at a branch, tag or commit id (tried in that order) instead of the workspace's branch (a pyn server only).
         #[arg(long = "ref", value_name = "REF")]
         at: Option<String>,
     },
     /// Show the repository summary: counts, locks and recent activity.
     Summary,
     /// Take the lock on exclusive files, each on its own; with --renew, extend the leases of locks you already hold.
+    ///
+    /// In a git repository this takes a Git LFS lock on the remote's LFS server; `--base` and `--renew` need a pyn
+    /// server.
     Lock {
         /// The files to lock; with --renew, the locks to renew (by default every lock you hold in the repository).
         #[arg(required_unless_present = "renew", value_name = "PATH")]
@@ -615,6 +662,10 @@ enum Editing {
 enum History {
     /// Make an older revision the new head (needs the lock and the restore permission, asks for confirmation), or
     /// with --staged take paths out of the staged changes.
+    ///
+    /// On a pyn server only an exclusive file can be restored to an older revision; for a shared file,
+    /// `pyn checkout <commit> -- <path>` brings the old content back to commit again. In a git repository this follows
+    /// `git restore`.
     Restore {
         /// A path and its older revision (or use --source), or with --staged the paths to unstage.
         #[arg(required_unless_present_any = ["patch", "pathspec_from_file"])]
@@ -681,16 +732,21 @@ enum History {
         before: Option<i64>,
         #[arg(long, default_value_t = 50)]
         limit: usize,
-        /// Instead of the log, list the branch's paths that differ only by case or Unicode form (needs only read access).
+        /// Instead of the log, list the branch's paths that differ only by case or Unicode form (needs only read access; takes `--json`).
         #[arg(long, conflicts_with_all = ["path", "actor", "action", "before", "limit"])]
         collisions: bool,
     },
     /// Show a path's revisions, or without a path the repository's, newest first: each row's commit, and `rN` for an
     /// exclusive path.
+    ///
+    /// On a pyn server `--author` and `--grep` take one plain string each, and these need a git repository:
+    /// `--committer`, `--invert-grep`, `--all-match`, `-E`, `-F`, `--basic-regexp`, `-P`, `--merges`, `--no-merges`,
+    /// `--skip`, `--reverse`, `--all`, `--first-parent`, `--graph`, `--follow`, `-S`, `-G`, `--show-signature`,
+    /// `--decorate`, `--abbrev`, the merge diff options and more than one path.
     #[command(visible_alias = "history")]
     Log {
         path: Option<String>,
-        /// Only paths matching this glob; without a slash it matches at any depth (`*.ts`, `Source/**`).
+        /// Only paths matching this glob; without a slash it matches at any depth (`*.ts`, `Source/**`). A pyn server only.
         #[arg(long, conflicts_with = "path")]
         filter: Option<String>,
         /// Show at most this many revisions (50 for the repository view, all for a path).
@@ -699,7 +755,7 @@ enum History {
         /// List commits instead of revisions.
         #[arg(long, conflicts_with_all = ["path", "filter"])]
         commits: bool,
-        /// Read the history a branch, tag or commit id (tried in that order) contains instead of the workspace's branch.
+        /// Read the history a branch, tag or commit id (tried in that order) contains instead of the workspace's branch (a pyn server only).
         #[arg(long = "ref", value_name = "REF")]
         at: Option<String>,
         #[command(flatten)]
@@ -896,9 +952,9 @@ impl DiffFormat {
 
 #[derive(Subcommand)]
 enum RepoCommand {
-    /// Create a repository in your namespace or an organization you own; you become its admin.
+    /// Create a repository in your namespace, or in an organization that lets you; you become its admin.
     Create {
-        /// `name`, or `owner/name` where owner is you or an organization you own.
+        /// `name`, or `owner/name` where owner is you or an organization you may create repositories in.
         name: String,
         /// `public` or `private`; private by default.
         #[arg(long)]
@@ -1203,9 +1259,13 @@ enum TeamCommand {
     /// List an organization's teams.
     List { org: String },
     /// Show a team with its members and the repositories it holds roles in.
-    Show { team: String },
+    Show {
+        /// `org/team`.
+        team: String,
+    },
     /// Delete a team, its memberships and its roles on repositories (owners only).
     Delete {
+        /// `org/team`.
         team: String,
         /// Skip the typed confirmation.
         #[arg(long)]
@@ -1216,6 +1276,7 @@ enum TeamCommand {
     Member(TeamMemberCommand),
     /// Give a team a role on one of the organization's repositories.
     Grant {
+        /// `org/team`.
         team: String,
         /// `owner/name` of a repository the organization owns.
         repo: String,
@@ -1224,7 +1285,11 @@ enum TeamCommand {
         role: String,
     },
     /// Take a team's role on a repository away.
-    Revoke { team: String, repo: String },
+    Revoke {
+        /// `org/team`.
+        team: String,
+        repo: String,
+    },
     /// List the teams that hold a role in a repository.
     Access {
         /// `owner/name`; the current repository if omitted.
@@ -1235,9 +1300,17 @@ enum TeamCommand {
 #[derive(Subcommand)]
 enum TeamMemberCommand {
     /// Add an organization member to a team (owners only).
-    Add { team: String, user: String },
+    Add {
+        /// `org/team`.
+        team: String,
+        user: String,
+    },
     /// Remove a user from a team (owners only).
-    Remove { team: String, user: String },
+    Remove {
+        /// `org/team`.
+        team: String,
+        user: String,
+    },
 }
 
 #[derive(clap::Args)]
@@ -1299,7 +1372,7 @@ enum TokenCommand {
     /// Create a token. It is shown once, and cannot be changed afterwards.
     Create {
         name: String,
-        /// Comma-separated resource:level grants, for example contents:write,locks:admin, org_members:read or account_ssh_keys:write. Repository resources: metadata, contents, locks, policy, members, administration, audit. Organization: org_members, org_teams, org_administration, org_audit. Account: account_profile, account_ssh_keys, account_locks. Levels: read, write, and admin for locks.
+        /// Comma-separated resource:level grants, for example contents:write,locks:admin, org_members:read or account_ssh_keys:write. Repository resources: metadata, contents, locks, policy, members, administration, audit. Organization: org_members, org_teams, org_administration, org_audit. Account: account_profile, account_ssh_keys, account_locks. Levels: read and write, and admin for locks; metadata, audit, org_audit and account_locks take read only, policy and account_profile write only.
         #[arg(long, value_delimiter = ',', required = true)]
         permissions: Vec<String>,
         /// The resource owner: your account (the default) or an organization you belong to; taken from --repos when those are given.
@@ -1340,7 +1413,7 @@ enum KeyCommand {
         #[arg(long)]
         title: Option<String>,
     },
-    /// List your keys, or another user's with --for (needs manage_users in a repository they belong to).
+    /// List your keys, or another user's with --for (server administrators only).
     List {
         #[arg(long = "for")]
         for_user: Option<String>,
@@ -1360,7 +1433,7 @@ enum InviteCommand {
         /// `reader`, `writer`, `maintainer` or `admin`.
         #[arg(long, default_value = "reader")]
         role: String,
-        /// How long the invitation can be used.
+        /// How long the invitation can be used, in hours: 1 to 8760.
         #[arg(long, default_value_t = 48)]
         hours: i64,
     },
@@ -1401,6 +1474,8 @@ enum RoleCommand {
     Set {
         /// `reader`, `writer`, `maintainer` or `admin`.
         role: String,
+        /// Comma-separated permissions: `read`, `lock`, `checkin`, `restore`, `force_unlock`, `edit_policy`,
+        /// `manage_users`, `manage_roles`, `view_audit`.
         #[arg(long, value_delimiter = ',', required = true)]
         permissions: Vec<String>,
     },

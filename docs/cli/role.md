@@ -45,4 +45,4 @@ pyn role set [OPTIONS] --permissions <PERMISSIONS> <ROLE>
 
 ### Options
 
-- `--permissions <PERMISSIONS>`
+- `--permissions <PERMISSIONS>`: Comma-separated permissions: `read`, `lock`, `checkin`, `restore`, `force_unlock`, `edit_policy`, `manage_users`, `manage_roles`, `view_audit`.

@@ -60,6 +60,8 @@ sessions, a session idle for 14 days ends, and people can list and end their own
 their sign-in tokens. Details:
 [tokens and credentials](concepts/access/tokens.md), [web sessions](concepts/access/sign-in.md#web-sessions),
 [first-run setup](concepts/access/joining.md#first-run-setup).
+After a suspected compromise an administrator, or the host, can
+[end every session and token at once](deployment/recovery.md#after-a-suspected-compromise).
 
 The `pyn` command keeps its sign-in in `credentials.toml` in its configuration folder (`~/.config/pyn` by default, `%APPDATA%\pyn` on Windows), in a
 folder only the user can open (`0700`) and a file only the user can read (`0600`).
@@ -74,7 +76,8 @@ other than loopback unless that is acknowledged with a second setting, and says 
   stored hash that cannot be read refuses the password and is logged as corrupt.
 - **Throttling**: wrong passwords are counted before the check, per user name and client address (five in 15
   minutes, whether or not the name exists) and per client address (30 in 15 minutes). A name guessed at from many
-  addresses is only slowed, so nobody can lock another person out. An unknown name costs the same work as a known one, and the error never
+  addresses is slowed, and after 20 failures in 15 minutes password sign-in on it is refused to
+  [unfamiliar devices](concepts/access/sign-in.md#known-devices); devices that signed in before are not affected. An unknown name costs the same work as a known one, and the error never
   says which part was wrong ([web sessions](concepts/access/sign-in.md#web-sessions)).
 - **Two-factor authentication**: time-based codes, single-use recovery codes, and passkeys or security keys (WebAuthn,
   verified by the in-house `pyn-webauthn` crate). Organizations can require it of their members
@@ -190,7 +193,8 @@ recorded.
 
 Every file revision and every audit event is hashed with a frozen SHA-256 encoding and chained to the one before it, so
 changing anything in the past changes every later hash. `pyn verify` asks the server to check the chains of a repository
-and reports the first break ([tamper-evident history](concepts/integrity.md)).
+and reports every break; the API also verifies organization, server and own-account logs
+([tamper-evident history](concepts/integrity.md)).
 
 ## Related
 

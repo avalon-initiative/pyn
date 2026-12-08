@@ -10,8 +10,9 @@ Part of [Deployment](../deployment.md). The way back when an administrator, the 
 
 ## Recovery
 
-Recovery needs control of the host, the same trust level as the one-time setup token. No HTTP route does any of it, so
-there is no remote back door; whoever can run commands on the server host (or in its container) can recover it.
+Recovery needs control of the host, the same trust level as the one-time setup token. No HTTP route recovers an
+administrator or the secret key, so there is no remote back door; whoever can run commands on the server host (or in its
+container) can recover it.
 
 ### Lost administrator
 
@@ -75,11 +76,11 @@ one in `PYN_NEW_SECRET_KEY`:
 ```bash
 docker compose stop server
 new=$(openssl rand -hex 32)
-docker compose run --rm -e PYN_NEW_SECRET_KEY="$new" server rotate-secret-key
+docker compose run --rm -e PYN_NEW_SECRET_KEY="$new" server rotate-secret-key &&
 sed -i "s/^PYN_SECRET_KEY=.*/PYN_SECRET_KEY=$new/" .env && docker compose up --detach --wait
 ```
 
-Store the new key in your secret store as well. The command
+`.env` is changed only when the rotation succeeds. Store the new key in your secret store as well. The command
 re-encrypts every stored webhook secret and two-factor seed, retired ones and plaintext ones included, in one database
 transaction: either all are rewritten or, if any seed or active webhook secret cannot be decrypted with the current key,
 none, and it says so; a wrong current key therefore changes nothing. A retired webhook secret that cannot be decrypted (one
@@ -137,11 +138,12 @@ restore.
 The password is in the host's `.env` (`POSTGRES_PASSWORD`, and inside `PYN_DATABASE_URL` for a native install) and in the
 running container's environment: `docker compose exec server printenv PYN_DATABASE_URL`. If you only need to set a new one,
 `docker compose exec db psql --username pyn -c "ALTER USER pyn PASSWORD '...'"` (the Compose database trusts local
-connections inside its container) and update `.env`, then restart the server.
+connections inside its container) and update `.env`, then run `docker compose up --detach --wait` (`docker compose
+restart` does not read `.env` again).
 
 ### Lost `.env`
 
-Rebuildable: `PYN_PUBLIC_URL`, `PYN_IMAGE` and every tuning setting (see [configuration](../configuration.md)), and the database
+Rebuildable: `PYN_PUBLIC_URL`, the image tags (`PYN_SERVER_VERSION` and `PYN_WEB_VERSION`, or `PYN_IMAGE`) and every tuning setting (see [configuration](../configuration.md)), and the database
 password, which can be reset as above while the database volume survives. Not rebuildable: `PYN_SECRET_KEY`. Recover it from
 your secret store; if it is gone, follow [Lost secret key](#lost-secret-key). Accounts and history live in the database and
 the object store, so a lost `.env` alone loses neither.

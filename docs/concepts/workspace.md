@@ -19,6 +19,8 @@ anything related to pyn.
     config.toml     workspace settings: server, repository, identity
     repo.toml       the repo_tool marker: whether this checkout acts as git or pyn (optional)
     state/          which revision each local file is at, and which branch the workspace is on
+    store/          local commits and history (see "The local store")
+    staged/         the content of staged files
     cache/          downloaded content
 ```
 
@@ -83,7 +85,7 @@ a folder named after the repository, downloads every file at its head revision (
 you are inside the workspace and take paths relative to your current directory.
 
 - **Read-only exclusive files.** Exclusive files are read-only until you hold the lock. `pyn lock` makes the file
-  writable; `pyn commit`, `pyn unlock` and a `pyn push` that releases the lock make it read-only again. Shared files are
+  writable; `pyn unlock`, and publishing (`pyn push`, or a `pyn commit` that goes straight to the server), make it read-only again. Shared files are
   always writable. A repository can turn
   this default off (`meta.exclusive_read_only = false` in [`pyn.toml`](pyn-toml.md#read-only-default)) and an organization
   can turn it off for its repositories ([organization settings](repositories.md#organization-settings)); the repository's
@@ -152,21 +154,21 @@ you are inside the workspace and take paths relative to your current directory.
 ## Staging
 
 Shared files follow git (decision #245, issue #253): `pyn add <path>...` stages a file, a folder or `.`, and `pyn commit -m
-<message>` records everything staged as **one** commit, which can span many files and goes to the server as one changeset
-(all paths succeed or none do). `-u` and `--update` stage only files already tracked, `-A` and `--all` also take new ones (with
+<message>` records everything staged as **one** commit, which can span many files and reaches the server whole (at
+`pyn push`, or at once as one changeset without the [local store](#the-local-store); all paths succeed or none do). `-u` and `--update` stage only files already tracked, `-A` and `--all` also take new ones (with
 no path, from the whole workspace), `-n` and `--dry-run` list what would be staged, `-v` prints each path, and `-f` stages
 files `.pyn/ignore` hides, which are otherwise refused with exit status `1`. `pyn commit -a` (and `-am "message"`) stages every
 changed tracked file first, deletions included; new files are not included. `pyn commit -u` (a pyn extension: git's `commit -u` is `--untracked-files`) stages the untracked files `.pyn/ignore` does not hide, and `-uam "message"` stages new, modified and deleted files and commits; exclusive paths still need your lock. Without `-m` or `-F`, `pyn commit` opens [the editor](#the-editor) on `.pyn/local_only/COMMIT_EDITMSG`, which lists the staged changes in `#` lines; those lines are dropped, and a message that is empty after that (also one given with `-m` or `-F`) aborts the commit. `pyn restore --staged <path>...` takes paths out of the staged set and
 leaves the files alone. `pyn diff --cached` shows what is staged against the last update, and `pyn diff` shows the edits made
 since. A tracked file that was deleted is staged as a removal (`add <path>`, `add -u`, `commit -a`; `-n` prints `remove '<path>'`),
-and `pyn commit` sends it with the rest as a deletion in the changeset; the commit then prints `<path> was deleted at revision N` and the
-workspace stops tracking the path. `pyn diff --cached` shows it as a deleted file. Deleting an exclusive file is published like
-changing one, only with the lock held, and the commit consumes the lock. `pyn update` removes a file the server deleted when the
+and `pyn commit` records it with the rest. Without the local store the commit goes to the server as a deletion in the changeset, prints
+`<path> was deleted at revision N` and the workspace stops tracking the path; with it, the path leaves the workspace's state at `pyn push`. `pyn diff --cached` shows it as a deleted file. Deleting an exclusive file is published like
+changing one, only with the lock held, and publishing consumes the lock. `pyn update` removes a file the server deleted when the
 workspace has no changes to it, and reports it as skipped when it has. See [deleting a path](README.md#deleting-a-path).
 
 Exclusive files are different only where they are published. `pyn add` stages an exclusive path without
 its lock and prints a note naming `pyn lock <path>`; the lock is what publishing needs. Lock, edit, commit stays the
-exclusive flow, and the commit releases the lock. Without the local store a commit goes straight to the server, so there it
+exclusive flow, and publishing releases the lock. Without the local store a commit goes straight to the server, so there it
 (and `commit -a`) still refuses an exclusive path you do not hold, naming `pyn lock <path>`; with the store the commit is
 local and the lock is checked at `pyn push`. The server enforces the lock either way, and `pyn rm` and `pyn mv` still ask for
 it up front.
@@ -281,7 +283,7 @@ absolute, or climbs above the workspace root, is refused. In a git repository li
 
 ## Settings
 
-`pyn config get|set|list` reads and writes settings (`pyn config init` runs the first-run prompt). For now there are seven: `server`, `user` (the development
+`pyn config get|set|list` reads and writes settings (`pyn config init` runs the first-run prompt). There are eight: `server`, `user` (the development
 identity), `repo` (`owner/name`, set by `pyn clone`), `local_store` (`true` or `false`, see [the local store](#the-local-store)), `editor` (see [the editor](#the-editor)), `email` (the author email of [local commits](#local-commits), like git's `user.email`; an address, without a name or `<>`) `allow_plaintext` (`true` lets `pyn` reach a server on another machine over `http://`: [plain HTTP](../configuration.md#plain-http-from-the-cli)) and `upload_part_size` (the most a [packed push](commits.md#packed-transfer) sends in one request: a size such as `32MiB`, the default, `16M` or a byte count, at least `4MiB`, the largest chunk; set it below the request body limit of a proxy or tunnel in front of the server, see [request body limits](../deployment/operations.md#request-body-limits)). `--repo` or `PYN_REPO` beats the workspace's `repo`, so one
 workspace can still reach another repository for a single command. Outside a workspace, repository commands need one of them. `set` writes the workspace's file by default and your user file with `--global`; `get` shows the effective value,
 or one layer with `--local` or `--global`. In a git repository the workspace layer is that repository's `.pyn/local_only/config.toml`. A `PYN_SERVER` or `--server` always wins, and `PYN_DIR` points at a `.pyn`
@@ -311,7 +313,7 @@ controls it:
 
 A server too old for local commits is detected from `GET /v1/capabilities` (`local_commits`); a clone that wants the store
 and `pyn migrate` refuse against it with a message to upgrade the server or opt out. The web app and workspaceless use keep
-the direct routes (`POST .../changeset` and `.../files/{path}`), which the server still serves.
+the direct routes (`POST .../checkin` and `POST .../changesets`), which the server still serves.
 
 ### Migrating a workspace
 
@@ -327,9 +329,9 @@ pyn server uses, so its ids are the server's own ids:
 ```text
 store/
   HEAD                         symbolic ref to refs/heads/<branch>
-  config                       repository format (SHA-256, bare)
+  config                       repository format (SHA-256, bare), and branch.<name>.remote and .merge: the server
+                               branch a local branch follows
   objects/                     loose objects: commits, trees, and the blobs described below
-  config                       branch.<name>.remote and .merge: the server branch a local branch follows
   refs/remotes/origin/<branch> the server's tip of each branch as of the last fetch or update
   refs/heads/<branch>          the local branches, as in git; the one the workspace is on is moved to the server's tip
                                while it has no local commits

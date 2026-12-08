@@ -8,6 +8,8 @@ audience: user
 
 List and edit remotes; a pyn server has one, `origin`, set by `pyn config`.
 
+On a pyn server, listing (also with `-v`) and `get-url` work; the other subcommands are refused there.
+
 See also: [Remotes](../concepts/git/remotes.md).
 
 ## Usage

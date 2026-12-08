@@ -1,12 +1,12 @@
 ---
 title: "pyn ls-remote"
-description: "List the references in a remote git repository (ssh or smart HTTP; works anywhere)."
+description: "List the references in a remote git repository (ssh, smart HTTP or a local path; works anywhere)."
 audience: user
 ---
 
 # pyn ls-remote
 
-List the references in a remote git repository (ssh or smart HTTP; works anywhere).
+List the references in a remote git repository (ssh, smart HTTP or a local path; works anywhere).
 
 See also: [Transports and credentials](../concepts/git/transports.md).
 

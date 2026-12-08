@@ -26,7 +26,7 @@ In the web app: **Admin**, then **Audit log**. The API route is `GET /v1/admin/a
 
 It holds server-wide events, such as:
 
-- first-run setup, the server access mode, server invitations and announcements;
+- first-run setup, the server access mode, the registration mode, server invitations and announcements;
 - accounts added, approved, disabled, enabled, renamed or deleted, and administrator flags granted or revoked;
 - changes to email addresses, two-factor factors, passkeys and linked external identities;
 - organizations created or deleted through server administration (`pyn admin org`);
@@ -35,6 +35,16 @@ It holds server-wide events, such as:
 - access sessions.
 
 It is not a copy of the repository or organization logs.
+
+## Control who can create accounts
+
+```bash
+pyn admin registration            # show what is in force
+pyn admin registration invite     # open, invite or closed
+```
+
+The change needs a full-scope administrator sign-in, and a fresh second-factor check if the account has a second factor. See
+[changing the registration mode](../concepts/access/joining.md#changing-the-registration-mode).
 
 ## Access sessions
 

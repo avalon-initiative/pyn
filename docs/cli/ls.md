@@ -24,4 +24,4 @@ pyn ls [OPTIONS] [PATH]
 
 ## Options
 
-- `--ref <REF>`: List it at a branch, tag or commit id (tried in that order) instead of the workspace's branch.
+- `--ref <REF>`: List it at a branch, tag or commit id (tried in that order) instead of the workspace's branch (a pyn server only).

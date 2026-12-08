@@ -114,7 +114,7 @@ fast-forward or an up-to-date merge. The options of the tree strategies (`ort`, 
 
 `pull.twohead` names the strategy when no `-s` is given (git reads it for `merge` too); several names in it are tried like several `-s`.
 `pull.octopus` does the same when several heads remain to merge.
-Not built: `-X` for `resolve` and `merge.<name>.mergeoptions`.
+Not built: `-X` for `resolve`.
 
 ### Octopus merges
 
@@ -220,7 +220,7 @@ These shape the message and the surroundings of a git home merge; `pull` passes 
 
 `--no-strategy-option` and `--no-into-name` reset what came before, as in git. `--no-message` forgets the `-m` and `-F` text given before it; if there was any, the message is then empty and the merge stops with `Empty commit message.` (`1`) and `MERGE_HEAD` set, and with none it is the default message. `--no-cleanup` goes back to the default cleanup. `--no-strategy` is accepted and changes nothing, because git keeps the strategies named before it. The title of an ancestor spelled `<branch>^`, `<branch>^^`, `<branch>~<n>` is `branch '<branch>' (early part)` (and `branch '<branch>'` when it names the tip), and the `--log` heading follows it. A spec may end in `^{commit}` or `^{}` (`side^{commit}`, `v1^{}`, `side~1^{commit}`); the title is then `commit '<spec>'`. Other peel forms (`^{tree}`, `^{tag}`, `^{/text}`) are refused.
 
-`--rerere-autoupdate` and `--no-rerere-autoupdate` are accepted and change nothing: pyn has no rerere, so there is no resolution to stage. `--overwrite-ignore` (the default) lets a fast-forward overwrite an ignored untracked file in its way, `--no-overwrite-ignore` stops the fast-forward instead (`error: The following untracked working tree files would be overwritten by merge`, `1`); a merge that makes a commit overwrites ignored files either way, as git does. An empty message after cleanup (`-m ''`) is refused as `Empty commit message.`. `merge.verbosity` is read only to refuse a value that is not an integer (`fatal`, `128`, once a tree merge starts, after `ORIG_HEAD` is written); ort prints the same at every level, so no level changes the output. `merge.<name>.driver` is not read. In a conflicted merge, a message given with `-m` or `-F` goes into `MERGE_MSG` as given (not cleaned until the commit) followed by one newline, as git writes it, unless `--log` or `--edit` is in play.
+`--rerere-autoupdate` and `--no-rerere-autoupdate` are accepted and change nothing: pyn has no rerere, so there is no resolution to stage. `--overwrite-ignore` (the default) lets a fast-forward overwrite an ignored untracked file in its way, `--no-overwrite-ignore` stops the fast-forward instead (`error: The following untracked working tree files would be overwritten by merge`, `1`); a merge that makes a commit overwrites ignored files either way, as git does. An empty message after cleanup (`-m ''`) is refused as `Empty commit message.`. `merge.verbosity` is read only to refuse a value that is not an integer (`fatal`, `128`, once a tree merge starts, after `ORIG_HEAD` is written); ort prints the same at every level, so no level changes the output. In a conflicted merge, a message given with `-m` or `-F` goes into `MERGE_MSG` as given (not cleaned until the commit) followed by one newline, as git writes it, unless `--log` or `--edit` is in play.
 
 `branch.<name>.mergeOptions` of the current branch is split like a shell line (quotes group words, a backslash escapes inside them) and put before the command line's options of `merge`, so the command line wins; an unclosed quote is `fatal` (`128`) and an unknown option a usage error (`129`). With `--abort`, `--continue` or `--quit` it is not applied but is still read, so an unclosed quote is `fatal` (`128`) and an unknown option a usage error (`129`) there too. `pull` applies it to its merge too, see [Pull on a git home](pull-clone-push.md#pull-on-a-git-home).
 
@@ -239,5 +239,5 @@ leaving `MERGE_HEAD`, `MERGE_MODE` and `AUTO_MERGE` as for a hook veto and `MERG
 fast-forward, `--no-commit` or a conflicted merge. Covered against real git 2.43 and 2.56 by `crates/pyn-cli/tests/git_hooks.rs`
 and `git_pull.rs`.
 
-Still without `--edit`: `revert` and `cherry-pick` (`--no-edit` is accepted, `-e` is a usage error), `commit -e`/`--amend` with the
-editor, and `tag -e`.
+Without an editor flag: `revert` and `cherry-pick` (`--no-edit` is accepted, `-e` is a usage error) and `tag` (`-e` is a usage
+error).

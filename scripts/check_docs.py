@@ -13,7 +13,7 @@ FRONT = re.compile(r"\A---\n(.*?)\n---\n", re.S)
 
 
 def slug(heading: str) -> str:
-    s = re.sub(r"[`*_]", "", heading.strip().lower())
+    s = re.sub(r"[`*]", "", heading.strip().lower())
     s = re.sub(r"[^\w\- ]", "", s)
     return s.replace(" ", "-")
 

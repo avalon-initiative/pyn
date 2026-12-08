@@ -22,7 +22,7 @@ pyn gives each path one of two modes, set in the repository's [`.pyn/pyn.toml`](
 The mode is a policy choice, not a file-type rule: a text scene can be exclusive, and a binary can be shared if the team accepts
 whole-file conflicts. The file is versioned, so the rules change through a reviewed commit like code.
 
-![A repository in the web app: a banner says one exclusive file is locked by qa-erin, folders are marked shared or exclusive, and the side panel counts 2 exclusive and 3 shared files and lists the locked file with its holder and time left.](../images/repository-overview.png)
+![A repository in the web app: a banner says one exclusive file is locked by qa-erin, folders are marked shared or exclusive, the locked folder shows a count of one lock, and the side panel counts 2 exclusive and 3 shared files.](../images/repository-overview.png)
 
 *A repository in the web app: which paths are exclusive or shared, and who holds a lock right now.*
 
@@ -51,7 +51,7 @@ repository.
 4. Ana runs `pyn commit` and `pyn push`. The new level version is uploaded and her lock is released. Ben can now lock the level, and
    starts from her version, not an older one: a lock is only granted when the caller's copy is based on a commit whose revision
    of the file is the current one.
-5. A long session can outlast the lease. Ana's editor shows a warning when the lease is about to end (`lock.expiring`), and
+5. A long session can outlast the lease. `pyn locks --watch` shows a warning when the lease is about to end (`lock.expiring`), and
    `pyn lock --renew` extends it ([leases and renewal](README.md#leases-and-renewal)).
 6. If Ana had left for a holiday without unlocking, the lease would run out by itself. An administrator can also remove a lock at
    once with `pyn unlock --force --reason "..."`; the reason is recorded in the audit log.

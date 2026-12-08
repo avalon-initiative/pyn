@@ -1,12 +1,12 @@
 ---
 title: "pyn bundle"
-description: "Create, verify and unpack git bundle files (works anywhere; creating needs a git repository)."
+description: "Create, verify and unpack git bundle files (`list-heads` works anywhere; the rest need a git repository)."
 audience: user
 ---
 
 # pyn bundle
 
-Create, verify and unpack git bundle files (works anywhere; creating needs a git repository).
+Create, verify and unpack git bundle files (`list-heads` works anywhere; the rest need a git repository).
 
 See also: [Transports and credentials](../concepts/git/transports.md).
 

@@ -16,7 +16,7 @@ An administrator or service credential set an owner's own [limits](../limits.md)
 
 ```json
 {
-  "id": "evt_01J9ZX3K5V8Q2M7R4T6N0B1C2D",
+  "id": "0f8e6c1a-4b2d-4e7a-9c35-1d6f8a2b7e40",
   "type": "owner.limits_changed",
   "created_at": "2026-03-04T05:06:07Z",
   "server": "https://pyn.example.com",
@@ -45,7 +45,7 @@ An administrator or service credential froze an owner: every write under it is r
 
 ```json
 {
-  "id": "evt_01J9ZX3K5V8Q2M7R4T6N0B1C2D",
+  "id": "0f8e6c1a-4b2d-4e7a-9c35-1d6f8a2b7e40",
   "type": "owner.frozen",
   "created_at": "2026-03-04T05:06:07Z",
   "server": "https://pyn.example.com",
@@ -68,7 +68,7 @@ A freeze was lifted. Unfreezing an owner that is not frozen raises nothing.
 
 ```json
 {
-  "id": "evt_01J9ZX3K5V8Q2M7R4T6N0B1C2D",
+  "id": "0f8e6c1a-4b2d-4e7a-9c35-1d6f8a2b7e40",
   "type": "owner.unfrozen",
   "created_at": "2026-03-04T05:06:07Z",
   "server": "https://pyn.example.com",
@@ -98,7 +98,7 @@ a replica running ahead can push `last_event_at` into the future. Postgres uses 
 
 ```json
 {
-  "id": "evt_01J9ZX3K5V8Q2M7R4T6N0B1C2D",
+  "id": "0f8e6c1a-4b2d-4e7a-9c35-1d6f8a2b7e40",
   "type": "owner.limit_reached",
   "created_at": "2026-03-04T05:06:07Z",
   "server": "https://pyn.example.com",

@@ -93,7 +93,7 @@ pub struct MergeArgs {
     /// Conclude a merge in progress, as `pyn commit` does.
     #[arg(long = "continue")]
     pub(crate) continue_merge: bool,
-    /// Show what would merge and what would conflict, and change nothing.
+    /// Show what would merge and what would conflict, and change nothing (a pyn server only).
     #[arg(long)]
     pub(crate) preview: bool,
     /// Print the diffstat after the merge (git's default; `merge.stat` turns it off).

@@ -16,7 +16,7 @@ These go before the command (`pyn --server https://pyn.example.com lock a.umap`)
 - `--token <TOKEN>`: API token to sign in with; defaults to the sign-in saved by `pyn login`. A value on the command line is visible in the process list: pass `-` to read the token from standard input, or use the PYN_TOKEN environment variable. Environment: `PYN_TOKEN`.
 - `--user <USER>`: Dev identity sent as X-Pyn-User; only works against a server running with PYN_DEV_AUTH. Environment: `PYN_USER`.
 - `--repo <REPO>`: The repository as owner/name; falls back to the workspace's setting, then your user setting. Environment: `PYN_REPO`.
-- `--json`: Machine-readable output for whoami, version --check, status, branch, log, locks, lock, unlock, files, ls, summary, activity and admin access-session; see docs/cli-json.md.
+- `--json`: Machine-readable output for whoami, version --check, status, branch, log, locks, lock, unlock, files, ls, summary, activity, audit --collisions and admin access-session; see docs/cli-json.md.
 
 ## Exit codes
 
@@ -53,7 +53,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`password`](password.md) | `pyn password [--password-stdin]` | Change your own password. |
 | [`clone`](clone.md) | `pyn clone [--revision <REVISION>] [--local-store \| --no-local-store] [-b <NAME>] [OPTIONS] <SOURCE> [DIR]` | Download a repository into a new folder: from a pyn server, or from a git URL into a git repository. |
 | [`repo`](repo.md) | `pyn repo <COMMAND>` | Create, list and delete repositories. |
-| [`repo create`](repo.md#pyn-repo-create) | `pyn repo create [--visibility <VISIBILITY>] [--lease-hours <LEASE_HOURS>] [OPTIONS] <NAME>` | Create a repository in your namespace or an organization you own; you become its admin. |
+| [`repo create`](repo.md#pyn-repo-create) | `pyn repo create [--visibility <VISIBILITY>] [--lease-hours <LEASE_HOURS>] [OPTIONS] <NAME>` | Create a repository in your namespace, or in an organization that lets you; you become its admin. |
 | [`repo show`](repo.md#pyn-repo-show) | `pyn repo show <NAME>` | Show a repository: its description, links, topics, languages, visibility, counts and your role. |
 | [`repo edit`](repo.md#pyn-repo-edit) | `pyn repo edit [--description <DESCRIPTION>] [--link <LINKS>... \| --no-links] [OPTIONS] <NAME>` | Change a repository's description, links, topics or default branch; an empty description clears it. Owner and admin only. |
 | [`repo icon`](repo.md#pyn-repo-icon) | `pyn repo icon <COMMAND>` | Set or clear a repository's icon. Owner and admin only. |
@@ -183,7 +183,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`lfs push`](lfs.md#pyn-lfs-push) | `pyn lfs push [REMOTE] [REVS]...` | Offer the objects of every commit reachable from the revisions (default `HEAD`) and upload those the server lacks. |
 | [`lfs status`](lfs.md#pyn-lfs-status) | `pyn lfs status` | List the Git LFS paths staged for commit and those changed in the work tree but not staged. |
 | [`lfs prune`](lfs.md#pyn-lfs-prune) | `pyn lfs prune [-n] [-v] [--days <DAYS>]` | Delete local objects that no recent or unpushed commit, `HEAD` or the index needs. |
-| [`rebase`](rebase.md) | `pyn rebase [--continue \| --edit-todo \| --abort \| --skip \| --quit] [OPTIONS] [UPSTREAM] [BRANCH]` | Reapply the current branch's commits on top of another base (a git repository only). |
+| [`rebase`](rebase.md) | `pyn rebase [--continue \| --edit-todo \| --abort \| --skip \| --quit] [OPTIONS] [UPSTREAM] [BRANCH]` | Reapply the current branch's commits on top of another base. |
 | [`migrate`](migrate.md) | `pyn migrate` | Convert a workspace made before local commits to one that keeps them (a pyn server only). |
 | [`cherry-pick`](cherry-pick.md) | `pyn cherry-pick [--continue \| --abort \| --skip \| --quit] [-n] [-x] [-s] [-m <PARENT>] [OPTIONS] [COMMITS]...` | Apply the changes of existing commits as new commits on the current branch. |
 | [`revert`](revert.md) | `pyn revert [--continue \| --abort \| --skip \| --quit] [-n] [-s] [-m <PARENT>] [--no-edit] [OPTIONS] [COMMITS]...` | Undo the changes of existing commits with new commits on the current branch. |
@@ -202,8 +202,8 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`fetch`](fetch.md) | `pyn fetch [--all] [--multiple] [-a] [-p] [--no-prune] [-P] [OPTIONS] [REPOSITORY] [REFSPECS]...` | Download objects and refs from a git remote, or the server's new commits into the local store. |
 | [`pull`](pull.md) | `pyn pull [-v...] [-q...] [--progress] [--no-progress] [--dry-run] [-a] [OPTIONS] [REPOSITORY] [REFSPECS]...` | Fetch, then merge the result into the current branch. |
 | [`push`](push.md) | `pyn push [-f] [--force-with-lease[=<REF[:EXPECT]>]...] [OPTIONS] [REPOSITORY] [REFSPECS]...` | Upload commits and refs to a git remote, or publish local commits to the pyn server. |
-| [`ls-remote`](ls-remote.md) | `pyn ls-remote [--heads] [-t] [--refs] [--symref] [--exit-code] [REPOSITORY] [PATTERNS]...` | List the references in a remote git repository (ssh or smart HTTP; works anywhere). |
-| [`bundle`](bundle.md) | `pyn bundle <COMMAND>` | Create, verify and unpack git bundle files (works anywhere; creating needs a git repository). |
+| [`ls-remote`](ls-remote.md) | `pyn ls-remote [--heads] [-t] [--refs] [--symref] [--exit-code] [REPOSITORY] [PATTERNS]...` | List the references in a remote git repository (ssh, smart HTTP or a local path; works anywhere). |
+| [`bundle`](bundle.md) | `pyn bundle <COMMAND>` | Create, verify and unpack git bundle files (`list-heads` works anywhere; the rest need a git repository). |
 | [`bundle create`](bundle.md#pyn-bundle-create) | `pyn bundle create [--version <VERSION>] [-q] <FILE> [REVISIONS]...` | Write a bundle of the commits and refs the revision arguments select. |
 | [`bundle verify`](bundle.md#pyn-bundle-verify) | `pyn bundle verify [-q] <FILE>` | Check that a bundle is valid and that this repository has what it requires. |
 | [`bundle list-heads`](bundle.md#pyn-bundle-list-heads) | `pyn bundle list-heads <FILE> [REFNAMES]...` | List the refs a bundle holds. |
@@ -266,9 +266,9 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`profile avatar remove`](profile.md#pyn-profile-avatar-remove) | `pyn profile avatar remove` | Remove your avatar. |
 | [`key`](key.md) | `pyn key <COMMAND>` | Link SSH public keys to your account. |
 | [`key add`](key.md#pyn-key-add) | `pyn key add [--title <TITLE>] [FILE]` | Add a public key. Without a file, uses ~/.ssh/id_ed25519.pub, id_ecdsa.pub or id_rsa.pub, whichever exists first. |
-| [`key list`](key.md#pyn-key-list) | `pyn key list [--for <FOR_USER>]` | List your keys, or another user's with --for (needs manage_users in a repository they belong to). |
+| [`key list`](key.md#pyn-key-list) | `pyn key list [--for <FOR_USER>]` | List your keys, or another user's with --for (server administrators only). |
 | [`key remove`](key.md#pyn-key-remove) | `pyn key remove [--for <FOR_USER>] <ID>` | Remove a key by id. |
-| [`invite`](invite.md) | `pyn invite <COMMAND>` | Create, list and revoke invitations. |
+| [`invite`](invite.md) | `pyn invite <COMMAND>` | Create, list and revoke invitation codes for a personal repository (needs manage_users). |
 | [`invite create`](invite.md#pyn-invite-create) | `pyn invite create [--role <ROLE>] [--hours <HOURS>]` | Create a one-time invitation code. It is shown once. |
 | [`invite list`](invite.md#pyn-invite-list) | `pyn invite list` |  |
 | [`invite revoke`](invite.md#pyn-invite-revoke) | `pyn invite revoke <ID>` |  |

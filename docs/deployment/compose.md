@@ -28,7 +28,7 @@ Without `PYN_IMAGE` the Compose file builds the image from the checkout (`docker
 
 `.env` holds secrets and is git-ignored; `.env.example` holds placeholders only. Every variable in
 [configuration](../configuration.md) can be added to `.env`. Keep `PYN_SECRET_KEY` with the backups: webhook secrets in the
-database cannot be decrypted without it.
+database, and the seeds of two-factor authenticator apps, cannot be decrypted without it.
 
 ### Database TLS
 
@@ -139,8 +139,12 @@ services:
     secrets: [pyn-bootstrap.toml]
 secrets:
   pyn-bootstrap.toml:
-    file: ./pyn-bootstrap.toml   # mode 0600, never committed
+    file: ./pyn-bootstrap.toml   # never committed
 ```
+
+Compose mounts a file secret with the owner and mode it has on the host, and the server runs as uid 10001, so give the
+file to that user: `sudo chown 10001 pyn-bootstrap.toml && sudo chmod 400 pyn-bootstrap.toml`. The same applies to a
+`password_file` or `secret_file` mounted beside it.
 
 On Kubernetes the same file is a `Secret` key mounted as a volume (set `defaultMode: 0400`) with `PYN_BOOTSTRAP_FILE` pointing at the mounted path. A Secret is only encrypted at rest when the cluster enables it, so enable that, or draw the Secret from an external secret store, and restrict who can read it. Keep the password and each credential secret in the file or, to rotate them separately, in their own keys referenced by `password_file` and `secret_file`.
 
@@ -154,7 +158,7 @@ On Kubernetes the same file is a `Secret` key mounted as a volume (set `defaultM
 | --- | --- |
 | `PYN_PUBLIC_URL=https://...` | Marks session cookies `Secure` and is used in links; setup records the address too. |
 | `PYN_WEBAUTHN_RP_ID` | Optional. [Passkeys](../concepts/access/sign-in.md#passkeys-and-security-keys) use `PYN_PUBLIC_URL`'s host as the WebAuthn relying-party id and its origin as the allowed origin, so that address must be a host name over `https://` (an IP address, or `http://` other than `localhost`, leaves authenticator apps as the only second factor). Set this to a parent domain of the host to share passkeys across subdomains. Choose it before people register passkeys: changing the host or the id makes them unusable |
-| `PYN_SECRET_KEY` | Encrypts webhook secrets at rest; compose refuses to start without it |
+| `PYN_SECRET_KEY` | Encrypts webhook secrets and two-factor seeds at rest; compose refuses to start without it |
 | `PYN_ACCESS` | `private` (default) refuses every signed-out request except sign-in, sign-up and setup; `public` lets signed-out visitors read public repositories and profiles. Used by first-run setup and as the default until it; after setup the stored value wins and an administrator changes it at runtime (see [server access mode](../concepts/access/joining.md#server-access-mode)) |
 | `PYN_REGISTRATION` | `invite` (default) or `closed` for a private server; `open` needs the [sign-up protections](../concepts/access/joining.md#protecting-open-registration). After setup the stored value wins and an administrator changes it at runtime (see [changing the registration mode](../concepts/access/joining.md#changing-the-registration-mode)) |
 | `PYN_TRUSTED_PROXY_ADDRESSES` | The proxies whose `X-Forwarded-For` the server believes, so rate limits see client addresses. The files under `deploy/` set it (the web and caddy containers, or this host for a server-only file); add every other proxy: see [the layouts](https.md#public-address-and-client-addresses-per-layout) |
@@ -163,7 +167,7 @@ On Kubernetes the same file is a `Secret` key mounted as a volume (set `defaultM
 | `PYN_DISABLED_ACCOUNT_RETENTION_DAYS` | Disabled accounts are [deleted](../concepts/access/accounts.md#deleting-an-account) after 90 days by default (`0` keeps them forever); the server runs the task itself (hourly), so nothing is scheduled outside it |
 | never `PYN_DEV_AUTH` | It accepts any user header with every permission |
 
-Logs go to standard error as plain text; read them with `docker compose logs`. The API port
+The server logs to standard output, as plain text by default; read the logs with `docker compose logs`. The API port
 7878 is published on loopback only; browsers reach the web container, with a proxy in front for https ([HTTPS](https.md#https)).
 
 ### Checking the configuration
@@ -206,13 +210,18 @@ The server also checks the mailer at start, in the background so a slow mail ser
 ### The web app
 
 The web app is its own image, `ghcr.io/avalon-initiative/pyn-web:<tag>`, versioned and released on its own, separately from `pyn-core` (its tags are its own). It serves the
-app and proxies `/v1` and `/healthz` to the server, so people use one address. It is optional in the Compose file (profile `web`); without `PYN_WEB_IMAGE` the profile cannot pull an image, and a server-only deployment never reads it:
+app and proxies `/v1`, `/openapi.json`, `/healthz` and `/readyz` to the server, so people use one address. It is optional in the Compose file (profile `web`); without `PYN_WEB_IMAGE` the profile cannot pull an image, and a server-only deployment never reads it:
 
 ```
 # in .env
 PYN_WEB_IMAGE=ghcr.io/avalon-initiative/pyn-web:v1.0.0
 PYN_PUBLIC_URL=https://pyn.example.com       # the address people use, in front of the web container
-PYN_TRUSTED_PROXY_ADDRESSES=172.18.0.5       # the web container, as this server sees it
+PYN_TRUSTED_PROXY_ADDRESSES=172.18.0.5       # an example: the web container's address, as this server sees it
+```
+
+Then start it:
+
+```bash
 docker compose --profile web up -d --wait
 ```
 

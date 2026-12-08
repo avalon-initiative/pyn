@@ -115,14 +115,15 @@ pub struct RebaseArgs {
     #[arg(long, overrides_with = "update_refs")]
     pub(crate) no_update_refs: bool,
     /// Edit the list of commits (`pick`, `reword`, `edit`, `squash`, `fixup`, `drop`, `exec`, `label`, `reset`,
-    /// `merge`, `update-ref`) before replaying them.
+    /// `merge`, `update-ref`) before replaying them. A pyn server workspace also takes `break`, and not `label`,
+    /// `reset`, `merge` or `update-ref`.
     #[arg(short = 'i', long, conflicts_with = "control")]
     pub(crate) interactive: bool,
     /// Recreate merge commits instead of flattening them; `=rebase-cousins` also rebases branches that do not start at
-    /// the upstream.
+    /// the upstream (a git repository only).
     #[arg(short = 'r', long, value_name = "MODE", num_args = 0..=1, require_equals = true, overrides_with_all = ["no_rebase_merges", "rebase_merges"], conflicts_with = "control")]
     pub(crate) rebase_merges: Option<Option<String>>,
-    /// Replay every commit down to the root; the first positional argument is then the branch.
+    /// Replay every commit down to the root; the first positional argument is then the branch (a git repository only).
     #[arg(long, conflicts_with = "control")]
     pub(crate) root: bool,
     /// Run this command after every commit that is made (repeatable).
@@ -143,14 +144,15 @@ pub struct RebaseArgs {
     /// With `-i`, move `fixup!` and `squash!` commits under the commit they name.
     #[arg(long, overrides_with = "no_autosquash")]
     pub(crate) autosquash: bool,
-    /// Take the commits to replay from where the upstream was in its reflog (the default without an upstream argument).
+    /// Take the commits to replay from where the upstream was in its reflog (the default without an upstream argument;
+    /// a git repository only).
     #[arg(long, overrides_with = "no_fork_point", conflicts_with = "control")]
     pub(crate) fork_point: bool,
     #[arg(long, hide = true)]
     pub(crate) signoff: bool,
     #[arg(long, hide = true)]
     pub(crate) keep_base: bool,
-    /// Move the other branches that point into the replayed commits.
+    /// Move the other branches that point into the replayed commits (a git repository only).
     #[arg(long, overrides_with = "no_update_refs", conflicts_with = "control")]
     pub(crate) update_refs: bool,
     #[arg(long, hide = true)]

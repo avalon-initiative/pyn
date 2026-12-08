@@ -10,8 +10,8 @@ Part of [Start here](README.md). A picture tour of an ordinary day, no commands.
 
 ## Taking a file
 
-Ana, an artist, needs to repaint the castle model. She takes its lock, from the command line, her editor or the tools
-her team uses. The file is hers until she hands it back.
+Ana, an artist, needs to repaint the castle model. She takes its lock, from the command line or the web
+app. The file is hers until she hands it back.
 
 ![Taking turns on one file, in four steps: 1, lock: the file is yours; 2, edit it in your own tools; 3, save to the server; 4, the next person can lock it. Saving hands the lock back, and a forgotten lock runs out by itself after a few hours.](../images/start-here-day.svg)
 

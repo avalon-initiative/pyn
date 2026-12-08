@@ -69,6 +69,7 @@ caller is refused wherever the table says "public servers only"; a credential th
 | `full_scope_or_service:<scope>` | no | yes | no | holding the scope | no |
 | `repo_scoped` | no | yes, by role | only its repositories, holding the resource at the level | no | yes, except `members:write` and `administration:write` |
 | `public_repo_read`, `public_lfs_read` | public repositories on public servers | yes, by role | its repositories by grant, other public repositories read-only | no | yes, as the account |
+
 A repository-scoped token never reaches an account, organization or server-wide listing, another account's non-public profile
 fields, an audit log outside its repositories, or any settings route. `GET /v1/orgs/{org}` and the organization profile are the
 exceptions that answer only the public view, as do single-name profiles and avatars (an organization's name is not secret). `crates/pyn-server/tests/reach.rs` keeps this table
@@ -93,15 +94,15 @@ A read of a public repository skips the grant check: any caller, signed out or w
 | Resource and level | Routes |
 | --- | --- |
 | `metadata:read` | `GET /v1/repos/{owner}/{name}`, `.../me`, `.../icon`, `.../forks` (forking itself is `POST .../forks`, a `namespace` route like creating a repository) |
-| `contents:read` | usage, files, tree, summary, content, the active policy (`GET policy`), history, verify, commits, snapshot, branches, compare, fetch, objects, merge preview, and the LFS batch and object download (an upload batch needs `contents:write`, checked in the handler) |
-| `contents:write` | checkin, changesets, restore, branch create, rename and delete, push, merge, object upload, chunk, missing and assemble, LFS object upload, verify and tus |
-| `locks:read` | the lock lists: `.../locks`, the lock change stream `.../locks/events`, LFS lock list and verify |
-| `locks:write` | checkout, release, LFS lock create and unlock; a checkout naming `base_commit` also needs `contents:read` (`403 forbidden` otherwise), as it reads history |
+| `contents:read` | usage, files, collisions, tree, summary, content, lines, the active policy (`GET policy`), history and its authors, verify, commits and their diffs, diff, snapshot, branches, tags, compare, archive, fetch, objects, merge preview, the review rule, and the LFS batch and object download (an upload batch needs `contents:write`, checked in the handler). Pull requests: reading them, and also commenting, editing, closing, reopening, reviewing, review threads and requesting reviewers, which the core then limits further ([pull requests](../pull-requests.md)) |
+| `contents:write` | checkin, changesets, restore, branch create, rename and delete, tag create and delete, push, merge, opening and merging a pull request, object upload (also packed), chunk, missing and assemble, LFS object upload, verify and tus |
+| `locks:read` | the lock lists: `.../locks`, `.../locks/summary`, the lock change stream `.../locks/events`, LFS lock list and verify |
+| `locks:write` | checkout, release, renew, LFS lock create and unlock; a checkout naming `base_commit` also needs `contents:read` (`403 forbidden` otherwise), as it reads history |
 | `locks:admin` | force-unlock, here or through the owner-wide forced release |
 | `policy:write` | policy preview |
 | `members:read` | list roles |
 | `members:write` | list members, invitations and teams, and read the base role; add a member, an invitation or a team; remove or change them; set the base role; add a user (an invitation and a new user also need a full-scope credential, so no token reaches them) |
-| `administration:write` | rename, delete, set and remove the icon, define roles, the usage breakdown |
+| `administration:write` | rename and change settings, delete, set and remove the icon, define roles, the usage breakdown, set the review rule, dismiss a review |
 | `audit:read` | the audit log |
 
 The listings under `members:write` and the usage breakdown are guarded at the write level because the core requires
@@ -126,7 +127,7 @@ creator's role alone, as before.
 | `org_teams:write` | create, `PATCH` and `DELETE` a team, `PUT` and `DELETE` a team member |
 | `org_administration:read` | `GET /v1/orgs/{org}/repo-policy`, `GET /v1/orgs/{org}/settings`, `GET /v1/orgs/{org}/two-factor` |
 | `org_administration:write` | `PUT /v1/orgs/{org}/profile`, `PUT` and `DELETE /v1/orgs/{org}/avatar`, `DELETE /v1/orgs/{org}`, `PUT /v1/orgs/{org}/repo-policy`, `PUT` and `DELETE` its `rules/{effect}/{kind}/{subject}`, `PUT /v1/orgs/{org}/settings`, `PUT /v1/orgs/{org}/two-factor` |
-| `org_audit:read` | `GET /v1/orgs/{org}/audit` |
+| `org_audit:read` | `GET /v1/orgs/{org}/audit`, `GET /v1/orgs/{org}/audit/verify` |
 | `account_profile:write` | `PUT /v1/me/profile`, `PUT` and `DELETE /v1/me/avatar` |
 | `account_ssh_keys:read` | `GET /v1/keys` |
 | `account_ssh_keys:write` | `POST /v1/keys`, `DELETE /v1/keys/{id}` |

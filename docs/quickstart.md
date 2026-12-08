@@ -27,10 +27,11 @@ prints is what you should see.
 mkdir pyn && cd pyn
 TAG=$(curl -fsSL https://api.github.com/repos/avalon-initiative/pyn/releases/latest | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
 VERSION=${TAG%%-*}
+WEB_TAG=$(curl -fsSL https://api.github.com/repos/avalon-initiative/pyn-web/releases/latest | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
 curl -fsSL https://raw.githubusercontent.com/avalon-initiative/pyn/$TAG/deploy/docker-compose.yml -o docker-compose.yml
 curl -fsSL https://raw.githubusercontent.com/avalon-initiative/pyn/$TAG/deploy/.env.example -o .env
 sed -i "s/^PYN_SERVER_VERSION=.*/PYN_SERVER_VERSION=$VERSION/" .env
-sed -i "s/^PYN_WEB_VERSION=.*/PYN_WEB_VERSION=$VERSION/" .env
+sed -i "s/^PYN_WEB_VERSION=.*/PYN_WEB_VERSION=${WEB_TAG%%-*}/" .env
 sed -i "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(openssl rand -hex 24)/" .env
 sed -i "s/^PYN_SECRET_KEY=.*/PYN_SECRET_KEY=$(openssl rand -hex 32)/" .env
 docker compose up --detach --wait
@@ -40,9 +41,8 @@ docker compose logs server | grep -A4 "one-time setup token"
 On macOS use `sed -i ''` instead of `sed -i`. The server prints a one-time setup token. Open `http://localhost:8080`, enter the
 token, create the first administrator, `ana`, and under who can create accounts pick **open**, so Ben can sign up from the
 command line in step 5. Open sign-up suits a trial on one computer; for a server others can reach, see
-[joining a server](concepts/access/joining.md#joining-a-server). If the web app version is
-not published for this tag, pick one that is from the [pyn-web releases](https://github.com/avalon-initiative/pyn-web/releases);
-the two version independently (see [compatibility](deployment/compose.md#compatibility)). Every step is explained in
+[joining a server](concepts/access/joining.md#joining-a-server). The server and the web app version
+independently, so the commands look up the newest release of each (see [compatibility](deployment/compose.md#compatibility)). Every step is explained in
 [Getting started](getting-started.md#1-find-the-release).
 
 ## 2. Install the `pyn` command

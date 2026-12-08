@@ -27,7 +27,7 @@ and `A...B` name ranges (applied oldest first, parents before children), and sev
 3. A clean result is committed with the reflog line `cherry-pick: <subject>` on the branch (or a detached `HEAD`) and `HEAD`,
    and printed as `[<branch> <abbreviation>] <subject>` with `Author:` when it differs from the committer and the number of
    files changed (git's `Date:` line and insertion counts are not printed). On an unborn branch the commit is a root commit.
-   `commit.gpgsign` or `-S[<keyid>]` signs it, `--no-gpg-sign` does not. Hooks are not run (one warning names them).
+   `commit.gpgsign` or `-S[<keyid>]` signs it, `--no-gpg-sign` does not. Hooks run as in [Client hooks](patches-and-hooks.md#client-hooks).
 4. `-x` adds `(cherry picked from commit <id>)` (inside the trailer block the message ends with, else after a blank line) and
    `-s` a `Signed-off-by:` for the committer, in that order. `-n` leaves the merged result staged and in the files, writes the
    message to `MERGE_MSG` and commits nothing; with several commits each one merges onto the index the previous left.
@@ -87,7 +87,7 @@ not in `<upstream>` onto `<newbase>` (default `<upstream>`), then moves the bran
 and `branch.<name>.merge` give it (the remote-tracking ref the remote's fetch refspec maps the merge ref to; `.` as remote means
 the local branch). Each commit is applied exactly as [cherry-pick](#cherry-pick) applies it, with the author and message kept, a
 new committer, and ids that match git's (the tests compare ids): conflict markers (as `merge` writes them) labelled `HEAD` and `<abbreviation> (<subject>)`,
-no rename detection. The replay runs on a detached `HEAD`; the branch moves when the last commit is made.
+renames followed as in [Renames in a merge](merge.md#renames-in-a-merge). The replay runs on a detached `HEAD`; the branch moves when the last commit is made.
 
 1. The list is the commits after the upstream, merge commits left out unless `--rebase-merges` is given (their changes arrive
    through the commits they merged, flattened, see [Rebasing merges](#rebasing-merges)), in git's `--topo-order` reversed. A commit whose change the upstream already has (the same
@@ -245,6 +245,6 @@ the branch, as git does.
 Differences from git: `--signoff`, `--keep-base`, `--reapply-cherry-picks`, `--apply` and `--empty` other than `drop`
 are usage errors (`129`); `-s` and `-X` are described in [Strategies in a replay](merge.md#strategies-in-a-replay). A `merge` line of several labels (an octopus merge) is merged as `merge` does (git runs `git merge -s octopus --no-ff`): labels already contained in `HEAD` or in another label are left out, `ORIG_HEAD` is set to `HEAD`, a conflict in the last label stops the rebase with the merge in progress (`MERGE_HEAD` naming every label), and a failure in an earlier one is `Could not merge <line>` with the command done (`1`). Differences: a merge reduced to one label is merged by the ordinary strategy; the `HEAD` reflog says `rebase (merge)` where git's merge writes `merge <id> <id>`; a merge whose branches have more than one merge base is merged into a virtual base as `merge` does. pyn writes `AUTO_MERGE` only for a merge that stopped on conflicts; git writes it for every pick. A workspace's own
 rebase refuses `fixup -C`/`-c` and `--rebase-merges`, `--root`, `--fork-point` and `--update-refs` (and the sheet commands `label`,
-`reset`, `merge` and `update-ref`), and leaves `amend!` commits where they are. There is no `post-rewrite` hook. `-m`, `-v`, `-n`, `--keep-empty` and the `--no-` forms of the refused flags are accepted and ignored. Commits whose timestamps tie are ordered by the walk of the graph, as git's, not by
+`reset`, `merge` and `update-ref`), and leaves `amend!` commits where they are. `-m`, `-v`, `-n`, `--keep-empty` and the `--no-` forms of the refused flags are accepted and ignored. Commits whose timestamps tie are ordered by the walk of the graph, as git's, not by
 date. After an interactive rebase git leaves `REBASE_HEAD` behind in some cases; pyn removes it. Covered against the real git
 (2.43 and 2.56) by `crates/pyn-cli/tests/git_rebase.rs` and, for pull, `crates/pyn-cli/tests/git_pull.rs`.

@@ -22,7 +22,7 @@ that lives in the repository itself, the **policy**. A new repository starts wit
 common art, audio, video and engine files exclusive, and the team can change it at any time. Because the policy is kept
 in the history like any other file, everyone can see when a rule changed and who changed it.
 
-![A repository in the web app: a banner says one exclusive file is locked by qa-erin, folders are marked shared or exclusive, and the side panel counts 2 exclusive and 3 shared files and lists the locked file with its holder and time left.](../images/repository-overview.png)
+![A repository in the web app: a banner says one exclusive file is locked by qa-erin, folders are marked shared or exclusive, the locked folder shows a count of one lock, and the side panel counts 2 exclusive and 3 shared files.](../images/repository-overview.png)
 
 *A repository in the web app: which folders are shared or exclusive, and who holds a lock right now.*
 

@@ -6,7 +6,8 @@ audience: user
 
 # Troubleshooting
 
-Errors from the server arrive as `{code, message}`; the CLI prints the message and the code is what scripts match. Codes are API
+Errors from the server arrive as `{code, message}`; the CLI prints `fatal: <code> (<status>): <message>`, and the code is what
+scripts match. Codes are API
 surface: they are added, never renamed. A request body that is not valid JSON, lacks a field or has one of the wrong type is
 `invalid_request` with the status that names the problem (`400` for syntax, `415` without `Content-Type: application/json`, `422`
 for a missing or mistyped field), and the message names the field. A query parameter or a part of the address that does not parse
@@ -60,7 +61,10 @@ An interrupted download or upload resumes: run the same command again.
 ## Servers
 
 `curl http://localhost:8080/healthz` checks a server. `docker compose logs server` shows why a start failed; `required variable ... is
-missing` means an empty setting in `.env`. Upgrades, backups and restores are in [deployment](deployment.md).
+missing` means an empty setting in `.env`. A server also refuses to start rather than reach a database, bucket or mail relay on
+another machine without TLS; see [database connection](configuration.md#database-connection),
+[S3-compatible object store](configuration.md#s3-compatible-object-store) and [TLS versions](configuration.md#tls-versions).
+Upgrades, backups and restores are in [deployment](deployment.md).
 
 `flat-layout store from an earlier release; use a new bucket or data directory` stops a start (or a `migrate-objects`, backup or
 restore command) when the data directory or bucket holds objects but no layout marker: it was written when keys were the content

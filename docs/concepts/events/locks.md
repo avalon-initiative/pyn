@@ -51,7 +51,7 @@ A path was locked, including by taking over a lapsed lease.
 
 ```json
 {
-  "id": "evt_01J9ZX3K5V8Q2M7R4T6N0B1C2D",
+  "id": "0f8e6c1a-4b2d-4e7a-9c35-1d6f8a2b7e40",
   "type": "lock.acquired",
   "created_at": "2026-03-04T05:06:07Z",
   "server": "https://pyn.example.com",
@@ -84,7 +84,7 @@ and equal to `expires_at` when renewing can no longer help).
 
 ```json
 {
-  "id": "evt_01J9ZX3K5V8Q2M7R4T6N0B1C2E",
+  "id": "5a1d9f3e-8c47-4b62-a0e8-7c2f4d9b1a53",
   "type": "lock.expiring",
   "created_at": "2026-03-05T04:36:07Z",
   "server": "https://pyn.example.com",
@@ -116,7 +116,7 @@ A live lock was removed without its holder: a forced unlock, or a policy change 
 
 ```json
 {
-  "id": "evt_01J9ZX3K5V8Q2M7R4T6N0B1C2D",
+  "id": "0f8e6c1a-4b2d-4e7a-9c35-1d6f8a2b7e40",
   "type": "lock.forced",
   "created_at": "2026-03-04T05:06:07Z",
   "server": "https://pyn.example.com",

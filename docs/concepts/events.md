@@ -17,7 +17,7 @@ Every event is one JSON object:
 
 | Field | Meaning |
 | --- | --- |
-| `id` | Unique per event; a redelivery keeps it, so receivers can deduplicate on it. |
+| `id` | A UUID, unique per event; a redelivery keeps it, so receivers can deduplicate on it. |
 | `type` | A dotted name such as `repository.created`. |
 | `created_at` | When the event happened, RFC 3339 in UTC. |
 | `server` | The server's configured public base URL (`PYN_PUBLIC_URL`). |

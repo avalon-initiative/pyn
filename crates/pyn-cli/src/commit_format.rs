@@ -121,7 +121,7 @@ pub struct FormatArgs {
     /// `default`, `iso`, `iso-strict`, `rfc`, `short`, `relative`, `unix` or `raw`.
     #[arg(long, value_name = "STYLE")]
     date: Option<String>,
-    /// Show full ids in the `commit` line, or with `--abbrev-commit` the abbreviated one.
+    /// Abbreviate the id in the `commit` line, which is shown in full otherwise.
     #[arg(long, overrides_with = "no_abbrev_commit")]
     abbrev_commit: bool,
     #[arg(long, overrides_with = "abbrev_commit")]

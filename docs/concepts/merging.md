@@ -69,10 +69,9 @@ Three-way by content, on the base, ours and theirs versions of the path:
   whose merge would cost too much (the lines of the three versions times 2000 above a billion, about 500000 lines in
   all): a **whole-file conflict**; a binary file is never merged. Text merges run off the request threads, at most
   `PYN_MAX_CONCURRENT_MERGES` at a time (see [configuration](../configuration.md));
-- one side removed the path and the other edited it: a whole-file conflict. A pyn server does not record deletions yet, so
-  this cannot arise today; the rule is in place for when it can;
-- a path that is a file on one side and a folder on the other cannot merge (`invalid_request`): resolving it means removing
-  one, and a pyn server does not record deletions yet;
+- one side removed the path and the other edited it: a whole-file conflict. Resolving it by removing the file is not
+  supported yet in a server merge;
+- a path that is a file on one side and a folder on the other cannot merge (`invalid_request`);
 - the git file mode (regular, executable, symbolic link) merges the same way, independently of the content; both sides
   changing it differently is a conflict.
 

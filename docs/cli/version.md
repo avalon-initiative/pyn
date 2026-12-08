@@ -8,6 +8,8 @@ audience: user
 
 Show the pyn version; with --check, ask the server you are signed in to whether a newer release exists.
 
+`--json` goes with `--check` only.
+
 Takes `--json`: see [CLI JSON output](../cli-json.md#version---check) for the document it prints.
 
 ## Usage

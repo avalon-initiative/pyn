@@ -8,6 +8,8 @@ audience: user
 
 Show a path's revisions, or without a path the repository's, newest first: each row's commit, and `rN` for an exclusive path.
 
+On a pyn server `--author` and `--grep` take one plain string each, and these need a git repository: `--committer`, `--invert-grep`, `--all-match`, `-E`, `-F`, `--basic-regexp`, `-P`, `--merges`, `--no-merges`, `--skip`, `--reverse`, `--all`, `--first-parent`, `--graph`, `--follow`, `-S`, `-G`, `--show-signature`, `--decorate`, `--abbrev`, the merge diff options and more than one path.
+
 Also available as `history`.
 
 Takes `--json`: see [CLI JSON output](../cli-json.md#log) for the document it prints.
@@ -28,15 +30,15 @@ pyn log [OPTIONS] [PATH] [REV_OR_PATH]... [-- <PATH>...]
 
 ## Options
 
-- `--filter <FILTER>`: Only paths matching this glob; without a slash it matches at any depth (`*.ts`, `Source/**`).
+- `--filter <FILTER>`: Only paths matching this glob; without a slash it matches at any depth (`*.ts`, `Source/**`). A pyn server only.
 - `-n, --max-count <LIMIT>`: Show at most this many revisions (50 for the repository view, all for a path). Also `--limit`.
 - `--commits`: List commits instead of revisions.
-- `--ref <REF>`: Read the history a branch, tag or commit id (tried in that order) contains instead of the workspace's branch.
+- `--ref <REF>`: Read the history a branch, tag or commit id (tried in that order) contains instead of the workspace's branch (a pyn server only).
 - `--oneline`: One line per commit: the abbreviated id and the subject.
 - `--format=<FORMAT>`: `oneline`, `short`, `medium`, `full`, `fuller`, `raw`, or a template such as `%h %s`.
 - `--pretty[=<FORMAT>]`: Like `--format`; without a value it is `medium`.
 - `--date <STYLE>`: `default`, `iso`, `iso-strict`, `rfc`, `short`, `relative`, `unix` or `raw`.
-- `--abbrev-commit`: Show full ids in the `commit` line, or with `--abbrev-commit` the abbreviated one.
+- `--abbrev-commit`: Abbreviate the id in the `commit` line, which is shown in full otherwise.
 - `--no-abbrev-commit`
 - `--expand-tabs[=<N>]`: Expand tabs in the message to multiples of N columns (8 without a value); the default for `medium`, `full` and `fuller`.
 - `--no-expand-tabs`

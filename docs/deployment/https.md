@@ -10,7 +10,7 @@ Part of [Deployment](../deployment.md). TLS in front of the server: choosing a r
 
 ## HTTPS
 
-The web container serves the app and forwards `/v1`, `/healthz` and `/readyz` to the server over plain HTTP on 8080, and holds no certificate. HTTPS comes from a proxy in front of it: browsers and the `pyn` command then use one https address. Put the proxy in front of the web container, not the server's API port 7878 (that would skip the web app), and keep 7878 on loopback or a private network, where it carries no TLS.
+The web container serves the app and forwards `/v1`, `/openapi.json`, `/healthz` and `/readyz` to the server over plain HTTP on 8080, and holds no certificate. HTTPS comes from a proxy in front of it: browsers and the `pyn` command then use one https address. Put the proxy in front of the web container, not the server's API port 7878 (that would skip the web app), and keep 7878 on loopback or a private network, where it carries no TLS.
 
 ### TLS 1.3 at the front
 
@@ -157,7 +157,7 @@ The service runs the stock image as its own root user with `cap_drop: [ALL]` plu
 - The redirect omits the port, so the real 443 must be the published one. To use other ports, run your own proxy ([recipes](#choosing-a-recipe)).
 - A public name needs this host reachable on 80 and 443 **from the internet**, and the name's DNS pointing at it. Where that is not possible, use an address or private name with the local authority, or a DNS challenge ([recipe 7](#choosing-a-recipe)).
 - A host that already uses 80 or 443 (another web server, a proxy) cannot also publish them: keep that proxy in front of `127.0.0.1:8080`, or stop the other one.
-- Exposed to the network is only what the proxy forwards: the app, `/v1`, `/healthz` and `/readyz`. The server's API port, the database and Caddy's administration endpoint are not published.
+- Exposed to the network is only what the proxy forwards: the app, `/v1`, `/openapi.json`, `/healthz` and `/readyz`. The server's API port, the database and Caddy's administration endpoint are not published.
 - Local authority: anyone who can read the `caddy-data` volume holds the authority's private key, so devices that trust the root would trust a forged certificate. Treat the volume as a secret and trust the root only on devices that need it.
 
 ### Why passkeys need a host name
@@ -223,6 +223,14 @@ services:
 To see which address the server settles on, set `PYN_ACCESS_LOG_CLIENT=true` and read the server log: if it shows a proxy, add that address. A value in `.env` replaces the default, so keep the default entries you still need. Do not list a whole network that clients can connect from. The Compose subnet must also be free on the host; set `PYN_NETWORK_PREFIX` if it is not.
 
 When another proxy terminates TLS, add the web app's public address to the server's `PYN_ALLOWED_ORIGINS` only for a web app served from another origin.
+
+### HSTS
+
+When the web container learns from a trusted proxy that a request came over https (`PYN_BEHIND_PROXY=true`, as with the
+Caddy option and the Helm chart), it sends `Strict-Transport-Security` for one year. A browser that has seen it refuses
+plain http for that host name until it expires. `PYN_HSTS_MAX_AGE` (seconds, `0` tells browsers to drop the policy)
+changes it; the Compose files do not pass it on, so set it on the `web` service in a `docker-compose.override.yml`
+([the image](https://github.com/avalon-initiative/pyn-web/blob/main/docs/image.md)).
 
 ### Certificates must persist, and renew on their own
 

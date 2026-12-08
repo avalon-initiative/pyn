@@ -73,7 +73,7 @@ that cannot fast-forward is `fatal: Not possible to fast-forward, aborting.` (`1
 | `--rerere-autoupdate`, `--no-rerere-autoupdate`, `--overwrite-ignore`, `--no-overwrite-ignore` | Usage error (`129`), as in git: they are options of `merge`, not of `pull`. |
 
 Config read: `pull.ff`, `pull.rebase`, `branch.<name>.rebase`, `branch.<name>.merge`, `branch.<name>.remote`, `merge.ff`, plus what
-`pyn fetch` reads, plus `merge.stat`, `pull.twohead` and `pull.octopus` (the default strategy of a merge of one head or of several, as for `pyn merge`). `branch.<name>.mergeOptions` of the current branch is applied to a merge pull as it is to `pyn merge`, before the options `pull` passes on, so those win; a pull that rebases ignores it. `--no-cleanup` is not passed to the merge, as in git, so it does not undo a `--cleanup` from `mergeOptions`. A merge pull also reads `merge.log`, `merge.verifySignatures`, `merge.autoStash` and the other settings of [Merge options](merge.md#merge-options). The message of an annotated tag is appended to a tag merge's message, as in git (several tags: each under a `# tag '<name>' of <url>` line). A pull of several refs titles the merge `Merge HEAD, branches 'a' and 'b', tag 'v1' of <url>` (a kind in the order `HEAD`, branches, remote-tracking branches, tags, commits; one origin's refs together, origins joined with `; `); refs that are ancestors of `HEAD` or of another fetched ref leave the title and the `--log` shortlog, while refs that name one commit all stay, each with its own shortlog block. Pulling on a pyn server is #310 and still prints the git-command message.
+`pyn fetch` reads, plus `merge.stat`, `pull.twohead` and `pull.octopus` (the default strategy of a merge of one head or of several, as for `pyn merge`). `branch.<name>.mergeOptions` of the current branch is applied to a merge pull as it is to `pyn merge`, before the options `pull` passes on, so those win; a pull that rebases ignores it. `--no-cleanup` is not passed to the merge, as in git, so it does not undo a `--cleanup` from `mergeOptions`. A merge pull also reads `merge.log`, `merge.verifySignatures`, `merge.autoStash` and the other settings of [Merge options](merge.md#merge-options). The message of an annotated tag is appended to a tag merge's message, as in git (several tags: each under a `# tag '<name>' of <url>` line). A pull of several refs titles the merge `Merge HEAD, branches 'a' and 'b', tag 'v1' of <url>` (a kind in the order `HEAD`, branches, remote-tracking branches, tags, commits; one origin's refs together, origins joined with `; `); refs that are ancestors of `HEAD` or of another fetched ref leave the title and the `--log` shortlog, while refs that name one commit all stay, each with its own shortlog block. A pull on a pyn server takes fewer options, see [Remotes on a pyn server](remotes.md#remotes-on-a-pyn-server).
 
 ## Clone from a git URL
 
@@ -236,7 +236,7 @@ Differences from git, all deliberate or not yet done: no per-object "Enumerating
 server sends; `push.autoSetupRemote`, `push.negotiate`, `push.gpgSign`, `push.recurseSubmodules`,
 `push.useForceIfIncludes` and `remote.<name>.receivepack` are not read; `--dry-run` with `-u` prints `Would set upstream of ...`
 instead of setting anything.
-A push to a pyn server is not this command: see the push row above.
+A push to a pyn server publishes local commits and takes fewer options, see [Remotes on a pyn server](remotes.md#remotes-on-a-pyn-server).
 
 ## Text from a remote
 

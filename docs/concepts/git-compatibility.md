@@ -20,9 +20,13 @@ Divergence rules:
    reason. If it is not in a table below, pyn behaves as git does or the gap is a bug.
 2. **Never silently different.** A flag or argument form pyn cannot honour fails with a message; it is never ignored and
    never does something else. Where a `fatal:` message explains the refusal (for example a commit named to `diff --cached` on a pyn server), the table says so.
-3. **A git command with no pyn equivalent says so.** It prints `pyn: '<cmd>' is a git command pyn does not support yet; see
-   docs/concepts/git-compatibility.md.` and exits `1`, not a usage error. A name that is neither pyn's nor a known git
-   command prints `pyn: '<cmd>' is not a pyn command. See 'pyn --help'.` and exits `1`, as git does for an unknown command.
+3. **A command pyn cannot run says so.** A name pyn has no command for, a git one such as `archive` or `notes` included,
+   prints `pyn: '<cmd>' is not a pyn command. See 'pyn --help'.` and exits `1`, as git does for an unknown command. A command
+   that needs a git repository refuses in a pyn server workspace: `stash`, `reflog` and `clean` (and `rebase` without a local
+   store) print `pyn: '<cmd>' is a git command pyn does not support yet; see docs/concepts/git-compatibility.md.` (`1`),
+   `grep`, `blame`, `annotate`, `lfs`, `worktree` and `submodule` say that this is not a git repository (`1`), and the
+   inspection, maintenance and patch commands and `bisect` fail with `fatal: not a git repository (or any of the parent
+   directories): .git` (`128`).
 4. **`checkout` is reserved for git's meaning** (switch branches, restore paths). Taking a lock is `pyn lock`; a `checkout`
    that names neither a branch nor a file points at it.
 5. **`checkin` is gone.** `pyn commit` is the command and there is no alias (decision #229, renamed in #230). `pyn checkin`
@@ -81,8 +85,8 @@ Statuses used below:
 | unsupported | Fails with a message; no plan (see [Not planned](git/commands.md#not-planned)) or no pyn equivalent. |
 | pyn only | No git equivalent; pyn's own. |
 
-Global options: pyn takes `--server`, `--token`, `--user` and `--repo` (also as `PYN_SERVER`, `PYN_TOKEN`, `PYN_USER`,
-`PYN_REPO`) before or after the command, and has no git global flags: `-C <dir>`, `-c <key=value>`, `--git-dir` and
+Global options: pyn takes `--server`, `--token` and `--user` before the command and `--repo` before or after it (also as
+`PYN_SERVER`, `PYN_TOKEN`, `PYN_USER`, `PYN_REPO`), and has no git global flags: `-C <dir>`, `-c <key=value>`, `--git-dir` and
 `--work-tree` fail with a usage error (exit `129`). `--version` and `--help` behave as in git.
 
 ## Pages

@@ -8,6 +8,8 @@ audience: user
 
 Download objects and refs from a git remote, or the server's new commits into the local store.
 
+On a pyn server it takes no arguments or options.
+
 See also: [Pull, clone and push](../concepts/git/pull-clone-push.md).
 
 ## Usage

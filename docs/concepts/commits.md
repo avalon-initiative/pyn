@@ -176,7 +176,7 @@ A `branch` the server does not have is created by the push, atomically with the 
 
 The route is additive: `changesets` and `checkin` remain the direct route, and no existing field changed.
 
-`GET /v1/capabilities` needs no credentials and answers `{local_commits: true, version, revision, packed_transfer}` on a server with these routes (`packed_transfer` is true on a server with the [packed routes](#packed-transfer)). `version` is the server's release version and `revision` the commit it was built from (null when the build did not record one: `PYN_REVISION` at compile time, set by the Docker `REVISION` build arg and the release binaries). A response without `version` comes from an older server, and the CLI still reads `local_commits` from it. A client checks it before it keeps commits locally (`pyn clone`, `pyn migrate`); a server without the route (404) or with `local_commits` false is too old, and the client refuses with a message to upgrade or opt out. The direct routes stay for the web app and for use without a workspace.
+`GET /v1/capabilities` needs no credentials and answers `{local_commits: true, version, revision, packed_transfer, passkeys}` on a server with these routes (`packed_transfer` is true on a server with the [packed routes](#packed-transfer)). `version` is the server's release version and `revision` the commit it was built from (null when the build did not record one: `PYN_REVISION` at compile time, set by the Docker `REVISION` build arg and the release binaries). A response without `version` comes from an older server, and the CLI still reads `local_commits` from it. A client checks it before it keeps commits locally (`pyn clone`, `pyn migrate`); a server without the route (404) or with `local_commits` false is too old, and the client refuses with a message to upgrade or opt out. The direct routes stay for the web app and for use without a workspace.
 
 Errors, as `{code, message}`: `not_fast_forward` (409), `lock_required` and `lock_held` (409), `stale_base` (409),
 `storage_limit_reached` (409), `push_invalid` (400, an id that does not hash, bytes that are not a git object, a missing tree, a merge of a commit the
@@ -279,6 +279,8 @@ client sees a truncated pack rather than a complete one. Errors before it starts
 404, otherwise, including for a blob only another repository holds). It honours a single `Range: bytes=` header (`206`, or `416`
 with `Content-Range: bytes */<length>`), sends the id in `x-pyn-content`, and follows the repository's read access (a public
 repository is readable without credentials). A client that keeps commits and trees locally uses it to fetch blobs on demand.
+
+### What a push must satisfy
 
 - A push is a chain of commits, oldest first, plus the trees they need. Commits keep their ids: each is checked to hash to the id
   it is sent under, to be a SHA-256 git commit, and to be a child of the one before it.
@@ -405,7 +407,7 @@ says there is nothing to push).
   and an exclusive path needs the pusher's lock even when nobody holds it and the push would fast-forward, decision #1062); `invalid_rules` (an invalid policy file, nothing pushed) and `forbidden` (also a policy
   change without the `edit_policy` permission) are named; so are `object_missing`, `push_invalid`, `push_unsupported`,
   `storage_limit_reached` and `merge_conflict` (a merge commit leaves a diverged exclusive path unresolved: lock it and
-  pull again).
+  pull again). A lock the client finds missing before it sends anything exits `128` instead.
 
 ### Conflicts in a pull
 

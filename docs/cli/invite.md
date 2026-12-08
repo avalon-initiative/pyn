@@ -1,12 +1,12 @@
 ---
 title: "pyn invite"
-description: "Create, list and revoke invitations."
+description: "Create, list and revoke invitation codes for a personal repository (needs manage_users)."
 audience: user
 ---
 
 # pyn invite
 
-Create, list and revoke invitations.
+Create, list and revoke invitation codes for a personal repository (needs manage_users).
 
 See also: [Joining a server](../concepts/access/joining.md#joining-a-server).
 
@@ -35,7 +35,7 @@ pyn invite create [OPTIONS]
 ### Options
 
 - `--role <ROLE>`: `reader`, `writer`, `maintainer` or `admin`. Default: `reader`.
-- `--hours <HOURS>`: How long the invitation can be used. Default: `48`.
+- `--hours <HOURS>`: How long the invitation can be used, in hours: 1 to 8760. Default: `48`.
 
 ## pyn invite list
 

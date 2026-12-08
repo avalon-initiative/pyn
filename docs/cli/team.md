@@ -75,7 +75,7 @@ pyn team show [OPTIONS] <TEAM>
 
 ### Arguments
 
-- `<TEAM>`
+- `<TEAM>`: `org/team`.
 
 ## pyn team delete
 
@@ -89,7 +89,7 @@ pyn team delete [OPTIONS] <TEAM>
 
 ### Arguments
 
-- `<TEAM>`
+- `<TEAM>`: `org/team`.
 
 ### Options
 
@@ -117,7 +117,7 @@ pyn team member add [OPTIONS] <TEAM> <USER>
 
 ### Arguments
 
-- `<TEAM>`
+- `<TEAM>`: `org/team`.
 - `<USER>`
 
 ## pyn team member remove
@@ -132,7 +132,7 @@ pyn team member remove [OPTIONS] <TEAM> <USER>
 
 ### Arguments
 
-- `<TEAM>`
+- `<TEAM>`: `org/team`.
 - `<USER>`
 
 ## pyn team grant
@@ -147,7 +147,7 @@ pyn team grant [OPTIONS] --role <ROLE> <TEAM> <REPO>
 
 ### Arguments
 
-- `<TEAM>`
+- `<TEAM>`: `org/team`.
 - `<REPO>`: `owner/name` of a repository the organization owns.
 
 ### Options
@@ -166,7 +166,7 @@ pyn team revoke [OPTIONS] <TEAM> <REPO>
 
 ### Arguments
 
-- `<TEAM>`
+- `<TEAM>`: `org/team`.
 - `<REPO>`
 
 ## pyn team access

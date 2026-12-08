@@ -24,18 +24,21 @@ server hosts many, addressed as `owner/name`.
 
 ## Exclusive files and locks
 
-Exclusive files are materialized **read-only** on disk. To edit one, a user runs `pyn lock <path>...`; the server
+Exclusive files are materialized **read-only** on disk (a repository or organization can
+[turn that off](pyn-toml.md#read-only-default)). To edit one, a user runs `pyn lock <path>...`; the server
 grants a **leased lock** (8 hours by default) if nobody else holds it and the user's copy is at the current head. Given
 several paths, `pyn lock` and `pyn unlock` treat each on its own: a refused path is reported and the others still go
 through, and the command then exits `128` naming how many were not done.
-`pyn commit` (see [git compatibility](git-compatibility.md)) uploads the new content, creates the next revision and releases the lock; `pyn unlock <path>...` gives the lock up without committing.
+Publishing the change (`pyn commit <path>`, or `pyn commit` and then `pyn push` in a workspace with
+[local commits](workspace.md#local-commits), the default) uploads the new content, creates the next revision and releases the lock;
+`pyn unlock <path>...` gives the lock up without committing.
 
 ![The Locks tab of a repository: one lock on locked/castle.blend, held by qa-erin, mode Exclusive, taken 3 hours ago, with the time left on its lease, and filters for all, mine, expiring soon and stale locks.](../images/locks.png)
 
 *Every live lock in a repository, with its holder and how long the lease has left.*
 
-`pyn commit a b c -m "message"` commits several paths as one **changeset**, and so does `pyn commit -m "message"` for what
-`pyn add` staged (see [staging](workspace.md#staging)): one message, and every stale-base and lock
+`pyn commit a b c -m "message"` commits several paths as one **changeset**, and `pyn commit -m "message"` records what
+`pyn add` staged (see [staging](workspace.md#staging)) as one commit that `pyn push` publishes whole: one message, and every stale-base and lock
 check must pass or nothing is applied (no revision is written and no lock is released). The revisions of a changeset share
 a changeset id, shown by the API, and each path still has its own per-path revision number. The multi-path changeset route
 (`POST /v1/repos/{owner}/{name}/changesets`) refuses `.pyn/pyn.toml`; a policy change is a commit that the server validates
@@ -46,7 +49,7 @@ covers the commit it was made in, which covers the whole tree.
 ## Deleting a path
 
 A changeset can also remove paths: `pyn add` stages a tracked file that was deleted from the workspace, `pyn add -u` and
-`pyn commit -a` do it for every such file, and `pyn commit` sends the removals with the rest as one changeset (the API takes them
+`pyn commit -a` do it for every such file, and `pyn commit` records the removals with the rest as one commit (the changeset API takes them
 as `deletions`, each with the revision the caller saw). A deletion is a normal revision of the path, marked `deleted`, with its
 author, time, message and `restored_from` empty, and it gets an audit event, `delete`. Nothing is erased: the path's earlier
 revisions stay in history and `pyn log <path>` shows the deletion, and `pyn get <path> --rev N` still reads an older revision. The
@@ -62,8 +65,9 @@ path leaves the branch's files, trees and snapshots, and its content cannot be r
   base, so the new revision continues the path's numbering. A deleted exclusive path comes back the same way, by locking it
   (`pyn lock <path>`, no base) and checking in new content, or by restoring an earlier revision, which needs the lock too.
   A restore cannot use a deletion revision as its source.
-- `.pyn/pyn.toml` cannot be deleted in a changeset, like it cannot be written in one. Resolving a merge conflict by deleting the
-  file is not supported yet.
+- `.pyn/pyn.toml` cannot be deleted in a changeset, like it cannot be written in one. Resolving a conflict of a server merge
+  (`pyn merge`) by deleting the file is not supported yet; a conflict in `pyn pull` can be resolved that way
+  ([conflicts in a pull](commits.md#conflicts-in-a-pull)).
 - A deletion revision is hashed with its own [encoding, v3](integrity.md), over the content and mode of the version it removed.
 
 Every revision and every audit event is hashed and chained to the one before it, so history is tamper-evident and `pyn verify`
@@ -146,9 +150,10 @@ Sign-in sessions are not logged. The log is kept per repository, and a token's e
 Any revision of a file can be fetched read-only, without a lock: `pyn get <path> --rev N`.
 
 Making an older revision the working version again is a **restore**, and it is guarded because it changes the head for
-everyone. `pyn restore <path> <revision>` (or `pyn restore --source <revision> <path>`) needs the live lock on the path, the `restore` permission, and a typed
-confirmation of the head being replaced. The server enforces all three; the confirmation is sent as `<path>@r<head>`, so a
-script cannot restore by accident. The revision is written as listings print it (`r2`) or as the bare number (`2`), as for `pyn get --rev` and `--base`.
+everyone. `pyn restore <path> <revision>` (or `pyn restore --source <revision> <path>`) needs the live lock on the path, the `restore` permission, and a
+confirmation of the head being replaced. The server enforces all three. The API takes the confirmation as `<path>@r<head>`;
+the CLI shows the head and asks you to type the path (`--yes` skips the question), so nothing restores by accident. A restore
+releases the lock, as a checkin does. The revision is written as listings print it (`r2`) or as the bare number (`2`), as for `pyn get --rev` and `--base`.
 Run in a workspace, a restore also brings the workspace's copy of the path to the new head, as `pyn update <path>` does.
 
 A restore appends a new revision on the same line. If the history is `a, b, c` and `b` is restored, the new head `d` has
@@ -165,7 +170,7 @@ is how a past state of the whole project is shown. Rolling a branch back moves i
 Merging takes the pointer that descends from the other; when both branches changed the file, a person chooses a side and
 takes the lock ([merging](merging.md#exclusive-paths)).
 
-## Shared files, in Phase 1
+## Shared files
 
 Shared files follow git's workflow, built in house with no dependency on git: [branches](branches.md) and [merging](merging.md)
 (a three-way text merge, a whole-file conflict for binaries). A shared commit must be based on the revision the branch has, so

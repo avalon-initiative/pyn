@@ -19,6 +19,7 @@ Plain members get nothing from membership alone, unless a repository has a
 [base role](../concepts/access/roles.md#base-role). Keep more than one owner: the last owner cannot be demoted or removed.
 
 ```bash
+pyn org member add studio ana        # invites an existing account; she runs `pyn invitation accept studio`
 pyn org member list studio
 pyn org member set studio ana owner
 pyn org member remove studio ana     # also drops her direct and team access

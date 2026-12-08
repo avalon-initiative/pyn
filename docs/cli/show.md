@@ -36,7 +36,7 @@ pyn show [OPTIONS] [ARGS]... [-- <PATHS>...]
 - `--format=<FORMAT>`: `oneline`, `short`, `medium`, `full`, `fuller`, `raw`, or a template such as `%h %s`.
 - `--pretty[=<FORMAT>]`: Like `--format`; without a value it is `medium`.
 - `--date <STYLE>`: `default`, `iso`, `iso-strict`, `rfc`, `short`, `relative`, `unix` or `raw`.
-- `--abbrev-commit`: Show full ids in the `commit` line, or with `--abbrev-commit` the abbreviated one.
+- `--abbrev-commit`: Abbreviate the id in the `commit` line, which is shown in full otherwise.
 - `--no-abbrev-commit`
 - `--expand-tabs[=<N>]`: Expand tabs in the message to multiples of N columns (8 without a value); the default for `medium`, `full` and `fuller`.
 - `--no-expand-tabs`

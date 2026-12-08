@@ -375,6 +375,7 @@ const SEE_ALSO: &[(&str, &[(&str, &str)])] = &[
                 "concepts/shared-and-exclusive.md",
             ),
             ("Lock events", "concepts/events/locks.md#lock-events"),
+            ("Git LFS", "concepts/git/lfs.md"),
         ],
     ),
     (
@@ -391,10 +392,13 @@ const SEE_ALSO: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "lock",
-        &[(
-            "Shared and exclusive paths",
-            "concepts/shared-and-exclusive.md",
-        )],
+        &[
+            (
+                "Shared and exclusive paths",
+                "concepts/shared-and-exclusive.md",
+            ),
+            ("Git LFS", "concepts/git/lfs.md"),
+        ],
     ),
     (
         "unlock",
@@ -776,9 +780,13 @@ fn command_page(cmd: &mut Command) -> String {
         let _ = writeln!(out, "Also available as {}.\n", aliases.join(", "));
     }
     if let Some((_, anchor)) = JSON.iter().find(|(n, _)| *n == name) {
+        let takes = match name.as_str() {
+            "admin" => "`pyn admin access-session end` and `list` take",
+            _ => "Takes",
+        };
         let _ = writeln!(
             out,
-            "Takes `--json`: see [CLI JSON output](../cli-json.md#{anchor}) for the document it prints.\n"
+            "{takes} `--json`: see [CLI JSON output](../cli-json.md#{anchor}) for the document it prints.\n"
         );
     }
     if let Some((_, links)) = SEE_ALSO.iter().find(|(n, _)| *n == name) {

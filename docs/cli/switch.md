@@ -8,6 +8,8 @@ audience: user
 
 Switch the workspace to another branch.
 
+On a pyn server, `-C`, `--orphan`, `-q`, `-t`, `--no-track` and `--recurse-submodules` are refused.
+
 See also: [Branches](../concepts/branches.md).
 
 ## Usage

@@ -89,7 +89,7 @@ pointer that has any is never smudged (it stays as it is, with a warning) and it
 
 The `git lfs` commands that manage objects are one group, `pyn lfs <subcommand>`, rather than top-level verbs: `pyn fetch`, `pull`,
 `push` and `prune` already mean the git commands, so the group keeps the two apart and leaves room for the locking commands
-without more top-level names. It runs on a git home only; elsewhere it prints the git-command message.
+without more top-level names. It runs on a git home only; elsewhere it says this is not a git repository.
 
 Plain git behaviour already does the transfers a normal workflow needs, so these commands are for the cases it does not cover.
 `clone`, `switch`, `checkout`, `restore` and `pull` download an object when they write a pointer's file (the smudge above), and
@@ -108,7 +108,7 @@ upload without a git push, to recover after `push --no-verify` or `GIT_LFS_SKIP_
 | `pyn lfs push [<remote> [<rev>...]]` | Offers every object the pointers in the commits reachable from the revisions (default `HEAD`) name, and uploads the ones the server lacks. Unlike the upload in `push`, it does not skip what the remote-tracking refs already have, so it also repairs a push made with `--no-verify`. |
 | `pyn lfs prune [-n] [-v] [--days <n>]` | Deletes stored objects that nothing needs: kept are the pointers in the index, in the tree of `HEAD`, in commits from the last `--days` days (default 7), and in commits no remote-tracking ref reaches. With no remote-tracking refs every commit counts as unpushed, so nothing is deleted. `-n` lists what would go and deletes nothing; `-v` lists each object and its size. |
 
-Not built: `status`, `migrate`, `env`, `install` (there are no hooks or filters to install), `fsck`, `--all` and `--recent`
+Not built: `migrate`, `env`, `install` (there are no hooks or filters to install), `fsck`, `--all` and `--recent`
 on `fetch` and `push`, and per-path arguments on `ls-files`.
 
 **Locking.** `lock`, `unlock` and `locks` call the endpoint's Locks API (`POST /locks`, `GET /locks`, `POST /locks/verify`,
