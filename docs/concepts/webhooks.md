@@ -115,7 +115,7 @@ Every request carries `Content-Type: application/json` and:
 | `Pyn-Signature` | `t=<unix seconds>,v1=<hex>`, one `v1` per active secret. Each is the HMAC-SHA256 of `<t>.<body>` keyed with the secret text (`whsec_...`). |
 | `Pyn-Delivery` | The delivery id; the same on every retry. |
 | `Pyn-Event` | The event type. |
-| `Pyn-Server` | The server's public URL. |
+| `Pyn-Server` | The server's public URL, as in the event's `server` field. |
 
 A receiver ignores any signature label it does not know: another scheme can be added beside `v1` under a new label.
 Verify by recomputing the HMAC over the raw body for any `v1`, comparing in constant time, and rejecting a `t` more than

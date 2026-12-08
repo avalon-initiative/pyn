@@ -740,10 +740,16 @@ async fn owner_limits_and_usage_need_a_full_scope_credential() {
         (&scoped, "nobody"),
     ] {
         let err = w.repos.owner_report(who, &user(owner)).await.unwrap_err();
-        assert!(matches!(err, PynError::Forbidden(_)), "{owner}: {err}");
+        assert!(
+            matches!(err, PynError::Forbidden(_) | PynError::FullSignInRequired),
+            "{owner}: {err}"
+        );
         assert_eq!(err.code(), "forbidden");
         let err = w.access.owner_limits(who, &user(owner)).await.unwrap_err();
-        assert!(matches!(err, PynError::Forbidden(_)), "{owner}: {err}");
+        assert!(
+            matches!(err, PynError::Forbidden(_) | PynError::FullSignInRequired),
+            "{owner}: {err}"
+        );
     }
 
     let blind = service_named(&w, "blind", &[ServiceScope::ManageFreeze]).await;

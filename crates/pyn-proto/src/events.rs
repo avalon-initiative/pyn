@@ -266,7 +266,7 @@ pub struct LockExpiringData {
     pub renewable_until: Option<DateTime<Utc>>,
 }
 
-/// `lock.expired`: a lease had lapsed when the path was locked again; observed lazily, not at the expiry instant.
+/// `lock.expired`: a lease ran out. A periodic sweep raises it, or a new lock on the path if that comes first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct LockExpiredData {
     pub owner: String,

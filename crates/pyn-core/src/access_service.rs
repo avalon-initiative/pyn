@@ -3998,7 +3998,7 @@ impl AccessService {
                 if &actor.user == target {
                     Ok(())
                 } else {
-                    Err(PynError::Forbidden(Permission::ManageUsers))
+                    Err(PynError::ServerAdminRequired)
                 }
             }
             _ => {
@@ -4006,7 +4006,7 @@ impl AccessService {
                 if &actor.user == target || self.is_server_admin(actor).await? {
                     Ok(())
                 } else {
-                    Err(PynError::Forbidden(Permission::ManageUsers))
+                    Err(PynError::ServerAdminRequired)
                 }
             }
         }

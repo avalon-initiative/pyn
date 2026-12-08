@@ -164,7 +164,7 @@ fn start_webhook_delivery(
     clock: Arc<dyn Clock>,
     settings: &WebhookSettings,
     worker: Option<WebhookWorker>,
-    public_url: String,
+    access: Arc<AccessService>,
     drain: &Drain,
 ) -> Option<JoinHandle<()>> {
     let Some(worker) = worker else {
@@ -186,15 +186,18 @@ fn start_webhook_delivery(
         sender = sender.allowing_tls12();
     }
     Some(
-        Arc::new(DeliveryWorker::new(
-            store,
-            clock,
-            Arc::new(sender),
-            Arc::new(RandomJitter),
-            settings.secret_key.clone(),
-            public_url,
-            config,
-        ))
+        Arc::new(
+            DeliveryWorker::new(
+                store,
+                clock,
+                Arc::new(sender),
+                Arc::new(RandomJitter),
+                settings.secret_key.clone(),
+                access.public_url(),
+                config,
+            )
+            .following(access),
+        )
         .spawn(drain.clone()),
     )
 }
@@ -529,15 +532,12 @@ async fn main() -> anyhow::Result<()> {
         Some(token) => token.clone(),
         None => generate_setup_token()?,
     };
-    let mut service = AccessService::new(
-        access_store,
-        clock.clone(),
-        Arc::new(pyn_server::events::WebhookLimitEvents::new(
-            webhooks.clone(),
-            config.public_url.clone(),
-        )),
-    )
-    .with_webhooks(webhooks.clone(), hook_settings.clone());
+    let events = Arc::new(pyn_server::events::WebhookLimitEvents::new(
+        webhooks.clone(),
+        config.public_url.clone(),
+    ));
+    let mut service = AccessService::new(access_store, clock.clone(), events.clone())
+        .with_webhooks(webhooks.clone(), hook_settings.clone());
     if let Some(provider) = oidc {
         tracing::info!("sign-in with the OpenID Connect provider is on");
         service = service.with_oidc(provider);
@@ -554,6 +554,7 @@ async fn main() -> anyhow::Result<()> {
             .with_pause(Arc::new(TokioPause))
             .with_setup_token(&setup_token)?,
     );
+    events.follow(&access);
     if mailer_configured {
         let access = access.clone();
         tokio::spawn(async move {
@@ -659,7 +660,7 @@ async fn main() -> anyhow::Result<()> {
         clock,
         &hook_settings,
         webhook_worker,
-        access.public_url(),
+        access.clone(),
         &drain,
     ));
     tasks.push(pyn_server::account_deletion::spawn(
