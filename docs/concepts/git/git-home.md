@@ -108,12 +108,13 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
   10000 files, a tree over 100000 entries, a commit the server cannot store byte-for-byte (not in git's canonical form, or not
   UTF-8, or empty), more than one root commit, a shallow clone, and an operation in progress (merge, rebase, cherry-pick, revert, bisect).
   Then every file is uploaded, and each branch is pushed in batches inside the push limits. A commit merged into a branch whose
-  branch is gone is pushed through a temporary branch, deleted at the end.
+  branch is gone is pushed through a temporary branch, deleted at the end. Where such a branch, or any other, forked after a
+  default branch commit that touches `.pyn/pyn.toml`, the default branch is pushed up to that commit first.
 - **The policy file in history:** the server takes `.pyn/pyn.toml` added once, by the default branch's own commits. The move
   takes no locks, so these are also refused before anything is sent, naming the branches and commits: another branch that
-  adds, changes or removes the file (merging the default branch's version in is fine); a second change or a removal in the
-  default branch's history; and a default branch commit touching the file that a merged branch forked after. A change made
-  under a policy of the history that lists `.pyn/pyn.toml` as shared is taken, unless a temporary branch would carry it. For a branch, leave it out of the move (keep it as a tag in
+  adds, changes or removes the file (merging the default branch's version in is fine); and a second change or a removal in the
+  default branch's history. A change made under a policy of the history that lists `.pyn/pyn.toml` as shared is taken. For a
+  branch, leave it out of the move (keep it as a tag in
   `.git`, then delete it) and make its change on the server afterwards. For the default branch's history, rewrite it so that
   no commit touches the file and keep the file in the folder untracked.
 - **The folder:** only after every branch is on the server does the command write `.pyn/local_only/config.toml` (server and

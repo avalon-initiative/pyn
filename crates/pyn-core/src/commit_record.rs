@@ -129,6 +129,8 @@ impl TreeEdit {
         } else {
             format!("{dir}/")
         };
+        // Files leave before the subfolders are built and arrive after, so one change set can swap a file and a folder.
+        let mut files = Vec::new();
         let mut subdirs = BTreeSet::new();
         for c in &self.changes {
             let Some(rest) = c.path.as_str().strip_prefix(&prefix) else {
@@ -136,22 +138,9 @@ impl TreeEdit {
             };
             match rest.split_once('/') {
                 None => {
-                    if entries
-                        .iter()
-                        .any(|e| e.name == rest.as_bytes() && e.mode.is_tree())
-                    {
-                        return Err(PynError::InvalidRequest(format!(
-                            "{} is a folder in the repository",
-                            c.path
-                        )));
-                    }
-                    entries.retain(|e| e.name != rest.as_bytes());
+                    entries.retain(|e| e.mode.is_tree() || e.name != rest.as_bytes());
                     if !c.removed {
-                        entries.push(TreeEntry {
-                            mode: c.mode,
-                            name: rest.as_bytes().to_vec(),
-                            id: c.id,
-                        });
+                        files.push((rest, c));
                     }
                 }
                 Some((first, _)) => {
@@ -176,6 +165,23 @@ impl TreeEdit {
                     id,
                 });
             }
+        }
+        for (name, c) in files {
+            if entries
+                .iter()
+                .any(|e| e.name == name.as_bytes() && e.mode.is_tree())
+            {
+                return Err(PynError::InvalidRequest(format!(
+                    "{} is a folder in the repository",
+                    c.path
+                )));
+            }
+            entries.retain(|e| e.name != name.as_bytes());
+            entries.push(TreeEntry {
+                mode: c.mode,
+                name: name.as_bytes().to_vec(),
+                id: c.id,
+            });
         }
         if entries.is_empty() && !dir.is_empty() {
             return Ok(None);
