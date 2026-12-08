@@ -116,6 +116,15 @@ fn a_pull_request_is_reviewed_on_lines_and_merges_once_the_rule_is_met() {
     let err = env.fails(&ws, "alice", &["pr", "rule", "--dismiss-stale", "maybe"]);
     assert!(err.contains("on or off"), "{err}");
 
+    let listed = env.ok(&ws, "alice", &["pr", "candidates", "1"]);
+    let rows = cell_rows(&listed);
+    assert_eq!(rows.len(), 2, "{listed}");
+    assert_eq!(rows[0], ["USER", "NAME"]);
+    assert_eq!(rows[1][0], "bob");
+    let none = env.ok(&ws, "alice", &["pr", "candidates", "1", "--search", "zed"]);
+    assert_eq!(none.trim(), "nobody to ask");
+    let err = env.fails(&ws, "alice", &["pr", "candidates", "1", "--team", "art"]);
+    assert!(err.contains("team_not_found"), "{err}");
     let out = env.ok(&ws, "alice", &["pr", "reviewers", "1", "bob"]);
     assert_eq!(out.trim(), "review requested on #1 from bob");
     let shown = env.ok(&ws, "alice", &["pr", "show", "1"]);

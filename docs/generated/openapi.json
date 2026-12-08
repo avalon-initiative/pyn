@@ -14944,6 +14944,136 @@
         "x-pyn-reach": "repo_scoped:contents:read"
       }
     },
+    "/v1/repos/{owner}/{name}/pulls/{number}/reviewer-candidates": {
+      "get": {
+        "tags": [
+          "Pull requests"
+        ],
+        "summary": "Who can be asked to review a pull request",
+        "operationId": "reviewer_candidates",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "description": "The namespace that owns the repository.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The repository's name within its owner; spaces (`%20`) read as `-` and case is ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "description": "the pull request's number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "keeps accounts whose name or visible display name, and teams whose slug or name, contain this text, ignoring case; at most 64 characters",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "team",
+            "in": "query",
+            "description": "keeps the accounts in this team, one of `teams`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "return accounts after this account name",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "page size, default 50, max 200",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "active accounts other than the author whose role grants checkin, never with an email address, role or hidden field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PullReviewerCandidates"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request for a search over 64 characters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "only the author while they have a role here, or someone with the checkin permission",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "pull_request_not_found, or team_not_found for a `team` that is not listed to the caller",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "pull_request_not_open",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "x-pyn-reach": "repo_scoped:contents:read"
+      }
+    },
     "/v1/repos/{owner}/{name}/pulls/{number}/reviewers": {
       "post": {
         "tags": [
@@ -25903,6 +26033,53 @@
           "submitted_at": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "PullReviewerCandidates": {
+        "type": "object",
+        "required": [
+          "reviewers",
+          "teams",
+          "next_after"
+        ],
+        "properties": {
+          "next_after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `after` to fetch the next page; null on the last page."
+          },
+          "reviewers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicIdentity"
+            },
+            "description": "Accounts that can be asked to review, ordered by name."
+          },
+          "teams": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PullReviewerTeam"
+            },
+            "description": "Every matching team, on each page; empty for a personal repository, and for a caller who may not list the\norganization's teams."
+          }
+        }
+      },
+      "PullReviewerTeam": {
+        "type": "object",
+        "description": "A team of the owning organization whose role here lets its members review. Reviews are requested from people,\nso list its members with `team`.",
+        "required": [
+          "slug",
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
           }
         }
       },

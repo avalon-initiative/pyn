@@ -30,6 +30,7 @@ use crate::{
     MetadataStore, ObjectId, PynError, RepoId, RepoLink, RepoPath, RepoRecord, RepoService,
     RepoSettings, RepoUpdate, RevisionId, Rules, ServiceConfig, UserId, Visibility,
 };
+use crate::{ReviewerCandidates, ReviewerSearch};
 
 pub type Store = Arc<dyn MetadataStore>;
 pub type Access = Arc<dyn AccessStore>;
@@ -3865,6 +3866,59 @@ pub async fn a_conversion_on_the_default_branch_reaches_a_branch_when_it_picks_u
     );
 }
 
+pub async fn a_policy_change_converts_its_paths_in_one_commit(store: Store) {
+    let h = harness(store);
+    let (a, b, policy) = (
+        path("Source/a.cpp"),
+        path("Source/b.cpp"),
+        path(".pyn/pyn.toml"),
+    );
+    put_on(&h, "main", "alice", &a, "a", None).await;
+    put_on(&h, "main", "alice", &b, "b", None).await;
+    h.svc
+        .create_branch(&who("alice"), "one", None)
+        .await
+        .unwrap();
+    h.svc
+        .create_branch(&who("alice"), "two", None)
+        .await
+        .unwrap();
+    put_on(&h, "one", "bob", &b, "b on one", Some(1)).await;
+    put_on(&h, "two", "bob", &b, "b on two", Some(1)).await;
+    put_on(&h, "two", "bob", &a, "a on two", Some(1)).await;
+
+    let text = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Source/\"]\n";
+    let preview = h.svc.preview_policy(&who("alice"), text).await.unwrap();
+    let stranded: Vec<(String, &str)> = preview
+        .stranded
+        .iter()
+        .map(|v| (v.path.to_string(), v.branch.as_str()))
+        .collect();
+    assert_eq!(
+        stranded,
+        vec![
+            ("Source/a.cpp".to_string(), "two"),
+            ("Source/b.cpp".to_string(), "one"),
+            ("Source/b.cpp".to_string(), "two"),
+        ]
+    );
+
+    let exclusive = blob(&h, text).await;
+    h.svc
+        .checkin(&who("alice"), &policy, exclusive, None, "exclusive".into())
+        .await
+        .unwrap();
+    let converted_a = h.svc.history(&a).await.unwrap().pop().unwrap();
+    let converted_b = h.svc.history(&b).await.unwrap().pop().unwrap();
+    assert_eq!(converted_a.mode, Some(crate::Mode::Exclusive));
+    assert_eq!(converted_b.mode, Some(crate::Mode::Exclusive));
+    assert_eq!(converted_a.commit, converted_b.commit);
+    assert!(converted_a.changeset.is_some());
+    assert_eq!(converted_a.changeset, converted_b.changeset);
+    let report = h.svc.verify(None, true).await.unwrap();
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
+}
+
 pub async fn verify_checks_every_branch_and_a_commit_names_its_parent(store: Store) {
     let h = harness(store);
     let (a, b) = (path("Source/a.cpp"), path("Source/b.cpp"));
@@ -4062,6 +4116,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_review_rule_gates_the_merge);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; line_comments_thread_resolve_and_go_outdated);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; review_requests_are_listed_and_cleared_by_a_review);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; reviewers_are_looked_up_by_the_author_or_a_writer_while_the_pull_is_open);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; deleting_a_repository_removes_its_reviews);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_branch_reports_the_committed_time_of_its_head);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_summary_of_a_branch_counts_that_branchs_files);
@@ -4101,6 +4156,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; shared_to_exclusive_strands_diverged_branches_without_refusing);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_after_a_conversion_shows_what_happened_and_when);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_version_made_on_a_stale_branch_after_the_conversion_is_still_diverged);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_change_converts_its_paths_in_one_commit);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; exclusive_to_shared_releases_locks_and_never_strands);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_arriving_by_merge_reports_the_versions_it_strands);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; merges_racing_into_one_branch_each_land_or_are_told_to_retry);
@@ -6560,6 +6616,177 @@ pub async fn teams_hold_members_and_repository_roles_until_removed(store: Access
     assert!(store.delete_org(&acme).await.unwrap());
     assert!(store.teams(&acme).await.unwrap().is_empty());
     assert!(store.team_grants(&game).await.unwrap().is_empty());
+}
+
+pub async fn reviewer_candidates_are_the_active_accounts_whose_role_grants_checkin(store: Access) {
+    let meta = Arc::new(MemoryMetadataStore::new());
+    let clock = Arc::new(ManualClock::new(at(0)));
+    let access = Arc::new(
+        AccessService::new(
+            store.clone(),
+            clock.clone(),
+            Arc::new(crate::MemoryLimitEvents::new()),
+        )
+        .with_registry(meta.clone()),
+    );
+    let repos = Repositories::new(
+        meta.clone(),
+        Arc::new(MemoryObjectStore::new()),
+        Arc::new(MemoryAuditStore::new()),
+        access.clone(),
+        clock,
+        Rules::empty(),
+    );
+    let (acme, alice) = (user("acme"), session("alice"));
+    for name in ["alice", "bob", "carol", "dora", "erin", "gone", "mallory"] {
+        store.create_user(&user(name), at(0)).await.unwrap();
+    }
+    access.create_org(&alice, "acme").await.unwrap();
+    for name in ["bob", "carol", "dora", "erin", "gone", "mallory"] {
+        store
+            .add_org_member(&acme, &user(name), OrgRole::Member)
+            .await
+            .unwrap();
+    }
+    let game = repos
+        .create(&alice, &acme, "game", None, None)
+        .await
+        .unwrap()
+        .id;
+    let admin = access.principal(&game, &user("alice")).await.unwrap();
+    access.set_base_role(&admin, &game, None).await.unwrap();
+    for (slug, role, members) in [
+        ("art", Role::Writer, &["carol", "gone"][..]),
+        ("docs", Role::Reader, &["erin"][..]),
+        ("idle", Role::Writer, &[][..]),
+    ] {
+        access
+            .create_team(&alice, &acme, slug, None, None)
+            .await
+            .unwrap();
+        for name in members {
+            access
+                .add_team_member(&alice, &acme, slug, &user(name))
+                .await
+                .unwrap();
+        }
+        access
+            .set_team_access(&admin, &game, slug, role)
+            .await
+            .unwrap();
+    }
+    for (name, role) in [
+        ("bob", Role::Writer),
+        ("dora", Role::Maintainer),
+        ("erin", Role::Reader),
+    ] {
+        store.set_role(&game, &user(name), role).await.unwrap();
+    }
+    for (name, shown, visible) in [("bob", "Robert Stone", true), ("carol", "Quartz", false)] {
+        let fields = crate::profile::ProfileFields {
+            display_name: Some(shown.into()),
+            ..Default::default()
+        };
+        let visibility = crate::profile::ProfileVisibility {
+            display_name: visible,
+            ..Default::default()
+        };
+        store
+            .save_profile(&user(name), &fields, Some(&visibility), at(1))
+            .await
+            .unwrap();
+    }
+    store
+        .set_disabled(&user("gone"), Some((at(1), None)))
+        .await
+        .unwrap();
+
+    let search = |query, team, after, limit| ReviewerSearch {
+        query,
+        team,
+        after,
+        limit,
+    };
+    let ask = async |who: &str, author: &str, s: ReviewerSearch<'_>| {
+        access
+            .reviewer_candidates(&session(who), &game, &user(author), s)
+            .await
+    };
+    let names = |c: &ReviewerCandidates| {
+        c.reviewers
+            .iter()
+            .map(|(u, _)| u.to_string())
+            .collect::<Vec<_>>()
+    };
+    let slugs = |c: &ReviewerCandidates| c.teams.iter().map(|t| t.slug.clone()).collect::<Vec<_>>();
+
+    let all = ask("bob", "dora", search(None, None, None, 50))
+        .await
+        .unwrap();
+    assert_eq!(names(&all), ["alice", "bob", "carol"]);
+    assert_eq!(slugs(&all), ["art"], "no reader team and no empty one");
+    assert_eq!(all.next_after, None);
+    assert_eq!(all.reviewers[2].1.fields.display_name, None);
+
+    let first = ask("bob", "dora", search(None, None, None, 2))
+        .await
+        .unwrap();
+    assert_eq!(names(&first), ["alice", "bob"]);
+    assert_eq!(first.next_after.as_deref(), Some("bob"));
+    let rest = ask("bob", "dora", search(None, None, Some("bob"), 2))
+        .await
+        .unwrap();
+    assert_eq!(
+        (names(&rest), rest.next_after),
+        (vec!["carol".into()], None)
+    );
+
+    for (query, found) in [
+        (" ROBERT ", vec!["bob"]),
+        ("quartz", vec![]),
+        ("aro", vec!["carol"]),
+    ] {
+        let got = ask("bob", "dora", search(Some(query), None, None, 50))
+            .await
+            .unwrap();
+        assert_eq!(names(&got), found, "{query}");
+    }
+    let long = "x".repeat(65);
+    let err = ask("bob", "dora", search(Some(&long), None, None, 50))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "invalid_request");
+
+    let art = ask("bob", "dora", search(None, Some("art"), None, 50))
+        .await
+        .unwrap();
+    assert_eq!(names(&art), ["carol"]);
+    for slug in ["docs", "idle", "nothing"] {
+        let err = ask("bob", "dora", search(None, Some(slug), None, 50))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "team_not_found", "{slug}");
+    }
+
+    // Someone outside the organization learns no team.
+    store.create_user(&user("sam"), at(0)).await.unwrap();
+    let outside = ask("sam", "dora", search(None, None, None, 50))
+        .await
+        .unwrap();
+    assert!(outside.teams.is_empty());
+    let err = ask("sam", "dora", search(None, Some("art"), None, 50))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "team_not_found");
+
+    access
+        .set_base_role(&admin, &game, Some(Role::Writer))
+        .await
+        .unwrap();
+    let based = ask("bob", "bob", search(None, None, None, 50))
+        .await
+        .unwrap();
+    assert_eq!(names(&based), ["alice", "carol", "dora", "erin", "mallory"]);
 }
 
 fn session(name: &str) -> Identity {
@@ -11660,6 +11887,7 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_invitations_are_recorded_accepted_expired_and_removed_with_the_organization);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; removing_an_organization_member_drops_their_roles_in_the_given_repositories);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; teams_hold_members_and_repository_roles_until_removed);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; reviewer_candidates_are_the_active_accounts_whose_role_grants_checkin);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; a_team_slug_derived_from_its_name_is_unique_in_the_organization);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; effective_roles_resolve_across_direct_team_and_owner_grants);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; base_roles_reach_every_organization_member_and_new_repositories_take_the_default);
@@ -12059,6 +12287,28 @@ pub async fn audit_events_are_hash_chained_per_scope(store: Audit) {
     }
 }
 
+pub async fn audit_events_appended_together_chain_in_order(store: Audit) {
+    let scope = AuditScope::Repo(RepoId::new("game"));
+    let at = |minute| event("alice", AuditAction::Checkout, None, minute);
+    store.record(&scope, at(0)).await.unwrap();
+    store.record_all(&scope, vec![at(1), at(2)]).await.unwrap();
+    store.record_all(&scope, Vec::new()).await.unwrap();
+    let mut events = store
+        .list(
+            &scope,
+            &AuditQuery {
+                limit: 10,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    events.reverse();
+    assert_eq!(events.len(), 3);
+    assert!(events.windows(2).all(|w| w[0].at < w[1].at));
+    assert!(crate::integrity::verify_audit(&scope, &events).is_empty());
+}
+
 pub async fn audit_events_keep_the_acting_administrator_inside_the_chain(store: Audit) {
     let scope = AuditScope::Repo(RepoId::new("game"));
     for (minute, admin) in [None, Some("root"), None].into_iter().enumerate() {
@@ -12166,6 +12416,7 @@ macro_rules! audit_contract_tests {
         $crate::audit_contract_tests!(@one $factory; [$(#[$attr])*]; audit_events_list_across_scopes_newest_first);
         $crate::audit_contract_tests!(@one $factory; [$(#[$attr])*]; audit_scopes_keep_repository_organization_and_server_logs_apart);
         $crate::audit_contract_tests!(@one $factory; [$(#[$attr])*]; audit_events_are_hash_chained_per_scope);
+        $crate::audit_contract_tests!(@one $factory; [$(#[$attr])*]; audit_events_appended_together_chain_in_order);
         $crate::audit_contract_tests!(@one $factory; [$(#[$attr])*]; audit_events_keep_the_acting_administrator_inside_the_chain);
         $crate::audit_contract_tests!(@one $factory; [$(#[$attr])*]; audit_events_keep_named_times_inside_the_chain);
         $crate::audit_contract_tests!(@one $factory; [$(#[$attr])*]; racing_audit_records_keep_one_unbroken_chain);

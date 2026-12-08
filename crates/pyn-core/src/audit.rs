@@ -563,6 +563,14 @@ pub trait AuditStore: Send + Sync {
     /// Appends the event, chained to the scope's newest one in the same atomic step.
     async fn record(&self, scope: &AuditScope, event: NewAuditEvent) -> Result<()>;
 
+    /// Appends the events in order, in one atomic step where the store can.
+    async fn record_all(&self, scope: &AuditScope, events: Vec<NewAuditEvent>) -> Result<()> {
+        for event in events {
+            self.record(scope, event).await?;
+        }
+        Ok(())
+    }
+
     async fn list(&self, scope: &AuditScope, query: &AuditQuery) -> Result<Vec<AuditEvent>>;
 
     /// `list` over several logs at once, newest first across all of them, each event with its scope.

@@ -48,6 +48,7 @@ The rules reuse the repository's [roles and permissions](access.md); nothing new
 | review with `approve` or `request_changes` | `checkin`, and not the pull request's author |
 | resolve or reopen a thread | the thread's author, the pull request's author, or `checkin` |
 | request or withdraw reviewers | the pull request's author, or `checkin`; each reviewer must hold `checkin` |
+| list the [reviewer candidates](#reviewer-candidates) | the pull request's author while they have a role in the repository, or `checkin` |
 | dismiss a review, set the [review rule](#the-review-rule) | `manage_roles` (repository administrators) |
 
 An author who has lost their access can still edit and close their own pull request while they can read the repository.
@@ -130,6 +131,23 @@ versions, and a thread whose line was changed or removed, or whose path left the
 The author, or anyone with `checkin`, can ask people to review (each must hold `checkin`, and not be the author). Requests are
 listed on the pull request until withdrawn or answered by a review.
 
+#### Reviewer candidates
+
+The candidates are the active accounts, other than the author, whose [role](access.md) grants `checkin`, however they hold it
+(directly, through a team, as an organization owner or by the base role). Each is a public identity: account name, and the
+display name and avatar their owner shows. No email address, role or source of access is given; the full
+[member list](access.md) still needs `manage_users`.
+
+It takes a signed-in credential. Someone who only reads a public repository is refused, including an author who has since
+lost their role there. `q` matches account names and visible display names, and team slugs and names.
+
+In an organization's repository `teams` also names the teams whose role grants `checkin` and that have a candidate, only to a
+member of the organization (a token needs the organization's teams read grant); anyone else gets an empty list. Reviews are
+requested from people: `team=<slug>` lists that team's candidates, and a slug not in the list is `404 team_not_found`.
+
+The list is a read, so it still answers while the owner is [frozen](limits.md#freezing-an-owner) or the repository is
+restricted to read-only; the request itself is then refused.
+
 ### The review rule
 
 Provisional, the first piece of the repository rulesets of decision #153: one rule per repository, held by the server (not in
@@ -180,6 +198,7 @@ need the permission in the [table above](#who-may-do-what).
 | `POST /pulls/{number}/threads` `{path, side, line, body, commit?}` | the new thread |
 | `POST /pulls/{number}/threads/{thread}/replies` `{body}` | the reply (`404 review_thread_not_found`) |
 | `POST /pulls/{number}/threads/{thread}/resolve`, `/unresolve` | the thread |
+| `GET /pulls/{number}/reviewer-candidates?q=&team=&after=&limit=` | `{reviewers, teams, next_after}`: [who can be asked](#reviewer-candidates), by account name, `limit` 1 to 200 (50 by default); `teams` (`{slug, name}`) is not paged. `409 pull_request_not_open` once closed or merged |
 | `POST /pulls/{number}/reviewers` `{reviewers}` | every open request `{reviewer, requested_by, requested_at}` (1 to 20 names) |
 | `DELETE /pulls/{number}/reviewers/{reviewer}` | the requests that remain |
 | `GET /review-rule`, `PUT /review-rule` `{required_approvals, dismiss_stale_approvals, block_on_requested_changes}` | the rule |
@@ -202,6 +221,7 @@ pyn pr reviews 12
 pyn pr dismiss 12 3 -m "handled in #14"
 pyn pr threads 12
 pyn pr resolve 12 7 [--undo]
+pyn pr candidates 12 [--search TEXT] [--team SLUG]
 pyn pr reviewers 12 bob carol [--remove]
 pyn pr rule [--approvals N] [--dismiss-stale on|off] [--block-on-changes on|off]
 pyn pr edit 12 [--title TEXT] [--body TEXT | --body-file FILE]
@@ -216,7 +236,7 @@ approvals, each reviewer's standing review, the open review requests and unresol
 merge, and the locks on the changed paths: those held by others, which block the merge (naming `pyn unlock --force` to a
 caller with `force_unlock`). `ready` marks a draft ready to merge and `ready --undo` turns it back into a draft;
 `merge` refused for a draft names `pyn pr ready`. `edit` changes the title or description; the base branch is fixed once the
-pull request is open. `merge` while others hold locks on changed paths is refused, naming the paths and holders. `rule` with no flags prints the rule.
+pull request is open. `candidates` lists who can be asked to review, then the teams among them. `merge` while others hold locks on changed paths is refused, naming the paths and holders. `rule` with no flags prints the rule.
 
 ## Not here yet
 
