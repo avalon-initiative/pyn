@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests release.sh, release-all.sh, release-body.sh, release-latest.sh, ci-green-for-tree.sh and verify-release-version.sh in a throwaway repository with a bare origin and a stub gh. No network.
 set -euo pipefail
-unset YES VER TITLE SKIP_CHECKS FORCE_CHECKS GATE_FAILS GH_AUTH_EXIT GH_API_FAIL GH_REPO GITHUB_REPOSITORY PYN_WEB_DIR PYN_COMMON_UI_DIR
+unset YES VER WEB_VER TITLE SKIP_CHECKS FORCE_CHECKS GATE_FAILS GH_AUTH_EXIT GH_API_FAIL GH_REPO GITHUB_REPOSITORY PYN_WEB_DIR PYN_COMMON_UI_DIR
 
 src=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
@@ -53,6 +53,15 @@ echo "$@" >> "$GH_LOG"
 STUB
 export GH_FIX="$work/fix"
 
+# A stand-in for the pyn-web repository, for the tags the chart's web version comes from.
+export PYN_WEB_REPO="$work/web-releases.git"
+git init -q --bare -b main "$PYN_WEB_REPO"
+git init -q -b main "$work/web-src"
+git -C "$work/web-src" commit -q --allow-empty -m web
+for t in v0.9.0 v0.10.0-Title v0.2.0 v1.0 nightly; do git -C "$work/web-src" tag "$t"; done
+git -C "$work/web-src" push -q "$PYN_WEB_REPO" --tags
+expect "web releases are listed oldest first by version" test "$("$src/scripts/web-releases.sh" | tr '\n' ' ')" = "v0.2.0 v0.9.0 v0.10.0 "
+
 # Fixture: a two-crate workspace, a bare origin and a clone on main with a stub gh.
 new_repo() {
   local d=$1
@@ -60,7 +69,10 @@ new_repo() {
   git init -q --bare -b main "$d.git"
   git clone -q "$d.git" "$d" 2>/dev/null
   mkdir -p "$d/scripts" "$d/crates/pyn-a/src" "$d/crates/pyn-s3/src" "$d/docs/generated" "$d/bin"
-  cp "$src/scripts/release.sh" "$src/scripts/verify-release-version.sh" "$src/scripts/ci-green-for-tree.sh" "$src/scripts/release-all.sh" "$d/scripts/"
+  cp "$src/scripts/release.sh" "$src/scripts/verify-release-version.sh" "$src/scripts/ci-green-for-tree.sh" "$src/scripts/release-all.sh" "$src/scripts/web-releases.sh" "$d/scripts/"
+  mkdir -p "$d/deploy/helm/pyn"
+  printf 'version: 0.0.1\nappVersion: v0.0.1\n' > "$d/deploy/helm/pyn/Chart.yaml"
+  printf 'server:\n  image:\n    tag: ""\nweb:\n  image:\n    # comment\n    tag: v0.0.1\nother:\n  image:\n    tag: keep\n' > "$d/deploy/helm/pyn/values.yaml"
   printf '[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n\n[workspace.package]\nversion = "0.0.1"\n' > "$d/Cargo.toml"
   printf '[package]\nname = "pyn-a"\nversion.workspace = true\nedition = "2021"\n\n[dependencies]\npyn-s3 = { version = "0.0.1", path = "../pyn-s3" }\n' > "$d/crates/pyn-a/Cargo.toml"
   printf '[package]\nname = "pyn-s3"\nversion.workspace = true\nedition = "2021"\n' > "$d/crates/pyn-s3/Cargo.toml"
@@ -117,11 +129,13 @@ tag=v0.1.0-First-stable
 expect "release makes the branch" git -C "$r" rev-parse --verify -q release-v0.1.0
 expect "commit subject names the tag" test "$(git -C "$r" log -1 --format=%s release-v0.1.0)" = "[RELEASE] - $tag"
 changed=$(git -C "$r" diff --name-only main release-v0.1.0 | tr '\n' ' ')
-expect "release changes exactly the version files" test "$changed" = "Cargo.lock Cargo.toml crates/pyn-a/Cargo.toml docs/generated/openapi.json "
+expect "release changes exactly the version files" test "$changed" = "Cargo.lock Cargo.toml crates/pyn-a/Cargo.toml deploy/helm/pyn/Chart.yaml deploy/helm/pyn/values.yaml docs/generated/openapi.json "
 expect "release bumps the workspace version" git -C "$r" grep -q '^version = "0.1.0"' release-v0.1.0 -- Cargo.toml
 expect "release bumps the intra-workspace pin" git -C "$r" grep -q 'pyn-s3 = { version = "0.1.0"' release-v0.1.0 -- crates/pyn-a/Cargo.toml
 expect "release bumps the lock" bash -c 'git -C "$0" show release-v0.1.0:Cargo.lock | grep -q "version = \"0.1.0\""' "$r"
 expect "release bumps the openapi document" git -C "$r" grep -q '"version": "0.1.0"' release-v0.1.0 -- docs/generated/openapi.json
+web_tags() { git -C "$r" show "$1:deploy/helm/pyn/values.yaml" | sed -n 's/^ *tag: //p' | tr '\n' ' '; }
+expect "release sets the chart's web version to the newest release, and only that" test "$(web_tags release-v0.1.0)" = '"" v0.10.0 keep '
 expect "release pushes the branch" git -C "$r" ls-remote --exit-code --heads origin release-v0.1.0 >/dev/null
 expect "release pushes no tag" test -z "$(git -C "$r" ls-remote --tags origin)"
 expect "release does not move origin main" test "$(git -C "$r" rev-parse origin/main)" = "$(git -C "$r" rev-parse main)"
@@ -138,6 +152,13 @@ declined=$(cd "$r" && PATH="$r/bin:$PATH" VER=0.3.0 TITLE= bash -c 'scripts/rele
 expect "no terminal and no YES refuses the question" grep -q "no terminal" <<<"$declined"
 expect "declining pushes no branch" test -z "$(git -C "$r" ls-remote --heads origin 'release-*')"
 expect "declining opens no pull request" test ! -s "$GH_LOG"
+
+new_repo "$r"
+release WEB_VER=0.11.0 VER=0.3.0 TITLE= YES=1 >/dev/null
+expect "WEB_VER names the chart's web version before it is released" test "$(web_tags release-v0.3.0)" = '"" v0.11.0 keep '
+new_repo "$r"
+expect_refused "refuses when the web releases cannot be listed" "cannot list the pyn-web releases" release PYN_WEB_REPO="$work/nowhere" VER=0.3.0 TITLE= YES=1
+expect "that refusal changes nothing" unchanged
 
 # publish on a simulated squash merge.
 new_repo "$r"

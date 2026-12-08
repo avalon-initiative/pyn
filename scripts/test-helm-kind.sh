@@ -130,6 +130,15 @@ if [ -z "$(git -C "$root" tag --list "$app" "$app-*")" ]; then
   echo "== $app is not released yet: using the $released server image"
   common+=(--set "server.image.tag=$released")
 fi
+# Likewise for a release made together with pyn-web.
+web=$(sed -n '/^web:/,/^[^ #]/ s/^    tag: *//p' "$chart/values.yaml")
+web_released=$("$root/scripts/web-releases.sh")
+if ! grep -qx "$web" <<<"$web_released"; then
+  released=$(tail -n 1 <<<"$web_released")
+  [ -n "$released" ] || { echo "no pyn-web release to take a web image from" >&2; exit 1; }
+  echo "== pyn-web $web is not released yet: using the $released web image"
+  common+=(--set "web.image.tag=$released")
+fi
 
 echo "== standalone"
 hx install pyn "$chart" "${common[@]}" --wait --timeout 5m

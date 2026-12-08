@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # `release.sh` bumps the version on a release branch and opens a pull request; `release.sh publish`
-# tags the merged commit on main. Inputs: VER, TITLE, SKIP_CHECKS=1, FORCE_CHECKS=1, YES=1 (skip the questions).
+# tags the merged commit on main. Inputs: VER, TITLE, SKIP_CHECKS=1, FORCE_CHECKS=1, YES=1 (skip the questions),
+# WEB_VER (the pyn-web version the Helm chart deploys by default; the newest release if unset).
 set -Eeuo pipefail
 
 die() { echo "release: $*" >&2; exit 1; }
@@ -82,6 +83,16 @@ release() {
   git rev-parse -q --verify "refs/heads/$branch" >/dev/null && die "branch '$branch' already exists"
   [ -z "$(git ls-remote --heads origin "refs/heads/$branch")" ] || die "branch '$branch' already exists on origin"
 
+  local web="" values=deploy/helm/pyn/values.yaml
+  if [ -f "$values" ]; then
+    if [ -n "${WEB_VER:-}" ]; then
+      web="v$WEB_VER"
+    else
+      web=$(scripts/web-releases.sh | tail -n 1) || die "cannot list the pyn-web releases (set WEB_VER)"
+    fi
+    [[ $web =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "invalid pyn-web version '$web' (set WEB_VER to X.Y.Z)"
+  fi
+
   trap 'echo "release: failed after creating the branch; clean up with: git switch main && git branch -D $branch" >&2' ERR
   git switch --quiet -c "$branch"
 
@@ -97,6 +108,11 @@ release() {
   if [ -f deploy/helm/pyn/Chart.yaml ]; then
     sed -i -e "s/^version: .*/version: $ver/" -e "s/^appVersion: .*/appVersion: v$ver/" deploy/helm/pyn/Chart.yaml
     git add deploy/helm/pyn/Chart.yaml
+  fi
+  if [ -n "$web" ]; then
+    sed -i "/^web:/,/^[^ #]/ s/^    tag: .*/    tag: $web/" "$values"
+    grep -qx "    tag: $web" "$values" || die "no web.image.tag to set in $values"
+    git add "$values"
   fi
   local subject="[RELEASE] - $tag"
   git commit --quiet -m "$subject"
