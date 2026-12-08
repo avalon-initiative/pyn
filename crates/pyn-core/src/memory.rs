@@ -34,7 +34,7 @@ use crate::deletion::{AccountDeletion, AccountPurge, DeletionSchedule, NameReser
 use crate::deletion::{QueuedRemoval, Removal};
 use crate::enforce::{PolicyStamp, WriteGuard};
 use crate::error::{PynError, Result};
-use crate::history::{HistoryBy, HistoryCursor, HistoryScan};
+use crate::history::{HistoryBy, HistoryCursor, HistoryScan, PathSeek};
 use crate::limit_events::{LimitsEvent, LockChange, LockEventBuilder};
 use crate::limits::{
     FolderUsage, Limits, LimitsChange, PathUsage, RepoBreakdown, RepoUsage, StorageCap, Usage,
@@ -1011,10 +1011,6 @@ impl MemoryMetadataStore {
         let mut st = self.state.locked();
         f(st.pointers.entry((repo.clone(), *id)).or_default());
     }
-}
-
-fn history_key(r: &Revision) -> (DateTime<Utc>, &str, RevisionId) {
-    (r.created_at, r.path.as_str(), r.id)
 }
 
 fn live(lock: &Lock, now: DateTime<Utc>) -> bool {
@@ -2359,17 +2355,22 @@ impl MetadataStore for MemoryMetadataStore {
         repo: &RepoId,
         path: &RepoPath,
         within: Option<&ObjectId>,
-        after: Option<RevisionId>,
+        seek: PathSeek,
         limit: usize,
     ) -> Result<Vec<Revision>> {
         let st = self.state.locked();
         let reachable = within.map(|t| st.ancestors(repo, t));
-        Ok(st
+        let all = st
             .revisions
             .get(&(repo.clone(), path.clone()))
-            .into_iter()
-            .flatten()
-            .filter(|r| after.is_none_or(|a| r.id > a))
+            .map_or(&[][..], Vec::as_slice);
+        let ordered: Box<dyn Iterator<Item = &Revision>> = match seek {
+            PathSeek::After(a) => Box::new(all.iter().filter(move |r| a.is_none_or(|a| r.id > a))),
+            PathSeek::Before(b) => {
+                Box::new(all.iter().rev().filter(move |r| b.is_none_or(|b| r.id < b)))
+            }
+        };
+        Ok(ordered
             .filter(|r| reachable.as_ref().is_none_or(|a| a.contains(&r.commit)))
             .take(limit)
             .cloned()
@@ -2389,13 +2390,27 @@ impl MetadataStore for MemoryMetadataStore {
         let filter = by.path.as_ref();
         let st = self.state.locked();
         let reachable = within.map(|t| st.ancestors(repo, t));
+        let stored: HashMap<ObjectId, usize> = st
+            .commits
+            .get(repo)
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .map(|(n, c)| (c.id, n))
+            .collect();
+        let key = |commit: &ObjectId| stored.get(commit).copied();
         let mut revs: Vec<&Revision> = st
             .revisions
             .iter()
             .filter(|((r, _), _)| r == repo)
             .flat_map(|(_, revs)| revs)
             .filter(|r| reachable.as_ref().is_none_or(|a| a.contains(&r.commit)))
-            .filter(|r| before.is_none_or(|b| history_key(r) < b.sort_key()))
+            .filter(|r| {
+                before.is_none_or(|b| {
+                    (key(&r.commit), r.path.as_str(), r.id)
+                        < (key(&b.commit), b.path.as_str(), b.id)
+                })
+            })
             .filter(|r| by.matches_who_and_when(r))
             .filter(|r| {
                 filter
@@ -2403,7 +2418,7 @@ impl MetadataStore for MemoryMetadataStore {
                     .is_none_or(|p| r.path.as_str().starts_with(p))
             })
             .collect();
-        revs.sort_by_key(|r| std::cmp::Reverse(history_key(r)));
+        revs.sort_by_key(|r| std::cmp::Reverse((key(&r.commit), r.path.as_str(), r.id)));
         let mut revisions = Vec::new();
         for (i, r) in revs.iter().enumerate() {
             if i == budget {

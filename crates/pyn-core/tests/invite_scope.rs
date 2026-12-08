@@ -135,7 +135,7 @@ async fn creating_an_invitation_needs_a_full_scope_credential_in_every_server_co
         for (what, who) in refused {
             let err = invite(&w, &who).await.unwrap_err();
             assert!(
-                matches!(err, PynError::Forbidden(_)),
+                matches!(err, PynError::Forbidden(_) | PynError::FullSignInRequired),
                 "{mode:?} {what}: {err}"
             );
         }
@@ -233,7 +233,7 @@ async fn a_scoped_token_cannot_list_or_revoke_a_members_tokens_and_no_manager_re
         .unwrap();
     assert!(matches!(
         w.svc.list_ssh_keys(&mine, &carol).await,
-        Err(PynError::Forbidden(_))
+        Err(PynError::ServerAdminRequired)
     ));
     assert!(w.svc.list_tokens(&mine, &carol).await.is_ok());
     for err in [
@@ -241,7 +241,10 @@ async fn a_scoped_token_cannot_list_or_revoke_a_members_tokens_and_no_manager_re
         w.svc.list_tokens(&scoped, &carol).await.unwrap_err(),
         w.svc.revoke_token(&scoped, &record.id).await.unwrap_err(),
     ] {
-        assert!(matches!(err, PynError::Forbidden(_)), "{err}");
+        assert!(
+            matches!(err, PynError::Forbidden(_) | PynError::FullSignInRequired),
+            "{err}"
+        );
     }
 }
 

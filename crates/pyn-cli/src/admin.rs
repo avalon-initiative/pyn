@@ -335,19 +335,19 @@ fn registration(api: &Api, mode: Option<String>) -> Result<()> {
             api.request(Method::PUT, "/v1/admin/registration")
                 .json(&api::ServerRegistration { registration }),
         )?,
-        None => api.send(api.request(Method::GET, "/v1/registration"))?,
+        None => api.send(api.request(Method::GET, "/v1/admin/registration"))?,
     }
     .json()?;
     println!("registration: {}", info.registration);
-    if info.registration == "open" {
-        let on = |set| if set { "on" } else { "off" };
-        println!("email verification: {}", on(info.email_verification));
-        println!("administrator approval: {}", on(info.approval));
-        if !info.email_verification && !info.approval {
-            eprintln!(
-                "warning: anyone who can reach this server can create an account that works at once"
-            );
-        }
+    let on = |set| if set { "on" } else { "off" };
+    println!("email verification: {}", on(info.email_verification));
+    println!("administrator approval: {}", on(info.approval));
+    if info.registration != "open" {
+        println!("the two protections apply once registration is open");
+    } else if !info.email_verification && !info.approval {
+        eprintln!(
+            "warning: anyone who can reach this server can create an account that works at once"
+        );
     }
     Ok(())
 }

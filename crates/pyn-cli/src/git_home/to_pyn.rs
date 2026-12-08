@@ -764,7 +764,8 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         })
         .collect::<Result<Vec<_>>>()?;
     ordered.sort_by_key(|(server, _)| (*server != default, server.clone()));
-    let plan = convert_plan::plan(&rw.parents, &ordered);
+    let policy_commits = convert_plan::policy_commits(&git, &rw.parents, default_tip)?;
+    let plan = convert_plan::plan(&rw.parents, &ordered, &policy_commits);
     convert_plan::check_policy_changes(&git, &rw.parents, &plan, &heads, local_default, &default)?;
     let default_tree = read_commit(&git, default_tip)?.1.tree;
     let tracked_policy = git
@@ -800,7 +801,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
              It pushes {} branches with {} commits. {about_default}\n\
              {ids}.\n\
              The folder keeps its `.git`, unchanged and unused{old_git}.\n\
-             What is not carried over: tags ({tags} here; the server has none), stashes, the index (staged changes), \
+             What is not carried over: tags ({tags} here; `pyn tag --server` makes them on the server), stashes, the index (staged changes), \
              hooks, remotes and any other git configuration. Files on disk are left as they are.{warning}",
             root.display(),
             if existing.is_some() {
@@ -956,7 +957,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         order.len()
     );
     if tags > 0 {
-        println!("{tags} tags stay in .git; the server has no tags");
+        println!("{tags} tags stay in .git; convert does not copy them to the server");
     }
     if signed {
         println!(

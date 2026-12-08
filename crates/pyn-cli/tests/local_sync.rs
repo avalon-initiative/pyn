@@ -621,8 +621,8 @@ fn when_opted_out_fetch_pull_and_push_are_as_before() {
     assert_eq!(env.ok(&ws, "alice", &["fetch"]), "updated 1 file(s)\n");
     env.seed("alice", "Source/c.cpp", "sea", None);
     assert_eq!(env.ok(&ws, "alice", &["pull"]), "updated 1 file(s)\n");
-    let err = env.fails(&ws, "alice", &["pull", "--rebase"]);
-    assert!(err.contains("takes no arguments"), "{err}");
+    let out = env.run(&ws, "alice", &["pull", "--rebase"]);
+    assert_eq!(out.status.code(), Some(129));
     assert_eq!(
         env.ok(&ws, "alice", &["push"]),
         "Nothing to push: commits go straight to the server, so `pyn commit` has already published them.\n"

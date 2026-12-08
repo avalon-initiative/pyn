@@ -8,7 +8,7 @@ use crate::branch::Branch;
 use crate::branch::DEFAULT_BRANCH;
 use crate::enforce::WriteGuard;
 use crate::error::Result;
-use crate::history::{HistoryBy, HistoryCursor, HistoryScan};
+use crate::history::{HistoryBy, HistoryCursor, HistoryScan, PathSeek};
 use crate::limit_events::LockEventBuilder;
 use crate::limits::{RepoBreakdown, RepoUsage, StorageCap, Usage};
 use crate::merge::{MergeWrite, MergeWritten};
@@ -734,19 +734,19 @@ pub trait MetadataStore: Send + Sync {
         within: Option<&ObjectId>,
     ) -> Result<Vec<Revision>>;
 
-    /// One path's revisions numbered above `after`, oldest first, at most `limit`; with `within`, only those made in
-    /// that commit or an ancestor.
+    /// At most `limit` of one path's revisions, in the order and from the revision `seek` says; with `within`, only
+    /// those made in that commit or an ancestor.
     async fn history_page(
         &self,
         repo: &RepoId,
         path: &RepoPath,
         within: Option<&ObjectId>,
-        after: Option<RevisionId>,
+        seek: PathSeek,
         limit: usize,
     ) -> Result<Vec<Revision>>;
 
-    /// At most `limit` revisions of the repository matching `by` (path glob, authors, time), newest first by (created_at, path, id) with paths
-    /// compared bytewise, strictly before `before` when given; with `within`, only those made in that commit or an
+    /// At most `limit` revisions of the repository matching `by` (path glob, authors, time), newest first by (commit as stored, path, id)
+    /// with paths compared bytewise, so a parent's never precede its child's; strictly before `before` when given; with `within`, only those made in that commit or an
     /// ancestor. The scan examines at most `budget` revisions; if that ends it before `limit` matches, `resume`
     /// is the position after the last one examined.
     async fn repo_history(

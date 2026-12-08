@@ -1,6 +1,8 @@
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Utc};
+use pyn_object::ObjectId;
 
 use crate::error::{PynError, Result};
+use crate::object::REPO_ALGORITHM;
 use crate::rules::PathFilter;
 use crate::types::{RepoPath, Revision, RevisionId};
 
@@ -16,11 +18,12 @@ pub struct HistoryScan {
     pub resume: Option<HistoryCursor>,
 }
 
-/// Position in repository history, newest first, ordered by (created_at, path, id) because revision ids are per path.
+/// Position in repository history, newest first, ordered by (commit as stored, path, id): a parent is stored before its
+/// children, and revision ids are per path.
 /// The string form is opaque to clients.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryCursor {
-    pub created_at: DateTime<Utc>,
+    pub commit: ObjectId,
     pub path: RepoPath,
     pub id: RevisionId,
 }
@@ -28,32 +31,25 @@ pub struct HistoryCursor {
 impl HistoryCursor {
     pub fn of(rev: &Revision) -> Self {
         Self {
-            created_at: rev.created_at,
+            commit: rev.commit,
             path: rev.path.clone(),
             id: rev.id,
         }
     }
 
-    pub(crate) fn sort_key(&self) -> (DateTime<Utc>, &str, RevisionId) {
-        (self.created_at, self.path.as_str(), self.id)
-    }
-
     pub fn encode(&self) -> String {
-        let at = self.created_at.to_rfc3339_opts(SecondsFormat::Nanos, true);
-        format!("{at}|{}|{}", self.id, self.path)
+        format!("{}|{}|{}", self.commit.to_hex(), self.id, self.path)
     }
 
     pub fn decode(s: &str) -> Result<Self> {
         let bad = || PynError::InvalidRequest(format!("invalid history cursor {s:?}"));
         let mut parts = s.splitn(3, '|');
-        let (at, id, path) = (parts.next(), parts.next(), parts.next());
-        let (Some(at), Some(id), Some(path)) = (at, id, path) else {
+        let (commit, id, path) = (parts.next(), parts.next(), parts.next());
+        let (Some(commit), Some(id), Some(path)) = (commit, id, path) else {
             return Err(bad());
         };
         Ok(Self {
-            created_at: DateTime::parse_from_rfc3339(at)
-                .map_err(|_| bad())?
-                .with_timezone(&Utc),
+            commit: ObjectId::from_hex(REPO_ALGORITHM, commit).map_err(|_| bad())?,
             id: RevisionId(id.parse().map_err(|_| bad())?),
             path: RepoPath::from_stored(path).map_err(|_| bad())?,
         })
@@ -101,11 +97,20 @@ pub struct HistoryPage {
     pub next: Option<HistoryCursor>,
 }
 
-/// One page of a path's revisions on a branch, oldest first.
+/// The order of a path history page and the revision it continues from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathSeek {
+    /// Oldest first, numbered above the id when one is given.
+    After(Option<RevisionId>),
+    /// Newest first, numbered below the id when one is given.
+    Before(Option<RevisionId>),
+}
+
+/// One page of a path's revisions on a branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PathHistoryPage {
     pub revisions: Vec<Revision>,
-    /// Pass back as `after` for the next, newer page; `None` on the last page.
+    /// The last revision of the page, to seek on from in the same direction; `None` on the last page.
     pub next: Option<RevisionId>,
 }
 
@@ -153,7 +158,7 @@ mod tests {
     #[test]
     fn cursors_round_trip_including_odd_paths() {
         let cursor = HistoryCursor {
-            created_at: "2026-10-08T09:00:00.123456789Z".parse().unwrap(),
+            commit: ObjectId::zero(REPO_ALGORITHM),
             path: RepoPath::new("a|b/c d.txt").unwrap(),
             id: RevisionId(7),
         };
@@ -162,15 +167,17 @@ mod tests {
 
     #[test]
     fn malformed_cursors_are_invalid_requests() {
+        let commit = ObjectId::zero(REPO_ALGORITHM).to_hex();
         for bad in [
-            "",
-            "x",
-            "2026-10-08T09:00:00Z|1",
-            "nope|1|a",
-            "2026-10-08T09:00:00Z|x|a",
-            "2026-10-08T09:00:00Z|1|/a",
+            String::new(),
+            "x".into(),
+            format!("{commit}|1"),
+            "nope|1|a".into(),
+            "2026-10-08T09:00:00Z|1|a".into(),
+            format!("{commit}|x|a"),
+            format!("{commit}|1|/a"),
         ] {
-            let err = HistoryCursor::decode(bad).unwrap_err();
+            let err = HistoryCursor::decode(&bad).unwrap_err();
             assert!(matches!(err, PynError::InvalidRequest(_)), "{bad:?}");
         }
     }
