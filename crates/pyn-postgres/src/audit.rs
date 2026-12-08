@@ -23,6 +23,13 @@ impl AuditStore for PgMetadataStore {
     }
 
     async fn record(&self, scope: &AuditScope, event: NewAuditEvent) -> Result<()> {
+        self.record_all(scope, vec![event]).await
+    }
+
+    async fn record_all(&self, scope: &AuditScope, events: Vec<NewAuditEvent>) -> Result<()> {
+        if events.is_empty() {
+            return Ok(());
+        }
         let mut tx = self.pool.begin().await.map_err(db)?;
         // Serializes appends to one log so each event chains to the one before it.
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
@@ -30,7 +37,7 @@ impl AuditStore for PgMetadataStore {
             .execute(&mut *tx)
             .await
             .map_err(db)?;
-        let previous: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+        let mut previous: Option<String> = sqlx::query_scalar::<_, Option<String>>(
             "SELECT hash FROM audit_events WHERE repo = $1 ORDER BY id DESC LIMIT 1",
         )
         .bind(scope.key())
@@ -38,26 +45,29 @@ impl AuditStore for PgMetadataStore {
         .await
         .map_err(db)?
         .flatten();
-        let hash = event.hash(scope, previous.as_deref());
-        sqlx::query(
-            "INSERT INTO audit_events (repo, at, actor, action, path, detail, hash, previous_hash, acting_admin, time_names, time_values, hash_version)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
-        )
-        .bind(scope.key())
-        .bind(event.at)
-        .bind(event.actor.as_str())
-        .bind(event.action.as_str())
-        .bind(event.path.as_ref().map(RepoPath::as_str))
-        .bind(&event.detail)
-        .bind(&hash)
-        .bind(&previous)
-        .bind(event.acting_admin.as_ref().map(UserId::as_str))
-        .bind(event.times.keys().cloned().collect::<Vec<_>>())
-        .bind(event.times.values().copied().collect::<Vec<_>>())
-        .bind(i32::try_from(event.hash_version()).map_err(|e| PynError::Storage(e.to_string()))?)
-        .execute(&mut *tx)
-        .await
-        .map_err(db)?;
+        for event in events {
+            let hash = event.hash(scope, previous.as_deref());
+            sqlx::query(
+                "INSERT INTO audit_events (repo, at, actor, action, path, detail, hash, previous_hash, acting_admin, time_names, time_values, hash_version)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+            )
+            .bind(scope.key())
+            .bind(event.at)
+            .bind(event.actor.as_str())
+            .bind(event.action.as_str())
+            .bind(event.path.as_ref().map(RepoPath::as_str))
+            .bind(&event.detail)
+            .bind(&hash)
+            .bind(&previous)
+            .bind(event.acting_admin.as_ref().map(UserId::as_str))
+            .bind(event.times.keys().cloned().collect::<Vec<_>>())
+            .bind(event.times.values().copied().collect::<Vec<_>>())
+            .bind(i32::try_from(event.hash_version()).map_err(|e| PynError::Storage(e.to_string()))?)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+            previous = Some(hash);
+        }
         tx.commit().await.map_err(db)?;
         Ok(())
     }

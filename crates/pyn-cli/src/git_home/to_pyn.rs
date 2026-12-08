@@ -365,6 +365,7 @@ struct Pusher<'a> {
     rw: &'a Rewrite,
     api: &'a Api,
     sent_trees: HashSet<ObjectId>,
+    stranded: Vec<api::StrandedVersion>,
 }
 
 impl Pusher<'_> {
@@ -449,6 +450,7 @@ impl Pusher<'_> {
                     reply.head
                 );
             }
+            self.stranded.extend(reply.stranded);
             self.sent_trees.extend(trees.iter().map(|(id, _)| *id));
             rest = rest.get(commits.len()..).unwrap_or_default();
         }
@@ -950,7 +952,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         root: root.clone(),
         dir: own,
     };
-    let sent = (|| -> Result<usize> {
+    let sent = (|| -> Result<(usize, Vec<api::StrandedVersion>)> {
         let uploaded = upload_blobs(&backend, &git, &rw, &ws.dir.join("local_only/cache"))?;
 
         let mut pusher = Pusher {
@@ -958,6 +960,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             rw: &rw,
             api,
             sent_trees: HashSet::new(),
+            stranded: Vec::new(),
         };
         for step in &plan.steps {
             if step.chain.is_empty() {
@@ -999,9 +1002,9 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
                 );
             }
         }
-        Ok(uploaded)
+        Ok((uploaded, pusher.stranded))
     })();
-    let uploaded = match sent {
+    let (uploaded, mut stranded) = match sent {
         Ok(n) => n,
         Err(e) => {
             if existing.is_none() {
@@ -1027,8 +1030,10 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         (None, false) => Some(policy_text(&args.exclusive).into_bytes()),
     };
     if let Some(bytes) = &policy {
-        crate::submit_policy(api, &format!("/v1/repos/{repo}"), bytes.clone())
-            .context("the history is on the server, but its policy was not accepted; the folder was not changed")?;
+        stranded.extend(
+            crate::submit_policy(api, &format!("/v1/repos/{repo}"), bytes.clone())
+                .context("the history is on the server, but its policy was not accepted; the folder was not changed")?,
+        );
     }
 
     let workspace_branch = names.get(&current).unwrap_or(&current).clone();
@@ -1070,6 +1075,10 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         heads.len(),
         order.len()
     );
+    crate::stranded::print(
+        "Branches keeping their own shared version of a file that is now exclusive:",
+        &stranded,
+    );
     if tags > 0 {
         println!("{tags} tags stay in .git; convert does not copy them to the server");
     }
@@ -1093,7 +1102,7 @@ fn commit_ignore(api: &Api, repo: &str, bytes: &[u8]) -> Result<bool> {
         "Add the ignore file",
     );
     match sent {
-        Ok(()) => Ok(true),
+        Ok(_) => Ok(true),
         Err(e)
             if e.downcast_ref::<ApiError>()
                 .is_some_and(|a| matches!(a.code.as_str(), "lock_required" | "lock_held")) =>

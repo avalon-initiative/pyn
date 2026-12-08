@@ -201,23 +201,33 @@ pub struct LoggedAudit(pub Arc<dyn AuditStore>);
 #[async_trait]
 impl AuditStore for LoggedAudit {
     async fn record(&self, scope: &AuditScope, event: NewAuditEvent) -> Result<()> {
-        let line = (
-            scope.key(),
-            event.actor.to_string(),
-            event.acting_admin.as_ref().map(ToString::to_string),
-            event.action.to_string(),
-            event.path.as_ref().map(ToString::to_string),
-        );
-        self.0.record(scope, event).await?;
-        tracing::info!(
-            target: "audit",
-            scope = %line.0,
-            actor = %line.1,
-            acting_admin = line.2.as_deref(),
-            action = %line.3,
-            path = line.4.as_deref(),
-            "audit"
-        );
+        self.record_all(scope, vec![event]).await
+    }
+
+    async fn record_all(&self, scope: &AuditScope, events: Vec<NewAuditEvent>) -> Result<()> {
+        let lines: Vec<_> = events
+            .iter()
+            .map(|event| {
+                (
+                    event.actor.to_string(),
+                    event.acting_admin.as_ref().map(ToString::to_string),
+                    event.action.to_string(),
+                    event.path.as_ref().map(ToString::to_string),
+                )
+            })
+            .collect();
+        self.0.record_all(scope, events).await?;
+        for (actor, acting_admin, action, path) in lines {
+            tracing::info!(
+                target: "audit",
+                scope = %scope.key(),
+                actor = %actor,
+                acting_admin = acting_admin.as_deref(),
+                action = %action,
+                path = path.as_deref(),
+                "audit"
+            );
+        }
         Ok(())
     }
 

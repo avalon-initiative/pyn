@@ -612,7 +612,11 @@ fn a_default_server_takes_a_history_with_files_the_starter_policy_locks() {
     commit(&dir, "art/hero.png", b"\x89PNG3", "art on a branch");
     git(&dir, &["checkout", "-q", "master"]);
 
-    ok(&convert(&env, &dir, &AS_MAIN));
+    let out = ok(&convert(&env, &dir, &AS_MAIN));
+    let stranded = lines(&out)
+        .into_iter()
+        .find(|l| l.starts_with("feature") && l.ends_with("art/hero.png"));
+    assert!(stranded.is_some(), "{out}");
 
     assert!(server_heads(&env, NEW).contains_key("feature"));
     let policy = get_file(&env, ".pyn/pyn.toml");

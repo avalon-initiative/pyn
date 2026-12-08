@@ -48,7 +48,7 @@ pub(crate) use verify::verify_log_step;
 
 use enforce::Admission;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, RwLock};
 
 use chrono::{DateTime, Duration, Utc};
@@ -428,8 +428,21 @@ impl RepoService {
         path: &RepoPath,
         detail: impl Into<AuditDetail>,
     ) -> Result<()> {
+        let event = self.audit_event(actor, action, path, detail);
+        self.audit
+            .record(&AuditScope::Repo(self.repo.clone()), event)
+            .await
+    }
+
+    fn audit_event(
+        &self,
+        actor: Actor<'_>,
+        action: AuditAction,
+        path: &RepoPath,
+        detail: impl Into<AuditDetail>,
+    ) -> NewAuditEvent {
         let detail = detail.into();
-        let event = NewAuditEvent {
+        NewAuditEvent {
             at: self.clock.now(),
             actor: actor.user.clone(),
             acting_admin: actor.acting_admin.cloned(),
@@ -437,10 +450,7 @@ impl RepoService {
             path: Some(path.clone()),
             detail: detail.text,
             times: detail.times,
-        };
-        self.audit
-            .record(&AuditScope::Repo(self.repo.clone()), event)
-            .await
+        }
     }
 
     async fn record_repo(
@@ -684,21 +694,23 @@ impl RepoService {
             self.record(who.into(), AuditAction::ModeConverted, path, detail)
                 .await?;
         }
-        let mut conversions = BTreeMap::new();
+        let conversions = self
+            .convert_to_exclusive(who, &found.to_exclusive, rev, new)
+            .await?;
+        let mut audited = Vec::with_capacity(found.to_exclusive.len());
         for path in &found.to_exclusive {
-            let detail = match self.convert_to_exclusive(who, path, rev, new).await? {
-                Some(conv) => {
-                    conversions.insert(path.clone(), conv.id);
-                    format!(
-                        "shared -> exclusive by policy r{}; conversion revision r{}",
-                        rev.id, conv.id
-                    )
-                }
+            let detail = match conversions.get(path) {
+                Some(conv) => format!(
+                    "shared -> exclusive by policy r{}; conversion revision r{conv}",
+                    rev.id
+                ),
                 None => format!("shared -> exclusive by policy r{}", rev.id),
             };
-            self.record(who.into(), AuditAction::ModeConverted, path, detail)
-                .await?;
+            audited.push(self.audit_event(who.into(), AuditAction::ModeConverted, path, detail));
         }
+        self.audit
+            .record_all(&AuditScope::Repo(self.repo.clone()), audited)
+            .await?;
         let stranded = self
             .stranded_versions(&found.to_exclusive, &conversions)
             .await?;
@@ -749,90 +761,124 @@ impl RepoService {
             .filter(|b| !b.default && b.head.is_some())
             .collect();
         let mut found = Vec::new();
-        if branches.is_empty() {
+        if branches.is_empty() || paths.is_empty() {
             return Ok(found);
         }
-        for path in paths {
-            let mut diverged = Vec::new();
-            for rev in self.meta.history(&self.repo, path, None).await? {
-                if rev.mode == Some(Mode::Shared)
-                    && !self.meta.is_ancestor(&self.repo, &rev.commit, &tip).await?
+        let wanted: BTreeSet<&RepoPath> = paths.iter().collect();
+        let current: BTreeMap<RepoPath, Revision> = self
+            .meta
+            .snapshot(&self.repo, &tip)
+            .await?
+            .into_iter()
+            .map(|r| (r.path.clone(), r))
+            .collect();
+        let mut in_default: HashMap<ObjectId, bool> = HashMap::new();
+        for branch in &branches {
+            let Some(head) = branch.head else { continue };
+            for held in self.meta.snapshot(&self.repo, &head).await? {
+                if !wanted.contains(&held.path)
+                    || held.mode != Some(Mode::Shared)
+                    || current
+                        .get(&held.path)
+                        .is_some_and(|c| c.content == held.content && c.file_mode == held.file_mode)
                 {
-                    diverged.push(rev);
-                }
-            }
-            if diverged.is_empty() {
-                continue;
-            }
-            let current = self
-                .meta
-                .revision_at(&self.repo, &tip, path)
-                .await?
-                .filter(|r| !r.deleted);
-            for branch in &branches {
-                let Some(head) = branch.head else { continue };
-                let Some(held) = self
-                    .meta
-                    .revision_at(&self.repo, &head, path)
-                    .await?
-                    .filter(|r| !r.deleted)
-                else {
                     continue;
+                }
+                let merged = match in_default.get(&held.commit) {
+                    Some(known) => *known,
+                    None => {
+                        let known = self
+                            .meta
+                            .is_ancestor(&self.repo, &held.commit, &tip)
+                            .await?;
+                        in_default.insert(held.commit, known);
+                        known
+                    }
                 };
-                let same = current
-                    .as_ref()
-                    .is_some_and(|c| c.content == held.content && c.file_mode == held.file_mode);
-                if same || !diverged.iter().any(|d| d.id == held.id) {
+                if merged {
                     continue;
                 }
                 found.push(StrandedVersion {
-                    path: path.clone(),
+                    conversion: conversions.get(&held.path).copied(),
+                    path: held.path,
                     branch: branch.name.clone(),
                     branch_owner: branch.created_by.clone(),
                     revision: held.id,
                     commit: held.commit,
                     author: held.author,
                     created_at: held.created_at,
-                    conversion: conversions.get(path).copied(),
                 });
             }
         }
+        found.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(found)
     }
 
-    /// Records the path's content on the default branch as the next revision of its single line under the new mode;
-    /// no lock is needed. Retries when a concurrent checkin moves the line; `None` if the default branch lacks the path.
+    /// Records each path's content on the default branch as the next revision of its line under the new mode, in
+    /// commits of at most `MAX_CHANGESET_ITEMS` paths. Returns the revision of each path the branch has.
     async fn convert_to_exclusive(
         &self,
         who: &Principal,
-        path: &RepoPath,
+        paths: &[RepoPath],
         policy: &Revision,
         new: &Rules,
-    ) -> Result<Option<Revision>> {
+    ) -> Result<BTreeMap<RepoPath, RevisionId>> {
+        let mut done = BTreeMap::new();
+        for chunk in paths.chunks(MAX_CHANGESET_ITEMS) {
+            done.extend(self.convert_chunk(who, chunk, policy, new).await?);
+        }
+        Ok(done)
+    }
+
+    /// One conversion commit; no lock is needed. Retries when a concurrent checkin moves one of the lines.
+    async fn convert_chunk(
+        &self,
+        who: &Principal,
+        paths: &[RepoPath],
+        policy: &Revision,
+        new: &Rules,
+    ) -> Result<Vec<(RepoPath, RevisionId)>> {
+        let wanted: BTreeSet<&RepoPath> = paths.iter().collect();
         for _ in 0..3 {
             let default = self.default_branch_name().await?;
-            let Some(current) = self.revision_on(&default, path).await? else {
-                return Ok(None);
+            let Some(tip) = self.head_of(&default).await? else {
+                return Ok(Vec::new());
             };
-            let size = self
-                .objects
-                .size(&current.content)
-                .await?
-                .ok_or_else(|| PynError::ObjectMissing(current.content.to_string()))?;
-            let revision = NewRevision {
-                path: path.clone(),
-                content: current.content,
-                file_mode: current.file_mode,
-                author: who.user.clone(),
-                person: who.person(),
-                message: format!("Convert to exclusive: policy r{}", policy.id),
-                created_at: self.clock.now(),
-                restored_from: None,
-                mode: new.mode_for(path),
-                deleted: false,
-                size,
-                changeset: None,
-            };
+            let mut current = self.meta.snapshot(&self.repo, &tip).await?;
+            current.retain(|r| wanted.contains(&r.path));
+            if current.is_empty() {
+                return Ok(Vec::new());
+            }
+            let contents: Vec<ObjectId> = current.iter().map(|r| r.content).collect();
+            let sizes = self.meta.content_sizes(&self.repo, &contents).await?;
+            let changeset = (current.len() > 1).then(changeset_id).transpose()?;
+            let message = format!("Convert to exclusive: policy r{}", policy.id);
+            let now = self.clock.now();
+            let mut items = Vec::with_capacity(current.len());
+            for rev in current {
+                rev.verify()?;
+                let size = *sizes
+                    .get(&rev.content)
+                    .ok_or_else(|| PynError::ObjectMissing(rev.content.to_string()))?;
+                items.push(ChangesetItem {
+                    expected_head: Some(rev.id),
+                    lock_holder: None,
+                    revision: NewRevision {
+                        mode: new.mode_for(&rev.path),
+                        path: rev.path,
+                        content: rev.content,
+                        file_mode: rev.file_mode,
+                        author: who.user.clone(),
+                        person: who.person(),
+                        message: message.clone(),
+                        created_at: now,
+                        restored_from: None,
+                        deleted: false,
+                        size,
+                        changeset: changeset.clone(),
+                    },
+                });
+            }
             let guard = self
                 .admit(
                     who,
@@ -847,31 +893,22 @@ impl RepoService {
                     },
                 )
                 .await?;
-            let item = ChangesetItem {
-                revision,
-                expected_head: Some(current.id),
-                lock_holder: None,
-            };
             match self
                 .meta
                 .commit_changeset_on_with_events(
-                    &self.repo,
-                    &default,
-                    vec![item],
-                    self.clock.now(),
-                    None,
-                    None,
-                    &guard,
+                    &self.repo, &default, items, now, None, None, &guard,
                 )
                 .await
             {
                 Err(PynError::StaleBase { .. }) => continue,
-                other => return other.map(|mut revs| Some(revs.remove(0))),
+                other => {
+                    return Ok(other?.into_iter().map(|r| (r.path, r.id)).collect());
+                }
             }
         }
-        Err(PynError::InvalidRequest(format!(
-            "{path} kept changing while converting it to exclusive"
-        )))
+        Err(PynError::InvalidRequest(
+            "files kept changing while converting them to exclusive".to_string(),
+        ))
     }
 
     /// Paths of the default branch whose resolved mode differs between `old` and `new`, and the live locks on those becoming shared.

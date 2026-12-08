@@ -90,9 +90,9 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
   refused.
 - **Policy:** after the history, the [starter policy](../pyn-toml.md#the-starter-policy) is committed to the default branch as
   `.pyn/pyn.toml`, with the `--exclusive <glob>` paths added to its exclusive list, and written into the folder. The matching
-  existing files become exclusive and read-only until locked; each one on the default branch gets one more commit there, which
-  records the change of mode, and a different version of one on another branch is
-  [stranded](../pyn-toml.md#changing-policy). An untracked `.pyn/pyn.toml` in the folder is sent instead of the starter policy.
+  existing files become exclusive and read-only until locked; the default branch gets one more commit, which records the
+  change of mode of all of them (one per 10,000 files), and a different version of one on another branch is
+  [stranded](../pyn-toml.md#changing-policy) and listed when the move ends. An untracked `.pyn/pyn.toml` in the folder is sent instead of the starter policy.
   A default branch whose history already tracks `.pyn/pyn.toml` keeps it, and `--exclusive` is then a usage error.
 - **Ignore rules:** the `.gitignore` files in the folder (those of the checked-out branch, uncommitted edits included) are
   written to [`.pyn/ignore`](../workspace.md#the-ignore-file) and committed to the default branch, before the policy and as
