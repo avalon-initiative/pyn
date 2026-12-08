@@ -637,6 +637,51 @@ fn a_default_server_takes_a_history_with_files_the_starter_policy_locks() {
 }
 
 #[test]
+fn branches_forked_before_the_history_added_its_policy_are_moved() {
+    let env = common::start_default_server();
+    let dir = env.dir("art");
+    git(
+        &dir,
+        &["init", "-q", "-b", "main", "--object-format=sha256"],
+    );
+    commit(&dir, "hero.png", b"\x89PNG1", "art");
+    git(&dir, &["checkout", "-q", "-b", "old"]);
+    commit(&dir, "hero.png", b"\x89PNG2", "art on a branch");
+    // a branch that merges the policy in later, and one merged back and deleted
+    git(&dir, &["checkout", "-q", "-b", "updated", "main"]);
+    commit(&dir, "villain.png", b"\x89PNG3", "more art");
+    git(&dir, &["checkout", "-q", "-b", "gone", "main"]);
+    commit(&dir, "extra.png", b"\x89PNG4", "extra art");
+    git(&dir, &["checkout", "-q", "main"]);
+    commit(
+        &dir,
+        ".pyn/pyn.toml",
+        pyn_core::rules::DEFAULT_INITIAL_POLICY.as_bytes(),
+        "add the policy",
+    );
+    git(&dir, &["checkout", "-q", "updated"]);
+    git(&dir, &["merge", "-q", "--no-ff", "-m", "update", "main"]);
+    git(&dir, &["checkout", "-q", "main"]);
+    let tips: BTreeMap<String, String> = ["gone", "old", "updated"]
+        .iter()
+        .map(|b| {
+            (
+                b.to_string(),
+                git(&dir, &["rev-parse", b]).trim().to_string(),
+            )
+        })
+        .collect();
+
+    ok(&convert(&env, &dir, &MAIN));
+
+    let mut heads = server_heads(&env, NEW);
+    assert!(heads.remove("main").is_some());
+    assert_eq!(heads, tips);
+    let active: api::ActivePolicy = get(&env, &format!("/v1/repos/{NEW}/policy"));
+    assert_eq!(active.source, api::PolicySource::File);
+}
+
+#[test]
 fn an_existing_empty_repository_keeps_its_policy_for_the_move() {
     let env = common::start_default_server();
     env.ok(
