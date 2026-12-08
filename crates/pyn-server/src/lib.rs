@@ -262,6 +262,7 @@ struct RepoAddress {
         admin_api::update_status,
         admin_api::grant_admin,
         admin_api::set_access_mode,
+        admin_api::registration_settings,
         admin_api::set_registration_mode,
         admin_api::revoke_admin,
         admin_api::audit,
@@ -962,6 +963,7 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::RepoDisabled { .. }
         | PynError::RepoReadOnly { .. }
         | PynError::Forbidden(_)
+        | PynError::FullSignInRequired
         | PynError::GrantRequired(_)
         | PynError::RegistrationClosed
         | PynError::InvalidSetupToken

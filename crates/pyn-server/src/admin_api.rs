@@ -220,8 +220,19 @@ pub(crate) async fn set_access_mode(
     }))
 }
 
+#[utoipa::path(get, tag = "Administration", summary = "Get who can create an account and how sign-up is protected", path = "/v1/admin/registration", responses(
+    (status = 200, body = api::RegistrationInfo, description = "email_verification and approval are the configured values in every mode, so they can be checked before registration is opened"),
+    (status = 403, body = api::ErrorBody, description = "server_admin_required (also for any service credential)"),
+))]
+pub(crate) async fn registration_settings(
+    State(s): State<AppState>,
+    AdminCaller(_): AdminCaller,
+) -> Json<api::RegistrationInfo> {
+    Json(registration_info(&s, s.access.registration_mode()))
+}
+
 #[utoipa::path(put, tag = "Administration", summary = "Set who can create an account", path = "/v1/admin/registration", request_body = api::ServerRegistration, responses(
-    (status = 200, body = api::RegistrationInfo, description = "what is now in force, as `GET /v1/registration` reports it; setting the stored mode again changes nothing"),
+    (status = 200, body = api::RegistrationInfo, description = "the stored mode and the configured protections, as `GET /v1/admin/registration` reports them; setting the stored mode again changes nothing"),
     (status = 400, body = api::ErrorBody, description = "invalid_request: not open, invite or closed"),
     (status = 403, body = api::ErrorBody, description = "server_admin_required (also for any service credential), or fresh_check_required"),
 ))]

@@ -225,7 +225,7 @@ async fn team_management_needs_an_owner_and_never_a_personal_token() {
             w.access
                 .create_team(&personal, &acme, "art", None, None)
                 .await,
-            Err(PynError::Forbidden(_))
+            Err(PynError::Forbidden(_) | PynError::FullSignInRequired)
         ));
     }
     assert!(matches!(
@@ -440,27 +440,27 @@ async fn organization_reads_need_a_full_scope_credential() {
     for who in [&scoped, &narrow] {
         assert!(matches!(
             w.access.org_audit(who, &acme, &q).await,
-            Err(PynError::Forbidden(_))
+            Err(PynError::Forbidden(_) | PynError::FullSignInRequired)
         ));
         assert!(matches!(
             w.access.org_members(who, &acme).await,
-            Err(PynError::Forbidden(_))
+            Err(PynError::Forbidden(_) | PynError::FullSignInRequired)
         ));
         assert!(matches!(
             w.access.teams(who, &acme).await,
-            Err(PynError::Forbidden(_))
+            Err(PynError::Forbidden(_) | PynError::FullSignInRequired)
         ));
         assert!(matches!(
             w.access.team(who, &acme, "art").await,
-            Err(PynError::Forbidden(_))
+            Err(PynError::Forbidden(_) | PynError::FullSignInRequired)
         ));
         assert!(matches!(
             w.access.repo_policy(who, &acme).await,
-            Err(PynError::Forbidden(_))
+            Err(PynError::Forbidden(_) | PynError::FullSignInRequired)
         ));
         assert!(matches!(
             w.access.orgs_for(who).await,
-            Err(PynError::Forbidden(_))
+            Err(PynError::Forbidden(_) | PynError::FullSignInRequired)
         ));
     }
     w.access.org_audit(&full, &acme, &q).await.unwrap();

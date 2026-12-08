@@ -800,7 +800,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
              It pushes {} branches with {} commits. {about_default}\n\
              {ids}.\n\
              The folder keeps its `.git`, unchanged and unused{old_git}.\n\
-             What is not carried over: tags ({tags} here; the server has none), stashes, the index (staged changes), \
+             What is not carried over: tags ({tags} here; `pyn tag --server` makes them on the server), stashes, the index (staged changes), \
              hooks, remotes and any other git configuration. Files on disk are left as they are.{warning}",
             root.display(),
             if existing.is_some() {
@@ -956,7 +956,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         order.len()
     );
     if tags > 0 {
-        println!("{tags} tags stay in .git; the server has no tags");
+        println!("{tags} tags stay in .git; convert does not copy them to the server");
     }
     if signed {
         println!(

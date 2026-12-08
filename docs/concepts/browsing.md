@@ -119,8 +119,10 @@ anchored at the repository root: `Content/*.uasset` matches only directly inside
 `Source/`. A trailing `/` (`Source/`) means everything under that folder. Matching is on the revision's path.
 
 **Paging.** Revision ids are numbered per path, so they do not order the repository. The order is the key
-`(created_at, path, id)`, descending, with paths compared bytewise; revisions made in the same instant therefore have a
-fixed order. `next_cursor` is an opaque string encoding the last revision returned; pass it back unchanged as `before` to
+`(commit, path, id)`, descending: commits in the order the server stored them, which is also the order of the commit list,
+then paths compared bytewise. A commit's revisions never come before those of a commit built on it, even when their
+`created_at` times say otherwise (a pushed commit keeps the time it was made, in whole seconds), so a client must not
+sort by `created_at`. `next_cursor` is an opaque string encoding the last revision returned; pass it back unchanged as `before` to
 get the revisions strictly older than it. It is absent on the last page. A page can be shorter than `limit` only on the
 last page, even when a filter drops most revisions. Revisions committed after the first page are newer than every cursor
 and never shift later pages. A cursor that does not parse is `400 invalid_request`.

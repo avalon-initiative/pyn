@@ -130,3 +130,45 @@ fn unpublished_local_commits_are_diffed_from_the_local_store() {
          seed\n\n Source/a.txt | 1 +\n 1 file changed, 1 insertion(+)\n"
     );
 }
+
+#[test]
+fn diff_ranges_are_read_or_refused() {
+    let (env, ws) = setup();
+    let pair = run(&env, &ws, &["diff", "--name-only", "HEAD~1", "HEAD"]);
+    assert_eq!(pair, "Source/a.txt\nSource/b.txt\n");
+    for range in ["HEAD~1..HEAD", "HEAD~1.."] {
+        assert_eq!(run(&env, &ws, &["diff", "--name-only", range]), pair);
+    }
+    assert_eq!(run(&env, &ws, &["diff", "--name-only", "..HEAD"]), "");
+    for range in ["HEAD~1...HEAD", "a...b", "a..b", "HEAD...", "nope..HEAD"] {
+        let out = env.run(&ws, "alice", &["diff", range]);
+        assert_eq!(out.status.code(), Some(129), "{range}");
+        assert!(out.stdout.is_empty(), "{range}");
+    }
+    // A path with dots is still a path.
+    run(&env, &ws, &["diff", "--", "a..b"]);
+    run(&env, &ws.join("Source"), &["diff", "../Source/a.txt"]);
+}
+
+#[test]
+fn clone_from_a_server_refuses_git_options() {
+    let env = start();
+    env.seed("alice", "Source/a.txt", "one\n", None);
+    let home = env.dir("home");
+    let flags: [&[&str]; 5] = [
+        &["--depth", "1"],
+        &["--shallow-since", "2020-01-01"],
+        &["--shallow-exclude", "main"],
+        &["--sparse"],
+        &["--shared"],
+    ];
+    for flag in flags {
+        let target = env.dir("refused").join("ws");
+        let source = env.source(REPO);
+        let mut args = vec!["clone", &source, target.to_str().unwrap()];
+        args.extend(flag);
+        let out = env.run(&home, "alice", &args);
+        assert_eq!(out.status.code(), Some(129), "{flag:?}");
+        assert!(!target.exists(), "{flag:?}");
+    }
+}

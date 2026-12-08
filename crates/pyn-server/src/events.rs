@@ -1,10 +1,10 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use pyn_core::{
-    AccountKind, DomainEvent, EventDraft, LimitEvents, LimitKind, LimitReached, PynError, Result,
-    Visibility, WebhookStore,
+    AccessService, AccountKind, DomainEvent, EventDraft, LimitEvents, LimitKind, LimitReached,
+    PynError, Result, Visibility, WebhookStore,
 };
 use pyn_proto::{
     AccountApprovedData, AccountCreatedData, AccountDeletedData, AccountDeletionRestoredData,
@@ -20,18 +20,35 @@ use pyn_proto::{
 pub struct WebhookLimitEvents {
     store: Arc<dyn WebhookStore>,
     public_url: String,
+    access: OnceLock<Weak<AccessService>>,
 }
 
 impl WebhookLimitEvents {
     pub fn new(store: Arc<dyn WebhookStore>, public_url: String) -> Self {
-        Self { store, public_url }
+        Self {
+            store,
+            public_url,
+            access: OnceLock::new(),
+        }
+    }
+
+    /// Names the server as `access` does (the address recorded at setup, else the configured one) from here on.
+    pub fn follow(&self, access: &Arc<AccessService>) {
+        let _ = self.access.set(Arc::downgrade(access));
+    }
+
+    fn server(&self) -> String {
+        self.access
+            .get()
+            .and_then(Weak::upgrade)
+            .map_or_else(|| self.public_url.clone(), |a| a.public_url())
     }
 }
 
 impl WebhookLimitEvents {
     fn envelope(&self, data: EventData, now: DateTime<Utc>) -> Result<EventDraft> {
         let event_type = data.event_type().to_string();
-        let event = Event::new(pyn_core::webhook::event_id()?, now, &self.public_url, data);
+        let event = Event::new(pyn_core::webhook::event_id()?, now, self.server(), data);
         let payload =
             serde_json::to_string(&event).map_err(|e| PynError::Storage(e.to_string()))?;
         Ok(EventDraft {

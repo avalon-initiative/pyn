@@ -3810,21 +3810,26 @@ impl MetadataStore for PgMetadataStore {
         };
         let mut rows = sqlx::query(AssertSqlSafe(format!(
             "{ANCESTORS}
-             SELECT {REVISION_COLUMNS} FROM revisions
+             SELECT {REVISION_COLUMNS} FROM
+                 (SELECT r.*, c.seq AS commit_seq FROM revisions r
+                  JOIN commits c ON c.repo = r.repo AND c.id = r.commit_id) AS placed
              WHERE repo = $2
                AND ($1::text IS NULL OR commit_id IN (SELECT id FROM anc))
-               AND ($3::timestamptz IS NULL
-                    OR (created_at, path COLLATE \"C\", id) < ($3, $4::text COLLATE \"C\", $5::bigint))
+               AND ($3::text IS NULL
+                    OR (commit_seq <= (SELECT seq FROM commits WHERE repo = $2 AND id = $3)
+                        AND (commit_seq, path COLLATE \"C\", id)
+                            < ((SELECT seq FROM commits WHERE repo = $2 AND id = $3),
+                               $4::text COLLATE \"C\", $5::bigint)))
                AND ($7::text IS NULL OR starts_with(path, $7))
                AND (cardinality($8::text[]) = 0 OR author = ANY($8))
                AND ($9::timestamptz IS NULL OR created_at >= $9)
                AND ($10::timestamptz IS NULL OR created_at <= $10)
-             ORDER BY created_at DESC, path COLLATE \"C\" DESC, id DESC
+             ORDER BY commit_seq DESC, path COLLATE \"C\" DESC, id DESC
              LIMIT $6"
         )))
         .bind(within.map(ObjectId::to_hex))
         .bind(repo.as_str())
-        .bind(before.map(|c| c.created_at))
+        .bind(before.map(|c| c.commit.to_hex()))
         .bind(before.map(|c| c.path.as_str().to_string()))
         .bind(before.map(|c| key(c.id.0)))
         .bind(row_limit(rows_wanted))

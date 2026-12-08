@@ -9,11 +9,16 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use pyn_core::memory::{
-    MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore, MemoryObjectStore,
+    MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore, MemoryObjectStore, MemoryWebhookStore,
 };
-use pyn_core::{AccessConfig, AccessService, Repositories, Rules, SystemClock};
+
+use pyn_core::{
+    AccessConfig, AccessService, AccountId, DomainEvent, LimitEvents, Repositories, Rules,
+    SystemClock, UserId,
+};
 use pyn_proto as api;
 use pyn_server::auth::BearerAuth;
+use pyn_server::events::WebhookLimitEvents;
 use pyn_server::{AppState, router};
 use tower::ServiceExt;
 
@@ -21,19 +26,19 @@ const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const PASSWORD: &str = "correct horse battery";
 
 fn app() -> Router {
+    app_with(Arc::new(pyn_core::MemoryLimitEvents::new())).0
+}
+
+fn app_with(events: Arc<dyn LimitEvents>) -> (Router, Arc<AccessService>) {
     let clock = Arc::new(SystemClock);
     let objects = Arc::new(MemoryObjectStore::new());
     let audit = Arc::new(MemoryAuditStore::new());
     let access = Arc::new(
-        AccessService::new(
-            Arc::new(MemoryAccessStore::new()),
-            clock.clone(),
-            Arc::new(pyn_core::MemoryLimitEvents::new()),
-        )
-        .with_config(AccessConfig::default())
-        .with_audit(audit.clone())
-        .with_setup_token(TOKEN)
-        .unwrap(),
+        AccessService::new(Arc::new(MemoryAccessStore::new()), clock.clone(), events)
+            .with_config(AccessConfig::default())
+            .with_audit(audit.clone())
+            .with_setup_token(TOKEN)
+            .unwrap(),
     );
     let repos = Arc::new(Repositories::new(
         Arc::new(MemoryMetadataStore::new()),
@@ -43,18 +48,21 @@ fn app() -> Router {
         clock,
         Rules::empty(),
     ));
-    router(AppState {
+    let app = router(AppState {
         repos,
         objects,
         access: access.clone(),
-        auth: Arc::new(BearerAuth { access }),
+        auth: Arc::new(BearerAuth {
+            access: access.clone(),
+        }),
         dev_auth: None,
         trusted_proxies: Default::default(),
         updates: None,
         storage: Default::default(),
         certificate: Default::default(),
         ready: Default::default(),
-    })
+    });
+    (app, access)
 }
 
 async fn send(app: &Router, req: Request<Body>) -> (StatusCode, Vec<u8>) {
@@ -221,4 +229,29 @@ async fn setup_records_the_access_mode_and_a_new_server_is_private_by_default() 
     let (status, reply) = send(&invalid, post("/v1/setup", body)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(code(&reply), "invalid_request");
+}
+
+#[tokio::test]
+async fn event_bodies_name_the_address_recorded_at_setup() {
+    let events = Arc::new(WebhookLimitEvents::new(
+        Arc::new(MemoryWebhookStore::new()),
+        "https://configured.example".into(),
+    ));
+    let (app, access) = app_with(events.clone());
+    events.follow(&access);
+    let named = || {
+        let event = DomainEvent::AccountCreated {
+            user: UserId::new("ana"),
+            user_id: AccountId::new("u1"),
+            pending_approval: false,
+        };
+        let draft = events.draft(event, chrono::Utc::now()).unwrap();
+        serde_json::from_str::<serde_json::Value>(&draft.payload).unwrap()["server"].clone()
+    };
+    let mut body = setup_body(TOKEN);
+    body["public_url"] = "https://recorded.example".into();
+    let (status, answer) = send(&app, post("/v1/setup", body)).await;
+    assert_eq!(status, StatusCode::CREATED, "{answer:?}");
+    assert_eq!(access.public_url(), "https://recorded.example");
+    assert_eq!(named(), access.public_url().as_str());
 }

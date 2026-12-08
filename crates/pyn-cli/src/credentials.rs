@@ -324,7 +324,15 @@ pub fn read_password(prompt: &str, from_stdin: bool) -> Result<String> {
         }
         return Ok(line);
     }
-    Ok(rpassword::prompt_password(prompt)?)
+    ask_password(prompt)
+}
+
+fn ask_password(prompt: &str) -> Result<String> {
+    rpassword::prompt_password(prompt).map_err(|e| {
+        anyhow::anyhow!(
+            "could not ask for the password ({e}); without a terminal, use --password-stdin"
+        )
+    })
 }
 
 /// One line of standard input after a prompt on standard error; echoed, as the code is short-lived.
@@ -390,7 +398,7 @@ pub fn token_for(cli_token: Option<String>, base: &str) -> Result<Option<String>
 /// Asks for a new password twice.
 pub fn read_new_password(from_stdin: bool) -> Result<String> {
     let first = read_password("New password: ", from_stdin)?;
-    if !from_stdin && rpassword::prompt_password("Repeat it: ")? != first {
+    if !from_stdin && ask_password("Repeat it: ")? != first {
         bail!("the passwords do not match");
     }
     Ok(first)

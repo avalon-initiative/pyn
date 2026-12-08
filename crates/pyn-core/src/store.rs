@@ -745,8 +745,8 @@ pub trait MetadataStore: Send + Sync {
         limit: usize,
     ) -> Result<Vec<Revision>>;
 
-    /// At most `limit` revisions of the repository matching `by` (path glob, authors, time), newest first by (created_at, path, id) with paths
-    /// compared bytewise, strictly before `before` when given; with `within`, only those made in that commit or an
+    /// At most `limit` revisions of the repository matching `by` (path glob, authors, time), newest first by (commit as stored, path, id)
+    /// with paths compared bytewise, so a parent's never precede its child's; strictly before `before` when given; with `within`, only those made in that commit or an
     /// ancestor. The scan examines at most `budget` revisions; if that ends it before `limit` matches, `resume`
     /// is the position after the last one examined.
     async fn repo_history(

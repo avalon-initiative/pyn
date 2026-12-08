@@ -869,7 +869,7 @@ async fn commit(h: &Harness, p: &RepoPath, text: &str) {
         .unwrap();
 }
 
-/// Commits across paths; the first two share a timestamp to exercise the tie-break.
+/// Commits across paths; the first two share a timestamp.
 async fn seed_repo_history(h: &Harness) {
     for (p, text, tick) in [
         ("Source/a.ts", "a1", false),
@@ -903,10 +903,10 @@ pub async fn repo_history_is_newest_first_across_paths(store: Store) {
             "README.md@1",
             "Source/a.ts@2",
             "Source/deep/b.ts@1",
-            "Source/a.ts@1",
-            "Content/m.umap@1"
+            "Content/m.umap@1",
+            "Source/a.ts@1"
         ],
-        "equal timestamps order by path descending"
+        "equal timestamps keep the order of the commits"
     );
     assert!(page.next.is_none());
     let other = h.svc.history(&path("Source/a.ts")).await.unwrap();
@@ -915,6 +915,28 @@ pub async fn repo_history_is_newest_first_across_paths(store: Store) {
         ["Source/a.ts@1", "Source/a.ts@2"],
         "one path stays oldest first"
     );
+}
+
+pub async fn repo_history_never_lists_a_parent_above_its_child(store: Store) {
+    let h = harness(store);
+    // The child is stamped before its parent, as a pushed commit with whole seconds or a slow clock is.
+    for (p, text, minutes) in [
+        ("z.ts", "one", 0),
+        ("a.ts", "two", -5),
+        ("m.ts", "three", 1),
+    ] {
+        h.clock.advance(Duration::minutes(minutes));
+        commit(&h, &path(p), text).await;
+    }
+    let all = ["m.ts@1", "a.ts@1", "z.ts@1"];
+    let first = h.svc.repo_history(None, None, Some(1)).await.unwrap();
+    let rest = h
+        .svc
+        .repo_history(None, first.next.as_ref(), None)
+        .await
+        .unwrap();
+    assert_eq!(labels(&first.revisions), all[..1]);
+    assert_eq!(labels(&rest.revisions), all[1..]);
 }
 
 pub async fn repo_history_filters_by_glob(store: Store) {
@@ -3942,6 +3964,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; content_sizes_report_the_recorded_length_of_known_contents);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; old_revisions_can_be_read_back);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; repo_history_is_newest_first_across_paths);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; repo_history_never_lists_a_parent_above_its_child);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; repo_history_filters_by_glob);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; repo_history_pages_without_gaps_or_repeats);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; repo_history_filters_by_author_and_time);
@@ -9126,7 +9149,7 @@ pub async fn creation_rules_are_validated_audited_and_dropped_with_their_subject
         )
         .await
         .unwrap_err();
-    assert!(matches!(err, PynError::Forbidden(_)), "{err}");
+    assert!(matches!(err, PynError::FullSignInRequired), "{err}");
     let err = w
         .access
         .repo_policy(&alice, &user("nobody"))
@@ -10509,7 +10532,7 @@ pub async fn account_routes_need_a_full_scope_credential(store: Access) {
         ];
         for err in refused {
             assert!(
-                matches!(err, Some(PynError::Forbidden(_))),
+                matches!(err, Some(PynError::FullSignInRequired)),
                 "{who:?}: {err:?}"
             );
         }
@@ -10629,7 +10652,10 @@ pub async fn managers_cannot_act_on_admins_or_repository_owners(store: Access) {
         let err = access.list_tokens(&bob, &user(target)).await.unwrap_err();
         assert!(matches!(err, PynError::Forbidden(_)), "{target}: {err}");
         let err = access.list_ssh_keys(&bob, &user(target)).await.unwrap_err();
-        assert!(matches!(err, PynError::Forbidden(_)), "{target}: {err}");
+        assert!(
+            matches!(err, PynError::ServerAdminRequired),
+            "{target}: {err}"
+        );
     }
     assert!(access.list_tokens(&root, &user("alice")).await.is_ok());
     assert!(access.is_server_admin(&root).await.unwrap());
@@ -11302,7 +11328,7 @@ pub async fn only_a_sign_in_token_is_full_scope_and_reaches_every_owner(store: A
     );
     assert!(matches!(
         fine.require_full_scope(),
-        Err(PynError::Forbidden(_))
+        Err(PynError::FullSignInRequired)
     ));
     let held = match &fine.credential {
         Credential::Token(t) => t.permissions(),
@@ -11325,7 +11351,7 @@ pub async fn only_a_sign_in_token_is_full_scope_and_reaches_every_owner(store: A
         .await
         .unwrap_err();
     assert!(
-        matches!(err, PynError::Forbidden(_)),
+        matches!(err, PynError::FullSignInRequired),
         "a fine-grained token mints none"
     );
 }

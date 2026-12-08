@@ -1013,10 +1013,6 @@ impl MemoryMetadataStore {
     }
 }
 
-fn history_key(r: &Revision) -> (DateTime<Utc>, &str, RevisionId) {
-    (r.created_at, r.path.as_str(), r.id)
-}
-
 fn live(lock: &Lock, now: DateTime<Utc>) -> bool {
     lock.expires_at > now
 }
@@ -2394,13 +2390,27 @@ impl MetadataStore for MemoryMetadataStore {
         let filter = by.path.as_ref();
         let st = self.state.locked();
         let reachable = within.map(|t| st.ancestors(repo, t));
+        let stored: HashMap<ObjectId, usize> = st
+            .commits
+            .get(repo)
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .map(|(n, c)| (c.id, n))
+            .collect();
+        let key = |commit: &ObjectId| stored.get(commit).copied();
         let mut revs: Vec<&Revision> = st
             .revisions
             .iter()
             .filter(|((r, _), _)| r == repo)
             .flat_map(|(_, revs)| revs)
             .filter(|r| reachable.as_ref().is_none_or(|a| a.contains(&r.commit)))
-            .filter(|r| before.is_none_or(|b| history_key(r) < b.sort_key()))
+            .filter(|r| {
+                before.is_none_or(|b| {
+                    (key(&r.commit), r.path.as_str(), r.id)
+                        < (key(&b.commit), b.path.as_str(), b.id)
+                })
+            })
             .filter(|r| by.matches_who_and_when(r))
             .filter(|r| {
                 filter
@@ -2408,7 +2418,7 @@ impl MetadataStore for MemoryMetadataStore {
                     .is_none_or(|p| r.path.as_str().starts_with(p))
             })
             .collect();
-        revs.sort_by_key(|r| std::cmp::Reverse(history_key(r)));
+        revs.sort_by_key(|r| std::cmp::Reverse((key(&r.commit), r.path.as_str(), r.id)));
         let mut revisions = Vec::new();
         for (i, r) in revs.iter().enumerate() {
             if i == budget {
