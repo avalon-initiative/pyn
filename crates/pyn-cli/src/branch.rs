@@ -918,6 +918,16 @@ fn same_content(known: &FileState, want: &api::SnapshotEntry) -> bool {
         && !localfile::mode_differs(known.file_mode, want.file_mode)
 }
 
+/// The steps with every removal first, so a path can turn from a folder into a file or back.
+pub(crate) fn removals_first(
+    steps: BTreeMap<String, Step>,
+) -> impl Iterator<Item = (String, Step)> {
+    let (removals, rest): (Vec<_>, Vec<_>) = steps
+        .into_iter()
+        .partition(|(_, step)| matches!(step, Step::Remove));
+    removals.into_iter().chain(rest)
+}
+
 /// What each path needs for the workspace to match `snapshot`, and the paths whose local changes are in the way.
 pub(crate) fn plan(
     ws: &Workspace,
@@ -932,7 +942,12 @@ pub(crate) fn plan(
         .map(String::as_str)
         .chain(wanted.keys().copied())
         .collect();
-    ws.check_paths(&paths)?;
+    let gone: BTreeSet<&str> = state
+        .keys()
+        .map(String::as_str)
+        .filter(|p| !wanted.contains_key(p))
+        .collect();
+    ws.check_replacing(paths.iter().copied(), std::iter::empty(), &gone)?;
     ws.check_collisions(wanted.keys().copied())?;
     let (mut steps, mut conflicts) = (BTreeMap::new(), Vec::new());
     for path in paths {
@@ -980,6 +995,11 @@ pub(crate) fn plan(
             (None, None) => {}
         }
     }
+    let written = steps
+        .iter()
+        .filter(|(_, s)| matches!(s, Step::Fetch(_)))
+        .map(|(p, _)| p.as_str());
+    ws.check_replacing(std::iter::empty(), written, &gone)?;
     for path in index.entries.keys() {
         let moves = matches!(steps.get(path), Some(Step::Fetch(_) | Step::Remove));
         if moves && !conflicts.iter().any(|(p, _)| p == path) {
@@ -1057,7 +1077,7 @@ fn apply(
     locks: &[api::Lock],
     me: &str,
 ) -> Result<()> {
-    for (path, step) in steps {
+    for (path, step) in removals_first(steps) {
         match step {
             Step::Adopt(w) => {
                 state.insert(path, state_of(&w));

@@ -8,6 +8,7 @@ use super::RepoService;
 use crate::audit::{AuditQuery, AuditScope, AuditStore};
 use crate::commit_record::{TreeChange, tree_of};
 use crate::error::{PynError, Result};
+use crate::history::PathSeek;
 use crate::integrity::{BreakKind, Problem, VerifyReport, verify_audit_run};
 use crate::rules::Mode;
 use crate::types::{Commit, RepoPath, Revision, RevisionId};
@@ -230,7 +231,7 @@ impl RepoService {
                     &self.repo,
                     path,
                     None,
-                    Some(RevisionId(from.0.saturating_sub(1))),
+                    PathSeek::After(Some(RevisionId(from.0.saturating_sub(1)))),
                     want + 1,
                 )
                 .await?;

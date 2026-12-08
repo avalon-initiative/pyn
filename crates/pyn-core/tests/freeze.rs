@@ -882,7 +882,10 @@ async fn reading_the_state_needs_a_full_scope_credential() {
         ),
     ] {
         let err = w.access.owner_freeze(&who, &user(owner)).await.unwrap_err();
-        assert!(matches!(err, PynError::Forbidden(_)), "{owner}: {err}");
+        assert!(
+            matches!(err, PynError::Forbidden(_) | PynError::FullSignInRequired),
+            "{owner}: {err}"
+        );
         assert_eq!(err.code(), "forbidden");
     }
 }

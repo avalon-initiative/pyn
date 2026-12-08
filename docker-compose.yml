@@ -91,6 +91,8 @@ services:
       - server
     environment:
       PYN_API_URL: http://server:7878
+      # Keeps the X-Forwarded-Proto and -Host of the proxy in front: set true when you put one there
+      PYN_BEHIND_PROXY: ${PYN_BEHIND_PROXY:-}
     ports:
       - "${PYN_WEB_PUBLISH:-127.0.0.1:8080}:8080"
     read_only: true

@@ -106,3 +106,16 @@ fn log_commits_marks_local_commits() {
     assert!(log.lines().nth(1).unwrap().contains("(local)"), "{log}");
     assert_eq!(log.matches("(local)").count(), 1, "{log}");
 }
+
+#[test]
+fn a_pushed_commit_is_listed_above_the_commit_it_was_built_on() {
+    let (env, ws) = seeded();
+    // Pushed commits are stamped in whole seconds, so this one can read as older than the server's own.
+    commit(&env, &ws, "Source/b.cpp", "bee", "child");
+    env.ok(&ws, "alice", &["push"]);
+    let log = env.ok(&ws, "alice", &["log"]);
+    assert!(
+        line_of(&log, "Source/b.cpp") < line_of(&log, "Content/m.umap"),
+        "{log}"
+    );
+}

@@ -710,7 +710,10 @@ async fn owners_add_existing_accounts_and_nobody_else_does() {
         .add_org_member(&weak, &acme, &user("dave"), OrgRole::Member)
         .await
         .unwrap_err();
-    assert!(matches!(err, PynError::Forbidden(_)), "{err}");
+    assert!(
+        matches!(err, PynError::Forbidden(_) | PynError::FullSignInRequired),
+        "{err}"
+    );
     let managing = token_for("alice", &[Permission::ManageRoles]);
     let err = w
         .access
@@ -718,7 +721,7 @@ async fn owners_add_existing_accounts_and_nobody_else_does() {
         .await
         .unwrap_err();
     assert!(
-        matches!(err, PynError::Forbidden(_)),
+        matches!(err, PynError::Forbidden(_) | PynError::FullSignInRequired),
         "a personal token with administration write is not an organization token: {err}"
     );
 }

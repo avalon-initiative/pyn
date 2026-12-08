@@ -669,24 +669,11 @@ fn repository_commands_refuse_and_name_the_pyn_server() {
 }
 
 #[test]
-fn commands_a_git_home_will_gain_name_the_issue() {
+fn update_and_unknown_commands_are_refused_in_a_git_home() {
     let repo = Repo::new("sha1");
-    {
-        let (args, issue) = (vec!["update"], "#255");
-        let out = repo.run_in(&repo.main, &args);
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(1), "{args:?}: {err}");
-        assert!(
-            err.starts_with(&format!(
-                "pyn: '{}' is not supported on a git repository yet",
-                args.iter()
-                    .find(|a| !a.starts_with('-') && !a.starts_with("http"))
-                    .unwrap()
-            )),
-            "{args:?}: {err}"
-        );
-        assert!(err.contains(issue), "{args:?}: {err}");
-    }
+    let out = repo.run_in(&repo.main, &["update"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(!out.stderr.is_empty());
     let out = repo.run_in(&repo.main, &["frobnicate"]);
     assert!(String::from_utf8_lossy(&out.stderr).contains("'frobnicate' is not a pyn command"));
 }

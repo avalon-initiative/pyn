@@ -496,6 +496,17 @@ async fn a_path_history_is_paged_oldest_first_by_a_cursor() {
     assert!(past.revisions.is_empty() && past.next_cursor.is_none());
     let capped = page("&limit=100000".into()).await;
     assert_eq!(ids(&capped), [1, 2, 3]);
+
+    let latest = page("&order=newest&limit=2".into()).await;
+    assert_eq!(ids(&latest), [3, 2]);
+    let cursor = latest.next_cursor.expect("the first revision remains");
+    let older = page(format!("&order=newest&limit=2&before={cursor}")).await;
+    assert_eq!((ids(&older), older.next_cursor), (vec![1], None));
+    for query in ["path=Source/a.cpp&order=sideways", "order=newest"] {
+        let url = format!("/v1/repos/owner/game/history?{query}");
+        let (status, _) = get_as(&app, &url, "alice").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
+    }
 }
 
 #[tokio::test]
