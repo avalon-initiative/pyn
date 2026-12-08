@@ -134,7 +134,11 @@ pub async fn a_read_at_a_tag_sees_its_commit_and_no_locks(store: Store) {
         .unwrap();
     assert!(matches!(err, PynError::RevisionNotFound { .. }), "{err}");
 
-    let page = h.svc.history_page_at(&v1, &a, None, None).await.unwrap();
+    let page = h
+        .svc
+        .history_page_at(&v1, &a, crate::PathSeek::After(None), None)
+        .await
+        .unwrap();
     assert_eq!(page.revisions.len(), 1);
     let repo = h
         .svc

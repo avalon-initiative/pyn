@@ -34,7 +34,7 @@ use crate::deletion::{AccountDeletion, AccountPurge, DeletionSchedule, NameReser
 use crate::deletion::{QueuedRemoval, Removal};
 use crate::enforce::{PolicyStamp, WriteGuard};
 use crate::error::{PynError, Result};
-use crate::history::{HistoryBy, HistoryCursor, HistoryScan};
+use crate::history::{HistoryBy, HistoryCursor, HistoryScan, PathSeek};
 use crate::limit_events::{LimitsEvent, LockChange, LockEventBuilder};
 use crate::limits::{
     FolderUsage, Limits, LimitsChange, PathUsage, RepoBreakdown, RepoUsage, StorageCap, Usage,
@@ -2355,17 +2355,22 @@ impl MetadataStore for MemoryMetadataStore {
         repo: &RepoId,
         path: &RepoPath,
         within: Option<&ObjectId>,
-        after: Option<RevisionId>,
+        seek: PathSeek,
         limit: usize,
     ) -> Result<Vec<Revision>> {
         let st = self.state.locked();
         let reachable = within.map(|t| st.ancestors(repo, t));
-        Ok(st
+        let all = st
             .revisions
             .get(&(repo.clone(), path.clone()))
-            .into_iter()
-            .flatten()
-            .filter(|r| after.is_none_or(|a| r.id > a))
+            .map_or(&[][..], Vec::as_slice);
+        let ordered: Box<dyn Iterator<Item = &Revision>> = match seek {
+            PathSeek::After(a) => Box::new(all.iter().filter(move |r| a.is_none_or(|a| r.id > a))),
+            PathSeek::Before(b) => {
+                Box::new(all.iter().rev().filter(move |r| b.is_none_or(|b| r.id < b)))
+            }
+        };
+        Ok(ordered
             .filter(|r| reachable.as_ref().is_none_or(|a| a.contains(&r.commit)))
             .take(limit)
             .cloned()

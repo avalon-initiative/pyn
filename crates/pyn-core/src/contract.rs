@@ -5658,11 +5658,11 @@ impl MetadataStore for HookedMeta {
         repo: &RepoId,
         path: &RepoPath,
         within: Option<&ObjectId>,
-        after: Option<RevisionId>,
+        seek: crate::PathSeek,
         limit: usize,
     ) -> crate::Result<Vec<crate::Revision>> {
         self.inner
-            .history_page(repo, path, within, after, limit)
+            .history_page(repo, path, within, seek, limit)
             .await
     }
 
