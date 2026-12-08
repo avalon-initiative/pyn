@@ -221,6 +221,7 @@ fn build_full(
                 storage_cap: None,
                 object_format: Default::default(),
                 initial_policy: None,
+                import_policy: None,
                 created_at: chrono::Utc::now(),
                 about: Default::default(),
                 fork_of: None,

@@ -274,6 +274,8 @@ pub struct RepoService {
     fallback: Arc<Rules>,
     /// The rules for a branch with no policy commit in its ancestry.
     initial: Arc<Rules>,
+    /// Stands in for `initial` while the default branch has no policy file.
+    import: Option<Arc<Rules>>,
     applied: RwLock<Applied>,
     /// Parsed policy files by revision, which never change.
     parsed: Mutex<HashMap<RevisionId, Arc<Rules>>>,
@@ -316,6 +318,7 @@ impl RepoService {
             repo,
             fallback: rules.clone(),
             initial: rules.clone(),
+            import: None,
             applied: RwLock::new(Applied {
                 revision: None,
                 rules,
@@ -347,6 +350,18 @@ impl RepoService {
     pub fn with_initial_policy(mut self, rules: Rules) -> Self {
         let rules = Arc::new(rules);
         self.initial = rules.clone();
+        self.applied
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .rules = rules;
+        self
+    }
+
+    /// Starts an imported repository under `rules` until its default branch has a policy file; call after
+    /// `with_initial_policy`.
+    pub fn with_import_policy(mut self, rules: Rules) -> Self {
+        let rules = Arc::new(rules);
+        self.import = Some(rules.clone());
         self.applied
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -465,11 +480,12 @@ impl RepoService {
         self.rules().mode_for(path)
     }
 
-    /// The policy at the default branch head: the file's, or the initial policy when there is no file or it does not parse.
+    /// The policy at the default branch head: the file's, the import or initial policy when there is no file, or the
+    /// initial policy when it does not parse.
     pub async fn active_policy(&self) -> Result<ActivePolicy> {
         let commit = self.default_head().await?;
         let mut active = ActivePolicy {
-            rules: self.initial.clone(),
+            rules: self.import.as_ref().unwrap_or(&self.initial).clone(),
             from_file: false,
             commit,
             warning: None,
@@ -484,7 +500,10 @@ impl RepoService {
                     active.rules = Arc::new(rules);
                     active.from_file = true;
                 }
-                Err(e) => active.warning = Some(format!("{POLICY_PATH} is invalid: {e}")),
+                Err(e) => {
+                    active.rules = self.initial.clone();
+                    active.warning = Some(format!("{POLICY_PATH} is invalid: {e}"));
+                }
             }
         }
         Ok(active)
@@ -506,14 +525,26 @@ impl RepoService {
         self.rules_at(at.commit.as_ref()).await
     }
 
-    /// The effective policy of `commit`; the initial rules while no policy commit is in its ancestry.
+    /// The rules without a policy commit: the import policy while the default branch has no policy file, else the initial.
+    async fn unfiled_rules(&self) -> Result<Arc<Rules>> {
+        let Some(import) = &self.import else {
+            return Ok(self.initial.clone());
+        };
+        let filed = match self.default_head().await? {
+            Some(tip) => self.meta.policy_pointer(&self.repo, &tip).await?.is_some(),
+            None => false,
+        };
+        Ok(if filed { &self.initial } else { import }.clone())
+    }
+
+    /// The effective policy of `commit`; `unfiled_rules` while no policy commit is in its ancestry.
     async fn rules_at(&self, commit: Option<&ObjectId>) -> Result<Arc<Rules>> {
         let Some(commit) = commit else {
-            return Ok(self.initial.clone());
+            return self.unfiled_rules().await;
         };
         match self.policy_revision_at(commit).await? {
             Some(rev) => self.rules_of(&rev).await,
-            None => Ok(self.initial.clone()),
+            None => self.unfiled_rules().await,
         }
     }
 

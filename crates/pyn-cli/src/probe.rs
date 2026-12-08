@@ -63,7 +63,15 @@ pub fn run(server: &str) -> Probe {
     };
     match client.get(url).send() {
         Ok(r) if r.status().is_server_error() => {
-            Probe::Failed(format!("server returned {}", r.status()))
+            let status = r.status();
+            // A pyn server that is not set up yet refuses this route too, naming why.
+            if r.json::<pyn_proto::ErrorBody>()
+                .is_ok_and(|e| e.code == "not_initialised")
+            {
+                Probe::PynServer
+            } else {
+                Probe::Failed(format!("server returned {status}"))
+            }
         }
         Ok(r) if r.status().is_success() => {
             use std::io::Read;

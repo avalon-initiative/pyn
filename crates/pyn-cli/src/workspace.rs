@@ -1,7 +1,7 @@
 //! A workspace is a directory with a `.pyn/` folder: shared files directly in it, and everything local to this
 //! machine (settings, which revision each file is at, caches) in `.pyn/local_only/`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -391,17 +391,67 @@ impl Workspace {
         Ok(file)
     }
 
+    /// [`Self::check_paths`] for a change that first removes `removed`, whose files may stand where folders will be,
+    /// and then writes `written`, which may stand where only those files are.
+    pub fn check_replacing<'a>(
+        &self,
+        paths: impl IntoIterator<Item = &'a str>,
+        written: impl IntoIterator<Item = &'a str>,
+        removed: &BTreeSet<&str>,
+    ) -> Result<()> {
+        for path in paths {
+            self.walk(path, removed)?;
+        }
+        for path in written {
+            if let Some(kept) = self.file_in_folder(path, removed)? {
+                bail!(
+                    "{path} would replace the folder holding {kept}; move it away; nothing was changed"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// A file below the folder at `repo_path` that is not in `removed`, if there is one.
+    fn file_in_folder(&self, repo_path: &str, removed: &BTreeSet<&str>) -> Result<Option<String>> {
+        if !std::fs::symlink_metadata(self.abs(repo_path)).is_ok_and(|m| m.is_dir()) {
+            return Ok(None);
+        }
+        let mut folders = vec![repo_path.to_string()];
+        while let Some(folder) = folders.pop() {
+            let dir = self.abs(&folder);
+            let entries =
+                std::fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))?;
+            for entry in entries {
+                let entry = entry?;
+                let path = format!("{folder}/{}", entry.file_name().to_string_lossy());
+                if entry.file_type()?.is_dir() {
+                    folders.push(path);
+                } else if !removed.contains(path.as_str()) {
+                    return Ok(Some(path));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// The absolute path to change for `repo_path`, once it passes the path check and no existing ancestor below the
     /// root is a symbolic link or a file.
     pub fn dest(&self, repo_path: &str) -> Result<PathBuf> {
+        self.walk(repo_path, &BTreeSet::new())
+    }
+
+    fn walk(&self, repo_path: &str, removed: &BTreeSet<&str>) -> Result<PathBuf> {
         pyn_gitwork::check_path(repo_path.as_bytes())?;
         let mut dir = self.root.clone();
         let mut parts = repo_path.split('/').peekable();
+        let mut above = Vec::new();
         while let Some(part) = parts.next() {
             if parts.peek().is_none() {
                 break;
             }
             dir.push(part);
+            above.push(part);
             match std::fs::symlink_metadata(&dir) {
                 Ok(m) if m.is_dir() => {}
                 Ok(m) if m.file_type().is_symlink() => {
@@ -410,6 +460,7 @@ impl Workspace {
                         dir.display()
                     )
                 }
+                Ok(_) if removed.contains(above.join("/").as_str()) => break,
                 Ok(_) => bail!("{} is not a folder", dir.display()),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
                 Err(e) => return Err(e).with_context(|| format!("reading {}", dir.display())),
@@ -418,7 +469,8 @@ impl Workspace {
         Ok(self.abs(repo_path))
     }
 
-    /// Like [`Self::dest`], and creates the missing folders above it one level at a time.
+    /// Like [`Self::dest`], creates the missing folders above it one level at a time and removes a folder at the path
+    /// that holds no files.
     pub fn dest_with_parents(&self, repo_path: &str) -> Result<PathBuf> {
         self.dest(repo_path)?;
         let mut dir = self.root.clone();
@@ -434,7 +486,12 @@ impl Workspace {
                 Err(e) => return Err(e).with_context(|| format!("creating {}", dir.display())),
             }
         }
-        self.dest(repo_path)
+        let file = self.dest(repo_path)?;
+        if std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_dir()) {
+            remove_empty_folders(&file)
+                .with_context(|| format!("removing the folder {}", file.display()))?;
+        }
+        Ok(file)
     }
 
     /// Turns a path typed relative to `cwd` into the repository path (`/`-separated, from the workspace root).
@@ -602,6 +659,17 @@ pub fn resolve(
     flag.or_else(|| workspace.cloned())
         .or_else(|| user.cloned())
         .or_else(|| default.map(str::to_string))
+}
+
+/// Removes `dir` and the folders below it, failing on the first one that holds a file.
+fn remove_empty_folders(dir: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            remove_empty_folders(&entry.path())?;
+        }
+    }
+    std::fs::remove_dir(dir)
 }
 
 #[cfg(test)]

@@ -70,7 +70,8 @@ shows what it will do and asks `Continue? [y/N]`; `-y` or `--yes` skips only tha
 without `--yes` it fails (`128`) with nothing changed. `--server` goes before `convert` (after it, it is a usage error)
 and can come from `PYN_SERVER` or the user config instead; `--repo` is required (`129` without it).
 
-- **The repository on the server:** created first (with the server's default settings and no policy) when it does not exist and
+- **The repository on the server:** created first (with the server's default settings, no policy file and an
+  [import policy](../pyn-toml.md#the-import-policy) that makes every path shared) when it does not exist and
   the server lets the caller create it; an existing repository must be empty, and one with history is refused, because the
   command never merges histories.
 - **Kept:** every local branch (and the default branch, when only the remote has it) with its commits (author, committer, times, parents, message), trees and file contents, and the
@@ -87,11 +88,21 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
   original `.git` then: it is the only copy that can still verify them.
 - **Branch names:** every branch keeps its name, except one you rename into the default branch. A detached `HEAD` is
   refused.
-- **Policy:** after the history, the starter policy `.pyn/pyn.toml` (`default = "shared"`, plus the `--exclusive <glob>`
-  paths) is committed to the default branch and written into the folder, which makes the matching existing files exclusive and read-only
-  until locked. A default branch whose history already tracks `.pyn/pyn.toml` keeps it, and `--exclusive` is then a usage error. An
-  untracked `.pyn/pyn.toml` in the folder is sent instead of the starter policy. The history is sent before the policy, so
-  nothing in it needs a lock; a new repository starts under the server's initial policy (shared unless the operator's `PYN_CONFIG` says otherwise), so on a default server nothing in the history needs a lock; a server whose `PYN_CONFIG` makes a path of the history exclusive refuses the move for that reason.
+- **Policy:** after the history, the [starter policy](../pyn-toml.md#the-starter-policy) is committed to the default branch as
+  `.pyn/pyn.toml`, with the `--exclusive <glob>` paths added to its exclusive list, and written into the folder. The matching
+  existing files become exclusive and read-only until locked; each one on the default branch gets one more commit there, which
+  records the change of mode, and a different version of one on another branch is
+  [stranded](../pyn-toml.md#changing-policy). An untracked `.pyn/pyn.toml` in the folder is sent instead of the starter policy.
+  A default branch whose history already tracks `.pyn/pyn.toml` keeps it, and `--exclusive` is then a usage error.
+- **No locks during the move:** the history is sent before the policy, under the new repository's
+  [import policy](../pyn-toml.md#the-import-policy), so nothing in it needs a lock, whatever the server's initial policy
+  makes exclusive. Until the policy is committed, anyone who can write to the new repository can push to it without locks, and
+  a move that fails midway leaves a repository where every path is still shared. These need locks, which a move does not take,
+  so they are refused:
+  - an existing empty repository, which keeps the policy it was created with;
+  - a history that tracks `.pyn/pyn.toml`, which is judged by that file from the commit that adds it, and on a branch forked
+    before that commit by the server's initial policy, where either makes a changed path exclusive;
+  - a server too old to take an import policy, whose initial policy makes a path of the history exclusive.
 - **How:** everything the server would refuse is checked first, and a refusal lists the commits and changes nothing, on the server
   or in the folder: a submodule entry, a merge of more than two parents, an empty commit, a commit that changes more than
   10000 files, a tree over 100000 entries, a commit the server cannot store byte-for-byte (not in git's canonical form, or not

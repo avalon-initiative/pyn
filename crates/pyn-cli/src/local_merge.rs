@@ -317,7 +317,18 @@ fn materialize(
             .filter(|k| from.contains_key(k) || to.contains_key(k)),
     );
     let names: Vec<String> = keys.iter().map(|k| name(k)).collect();
-    ws.check_paths(&names)?;
+    let here = |kept: bool| {
+        names
+            .iter()
+            .zip(&keys)
+            .filter(move |(_, k)| to.contains_key(*k) == kept)
+            .map(|(n, _)| n.as_str())
+    };
+    ws.check_replacing(
+        names.iter().map(String::as_str),
+        here(true),
+        &here(false).collect(),
+    )?;
     ws.check_collisions(to.keys())?;
     let mut state = ws.load_state()?;
     let dirty = dirty_paths(ws)?;
@@ -344,7 +355,9 @@ fn materialize(
         .into());
     }
     let mut written = BTreeSet::new();
-    for (name, key) in names.iter().zip(&keys) {
+    let mut order: Vec<(&String, &Vec<u8>)> = names.iter().zip(&keys).collect();
+    order.sort_by_key(|(_, key)| to.contains_key(*key));
+    for (name, key) in order {
         let abs = ws.abs(name);
         let was_read_only = localfile::exists(&abs)
             && std::fs::metadata(&abs).is_ok_and(|m| m.permissions().readonly());

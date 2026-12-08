@@ -135,6 +135,7 @@ fn absent_record(owner: &str, name: &str) -> RepoRecord {
         storage_cap: None,
         object_format: Default::default(),
         initial_policy: None,
+        import_policy: None,
         created_at: chrono::DateTime::<chrono::Utc>::default(),
         about: Default::default(),
         fork_of: None,
@@ -502,6 +503,10 @@ impl Repositories {
             Some(text) => svc.with_initial_policy(Rules::from_toml(text)?),
             None => svc,
         };
+        let svc = match &record.import_policy {
+            Some(text) => svc.with_import_policy(Rules::from_toml(text)?),
+            None => svc,
+        };
         let svc = Arc::new(
             svc.with_object_format(record.object_format)
                 .with_storage_caps(record.owner.clone(), self.access.clone())
@@ -812,12 +817,14 @@ impl Repositories {
             None,
             RepoAbout::default(),
             None,
+            None,
         )
         .await
     }
 
     /// Like `create`; with `starter` the first commit holds `.pyn/pyn.toml` with the starter policy whose `default` is
-    /// that mode, on `default_branch` (`main` if `None`). Nothing is left behind when the commit fails.
+    /// that mode, on `default_branch` (`main` if `None`). Nothing is left behind when the commit fails. `import_policy`
+    /// is the policy until the default branch has a policy file, so it excludes `starter`.
     #[allow(clippy::too_many_arguments)]
     pub async fn create_with_starter(
         &self,
@@ -829,8 +836,17 @@ impl Repositories {
         starter: Option<Mode>,
         about: RepoAbout,
         default_branch: Option<&str>,
+        import_policy: Option<String>,
     ) -> Result<RepoRecord> {
         actor.require_namespace_management()?;
+        if let Some(text) = &import_policy {
+            if starter.is_some() {
+                return Err(PynError::InvalidRequest(
+                    "an import policy needs a repository created without the starter policy".into(),
+                ));
+            }
+            Rules::from_toml(text)?;
+        }
         let default_branch = default_branch.unwrap_or(crate::branch::DEFAULT_BRANCH);
         crate::branch::validate_branch_name(default_branch)?;
         let visibility = visibility.unwrap_or(Visibility::Private);
@@ -844,6 +860,7 @@ impl Repositories {
             storage_cap: None,
             object_format: Default::default(),
             initial_policy: self.initial_policy.clone(),
+            import_policy,
             created_at: self.clock.now(),
             about: about.validated()?,
             fork_of: None,
@@ -1263,6 +1280,7 @@ impl Repositories {
                 PynError::NotNamespaceOwner(_)
                 | PynError::NotOrgOwner(_)
                 | PynError::Forbidden(_)
+                | PynError::FullSignInRequired
                 | PynError::OwnerFrozen { .. }
                 | PynError::RepoReadOnly { .. },
             ) => Ok(false),

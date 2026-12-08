@@ -358,6 +358,7 @@ fn repo_from(row: &PgRow) -> Result<RepoRecord> {
             .transpose()?,
         object_format: ObjectFormat::from_str(row.get("object_format"))?,
         initial_policy: row.get("initial_policy"),
+        import_policy: row.get("import_policy"),
         created_at: row.get("created_at"),
         about: RepoAbout {
             description: row.get("description"),
@@ -3805,21 +3806,26 @@ impl MetadataStore for PgMetadataStore {
         };
         let mut rows = sqlx::query(AssertSqlSafe(format!(
             "{ANCESTORS}
-             SELECT {REVISION_COLUMNS} FROM revisions
+             SELECT {REVISION_COLUMNS} FROM
+                 (SELECT r.*, c.seq AS commit_seq FROM revisions r
+                  JOIN commits c ON c.repo = r.repo AND c.id = r.commit_id) AS placed
              WHERE repo = $2
                AND ($1::text IS NULL OR commit_id IN (SELECT id FROM anc))
-               AND ($3::timestamptz IS NULL
-                    OR (created_at, path COLLATE \"C\", id) < ($3, $4::text COLLATE \"C\", $5::bigint))
+               AND ($3::text IS NULL
+                    OR (commit_seq <= (SELECT seq FROM commits WHERE repo = $2 AND id = $3)
+                        AND (commit_seq, path COLLATE \"C\", id)
+                            < ((SELECT seq FROM commits WHERE repo = $2 AND id = $3),
+                               $4::text COLLATE \"C\", $5::bigint)))
                AND ($7::text IS NULL OR starts_with(path, $7))
                AND (cardinality($8::text[]) = 0 OR author = ANY($8))
                AND ($9::timestamptz IS NULL OR created_at >= $9)
                AND ($10::timestamptz IS NULL OR created_at <= $10)
-             ORDER BY created_at DESC, path COLLATE \"C\" DESC, id DESC
+             ORDER BY commit_seq DESC, path COLLATE \"C\" DESC, id DESC
              LIMIT $6"
         )))
         .bind(within.map(ObjectId::to_hex))
         .bind(repo.as_str())
-        .bind(before.map(|c| c.created_at))
+        .bind(before.map(|c| c.commit.to_hex()))
         .bind(before.map(|c| c.path.as_str().to_string()))
         .bind(before.map(|c| key(c.id.0)))
         .bind(row_limit(rows_wanted))
@@ -3911,8 +3917,8 @@ impl MetadataStore for PgMetadataStore {
         let inserted = sqlx::query(
             "INSERT INTO repositories (id, owner, name, visibility, lease_hours, max_locks, max_storage_bytes, initial_policy,
                  created_at, description, link_names, link_urls, topics, allow_private_forks, fork_of, icon_content, icon_type,
-                 icon_size, object_format)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)",
+                 icon_size, object_format, import_policy)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)",
         )
         .bind(repo.id.as_str())
         .bind(repo.owner.as_str())
@@ -3933,6 +3939,7 @@ impl MetadataStore for PgMetadataStore {
         .bind(repo.about.icon.as_ref().map(|i| i.kind.media_type()))
         .bind(repo.about.icon.as_ref().map(|i| column(i.size, "icon size")).transpose()?)
         .bind(repo.object_format.as_str())
+        .bind(&repo.import_policy)
         .execute(&mut *tx)
         .await;
         match inserted {
@@ -4050,8 +4057,9 @@ impl MetadataStore for PgMetadataStore {
         };
         sqlx::query(
             "INSERT INTO repositories (id, owner, name, visibility, lease_hours, max_locks, max_storage_bytes, initial_policy,
-                 created_at, description, link_names, link_urls, topics, allow_private_forks, fork_of, object_format)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
+                 created_at, description, link_names, link_urls, topics, allow_private_forks, fork_of, object_format,
+                 import_policy)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
         )
         .bind(fork.id.as_str())
         .bind(owner)
@@ -4069,6 +4077,7 @@ impl MetadataStore for PgMetadataStore {
         .bind(fork.settings.allow_private_forks)
         .bind(source.as_str())
         .bind(fork.object_format.as_str())
+        .bind(&fork.import_policy)
         .execute(&mut *tx)
         .await
         .map_err(|e| {
@@ -4700,7 +4709,7 @@ mod tests {
             .await
             .unwrap();
         sqlx::query(
-            "DELETE FROM _sqlx_migrations WHERE version IN (8, 11, 42, 46, 72, 73, 74, 75, 82, 85, 100)",
+            "DELETE FROM _sqlx_migrations WHERE version IN (8, 11, 42, 46, 72, 73, 74, 75, 82, 85, 100, 103)",
         )
         .execute(&store.pool)
         .await
