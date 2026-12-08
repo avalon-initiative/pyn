@@ -342,6 +342,7 @@ async fn check_objects_finds_what_the_database_names_and_the_store_lacks() {
         storage_cap: None,
         object_format: Default::default(),
         initial_policy: None,
+        import_policy: None,
         created_at: now,
         about: Default::default(),
         fork_of: None,

@@ -103,6 +103,39 @@ fn day_settings_outside_their_range_are_problems_not_a_panic() {
 }
 
 #[test]
+fn a_switch_takes_only_true_or_false() {
+    const SWITCHES: [&str; 6] = [
+        "PYN_REQUIRE_APPROVAL",
+        "PYN_PASSWORD_SIGN_IN",
+        "PYN_OIDC_CREATE_ACCOUNTS",
+        "PYN_OWNED_ORGS_CAP_ADMINS",
+        "PYN_CREATE_DATABASE",
+        "PYN_DEV_AUTH",
+    ];
+    // PYN_CREATE_DATABASE is only read next to a database address.
+    let database = ("PYN_DATABASE_URL", "postgres://pyn:pw@127.0.0.1:5432/pyn");
+    for name in SWITCHES {
+        for bad in ["1", "TRUE", "yes", "off", ""] {
+            let output = check(&[database, (name, bad)]);
+            assert_eq!(output.status.code(), Some(1), "{name}={bad:?}");
+            let found = problems(&output);
+            assert_eq!(found.len(), 1, "{name}={bad:?}: {found:?}");
+            assert!(found[0].contains(name), "{found:?}");
+        }
+        // Password sign-in cannot be off without a provider, whatever the spelling.
+        let accepted: &[&str] = if name == "PYN_PASSWORD_SIGN_IN" {
+            &["true"]
+        } else {
+            &["true", "false"]
+        };
+        for good in accepted {
+            let output = check(&[database, (name, good)]);
+            assert!(output.status.success(), "{name}={good}: {}", out(&output));
+        }
+    }
+}
+
+#[test]
 fn the_messages_match_the_real_start() {
     let env = [("PYN_TRUSTED_PROXY_ADDRESSES", "proxy")];
     let output = check(&env);

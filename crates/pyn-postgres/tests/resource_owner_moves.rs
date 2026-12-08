@@ -41,6 +41,7 @@ fn record(id: &str, owner: &str) -> RepoRecord {
         storage_cap: None,
         object_format: Default::default(),
         initial_policy: None,
+        import_policy: None,
         created_at: Utc.with_ymd_and_hms(2030, 1, 1, 12, 0, 0).unwrap(),
         about: Default::default(),
         fork_of: None,
