@@ -89,7 +89,7 @@ spec:
         app.kubernetes.io/instance: {{ .Release.Name }}
         app.kubernetes.io/component: tls-init
     spec:
-      restartPolicy: OnFailure
+      restartPolicy: Never
       serviceAccountName: {{ $name }}
       enableServiceLinks: false
       {{- with .Values.imagePullSecrets }}

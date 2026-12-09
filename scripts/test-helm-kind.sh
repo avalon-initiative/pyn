@@ -28,7 +28,7 @@ canary_state() {
   kubectl -n argo-rollouts logs deploy/argo-rollouts | grep -E 'pyn-server' | grep -E 'Switched|Scaled|adopting|delaying|Abort|abort' | tail -60
 }
 
-trap 'canary_state >&2 || true; echo "--- cluster state" >&2; kubectl -n $ns get pods,svc,endpoints >&2 || true; kubectl -n $ns logs -l app.kubernetes.io/component=server --tail=40 --all-containers --prefix >&2 || true' ERR
+trap 'k logs -l app.kubernetes.io/component=tls-init --tail=60 --prefix >&2 || true; canary_state >&2 || true; echo "--- cluster state" >&2; kubectl -n $ns get pods,svc,endpoints >&2 || true; kubectl -n $ns logs -l app.kubernetes.io/component=server --tail=40 --all-containers --prefix >&2 || true' ERR
 
 k() { kubectl -n "$ns" "$@"; }
 hx() { helm --namespace "$ns" "$@"; }
