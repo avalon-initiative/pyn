@@ -136,7 +136,9 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
 - **The folder:** only after every branch is on the server does the command write `.pyn/local_only/config.toml` (server and
   repository), the revision each file is at, the branch the workspace is on, and `repo_tool = "pyn"`, last, which is what turns
   the folder into a pyn home. If the folder cannot be set up it stays a git home. If the server refuses midway, the repository
-  stays on the server partly filled; delete it or convert into another name. If nothing reached a repository this run created
+  stays on the server partly filled; delete it or convert into another name. When such a stop leaves a repository in which
+  no path needs a lock yet, the command says so; delete the repository and convert again, or clone it, commit a
+  `.pyn/pyn.toml` and push. If nothing reached a repository this run created
   (a refusal while uploading or pushing the first branch), it is deleted again.
 - **`.git` is kept**, untouched, and ignored by pyn (a line in `.pyn/local_only/ignore`). Remove or move it when it is no longer
   needed (keep a copy if it holds signed commits); `pyn convert --home git` refuses while one exists.
