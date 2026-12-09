@@ -167,6 +167,7 @@ pub trait ReviewStore: Send + Sync {
         repo: &RepoId,
         number: u64,
         review: NewReview,
+        events: Option<crate::pull::PullEventBuilder<'_>>,
     ) -> Result<(Review, Vec<ReviewThread>)>;
 
     /// Oldest first.

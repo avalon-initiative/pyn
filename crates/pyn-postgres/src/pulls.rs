@@ -3,8 +3,8 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use pyn_core::pull::{
-    NewPull, PullEdit, PullEvent, PullEventKind, PullFilter, PullRequest, PullState, PullStore,
-    PullTransition,
+    NewPull, PullChange, PullEdit, PullEvent, PullEventBuilder, PullEventKind, PullFilter,
+    PullRequest, PullState, PullStore, PullTransition,
 };
 use pyn_core::review::ReviewState;
 use pyn_core::{ObjectId, PynError, RepoId, Result, UserId};
@@ -125,6 +125,18 @@ impl PgMetadataStore {
         }
     }
 
+    pub(super) async fn queue_pull(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        events: Option<PullEventBuilder<'_>>,
+        change: PullChange<'_>,
+    ) -> Result<()> {
+        match events {
+            Some(build) => self.queue_events(tx, &[build(change)?]).await,
+            None => Ok(()),
+        }
+    }
+
     async fn reload(
         tx: &mut Transaction<'_, Postgres>,
         repo: &RepoId,
@@ -142,7 +154,12 @@ impl PgMetadataStore {
 
 #[async_trait]
 impl PullStore for PgMetadataStore {
-    async fn create_pull(&self, repo: &RepoId, new: NewPull) -> Result<PullRequest> {
+    async fn create_pull(
+        &self,
+        repo: &RepoId,
+        new: NewPull,
+        events: Option<PullEventBuilder<'_>>,
+    ) -> Result<PullRequest> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 696))")
             .bind(repo.as_str())
@@ -181,6 +198,8 @@ impl PullStore for PgMetadataStore {
             });
         }
         let pull = Self::reload(&mut tx, repo, stored(number, "pull number")?).await?;
+        self.queue_pull(&mut tx, events, PullChange::Opened(&pull))
+            .await?;
         tx.commit().await.map_err(db)?;
         Ok(pull)
     }
@@ -285,6 +304,7 @@ impl PullStore for PgMetadataStore {
         transition: PullTransition,
         actor: &UserId,
         now: DateTime<Utc>,
+        events: Option<PullEventBuilder<'_>>,
     ) -> Result<PullRequest> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let p = Self::locked_pull(&mut tx, repo, number).await?;
@@ -369,6 +389,12 @@ impl PullStore for PgMetadataStore {
         .await
         .map_err(db)?;
         let pull = Self::reload(&mut tx, repo, number).await?;
+        let change = match kind {
+            PullEventKind::Closed => PullChange::Closed(&pull),
+            PullEventKind::Reopened => PullChange::Reopened(&pull),
+            _ => PullChange::Merged(&pull),
+        };
+        self.queue_pull(&mut tx, events, change).await?;
         tx.commit().await.map_err(db)?;
         Ok(pull)
     }

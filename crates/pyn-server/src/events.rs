@@ -3,18 +3,18 @@ use std::sync::{Arc, OnceLock, Weak};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use pyn_core::{
-    AccessService, AccountKind, DomainEvent, EventDraft, LimitEvents, LimitKind, LimitReached,
-    PynError, Result, RevisionKind, Visibility, WebhookStore,
+    AccessService, AccountKind, BranchAction, DomainEvent, EventDraft, LimitEvents, LimitKind,
+    LimitReached, PullAction, PynError, Result, RevisionKind, Visibility, WebhookStore,
 };
 use pyn_proto::{
     AccountApprovedData, AccountCreatedData, AccountDeletedData, AccountDeletionRestoredData,
     AccountDeletionScheduledData, AccountDisabledData, AccountEnabledData, AccountRenamedData,
-    Event, EventData, LimitKind as WireLimitKind, Limits, LockAcquiredData, LockExpiredData,
-    LockExpiringData, LockForcedData, LockReleasedData, MemberChangedData, OrganizationCreatedData,
-    OrganizationDeletedData, OwnerFrozenData, OwnerKind, OwnerLimitReachedData,
-    OwnerLimitsChangedData, OwnerUnfrozenData, PingData, PolicyChangedData, RepositoryCreatedData,
-    RepositoryDeletedData, RepositoryRenamedData, RepositoryStorageCapChangedData,
-    RevisionCreatedData,
+    BranchEventData, Event, EventData, LimitKind as WireLimitKind, Limits, LockAcquiredData,
+    LockExpiredData, LockExpiringData, LockForcedData, LockReleasedData, MemberChangedData,
+    OrganizationCreatedData, OrganizationDeletedData, OwnerFrozenData, OwnerKind,
+    OwnerLimitReachedData, OwnerLimitsChangedData, OwnerUnfrozenData, PingData, PolicyChangedData,
+    PullRequestEventData, PullReviewedData, RepositoryCreatedData, RepositoryDeletedData,
+    RepositoryRenamedData, RepositoryStorageCapChangedData, RevisionCreatedData,
 };
 
 /// Builds webhook envelopes for the domain's limit refusals.
@@ -460,6 +460,88 @@ impl LimitEvents for WebhookLimitEvents {
                 change,
                 detail,
                 actor: name(actor),
+            }),
+            DomainEvent::BranchChanged {
+                owner,
+                owner_id,
+                repo,
+                repo_id,
+                kind,
+                branch,
+                previous_name,
+                head,
+                actor,
+            } => {
+                let data = BranchEventData {
+                    owner: name(owner),
+                    owner_id: owner_id.to_string(),
+                    repo,
+                    repo_id: repo_id.to_string(),
+                    branch,
+                    previous_name,
+                    head: head.map(|h| h.to_string()),
+                    actor: name(actor),
+                };
+                match kind {
+                    BranchAction::Created => EventData::BranchCreated(data),
+                    BranchAction::Deleted => EventData::BranchDeleted(data),
+                    BranchAction::Renamed => EventData::BranchRenamed(data),
+                }
+            }
+            DomainEvent::PullChanged {
+                owner,
+                owner_id,
+                repo,
+                repo_id,
+                kind,
+                number,
+                title,
+                base,
+                head,
+                author,
+                merge_commit,
+                actor,
+            } => {
+                let data = PullRequestEventData {
+                    owner: name(owner),
+                    owner_id: owner_id.to_string(),
+                    repo,
+                    repo_id: repo_id.to_string(),
+                    number,
+                    title,
+                    base,
+                    head,
+                    author: name(author),
+                    merge_commit: merge_commit.map(|c| c.to_string()),
+                    actor: name(actor),
+                };
+                match kind {
+                    PullAction::Opened => EventData::PullOpened(data),
+                    PullAction::Closed => EventData::PullClosed(data),
+                    PullAction::Reopened => EventData::PullReopened(data),
+                    PullAction::Merged => EventData::PullMerged(data),
+                }
+            }
+            DomainEvent::PullReviewed {
+                owner,
+                owner_id,
+                repo,
+                repo_id,
+                number,
+                review,
+                state,
+                commit,
+                reviewer,
+            } => EventData::PullReviewed(PullReviewedData {
+                owner: name(owner),
+                owner_id: owner_id.to_string(),
+                repo,
+                repo_id: repo_id.to_string(),
+                number,
+                review,
+                state,
+                commit: commit.to_string(),
+                reviewer: name(reviewer),
             }),
             DomainEvent::WebhookPing {
                 owner,

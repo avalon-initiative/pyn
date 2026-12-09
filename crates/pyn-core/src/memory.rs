@@ -15,8 +15,8 @@ use crate::access::{
     last_use_is_stale,
 };
 use crate::access_service::{
-    AccessStore, AccountDisable, AdminRevoke, CredentialInsert, OrgDeleteMark, OrgMemberChange,
-    RevokeAll, Revoked,
+    AccessStore, AccountDisable, AdminRevoke, CredentialInsert, MembershipEvent, OrgDeleteMark,
+    OrgMemberChange, RevokeAll, Revoked,
 };
 use crate::access_session::{
     AccessSessionEnd, AccessSessionReach, AccessSessionRecord, OVERFLOW_ROUTE, ReachNote,
@@ -35,7 +35,10 @@ use crate::deletion::{QueuedRemoval, Removal};
 use crate::enforce::{PolicyStamp, WriteGuard};
 use crate::error::{PynError, Result};
 use crate::history::{HistoryBy, HistoryCursor, HistoryScan, PathSeek};
-use crate::limit_events::{BranchMove, LimitsEvent, LockChange, LockEventBuilder, RevisionKind};
+use crate::limit_events::{
+    BranchAction, BranchEvent, BranchMove, LimitsEvent, LockChange, LockEventBuilder, PolicyMove,
+    RevisionKind,
+};
 use crate::limits::{
     FolderUsage, Limits, LimitsChange, PathUsage, RepoBreakdown, RepoUsage, StorageCap, Usage,
     top_folder,
@@ -611,20 +614,22 @@ impl State {
             .collect()
     }
 
-    /// The event for `branch` having moved off `previous`, `None` when it did not move.
-    fn moved_draft(
+    /// The events for `branch` having moved off `previous`: the move, and the policy when the default branch now has
+    /// another policy revision. Empty when it did not move.
+    fn moved_drafts(
         &self,
         repo: &RepoId,
         branch: &str,
         kind: RevisionKind,
         previous: Option<ObjectId>,
         build: LockEventBuilder<'_>,
-    ) -> Result<Option<EventDraft>> {
-        let Some(head) = self.branch(repo, branch)?.head else {
-            return Ok(None);
+    ) -> Result<Vec<EventDraft>> {
+        let b = self.branch(repo, branch)?;
+        let Some(head) = b.head else {
+            return Ok(Vec::new());
         };
         if previous == Some(head) {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         let moved = BranchMove {
             branch,
@@ -632,7 +637,23 @@ impl State {
             previous: previous.as_ref(),
             head: &head,
         };
-        build(LockChange::BranchMoved(moved)).map(Some)
+        let mut out = vec![build(LockChange::BranchMoved(moved))?];
+        if b.default {
+            let policy = RepoPath::from_stored(POLICY_PATH)?;
+            let at = |c: Option<ObjectId>| {
+                c.and_then(|c| self.pointers_at(repo, &c).get(&policy).copied())
+            };
+            if let Some(now) = at(Some(head))
+                && at(previous) != Some(now)
+            {
+                let moved = PolicyMove {
+                    revision: now.0,
+                    head: &head,
+                };
+                out.push(build(LockChange::PolicyMoved(moved))?);
+            }
+        }
+        Ok(out)
     }
 
     fn set_head(&mut self, repo: &RepoId, branch: &str, id: ObjectId) {
@@ -1413,7 +1434,7 @@ impl MetadataStore for MemoryMetadataStore {
         if let Some(build) = events {
             let mut drafts = st.consumed_drafts(held, build)?;
             st.append_commit(repo, branch, draft, &out);
-            drafts.extend(st.moved_draft(repo, branch, RevisionKind::Checkin, head, build)?);
+            drafts.extend(st.moved_drafts(repo, branch, RevisionKind::Checkin, head, build)?);
             self.outbox.queue(&drafts)?;
         } else {
             st.append_commit(repo, branch, draft, &out);
@@ -1438,13 +1459,24 @@ impl MetadataStore for MemoryMetadataStore {
         let mut st = self.state.locked();
         let guarded = st.guard_holds(repo, branch, guard, now);
         let held = st.repo_locks(repo);
+        let existed = st.branch(repo, branch).is_ok();
         let previous = st.branch(repo, branch).ok().and_then(|b| b.head);
         let mut work = st.clone();
         let out = work.push(repo, branch, commits, pusher, now, cap.as_ref())?;
         guarded?;
         if let Some(build) = events {
             let mut drafts = work.consumed_drafts(held, build)?;
-            drafts.extend(work.moved_draft(repo, branch, RevisionKind::Push, previous, build)?);
+            if !existed {
+                let head = work.branch(repo, branch)?.head;
+                let made = BranchEvent {
+                    kind: BranchAction::Created,
+                    branch,
+                    previous_name: None,
+                    head: head.as_ref(),
+                };
+                drafts.push(build(LockChange::Branch(made))?);
+            }
+            drafts.extend(work.moved_drafts(repo, branch, RevisionKind::Push, previous, build)?);
             self.outbox.queue(&drafts)?;
         }
         *st = work;
@@ -1525,8 +1557,8 @@ impl MetadataStore for MemoryMetadataStore {
             .collect();
         st.append_commit(repo, branch, draft, &pointed);
         if let Some(build) = events {
-            let moved = st.moved_draft(repo, branch, RevisionKind::Merge, head, build)?;
-            self.outbox.queue(&moved.into_iter().collect::<Vec<_>>())?;
+            let moved = st.moved_drafts(repo, branch, RevisionKind::Merge, head, build)?;
+            self.outbox.queue(&moved)?;
         }
         Ok(MergeWritten {
             commit,
@@ -1560,14 +1592,14 @@ impl MetadataStore for MemoryMetadataStore {
             b.head = Some(*to);
         }
         if let Some(build) = events {
-            let moved = st.moved_draft(
+            let moved = st.moved_drafts(
                 repo,
                 branch,
                 RevisionKind::FastForward,
                 from.copied(),
                 build,
             )?;
-            self.outbox.queue(&moved.into_iter().collect::<Vec<_>>())?;
+            self.outbox.queue(&moved)?;
         }
         Ok(())
     }
@@ -1626,6 +1658,7 @@ impl MetadataStore for MemoryMetadataStore {
         at: &ObjectId,
         by: &UserId,
         now: DateTime<Utc>,
+        events: Option<LockEventBuilder<'_>>,
     ) -> Result<Branch> {
         let mut st = self.state.locked();
         if st.commit_record(repo, at).is_none() {
@@ -1635,6 +1668,16 @@ impl MetadataStore for MemoryMetadataStore {
         if all.iter().any(|b| b.name == name) {
             return Err(PynError::BranchExists(name.to_string()));
         }
+        if let Some(build) = events {
+            let made = BranchEvent {
+                kind: BranchAction::Created,
+                branch: name,
+                previous_name: None,
+                head: Some(at),
+            };
+            self.outbox.queue(&[build(LockChange::Branch(made))?])?;
+        }
+        let all = st.branches.entry(repo.clone()).or_default();
         let branch = Branch {
             name: name.to_string(),
             head: Some(*at),
@@ -1651,6 +1694,7 @@ impl MetadataStore for MemoryMetadataStore {
         repo: &RepoId,
         name: &str,
         expected: Option<&ObjectId>,
+        events: Option<LockEventBuilder<'_>>,
     ) -> Result<()> {
         let mut st = self.state.locked();
         let current = st.branch(repo, name)?;
@@ -1664,13 +1708,28 @@ impl MetadataStore for MemoryMetadataStore {
                 "{name} moved while it was being deleted"
             )));
         }
+        if let Some(build) = events {
+            let gone = BranchEvent {
+                kind: BranchAction::Deleted,
+                branch: name,
+                previous_name: None,
+                head: current.head.as_ref(),
+            };
+            self.outbox.queue(&[build(LockChange::Branch(gone))?])?;
+        }
         if let Some(all) = st.branches.get_mut(repo) {
             all.retain(|b| b.name != name);
         }
         Ok(())
     }
 
-    async fn rename_branch(&self, repo: &RepoId, from: &str, to: &str) -> Result<Branch> {
+    async fn rename_branch(
+        &self,
+        repo: &RepoId,
+        from: &str,
+        to: &str,
+        events: Option<LockEventBuilder<'_>>,
+    ) -> Result<Branch> {
         let mut st = self.state.locked();
         if st.branch(repo, from)?.default {
             return Err(PynError::InvalidRequest(
@@ -1685,6 +1744,15 @@ impl MetadataStore for MemoryMetadataStore {
             .iter_mut()
             .find(|b| b.name == from)
             .ok_or_else(|| PynError::BranchNotFound(from.to_string()))?;
+        if let Some(build) = events {
+            let renamed = BranchEvent {
+                kind: BranchAction::Renamed,
+                branch: to,
+                previous_name: Some(from),
+                head: branch.head.as_ref(),
+            };
+            self.outbox.queue(&[build(LockChange::Branch(renamed))?])?;
+        }
         branch.name = to.to_string();
         Ok(branch.clone())
     }
@@ -3386,11 +3454,23 @@ impl AccessStore for MemoryAccessStore {
             .collect())
     }
 
-    async fn set_role(&self, repo: &RepoId, user: &UserId, role: Role) -> Result<()> {
-        self.state
-            .locked()
-            .roles
-            .insert((repo.clone(), user.clone()), role);
+    async fn set_role_with_events(
+        &self,
+        repo: &RepoId,
+        user: &UserId,
+        role: Role,
+        events: Option<MembershipEvent<'_>>,
+    ) -> Result<()> {
+        let mut st = self.state.locked();
+        let key = (repo.clone(), user.clone());
+        if let Some(build) = events {
+            self.outbox.queue(
+                &build(st.roles.get(&key).copied())?
+                    .into_iter()
+                    .collect::<Vec<_>>(),
+            )?;
+        }
+        st.roles.insert(key, role);
         Ok(())
     }
 
@@ -3480,12 +3560,13 @@ impl AccessStore for MemoryAccessStore {
             .unwrap_or_else(RoleDefinitions::defaults))
     }
 
-    async fn set_role_permissions(
+    async fn set_role_permissions_with_events(
         &self,
         repo: &RepoId,
         role: Role,
         expected: &BTreeSet<Permission>,
         permissions: BTreeSet<Permission>,
+        events: Option<MembershipEvent<'_>>,
     ) -> Result<bool> {
         let mut st = self.state.locked();
         let definitions = st
@@ -3494,6 +3575,10 @@ impl AccessStore for MemoryAccessStore {
             .or_insert_with(RoleDefinitions::defaults);
         if definitions.get(role) != expected {
             return Ok(false);
+        }
+        if let Some(build) = events {
+            self.outbox
+                .queue(&build(None)?.into_iter().collect::<Vec<_>>())?;
         }
         definitions.set(role, permissions);
         Ok(true)
@@ -4001,11 +4086,17 @@ impl AccessStore for MemoryAccessStore {
         }
     }
 
-    async fn delete_team(&self, org: &UserId, slug: &str) -> Result<bool> {
+    async fn delete_team_with_events(
+        &self,
+        org: &UserId,
+        slug: &str,
+        events: &[EventDraft],
+    ) -> Result<bool> {
         let mut st = self.state.locked();
         if st.teams.remove(&(org.clone(), slug.to_string())).is_none() {
             return Ok(false);
         }
+        self.outbox.queue(events)?;
         st.team_members.retain(|(o, t, _)| !(o == org && t == slug));
         st.team_roles
             .retain(|(_, o, t), _| !(o == org && t == slug));
@@ -4055,32 +4146,43 @@ impl AccessStore for MemoryAccessStore {
             .collect())
     }
 
-    async fn set_team_role(
+    async fn set_team_role_with_events(
         &self,
         repo: &RepoId,
         org: &UserId,
         slug: &str,
         role: Role,
+        events: Option<MembershipEvent<'_>>,
     ) -> Result<Option<Role>> {
         let mut st = self.state.locked();
         if !st.teams.contains_key(&(org.clone(), slug.to_string())) {
             return Err(PynError::Storage(format!("no team {slug} in {org}")));
         }
-        Ok(st
-            .team_roles
-            .insert((repo.clone(), org.clone(), slug.to_string()), role))
+        let key = (repo.clone(), org.clone(), slug.to_string());
+        if let Some(build) = events {
+            self.outbox.queue(
+                &build(st.team_roles.get(&key).copied())?
+                    .into_iter()
+                    .collect::<Vec<_>>(),
+            )?;
+        }
+        Ok(st.team_roles.insert(key, role))
     }
 
-    async fn remove_team_role(
+    async fn remove_team_role_with_events(
         &self,
         repo: &RepoId,
         org: &UserId,
         slug: &str,
+        events: Option<MembershipEvent<'_>>,
     ) -> Result<Option<Role>> {
         let mut st = self.state.locked();
-        Ok(st
-            .team_roles
-            .remove(&(repo.clone(), org.clone(), slug.to_string())))
+        let key = (repo.clone(), org.clone(), slug.to_string());
+        if let (Some(build), Some(old)) = (events, st.team_roles.get(&key).copied()) {
+            self.outbox
+                .queue(&build(Some(old))?.into_iter().collect::<Vec<_>>())?;
+        }
+        Ok(st.team_roles.remove(&key))
     }
 
     async fn team_grants(&self, repo: &RepoId) -> Result<Vec<(String, Role)>> {
@@ -4141,13 +4243,19 @@ impl AccessStore for MemoryAccessStore {
         Ok(st.base_roles.get(repo).map(|(_, role)| *role))
     }
 
-    async fn set_base_role(
+    async fn set_base_role_with_events(
         &self,
         repo: &RepoId,
         org: &UserId,
         role: Option<Role>,
+        events: Option<MembershipEvent<'_>>,
     ) -> Result<Option<Role>> {
         let mut st = self.state.locked();
+        if let Some(build) = events {
+            let before = st.base_roles.get(repo).map(|(_, r)| *r);
+            self.outbox
+                .queue(&build(before)?.into_iter().collect::<Vec<_>>())?;
+        }
         let old = match role {
             Some(role) => st.base_roles.insert(repo.clone(), (org.clone(), role)),
             None => st.base_roles.remove(repo),

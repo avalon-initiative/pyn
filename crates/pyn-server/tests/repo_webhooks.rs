@@ -676,6 +676,40 @@ async fn branch_moves_policy_and_membership_carry_their_facts() {
     )
     .await;
     assert!(r.status.is_success());
+    open.service
+        .create_branch(&admin, "topic", Some("main"))
+        .await
+        .unwrap();
+    open.service
+        .checkin_on(
+            "topic",
+            &admin,
+            &pyn_core::RepoPath::try_from("Source/t.txt".to_string()).unwrap(),
+            open.service.upload_blob(b"t".to_vec()).await.unwrap(),
+            pyn_core::FileMode::Regular,
+            None,
+            "t".into(),
+        )
+        .await
+        .unwrap();
+    let pull = open
+        .service
+        .open_pull(
+            &admin,
+            pyn_core::service::OpenPull {
+                title: "Topic".into(),
+                body: String::new(),
+                draft: false,
+                base: None,
+                head: "topic".into(),
+            },
+        )
+        .await
+        .unwrap();
+    open.service
+        .merge_pull(&admin, pull.number, pyn_core::service::MergePull::default())
+        .await
+        .unwrap();
 
     let due = w
         .hooks
@@ -716,5 +750,14 @@ async fn branch_moves_policy_and_membership_carry_their_facts() {
         data.iter()
             .any(|d| matches!(d, api::EventData::MemberChanged(m)
         if m.change == "member_added" && m.actor == "alice" && m.detail.contains("bob")))
+    );
+    assert!(data.iter().any(|d| matches!(d, api::EventData::BranchCreated(b)
+        if b.branch == "topic" && b.previous_name.is_none() && b.head.is_some() && b.actor == "alice")));
+    assert!(data.iter().any(|d| matches!(d, api::EventData::PullOpened(p)
+        if p.number == 1 && p.title == "Topic" && p.base == "main" && p.head == "topic" && p.merge_commit.is_none())));
+    assert!(
+        data.iter()
+            .any(|d| matches!(d, api::EventData::PullMerged(p)
+        if p.number == 1 && p.merge_commit.is_some() && p.actor == "alice" && p.author == "alice"))
     );
 }

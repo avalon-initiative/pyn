@@ -103,8 +103,8 @@ pub use access_service::{
 };
 pub use access_service::{
     AdminRecovery, CreateWebhook, DEFAULT_MAX_WEBHOOKS_PER_OWNER, DEFAULT_MAX_WEBHOOKS_PER_REPO,
-    DeliveryPage, HOST_RECOVERY_ACTOR, IssuedSecret, TotpConfirmed, TotpEnrolment, TwoFactorStatus,
-    WebhookDetail, WebhookSecretInfo, WebhookSettings,
+    DeliveryPage, HOST_RECOVERY_ACTOR, IssuedSecret, MembershipEvent, TotpConfirmed, TotpEnrolment,
+    TwoFactorStatus, WebhookDetail, WebhookSecretInfo, WebhookSettings,
 };
 pub use access_service::{
     BOOTSTRAP_ACTOR, Bootstrap, BootstrapAdministrator, BootstrapCredential, BootstrapReport,
@@ -154,8 +154,9 @@ pub use history::{
 pub use integrity::{BreakKind, Problem, VerifyReport};
 pub use languages::LanguageShare;
 pub use limit_events::{
-    BranchMove, DomainEvent, LimitEvents, LimitKind, LimitReached, LimitsEvent, LockChange,
-    LockEventBuilder, MemoryLimitEvents, RevisionKind,
+    BranchAction, BranchEvent, BranchMove, DomainEvent, LimitEvents, LimitKind, LimitReached,
+    LimitsEvent, LockChange, LockEventBuilder, MemoryLimitEvents, PolicyMove, PullAction,
+    RevisionKind,
 };
 pub use limits::{
     BREAKDOWN_PATHS, FolderUsage, GroupCap, Limits, LimitsChange, MAX_LIMIT_VALUE, PathUsage,

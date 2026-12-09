@@ -95,6 +95,7 @@ impl RepoService {
                 req.head
             )));
         }
+        let events = self.pull_change_events(&who.user).await;
         self.meta
             .pulls()
             .create_pull(
@@ -108,6 +109,7 @@ impl RepoService {
                     author: who.user.clone(),
                     now: self.clock.now(),
                 },
+                events.as_deref(),
             )
             .await
     }
@@ -349,6 +351,7 @@ impl RepoService {
         self.require_pull_manager(who, &p)?;
         let (base, head) = self.pull_ends(&p).await?;
         let base = base.unwrap_or(head);
+        let events = self.pull_change_events(&who.user).await;
         self.meta
             .pulls()
             .transition_pull(
@@ -357,6 +360,7 @@ impl RepoService {
                 PullTransition::Close { base, head },
                 &who.user,
                 self.clock.now(),
+                events.as_deref(),
             )
             .await
     }
@@ -382,6 +386,7 @@ impl RepoService {
                 )));
             }
         }
+        let events = self.pull_change_events(&who.user).await;
         self.meta
             .pulls()
             .transition_pull(
@@ -390,6 +395,7 @@ impl RepoService {
                 PullTransition::Reopen,
                 &who.user,
                 self.clock.now(),
+                events.as_deref(),
             )
             .await
     }
@@ -467,6 +473,7 @@ impl RepoService {
                 }),
             )
             .await?;
+        let events = self.pull_change_events(&who.user).await;
         self.meta
             .pulls()
             .transition_pull(
@@ -479,6 +486,7 @@ impl RepoService {
                 },
                 &who.user,
                 self.clock.now(),
+                events.as_deref(),
             )
             .await
     }

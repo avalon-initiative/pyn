@@ -133,19 +133,6 @@ pub use webhooks::{
     IssuedSecret, WebhookDetail, WebhookSecretInfo, WebhookSettings,
 };
 
-/// The `member.changed` kind of an audit action in a repository's log, if it changes who may do what.
-fn member_change(action: AuditAction) -> Option<&'static str> {
-    Some(match action {
-        AuditAction::MemberAdded => "member_added",
-        AuditAction::RoleChanged => "role_changed",
-        AuditAction::RolePermissionsChanged => "role_permissions_changed",
-        AuditAction::TeamAccessSet => "team_access_set",
-        AuditAction::TeamAccessRemoved => "team_access_removed",
-        AuditAction::BaseRoleChanged => "base_role_changed",
-        _ => return None,
-    })
-}
-
 /// The outcome of changing or removing an organization member.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrgMemberChange {
@@ -184,13 +171,30 @@ pub enum OrgDeleteMark {
     NotFound,
 }
 
+/// Builds the event of a membership change inside the store's transaction from the role the change replaced (none when
+/// there was none); `None` raises no event.
+pub type MembershipEvent<'a> =
+    &'a (dyn Fn(Option<Role>) -> Result<Option<EventDraft>> + Send + Sync);
+
 /// Persistence for users, organizations, roles and tokens.
 #[async_trait]
 pub trait AccessStore: Send + Sync {
     /// Creates the user if it does not exist.
     async fn ensure_user(&self, user: &UserId, now: DateTime<Utc>) -> Result<()>;
 
-    async fn set_role(&self, repo: &RepoId, user: &UserId, role: Role) -> Result<()>;
+    async fn set_role(&self, repo: &RepoId, user: &UserId, role: Role) -> Result<()> {
+        self.set_role_with_events(repo, user, role, None).await
+    }
+
+    /// Gives the user the role, queueing the event `events` builds from the role it replaced in the same transaction;
+    /// a builder error writes nothing.
+    async fn set_role_with_events(
+        &self,
+        repo: &RepoId,
+        user: &UserId,
+        role: Role,
+        events: Option<MembershipEvent<'_>>,
+    ) -> Result<()>;
 
     async fn role_of(&self, repo: &RepoId, user: &UserId) -> Result<Option<Role>>;
 
@@ -305,6 +309,19 @@ pub trait AccessStore: Send + Sync {
         role: Role,
         expected: &BTreeSet<Permission>,
         permissions: BTreeSet<Permission>,
+    ) -> Result<bool> {
+        self.set_role_permissions_with_events(repo, role, expected, permissions, None)
+            .await
+    }
+
+    /// `set_role_permissions`, queueing the event `events` builds (from `None`) when the change is written.
+    async fn set_role_permissions_with_events(
+        &self,
+        repo: &RepoId,
+        role: Role,
+        expected: &BTreeSet<Permission>,
+        permissions: BTreeSet<Permission>,
+        events: Option<MembershipEvent<'_>>,
     ) -> Result<bool>;
 
     /// Creates the user; false if the name is already taken.
@@ -515,7 +532,17 @@ pub trait AccessStore: Send + Sync {
     async fn update_team(&self, team: &TeamRecord) -> Result<bool>;
 
     /// Removes the team with its members, repository roles and creation rules; false if there is no such team.
-    async fn delete_team(&self, org: &UserId, slug: &str) -> Result<bool>;
+    async fn delete_team(&self, org: &UserId, slug: &str) -> Result<bool> {
+        self.delete_team_with_events(org, slug, &[]).await
+    }
+
+    /// `delete_team`, queueing `events` in the same transaction when the team existed.
+    async fn delete_team_with_events(
+        &self,
+        org: &UserId,
+        slug: &str,
+        events: &[EventDraft],
+    ) -> Result<bool>;
 
     /// The team's members, ordered by user name.
     async fn team_members(&self, org: &UserId, slug: &str) -> Result<Vec<UserId>>;
@@ -536,6 +563,19 @@ pub trait AccessStore: Send + Sync {
         org: &UserId,
         slug: &str,
         role: Role,
+    ) -> Result<Option<Role>> {
+        self.set_team_role_with_events(repo, org, slug, role, None)
+            .await
+    }
+
+    /// `set_team_role`, queueing the event `events` builds from the role it replaced in the same transaction.
+    async fn set_team_role_with_events(
+        &self,
+        repo: &RepoId,
+        org: &UserId,
+        slug: &str,
+        role: Role,
+        events: Option<MembershipEvent<'_>>,
     ) -> Result<Option<Role>>;
 
     /// Takes the team's role on the repository away, returning the role it held.
@@ -544,6 +584,18 @@ pub trait AccessStore: Send + Sync {
         repo: &RepoId,
         org: &UserId,
         slug: &str,
+    ) -> Result<Option<Role>> {
+        self.remove_team_role_with_events(repo, org, slug, None)
+            .await
+    }
+
+    /// `remove_team_role`, queueing the event `events` builds from the role it removed in the same transaction.
+    async fn remove_team_role_with_events(
+        &self,
+        repo: &RepoId,
+        org: &UserId,
+        slug: &str,
+        events: Option<MembershipEvent<'_>>,
     ) -> Result<Option<Role>>;
 
     /// The repository's team grants as (team slug, role), ordered by slug.
@@ -567,6 +619,17 @@ pub trait AccessStore: Send + Sync {
         repo: &RepoId,
         org: &UserId,
         role: Option<Role>,
+    ) -> Result<Option<Role>> {
+        self.set_base_role_with_events(repo, org, role, None).await
+    }
+
+    /// `set_base_role`, queueing the event `events` builds from the role it replaced in the same transaction.
+    async fn set_base_role_with_events(
+        &self,
+        repo: &RepoId,
+        org: &UserId,
+        role: Option<Role>,
+        events: Option<MembershipEvent<'_>>,
     ) -> Result<Option<Role>>;
 
     /// The organization's repositories that have a base role, with it, ordered by repository.
@@ -1871,15 +1934,10 @@ impl AccessService {
         action: AuditAction,
         detail: impl Into<AuditDetail>,
     ) -> Result<()> {
-        let scope = scope.into();
-        let detail = detail.into();
-        if let (AuditScope::Repo(repo), Some(change)) = (&scope, member_change(action)) {
-            self.queue_member_changed(repo, actor.user, change, &detail.text)
-                .await?;
-        }
         let Some(store) = &self.audit else {
             return Ok(());
         };
+        let detail = detail.into();
         let event = NewAuditEvent {
             at: self.clock.now(),
             actor: actor.user.clone(),
@@ -1889,34 +1947,67 @@ impl AccessService {
             detail: detail.text,
             times: detail.times,
         };
-        store.record(&scope, event).await
+        store.record(&scope.into(), event).await
     }
 
-    /// Queues `member.changed` for a repository's webhooks, after the change is stored.
-    async fn queue_member_changed(
+    /// The builder of a repository's `member.changed` event for a store to run in the transaction of the change:
+    /// `describe` gets the role replaced and answers the kind and text, or `None` for no event. `None` when there is
+    /// no registry to name the repository.
+    async fn member_event(
         &self,
         repo: &RepoId,
         actor: &UserId,
-        change: &str,
-        detail: &str,
-    ) -> Result<()> {
+        describe: impl Fn(Option<Role>) -> Option<(&'static str, String)> + Send + Sync + 'static,
+    ) -> Result<Option<Box<dyn Fn(Option<Role>) -> Result<Option<EventDraft>> + Send + Sync>>> {
         let Some(registry) = &self.registry else {
-            return Ok(());
+            return Ok(None);
         };
         let Some(record) = registry.get_repo(repo).await? else {
-            return Ok(());
+            return Ok(None);
         };
         let owner_id = self.account_id(&record.owner).await?;
-        let draft = self.draft(DomainEvent::MemberChanged {
-            owner: record.owner,
-            owner_id,
-            repo: record.name,
-            repo_id: record.id,
-            change: change.to_string(),
-            detail: detail.to_string(),
-            actor: actor.clone(),
-        })?;
-        registry.queue_detached(&[draft]).await
+        let events = self.limit_events.clone();
+        let (now, actor) = (self.clock.now(), actor.clone());
+        Ok(Some(Box::new(move |before| {
+            let Some((change, detail)) = describe(before) else {
+                return Ok(None);
+            };
+            let event = DomainEvent::MemberChanged {
+                owner: record.owner.clone(),
+                owner_id: owner_id.clone(),
+                repo: record.name.clone(),
+                repo_id: record.id.clone(),
+                change: change.to_string(),
+                detail,
+                actor: actor.clone(),
+            };
+            events.draft(event, now).map(Some)
+        })))
+    }
+
+    /// Gives `user` `role` in `repo` for a registration or an administrator's new account; `added` is the text of
+    /// the `member_added` event.
+    pub(crate) async fn grant_role(
+        &self,
+        repo: &RepoId,
+        user: &UserId,
+        role: Role,
+        actor: &UserId,
+        added: String,
+    ) -> Result<()> {
+        let who = user.clone();
+        let events = self
+            .member_event(repo, actor, move |before| match before {
+                None => Some(("member_added", added.clone())),
+                Some(old) if old != role => {
+                    Some(("role_changed", format!("{who}: {old} -> {role}")))
+                }
+                Some(_) => None,
+            })
+            .await?;
+        self.store
+            .set_role_with_events(repo, user, role, events.as_deref())
+            .await
     }
 
     pub fn registration_mode(&self) -> RegistrationMode {
@@ -2731,7 +2822,19 @@ impl AccessService {
             return Err(PynError::LastAdmin(user.to_string()));
         }
         let before = self.store.role_of(repo, user).await?;
-        self.store.set_role(repo, user, role).await?;
+        let who = user.clone();
+        let events = self
+            .member_event(repo, &actor.user, move |before| match before {
+                None => Some(("member_added", format!("{who} added as {role}"))),
+                Some(old) if old != role => {
+                    Some(("role_changed", format!("{who}: {old} -> {role}")))
+                }
+                Some(_) => None,
+            })
+            .await?;
+        self.store
+            .set_role_with_events(repo, user, role, events.as_deref())
+            .await?;
         self.record_role(repo, actor.into(), user, before, role)
             .await
     }
@@ -2876,18 +2979,30 @@ impl AccessService {
                 actor.require(*p)?;
             }
         }
-        if !self
-            .store
-            .set_role_permissions(repo, role, &before, permissions.clone())
-            .await?
-        {
-            return Err(PynError::RoleChanged);
-        }
         let detail = format!(
             "{role}: added [{}], removed [{}]",
             join(permissions.difference(&before)),
             join(before.difference(&permissions)),
         );
+        let text = detail.clone();
+        let events = self
+            .member_event(repo, &actor.user, move |_| {
+                Some(("role_permissions_changed", text.clone()))
+            })
+            .await?;
+        if !self
+            .store
+            .set_role_permissions_with_events(
+                repo,
+                role,
+                &before,
+                permissions.clone(),
+                events.as_deref(),
+            )
+            .await?
+        {
+            return Err(PynError::RoleChanged);
+        }
         self.record(
             repo,
             actor.into(),
@@ -3444,10 +3559,9 @@ impl AccessService {
         }
         match invite {
             Some(Invitation::Repo(invite)) => {
-                self.store
-                    .set_role(&invite.repo, &user, invite.role)
-                    .await?;
                 let detail = format!("{user} registered as {}", invite.role);
+                self.grant_role(&invite.repo, &user, invite.role, &user, detail.clone())
+                    .await?;
                 self.record(
                     &invite.repo,
                     (&user).into(),
@@ -3836,8 +3950,9 @@ impl AccessService {
             return Err(PynError::UserExists(user));
         }
         self.store.set_password_hash(&user, &hash).await?;
-        self.store.set_role(repo, &user, role).await?;
         let detail = format!("{user} added as {role}");
+        self.grant_role(repo, &user, role, &actor.user, detail.clone())
+            .await?;
         self.record(repo, actor.into(), AuditAction::MemberAdded, detail)
             .await?;
         Ok(user)

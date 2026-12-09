@@ -31,7 +31,7 @@ The set is closed for subscriptions: a [webhook](webhooks.md) lists only these t
 the one-line descriptions below, and the OpenAPI schema `WebhookEventType` is the enum of both, so a client never has to
 type a name.
 
-Each type belongs to one [scope](webhooks.md#scopes). The `lock.*`, `revision.*`, `policy.*` and `member.*` types are
+Each type belongs to one [scope](webhooks.md#scopes). The `lock.*`, `revision.*`, `policy.*`, `member.*`, `branch.*` and `pull.*` types are
 repository events, delivered to the webhooks of the repository they happened in and never to a server subscription; every
 other type is a server event. A `ping` is a test
 delivery that a repository administrator asks for and is not listed.
@@ -64,6 +64,14 @@ delivery that a repository administrator asks for and is not listed.
 | `revision.created` | A branch moved to a new head by a check-in, restore, push, merge or fast-forward. |
 | `policy.changed` | A policy revision was recorded and applied. |
 | `member.changed` | Who may do what in the repository changed: a member, a role, a team or the base role. |
+| `branch.created` | A branch was created, by a request or by a push to a new name. |
+| `branch.deleted` | A branch was deleted. |
+| `branch.renamed` | A branch was renamed. |
+| `pull.opened` | A pull request was opened. |
+| `pull.closed` | A pull request was closed without merging. |
+| `pull.reopened` | A closed pull request was reopened. |
+| `pull.merged` | A pull request was merged. |
+| `pull.reviewed` | A review was submitted on a pull request. |
 
 ## Pages
 
@@ -74,7 +82,7 @@ delivery that a repository administrator asks for and is not listed.
 | [Organization and repository events](events/repositories.md) | The `organization.*` and `repository.*` payloads. |
 | [Owner limit events](events/owners.md) | The `owner.*` payloads. |
 | [Lock event payloads](events/locks.md) | Lock events, following a repository's lock changes, and the `lock.*` payloads. |
-| [Repository change events](events/changes.md) | The `revision.created`, `policy.changed` and `member.changed` payloads, and the test `ping`. |
+| [Repository change events](events/changes.md) | The `revision.created`, `policy.changed`, `member.changed`, `branch.*` and `pull.*` payloads, and the test `ping`. |
 
 ## Where sections moved
 

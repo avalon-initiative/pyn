@@ -319,9 +319,12 @@ impl MetadataStore for CountingStore {
         at: &ObjectId,
         by: &UserId,
         now: chrono::DateTime<Utc>,
+        events: Option<crate::LockEventBuilder<'_>>,
     ) -> crate::Result<crate::Branch> {
         self.count();
-        self.inner.create_branch(repo, name, at, by, now).await
+        self.inner
+            .create_branch(repo, name, at, by, now, events)
+            .await
     }
 
     async fn delete_branch(
@@ -329,9 +332,10 @@ impl MetadataStore for CountingStore {
         repo: &RepoId,
         name: &str,
         expected: Option<&ObjectId>,
+        events: Option<crate::LockEventBuilder<'_>>,
     ) -> crate::Result<()> {
         self.count();
-        self.inner.delete_branch(repo, name, expected).await
+        self.inner.delete_branch(repo, name, expected, events).await
     }
 
     async fn rename_branch(
@@ -339,9 +343,10 @@ impl MetadataStore for CountingStore {
         repo: &RepoId,
         from: &str,
         to: &str,
+        events: Option<crate::LockEventBuilder<'_>>,
     ) -> crate::Result<crate::Branch> {
         self.count();
-        self.inner.rename_branch(repo, from, to).await
+        self.inner.rename_branch(repo, from, to, events).await
     }
 
     async fn list_tags(&self, repo: &RepoId) -> crate::Result<Vec<crate::Tag>> {

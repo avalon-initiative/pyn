@@ -168,12 +168,32 @@ pub enum PullTransition {
     },
 }
 
+/// A pull request change a store reports in the transaction that makes it, to be turned into a queued event.
+#[derive(Debug, Clone, Copy)]
+pub enum PullChange<'a> {
+    Opened(&'a PullRequest),
+    Closed(&'a PullRequest),
+    Reopened(&'a PullRequest),
+    Merged(&'a PullRequest),
+    Reviewed(&'a PullRequest, &'a crate::review::Review),
+}
+
+/// Builds the event of a pull request change inside the store's transaction.
+pub type PullEventBuilder<'a> =
+    &'a (dyn Fn(PullChange<'_>) -> Result<crate::EventDraft> + Send + Sync);
+
 /// Storage for pull requests and their reviews, reached through `MetadataStore::pulls`. Every method is an atomic
 /// check-and-write; the rules of who may do what live in `RepoService`.
 #[async_trait::async_trait]
 pub trait PullStore: ReviewStore {
     /// Numbers the repository's pull requests from 1. `PullRequestExists` when an open one has the same branches.
-    async fn create_pull(&self, repo: &RepoId, new: NewPull) -> Result<PullRequest>;
+    /// Queues the event `events` builds in the same transaction, as every method that takes one does.
+    async fn create_pull(
+        &self,
+        repo: &RepoId,
+        new: NewPull,
+        events: Option<PullEventBuilder<'_>>,
+    ) -> Result<PullRequest>;
 
     async fn get_pull(&self, repo: &RepoId, number: u64) -> Result<Option<PullRequest>>;
 
@@ -206,6 +226,7 @@ pub trait PullStore: ReviewStore {
         transition: PullTransition,
         actor: &UserId,
         now: DateTime<Utc>,
+        events: Option<PullEventBuilder<'_>>,
     ) -> Result<PullRequest>;
 
     /// Adds a comment in any state; `PullRequestNotFound`.

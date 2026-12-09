@@ -301,6 +301,7 @@ impl RepoService {
             let body = text(&c.body, "a line comment")?;
             threads.push(self.anchor(&diff, c, body).await?);
         }
+        let events = self.pull_change_events(&who.user).await;
         let (review, _) = self
             .meta
             .pulls()
@@ -315,6 +316,7 @@ impl RepoService {
                     threads,
                     now: self.clock.now(),
                 },
+                events.as_deref(),
             )
             .await?;
         self.record_repo(

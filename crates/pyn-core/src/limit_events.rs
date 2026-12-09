@@ -226,6 +226,45 @@ pub enum DomainEvent {
         detail: String,
         actor: UserId,
     },
+    /// A branch was created, deleted or renamed.
+    BranchChanged {
+        owner: UserId,
+        owner_id: AccountId,
+        repo: String,
+        repo_id: RepoId,
+        kind: BranchAction,
+        branch: String,
+        previous_name: Option<String>,
+        head: Option<ObjectId>,
+        actor: UserId,
+    },
+    /// A pull request was opened, closed, reopened or merged.
+    PullChanged {
+        owner: UserId,
+        owner_id: AccountId,
+        repo: String,
+        repo_id: RepoId,
+        kind: PullAction,
+        number: u64,
+        title: String,
+        base: String,
+        head: String,
+        author: UserId,
+        merge_commit: Option<ObjectId>,
+        actor: UserId,
+    },
+    /// A review was submitted on a pull request.
+    PullReviewed {
+        owner: UserId,
+        owner_id: AccountId,
+        repo: String,
+        repo_id: RepoId,
+        number: u64,
+        review: u64,
+        state: String,
+        commit: ObjectId,
+        reviewer: UserId,
+    },
     /// A test delivery a repository administrator asked for.
     WebhookPing {
         owner: UserId,
@@ -235,6 +274,54 @@ pub enum DomainEvent {
         webhook_id: i64,
         actor: UserId,
     },
+}
+
+/// What happened to a branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchAction {
+    Created,
+    Deleted,
+    Renamed,
+}
+
+impl BranchAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Created => "created",
+            Self::Deleted => "deleted",
+            Self::Renamed => "renamed",
+        }
+    }
+}
+
+/// What happened to a pull request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PullAction {
+    Opened,
+    Closed,
+    Reopened,
+    Merged,
+}
+
+impl PullAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Opened => "opened",
+            Self::Closed => "closed",
+            Self::Reopened => "reopened",
+            Self::Merged => "merged",
+        }
+    }
+}
+
+/// A branch created, deleted or renamed in a store's transaction. `head` is the commit it pointed at; `previous_name`
+/// is set for a rename.
+#[derive(Debug, Clone, Copy)]
+pub struct BranchEvent<'a> {
+    pub kind: BranchAction,
+    pub branch: &'a str,
+    pub previous_name: Option<&'a str>,
+    pub head: Option<&'a ObjectId>,
 }
 
 /// How a branch came to move.
@@ -268,6 +355,13 @@ pub struct BranchMove<'a> {
     pub head: &'a ObjectId,
 }
 
+/// The default branch's move to a head whose policy file is at `revision`.
+#[derive(Debug, Clone, Copy)]
+pub struct PolicyMove<'a> {
+    pub revision: u64,
+    pub head: &'a ObjectId,
+}
+
 /// What a store did to a lock, handed to the builder that turns it into a queued event.
 #[derive(Debug, Clone, Copy)]
 pub enum LockChange<'a> {
@@ -281,6 +375,10 @@ pub enum LockChange<'a> {
     Forced(&'a Lock),
     /// A commit, push or merge moved a branch.
     BranchMoved(BranchMove<'a>),
+    /// The default branch moved to a head with another policy revision.
+    PolicyMoved(PolicyMove<'a>),
+    /// A branch was created, deleted or renamed.
+    Branch(BranchEvent<'a>),
 }
 
 /// Builds the event for a lock change inside the store's transaction, once the change is known.
@@ -301,6 +399,9 @@ impl DomainEvent {
             | Self::LockForced { repo_id, .. }
             | Self::RevisionCreated { repo_id, .. }
             | Self::PolicyChanged { repo_id, .. }
+            | Self::BranchChanged { repo_id, .. }
+            | Self::PullChanged { repo_id, .. }
+            | Self::PullReviewed { repo_id, .. }
             | Self::MemberChanged { repo_id, .. }
             | Self::WebhookPing { repo_id, .. } => Some(repo_id),
             _ => None,
@@ -333,6 +434,18 @@ impl DomainEvent {
             Self::LockForced { .. } => "lock.forced",
             Self::RevisionCreated { .. } => "revision.created",
             Self::PolicyChanged { .. } => "policy.changed",
+            Self::BranchChanged { kind, .. } => match kind {
+                BranchAction::Created => "branch.created",
+                BranchAction::Deleted => "branch.deleted",
+                BranchAction::Renamed => "branch.renamed",
+            },
+            Self::PullChanged { kind, .. } => match kind {
+                PullAction::Opened => "pull.opened",
+                PullAction::Closed => "pull.closed",
+                PullAction::Reopened => "pull.reopened",
+                PullAction::Merged => "pull.merged",
+            },
+            Self::PullReviewed { .. } => "pull.reviewed",
             Self::MemberChanged { .. } => "member.changed",
             Self::WebhookPing { .. } => "ping",
         }

@@ -689,6 +689,43 @@ pub async fn revisions_policy_and_membership_reach_the_repository_webhooks(
         .await
         .unwrap();
 
+    svc.rename_branch(&admin, "feature", "feat2").await.unwrap();
+    svc.delete_branch(&admin, "side", false).await.unwrap();
+    svc.create_branch(&admin, "topic", Some("main"))
+        .await
+        .unwrap();
+    put("topic", "Source/t.txt", "t").await;
+    let pull = svc
+        .open_pull(
+            &admin,
+            crate::service::OpenPull {
+                title: "Topic".into(),
+                body: String::new(),
+                draft: false,
+                base: None,
+                head: "topic".into(),
+            },
+        )
+        .await
+        .unwrap();
+    svc.submit_review(
+        &admin,
+        pull.number,
+        crate::service::SubmitReview {
+            state: crate::review::ReviewState::Comment,
+            body: "ok".into(),
+            commit: None,
+            comments: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+    svc.close_pull(&admin, pull.number).await.unwrap();
+    svc.reopen_pull(&admin, pull.number).await.unwrap();
+    svc.merge_pull(&admin, pull.number, crate::service::MergePull::default())
+        .await
+        .unwrap();
+
     let other = w.repos.open("alice", "pushed").await.unwrap().service;
     let mut files = Files::new();
     let p = other.upload_blob(b"p".to_vec()).await.unwrap();
@@ -696,7 +733,7 @@ pub async fn revisions_policy_and_membership_reach_the_repository_webhooks(
     let first = build(&files, None, "first", 1);
     let padmin = w.access.principal(&pushed.id, &alice.user).await.unwrap();
     other
-        .push_commits(&padmin, "main", objects(&[&first]))
+        .push_commits(&padmin, "fresh", objects(&[&first]))
         .await
         .unwrap();
 
@@ -726,16 +763,32 @@ pub async fn revisions_policy_and_membership_reach_the_repository_webhooks(
             "revision.created", // v1
             "revision.created", // v2
             "revision.created", // restore
+            "branch.created",   // feature
             "revision.created", // feature
             "revision.created", // fast-forward
+            "branch.created",   // side
             "revision.created", // side
             "revision.created", // main d.txt
             "revision.created", // merge
             "member.changed",
             "member.changed",
+            "branch.renamed",
+            "branch.deleted",
+            "branch.created", // topic
+            "revision.created",
+            "pull.opened",
+            "pull.reviewed",
+            "pull.closed",
+            "pull.reopened",
+            "revision.created", // the pull request's fast-forward
+            "pull.merged",
         ]
     );
-    assert_eq!(by_hook(pushed_hook), ["revision.created"]);
+    assert_eq!(
+        by_hook(pushed_hook),
+        ["branch.created", "revision.created"],
+        "a push to a new branch creates it"
+    );
     assert!(
         due.iter()
             .filter(|d| d.subscription.scope == crate::WebhookScope::Server)
@@ -754,6 +807,216 @@ pub async fn revisions_policy_and_membership_reach_the_repository_webhooks(
     assert!(
         bob_types.iter().all(|t| t.starts_with("lock.")),
         "{bob_types:?}"
+    );
+}
+
+/// A membership change and its event are one write: a refused or failed change queues nothing and changes nothing.
+pub async fn a_membership_event_is_written_with_its_change_or_not_at_all(
+    meta: Store,
+    access_store: Access,
+    hooks: Webhooks,
+) {
+    let w = world(meta, access_store.clone(), hooks.clone()).await;
+    let (alice, bob) = (who("alice"), UserId::new("bob"));
+    for user in ["alice", "bob"] {
+        access_store
+            .ensure_user(&UserId::new(user), t0())
+            .await
+            .unwrap();
+    }
+    let record = w
+        .repos
+        .create(&alice, &alice.user, "game", None, None)
+        .await
+        .unwrap();
+    let sub = hooks
+        .create_subscription(
+            NewSubscription {
+                scope: crate::WebhookScope::Repository(record.id.clone()),
+                name: "repo".into(),
+                url: "https://example.test/hook".into(),
+                event_types: vec![],
+                enabled: true,
+                created_by: alice.user.clone(),
+            },
+            t0(),
+        )
+        .await
+        .unwrap();
+    let draft = |change: &str| EventDraft {
+        event_type: "member.changed".into(),
+        payload: format!("{{\"change\":\"{change}\"}}"),
+        at: t0(),
+        repo_id: Some(record.id.to_string()),
+    };
+    let round = std::cell::Cell::new(1);
+    let queued = async || {
+        round.set(round.get() + 1);
+        hooks
+            .claim_due(
+                100,
+                Duration::minutes(1),
+                t0() + Duration::days(round.get()),
+            )
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|d| d.subscription.id == sub.id)
+            .map(|d| d.event.payload)
+            .collect::<Vec<_>>()
+    };
+
+    let failing = |_: Option<Role>| Err(PynError::InvalidRequest("no event".into()));
+    let err = access_store
+        .set_role_with_events(&record.id, &bob, Role::Writer, Some(&failing))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::InvalidRequest(_)));
+    assert_eq!(access_store.role_of(&record.id, &bob).await.unwrap(), None);
+    assert!(queued().await.is_empty());
+
+    let seen = std::sync::Mutex::new(Vec::new());
+    let first = |before: Option<Role>| {
+        seen.lock().unwrap().push(before);
+        Ok(Some(draft("member_added")))
+    };
+    access_store
+        .set_role_with_events(&record.id, &bob, Role::Writer, Some(&first))
+        .await
+        .unwrap();
+    access_store
+        .set_role_with_events(&record.id, &bob, Role::Reader, Some(&first))
+        .await
+        .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [None, Some(Role::Writer)]);
+    assert_eq!(queued().await.len(), 2);
+
+    let defaults = access_store.role_definitions(&record.id).await.unwrap();
+    let granted = defaults.get(Role::Reader).clone();
+    let mut wider = granted.clone();
+    wider.insert(crate::Permission::Checkin);
+    let refused = access_store
+        .set_role_permissions_with_events(
+            &record.id,
+            Role::Reader,
+            &wider,
+            granted.clone(),
+            Some(&|_| Ok(Some(draft("role_permissions_changed")))),
+        )
+        .await
+        .unwrap();
+    assert!(!refused, "a stale expectation writes nothing");
+    assert_eq!(queued().await.len(), 2, "and queues nothing");
+    assert!(
+        access_store
+            .set_role_permissions_with_events(
+                &record.id,
+                Role::Reader,
+                &granted,
+                wider,
+                Some(&|_| Ok(Some(draft("role_permissions_changed")))),
+            )
+            .await
+            .unwrap()
+    );
+    assert_eq!(queued().await.len(), 3);
+}
+
+/// A branch or pull request change whose event cannot be built is not written either.
+pub async fn a_failing_event_leaves_branch_and_pull_changes_unwritten(
+    meta: Store,
+    access_store: Access,
+    hooks: Webhooks,
+) {
+    use crate::pull::{NewPull, PullChange, PullTransition};
+    let rules = Rules::from_toml("[meta]\ndefault = \"shared\"\n").unwrap();
+    let w = world_with(meta.clone(), access_store.clone(), hooks, rules).await;
+    let alice = who("alice");
+    access_store.ensure_user(&alice.user, t0()).await.unwrap();
+    let record = w
+        .repos
+        .create(&alice, &alice.user, "game", None, None)
+        .await
+        .unwrap();
+    let svc = w.repos.open("alice", "game").await.unwrap().service;
+    let admin = w.access.principal(&record.id, &alice.user).await.unwrap();
+    let content = svc.upload_blob(b"a".to_vec()).await.unwrap();
+    svc.checkin(
+        &admin,
+        &crate::RepoPath::try_from("a.txt".to_string()).unwrap(),
+        content,
+        None,
+        "a".into(),
+    )
+    .await
+    .unwrap();
+    let head = svc.head_of("main").await.unwrap().unwrap();
+    let refuse = |_: crate::LockChange<'_>| Err(PynError::InvalidRequest("no event".into()));
+
+    meta.create_branch(&record.id, "f", &head, &alice.user, t0(), Some(&refuse))
+        .await
+        .unwrap_err();
+    assert!(meta.get_branch(&record.id, "f").await.unwrap().is_none());
+    meta.create_branch(&record.id, "f", &head, &alice.user, t0(), None)
+        .await
+        .unwrap();
+    meta.rename_branch(&record.id, "f", "g", Some(&refuse))
+        .await
+        .unwrap_err();
+    meta.delete_branch(&record.id, "f", None, Some(&refuse))
+        .await
+        .unwrap_err();
+    assert!(
+        meta.get_branch(&record.id, "f").await.unwrap().is_some(),
+        "still there, under its name"
+    );
+
+    let refuse_pull = |_: PullChange<'_>| Err(PynError::InvalidRequest("no event".into()));
+    let new = || NewPull {
+        title: "t".into(),
+        body: String::new(),
+        draft: false,
+        base: "main".into(),
+        head: "f".into(),
+        author: alice.user.clone(),
+        now: t0(),
+    };
+    meta.pulls()
+        .create_pull(&record.id, new(), Some(&refuse_pull))
+        .await
+        .unwrap_err();
+    assert!(
+        meta.pulls()
+            .get_pull(&record.id, 1)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    meta.pulls()
+        .create_pull(&record.id, new(), None)
+        .await
+        .unwrap();
+    meta.pulls()
+        .transition_pull(
+            &record.id,
+            1,
+            PullTransition::Reopen,
+            &alice.user,
+            t0(),
+            Some(&refuse_pull),
+        )
+        .await
+        .unwrap_err();
+    let close = PullTransition::Close { base: head, head };
+    meta.pulls()
+        .transition_pull(&record.id, 1, close, &alice.user, t0(), Some(&refuse_pull))
+        .await
+        .unwrap_err();
+    let pull = meta.pulls().get_pull(&record.id, 1).await.unwrap().unwrap();
+    assert_eq!(
+        pull.state,
+        crate::pull::PullState::Open,
+        "a refused event leaves it open"
     );
 }
 

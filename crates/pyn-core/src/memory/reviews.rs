@@ -131,11 +131,11 @@ impl ReviewStore for MemoryMetadataStore {
         repo: &RepoId,
         number: u64,
         new: NewReview,
+        events: Option<crate::pull::PullEventBuilder<'_>>,
     ) -> Result<(Review, Vec<ReviewThread>)> {
         let mut st = self.state.locked();
         let data = st.pulls.entry(repo.clone()).or_default();
         open_pull(data, number)?;
-        data.find(number)?.updated_at = new.now;
         let id = data.reviews.next();
         let review = Review {
             id,
@@ -147,6 +147,13 @@ impl ReviewStore for MemoryMetadataStore {
             submitted_at: new.now,
             dismissed: None,
         };
+        if let Some(build) = events {
+            let current = data.find(number)?.clone();
+            let pull = data.view(&current);
+            self.outbox
+                .queue(&[build(crate::pull::PullChange::Reviewed(&pull, &review))?])?;
+        }
+        data.find(number)?.updated_at = new.now;
         data.reviews.reviews.push(review.clone());
         let threads = new
             .threads

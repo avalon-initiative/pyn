@@ -332,20 +332,21 @@ pub struct RevisionCreatedData {
     pub actor: String,
 }
 
-/// `policy.changed`: a policy revision (`.pyn/pyn.toml` on the default branch) was recorded and applied.
+/// `policy.changed`: the default branch moved to a head whose policy file (`.pyn/pyn.toml`) is at another revision.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct PolicyChangedData {
     pub owner: String,
     pub owner_id: String,
     pub repo: String,
     pub repo_id: String,
-    /// The policy file's revision number.
+    /// The policy file's revision number at the new head.
     pub revision: u64,
+    /// The default branch's new head commit.
     pub commit: String,
     pub actor: String,
 }
 
-/// `member.changed`: who may do what in the repository changed. Provisional: `change` and `detail` are the audit
+/// `member.changed`: who may do what in the repository changed, queued in the transaction of the change. Provisional: `change` and `detail` are the audit
 /// entry's kind and text, not a structured record of the grant.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct MemberChangedData {
@@ -358,6 +359,64 @@ pub struct MemberChangedData {
     pub change: String,
     pub detail: String,
     pub actor: String,
+}
+
+/// `branch.created`, `branch.deleted` and `branch.renamed`. A push to a branch that did not exist raises
+/// `branch.created` as well as `revision.created`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BranchEventData {
+    pub owner: String,
+    pub owner_id: String,
+    pub repo: String,
+    pub repo_id: String,
+    /// The branch's name; for a rename, the new one.
+    pub branch: String,
+    /// The old name of a renamed branch; null otherwise.
+    #[schema(required = true)]
+    pub previous_name: Option<String>,
+    /// The commit the branch pointed at; null for a branch that had none.
+    #[schema(required = true)]
+    pub head: Option<String>,
+    pub actor: String,
+}
+
+/// `pull.opened`, `pull.closed`, `pull.reopened` and `pull.merged`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PullRequestEventData {
+    pub owner: String,
+    pub owner_id: String,
+    pub repo: String,
+    pub repo_id: String,
+    pub number: u64,
+    pub title: String,
+    /// The branch that moves when it merges.
+    pub base: String,
+    /// The branch whose commits are proposed.
+    pub head: String,
+    /// Who opened it.
+    pub author: String,
+    /// The commit a merge wrote, or the head's own for a fast-forward; null otherwise.
+    #[schema(required = true)]
+    pub merge_commit: Option<String>,
+    /// Who did this.
+    pub actor: String,
+}
+
+/// `pull.reviewed`: a review was submitted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PullReviewedData {
+    pub owner: String,
+    pub owner_id: String,
+    pub repo: String,
+    pub repo_id: String,
+    pub number: u64,
+    /// The review's id.
+    pub review: u64,
+    /// `comment`, `approve` or `request_changes`.
+    pub state: String,
+    /// The head commit the review was given on.
+    pub commit: String,
+    pub reviewer: String,
 }
 
 /// `ping`: a test delivery that a repository administrator asked for. It goes to that webhook alone and is not a type
@@ -421,6 +480,14 @@ pub enum EventData {
     RevisionCreated(RevisionCreatedData),
     PolicyChanged(PolicyChangedData),
     MemberChanged(MemberChangedData),
+    BranchCreated(BranchEventData),
+    BranchDeleted(BranchEventData),
+    BranchRenamed(BranchEventData),
+    PullOpened(PullRequestEventData),
+    PullClosed(PullRequestEventData),
+    PullReopened(PullRequestEventData),
+    PullMerged(PullRequestEventData),
+    PullReviewed(PullReviewedData),
     Ping(PingData),
     /// A type this build does not know, kept verbatim so it round-trips.
     Other {
@@ -430,7 +497,7 @@ pub enum EventData {
 }
 
 /// Every event type this build knows.
-pub const KNOWN_EVENT_TYPES: [&str; 26] = [
+pub const KNOWN_EVENT_TYPES: [&str; 34] = [
     "account.created",
     "account.approved",
     "account.disabled",
@@ -457,6 +524,14 @@ pub const KNOWN_EVENT_TYPES: [&str; 26] = [
     "revision.created",
     "policy.changed",
     "member.changed",
+    "branch.created",
+    "branch.deleted",
+    "branch.renamed",
+    "pull.opened",
+    "pull.closed",
+    "pull.reopened",
+    "pull.merged",
+    "pull.reviewed",
 ];
 
 /// Who may subscribe to an event type: server webhooks take the server's events, a repository's webhooks its own.
@@ -473,9 +548,16 @@ pub fn event_type_scope(event_type: &str) -> Option<EventScope> {
         return None;
     }
     Some(
-        if ["lock.", "revision.", "policy.", "member."]
-            .iter()
-            .any(|p| event_type.starts_with(p))
+        if [
+            "lock.",
+            "revision.",
+            "policy.",
+            "member.",
+            "branch.",
+            "pull.",
+        ]
+        .iter()
+        .any(|p| event_type.starts_with(p))
         {
             EventScope::Repository
         } else {
@@ -523,6 +605,14 @@ pub fn event_type_description(event_type: &str) -> Option<&'static str> {
             "A branch moved to a new head by a check-in, restore, push, merge or fast-forward."
         }
         "policy.changed" => "A policy revision was recorded and applied.",
+        "branch.created" => "A branch was created, by a request or by a push to a new name.",
+        "branch.deleted" => "A branch was deleted.",
+        "branch.renamed" => "A branch was renamed.",
+        "pull.opened" => "A pull request was opened.",
+        "pull.closed" => "A pull request was closed without merging.",
+        "pull.reopened" => "A closed pull request was reopened.",
+        "pull.merged" => "A pull request was merged.",
+        "pull.reviewed" => "A review was submitted on a pull request.",
         "member.changed" => {
             "Who may do what in the repository changed: a member, a role, a team or the base role."
         }
@@ -578,6 +668,14 @@ impl EventData {
             Self::RevisionCreated(_) => "revision.created",
             Self::PolicyChanged(_) => "policy.changed",
             Self::MemberChanged(_) => "member.changed",
+            Self::BranchCreated(_) => "branch.created",
+            Self::BranchDeleted(_) => "branch.deleted",
+            Self::BranchRenamed(_) => "branch.renamed",
+            Self::PullOpened(_) => "pull.opened",
+            Self::PullClosed(_) => "pull.closed",
+            Self::PullReopened(_) => "pull.reopened",
+            Self::PullMerged(_) => "pull.merged",
+            Self::PullReviewed(_) => "pull.reviewed",
             Self::Ping(_) => "ping",
             Self::Other { event_type, .. } => event_type,
         }
@@ -611,6 +709,14 @@ impl EventData {
             Self::RevisionCreated(d) => serde_json::to_value(d),
             Self::PolicyChanged(d) => serde_json::to_value(d),
             Self::MemberChanged(d) => serde_json::to_value(d),
+            Self::BranchCreated(d) | Self::BranchDeleted(d) | Self::BranchRenamed(d) => {
+                serde_json::to_value(d)
+            }
+            Self::PullOpened(d)
+            | Self::PullClosed(d)
+            | Self::PullReopened(d)
+            | Self::PullMerged(d) => serde_json::to_value(d),
+            Self::PullReviewed(d) => serde_json::to_value(d),
             Self::Ping(d) => serde_json::to_value(d),
             Self::Other { data, .. } => Ok(data.clone()),
         }
@@ -650,6 +756,14 @@ impl EventData {
             "revision.created" => Self::RevisionCreated(serde_json::from_value(data)?),
             "policy.changed" => Self::PolicyChanged(serde_json::from_value(data)?),
             "member.changed" => Self::MemberChanged(serde_json::from_value(data)?),
+            "branch.created" => Self::BranchCreated(serde_json::from_value(data)?),
+            "branch.deleted" => Self::BranchDeleted(serde_json::from_value(data)?),
+            "branch.renamed" => Self::BranchRenamed(serde_json::from_value(data)?),
+            "pull.opened" => Self::PullOpened(serde_json::from_value(data)?),
+            "pull.closed" => Self::PullClosed(serde_json::from_value(data)?),
+            "pull.reopened" => Self::PullReopened(serde_json::from_value(data)?),
+            "pull.merged" => Self::PullMerged(serde_json::from_value(data)?),
+            "pull.reviewed" => Self::PullReviewed(serde_json::from_value(data)?),
             "ping" => Self::Ping(serde_json::from_value(data)?),
             other => Self::Other {
                 event_type: other.to_string(),

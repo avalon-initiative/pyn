@@ -449,7 +449,9 @@ pub trait MetadataStore: Send + Sync {
     /// The repository's default branch; `None` only for a repository that was never registered or written to.
     async fn default_branch(&self, repo: &RepoId) -> Result<Option<Branch>>;
 
-    /// A branch at commit `at`; `BranchExists` if the name is taken, `CommitNotFound` if `at` is not a commit.
+    /// A branch at commit `at`; `BranchExists` if the name is taken, `CommitNotFound` if `at` is not a commit. The three
+    /// branch methods queue the event `events` builds in the same transaction.
+    #[allow(clippy::too_many_arguments)]
     async fn create_branch(
         &self,
         repo: &RepoId,
@@ -457,6 +459,7 @@ pub trait MetadataStore: Send + Sync {
         at: &ObjectId,
         by: &UserId,
         now: DateTime<Utc>,
+        events: Option<LockEventBuilder<'_>>,
     ) -> Result<Branch>;
 
     /// Removes the name only. `BranchNotFound`, or `InvalidRequest` for the default branch or when `expected` is given
@@ -466,10 +469,17 @@ pub trait MetadataStore: Send + Sync {
         repo: &RepoId,
         name: &str,
         expected: Option<&ObjectId>,
+        events: Option<LockEventBuilder<'_>>,
     ) -> Result<()>;
 
     /// `BranchNotFound`, `BranchExists`, or `InvalidRequest` for the default branch.
-    async fn rename_branch(&self, repo: &RepoId, from: &str, to: &str) -> Result<Branch>;
+    async fn rename_branch(
+        &self,
+        repo: &RepoId,
+        from: &str,
+        to: &str,
+        events: Option<LockEventBuilder<'_>>,
+    ) -> Result<Branch>;
 
     /// The repository's tags by name.
     async fn list_tags(&self, repo: &RepoId) -> Result<Vec<Tag>>;

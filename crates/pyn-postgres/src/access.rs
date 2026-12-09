@@ -15,9 +15,9 @@ use pyn_core::{
     CreationSubject, CredentialInsert, DeletionSchedule, EmailAdd, EmailRemove, EventDraft,
     ExternalCreate, ExternalIdentity, GrantLevel, HashScheme, IdentityLink, IdentityUnlink,
     InvitationAccept, InvitationCreate, InvitationGrant, InviteId, InviteRecord,
-    LAST_USED_RESOLUTION, Limits, LimitsChange, LimitsEvent, MemberCreation, NameReservation,
-    NewAccount, NewAnnouncement, NewExternalAccount, NewSecret, OVERFLOW_ROUTE, OidcFlow,
-    OrgDeleteMark, OrgInvitation, OrgMemberChange, OrgProfile, OrgProfileFields, OrgRole,
+    LAST_USED_RESOLUTION, Limits, LimitsChange, LimitsEvent, MemberCreation, MembershipEvent,
+    NameReservation, NewAccount, NewAnnouncement, NewExternalAccount, NewSecret, OVERFLOW_ROUTE,
+    OidcFlow, OrgDeleteMark, OrgInvitation, OrgMemberChange, OrgProfile, OrgProfileFields, OrgRole,
     OrgSettings, OwnerProfile, Permission, Preferences, PreferencesUpdate, PrimaryChange, Profile,
     ProfileFields, ProfileVisibility, PynError, QueuedRemoval, RateLimitStore, RateState,
     ReachNote, RegistrationMode, Removal, RenameOutcome, RepoAccess, RepoId, RepoPolicy, Result,
@@ -511,6 +511,25 @@ fn deletion_from(row: &PgRow) -> AccountDeletion {
     }
 }
 
+impl PgMetadataStore {
+    /// Queues the membership event `events` builds from the replaced role, in `tx`.
+    async fn queue_membership(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        events: Option<MembershipEvent<'_>>,
+        before: Option<String>,
+    ) -> Result<()> {
+        let Some(build) = events else {
+            return Ok(());
+        };
+        let before = before.map(|r| Role::from_str(&r)).transpose()?;
+        match build(before)? {
+            Some(draft) => self.queue_events(tx, &[draft]).await,
+            None => Ok(()),
+        }
+    }
+}
+
 /// Disables the webhooks `user` created; they stay off until an administrator enables them.
 async fn disable_webhooks_of(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -646,7 +665,22 @@ impl AccessStore for PgMetadataStore {
         Ok(())
     }
 
-    async fn set_role(&self, repo: &RepoId, user: &UserId, role: Role) -> Result<()> {
+    async fn set_role_with_events(
+        &self,
+        repo: &RepoId,
+        user: &UserId,
+        role: Role,
+        events: Option<MembershipEvent<'_>>,
+    ) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let before: Option<String> = sqlx::query_scalar(
+            "SELECT role FROM memberships WHERE repo = $1 AND user_id = $2 FOR UPDATE",
+        )
+        .bind(repo.as_str())
+        .bind(user.as_str())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
         sqlx::query(
             "INSERT INTO memberships (repo, user_id, role) VALUES ($1, $2, $3)
              ON CONFLICT (repo, user_id) DO UPDATE SET role = EXCLUDED.role",
@@ -654,10 +688,11 @@ impl AccessStore for PgMetadataStore {
         .bind(repo.as_str())
         .bind(user.as_str())
         .bind(role.as_str())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(db)?;
-        Ok(())
+        self.queue_membership(&mut tx, events, before).await?;
+        tx.commit().await.map_err(db)
     }
 
     async fn role_of(&self, repo: &RepoId, user: &UserId) -> Result<Option<Role>> {
@@ -998,12 +1033,13 @@ impl AccessStore for PgMetadataStore {
         Ok(defs)
     }
 
-    async fn set_role_permissions(
+    async fn set_role_permissions_with_events(
         &self,
         repo: &RepoId,
         role: Role,
         expected: &BTreeSet<Permission>,
         granted: BTreeSet<Permission>,
+        events: Option<MembershipEvent<'_>>,
     ) -> Result<bool> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         // A role with no row grants its default; the row is rolled back if the comparison fails.
@@ -1031,6 +1067,7 @@ impl AccessStore for PgMetadataStore {
         if done.rows_affected() == 0 {
             return Ok(false);
         }
+        self.queue_membership(&mut tx, events, None).await?;
         tx.commit().await.map_err(db)?;
         Ok(true)
     }
@@ -1205,11 +1242,12 @@ impl AccessStore for PgMetadataStore {
         role.map(|r| Role::from_str(&r)).transpose()
     }
 
-    async fn set_base_role(
+    async fn set_base_role_with_events(
         &self,
         repo: &RepoId,
         org: &UserId,
         role: Option<Role>,
+        events: Option<MembershipEvent<'_>>,
     ) -> Result<Option<Role>> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let old: Option<String> =
@@ -1231,6 +1269,7 @@ impl AccessStore for PgMetadataStore {
         .execute(&mut *tx)
         .await
         .map_err(db)?;
+        self.queue_membership(&mut tx, events, old.clone()).await?;
         tx.commit().await.map_err(db)?;
         old.map(|r| Role::from_str(&r)).transpose()
     }
@@ -3086,7 +3125,12 @@ impl AccessStore for PgMetadataStore {
         Ok(done.rows_affected() == 1)
     }
 
-    async fn delete_team(&self, org: &UserId, slug: &str) -> Result<bool> {
+    async fn delete_team_with_events(
+        &self,
+        org: &UserId,
+        slug: &str,
+        events: &[EventDraft],
+    ) -> Result<bool> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let done = sqlx::query("DELETE FROM teams WHERE org = $1 AND slug = $2")
             .bind(org.as_str())
@@ -3095,6 +3139,9 @@ impl AccessStore for PgMetadataStore {
             .await
             .map_err(db)?;
         drop_rules(&mut tx, org, "team", slug).await?;
+        if done.rows_affected() == 1 {
+            self.queue_events(&mut tx, events).await?;
+        }
         tx.commit().await.map_err(db)?;
         Ok(done.rows_affected() == 1)
     }
@@ -3147,12 +3194,13 @@ impl AccessStore for PgMetadataStore {
         .map_err(db)
     }
 
-    async fn set_team_role(
+    async fn set_team_role_with_events(
         &self,
         repo: &RepoId,
         org: &UserId,
         slug: &str,
         role: Role,
+        events: Option<MembershipEvent<'_>>,
     ) -> Result<Option<Role>> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let old: Option<String> = sqlx::query_scalar(
@@ -3175,25 +3223,32 @@ impl AccessStore for PgMetadataStore {
         .execute(&mut *tx)
         .await
         .map_err(db)?;
+        self.queue_membership(&mut tx, events, old.clone()).await?;
         tx.commit().await.map_err(db)?;
         old.map(|r| Role::from_str(&r)).transpose()
     }
 
-    async fn remove_team_role(
+    async fn remove_team_role_with_events(
         &self,
         repo: &RepoId,
         org: &UserId,
         slug: &str,
+        events: Option<MembershipEvent<'_>>,
     ) -> Result<Option<Role>> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
         let old: Option<String> = sqlx::query_scalar(
             "DELETE FROM team_repo_roles WHERE repo = $1 AND org = $2 AND team = $3 RETURNING role",
         )
         .bind(repo.as_str())
         .bind(org.as_str())
         .bind(slug)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(db)?;
+        if old.is_some() {
+            self.queue_membership(&mut tx, events, old.clone()).await?;
+        }
+        tx.commit().await.map_err(db)?;
         old.map(|r| Role::from_str(&r)).transpose()
     }
 

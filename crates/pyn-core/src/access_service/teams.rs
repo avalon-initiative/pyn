@@ -173,7 +173,24 @@ impl AccessService {
                 &crate::repo_policy::CreationSubject::Team(slug.to_string()),
             )
             .await?;
-        if !self.store.delete_team(org, slug).await? {
+        let mut dropped = Vec::new();
+        for (id, role) in &repos {
+            let note = format!("team {slug} removed with the team (was {role})");
+            if let Some(build) = self
+                .member_event(id, &actor.user, move |_| {
+                    Some(("team_access_removed", note.clone()))
+                })
+                .await?
+                && let Some(draft) = build(Some(*role))?
+            {
+                dropped.push(draft);
+            }
+        }
+        if !self
+            .store
+            .delete_team_with_events(org, slug, &dropped)
+            .await?
+        {
             return Err(PynError::TeamNotFound {
                 org: org.to_string(),
                 team: slug.to_string(),
@@ -331,7 +348,20 @@ impl AccessService {
         {
             self.require_can_grant(actor, repo, current).await?;
         }
-        let before = self.store.set_team_role(repo, &org, slug, role).await?;
+        let name = slug.to_string();
+        let events = self
+            .member_event(repo, &actor.user, move |before| match before {
+                None => Some(("team_access_set", format!("team {name} added as {role}"))),
+                Some(old) if old != role => {
+                    Some(("team_access_set", format!("team {name}: {old} -> {role}")))
+                }
+                Some(_) => None,
+            })
+            .await?;
+        let before = self
+            .store
+            .set_team_role_with_events(repo, &org, slug, role, events.as_deref())
+            .await?;
         if before == Some(role) {
             return Ok(());
         }
@@ -378,7 +408,22 @@ impl AccessService {
         {
             self.require_can_grant(actor, repo, old).await?;
         }
-        let Some(old) = self.store.remove_team_role(repo, &org, slug).await? else {
+        let name = slug.to_string();
+        let events = self
+            .member_event(repo, &actor.user, move |before| {
+                before.map(|old| {
+                    (
+                        "team_access_removed",
+                        format!("team {name} removed (was {old})"),
+                    )
+                })
+            })
+            .await?;
+        let Some(old) = self
+            .store
+            .remove_team_role_with_events(repo, &org, slug, events.as_deref())
+            .await?
+        else {
             return Ok(());
         };
         let org_note = format!("team {slug} lost {old} on {address}");

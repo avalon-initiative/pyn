@@ -87,14 +87,11 @@ impl AccessService {
         .await?;
         match &invitation.grant {
             Some(InvitationGrant::Repository { repo, role }) => {
-                self.store.set_role(repo, user, *role).await?;
-                self.record(
-                    repo,
-                    user.into(),
-                    AuditAction::MemberAdded,
-                    format!("{user} registered as {role}"),
-                )
-                .await
+                let detail = format!("{user} registered as {role}");
+                self.grant_role(repo, user, *role, user, detail.clone())
+                    .await?;
+                self.record(repo, user.into(), AuditAction::MemberAdded, detail)
+                    .await
             }
             Some(InvitationGrant::Organization { org, role }) => {
                 let max_members = self.effective_limits(org).await?.members;

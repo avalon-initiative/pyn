@@ -112,6 +112,30 @@ async fn revisions_policy_and_membership_reach_the_repository_webhooks() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PYN_DATABASE_URL"]
+async fn a_membership_event_is_written_with_its_change_or_not_at_all() {
+    let store = pg().await;
+    let (meta, access, hooks): (Store, Access, Webhooks) =
+        (store.clone(), store.clone(), store.clone());
+    pyn_core::contract::a_membership_event_is_written_with_its_change_or_not_at_all(
+        meta, access, hooks,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn a_failing_event_leaves_branch_and_pull_changes_unwritten() {
+    let store = pg().await;
+    let (meta, access, hooks): (Store, Access, Webhooks) =
+        (store.clone(), store.clone(), store.clone());
+    pyn_core::contract::a_failing_event_leaves_branch_and_pull_changes_unwritten(
+        meta, access, hooks,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
 async fn lock_changes_queue_their_events() {
     let store = pg().await;
     let (meta, access, hooks): (Store, Access, Webhooks) =

@@ -31370,7 +31370,15 @@
           "lock.forced",
           "revision.created",
           "policy.changed",
-          "member.changed"
+          "member.changed",
+          "branch.created",
+          "branch.deleted",
+          "branch.renamed",
+          "pull.opened",
+          "pull.closed",
+          "pull.reopened",
+          "pull.merged",
+          "pull.reviewed"
         ]
       },
       "WebhookEventTypeInfo": {

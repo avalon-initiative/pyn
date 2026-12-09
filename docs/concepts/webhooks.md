@@ -17,7 +17,7 @@ secret rotation and [URL rules](#url-rules) are the same in every scope.
 | Scope | Receives | Managed by | Through |
 | --- | --- | --- | --- |
 | Server | Account, organization and repository lifecycle and limit events (`account.*`, `organization.*`, `repository.*`, `owner.*`). | A server administrator, or a [service credential](access.md) with the `manage_webhooks` scope. | `/v1/admin/webhooks`, `pyn admin webhook` |
-| Repository | The repository's own events: `lock.*`, `revision.created`, `policy.changed` and `member.changed`. | Those who administer the repository, see [repository webhooks](#repository-webhooks). | `/v1/repos/{owner}/{name}/webhooks`, `pyn webhook` |
+| Repository | The repository's own events: `lock.*`, [`revision.created`, `policy.changed`, `member.changed`, `branch.*` and `pull.*`](events/changes.md). | Those who administer the repository, see [repository webhooks](#repository-webhooks). | `/v1/repos/{owner}/{name}/webhooks`, `pyn webhook` |
 
 Each event type belongs to exactly one scope. A server subscription never receives a repository event, however its types
 are set, and listing one is refused with `400 invalid_request`; a repository subscription refuses a server type the same
