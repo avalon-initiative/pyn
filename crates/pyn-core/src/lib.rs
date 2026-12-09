@@ -102,8 +102,9 @@ pub use access_service::{
     generate_setup_token,
 };
 pub use access_service::{
-    AdminRecovery, CreateWebhook, DeliveryPage, HOST_RECOVERY_ACTOR, IssuedSecret, TotpConfirmed,
-    TotpEnrolment, TwoFactorStatus, WebhookDetail, WebhookSecretInfo, WebhookSettings,
+    AdminRecovery, CreateWebhook, DEFAULT_MAX_WEBHOOKS_PER_OWNER, DEFAULT_MAX_WEBHOOKS_PER_REPO,
+    DeliveryPage, HOST_RECOVERY_ACTOR, IssuedSecret, MembershipEvent, TotpConfirmed, TotpEnrolment,
+    TwoFactorStatus, WebhookDetail, WebhookSecretInfo, WebhookSettings,
 };
 pub use access_service::{
     BOOTSTRAP_ACTOR, Bootstrap, BootstrapAdministrator, BootstrapCredential, BootstrapReport,
@@ -153,8 +154,9 @@ pub use history::{
 pub use integrity::{BreakKind, Problem, VerifyReport};
 pub use languages::LanguageShare;
 pub use limit_events::{
-    DomainEvent, LimitEvents, LimitKind, LimitReached, LimitsEvent, LockChange, LockEventBuilder,
-    MemoryLimitEvents,
+    BranchAction, BranchEvent, BranchMove, DomainEvent, LimitEvents, LimitKind, LimitReached,
+    LimitsEvent, LockChange, LockEventBuilder, MemoryLimitEvents, PolicyMove, PullAction,
+    RevisionKind,
 };
 pub use limits::{
     BREAKDOWN_PATHS, FolderUsage, GroupCap, Limits, LimitsChange, MAX_LIMIT_VALUE, PathUsage,
@@ -245,8 +247,9 @@ pub use types::{
 pub use watch::{Notification, WatchLevel, WatchState};
 pub use webhook::{
     Delivery, DeliveryQuery, DeliveryStatus, DueDelivery, EventDraft, FixedJitter, Jitter,
-    MAX_ACTIVE_SECRETS, MAX_ATTEMPTS, NewSecret, NewSubscription, OutboxEvent, RETENTION_DAYS,
-    RandomJitter, Subscription, SubscriptionUpdate, WebhookSecret, WebhookStore, retry_delay,
+    MAX_ACTIVE_SECRETS, MAX_ATTEMPTS, NewSecret, NewSubscription, OutboxEvent, PING_EVENT,
+    RETENTION_DAYS, RandomJitter, Subscription, SubscriptionUpdate, WebhookScope, WebhookSecret,
+    WebhookStore, is_repository_event, retry_delay,
 };
 pub use webhook_secret::{
     KeyRotation, PlaintextSecrets, SECRET_PREFIX, SecretKey, count_plaintext_secrets,

@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::pull::{
-    NewPull, PullEdit, PullEvent, PullEventKind, PullFilter, PullRequest, PullState, PullStore,
-    PullTransition,
+    NewPull, PullChange, PullEdit, PullEvent, PullEventBuilder, PullEventKind, PullFilter,
+    PullRequest, PullState, PullStore, PullTransition,
 };
 use crate::sync::Locked;
 
@@ -49,7 +49,7 @@ impl PullData {
         crate::types::count_u32(count)
     }
 
-    fn view(&self, p: &PullRequest) -> PullRequest {
+    pub(super) fn view(&self, p: &PullRequest) -> PullRequest {
         PullRequest {
             comments: self.comments(p.number),
             ..p.clone()
@@ -106,7 +106,12 @@ fn matches(filter: &PullFilter, p: &PullRequest) -> bool {
 
 #[async_trait::async_trait]
 impl PullStore for MemoryMetadataStore {
-    async fn create_pull(&self, repo: &RepoId, new: NewPull) -> Result<PullRequest> {
+    async fn create_pull(
+        &self,
+        repo: &RepoId,
+        new: NewPull,
+        events: Option<PullEventBuilder<'_>>,
+    ) -> Result<PullRequest> {
         let mut st = self.state.locked();
         let data = st.pulls.entry(repo.clone()).or_default();
         if let Some(n) = data.open_twin(&new.base, &new.head, 0) {
@@ -130,6 +135,9 @@ impl PullStore for MemoryMetadataStore {
             frozen: None,
             comments: 0,
         };
+        if let Some(build) = events {
+            self.outbox.queue(&[build(PullChange::Opened(&pull))?])?;
+        }
         data.pulls.push(pull.clone());
         Ok(pull)
     }
@@ -208,6 +216,7 @@ impl PullStore for MemoryMetadataStore {
         transition: PullTransition,
         actor: &UserId,
         now: DateTime<Utc>,
+        events: Option<PullEventBuilder<'_>>,
     ) -> Result<PullRequest> {
         let mut st = self.state.locked();
         let data = st.pulls.entry(repo.clone()).or_default();
@@ -234,31 +243,40 @@ impl PullStore for MemoryMetadataStore {
             }
             _ => return Err(refuse()),
         };
-        let p = data.find(number)?;
-        p.updated_at = now;
+        let mut next = data.find(number)?.clone();
+        next.updated_at = now;
         match transition {
             PullTransition::Close { base, head } => {
-                p.state = PullState::Closed;
-                p.closed_at = Some(now);
-                p.frozen = Some((base, head));
+                next.state = PullState::Closed;
+                next.closed_at = Some(now);
+                next.frozen = Some((base, head));
             }
             PullTransition::Reopen => {
-                p.state = PullState::Open;
-                p.closed_at = None;
-                p.frozen = None;
+                next.state = PullState::Open;
+                next.closed_at = None;
+                next.frozen = None;
             }
             PullTransition::Merge { base, head, commit } => {
-                p.state = PullState::Merged;
-                p.closed_at = Some(now);
-                p.merged_at = Some(now);
-                p.merged_by = Some(actor.clone());
-                p.merge_commit = commit;
-                p.frozen = Some((base, head));
+                next.state = PullState::Merged;
+                next.closed_at = Some(now);
+                next.merged_at = Some(now);
+                next.merged_by = Some(actor.clone());
+                next.merge_commit = commit;
+                next.frozen = Some((base, head));
             }
         }
-        let p = p.clone();
+        let view = data.view(&next);
+        if let Some(build) = events {
+            let change = match kind {
+                PullEventKind::Closed => PullChange::Closed(&view),
+                PullEventKind::Reopened => PullChange::Reopened(&view),
+                _ => PullChange::Merged(&view),
+            };
+            self.outbox.queue(&[build(change)?])?;
+        }
+        *data.find(number)? = next;
         data.push_event(number, kind, actor, now, None, commit);
-        Ok(data.view(&p))
+        Ok(view)
     }
 
     async fn comment_pull(

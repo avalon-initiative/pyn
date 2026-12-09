@@ -824,6 +824,9 @@ enum Administration {
         /// A user or organization; you by default.
         owner: Option<String>,
     },
+    /// Manage the repository's webhooks: where its events are sent, with signing secrets and a delivery log.
+    #[command(subcommand)]
+    Webhook(webhook::RepoWebhookCommand),
     /// List or change who has which role.
     #[command(subcommand)]
     Member(MemberCommand),
@@ -2088,6 +2091,7 @@ fn runs_anywhere(command: &Command) -> bool {
             | Command::Identity(Identity::Version { .. })
             | Command::Administration(Administration::Member(_))
             | Command::Administration(Administration::Role(_))
+            | Command::Administration(Administration::Webhook(_))
             | Command::Identity(Identity::Invite(_))
             | Command::Workspaces(Workspaces::LsRemote(_))
             | Command::Workspaces(Workspaces::Bundle(_))
@@ -2746,6 +2750,9 @@ fn run(cli: Cli) -> Result<()> {
         )?,
         Command::Administration(Administration::Admin(cmd)) => {
             admin::run(backend.pyn_server("admin")?, cmd)?
+        }
+        Command::Administration(Administration::Webhook(cmd)) => {
+            webhook::run_repository(backend.pyn_server("webhook")?, cmd)?
         }
         Command::Administration(Administration::Watch { name, level }) => {
             watch::watch(backend.pyn_server("watch")?, &name, level)?

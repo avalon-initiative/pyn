@@ -5,8 +5,9 @@ use chrono::{DateTime, Duration, Utc};
 use pyn_core::audit::brief;
 use pyn_core::{
     Delivery, DeliveryQuery, DeliveryStatus, DueDelivery, EventDraft, Jitter, MAX_ACTIVE_SECRETS,
-    NewSecret, NewSubscription, OutboxEvent, PynError, Result, SealScheme, Subscription,
-    SubscriptionUpdate, UserId, WebhookSecret, WebhookStore, retry_delay,
+    NewSecret, NewSubscription, OutboxEvent, PynError, RepoId, Result, SealScheme, Subscription,
+    SubscriptionUpdate, UserId, WebhookScope, WebhookSecret, WebhookStore, is_repository_event,
+    retry_delay,
 };
 use sqlx::Row;
 use sqlx::postgres::PgRow;
@@ -16,14 +17,21 @@ use crate::schemes;
 use crate::{PgMetadataStore, db};
 
 const SUBSCRIPTION: &str =
-    "id, name, url, event_types, enabled, created_at, updated_at, created_by";
+    "id, repo_id, name, url, event_types, enabled, created_at, updated_at, created_by";
 const SECRET: &str =
     "id, subscription_id, secret, encrypted, key_id, seal_scheme, created_at, retired_at";
 const DELIVERY: &str = "id::text AS id, subscription_id, event_id, attempt_count, next_attempt_at, claimed_until, status, last_status_code, last_error, created_at, delivered_at, failed_at";
 
+fn scope_from(repo_id: Option<String>) -> WebhookScope {
+    repo_id.map_or(WebhookScope::Server, |id| {
+        WebhookScope::Repository(RepoId::new(id))
+    })
+}
+
 fn subscription_from(row: &PgRow) -> Subscription {
     Subscription {
         id: row.get("id"),
+        scope: scope_from(row.get("repo_id")),
         name: row.get("name"),
         url: row.get("url"),
         event_types: row.get("event_types"),
@@ -147,6 +155,33 @@ const LOCK_EVENT_ORDER: i64 = 0x7079_6e5f_6c6b_6576;
 /// Serializes the queueing of watchers' notifications until commit, so their ids become visible in order.
 const WATCH_ORDER: i64 = 0x7079_6e5f_7761_7463;
 
+async fn event_row(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    event_type: &str,
+    payload: &str,
+    now: Option<DateTime<Utc>>,
+    repo_id: Option<&str>,
+) -> Result<OutboxEvent> {
+    let row = sqlx::query(
+        "INSERT INTO webhook_events (event_type, payload, created_at, repo_id)
+             VALUES ($1, $2::text::jsonb, COALESCE($3::timestamptz, now()), $4)
+             RETURNING id, event_type, payload::text AS payload, created_at",
+    )
+    .bind(event_type)
+    .bind(payload)
+    .bind(now)
+    .bind(repo_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(OutboxEvent {
+        id: row.get("id"),
+        event_type: row.get("event_type"),
+        payload: row.get("payload"),
+        created_at: row.get("created_at"),
+    })
+}
+
 async fn append_event_in(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     event_type: &str,
@@ -161,32 +196,19 @@ async fn append_event_in(
             .await
             .map_err(db)?;
     }
-    let row = sqlx::query(
-        "INSERT INTO webhook_events (event_type, payload, created_at, repo_id)
-             VALUES ($1, $2::text::jsonb, COALESCE($3::timestamptz, now()), $4)
-             RETURNING id, event_type, payload::text AS payload, created_at",
-    )
-    .bind(event_type)
-    .bind(payload)
-    .bind(now)
-    .bind(repo_id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(db)?;
-    let event = OutboxEvent {
-        id: row.get("id"),
-        event_type: row.get("event_type"),
-        payload: row.get("payload"),
-        created_at: row.get("created_at"),
-    };
+    let event = event_row(tx, event_type, payload, now, repo_id).await?;
     sqlx::query(
         "INSERT INTO webhook_deliveries (subscription_id, event_id, next_attempt_at, created_at)
              SELECT id, $1, $3, $3 FROM webhook_subscriptions
-             WHERE enabled AND (cardinality(event_types) = 0 OR $2 = ANY(event_types))",
+             WHERE enabled AND (cardinality(event_types) = 0 OR $2 = ANY(event_types))
+               AND CASE WHEN $4 THEN repo_id = $5
+                        ELSE repo_id IS NULL END",
     )
     .bind(event.id)
     .bind(event_type)
     .bind(event.created_at)
+    .bind(is_repository_event(event_type))
+    .bind(repo_id)
     .execute(&mut **tx)
     .await
     .map_err(db)?;
@@ -199,7 +221,7 @@ async fn append_event_in(
         sqlx::query(
             "INSERT INTO watch_notifications (user_id, repo, event_id)
              SELECT user_id, repo, $2 FROM repo_watches
-             WHERE repo = $1 AND (level = 'all' OR (level = 'locks' AND $3 LIKE 'lock.%'))",
+             WHERE repo = $1 AND ((level = 'all' AND $3 NOT LIKE 'member.%') OR (level = 'locks' AND $3 LIKE 'lock.%'))",
         )
         .bind(repo)
         .bind(event.id)
@@ -252,8 +274,8 @@ impl WebhookStore for PgMetadataStore {
         now: DateTime<Utc>,
     ) -> Result<Subscription> {
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "INSERT INTO webhook_subscriptions (name, url, event_types, enabled, created_at, updated_at, created_by)
-             VALUES ($1, $2, $3, $4, COALESCE($5::timestamptz, now()), COALESCE($5::timestamptz, now()), $6)
+            "INSERT INTO webhook_subscriptions (name, url, event_types, enabled, created_at, updated_at, created_by, repo_id)
+             VALUES ($1, $2, $3, $4, COALESCE($5::timestamptz, now()), COALESCE($5::timestamptz, now()), $6, $7)
              RETURNING {SUBSCRIPTION}"
         )))
         .bind(&new.name)
@@ -262,6 +284,7 @@ impl WebhookStore for PgMetadataStore {
         .bind(new.enabled)
         .bind(self.bound_now(now))
         .bind(new.created_by.as_str())
+        .bind(new.scope.repo_id().map(RepoId::as_str))
         .fetch_one(&self.pool)
         .await
         .map_err(db)?;
@@ -279,14 +302,39 @@ impl WebhookStore for PgMetadataStore {
         Ok(row.as_ref().map(subscription_from))
     }
 
-    async fn list_subscriptions(&self) -> Result<Vec<Subscription>> {
+    async fn list_subscriptions(&self, scope: &WebhookScope) -> Result<Vec<Subscription>> {
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT {SUBSCRIPTION} FROM webhook_subscriptions ORDER BY id"
+            "SELECT {SUBSCRIPTION} FROM webhook_subscriptions
+             WHERE repo_id IS NOT DISTINCT FROM $1 ORDER BY id"
         )))
+        .bind(scope.repo_id().map(RepoId::as_str))
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
         Ok(rows.iter().map(subscription_from).collect())
+    }
+
+    async fn count_subscriptions(&self, scope: &WebhookScope) -> Result<u64> {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM webhook_subscriptions WHERE repo_id IS NOT DISTINCT FROM $1",
+        )
+        .bind(scope.repo_id().map(RepoId::as_str))
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db)?;
+        stored(n, "subscription count")
+    }
+
+    async fn count_subscriptions_in(&self, repos: &[RepoId]) -> Result<u64> {
+        let ids: Vec<&str> = repos.iter().map(RepoId::as_str).collect();
+        let n: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM webhook_subscriptions WHERE repo_id = ANY($1)",
+        )
+        .bind(&ids)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db)?;
+        stored(n, "subscription count")
     }
 
     async fn update_subscription(
@@ -427,6 +475,38 @@ impl WebhookStore for PgMetadataStore {
         Ok(event)
     }
 
+    async fn append_direct_event(
+        &self,
+        subscription_id: i64,
+        event_type: &str,
+        payload: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<(OutboxEvent, Delivery)>> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let exists: Option<i64> =
+            sqlx::query_scalar("SELECT id FROM webhook_subscriptions WHERE id = $1 FOR SHARE")
+                .bind(subscription_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?;
+        if exists.is_none() {
+            return Ok(None);
+        }
+        let event = event_row(&mut tx, event_type, payload, self.bound_now(now), None).await?;
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO webhook_deliveries (subscription_id, event_id, next_attempt_at, created_at)
+             VALUES ($1, $2, $3, $3) RETURNING {DELIVERY}"
+        )))
+        .bind(subscription_id)
+        .bind(event.id)
+        .bind(event.created_at)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(Some((event, delivery_from(&row)?)))
+    }
+
     async fn lock_events_after(
         &self,
         repo_id: &str,
@@ -528,7 +608,7 @@ impl WebhookStore for PgMetadataStore {
                            d.delivered_at, d.failed_at
              )
              SELECT c.*, e.event_type, e.payload::text AS payload, e.created_at AS event_created_at,
-                    s.name, s.url, s.event_types, s.enabled,
+                    s.repo_id, s.name, s.url, s.event_types, s.enabled,
                     s.created_at AS sub_created_at, s.updated_at AS sub_updated_at, s.created_by
              FROM claimed c
              JOIN webhook_events e ON e.id = c.event_id
@@ -553,6 +633,7 @@ impl WebhookStore for PgMetadataStore {
                     },
                     subscription: Subscription {
                         id: delivery.subscription_id,
+                        scope: scope_from(r.get("repo_id")),
                         name: r.get("name"),
                         url: r.get("url"),
                         event_types: r.get("event_types"),

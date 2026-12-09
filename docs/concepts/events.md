@@ -8,7 +8,7 @@ audience: operator
 
 pyn can tell other systems when something happens on the server: an account is approved, a repository is created, an
 owner reaches a limit. This page is the schema of those events, the JSON body of a webhook delivery. Signing and delivery are separate, and
-[subscriptions and their secrets](webhooks.md) are administered through the API. The schema lives in `pyn-proto` and is part of the OpenAPI document
+[subscriptions and their secrets](webhooks.md) are administered through the API, by the server's administrators for the server's events and by a repository's administrators for the repository's. The schema lives in `pyn-proto` and is part of the OpenAPI document
 (`docs/generated/openapi.json`, schemas `Event` and `*Data`).
 
 ## Envelope
@@ -27,8 +27,14 @@ Every event is one JSON object:
 ## Event types
 
 The set is closed for subscriptions: a [webhook](webhooks.md) lists only these types, and the server refuses any other.
-`GET /v1/admin/webhooks/event-types` returns the same list with the one-line descriptions below, and the OpenAPI schema
-`WebhookEventType` is its enum, so a client never has to type a name.
+`GET /v1/admin/webhooks/event-types` and `GET /v1/repos/{owner}/{name}/webhooks/event-types` return each scope's types with
+the one-line descriptions below, and the OpenAPI schema `WebhookEventType` is the enum of both, so a client never has to
+type a name.
+
+Each type belongs to one [scope](webhooks.md#scopes). The `lock.*`, `revision.*`, `policy.*`, `member.*`, `branch.*` and `pull.*` types are
+repository events, delivered to the webhooks of the repository they happened in and never to a server subscription; every
+other type is a server event. A `ping` is a test
+delivery that a repository administrator asks for and is not listed.
 
 | Type | Raised when (each has a section on the page of its family) |
 | --- | --- |
@@ -55,6 +61,17 @@ The set is closed for subscriptions: a [webhook](webhooks.md) lists only these t
 | `lock.expiring` | A lock's lease ends soon unless its holder renews it. |
 | `lock.expired` | A lock lapsed and its lease ended. |
 | `lock.forced` | An administrator or a policy change broke a lock. |
+| `revision.created` | A branch moved to a new head by a check-in, restore, push, merge or fast-forward. |
+| `policy.changed` | A policy revision was recorded and applied. |
+| `member.changed` | Who may do what in the repository changed: a member, a role, a team or the base role. |
+| `branch.created` | A branch was created, by a request or by a push to a new name. |
+| `branch.deleted` | A branch was deleted. |
+| `branch.renamed` | A branch was renamed. |
+| `pull.opened` | A pull request was opened. |
+| `pull.closed` | A pull request was closed without merging. |
+| `pull.reopened` | A closed pull request was reopened. |
+| `pull.merged` | A pull request was merged. |
+| `pull.reviewed` | A review was submitted on a pull request. |
 
 ## Pages
 
@@ -65,6 +82,7 @@ The set is closed for subscriptions: a [webhook](webhooks.md) lists only these t
 | [Organization and repository events](events/repositories.md) | The `organization.*` and `repository.*` payloads. |
 | [Owner limit events](events/owners.md) | The `owner.*` payloads. |
 | [Lock event payloads](events/locks.md) | Lock events, following a repository's lock changes, and the `lock.*` payloads. |
+| [Repository change events](events/changes.md) | The `revision.created`, `policy.changed`, `member.changed`, `branch.*` and `pull.*` payloads, and the test `ping`. |
 
 ## Where sections moved
 

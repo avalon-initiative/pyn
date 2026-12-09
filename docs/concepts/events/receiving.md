@@ -10,13 +10,13 @@ Part of [Events](../events.md). When events are written and what a receiver does
 
 ## When events are written
 
-Account, organization, repository, lock, `repository.storage_cap_changed`, `owner.limits_changed`, `owner.frozen` and `owner.unfrozen` events go into the webhook outbox in the same database
+Account, organization, repository, lock, [repository change](changes.md) (`revision.created`, `policy.changed`, `member.changed`, `branch.*`, `pull.*`), `repository.storage_cap_changed`, `owner.limits_changed`, `owner.frozen` and `owner.unfrozen` events go into the webhook outbox in the same database
 transaction as the change, so a crash never loses one and a refused or rolled-back change leaves none. Each is queued
-once per subscription whose filter matches. `owner.limit_reached` is the exception: it is recorded after the refusal and
+once per subscription of the right [scope](../webhooks.md#scopes) whose filter matches: a repository's lock events for the repository's webhooks, the others for the server's. `owner.limit_reached` is the exception: it is recorded after the refusal and
 throttled (see [`owner.limit_reached`](owners.md#ownerlimit_reached)). Events are queued only when the change really happens: a duplicate name, a missing target or a
 refused request raises nothing.
 
-Lock events and the events of one repository (`repository.created`, `repository.renamed`, `repository.deleted`, `repository.storage_cap_changed`) are also queued for the accounts [watching](../repositories.md#watching) it, in the same transaction.
+Lock events, the [repository change events](changes.md) other than `member.changed`, and the events of one repository (`repository.created`, `repository.renamed`, `repository.deleted`, `repository.storage_cap_changed`) are also queued for the accounts [watching](../repositories.md#watching) it. `member.changed` is not: it names people.
 
 Organization membership changes (adds, invitations and their answers) are audit-log entries in the organization's log, not
 webhook events; see [organizations](../repositories.md#organizations).

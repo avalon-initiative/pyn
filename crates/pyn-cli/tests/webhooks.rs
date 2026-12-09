@@ -272,3 +272,58 @@ fn deliveries_are_listed_filtered_and_redelivered() {
     );
     assert!(err.contains("invalid_request"), "{err}");
 }
+
+#[test]
+fn a_repository_administrator_manages_the_repository_webhooks() {
+    let (env, home) = set_up();
+    env.ok(&home, "alice", &["repo", "create", "game", "--no-policy"]);
+    let repo = ["--repo", "alice/game"];
+    let run = |args: &[&str]| {
+        let all: Vec<&str> = repo.iter().chain(args).copied().collect();
+        env.run(&home, "alice", &all)
+    };
+
+    let made = run(&[
+        "webhook",
+        "create",
+        "chat",
+        "--url",
+        "https://example.com/hook",
+        "--event",
+        "lock.acquired,lock.released",
+    ]);
+    assert!(made.status.success(), "{}", text(&made));
+    let secret = String::from_utf8_lossy(&made.stdout).trim().to_string();
+    assert!(secret.starts_with("whsec_"), "{secret}");
+
+    let listed = cell_rows(&String::from_utf8_lossy(&run(&["webhook", "list"]).stdout));
+    assert_eq!(
+        listed[1][..5],
+        ["1", "on", "1", "lock.acquired,lock.released", "chat"]
+    );
+    assert!(!listed[1].join(" ").contains(&secret));
+
+    let pinged = run(&["webhook", "ping", "1"]);
+    assert!(pinged.status.success(), "{}", text(&pinged));
+    assert!(text(&pinged).contains("ping queued for webhook 1"));
+    let deliveries =
+        String::from_utf8_lossy(&run(&["webhook", "deliveries", "1"]).stdout).to_string();
+    assert!(deliveries.contains("pending"), "{deliveries}");
+
+    let refused = run(&["webhook", "update", "1", "--event", "repository.created"]);
+    assert!(!refused.status.success());
+    assert!(
+        text(&refused).contains("invalid_request"),
+        "{}",
+        text(&refused)
+    );
+    assert!(run(&["webhook", "rotate", "1"]).status.success());
+    assert!(run(&["webhook", "delete", "1"]).status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&run(&["webhook", "list"]).stdout).trim(),
+        "no webhooks"
+    );
+
+    let server = env.fails(&home, "root", &["admin", "webhook", "show", "1"]);
+    assert!(server.contains("webhook_not_found"), "{server}");
+}

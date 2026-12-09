@@ -525,6 +525,48 @@ pub(crate) fn write_cases(owner: &str, org: bool, content: &str) -> Vec<Case> {
                 Some(json!({"role": "reader"})),
             ),
             case(
+                "create_repo_webhook",
+                "POST",
+                format!("{repo}/webhooks"),
+                Some(json!({"name": "ci", "url": "https://example.com/hook"})),
+            ),
+            case(
+                "update_repo_webhook",
+                "PATCH",
+                format!("{repo}/webhooks/1"),
+                Some(json!({"enabled": false})),
+            ),
+            case(
+                "delete_repo_webhook",
+                "DELETE",
+                format!("{repo}/webhooks/1"),
+                None,
+            ),
+            case(
+                "rotate_repo_webhook_secret",
+                "POST",
+                format!("{repo}/webhooks/1/secrets"),
+                None,
+            ),
+            case(
+                "retire_repo_webhook_secret",
+                "DELETE",
+                format!("{repo}/webhooks/1/secrets/1"),
+                None,
+            ),
+            case(
+                "redeliver_repo_webhook",
+                "POST",
+                format!("{repo}/webhooks/1/deliveries/x/redeliver"),
+                None,
+            ),
+            case(
+                "ping_repo_webhook",
+                "POST",
+                format!("{repo}/webhooks/1/ping"),
+                None,
+            ),
+            case(
                 "update_org_profile",
                 "PUT",
                 format!("{base}/profile"),

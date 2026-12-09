@@ -27,6 +27,40 @@ async fn disabling_an_account_disables_the_webhooks_it_created() {
 }
 
 #[tokio::test]
+async fn repository_events_reach_only_their_repository_webhooks() {
+    let (meta, access, hooks) = memory();
+    pyn_core::contract::repository_events_reach_only_their_repository_webhooks(meta, access, hooks)
+        .await;
+}
+
+#[tokio::test]
+async fn revisions_policy_and_membership_reach_the_repository_webhooks() {
+    let (meta, access, hooks) = memory();
+    pyn_core::contract::revisions_policy_and_membership_reach_the_repository_webhooks(
+        meta, access, hooks,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_membership_event_is_written_with_its_change_or_not_at_all() {
+    let (meta, access, hooks) = memory();
+    pyn_core::contract::a_membership_event_is_written_with_its_change_or_not_at_all(
+        meta, access, hooks,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_failing_event_leaves_branch_and_pull_changes_unwritten() {
+    let (meta, access, hooks) = memory();
+    pyn_core::contract::a_failing_event_leaves_branch_and_pull_changes_unwritten(
+        meta, access, hooks,
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn lock_changes_queue_their_events() {
     let (meta, access, hooks) = memory();
     pyn_core::contract::lock_changes_queue_their_events(meta, access, hooks).await;

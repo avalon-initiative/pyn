@@ -28,6 +28,8 @@ struct Fixture {
     clock: Arc<ManualClock>,
     hooks: Arc<MemoryWebhookStore>,
     repos: Repositories,
+    url: String,
+    event_types: Vec<String>,
 }
 
 async fn fixture(url: &str, event_types: &[&str]) -> Fixture {
@@ -58,23 +60,6 @@ async fn fixture(url: &str, event_types: &[&str]) -> Fixture {
     for user in ["alice", "bob"] {
         store.ensure_user(&UserId::new(user), now).await.unwrap();
     }
-    let sub = hooks
-        .create_subscription(
-            NewSubscription {
-                name: "locks".into(),
-                url: url.into(),
-                event_types: event_types.iter().map(|t| t.to_string()).collect(),
-                enabled: true,
-                created_by: UserId::new("alice"),
-            },
-            now,
-        )
-        .await
-        .unwrap();
-    hooks
-        .add_secret(sub.id, NewSecret::plaintext(b"whsec_test".to_vec()), now)
-        .await
-        .unwrap();
     let repos = Repositories::new(
         meta,
         Arc::new(MemoryObjectStore::new()),
@@ -88,6 +73,35 @@ async fn fixture(url: &str, event_types: &[&str]) -> Fixture {
         clock,
         hooks,
         repos,
+        url: url.to_string(),
+        event_types: event_types.iter().map(|t| t.to_string()).collect(),
+    }
+}
+
+impl Fixture {
+    /// Subscribes to the repository `alice/<name>`, which must exist.
+    async fn watch(&self, name: &str) {
+        let now = self.clock.now();
+        let record = self.repos.open("alice", name).await.unwrap().record;
+        let sub = self
+            .hooks
+            .create_subscription(
+                NewSubscription {
+                    scope: pyn_core::WebhookScope::Repository(record.id),
+                    name: "locks".into(),
+                    url: self.url.clone(),
+                    event_types: self.event_types.clone(),
+                    enabled: true,
+                    created_by: UserId::new("alice"),
+                },
+                now,
+            )
+            .await
+            .unwrap();
+        self.hooks
+            .add_secret(sub.id, NewSecret::plaintext(b"whsec_test".to_vec()), now)
+            .await
+            .unwrap();
     }
 }
 
@@ -99,6 +113,7 @@ async fn lock_changes_queue_events_with_the_change() {
         .create(&alice, &alice.user, "game", None, None)
         .await
         .unwrap();
+    f.watch("game").await;
     let svc = f.repos.open("alice", "game").await.unwrap().service;
     let path = RepoPath::try_from("Content/a.umap".to_string()).unwrap();
 
@@ -178,6 +193,7 @@ async fn a_refused_or_missing_lock_change_queues_nothing() {
         .create(&alice, &alice.user, "game", None, None)
         .await
         .unwrap();
+    f.watch("game").await;
     let svc = f.repos.open("alice", "game").await.unwrap().service;
     let path = RepoPath::try_from("Content/a.umap".to_string()).unwrap();
     svc.checkout(&path, &alice.user, None).await.unwrap();
@@ -228,6 +244,7 @@ async fn deliver_one_lock_event(sender: SafeSender, url: &str) -> (usize, usize)
         .create(&alice, &alice.user, "game", None, None)
         .await
         .unwrap();
+    f.watch("game").await;
     let svc = f.repos.open("alice", "game").await.unwrap().service;
     let path = RepoPath::try_from("Content/a.umap".to_string()).unwrap();
     svc.checkout(&path, &alice.user, None).await.unwrap();

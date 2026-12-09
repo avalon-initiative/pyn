@@ -58,6 +58,7 @@ async fn lifecycle_changes_queue_decodable_events() {
     hooks
         .create_subscription(
             NewSubscription {
+                scope: pyn_core::WebhookScope::Server,
                 name: "all".into(),
                 url: "https://example.test/hook".into(),
                 event_types: vec![],

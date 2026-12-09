@@ -15,8 +15,8 @@ use crate::access::{
     last_use_is_stale,
 };
 use crate::access_service::{
-    AccessStore, AccountDisable, AdminRevoke, CredentialInsert, OrgDeleteMark, OrgMemberChange,
-    RevokeAll, Revoked,
+    AccessStore, AccountDisable, AdminRevoke, CredentialInsert, MembershipEvent, OrgDeleteMark,
+    OrgMemberChange, RevokeAll, Revoked,
 };
 use crate::access_session::{
     AccessSessionEnd, AccessSessionReach, AccessSessionRecord, OVERFLOW_ROUTE, ReachNote,
@@ -35,7 +35,10 @@ use crate::deletion::{QueuedRemoval, Removal};
 use crate::enforce::{PolicyStamp, WriteGuard};
 use crate::error::{PynError, Result};
 use crate::history::{HistoryBy, HistoryCursor, HistoryScan, PathSeek};
-use crate::limit_events::{LimitsEvent, LockChange, LockEventBuilder};
+use crate::limit_events::{
+    BranchAction, BranchEvent, BranchMove, LimitsEvent, LockChange, LockEventBuilder, PolicyMove,
+    RevisionKind,
+};
 use crate::limits::{
     FolderUsage, Limits, LimitsChange, PathUsage, RepoBreakdown, RepoUsage, StorageCap, Usage,
     top_folder,
@@ -70,8 +73,8 @@ use crate::types::{
 use crate::watch::{Notification, WatchLevel};
 use crate::webhook::{
     Delivery, DeliveryQuery, DeliveryStatus, DueDelivery, EventDraft, Jitter, MAX_ACTIVE_SECRETS,
-    NewSecret, NewSubscription, OutboxEvent, Subscription, SubscriptionUpdate, WebhookSecret,
-    WebhookStore, retry_delay,
+    NewSecret, NewSubscription, OutboxEvent, Subscription, SubscriptionUpdate, WebhookScope,
+    WebhookSecret, WebhookStore, is_repository_event, retry_delay,
 };
 use pyn_object::fold_key;
 
@@ -611,6 +614,48 @@ impl State {
             .collect()
     }
 
+    /// The events for `branch` having moved off `previous`: the move, and the policy when the default branch now has
+    /// another policy revision. Empty when it did not move.
+    fn moved_drafts(
+        &self,
+        repo: &RepoId,
+        branch: &str,
+        kind: RevisionKind,
+        previous: Option<ObjectId>,
+        build: LockEventBuilder<'_>,
+    ) -> Result<Vec<EventDraft>> {
+        let b = self.branch(repo, branch)?;
+        let Some(head) = b.head else {
+            return Ok(Vec::new());
+        };
+        if previous == Some(head) {
+            return Ok(Vec::new());
+        }
+        let moved = BranchMove {
+            branch,
+            kind,
+            previous: previous.as_ref(),
+            head: &head,
+        };
+        let mut out = vec![build(LockChange::BranchMoved(moved))?];
+        if b.default {
+            let policy = RepoPath::from_stored(POLICY_PATH)?;
+            let at = |c: Option<ObjectId>| {
+                c.and_then(|c| self.pointers_at(repo, &c).get(&policy).copied())
+            };
+            if let Some(now) = at(Some(head))
+                && at(previous) != Some(now)
+            {
+                let moved = PolicyMove {
+                    revision: now.0,
+                    head: &head,
+                };
+                out.push(build(LockChange::PolicyMoved(moved))?);
+            }
+        }
+        Ok(out)
+    }
+
     fn set_head(&mut self, repo: &RepoId, branch: &str, id: ObjectId) {
         if let Some(b) = self
             .branches
@@ -934,6 +979,12 @@ impl Outbox {
     fn disable_hooks_of(&self, user: &UserId, at: DateTime<Utc>) {
         if let Some(hooks) = &self.0 {
             hooks.disable_created_by(user, at);
+        }
+    }
+
+    fn delete_hooks_of_repo(&self, repo: &RepoId) {
+        if let Some(hooks) = &self.0 {
+            hooks.delete_of_repo(repo);
         }
     }
 
@@ -1381,9 +1432,13 @@ impl MetadataStore for MemoryMetadataStore {
         let draft = st.draft(repo, parent.as_ref(), &items)?;
         let out = st.apply_items(repo, items, now, cap.as_ref(), &draft.record.id, &at_branch)?;
         if let Some(build) = events {
-            self.outbox.queue(&st.consumed_drafts(held, build)?)?;
+            let mut drafts = st.consumed_drafts(held, build)?;
+            st.append_commit(repo, branch, draft, &out);
+            drafts.extend(st.moved_drafts(repo, branch, RevisionKind::Checkin, head, build)?);
+            self.outbox.queue(&drafts)?;
+        } else {
+            st.append_commit(repo, branch, draft, &out);
         }
-        st.append_commit(repo, branch, draft, &out);
         Ok(out)
     }
 
@@ -1404,11 +1459,25 @@ impl MetadataStore for MemoryMetadataStore {
         let mut st = self.state.locked();
         let guarded = st.guard_holds(repo, branch, guard, now);
         let held = st.repo_locks(repo);
+        let existed = st.branch(repo, branch).is_ok();
+        let previous = st.branch(repo, branch).ok().and_then(|b| b.head);
         let mut work = st.clone();
         let out = work.push(repo, branch, commits, pusher, now, cap.as_ref())?;
         guarded?;
         if let Some(build) = events {
-            self.outbox.queue(&work.consumed_drafts(held, build)?)?;
+            let mut drafts = work.consumed_drafts(held, build)?;
+            if !existed {
+                let head = work.branch(repo, branch)?.head;
+                let made = BranchEvent {
+                    kind: BranchAction::Created,
+                    branch,
+                    previous_name: None,
+                    head: head.as_ref(),
+                };
+                drafts.push(build(LockChange::Branch(made))?);
+            }
+            drafts.extend(work.moved_drafts(repo, branch, RevisionKind::Push, previous, build)?);
+            self.outbox.queue(&drafts)?;
         }
         *st = work;
         Ok(out)
@@ -1422,6 +1491,7 @@ impl MetadataStore for MemoryMetadataStore {
         now: DateTime<Utc>,
         cap: Option<StorageCap>,
         guard: &WriteGuard,
+        events: Option<LockEventBuilder<'_>>,
     ) -> Result<MergeWritten> {
         let mut st = self.state.locked();
         let head = st.branch(repo, branch)?.head;
@@ -1486,6 +1556,10 @@ impl MetadataStore for MemoryMetadataStore {
             .chain(made.iter().cloned())
             .collect();
         st.append_commit(repo, branch, draft, &pointed);
+        if let Some(build) = events {
+            let moved = st.moved_drafts(repo, branch, RevisionKind::Merge, head, build)?;
+            self.outbox.queue(&moved)?;
+        }
         Ok(MergeWritten {
             commit,
             revisions: made,
@@ -1500,6 +1574,7 @@ impl MetadataStore for MemoryMetadataStore {
         to: &ObjectId,
         now: DateTime<Utc>,
         guard: &WriteGuard,
+        events: Option<LockEventBuilder<'_>>,
     ) -> Result<()> {
         let mut st = self.state.locked();
         if st.commit_record(repo, to).is_none() {
@@ -1515,6 +1590,16 @@ impl MetadataStore for MemoryMetadataStore {
             .and_then(|v| v.iter_mut().find(|b| b.name == branch))
         {
             b.head = Some(*to);
+        }
+        if let Some(build) = events {
+            let moved = st.moved_drafts(
+                repo,
+                branch,
+                RevisionKind::FastForward,
+                from.copied(),
+                build,
+            )?;
+            self.outbox.queue(&moved)?;
         }
         Ok(())
     }
@@ -1573,6 +1658,7 @@ impl MetadataStore for MemoryMetadataStore {
         at: &ObjectId,
         by: &UserId,
         now: DateTime<Utc>,
+        events: Option<LockEventBuilder<'_>>,
     ) -> Result<Branch> {
         let mut st = self.state.locked();
         if st.commit_record(repo, at).is_none() {
@@ -1582,6 +1668,16 @@ impl MetadataStore for MemoryMetadataStore {
         if all.iter().any(|b| b.name == name) {
             return Err(PynError::BranchExists(name.to_string()));
         }
+        if let Some(build) = events {
+            let made = BranchEvent {
+                kind: BranchAction::Created,
+                branch: name,
+                previous_name: None,
+                head: Some(at),
+            };
+            self.outbox.queue(&[build(LockChange::Branch(made))?])?;
+        }
+        let all = st.branches.entry(repo.clone()).or_default();
         let branch = Branch {
             name: name.to_string(),
             head: Some(*at),
@@ -1598,6 +1694,7 @@ impl MetadataStore for MemoryMetadataStore {
         repo: &RepoId,
         name: &str,
         expected: Option<&ObjectId>,
+        events: Option<LockEventBuilder<'_>>,
     ) -> Result<()> {
         let mut st = self.state.locked();
         let current = st.branch(repo, name)?;
@@ -1611,13 +1708,28 @@ impl MetadataStore for MemoryMetadataStore {
                 "{name} moved while it was being deleted"
             )));
         }
+        if let Some(build) = events {
+            let gone = BranchEvent {
+                kind: BranchAction::Deleted,
+                branch: name,
+                previous_name: None,
+                head: current.head.as_ref(),
+            };
+            self.outbox.queue(&[build(LockChange::Branch(gone))?])?;
+        }
         if let Some(all) = st.branches.get_mut(repo) {
             all.retain(|b| b.name != name);
         }
         Ok(())
     }
 
-    async fn rename_branch(&self, repo: &RepoId, from: &str, to: &str) -> Result<Branch> {
+    async fn rename_branch(
+        &self,
+        repo: &RepoId,
+        from: &str,
+        to: &str,
+        events: Option<LockEventBuilder<'_>>,
+    ) -> Result<Branch> {
         let mut st = self.state.locked();
         if st.branch(repo, from)?.default {
             return Err(PynError::InvalidRequest(
@@ -1632,6 +1744,15 @@ impl MetadataStore for MemoryMetadataStore {
             .iter_mut()
             .find(|b| b.name == from)
             .ok_or_else(|| PynError::BranchNotFound(from.to_string()))?;
+        if let Some(build) = events {
+            let renamed = BranchEvent {
+                kind: BranchAction::Renamed,
+                branch: to,
+                previous_name: Some(from),
+                head: branch.head.as_ref(),
+            };
+            self.outbox.queue(&[build(LockChange::Branch(renamed))?])?;
+        }
         branch.name = to.to_string();
         Ok(branch.clone())
     }
@@ -2857,12 +2978,17 @@ impl MetadataStore for MemoryMetadataStore {
         self
     }
 
+    async fn queue_detached(&self, events: &[EventDraft]) -> Result<()> {
+        self.outbox.queue(events)
+    }
+
     async fn delete_repo_with_events(&self, id: &RepoId, events: &[EventDraft]) -> Result<bool> {
         let mut st = self.state.locked();
         if !st.repos.contains_key(id) {
             return Ok(false);
         }
         self.outbox.queue(events)?;
+        self.outbox.delete_hooks_of_repo(id);
         st.locks.retain(|(r, _), _| r != id);
         st.expiry_warned.retain(|(r, _), _| r != id);
         st.revisions.retain(|(r, _), _| r != id);
@@ -3328,11 +3454,23 @@ impl AccessStore for MemoryAccessStore {
             .collect())
     }
 
-    async fn set_role(&self, repo: &RepoId, user: &UserId, role: Role) -> Result<()> {
-        self.state
-            .locked()
-            .roles
-            .insert((repo.clone(), user.clone()), role);
+    async fn set_role_with_events(
+        &self,
+        repo: &RepoId,
+        user: &UserId,
+        role: Role,
+        events: Option<MembershipEvent<'_>>,
+    ) -> Result<()> {
+        let mut st = self.state.locked();
+        let key = (repo.clone(), user.clone());
+        if let Some(build) = events {
+            self.outbox.queue(
+                &build(st.roles.get(&key).copied())?
+                    .into_iter()
+                    .collect::<Vec<_>>(),
+            )?;
+        }
+        st.roles.insert(key, role);
         Ok(())
     }
 
@@ -3422,12 +3560,13 @@ impl AccessStore for MemoryAccessStore {
             .unwrap_or_else(RoleDefinitions::defaults))
     }
 
-    async fn set_role_permissions(
+    async fn set_role_permissions_with_events(
         &self,
         repo: &RepoId,
         role: Role,
         expected: &BTreeSet<Permission>,
         permissions: BTreeSet<Permission>,
+        events: Option<MembershipEvent<'_>>,
     ) -> Result<bool> {
         let mut st = self.state.locked();
         let definitions = st
@@ -3436,6 +3575,10 @@ impl AccessStore for MemoryAccessStore {
             .or_insert_with(RoleDefinitions::defaults);
         if definitions.get(role) != expected {
             return Ok(false);
+        }
+        if let Some(build) = events {
+            self.outbox
+                .queue(&build(None)?.into_iter().collect::<Vec<_>>())?;
         }
         definitions.set(role, permissions);
         Ok(true)
@@ -3943,11 +4086,17 @@ impl AccessStore for MemoryAccessStore {
         }
     }
 
-    async fn delete_team(&self, org: &UserId, slug: &str) -> Result<bool> {
+    async fn delete_team_with_events(
+        &self,
+        org: &UserId,
+        slug: &str,
+        events: &[EventDraft],
+    ) -> Result<bool> {
         let mut st = self.state.locked();
         if st.teams.remove(&(org.clone(), slug.to_string())).is_none() {
             return Ok(false);
         }
+        self.outbox.queue(events)?;
         st.team_members.retain(|(o, t, _)| !(o == org && t == slug));
         st.team_roles
             .retain(|(_, o, t), _| !(o == org && t == slug));
@@ -3997,32 +4146,43 @@ impl AccessStore for MemoryAccessStore {
             .collect())
     }
 
-    async fn set_team_role(
+    async fn set_team_role_with_events(
         &self,
         repo: &RepoId,
         org: &UserId,
         slug: &str,
         role: Role,
+        events: Option<MembershipEvent<'_>>,
     ) -> Result<Option<Role>> {
         let mut st = self.state.locked();
         if !st.teams.contains_key(&(org.clone(), slug.to_string())) {
             return Err(PynError::Storage(format!("no team {slug} in {org}")));
         }
-        Ok(st
-            .team_roles
-            .insert((repo.clone(), org.clone(), slug.to_string()), role))
+        let key = (repo.clone(), org.clone(), slug.to_string());
+        if let Some(build) = events {
+            self.outbox.queue(
+                &build(st.team_roles.get(&key).copied())?
+                    .into_iter()
+                    .collect::<Vec<_>>(),
+            )?;
+        }
+        Ok(st.team_roles.insert(key, role))
     }
 
-    async fn remove_team_role(
+    async fn remove_team_role_with_events(
         &self,
         repo: &RepoId,
         org: &UserId,
         slug: &str,
+        events: Option<MembershipEvent<'_>>,
     ) -> Result<Option<Role>> {
         let mut st = self.state.locked();
-        Ok(st
-            .team_roles
-            .remove(&(repo.clone(), org.clone(), slug.to_string())))
+        let key = (repo.clone(), org.clone(), slug.to_string());
+        if let (Some(build), Some(old)) = (events, st.team_roles.get(&key).copied()) {
+            self.outbox
+                .queue(&build(Some(old))?.into_iter().collect::<Vec<_>>())?;
+        }
+        Ok(st.team_roles.remove(&key))
     }
 
     async fn team_grants(&self, repo: &RepoId) -> Result<Vec<(String, Role)>> {
@@ -4083,13 +4243,19 @@ impl AccessStore for MemoryAccessStore {
         Ok(st.base_roles.get(repo).map(|(_, role)| *role))
     }
 
-    async fn set_base_role(
+    async fn set_base_role_with_events(
         &self,
         repo: &RepoId,
         org: &UserId,
         role: Option<Role>,
+        events: Option<MembershipEvent<'_>>,
     ) -> Result<Option<Role>> {
         let mut st = self.state.locked();
+        if let Some(build) = events {
+            let before = st.base_roles.get(repo).map(|(_, r)| *r);
+            self.outbox
+                .queue(&build(before)?.into_iter().collect::<Vec<_>>())?;
+        }
         let old = match role {
             Some(role) => st.base_roles.insert(repo.clone(), (org.clone(), role)),
             None => st.base_roles.remove(repo),
@@ -6048,6 +6214,7 @@ impl WebhookState {
         event_type: &str,
         payload: &str,
         now: DateTime<Utc>,
+        repo_id: Option<&str>,
     ) -> Result<OutboxEvent> {
         let event = OutboxEvent {
             id: self.next_event + 1,
@@ -6055,33 +6222,45 @@ impl WebhookState {
             payload: payload.to_string(),
             created_at: now,
         };
+        let repository_event = is_repository_event(event_type);
         let targets: Vec<i64> = self
             .subscriptions
             .values()
-            .filter(|sub| sub.wants(event_type))
+            .filter(|sub| {
+                sub.wants(event_type)
+                    && match &sub.scope {
+                        WebhookScope::Server => !repository_event,
+                        WebhookScope::Repository(id) => {
+                            repository_event && repo_id == Some(id.as_str())
+                        }
+                    }
+            })
             .map(|sub| sub.id)
             .collect();
-        let mut deliveries = Vec::new();
         for subscription_id in targets {
-            deliveries.push(Delivery {
-                id: crate::webhook::event_id()?,
-                subscription_id,
-                event_id: event.id,
-                attempt_count: 0,
-                next_attempt_at: now,
-                claimed_until: None,
-                status: DeliveryStatus::Pending,
-                last_status_code: None,
-                last_error: None,
-                created_at: now,
-                delivered_at: None,
-                failed_at: None,
-            });
+            let delivery = Self::delivery(subscription_id, event.id, now)?;
+            self.deliveries.push(delivery);
         }
         self.next_event = event.id;
-        self.deliveries.extend(deliveries);
         self.events.insert(event.id, event.clone());
         Ok(event)
+    }
+
+    fn delivery(subscription_id: i64, event_id: i64, now: DateTime<Utc>) -> Result<Delivery> {
+        Ok(Delivery {
+            id: crate::webhook::event_id()?,
+            subscription_id,
+            event_id,
+            attempt_count: 0,
+            next_attempt_at: now,
+            claimed_until: None,
+            status: DeliveryStatus::Pending,
+            last_status_code: None,
+            last_error: None,
+            created_at: now,
+            delivered_at: None,
+            failed_at: None,
+        })
     }
 }
 
@@ -6106,10 +6285,23 @@ impl MemoryWebhookStore {
     fn disable_created_by(&self, user: &UserId, at: DateTime<Utc>) {
         let mut st = self.state.locked();
         for s in st.subscriptions.values_mut() {
-            if &s.created_by == user && s.enabled {
+            if &s.created_by == user && s.enabled && s.scope == WebhookScope::Server {
                 (s.enabled, s.updated_at) = (false, at);
             }
         }
+    }
+
+    fn delete_of_repo(&self, repo: &RepoId) {
+        let mut st = self.state.locked();
+        let gone: Vec<i64> = st
+            .subscriptions
+            .values()
+            .filter(|s| s.scope.repo_id() == Some(repo))
+            .map(|s| s.id)
+            .collect();
+        st.subscriptions.retain(|id, _| !gone.contains(id));
+        st.secrets.retain(|x| !gone.contains(&x.subscription_id));
+        st.deliveries.retain(|d| !gone.contains(&d.subscription_id));
     }
 
     fn rename_creator(&self, old: &UserId, new: &UserId) {
@@ -6123,7 +6315,7 @@ impl MemoryWebhookStore {
     fn queue(&self, events: &[EventDraft]) -> Result<()> {
         let mut st = self.state.locked();
         for e in events {
-            let event = st.append_event(&e.event_type, &e.payload, e.at)?;
+            let event = st.append_event(&e.event_type, &e.payload, e.at, e.repo_id.as_deref())?;
             if let Some(repo) = &e.repo_id {
                 st.event_repos.insert(event.id, repo.clone());
                 if let Some(watches) = &self.watches {
@@ -6148,6 +6340,7 @@ impl WebhookStore for MemoryWebhookStore {
         s.next_subscription += 1;
         let sub = Subscription {
             id: s.next_subscription,
+            scope: new.scope,
             name: new.name,
             url: new.url,
             event_types: new.event_types,
@@ -6164,14 +6357,31 @@ impl WebhookStore for MemoryWebhookStore {
         Ok(self.state.locked().subscriptions.get(&id).cloned())
     }
 
-    async fn list_subscriptions(&self) -> Result<Vec<Subscription>> {
+    async fn list_subscriptions(&self, scope: &WebhookScope) -> Result<Vec<Subscription>> {
         Ok(self
             .state
             .locked()
             .subscriptions
             .values()
+            .filter(|s| &s.scope == scope)
             .cloned()
             .collect())
+    }
+
+    async fn count_subscriptions(&self, scope: &WebhookScope) -> Result<u64> {
+        let s = self.state.locked();
+        Ok(s.subscriptions
+            .values()
+            .filter(|s| &s.scope == scope)
+            .count() as u64)
+    }
+
+    async fn count_subscriptions_in(&self, repos: &[RepoId]) -> Result<u64> {
+        let s = self.state.locked();
+        Ok(s.subscriptions
+            .values()
+            .filter(|sub| matches!(&sub.scope, WebhookScope::Repository(id) if repos.contains(id)))
+            .count() as u64)
     }
 
     async fn update_subscription(
@@ -6298,7 +6508,31 @@ impl WebhookStore for MemoryWebhookStore {
         now: DateTime<Utc>,
     ) -> Result<OutboxEvent> {
         let mut s = self.state.locked();
-        s.append_event(event_type, payload, now)
+        s.append_event(event_type, payload, now, None)
+    }
+
+    async fn append_direct_event(
+        &self,
+        subscription_id: i64,
+        event_type: &str,
+        payload: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<(OutboxEvent, Delivery)>> {
+        let mut s = self.state.locked();
+        if !s.subscriptions.contains_key(&subscription_id) {
+            return Ok(None);
+        }
+        let event = OutboxEvent {
+            id: s.next_event + 1,
+            event_type: event_type.to_string(),
+            payload: payload.to_string(),
+            created_at: now,
+        };
+        let delivery = WebhookState::delivery(subscription_id, event.id, now)?;
+        s.next_event = event.id;
+        s.events.insert(event.id, event.clone());
+        s.deliveries.push(delivery.clone());
+        Ok(Some((event, delivery)))
     }
 
     async fn lock_events_after(
@@ -6344,7 +6578,7 @@ impl WebhookStore for MemoryWebhookStore {
         {
             return Ok(None);
         }
-        let event = s.append_event("owner.limit_reached", payload, now)?;
+        let event = s.append_event("owner.limit_reached", payload, now, None)?;
         s.limit_events.insert(key, now);
         Ok(Some(event))
     }

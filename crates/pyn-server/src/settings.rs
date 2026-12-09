@@ -10,9 +10,9 @@ use pyn_core::memory::MemoryAccessStore;
 use pyn_core::merge::default_concurrent_merges;
 use pyn_core::{
     AccessConfig, AccessService, ArchiveLimits, DEFAULT_BRANCH_STALE_DAYS,
-    DEFAULT_MAX_FORKS_PER_OWNER, DEFAULT_MAX_FORKS_PER_REPOSITORY, EmailSender, ExternalPolicy,
-    Limits, MemoryLimitEvents, NullEmailSender, RateLimits, Rules, SecretKey, SystemClock,
-    WebhookSettings,
+    DEFAULT_MAX_FORKS_PER_OWNER, DEFAULT_MAX_FORKS_PER_REPOSITORY, DEFAULT_MAX_WEBHOOKS_PER_OWNER,
+    DEFAULT_MAX_WEBHOOKS_PER_REPO, EmailSender, ExternalPolicy, Limits, MemoryLimitEvents,
+    NullEmailSender, RateLimits, Rules, SecretKey, SystemClock, WebhookSettings,
 };
 use pyn_oidc::{HttpOidcProvider, OidcConfig};
 
@@ -373,6 +373,8 @@ pub struct Settings {
     pub lock_expiring_minutes: u32,
     /// Forks one repository may have and one owner may own.
     pub fork_caps: (u64, u64),
+    /// Webhooks one repository may have, and the repositories of one owner together.
+    pub webhook_caps: (u64, u64),
     pub archive_limits: ArchiveLimits,
     pub update_check: bool,
     pub cert_interval: Option<Duration>,
@@ -540,6 +542,18 @@ impl Settings {
                 DEFAULT_MAX_FORKS_PER_OWNER,
             ),
         );
+        let webhook_caps = (
+            c.or_default(
+                "PYN_MAX_WEBHOOKS_PER_REPO",
+                number("PYN_MAX_WEBHOOKS_PER_REPO", DEFAULT_MAX_WEBHOOKS_PER_REPO),
+                DEFAULT_MAX_WEBHOOKS_PER_REPO,
+            ),
+            c.or_default(
+                "PYN_MAX_WEBHOOKS_PER_OWNER",
+                number("PYN_MAX_WEBHOOKS_PER_OWNER", DEFAULT_MAX_WEBHOOKS_PER_OWNER),
+                DEFAULT_MAX_WEBHOOKS_PER_OWNER,
+            ),
+        );
         let archive_defaults = ArchiveLimits::default();
         let archive_limits = ArchiveLimits {
             max_files: c.or_default(
@@ -608,6 +622,7 @@ impl Settings {
             branch_stale_days,
             lock_expiring_minutes,
             fork_caps,
+            webhook_caps,
             archive_limits,
             update_check,
             cert_interval,

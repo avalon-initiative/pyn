@@ -81,6 +81,7 @@ async fn subscribe(w: &World) -> i64 {
     w.hooks
         .create_subscription(
             NewSubscription {
+                scope: pyn_core::WebhookScope::Server,
                 name: "limits".into(),
                 url: "https://example.test/hook".into(),
                 event_types: vec!["owner.limit_reached".into()],
@@ -824,6 +825,7 @@ async fn domain_kinds_use_the_matching_wire_kind_and_admission_key() {
         let subscription = hooks
             .create_subscription(
                 NewSubscription {
+                    scope: pyn_core::WebhookScope::Server,
                     name: "limits".into(),
                     url: "https://example.test/hook".into(),
                     event_types: vec!["owner.limit_reached".into()],

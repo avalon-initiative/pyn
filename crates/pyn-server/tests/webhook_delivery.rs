@@ -62,6 +62,7 @@ async fn rig(secrets: &[&str], key: Option<&SecretKey>) -> Rig {
     let sub = store
         .create_subscription(
             NewSubscription {
+                scope: pyn_core::WebhookScope::Server,
                 name: "hook".into(),
                 url: "https://receiver.test/hook".into(),
                 event_types: vec![],

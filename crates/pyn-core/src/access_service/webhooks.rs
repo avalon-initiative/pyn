@@ -1,12 +1,21 @@
-//! Webhook subscription administration: server administrators and `manage_webhooks` credentials.
+//! Webhook subscriptions: server ones for administrators and `manage_webhooks` credentials, repository ones for
+//! the repository's administrators.
 
 use super::*;
+use crate::limit_events::DomainEvent;
+use crate::repo::RepoRecord;
 use crate::webhook::{
-    Delivery, DeliveryQuery, DeliveryStatus, MAX_ACTIVE_SECRETS, NewSubscription, Subscription,
-    SubscriptionUpdate, WebhookSecret, WebhookStore,
+    Delivery, DeliveryQuery, DeliveryStatus, MAX_ACTIVE_SECRETS, NewSubscription, PING_EVENT,
+    Subscription, SubscriptionUpdate, WebhookScope, WebhookSecret, WebhookStore,
 };
 use crate::webhook_secret::{SecretKey, generate_secret};
 use crate::webhook_url::{origin_of, validate_event_types, validate_url};
+
+/// Subscriptions one repository may have, unless the operator sets another cap.
+pub const DEFAULT_MAX_WEBHOOKS_PER_REPO: u64 = 20;
+
+/// Subscriptions the repositories of one owner may have together.
+pub const DEFAULT_MAX_WEBHOOKS_PER_OWNER: u64 = 200;
 
 /// Operator settings for webhook subscriptions.
 #[derive(Debug, Clone, Default)]
@@ -87,6 +96,31 @@ pub struct IssuedSecret {
     pub value: String,
 }
 
+/// Where a subscription lives, where its changes are audited and which caps apply to it.
+struct Hooks {
+    scope: WebhookScope,
+    audit: AuditScope,
+    repo: Option<RepoRecord>,
+}
+
+impl Hooks {
+    fn server() -> Self {
+        Self {
+            scope: WebhookScope::Server,
+            audit: AuditScope::Server,
+            repo: None,
+        }
+    }
+
+    fn repository(record: &RepoRecord) -> Self {
+        Self {
+            scope: WebhookScope::Repository(record.id.clone()),
+            audit: AuditScope::Repo(record.id.clone()),
+            repo: Some(record.clone()),
+        }
+    }
+}
+
 impl AccessService {
     /// Where subscriptions and secrets live; the default is in memory.
     pub fn with_webhooks(
@@ -96,6 +130,12 @@ impl AccessService {
     ) -> Self {
         self.webhooks = store;
         self.webhook_settings = settings;
+        self
+    }
+
+    /// The most webhooks one repository may have, and the repositories of one owner together.
+    pub fn with_webhook_caps(mut self, per_repository: u64, per_owner: u64) -> Self {
+        self.webhook_caps = (per_repository, per_owner);
         self
     }
 
@@ -139,29 +179,59 @@ impl AccessService {
         })
     }
 
-    async fn require_webhook(&self, id: i64) -> Result<Subscription> {
+    /// The subscription of this scope; one of another scope reads as absent.
+    async fn require_webhook(&self, hooks: &Hooks, id: i64) -> Result<Subscription> {
         self.webhooks
             .get_subscription(id)
             .await?
+            .filter(|s| s.scope == hooks.scope)
             .ok_or(PynError::WebhookNotFound(id))
     }
 
-    /// Creates a subscription with its first secret, returned here and never again.
-    pub async fn create_webhook(
+    async fn check_webhook_caps(&self, hooks: &Hooks) -> Result<()> {
+        let Some(record) = &hooks.repo else {
+            return Ok(());
+        };
+        let (per_repo, per_owner) = self.webhook_caps;
+        if self.webhooks.count_subscriptions(&hooks.scope).await? >= per_repo {
+            return Err(PynError::WebhookLimitReached {
+                what: record.address(),
+                limit: per_repo,
+            });
+        }
+        if let Some(registry) = &self.registry {
+            let owned: Vec<_> = registry
+                .list_repos(Some(&record.owner))
+                .await?
+                .into_iter()
+                .map(|r| r.id)
+                .collect();
+            if self.webhooks.count_subscriptions_in(&owned).await? >= per_owner {
+                return Err(PynError::WebhookLimitReached {
+                    what: record.owner.to_string(),
+                    limit: per_owner,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    async fn create_in(
         &self,
+        hooks: &Hooks,
         actor: &Identity,
         req: CreateWebhook,
     ) -> Result<(WebhookDetail, IssuedSecret)> {
-        self.require_admin_scope(actor, ServiceScope::ManageWebhooks)
-            .await?;
         self.require_secret_key()?;
         let new = NewSubscription {
+            scope: hooks.scope.clone(),
             name: validate_label("webhook name", &req.name)?,
             url: validate_url(&req.url, self.webhook_settings.allow_http)?,
             event_types: validate_event_types(&req.event_types)?,
             enabled: req.enabled,
             created_by: actor.user.clone(),
         };
+        self.check_webhook_caps(hooks).await?;
         let sub = self
             .webhooks
             .create_subscription(new, self.clock.now())
@@ -173,7 +243,8 @@ impl AccessService {
                 return Err(failed.err().unwrap_or(PynError::WebhookNotFound(sub.id)));
             }
         };
-        self.record_server(
+        self.record(
+            hooks.audit.clone(),
             actor.into(),
             AuditAction::WebhookCreated,
             format!("webhook {} ({}): {}", sub.id, sub.name, origin_of(&sub.url)),
@@ -183,33 +254,21 @@ impl AccessService {
         Ok((detail, issued))
     }
 
-    /// Subscriptions in creation order.
-    pub async fn list_webhooks(&self, actor: &Identity) -> Result<Vec<WebhookDetail>> {
-        self.require_admin_scope(actor, ServiceScope::ManageWebhooks)
-            .await?;
+    async fn list_in(&self, hooks: &Hooks) -> Result<Vec<WebhookDetail>> {
         let mut out = Vec::new();
-        for sub in self.webhooks.list_subscriptions().await? {
+        for sub in self.webhooks.list_subscriptions(&hooks.scope).await? {
             out.push(self.detail(sub).await?);
         }
         Ok(out)
     }
 
-    pub async fn get_webhook(&self, actor: &Identity, id: i64) -> Result<WebhookDetail> {
-        self.require_admin_scope(actor, ServiceScope::ManageWebhooks)
-            .await?;
-        let sub = self.require_webhook(id).await?;
-        self.detail(sub).await
-    }
-
-    /// Changes the fields set in `update`; the audit entry names the fields and a new URL's origin only.
-    pub async fn update_webhook(
+    async fn update_in(
         &self,
+        hooks: &Hooks,
         actor: &Identity,
         id: i64,
         update: SubscriptionUpdate,
     ) -> Result<WebhookDetail> {
-        self.require_admin_scope(actor, ServiceScope::ManageWebhooks)
-            .await?;
         let mut changed = Vec::new();
         let update = SubscriptionUpdate {
             name: update
@@ -241,6 +300,7 @@ impl AccessService {
                 "nothing to change: send at least one of name, url, event_types, enabled".into(),
             ));
         }
+        self.require_webhook(hooks, id).await?;
         let origin = update.url.as_deref().map(origin_of);
         let sub = self
             .webhooks
@@ -256,20 +316,23 @@ impl AccessService {
         if let Some(origin) = origin {
             detail.push_str(&format!("; now {origin}"));
         }
-        self.record_server(actor.into(), AuditAction::WebhookUpdated, detail)
-            .await?;
+        self.record(
+            hooks.audit.clone(),
+            actor.into(),
+            AuditAction::WebhookUpdated,
+            detail,
+        )
+        .await?;
         self.detail(sub).await
     }
 
-    /// Deletes the subscription with its secrets and deliveries.
-    pub async fn delete_webhook(&self, actor: &Identity, id: i64) -> Result<()> {
-        self.require_admin_scope(actor, ServiceScope::ManageWebhooks)
-            .await?;
-        let sub = self.require_webhook(id).await?;
+    async fn delete_in(&self, hooks: &Hooks, actor: &Identity, id: i64) -> Result<()> {
+        let sub = self.require_webhook(hooks, id).await?;
         if !self.webhooks.delete_subscription(id).await? {
             return Err(PynError::WebhookNotFound(id));
         }
-        self.record_server(
+        self.record(
+            hooks.audit.clone(),
             actor.into(),
             AuditAction::WebhookDeleted,
             format!("webhook {} ({}): {}", sub.id, sub.name, origin_of(&sub.url)),
@@ -277,11 +340,8 @@ impl AccessService {
         .await
     }
 
-    /// Adds a second active secret, returned here and never again; the old one keeps signing until it is retired.
-    pub async fn rotate_webhook_secret(&self, actor: &Identity, id: i64) -> Result<IssuedSecret> {
-        self.require_admin_scope(actor, ServiceScope::ManageWebhooks)
-            .await?;
-        let sub = self.require_webhook(id).await?;
+    async fn rotate_in(&self, hooks: &Hooks, actor: &Identity, id: i64) -> Result<IssuedSecret> {
+        let sub = self.require_webhook(hooks, id).await?;
         if self.webhooks.list_active_secrets(id).await?.len() >= MAX_ACTIVE_SECRETS {
             return Err(PynError::WebhookSecretLimit(MAX_ACTIVE_SECRETS));
         }
@@ -289,7 +349,8 @@ impl AccessService {
             .issue_secret(id)
             .await?
             .ok_or(PynError::WebhookNotFound(id))?;
-        self.record_server(
+        self.record(
+            hooks.audit.clone(),
             actor.into(),
             AuditAction::WebhookSecretRotated,
             format!(
@@ -301,16 +362,14 @@ impl AccessService {
         Ok(issued)
     }
 
-    /// Stops signing with one active secret; the last active one cannot be retired.
-    pub async fn retire_webhook_secret(
+    async fn retire_in(
         &self,
+        hooks: &Hooks,
         actor: &Identity,
         id: i64,
         secret_id: i64,
     ) -> Result<()> {
-        self.require_admin_scope(actor, ServiceScope::ManageWebhooks)
-            .await?;
-        let sub = self.require_webhook(id).await?;
+        let sub = self.require_webhook(hooks, id).await?;
         let active = self.webhooks.list_active_secrets(id).await?;
         if !active.iter().any(|s| s.id == secret_id) {
             return Err(PynError::WebhookSecretNotFound {
@@ -331,7 +390,8 @@ impl AccessService {
                 secret: secret_id,
             });
         }
-        self.record_server(
+        self.record(
+            hooks.audit.clone(),
             actor.into(),
             AuditAction::WebhookSecretRetired,
             format!(
@@ -342,18 +402,15 @@ impl AccessService {
         .await
     }
 
-    /// A page of the subscription's deliveries, optionally one status; `limit` defaults to 50 and is capped at 200.
-    pub async fn list_webhook_deliveries(
+    async fn deliveries_in(
         &self,
-        actor: &Identity,
+        hooks: &Hooks,
         id: i64,
         status: Option<DeliveryStatus>,
         before: Option<i64>,
         limit: Option<u32>,
     ) -> Result<DeliveryPage> {
-        self.require_admin_scope(actor, ServiceScope::ManageWebhooks)
-            .await?;
-        self.require_webhook(id).await?;
+        self.require_webhook(hooks, id).await?;
         let limit = limit.unwrap_or(DELIVERY_PAGE).clamp(1, MAX_DELIVERY_PAGE);
         let mut rows = self
             .webhooks
@@ -379,16 +436,14 @@ impl AccessService {
         })
     }
 
-    /// Resets one delivery of the subscription to pending, due now, keeping its delivery id.
-    pub async fn redeliver_webhook(
+    async fn redeliver_in(
         &self,
+        hooks: &Hooks,
         actor: &Identity,
         id: i64,
         delivery_id: &str,
     ) -> Result<Delivery> {
-        self.require_admin_scope(actor, ServiceScope::ManageWebhooks)
-            .await?;
-        let sub = self.require_webhook(id).await?;
+        let sub = self.require_webhook(hooks, id).await?;
         let not_found = || PynError::WebhookDeliveryNotFound {
             webhook: id,
             delivery: delivery_id.to_string(),
@@ -404,7 +459,8 @@ impl AccessService {
             .redeliver(&current.id, self.clock.now())
             .await?
             .ok_or_else(not_found)?;
-        self.record_server(
+        self.record(
+            hooks.audit.clone(),
             actor.into(),
             AuditAction::WebhookRedelivered,
             format!(
@@ -413,6 +469,242 @@ impl AccessService {
             ),
         )
         .await?;
+        Ok(delivery)
+    }
+
+    /// Creates a subscription with its first secret, returned here and never again.
+    pub async fn create_webhook(
+        &self,
+        actor: &Identity,
+        req: CreateWebhook,
+    ) -> Result<(WebhookDetail, IssuedSecret)> {
+        self.require_admin_scope(actor, ServiceScope::ManageWebhooks)
+            .await?;
+        self.create_in(&Hooks::server(), actor, req).await
+    }
+
+    /// Server subscriptions in creation order.
+    pub async fn list_webhooks(&self, actor: &Identity) -> Result<Vec<WebhookDetail>> {
+        self.require_admin_scope(actor, ServiceScope::ManageWebhooks)
+            .await?;
+        self.list_in(&Hooks::server()).await
+    }
+
+    pub async fn get_webhook(&self, actor: &Identity, id: i64) -> Result<WebhookDetail> {
+        self.require_admin_scope(actor, ServiceScope::ManageWebhooks)
+            .await?;
+        let sub = self.require_webhook(&Hooks::server(), id).await?;
+        self.detail(sub).await
+    }
+
+    /// Changes the fields set in `update`; the audit entry names the fields and a new URL's origin only.
+    pub async fn update_webhook(
+        &self,
+        actor: &Identity,
+        id: i64,
+        update: SubscriptionUpdate,
+    ) -> Result<WebhookDetail> {
+        self.require_admin_scope(actor, ServiceScope::ManageWebhooks)
+            .await?;
+        self.update_in(&Hooks::server(), actor, id, update).await
+    }
+
+    /// Deletes the subscription with its secrets and deliveries.
+    pub async fn delete_webhook(&self, actor: &Identity, id: i64) -> Result<()> {
+        self.require_admin_scope(actor, ServiceScope::ManageWebhooks)
+            .await?;
+        self.delete_in(&Hooks::server(), actor, id).await
+    }
+
+    /// Adds a second active secret, returned here and never again; the old one keeps signing until it is retired.
+    pub async fn rotate_webhook_secret(&self, actor: &Identity, id: i64) -> Result<IssuedSecret> {
+        self.require_admin_scope(actor, ServiceScope::ManageWebhooks)
+            .await?;
+        self.rotate_in(&Hooks::server(), actor, id).await
+    }
+
+    /// Stops signing with one active secret; the last active one cannot be retired.
+    pub async fn retire_webhook_secret(
+        &self,
+        actor: &Identity,
+        id: i64,
+        secret_id: i64,
+    ) -> Result<()> {
+        self.require_admin_scope(actor, ServiceScope::ManageWebhooks)
+            .await?;
+        self.retire_in(&Hooks::server(), actor, id, secret_id).await
+    }
+
+    /// A page of the subscription's deliveries, optionally one status; `limit` defaults to 50 and is capped at 200.
+    pub async fn list_webhook_deliveries(
+        &self,
+        actor: &Identity,
+        id: i64,
+        status: Option<DeliveryStatus>,
+        before: Option<i64>,
+        limit: Option<u32>,
+    ) -> Result<DeliveryPage> {
+        self.require_admin_scope(actor, ServiceScope::ManageWebhooks)
+            .await?;
+        self.deliveries_in(&Hooks::server(), id, status, before, limit)
+            .await
+    }
+
+    /// Resets one delivery of the subscription to pending, due now, keeping its delivery id.
+    pub async fn redeliver_webhook(
+        &self,
+        actor: &Identity,
+        id: i64,
+        delivery_id: &str,
+    ) -> Result<Delivery> {
+        self.require_admin_scope(actor, ServiceScope::ManageWebhooks)
+            .await?;
+        self.redeliver_in(&Hooks::server(), actor, id, delivery_id)
+            .await
+    }
+
+    /// The repository's webhooks are for those who administer it; `write` also refuses a frozen owner and a
+    /// restricted repository.
+    async fn repo_hooks(&self, who: &Principal, record: &RepoRecord, write: bool) -> Result<Hooks> {
+        who.require(Permission::ManageRoles)?;
+        record.ensure_readable()?;
+        if write {
+            record.ensure_writable()?;
+            self.ensure_owner_writable(&record.owner).await?;
+        }
+        Ok(Hooks::repository(record))
+    }
+
+    pub async fn create_repo_webhook(
+        &self,
+        actor: &Identity,
+        who: &Principal,
+        record: &RepoRecord,
+        req: CreateWebhook,
+    ) -> Result<(WebhookDetail, IssuedSecret)> {
+        let hooks = self.repo_hooks(who, record, true).await?;
+        self.create_in(&hooks, actor, req).await
+    }
+
+    pub async fn list_repo_webhooks(
+        &self,
+        who: &Principal,
+        record: &RepoRecord,
+    ) -> Result<Vec<WebhookDetail>> {
+        let hooks = self.repo_hooks(who, record, false).await?;
+        self.list_in(&hooks).await
+    }
+
+    pub async fn get_repo_webhook(
+        &self,
+        who: &Principal,
+        record: &RepoRecord,
+        id: i64,
+    ) -> Result<WebhookDetail> {
+        let hooks = self.repo_hooks(who, record, false).await?;
+        let sub = self.require_webhook(&hooks, id).await?;
+        self.detail(sub).await
+    }
+
+    pub async fn update_repo_webhook(
+        &self,
+        actor: &Identity,
+        who: &Principal,
+        record: &RepoRecord,
+        id: i64,
+        update: SubscriptionUpdate,
+    ) -> Result<WebhookDetail> {
+        let hooks = self.repo_hooks(who, record, true).await?;
+        self.update_in(&hooks, actor, id, update).await
+    }
+
+    pub async fn delete_repo_webhook(
+        &self,
+        actor: &Identity,
+        who: &Principal,
+        record: &RepoRecord,
+        id: i64,
+    ) -> Result<()> {
+        let hooks = self.repo_hooks(who, record, true).await?;
+        self.delete_in(&hooks, actor, id).await
+    }
+
+    pub async fn rotate_repo_webhook_secret(
+        &self,
+        actor: &Identity,
+        who: &Principal,
+        record: &RepoRecord,
+        id: i64,
+    ) -> Result<IssuedSecret> {
+        let hooks = self.repo_hooks(who, record, true).await?;
+        self.rotate_in(&hooks, actor, id).await
+    }
+
+    pub async fn retire_repo_webhook_secret(
+        &self,
+        actor: &Identity,
+        who: &Principal,
+        record: &RepoRecord,
+        id: i64,
+        secret_id: i64,
+    ) -> Result<()> {
+        let hooks = self.repo_hooks(who, record, true).await?;
+        self.retire_in(&hooks, actor, id, secret_id).await
+    }
+
+    pub async fn list_repo_webhook_deliveries(
+        &self,
+        who: &Principal,
+        record: &RepoRecord,
+        id: i64,
+        status: Option<DeliveryStatus>,
+        before: Option<i64>,
+        limit: Option<u32>,
+    ) -> Result<DeliveryPage> {
+        let hooks = self.repo_hooks(who, record, false).await?;
+        self.deliveries_in(&hooks, id, status, before, limit).await
+    }
+
+    pub async fn redeliver_repo_webhook(
+        &self,
+        actor: &Identity,
+        who: &Principal,
+        record: &RepoRecord,
+        id: i64,
+        delivery_id: &str,
+    ) -> Result<Delivery> {
+        let hooks = self.repo_hooks(who, record, true).await?;
+        self.redeliver_in(&hooks, actor, id, delivery_id).await
+    }
+
+    /// Queues a `ping` for this webhook alone, whatever event types it lists. Refused while it is turned off, as
+    /// nothing would send it.
+    pub async fn ping_repo_webhook(
+        &self,
+        actor: &Identity,
+        who: &Principal,
+        record: &RepoRecord,
+        id: i64,
+    ) -> Result<Delivery> {
+        let hooks = self.repo_hooks(who, record, true).await?;
+        let sub = self.require_webhook(&hooks, id).await?;
+        if !sub.enabled {
+            return Err(PynError::WebhookDisabled(id));
+        }
+        let owner_id = self.account_id(&record.owner).await?;
+        let draft = self.draft(DomainEvent::WebhookPing {
+            owner: record.owner.clone(),
+            owner_id,
+            repo: record.name.clone(),
+            repo_id: record.id.clone(),
+            webhook_id: id,
+            actor: actor.user.clone(),
+        })?;
+        let (_, delivery) = self
+            .webhooks
+            .append_direct_event(id, PING_EVENT, &draft.payload, self.clock.now())
+            .await?
+            .ok_or(PynError::WebhookNotFound(id))?;
         Ok(delivery)
     }
 }

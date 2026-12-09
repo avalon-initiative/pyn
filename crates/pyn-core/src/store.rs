@@ -393,7 +393,8 @@ pub trait MetadataStore: Send + Sync {
 
     /// Writes a merge commit on `branch` or nothing: the guard holds first, then its parents are the head, which must be
     /// `expected_head` (`MergeStale` otherwise), and `other`. Adopted and new revisions go in its tree and become the
-    /// paths' pointers.
+    /// paths' pointers. Queues `BranchMoved` in the same transaction.
+    #[allow(clippy::too_many_arguments)]
     async fn commit_merge_on(
         &self,
         repo: &RepoId,
@@ -402,10 +403,12 @@ pub trait MetadataStore: Send + Sync {
         now: DateTime<Utc>,
         cap: Option<StorageCap>,
         guard: &WriteGuard,
+        events: Option<LockEventBuilder<'_>>,
     ) -> Result<MergeWritten>;
 
     /// Moves `branch` from `from` to `to`, a descendant of it: no new commit. The guard holds first; `MergeStale` if
-    /// the branch is no longer at `from`.
+    /// the branch is no longer at `from`. Queues `BranchMoved` in the same transaction.
+    #[allow(clippy::too_many_arguments)]
     async fn fast_forward_branch(
         &self,
         repo: &RepoId,
@@ -414,6 +417,7 @@ pub trait MetadataStore: Send + Sync {
         to: &ObjectId,
         now: DateTime<Utc>,
         guard: &WriteGuard,
+        events: Option<LockEventBuilder<'_>>,
     ) -> Result<()>;
 
     /// The lowest common ancestors of `a` and `b` through every parent: their common ancestors (each commit counts
@@ -445,7 +449,9 @@ pub trait MetadataStore: Send + Sync {
     /// The repository's default branch; `None` only for a repository that was never registered or written to.
     async fn default_branch(&self, repo: &RepoId) -> Result<Option<Branch>>;
 
-    /// A branch at commit `at`; `BranchExists` if the name is taken, `CommitNotFound` if `at` is not a commit.
+    /// A branch at commit `at`; `BranchExists` if the name is taken, `CommitNotFound` if `at` is not a commit. The three
+    /// branch methods queue the event `events` builds in the same transaction.
+    #[allow(clippy::too_many_arguments)]
     async fn create_branch(
         &self,
         repo: &RepoId,
@@ -453,6 +459,7 @@ pub trait MetadataStore: Send + Sync {
         at: &ObjectId,
         by: &UserId,
         now: DateTime<Utc>,
+        events: Option<LockEventBuilder<'_>>,
     ) -> Result<Branch>;
 
     /// Removes the name only. `BranchNotFound`, or `InvalidRequest` for the default branch or when `expected` is given
@@ -462,10 +469,17 @@ pub trait MetadataStore: Send + Sync {
         repo: &RepoId,
         name: &str,
         expected: Option<&ObjectId>,
+        events: Option<LockEventBuilder<'_>>,
     ) -> Result<()>;
 
     /// `BranchNotFound`, `BranchExists`, or `InvalidRequest` for the default branch.
-    async fn rename_branch(&self, repo: &RepoId, from: &str, to: &str) -> Result<Branch>;
+    async fn rename_branch(
+        &self,
+        repo: &RepoId,
+        from: &str,
+        to: &str,
+        events: Option<LockEventBuilder<'_>>,
+    ) -> Result<Branch>;
 
     /// The repository's tags by name.
     async fn list_tags(&self, repo: &RepoId) -> Result<Vec<Tag>>;
@@ -907,6 +921,10 @@ pub trait MetadataStore: Send + Sync {
 
     /// Like `delete_repo`, queueing `events` in the same transaction when a repository was removed.
     async fn delete_repo_with_events(&self, id: &RepoId, events: &[EventDraft]) -> Result<bool>;
+
+    /// Queues events of a change that is already committed, such as an applied policy or a membership change. They
+    /// are not in that change's transaction: a crash between the two loses them.
+    async fn queue_detached(&self, events: &[EventDraft]) -> Result<()>;
 
     /// Pull request storage; the repository's data goes with it when the repository is deleted.
     fn pulls(&self) -> &dyn crate::pull::PullStore;

@@ -465,11 +465,19 @@ async fn event_types_are_a_closed_set_with_descriptions() {
     let r = send(&app, "root", "GET", "/v1/admin/webhooks/event-types", None).await;
     assert_eq!(r.status, StatusCode::OK);
     let types: Vec<api::WebhookEventTypeInfo> = r.json();
-    assert_eq!(types.len(), api::KNOWN_EVENT_TYPES.len());
+    let server: Vec<&str> = api::event_types_of(api::EventScope::Server).collect();
+    assert_eq!(
+        types.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+        server
+    );
     assert!(
         types
             .iter()
-            .any(|t| t.name == "lock.forced" && !t.description.is_empty())
+            .any(|t| t.name == "account.created" && !t.description.is_empty())
+    );
+    assert!(
+        types.iter().all(|t| !t.name.starts_with("lock.")),
+        "lock events belong to repositories"
     );
     let r = send(&app, "", "GET", "/v1/admin/webhooks/event-types", None).await;
     assert_ne!(r.status, StatusCode::OK);
@@ -497,6 +505,15 @@ async fn event_types_are_a_closed_set_with_descriptions() {
         Some(json!({"event_types": ["lock.acquired"]})),
     )
     .await;
+    assert!(r.is(StatusCode::BAD_REQUEST, "invalid_request"));
+    let r = send(
+        &app,
+        "root",
+        "PATCH",
+        &uri,
+        Some(json!({"event_types": ["account.created"]})),
+    )
+    .await;
     assert_eq!(r.status, StatusCode::OK);
-    assert_eq!(r.json::<api::Webhook>().event_types, ["lock.acquired"]);
+    assert_eq!(r.json::<api::Webhook>().event_types, ["account.created"]);
 }

@@ -22,8 +22,26 @@ impl WebhookStore for FailingWebhooks {
         panic!("unexpected WebhookStore::get_subscription")
     }
 
-    async fn list_subscriptions(&self) -> Result<Vec<Subscription>> {
+    async fn list_subscriptions(&self, _scope: &WebhookScope) -> Result<Vec<Subscription>> {
         panic!("unexpected WebhookStore::list_subscriptions")
+    }
+
+    async fn count_subscriptions(&self, _scope: &WebhookScope) -> Result<u64> {
+        panic!("unexpected WebhookStore::count_subscriptions")
+    }
+
+    async fn count_subscriptions_in(&self, _repos: &[RepoId]) -> Result<u64> {
+        panic!("unexpected WebhookStore::count_subscriptions_in")
+    }
+
+    async fn append_direct_event(
+        &self,
+        _subscription_id: i64,
+        _event_type: &str,
+        _payload: &str,
+        _now: DateTime<Utc>,
+    ) -> Result<Option<(OutboxEvent, Delivery)>> {
+        panic!("unexpected WebhookStore::append_direct_event")
     }
 
     async fn update_subscription(

@@ -327,6 +327,10 @@ pub enum PynError {
     ServiceCredentialExists(String),
     #[error("no webhook {0}")]
     WebhookNotFound(i64),
+    #[error("webhook limit reached: {what} may have at most {limit} webhooks")]
+    WebhookLimitReached { what: String, limit: u64 },
+    #[error("webhook {0} is turned off, so a test delivery would wait; enable it first")]
+    WebhookDisabled(i64),
     #[error("webhook {webhook} has no delivery {delivery}")]
     WebhookDeliveryNotFound { webhook: i64, delivery: String },
     #[error("webhook {webhook} has no active secret {secret}")]
@@ -678,6 +682,8 @@ impl PynError {
             Self::WebhookSecretNotFound { .. } => "webhook_secret_not_found",
             Self::WebhookSecretLimit(_) => "webhook_secret_limit",
             Self::WebhookLastSecret => "webhook_last_secret",
+            Self::WebhookLimitReached { .. } => "webhook_limit_reached",
+            Self::WebhookDisabled(_) => "webhook_disabled",
             Self::KeyInUse => "key_in_use",
             Self::KeyNotFound(_) => "key_not_found",
             Self::OidcNotConfigured => "oidc_not_configured",

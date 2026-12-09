@@ -58,6 +58,7 @@ async fn webhook_claims_and_leases_ignore_a_skewed_caller_clock() {
     let real = Utc::now();
     let ahead = real + Duration::days(1);
     let new = NewSubscription {
+        scope: pyn_core::WebhookScope::Server,
         name: "s".into(),
         url: "https://example.test/s".into(),
         event_types: vec![],

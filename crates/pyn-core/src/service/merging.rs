@@ -1054,6 +1054,7 @@ impl RepoService {
                 via.admission(&target.name, present, removed, exclusive),
             )
             .await?;
+        let events = self.lock_events(Some(who.into()), None).await;
         self.meta
             .fast_forward_branch(
                 &self.repo,
@@ -1062,6 +1063,7 @@ impl RepoService {
                 &plan.source,
                 self.clock.now(),
                 &guard,
+                events.as_deref(),
             )
             .await?;
         self.record_repo(
@@ -1175,6 +1177,7 @@ impl RepoService {
             )
             .await?;
         let cap = self.storage_cap().await?;
+        let events = self.lock_events(Some(who.into()), None).await;
         let written = self
             .limit_result(
                 self.meta
@@ -1192,6 +1195,7 @@ impl RepoService {
                         now,
                         cap,
                         &guard,
+                        events.as_deref(),
                     )
                     .await,
             )

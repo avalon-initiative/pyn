@@ -18,6 +18,7 @@ fn t0() -> DateTime<Utc> {
 
 fn sub(name: &str, types: &[&str], enabled: bool) -> NewSubscription {
     NewSubscription {
+        scope: crate::WebhookScope::Server,
         name: name.to_string(),
         url: format!("https://example.test/{name}"),
         event_types: types.iter().map(|t| t.to_string()).collect(),
@@ -43,7 +44,14 @@ pub async fn subscriptions_are_created_listed_updated_and_deleted(store: Webhook
         .unwrap();
     assert_ne!(a.id, b.id);
     assert_eq!(store.get_subscription(a.id).await.unwrap().unwrap(), a);
-    assert_eq!(store.list_subscriptions().await.unwrap().len(), 2);
+    assert_eq!(
+        store
+            .list_subscriptions(&crate::WebhookScope::Server)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
 
     let later = t0() + Duration::hours(1);
     let upd = SubscriptionUpdate {
@@ -89,7 +97,14 @@ pub async fn subscriptions_are_created_listed_updated_and_deleted(store: Webhook
             .unwrap()
             .is_empty()
     );
-    assert_eq!(store.list_subscriptions().await.unwrap().len(), 1);
+    assert_eq!(
+        store
+            .list_subscriptions(&crate::WebhookScope::Server)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 pub async fn fan_out_follows_the_event_type_filter_and_the_enabled_flag(store: Webhooks) {

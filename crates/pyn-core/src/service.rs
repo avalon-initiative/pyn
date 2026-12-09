@@ -71,10 +71,11 @@ use crate::history::{
 };
 use crate::integrity::{BreakKind, check_events, revision_breaks, verify_revisions};
 use crate::languages::LanguageShare;
-use crate::limit_events::{DomainEvent, LockChange};
+use crate::limit_events::{DomainEvent, LockChange, PullAction, RevisionKind};
 use crate::limits::{StorageCap, StorageCaps};
 use crate::object::ObjectStore;
 use crate::object_space::{Area, ObjectBackend, RepoScope, Space};
+use crate::pull::PullChange;
 use crate::read_at::{ReadAt, RefKind};
 use crate::repo::DEFAULT_MAX_LOCKS_PER_USER;
 use crate::repo::ObjectFormat;
@@ -217,6 +218,7 @@ pub struct RepoServiceContext {
 }
 
 type LockEvents = Box<dyn Fn(LockChange<'_>) -> Result<crate::EventDraft> + Send + Sync>;
+type PullEvents = Box<dyn Fn(PullChange<'_>) -> Result<crate::EventDraft> + Send + Sync>;
 
 /// The per-user lock limit in force and whether the policy file set it, with the policy's cap on one lock's hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -953,6 +955,59 @@ impl RepoService {
         by: Option<Actor<'_>>,
         forced_reason: Option<String>,
     ) -> Option<LockEvents> {
+        self.change_events(by, forced_reason, false).await
+    }
+
+    /// Builds pull request events for this repository, `None` when it is gone. `actor` is who made the change.
+    async fn pull_change_events(&self, actor: &UserId) -> Option<PullEvents> {
+        let record = self.meta.get_repo(&self.repo).await.ok().flatten()?;
+        let (owner, owner_id, events) = self.limit_events.clone();
+        let (now, actor) = (self.clock.now(), actor.clone());
+        Some(Box::new(move |change| {
+            let (repo, repo_id) = (record.name.clone(), record.id.clone());
+            let (owner, owner_id) = (owner.clone(), owner_id.clone());
+            let changed = |kind, p: &crate::pull::PullRequest, commit| DomainEvent::PullChanged {
+                owner: owner.clone(),
+                owner_id: owner_id.clone(),
+                repo: repo.clone(),
+                repo_id: repo_id.clone(),
+                kind,
+                number: p.number,
+                title: p.title.clone(),
+                base: p.base.clone(),
+                head: p.head.clone(),
+                author: p.author.clone(),
+                merge_commit: commit,
+                actor: actor.clone(),
+            };
+            let event = match change {
+                PullChange::Opened(p) => changed(PullAction::Opened, p, None),
+                PullChange::Closed(p) => changed(PullAction::Closed, p, None),
+                PullChange::Reopened(p) => changed(PullAction::Reopened, p, None),
+                PullChange::Merged(p) => changed(PullAction::Merged, p, p.merge_commit),
+                PullChange::Reviewed(p, r) => DomainEvent::PullReviewed {
+                    owner: owner.clone(),
+                    owner_id: owner_id.clone(),
+                    repo: repo.clone(),
+                    repo_id: repo_id.clone(),
+                    number: p.number,
+                    review: r.id,
+                    state: r.state.as_str().to_string(),
+                    commit: r.commit,
+                    reviewer: r.reviewer.clone(),
+                },
+            };
+            events.draft(event, now)
+        }))
+    }
+
+    /// `lock_events`, also for the branch moves of a commit; `restore` makes a check-in's move read as a restore.
+    async fn change_events(
+        &self,
+        by: Option<Actor<'_>>,
+        forced_reason: Option<String>,
+        restore: bool,
+    ) -> Option<LockEvents> {
         let acting_admin = by.and_then(|a| a.acting_admin.cloned());
         let by_user = by.map(|a| a.user.clone());
         let record = self.meta.get_repo(&self.repo).await.ok().flatten()?;
@@ -1011,6 +1066,40 @@ impl RepoService {
                     path: l.path.clone(),
                     holder: l.owner.clone(),
                     expires_at: l.expires_at,
+                },
+                LockChange::BranchMoved(m) => DomainEvent::RevisionCreated {
+                    owner,
+                    owner_id,
+                    repo,
+                    repo_id,
+                    branch: m.branch.to_string(),
+                    kind: match m.kind {
+                        RevisionKind::Checkin if restore => RevisionKind::Restore,
+                        other => other,
+                    },
+                    head: *m.head,
+                    previous: m.previous.copied(),
+                    actor: by_user.clone().unwrap_or_else(|| UserId::new("")),
+                },
+                LockChange::Branch(b) => DomainEvent::BranchChanged {
+                    owner,
+                    owner_id,
+                    repo,
+                    repo_id,
+                    kind: b.kind,
+                    branch: b.branch.to_string(),
+                    previous_name: b.previous_name.map(str::to_string),
+                    head: b.head.copied(),
+                    actor: by_user.clone().unwrap_or_else(|| UserId::new("")),
+                },
+                LockChange::PolicyMoved(m) => DomainEvent::PolicyChanged {
+                    owner,
+                    owner_id,
+                    repo,
+                    repo_id,
+                    revision: m.revision,
+                    commit: *m.head,
+                    actor: by_user.clone().unwrap_or_else(|| UserId::new("")),
                 },
                 LockChange::Forced(l) => {
                     let actor = by_user.clone().unwrap_or_else(|| l.owner.clone());
@@ -1415,7 +1504,9 @@ impl RepoService {
                 },
             )
             .await?;
-        let events = self.lock_events(Some(who.into()), None).await;
+        let events = self
+            .change_events(Some(who.into()), None, via == WritePath::Restore)
+            .await;
         let mut revs = self
             .limit_result(
                 self.meta
@@ -2762,9 +2853,10 @@ impl RepoService {
             PynError::InvalidRequest("there is no commit to start the branch from yet".into())
         })?;
         let now = self.clock.now();
+        let events = self.change_events(Some(who.into()), None, false).await;
         let branch = self
             .meta
-            .create_branch(&self.repo, name, &at, &who.user, now)
+            .create_branch(&self.repo, name, &at, &who.user, now, events.as_deref())
             .await?;
         self.record_repo(
             who.into(),
@@ -2871,8 +2963,9 @@ impl RepoService {
         {
             return Err(PynError::BranchNotMerged(name.to_string()));
         }
+        let events = self.change_events(Some(who.into()), None, false).await;
         self.meta
-            .delete_branch(&self.repo, name, branch.head.as_ref())
+            .delete_branch(&self.repo, name, branch.head.as_ref(), events.as_deref())
             .await?;
         let at = branch.head.map_or_else(String::new, |h| format!(" at {h}"));
         self.record_repo(
@@ -2888,7 +2981,11 @@ impl RepoService {
         who.require(Permission::Checkin)?;
         self.ensure_writable().await?;
         validate_branch_name(to)?;
-        let branch = self.meta.rename_branch(&self.repo, from, to).await?;
+        let events = self.change_events(Some(who.into()), None, false).await;
+        let branch = self
+            .meta
+            .rename_branch(&self.repo, from, to, events.as_deref())
+            .await?;
         self.meta
             .pulls()
             .rename_pull_branch(&self.repo, from, to)

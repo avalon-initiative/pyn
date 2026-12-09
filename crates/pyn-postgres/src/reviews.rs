@@ -144,7 +144,11 @@ async fn touch(
     Ok(())
 }
 
-async fn locked_open(tx: &mut Transaction<'_, Postgres>, repo: &RepoId, number: u64) -> Result<()> {
+async fn locked_open(
+    tx: &mut Transaction<'_, Postgres>,
+    repo: &RepoId,
+    number: u64,
+) -> Result<pyn_core::pull::PullRequest> {
     let p = PgMetadataStore::locked_pull(tx, repo, number).await?;
     if p.state != PullState::Open {
         return Err(PynError::PullRequestNotOpen {
@@ -152,7 +156,7 @@ async fn locked_open(tx: &mut Transaction<'_, Postgres>, repo: &RepoId, number: 
             state: p.state.as_str().into(),
         });
     }
-    Ok(())
+    Ok(p)
 }
 
 async fn insert_thread(
@@ -257,9 +261,10 @@ impl ReviewStore for PgMetadataStore {
         repo: &RepoId,
         number: u64,
         new: NewReview,
+        events: Option<pyn_core::pull::PullEventBuilder<'_>>,
     ) -> Result<(Review, Vec<ReviewThread>)> {
         let mut tx = self.pool.begin().await.map_err(db)?;
-        locked_open(&mut tx, repo, number).await?;
+        let pull = locked_open(&mut tx, repo, number).await?;
         let row = sqlx::query(AssertSqlSafe(format!(
             "INSERT INTO pull_reviews (repo, number, reviewer, state, body, commit_id, submitted_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING {REVIEW_COLUMNS}"
@@ -316,6 +321,12 @@ impl ReviewStore for PgMetadataStore {
         )
         .await?;
         touch(&mut tx, repo, number, new.now).await?;
+        self.queue_pull(
+            &mut tx,
+            events,
+            pyn_core::pull::PullChange::Reviewed(&pull, &review),
+        )
+        .await?;
         tx.commit().await.map_err(db)?;
         Ok((review, threads))
     }

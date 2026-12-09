@@ -72,6 +72,7 @@ pub mod ready;
 pub mod removal_sweep;
 mod repo_api;
 mod repo_policy_api;
+mod repo_webhook_api;
 pub mod request_limits;
 mod requirements_api;
 mod resource_owner_api;
@@ -145,6 +146,7 @@ struct RepoAddress {
         (name = "Organizations", description = "Organizations, their members, invitations, settings and policies."),
         (name = "Teams", description = "Teams within an organization."),
         (name = "Repositories", description = "Creating, finding, forking, starring, watching and managing repositories."),
+        (name = "Repository webhooks", description = "Webhooks a repository's administrators manage: lock and other repository events, delivery log, redelivery, test pings and secret rotation."),
         (name = "Repository access", description = "Who can do what in a repository: members, teams, roles and invitations."),
         (name = "Files and policy", description = "Browsing and downloading files, and the collaboration policy that governs each path."),
         (name = "Locks", description = "Leased exclusive locks: taking, renewing, releasing and following them."),
@@ -153,7 +155,7 @@ struct RepoAddress {
         (name = "Pull requests", description = "Pull requests, reviews and line comments."),
         (name = "Data transfer", description = "Pushing, fetching and uploading content, as used by the command-line client."),
         (name = "Usage and limits", description = "Storage usage, limits and resource owners."),
-        (name = "Webhooks", description = "Outbound webhooks and their deliveries."),
+        (name = "Webhooks", description = "Server webhooks and their deliveries: account, organization and repository lifecycle and limit events."),
         (name = "Administration", description = "Server administration: accounts, invitations, announcements, restrictions and audit."),
     ),
     paths(
@@ -310,6 +312,17 @@ struct RepoAddress {
         webhook_api::retire_webhook_secret,
         webhook_api::list_webhook_deliveries,
         webhook_api::redeliver_webhook,
+        repo_webhook_api::list_repo_webhook_event_types,
+        repo_webhook_api::list_repo_webhooks,
+        repo_webhook_api::create_repo_webhook,
+        repo_webhook_api::get_repo_webhook,
+        repo_webhook_api::update_repo_webhook,
+        repo_webhook_api::delete_repo_webhook,
+        repo_webhook_api::rotate_repo_webhook_secret,
+        repo_webhook_api::retire_repo_webhook_secret,
+        repo_webhook_api::list_repo_webhook_deliveries,
+        repo_webhook_api::redeliver_repo_webhook,
+        repo_webhook_api::ping_repo_webhook,
         access_api::create_token,
         access_api::list_tokens,
         access_api::revoke_token,
@@ -944,6 +957,8 @@ fn status_for(e: &PynError) -> StatusCode {
         | PynError::ServiceCredentialExists(_)
         | PynError::WebhookSecretLimit(_)
         | PynError::WebhookLastSecret
+        | PynError::WebhookLimitReached { .. }
+        | PynError::WebhookDisabled(_)
         | PynError::BranchExists(_)
         | PynError::TagExists(_)
         | PynError::BranchNotMerged(_)

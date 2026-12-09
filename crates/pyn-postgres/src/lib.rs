@@ -14,14 +14,15 @@ use pyn_core::merge::{MergeWrite, MergeWritten};
 use pyn_core::review::ReviewRule;
 use pyn_core::rules::POLICY_PATH;
 use pyn_core::{
-    BREAKDOWN_PATHS, Branch, ChangesetItem, Commit, CommitFilter, EventDraft, FileMode,
-    FolderUsage, ForkCopy, ForkLimits, HeadCounts, HistoryBy, HistoryCursor, HistoryScan,
-    LeaseRenewal, LfsObject, Lock, LockBase, LockChange, LockEventBuilder, MetadataStore, Mode,
-    ObjectFormat, ObjectId, PathFilter, PathSeek, PathUsage, Person, PolicyStamp, PullReviews,
-    PushedCommit, PynError, REPO_ALGORITHM, RepoAbout, RepoBreakdown, RepoId, RepoLink, RepoPath,
-    RepoRecord, RepoRestriction, RepoSettings, RepoUpdate, RepoUsage, RestrictionMode, Result,
-    ReviewStamp, Revision, RevisionHash, RevisionId, StorageCap, Tag, TusCancel, TusClaim,
-    TusSession, UploadReservation, Usage, UserId, Visibility, WriteGuard, subtree_ids,
+    BREAKDOWN_PATHS, Branch, BranchAction, BranchEvent, BranchMove, ChangesetItem, Commit,
+    CommitFilter, EventDraft, FileMode, FolderUsage, ForkCopy, ForkLimits, HeadCounts, HistoryBy,
+    HistoryCursor, HistoryScan, LeaseRenewal, LfsObject, Lock, LockBase, LockChange,
+    LockEventBuilder, MetadataStore, Mode, ObjectFormat, ObjectId, PathFilter, PathSeek, PathUsage,
+    Person, PolicyMove, PolicyStamp, PullReviews, PushedCommit, PynError, REPO_ALGORITHM,
+    RepoAbout, RepoBreakdown, RepoId, RepoLink, RepoPath, RepoRecord, RepoRestriction,
+    RepoSettings, RepoUpdate, RepoUsage, RestrictionMode, Result, ReviewStamp, Revision,
+    RevisionHash, RevisionId, RevisionKind, StorageCap, Tag, TusCancel, TusClaim, TusSession,
+    UploadReservation, Usage, UserId, Visibility, WriteGuard, subtree_ids,
 };
 use sqlx::migrate::MigrateDatabase;
 use sqlx::postgres::{PgPoolOptions, PgRow};
@@ -1554,6 +1555,90 @@ impl PgMetadataStore {
         self.queue_events(tx, &drafts).await
     }
 
+    /// Queues the creation, deletion or rename of a branch in `tx`.
+    async fn queue_branch(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        events: Option<LockEventBuilder<'_>>,
+        kind: BranchAction,
+        branch: &str,
+        previous_name: Option<&str>,
+        head: Option<&ObjectId>,
+    ) -> Result<()> {
+        let Some(build) = events else {
+            return Ok(());
+        };
+        let change = BranchEvent {
+            kind,
+            branch,
+            previous_name,
+            head,
+        };
+        let draft = build(LockChange::Branch(change))?;
+        self.queue_events(tx, &[draft]).await
+    }
+
+    /// Queues the branch move in `tx`, like the lock events of the same change.
+    #[allow(clippy::too_many_arguments)]
+    async fn queue_moved(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        events: Option<LockEventBuilder<'_>>,
+        repo: &RepoId,
+        branch: &str,
+        kind: RevisionKind,
+        previous: Option<&ObjectId>,
+        head: &ObjectId,
+    ) -> Result<()> {
+        let Some(build) = events else {
+            return Ok(());
+        };
+        if previous == Some(head) {
+            return Ok(());
+        }
+        let moved = BranchMove {
+            branch,
+            kind,
+            previous,
+            head,
+        };
+        let mut drafts = vec![build(LockChange::BranchMoved(moved))?];
+        let default: Option<bool> =
+            sqlx::query_scalar("SELECT is_default FROM branches WHERE repo = $1 AND name = $2")
+                .bind(repo.as_str())
+                .bind(branch)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(db)?;
+        if default == Some(true) {
+            let only = [POLICY_PATH.to_string()];
+            let policy_at = async |tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, c: &ObjectId| {
+                Ok::<_, PynError>(
+                    pointers(&mut **tx, repo, c, Some(&only))
+                        .await?
+                        .into_iter()
+                        .next()
+                        .map(|(_, r)| r),
+                )
+            };
+            let now = policy_at(tx, head).await?;
+            let before = match previous {
+                Some(p) => policy_at(tx, p).await?,
+                None => None,
+            };
+            if let Some(revision) = now
+                && before != Some(revision)
+            {
+                let moved = PolicyMove {
+                    revision: stored(revision, "policy revision")?,
+                    head,
+                };
+                drafts.push(build(LockChange::PolicyMoved(moved))?);
+            }
+        }
+        self.queue_events(tx, &drafts).await
+    }
+
     /// The `now` to bind for `COALESCE($n, now())`: `None` defers to the database.
     fn bound_now(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         (self.time == TimeSource::Caller).then_some(now)
@@ -2282,6 +2367,16 @@ impl MetadataStore for PgMetadataStore {
         }
         store_commit(&mut tx, repo, seq, branch, &draft, &out).await?;
         self.queue_checkins(&mut tx, events, &released).await?;
+        self.queue_moved(
+            &mut tx,
+            events,
+            repo,
+            branch,
+            RevisionKind::Checkin,
+            head.as_ref(),
+            &draft.record.id,
+        )
+        .await?;
         tx.commit().await.map_err(db)?;
         Ok(out)
     }
@@ -2530,6 +2625,29 @@ impl MetadataStore for PgMetadataStore {
         }
         guarded?;
         self.queue_checkins(&mut tx, events, &released).await?;
+        if created {
+            self.queue_branch(
+                &mut tx,
+                events,
+                BranchAction::Created,
+                branch,
+                None,
+                tip.as_ref(),
+            )
+            .await?;
+        }
+        if let Some(tip) = &tip {
+            self.queue_moved(
+                &mut tx,
+                events,
+                repo,
+                branch,
+                RevisionKind::Push,
+                head.as_ref(),
+                tip,
+            )
+            .await?;
+        }
         tx.commit().await.map_err(db)?;
         Ok(out)
     }
@@ -2542,6 +2660,7 @@ impl MetadataStore for PgMetadataStore {
         now: DateTime<Utc>,
         cap: Option<StorageCap>,
         guard: &WriteGuard,
+        events: Option<LockEventBuilder<'_>>,
     ) -> Result<MergeWritten> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let seq = next_commit(&mut tx, repo).await?;
@@ -2638,6 +2757,16 @@ impl MetadataStore for PgMetadataStore {
         }
         let pointed: Vec<Revision> = merge.adopted.iter().chain(&made).cloned().collect();
         store_commit(&mut tx, repo, seq, branch, &draft, &pointed).await?;
+        self.queue_moved(
+            &mut tx,
+            events,
+            repo,
+            branch,
+            RevisionKind::Merge,
+            Some(&merge.expected_head),
+            &draft.record.id,
+        )
+        .await?;
         tx.commit().await.map_err(db)?;
         Ok(MergeWritten {
             commit: draft.record.id,
@@ -2653,6 +2782,7 @@ impl MetadataStore for PgMetadataStore {
         to: &ObjectId,
         now: DateTime<Utc>,
         guard: &WriteGuard,
+        events: Option<LockEventBuilder<'_>>,
     ) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         // The repository's writes are serialized on this row, as `next_commit` does.
@@ -2712,6 +2842,16 @@ impl MetadataStore for PgMetadataStore {
                 PynError::BranchNotFound(branch.to_string())
             });
         }
+        self.queue_moved(
+            &mut tx,
+            events,
+            repo,
+            branch,
+            RevisionKind::FastForward,
+            from,
+            to,
+        )
+        .await?;
         tx.commit().await.map_err(db)
     }
 
@@ -2814,6 +2954,7 @@ impl MetadataStore for PgMetadataStore {
         at: &ObjectId,
         by: &UserId,
         now: DateTime<Utc>,
+        events: Option<LockEventBuilder<'_>>,
     ) -> Result<Branch> {
         let known: bool =
             sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM commits WHERE repo = $1 AND id = $2)")
@@ -2841,6 +2982,8 @@ impl MetadataStore for PgMetadataStore {
         .await;
         match inserted {
             Ok(_) => {
+                self.queue_branch(&mut tx, events, BranchAction::Created, name, None, Some(at))
+                    .await?;
                 tx.commit().await.map_err(db)?;
                 Ok(Branch {
                     name: name.to_string(),
@@ -2860,6 +3003,7 @@ impl MetadataStore for PgMetadataStore {
         repo: &RepoId,
         name: &str,
         expected: Option<&ObjectId>,
+        events: Option<LockEventBuilder<'_>>,
     ) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let row: Option<(Option<String>, bool)> = sqlx::query_as(
@@ -2887,6 +3031,19 @@ impl MetadataStore for PgMetadataStore {
             .execute(&mut *tx)
             .await
             .map_err(db)?;
+        let gone = head
+            .as_deref()
+            .map(|h| object_id(h, "branch head"))
+            .transpose()?;
+        self.queue_branch(
+            &mut tx,
+            events,
+            BranchAction::Deleted,
+            name,
+            None,
+            gone.as_ref(),
+        )
+        .await?;
         tx.commit().await.map_err(db)
     }
 
@@ -2972,7 +3129,13 @@ impl MetadataStore for PgMetadataStore {
         Ok(())
     }
 
-    async fn rename_branch(&self, repo: &RepoId, from: &str, to: &str) -> Result<Branch> {
+    async fn rename_branch(
+        &self,
+        repo: &RepoId,
+        from: &str,
+        to: &str,
+        events: Option<LockEventBuilder<'_>>,
+    ) -> Result<Branch> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let names: Vec<(String, bool)> =
             sqlx::query_as("SELECT name, is_default FROM branches WHERE repo = $1 FOR UPDATE")
@@ -3002,8 +3165,18 @@ impl MetadataStore for PgMetadataStore {
         .fetch_one(&mut *tx)
         .await
         .map_err(db)?;
+        let renamed = branch_from(&row)?;
+        self.queue_branch(
+            &mut tx,
+            events,
+            BranchAction::Renamed,
+            to,
+            Some(from),
+            renamed.head.as_ref(),
+        )
+        .await?;
         tx.commit().await.map_err(db)?;
-        branch_from(&row)
+        Ok(renamed)
     }
 
     async fn get_revision(
@@ -4634,6 +4807,12 @@ impl MetadataStore for PgMetadataStore {
         self
     }
 
+    async fn queue_detached(&self, events: &[EventDraft]) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        self.queue_events(&mut tx, events).await?;
+        tx.commit().await.map_err(db)
+    }
+
     async fn delete_repo_with_events(&self, id: &RepoId, events: &[EventDraft]) -> Result<bool> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         // Waits out recorders holding the repository, so none records after the rows below are gone.
@@ -4780,6 +4959,54 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(enabled, ["amy", "@service:ci"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs PYN_DATABASE_URL"]
+    async fn the_upgrade_takes_lock_events_off_server_subscriptions() {
+        let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+        let store = PgMetadataStore::connect_in_scratch_schema(&url)
+            .await
+            .unwrap();
+        for stmt in [
+            "ALTER TABLE webhook_subscriptions DROP COLUMN repo_id",
+            "INSERT INTO webhook_subscriptions (name, url, event_types, created_at, updated_at, created_by) VALUES
+             ('all', 'https://example.test/a', '{}', now(), now(), 'amy'),
+             ('mixed', 'https://example.test/b', '{lock.acquired,account.created,lock.forced}', now(), now(), 'amy'),
+             ('locks', 'https://example.test/c', '{lock.acquired,lock.released}', now(), now(), 'amy')",
+            "INSERT INTO webhook_events (event_type, payload, created_at) VALUES ('lock.acquired', '{}', now()), ('account.created', '{}', now())",
+            "INSERT INTO webhook_deliveries (subscription_id, event_id, next_attempt_at, created_at)
+             SELECT s.id, e.id, now(), now() FROM webhook_subscriptions s, webhook_events e",
+            "DELETE FROM _sqlx_migrations WHERE version = 104",
+        ] {
+            sqlx::query(stmt).execute(&store.pool).await.unwrap();
+        }
+        migrate(&store).await;
+        let subs: Vec<(String, Vec<String>, bool)> = sqlx::query_as(
+            "SELECT name, event_types, enabled FROM webhook_subscriptions ORDER BY id",
+        )
+        .fetch_all(&store.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            subs,
+            [
+                ("all".to_string(), vec![], true),
+                (
+                    "mixed".to_string(),
+                    vec!["account.created".to_string()],
+                    true
+                ),
+                ("locks".to_string(), vec![], false),
+            ]
+        );
+        let queued: Vec<String> = sqlx::query_scalar(
+            "SELECT e.event_type FROM webhook_deliveries d JOIN webhook_events e ON e.id = d.event_id",
+        )
+        .fetch_all(&store.pool)
+        .await
+        .unwrap();
+        assert_eq!(queued, ["account.created"; 3]);
     }
 
     #[tokio::test(flavor = "multi_thread")]

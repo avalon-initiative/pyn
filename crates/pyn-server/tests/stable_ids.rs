@@ -58,6 +58,7 @@ async fn events_carry_ids_that_survive_a_rename_and_are_never_reused() {
     hooks
         .create_subscription(
             NewSubscription {
+                scope: pyn_core::WebhookScope::Server,
                 name: "all".into(),
                 url: "https://example.test/hook".into(),
                 event_types: vec![],
@@ -149,8 +150,6 @@ async fn events_carry_ids_that_survive_a_rename_and_are_never_reused() {
         EventData::OrganizationCreated(d) if d.org_id == org_id && d.owner_id == alice_id)));
     assert!(events.iter().any(|e| matches!(e,
         EventData::RepositoryCreated(d) if d.repo_id == repo_id && d.owner_id == alice_id)));
-    assert!(events.iter().any(|e| matches!(e,
-        EventData::LockAcquired(d) if d.repo_id == repo_id && d.owner_id == alice_id)));
     assert!(events.iter().any(|e| matches!(e,
         EventData::RepositoryRenamed(d)
             if d.repo_id == repo_id && d.name == "game2" && d.previous_name == "game")));

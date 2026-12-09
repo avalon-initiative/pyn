@@ -33,7 +33,20 @@ impl AccessService {
         {
             self.require_can_grant(actor, repo, current).await?;
         }
-        let before = self.store.set_base_role(repo, &org, role).await?;
+        let events = self
+            .member_event(repo, &actor.user, move |before| {
+                (before != role).then(|| {
+                    (
+                        "base_role_changed",
+                        format!("base role: {} -> {}", shown(before), shown(role)),
+                    )
+                })
+            })
+            .await?;
+        let before = self
+            .store
+            .set_base_role_with_events(repo, &org, role, events.as_deref())
+            .await?;
         if before != role {
             let detail = format!("base role: {} -> {}", shown(before), shown(role));
             self.record(repo, actor.into(), AuditAction::BaseRoleChanged, detail)
