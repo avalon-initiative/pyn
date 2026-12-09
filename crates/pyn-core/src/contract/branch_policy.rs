@@ -1,6 +1,7 @@
 //! Policy on branches every `MetadataStore` must satisfy, through `RepoService`: the effective policy of a branch and
 //! the stranded-version report (decisions #38, #195 and #233).
 
+use super::push::{Files, build, build_merge, objects, set};
 use super::{Harness, Store, blob, harness, path, put_on, user, who};
 use crate::audit::{AuditAction, AuditQuery};
 use crate::merge::{ConflictKind, FastForward, MergeOutcome, MergeRequest};
@@ -417,4 +418,81 @@ pub async fn a_policy_arriving_by_merge_reports_the_versions_it_strands(store: S
         .await
         .unwrap();
     assert_eq!(told.len(), 1);
+}
+
+pub async fn a_merge_cannot_delete_the_policy_file_from_the_default_branch(store: Store) {
+    let h = harness(store);
+    let (a, policy) = (path("Source/a.cpp"), path(POLICY));
+    put_on(&h, "main", "alice", &a, "one\n", None).await;
+    let shared = "[meta]\ndefault = \"shared\"\n[shared]\npaths = [\".pyn/pyn.toml\"]\n";
+    policy_on(&h, "main", shared, None).await;
+    h.svc
+        .create_branch(&who("alice"), "feature", Some("main"))
+        .await
+        .unwrap();
+    let head = |branch: &'static str| {
+        let svc = h.svc.clone();
+        async move { svc.head_of(branch).await.unwrap().unwrap() }
+    };
+    let live = |entry: &Revision| (entry.file_mode, entry.content);
+    let mut files = Files::new();
+    for e in h.svc.snapshot_on("main").await.unwrap().entries {
+        files.insert(e.path.to_string(), live(&e.revision));
+    }
+    files.remove(POLICY);
+    let drop = build(&files, Some(head("feature").await), "drop the policy", 1);
+    h.svc
+        .push_commits_recorded(&who("alice"), "feature", objects(&[&drop]))
+        .await
+        .unwrap();
+
+    let before = head("main").await;
+    let kept = |err: PynError| assert!(matches!(err, PynError::InvalidRequest(_)), "{err}");
+    kept(
+        h.svc
+            .merge(&who("alice"), merge_of("feature", "main"))
+            .await
+            .unwrap_err(),
+    );
+    assert_eq!(head("main").await, before);
+
+    put_on(&h, "main", "alice", &path("Source/b.cpp"), "b\n", None).await;
+    let before = head("main").await;
+    kept(
+        h.svc
+            .merge(&who("alice"), merge_of("feature", "main"))
+            .await
+            .unwrap_err(),
+    );
+    assert_eq!(head("main").await, before);
+
+    set(&mut files, "Source/b.cpp", blob(&h, "b\n").await);
+    let merged = build_merge(&files, vec![before, drop.id], "Merge feature", 2);
+    let err = h
+        .svc
+        .push_commits_recorded(&who("alice"), "main", objects(&[&merged]))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::PushUnsupported(_)), "{err}");
+    assert_eq!(head("main").await, before);
+    let paths: Vec<RepoPath> = h
+        .svc
+        .snapshot_on("main")
+        .await
+        .unwrap()
+        .entries
+        .into_iter()
+        .map(|e| e.path)
+        .collect();
+    assert!(paths.contains(&policy), "{paths:?}");
+
+    // Another branch may still take the removal.
+    h.svc
+        .create_branch(&who("alice"), "other", Some("main"))
+        .await
+        .unwrap();
+    h.svc
+        .merge(&who("alice"), merge_of("feature", "other"))
+        .await
+        .unwrap();
 }

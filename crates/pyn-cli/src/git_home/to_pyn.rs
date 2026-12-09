@@ -479,6 +479,27 @@ fn is_empty(api: &Api) -> bool {
         .is_some_and(|b| b.iter().all(|b| b.commit.is_none()))
 }
 
+/// Warns that a move stopped partway left a repository in which nothing needs a lock; `unsure` is the answer when
+/// the server cannot be asked.
+fn warn_if_unlocked(api: &Api, base: &str, repo: &str, unsure: bool) {
+    let policy = (|| -> Result<api::ActivePolicy> {
+        api.send(api.request(Method::GET, &api.repo_route("/policy")?))?
+            .json()
+    })();
+    let unlocked = policy.map_or(unsure, |p| {
+        p.source == api::PolicySource::Initial
+            && p.default_mode == api::PolicyMode::Shared
+            && p.rules.iter().all(|r| r.mode == api::PolicyMode::Shared)
+    });
+    if unlocked {
+        eprintln!(
+            "warning: no path in {repo} is locked yet, and anyone who can write to it can push without locks.\n\
+             Delete it (`pyn --server {base} repo delete {repo}`) and convert again, or clone it \
+             (`pyn clone {base}/{repo}`), commit a {POLICY_PATH} and push."
+        );
+    }
+}
+
 /// Deletes the repository this run created when nothing reached it, so a refused move leaves nothing behind.
 fn discard_if_empty(api: &Api, owner: &str, name: &str) {
     if is_empty(api) {
@@ -643,7 +664,7 @@ fn refuse_unfit(git: &GitHome, root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// What conversion reads or writes under `.pyn`, and whether it is a folder.
+/// What a conversion reads, writes or removes under `.pyn`, and whether it is a folder.
 const OWN_PATHS: [(&str, bool); 9] = [
     ("", true),
     ("pyn.toml", false),
@@ -656,36 +677,46 @@ const OWN_PATHS: [(&str, bool); 9] = [
     ("local_only/cache", true),
 ];
 
-/// Stops unless the `.pyn` folder holds only folders and regular files, so no read or write there can leave it.
-fn refuse_irregular(dir: &Path) -> Result<()> {
-    let refuse = |path: &Path| -> ! {
-        fatal(&format!(
-            "{} is not a regular file or folder as expected there; move it away first. Nothing was changed",
-            path.display()
-        ))
-    };
-    let kind = |path: &Path| match std::fs::symlink_metadata(path) {
+fn refuse_entry(path: &Path) -> ! {
+    fatal(&format!(
+        "{} is not a regular file or folder as expected there; move it away first. Nothing was changed",
+        path.display()
+    ))
+}
+
+fn kind(path: &Path) -> Result<Option<std::fs::FileType>> {
+    match std::fs::symlink_metadata(path) {
         Ok(m) => Ok(Some(m.file_type())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
-    };
+    }
+}
+
+/// Stops unless each of `expected` under `dir` is absent, or the folder or regular file it should be.
+pub(super) fn refuse_unexpected(dir: &Path, expected: &[(&str, bool)]) -> Result<()> {
     // parents come first, so nothing is looked up through a link
-    for (name, folder) in OWN_PATHS {
+    for (name, folder) in expected {
         let path = if name.is_empty() {
             dir.to_path_buf()
         } else {
             dir.join(name)
         };
         if let Some(found) = kind(&path)?
-            && !(if folder {
+            && !(if *folder {
                 found.is_dir()
             } else {
                 found.is_file()
             })
         {
-            refuse(&path);
+            refuse_entry(&path);
         }
     }
+    Ok(())
+}
+
+/// Stops unless the `.pyn` folder holds only folders and regular files, so no read or write there can leave it.
+fn refuse_irregular(dir: &Path) -> Result<()> {
+    refuse_unexpected(dir, &OWN_PATHS)?;
     let mut folders = vec![dir.to_path_buf()];
     while let Some(folder) = folders.pop() {
         if kind(&folder)?.is_none() {
@@ -699,7 +730,7 @@ fn refuse_irregular(dir: &Path) -> Result<()> {
             if found.is_dir() {
                 folders.push(entry.path());
             } else if !found.is_file() {
-                refuse(&entry.path());
+                refuse_entry(&entry.path());
             }
         }
     }
@@ -952,6 +983,8 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         root: root.clone(),
         dir: own,
     };
+    // what a repository this run created is judged by until a policy file reaches it
+    let unsure = existing.is_none() && !tracked_policy;
     let sent = (|| -> Result<(usize, Vec<api::StrandedVersion>)> {
         let uploaded = upload_blobs(&backend, &git, &rw, &ws.dir.join("local_only/cache"))?;
 
@@ -1014,13 +1047,18 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             {
                 let _ = set_default(api, owner, name, previous);
             }
+            if !matches!(server_branches(api), Ok(None)) && !is_empty(api) {
+                warn_if_unlocked(api, &base, &repo, unsure);
+            }
             return Err(e);
         }
     };
 
+    let stopped = |_: &anyhow::Error| warn_if_unlocked(api, &base, &repo, unsure);
+
     // before the policy, while the import policy still has every path shared
     let ignore_committed = match &shared_ignore {
-        Some(bytes) => commit_ignore(api, &repo, bytes)?,
+        Some(bytes) => commit_ignore(api, &repo, bytes).inspect_err(stopped)?,
         None => false,
     };
 
@@ -1032,7 +1070,8 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     if let Some(bytes) = &policy {
         stranded.extend(
             crate::submit_policy(api, &format!("/v1/repos/{repo}"), bytes.clone())
-                .context("the history is on the server, but its policy was not accepted; the folder was not changed")?,
+                .context("the history is on the server, but its policy was not accepted; the folder was not changed")
+                .inspect_err(stopped)?,
         );
     }
 
@@ -1067,7 +1106,8 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         &ws,
         &files,
         blob_of,
-    )?;
+    )
+    .inspect_err(stopped)?;
 
     println!(
         "converted {} to {repo} on {base}: {} branches, {} commits, {uploaded} files uploaded, workspace on '{workspace_branch}'",

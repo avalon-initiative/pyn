@@ -154,7 +154,7 @@ No git equivalent; these keep their own names and are never aliased to a git com
 | Command | What it does |
 | --- | --- |
 | `pyn lock <path>... [--base <rev>]`, `pyn lock --renew [<path>...]` | Take the leased lock on exclusive files, or extend the leases you hold. On a git home it takes the Git LFS lock, see [Git LFS](lfs.md). |
-| `pyn unlock <path> [--force --reason <text>]` | Give a lock up without committing, or remove another user's (needs `force_unlock`). |
+| `pyn unlock <path> [--force]` | Give a lock up without committing, or remove another user's (needs `force_unlock`). A pyn server also needs `--reason <text>` with `--force`; a git repository refuses it. |
 | `pyn edit <path>...` | Make a read-only exclusive file writable for offline work, with no server and no lock; publishing still needs the lock. |
 | `pyn locks [--mine \| --all \| --watch]` | List live locks in the repository, yours everywhere, or those across an owner's repositories; `--watch` follows lock changes live (a pyn server only, see [CLI JSON output](../../cli-json.md#locks---watch)). |
 | `pyn policy preview` | Show which paths would change mode, which locks would be released and which branch versions would be stranded, if a policy file were committed. |

@@ -4196,6 +4196,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_holds_at_most_a_bounded_number_of_merge_commits);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_merge_can_delete_a_path_and_is_one_commit_with_two_parents);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_policy_file_a_pushed_merge_adopts_applies_on_the_default_branch);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_cannot_delete_the_policy_file_from_the_default_branch);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_path_that_is_not_there_cannot_be_deleted);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deletion_is_judged_against_the_branchs_revision);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_changeset_mixes_writes_and_deletions_atomically);

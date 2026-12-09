@@ -916,6 +916,16 @@ impl RepoService {
         Ok(())
     }
 
+    /// Refuses a merge that takes the policy file off the default branch.
+    fn check_policy_kept(target: &Branch, label: &str, removed: bool) -> Result<()> {
+        if target.default && removed {
+            return Err(PynError::InvalidRequest(format!(
+                "merging {label} removes {POLICY_PATH}; the policy file cannot be deleted"
+            )));
+        }
+        Ok(())
+    }
+
     /// Applies the policy at `commit` if it is newer than the one in force, converting paths as a policy commit does.
     async fn apply_arrived_policy(
         &self,
@@ -1032,6 +1042,7 @@ impl RepoService {
             if let Some(rev) = arriving
                 && current.as_ref().map(|c| c.id) != Some(rev.id)
             {
+                Self::check_policy_kept(target, label, rev.deleted)?;
                 self.check_arriving_policy(who, target, &rev.content)
                     .await?;
             }
@@ -1094,6 +1105,7 @@ impl RepoService {
                 Verdict::Keep | Verdict::Conflict(_) => {}
                 Verdict::Point(r) => {
                     if is_policy {
+                        Self::check_policy_kept(target, label, r.deleted)?;
                         policy_content = Some(r.content);
                     }
                     adopted.push((**r).clone());

@@ -49,6 +49,7 @@ impl Hide for api::Event {
                 d.holder = None;
                 d.acting_admin = None;
             }
+            api::EventData::LockExpiring(d) => d.holder = None,
             api::EventData::LockExpired(d) => d.holder = None,
             api::EventData::LockForced(d) => {
                 d.holder = None;
@@ -56,7 +57,26 @@ impl Hide for api::Event {
                 d.acting_admin = None;
                 d.reason = None;
             }
-            _ => {}
+            // Only lock events reach an outsider; each variant is listed so a new one has to be placed.
+            api::EventData::AccountCreated(_)
+            | api::EventData::AccountApproved(_)
+            | api::EventData::AccountDisabled(_)
+            | api::EventData::AccountEnabled(_)
+            | api::EventData::AccountDeletionScheduled(_)
+            | api::EventData::AccountDeletionRestored(_)
+            | api::EventData::AccountDeleted(_)
+            | api::EventData::AccountRenamed(_)
+            | api::EventData::OrganizationCreated(_)
+            | api::EventData::OrganizationDeleted(_)
+            | api::EventData::RepositoryCreated(_)
+            | api::EventData::RepositoryRenamed(_)
+            | api::EventData::RepositoryDeleted(_)
+            | api::EventData::RepositoryStorageCapChanged(_)
+            | api::EventData::OwnerLimitsChanged(_)
+            | api::EventData::OwnerFrozen(_)
+            | api::EventData::OwnerUnfrozen(_)
+            | api::EventData::OwnerLimitReached(_)
+            | api::EventData::Other { .. } => {}
         }
     }
 }

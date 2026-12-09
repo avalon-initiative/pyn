@@ -1232,8 +1232,28 @@ fn abort(backend: &dyn Backend, api: &Api, ws: &Workspace) -> Result<()> {
     let locks = api.list_locks()?;
     let me = backend.whoami()?;
     let mut files = ws.load_state()?;
-    ws.check_paths(state.paths.keys())?;
+    let (restored, added): (BTreeSet<&str>, BTreeSet<&str>) = state
+        .paths
+        .keys()
+        .map(String::as_str)
+        .partition(|p| wanted.contains_key(p));
+    ws.check_replacing(
+        state.paths.keys().map(String::as_str),
+        restored.iter().copied(),
+        &added,
+    )?;
     ws.check_collisions(wanted.keys().copied())?;
+    let untracked: Vec<&str> = restored
+        .into_iter()
+        .filter(|p| !files.contains_key(*p) && localfile::exists(&ws.abs(p)))
+        .collect();
+    if !untracked.is_empty() {
+        bail!(
+            "the following untracked files would be overwritten by the abort:\n\t{}\n\
+             move them away and run the command again; nothing was changed",
+            untracked.join("\n\t")
+        );
+    }
     for path in state.paths.keys() {
         match wanted.get(path.as_str()) {
             Some(entry) => {
