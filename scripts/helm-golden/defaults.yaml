@@ -474,7 +474,7 @@ spec:
         app.kubernetes.io/instance: defaults
         app.kubernetes.io/component: tls-init
     spec:
-      restartPolicy: OnFailure
+      restartPolicy: Never
       serviceAccountName: defaults-pyn-tls-init
       enableServiceLinks: false
       securityContext:
