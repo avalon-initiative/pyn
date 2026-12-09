@@ -248,8 +248,9 @@ fn unlock_gives_up_your_lock_and_force_removes_another_users() {
     let env = start();
     let home = env.dir("home");
     env.ok(&home, "bob", &["lock", "Content/m.umap"]);
-    let err = env.fails(&home, "alice", &["unlock", "--force", "Content/m.umap"]);
-    assert!(err.contains("--reason"), "{err}");
+    let out = env.run(&home, "alice", &["unlock", "--force", "Content/m.umap"]);
+    assert_eq!(out.status.code(), Some(129));
+    assert!(env.ok(&home, "bob", &["locks"]).contains("Content/m.umap"));
     let err = env.fails(
         &home,
         "alice",
