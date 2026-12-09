@@ -545,8 +545,25 @@ impl Workspace {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
         };
+        // as git with a `.gitignore`, a shared file that is a link or anything but a file holds no rules
+        let shared = self.ignore_path();
+        let shared = match std::fs::symlink_metadata(&shared) {
+            Ok(m) if m.is_file() => read(shared)?,
+            Ok(_) => {
+                static WARNED: std::sync::Once = std::sync::Once::new();
+                WARNED.call_once(|| {
+                    eprintln!(
+                        "warning: {} is not a regular file; its rules are not read",
+                        shared.display()
+                    );
+                });
+                Vec::new()
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", shared.display())),
+        };
         Ok(IgnoreRules::new(
-            &read(self.ignore_path())?,
+            &shared,
             &read(self.personal_ignore_path())?,
             self.case_insensitive()?,
         ))
@@ -876,6 +893,29 @@ mod tests {
         )
         .unwrap();
         assert_eq!(w.scan().unwrap(), [".pyn/ignore", "a.cpp"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shared_ignore_file_that_is_not_a_regular_file_holds_no_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = Workspace::create(dir.path()).unwrap();
+        std::fs::write(dir.path().join("debug.log"), "x").unwrap();
+        std::fs::write(dir.path().join("rules"), "*.log\n").unwrap();
+        let shared = dir.path().join(".pyn/ignore");
+        std::os::unix::fs::symlink("../rules", &shared).unwrap();
+        assert_eq!(w.scan().unwrap(), [".pyn/ignore", "debug.log", "rules"]);
+        std::fs::remove_file(&shared).unwrap();
+        std::fs::create_dir(&shared).unwrap();
+        assert_eq!(w.scan().unwrap(), ["debug.log", "rules"]);
+        std::fs::remove_dir(&shared).unwrap();
+        let personal = dir.path().join(".pyn/local_only/ignore");
+        std::os::unix::fs::symlink("../../rules", personal).unwrap();
+        assert!(w.is_ignored("rules").is_ok_and(|hidden| !hidden));
+        assert!(
+            w.is_ignored("debug.log").unwrap(),
+            "the personal file is followed"
+        );
     }
 
     #[test]
