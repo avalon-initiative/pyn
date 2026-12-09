@@ -33,6 +33,12 @@ fn unsupported(what: impl Into<String>) -> PynError {
     PynError::PushUnsupported(what.into())
 }
 
+fn removes_policy(commit: ObjectId) -> PynError {
+    unsupported(format!(
+        "commit {commit} removes {POLICY_PATH}; the policy file cannot be deleted"
+    ))
+}
+
 /// How many changes one commit's diff may still produce, checked as each is found.
 #[derive(Clone, Copy)]
 struct ChangeCap {
@@ -271,6 +277,9 @@ impl RepoService {
                             "commit {} brings in a policy change and is already in the repository",
                             record.id
                         )));
+                    }
+                    if rev.deleted {
+                        return Err(removes_policy(record.id));
                     }
                     let parsed = self.check_policy_edit(who, &rev.content).await?;
                     arrivals.push((record.id, rev.clone(), parsed.clone()));
@@ -634,10 +643,7 @@ impl RepoService {
             let mut mode: Mode = rules.mode_for(&c.path);
             if on_default && c.path.as_str() == POLICY_PATH {
                 if c.removed {
-                    return Err(unsupported(format!(
-                        "commit {} removes {POLICY_PATH}; the policy file cannot be deleted",
-                        record.id
-                    )));
+                    return Err(removes_policy(record.id));
                 }
                 who.require(Permission::EditPolicy)?;
                 let new = self.parse_policy(&c.id).await?;

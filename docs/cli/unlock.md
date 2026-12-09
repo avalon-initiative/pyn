@@ -1,12 +1,12 @@
 ---
 title: "pyn unlock"
-description: "Give up your locks without committing; with --force, remove someone else's (needs force_unlock and a reason). With --force --all, remove the locks the filters select across an owner's repositories, after confirming."
+description: "Give up your locks without committing; with --force, remove someone else's (needs force_unlock, and on a pyn server a reason). With --force --all, remove the locks the filters select across an owner's repositories, after confirming."
 audience: user
 ---
 
 # pyn unlock
 
-Give up your locks without committing; with --force, remove someone else's (needs force_unlock and a reason). With --force --all, remove the locks the filters select across an owner's repositories, after confirming.
+Give up your locks without committing; with --force, remove someone else's (needs force_unlock, and on a pyn server a reason). With --force --all, remove the locks the filters select across an owner's repositories, after confirming.
 
 Takes `--json`: see [CLI JSON output](../cli-json.md#success) for the document it prints.
 
@@ -25,7 +25,7 @@ pyn unlock [OPTIONS] [PATHS]...
 ## Options
 
 - `--force`: Remove another user's lock instead of giving up your own.
-- `--reason <REASON>`: Why the lock is removed; recorded in the audit log.
+- `--reason <REASON>`: Why the lock is removed; recorded in the audit log. A pyn server needs it with --force.
 - `--all`: Every repository of a user or organization where you hold force_unlock; --repo then takes a name.
 - `--owner <OWNER>`: The user or organization; by default the current repository's owner, or you.
 - `--holder <HOLDER>`: Only locks this account holds.

@@ -479,6 +479,27 @@ fn is_empty(api: &Api) -> bool {
         .is_some_and(|b| b.iter().all(|b| b.commit.is_none()))
 }
 
+/// Warns that a move stopped partway left a repository in which nothing needs a lock; `unsure` is the answer when
+/// the server cannot be asked.
+fn warn_if_unlocked(api: &Api, base: &str, repo: &str, unsure: bool) {
+    let policy = (|| -> Result<api::ActivePolicy> {
+        api.send(api.request(Method::GET, &api.repo_route("/policy")?))?
+            .json()
+    })();
+    let unlocked = policy.map_or(unsure, |p| {
+        p.source == api::PolicySource::Initial
+            && p.default_mode == api::PolicyMode::Shared
+            && p.rules.iter().all(|r| r.mode == api::PolicyMode::Shared)
+    });
+    if unlocked {
+        eprintln!(
+            "warning: no path in {repo} is locked yet, and anyone who can write to it can push without locks.\n\
+             Delete it (`pyn --server {base} repo delete {repo}`) and convert again, or clone it \
+             (`pyn clone {base}/{repo}`), commit a {POLICY_PATH} and push."
+        );
+    }
+}
+
 /// Deletes the repository this run created when nothing reached it, so a refused move leaves nothing behind.
 fn discard_if_empty(api: &Api, owner: &str, name: &str) {
     if is_empty(api) {
@@ -962,6 +983,8 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         root: root.clone(),
         dir: own,
     };
+    // what a repository this run created is judged by until a policy file reaches it
+    let unsure = existing.is_none() && !tracked_policy;
     let sent = (|| -> Result<(usize, Vec<api::StrandedVersion>)> {
         let uploaded = upload_blobs(&backend, &git, &rw, &ws.dir.join("local_only/cache"))?;
 
@@ -1024,13 +1047,18 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
             {
                 let _ = set_default(api, owner, name, previous);
             }
+            if !matches!(server_branches(api), Ok(None)) && !is_empty(api) {
+                warn_if_unlocked(api, &base, &repo, unsure);
+            }
             return Err(e);
         }
     };
 
+    let stopped = |_: &anyhow::Error| warn_if_unlocked(api, &base, &repo, unsure);
+
     // before the policy, while the import policy still has every path shared
     let ignore_committed = match &shared_ignore {
-        Some(bytes) => commit_ignore(api, &repo, bytes)?,
+        Some(bytes) => commit_ignore(api, &repo, bytes).inspect_err(stopped)?,
         None => false,
     };
 
@@ -1042,7 +1070,8 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     if let Some(bytes) = &policy {
         stranded.extend(
             crate::submit_policy(api, &format!("/v1/repos/{repo}"), bytes.clone())
-                .context("the history is on the server, but its policy was not accepted; the folder was not changed")?,
+                .context("the history is on the server, but its policy was not accepted; the folder was not changed")
+                .inspect_err(stopped)?,
         );
     }
 
@@ -1077,7 +1106,8 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         &ws,
         &files,
         blob_of,
-    )?;
+    )
+    .inspect_err(stopped)?;
 
     println!(
         "converted {} to {repo} on {base}: {} branches, {} commits, {uploaded} files uploaded, workspace on '{workspace_branch}'",

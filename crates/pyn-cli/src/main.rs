@@ -554,15 +554,16 @@ enum Locking {
         #[arg(long)]
         renew: bool,
     },
-    /// Give up your locks without committing; with --force, remove someone else's (needs force_unlock and a reason).
+    /// Give up your locks without committing; with --force, remove someone else's (needs force_unlock, and on a pyn
+    /// server a reason).
     /// With --force --all, remove the locks the filters select across an owner's repositories, after confirming.
     Unlock {
         #[arg(required_unless_present = "all", conflicts_with = "all")]
         paths: Vec<String>,
         /// Remove another user's lock instead of giving up your own.
-        #[arg(long, requires = "reason")]
+        #[arg(long)]
         force: bool,
-        /// Why the lock is removed; recorded in the audit log.
+        /// Why the lock is removed; recorded in the audit log. A pyn server needs it with --force.
         #[arg(long, requires = "force")]
         reason: Option<String>,
         /// Every repository of a user or organization where you hold force_unlock; --repo then takes a name.
@@ -3867,7 +3868,7 @@ fn run(cli: Cli) -> Result<()> {
                 Ok(())
             })?;
         }
-        Command::Locking(Locking::Unlock { .. }) => bail!("--force needs a --reason"),
+        Command::Locking(Locking::Unlock { .. }) => usage_error("`--force` needs a `--reason`"),
         Command::History(History::Activity {
             owner,
             repo,
