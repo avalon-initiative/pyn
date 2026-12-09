@@ -86,6 +86,12 @@ with `lock_held` ([write rules](enforcement.md#the-rules)). The
 read-only bit on disk is a convenience that stops an editor saving the file in the first place; deleting it does not skip the
 lock, it only means the rejection comes at commit time instead of save time. A rejected change leaves nothing behind.
 
+A lock does not wait for a change on another branch. Publishing releases the lock, so a change to the path can sit on
+a branch no one has merged while the path is free to lock again. The grant then carries a warning, `unmerged_changes`: each
+other branch whose current revision of the path is not in the locking branch's history of it, with its revision number, who made
+it and when. `pyn lock` prints one `warning:` line per branch and `--json` has the list under `lock`. The warning never
+refuses the lock; the two changes still need one side kept at merge time.
+
 The base is compared by revision, not by content. So the rollback cases go as follows:
 
 | Case | Lock from | Result |

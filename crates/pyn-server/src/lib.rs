@@ -1173,6 +1173,7 @@ fn lock_dto(l: pyn_core::Lock) -> api::Lock {
         identity: None,
         acquired_at: Some(l.acquired_at),
         expires_at: Some(l.expires_at),
+        unmerged_changes: Vec::new(),
     }
 }
 
@@ -1389,7 +1390,7 @@ async fn lock_summary(
 }
 
 #[utoipa::path(post, tag = "Locks", path = "/v1/repos/{owner}/{name}/checkout", params(RepoAddress), request_body = api::CheckoutRequest, responses(
-    (status = 200, body = api::Lock),
+    (status = 200, body = api::Lock, description = "The lock; `unmerged_changes` names other branches with a revision of the path the locking branch lacks"),
     (status = 409, body = api::ErrorBody, description = "lock_held, lock_limit_reached or stale_base"),
     (status = 400, body = api::ErrorBody, description = "not_exclusive (under the branch's effective policy), invalid_path, ambiguous_commit, or invalid_request for an empty or non-hex base_commit"),
     (status = 403, body = api::ErrorBody, description = "forbidden: a base_commit also needs contents read"),
@@ -1431,7 +1432,20 @@ async fn checkout(
                 .await?
         }
     };
-    Ok(Json(lock_dto(lock)))
+    let mut dto = lock_dto(lock);
+    // The lock is already held, so a failed lookup must not turn the grant into an error.
+    let unmerged = caller.repo.service.unmerged_changes(branch, &path).await;
+    dto.unmerged_changes = unmerged
+        .unwrap_or_default()
+        .into_iter()
+        .map(|c| api::UnmergedChange {
+            branch: c.branch,
+            revision: c.revision.0,
+            author: c.author.to_string(),
+            at: c.at,
+        })
+        .collect();
+    Ok(Json(dto))
 }
 
 #[utoipa::path(post, tag = "Locks", path = "/v1/repos/{owner}/{name}/release", params(RepoAddress), request_body = api::ReleaseRequest, responses(

@@ -10637,6 +10637,7 @@
         },
         "responses": {
           "200": {
+            "description": "The lock; `unmerged_changes` names other branches with a revision of the path the locking branch lacks",
             "content": {
               "application/json": {
                 "schema": {
@@ -22815,6 +22816,13 @@
           },
           "path": {
             "type": "string"
+          },
+          "unmerged_changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnmergedChange"
+            },
+            "description": "Only in the response to a lock request: other branches whose revision of the path the locking branch does not\ncontain. A warning; the lock is granted."
           }
         }
       },
@@ -29630,6 +29638,35 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "UnmergedChange": {
+        "type": "object",
+        "description": "A change to a locked path on another branch that has not been merged.",
+        "required": [
+          "branch",
+          "revision",
+          "author",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "author": {
+            "type": "string",
+            "description": "Who made the revision."
+          },
+          "branch": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The path's revision number on that branch.",
+            "minimum": 0
           }
         }
       },

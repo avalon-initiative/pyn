@@ -47,6 +47,21 @@ pub struct Lock {
     /// Member-only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<DateTime<Utc>>,
+    /// Only in the response to a lock request: other branches whose revision of the path the locking branch does not
+    /// contain. A warning; the lock is granted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unmerged_changes: Vec<UnmergedChange>,
+}
+
+/// A change to a locked path on another branch that has not been merged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct UnmergedChange {
+    pub branch: String,
+    /// The path's revision number on that branch.
+    pub revision: u64,
+    /// Who made the revision.
+    pub author: String,
+    pub at: DateTime<Utc>,
 }
 
 /// A live lock the caller holds, with the repository it is in.
