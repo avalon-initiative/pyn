@@ -115,15 +115,16 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
   a move that fails midway leaves a repository where every path is still shared. These need locks, which a move does not take,
   so they are refused:
   - an existing empty repository, which keeps the policy it was created with;
-  - a history that tracks `.pyn/pyn.toml`, which is judged by that file from the commit that adds it, and on a branch forked
-    before that commit by the server's initial policy, where either makes a changed path exclusive;
+  - a history that tracks `.pyn/pyn.toml` and changes a path that file makes exclusive, in or after the commit that adds it
+    (commits without the file are sent before it, so they need no lock);
   - a server too old to take an import policy, whose initial policy makes a path of the history exclusive.
 - **How:** everything the server would refuse is checked first, and a refusal lists the commits and changes nothing, on the server
   or in the folder: a submodule entry, a merge of more than two parents, an empty commit, a commit that changes more than
   10000 files, a tree over 100000 entries, a commit the server cannot store byte-for-byte (not in git's canonical form, or not
   UTF-8, or empty), more than one root commit, a shallow clone, and an operation in progress (merge, rebase, cherry-pick, revert, bisect).
   Then every file is uploaded, and each branch is pushed in batches inside the push limits. A commit merged into a branch whose
-  branch is gone is pushed through a temporary branch, deleted at the end. Where such a branch, or any other, forked after a
+  branch is gone is pushed through a temporary branch, deleted at the end. Where the default branch's history adds
+  `.pyn/pyn.toml`, every commit that does not hold the adding one is pushed first. Where a branch forked after a
   default branch commit that touches `.pyn/pyn.toml`, the default branch is pushed up to that commit first.
 - **The policy file in history:** the server takes `.pyn/pyn.toml` added once, by the default branch's own commits. The move
   takes no locks, so these are also refused before anything is sent, naming the branches and commits: another branch that
@@ -135,7 +136,9 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
 - **The folder:** only after every branch is on the server does the command write `.pyn/local_only/config.toml` (server and
   repository), the revision each file is at, the branch the workspace is on, and `repo_tool = "pyn"`, last, which is what turns
   the folder into a pyn home. If the folder cannot be set up it stays a git home. If the server refuses midway, the repository
-  stays on the server partly filled; delete it or convert into another name. If nothing reached a repository this run created
+  stays on the server partly filled; delete it or convert into another name. When such a stop leaves a repository in which
+  no path needs a lock yet, the command says so; delete the repository and convert again, or clone it, commit a
+  `.pyn/pyn.toml` and push. If nothing reached a repository this run created
   (a refusal while uploading or pushing the first branch), it is deleted again.
 - **`.git` is kept**, untouched, and ignored by pyn (a line in `.pyn/local_only/ignore`). Remove or move it when it is no longer
   needed (keep a copy if it holds signed commits); `pyn convert --home git` refuses while one exists.
