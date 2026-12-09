@@ -541,45 +541,83 @@ spec:
         runAsGroup: 10001
         seccompProfile:
           type: RuntimeDefault
-      containers:
-        - name: tls-init
+      initContainers:
+        - name: fetch
           image: "alpine/k8s:1.35.11@sha256:be3e72d367419349b77ac6bae2cbb3106f475db746a4b2abad80684d429bd9c2"
-          securityContext:
+          securityContext: 
             allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
             capabilities:
-              drop: [ALL]
-          env:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          env: 
             - name: HOME
               value: /tmp
             - name: NAMESPACE
-              value: "pyn"
+              value: pyn
             - name: SECRET
-              value: "hpa-pyn-internal-tls"
+              value: hpa-pyn-internal-tls
             - name: NAMES
-              value: "localhost,hpa-pyn-server,hpa-pyn-server.pyn,hpa-pyn-server.pyn.svc,hpa-pyn-server.pyn.svc.cluster.local,hpa-pyn-web,hpa-pyn-web.pyn,hpa-pyn-web.pyn.svc,hpa-pyn-web.pyn.svc.cluster.local"
+              value: localhost,hpa-pyn-server,hpa-pyn-server.pyn,hpa-pyn-server.pyn.svc,hpa-pyn-server.pyn.svc.cluster.local,hpa-pyn-web,hpa-pyn-web.pyn,hpa-pyn-web.pyn.svc,hpa-pyn-web.pyn.svc.cluster.local
             - name: ALT_NAMES
-              value: "DNS:localhost,DNS:hpa-pyn-server,DNS:hpa-pyn-server.pyn,DNS:hpa-pyn-server.pyn.svc,DNS:hpa-pyn-server.pyn.svc.cluster.local,DNS:hpa-pyn-web,DNS:hpa-pyn-web.pyn,DNS:hpa-pyn-web.pyn.svc,DNS:hpa-pyn-web.pyn.svc.cluster.local"
+              value: DNS:localhost,DNS:hpa-pyn-server,DNS:hpa-pyn-server.pyn,DNS:hpa-pyn-server.pyn.svc,DNS:hpa-pyn-server.pyn.svc.cluster.local,DNS:hpa-pyn-web,DNS:hpa-pyn-web.pyn,DNS:hpa-pyn-web.pyn.svc,DNS:hpa-pyn-web.pyn.svc.cluster.local
             - name: RENEW_SECS
               value: "2592000"
             - name: PART_OF
-              value: "pyn"
+              value: pyn
+          command:
+            - sh
+            - -ec
+            - |
+              cd /work
+              kubectl -n "$NAMESPACE" get secret "$SECRET" -o jsonpath='{.metadata.annotations.pyn\.io/names}' >have 2>/dev/null || true
+              for key in ca.crt ca.key tls.crt; do
+                kubectl -n "$NAMESPACE" get secret "$SECRET" -o jsonpath="{.data.$(echo "$key" | sed 's/\./\\./')}" 2>/dev/null | base64 -d >"$key" || true
+              done
+          resources: 
+            limits:
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 32Mi
+          volumeMounts: 
+            - mountPath: /tmp
+              name: tmp
+            - mountPath: /work
+              name: work
+        - name: issue
+          image: "alpine/openssl:3.5.10@sha256:397a274428e17bcddd5c4b3a9d8d7ae8c37fe478ccba90456c4e2354153f86b0"
+          securityContext: 
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          env: 
+            - name: HOME
+              value: /tmp
+            - name: NAMESPACE
+              value: pyn
+            - name: SECRET
+              value: hpa-pyn-internal-tls
+            - name: NAMES
+              value: localhost,hpa-pyn-server,hpa-pyn-server.pyn,hpa-pyn-server.pyn.svc,hpa-pyn-server.pyn.svc.cluster.local,hpa-pyn-web,hpa-pyn-web.pyn,hpa-pyn-web.pyn.svc,hpa-pyn-web.pyn.svc.cluster.local
+            - name: ALT_NAMES
+              value: DNS:localhost,DNS:hpa-pyn-server,DNS:hpa-pyn-server.pyn,DNS:hpa-pyn-server.pyn.svc,DNS:hpa-pyn-server.pyn.svc.cluster.local,DNS:hpa-pyn-web,DNS:hpa-pyn-web.pyn,DNS:hpa-pyn-web.pyn.svc,DNS:hpa-pyn-web.pyn.svc.cluster.local
+            - name: RENEW_SECS
+              value: "2592000"
+            - name: PART_OF
+              value: pyn
           command:
             - sh
             - -ec
             - |
               umask 077
-              cd /tmp
-              if kubectl -n "$NAMESPACE" get secret "$SECRET" -o jsonpath='{.metadata.annotations.pyn\.io/names}' >have 2>/dev/null \
-                && [ "$(cat have)" = "$NAMES" ]; then
-                kubectl -n "$NAMESPACE" get secret "$SECRET" -o jsonpath='{.data.tls\.crt}' | base64 -d >cur.crt
-                if openssl x509 -in cur.crt -noout -checkend "$RENEW_SECS"; then
-                  echo "the certificate in $SECRET is current: kept"
-                  exit 0
-                fi
+              cd /work
+              if [ "$(cat have)" = "$NAMES" ] && [ -s tls.crt ] && openssl x509 -in tls.crt -noout -checkend "$RENEW_SECS"; then
+                echo "the certificate in $SECRET is current: kept"
+                exit 0
               fi
-              kubectl -n "$NAMESPACE" get secret "$SECRET" -o jsonpath='{.data.ca\.crt}' 2>/dev/null | base64 -d >ca.crt || true
-              kubectl -n "$NAMESPACE" get secret "$SECRET" -o jsonpath='{.data.ca\.key}' 2>/dev/null | base64 -d >ca.key || true
               if [ ! -s ca.crt ] || [ ! -s ca.key ]; then
                 openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj '/CN=pyn internal CA' -keyout ca.key -out ca.csr
                 printf '%s\n' basicConstraints=critical,CA:TRUE keyUsage=critical,keyCertSign subjectKeyIdentifier=hash >ca.ext
@@ -588,6 +626,49 @@ spec:
               openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=pyn-internal -keyout tls.key -out tls.csr
               printf '%s\n' basicConstraints=critical,CA:FALSE keyUsage=critical,digitalSignature extendedKeyUsage=serverAuth "subjectAltName=$ALT_NAMES" >tls.ext
               openssl x509 -req -in tls.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 3650 -extfile tls.ext -out tls.crt
+              touch changed
+          resources: 
+            limits:
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 32Mi
+          volumeMounts: 
+            - mountPath: /tmp
+              name: tmp
+            - mountPath: /work
+              name: work
+      containers:
+        - name: write
+          image: "alpine/k8s:1.35.11@sha256:be3e72d367419349b77ac6bae2cbb3106f475db746a4b2abad80684d429bd9c2"
+          securityContext: 
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          env: 
+            - name: HOME
+              value: /tmp
+            - name: NAMESPACE
+              value: pyn
+            - name: SECRET
+              value: hpa-pyn-internal-tls
+            - name: NAMES
+              value: localhost,hpa-pyn-server,hpa-pyn-server.pyn,hpa-pyn-server.pyn.svc,hpa-pyn-server.pyn.svc.cluster.local,hpa-pyn-web,hpa-pyn-web.pyn,hpa-pyn-web.pyn.svc,hpa-pyn-web.pyn.svc.cluster.local
+            - name: ALT_NAMES
+              value: DNS:localhost,DNS:hpa-pyn-server,DNS:hpa-pyn-server.pyn,DNS:hpa-pyn-server.pyn.svc,DNS:hpa-pyn-server.pyn.svc.cluster.local,DNS:hpa-pyn-web,DNS:hpa-pyn-web.pyn,DNS:hpa-pyn-web.pyn.svc,DNS:hpa-pyn-web.pyn.svc.cluster.local
+            - name: RENEW_SECS
+              value: "2592000"
+            - name: PART_OF
+              value: pyn
+          command:
+            - sh
+            - -ec
+            - |
+              umask 077
+              cd /work
+              [ -e changed ] || exit 0
               {
                 echo 'apiVersion: v1'
                 echo 'kind: Secret'
@@ -613,10 +694,14 @@ spec:
             requests:
               cpu: 10m
               memory: 32Mi
-          volumeMounts:
-            - name: tmp
-              mountPath: /tmp
+          volumeMounts: 
+            - mountPath: /tmp
+              name: tmp
+            - mountPath: /work
+              name: work
       volumes:
         - name: tmp
+          emptyDir: {}
+        - name: work
           emptyDir: {}
 
