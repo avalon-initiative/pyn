@@ -24,6 +24,15 @@ use crate::paging::Pager;
 use crate::workspace::Workspace;
 
 const TEMP: &str = ".git.pyn-convert";
+/// What this conversion reads, writes or removes under `.pyn`, and whether it is a folder.
+const OWN_PATHS: [(&str, bool); 6] = [
+    ("", true),
+    ("local_only", true),
+    ("local_only/config.toml", false),
+    ("local_only/repo.toml", false),
+    ("local_only/state", true),
+    ("local_only/store", true),
+];
 const MAX_PAGES: usize = 100_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -376,6 +385,7 @@ pub fn to_git(backend: &dyn Backend, ws: &Workspace, args: &ConvertArgs) -> Resu
             "a merge is in progress; conclude it with `pyn commit` or give it up with `pyn merge --abort` first",
         );
     }
+    super::to_pyn::refuse_unexpected(&ws.dir, &OWN_PATHS)?;
     confirm(ws, args.yes);
     let ignores = restore_ignore::plan(&ws.root, &ws.dir)?;
 
