@@ -147,13 +147,19 @@ create_bucket
 # sqlx reads the CA as inline PEM, so no volume is needed.
 common=(-f "$kind_dir/values.yaml" --set-file server.env.PGSSLROOTCERT="$work/ca.crt")
 
-# A release pull request names an image that is only published after its tag: install the newest released one.
-app=$(sed -n 's/^appVersion: *//p' "$chart/Chart.yaml")
-if [ -z "$(git -C "$root" tag --list "$app" "$app-*")" ]; then
-  released=$(git -C "$root" tag --list 'v*' --sort=-v:refname | sed -n '1{s/-.*//;p}')
-  [ -n "$released" ] || { echo "no release tag to take a server image from" >&2; exit 1; }
-  echo "== $app is not released yet: using the $released server image"
-  common+=(--set "server.image.tag=$released")
+# PYN_KIND_SERVER_IMAGE (repository:tag, already loaded into the cluster) is the server built from this tree. Otherwise
+# a release pull request names an image that is only published after its tag: install the newest released one.
+if [ -n "${PYN_KIND_SERVER_IMAGE:-}" ]; then
+  echo "== using the server image $PYN_KIND_SERVER_IMAGE"
+  common+=(--set "server.image.repository=${PYN_KIND_SERVER_IMAGE%:*}" --set "server.image.tag=${PYN_KIND_SERVER_IMAGE##*:}" --set server.image.pullPolicy=Never)
+else
+  app=$(sed -n 's/^appVersion: *//p' "$chart/Chart.yaml")
+  if [ -z "$(git -C "$root" tag --list "$app" "$app-*")" ]; then
+    released=$(git -C "$root" tag --list 'v*' --sort=-v:refname | sed -n '1{s/-.*//;p}')
+    [ -n "$released" ] || { echo "no release tag to take a server image from" >&2; exit 1; }
+    echo "== $app is not released yet: using the $released server image"
+    common+=(--set "server.image.tag=$released")
+  fi
 fi
 # Likewise for a release made together with pyn-web.
 web=$(sed -n '/^web:/,/^[^ #]/ s/^    tag: *//p' "$chart/values.yaml")
