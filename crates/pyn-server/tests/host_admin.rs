@@ -197,6 +197,7 @@ async fn rotate_secret_key_reencrypts_every_secret_on_postgres() {
     let sub = store
         .create_subscription(
             pyn_core::NewSubscription {
+                scope: pyn_core::WebhookScope::Server,
                 name: "hook".into(),
                 url: "https://example.test/h".into(),
                 event_types: Vec::new(),
@@ -302,6 +303,7 @@ async fn start_up_encrypts_unencrypted_secrets_once_the_key_is_set() {
     let sub = store
         .create_subscription(
             pyn_core::NewSubscription {
+                scope: pyn_core::WebhookScope::Server,
                 name: "hook".into(),
                 url: "https://example.test/h".into(),
                 event_types: Vec::new(),

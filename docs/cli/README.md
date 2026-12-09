@@ -334,7 +334,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`admin limits list`](admin.md#pyn-admin-limits-list) | `pyn admin limits list` | List the owners that have limits of their own, and the server default when one is set. |
 | [`admin limits show`](admin.md#pyn-admin-limits-show) | `pyn admin limits show <OWNER>` | Show one owner's limits and where each comes from. |
 | [`admin limits set`](admin.md#pyn-admin-limits-set) | `pyn admin limits set [--repos <REPOS>] [--members <MEMBERS>] [--owned-orgs <OWNED_ORGS>] [OPTIONS] <OWNER>` | Change an owner's own limits; fields you leave out stay as they are. |
-| [`admin webhook`](admin.md#pyn-admin-webhook) | `pyn admin webhook <COMMAND>` | Webhook subscriptions for lifecycle events, and their signing secrets. |
+| [`admin webhook`](admin.md#pyn-admin-webhook) | `pyn admin webhook <COMMAND>` | Server webhook subscriptions for account, organization and repository lifecycle events, and their signing secrets. |
 | [`admin webhook create`](admin.md#pyn-admin-webhook-create) | `pyn admin webhook create --url <URL> [--event <EVENTS>...] [--disabled] <NAME>` | Create a subscription. Its signing secret is printed once on stdout. |
 | [`admin webhook list`](admin.md#pyn-admin-webhook-list) | `pyn admin webhook list` | List subscriptions. |
 | [`admin webhook show`](admin.md#pyn-admin-webhook-show) | `pyn admin webhook show <ID>` | Show one subscription and its active secrets (never their values). |
@@ -358,6 +358,17 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`unwatch`](unwatch.md) | `pyn unwatch <NAME>` | Stop watching a repository. |
 | [`watching`](watching.md) | `pyn watching` | List the repositories you watch, with your level in each. |
 | [`usage`](usage.md) | `pyn usage [OWNER]` | Show what you or an organization you own use on the server, and any limits that apply. |
+| [`webhook`](webhook.md) | `pyn webhook <COMMAND>` | Manage the repository's webhooks: where its lock events are sent, with signing secrets and a delivery log. |
+| [`webhook create`](webhook.md#pyn-webhook-create) | `pyn webhook create --url <URL> [--event <EVENTS>...] [--disabled] <NAME>` | Create a subscription. Its signing secret is printed once on stdout. |
+| [`webhook list`](webhook.md#pyn-webhook-list) | `pyn webhook list` | List subscriptions. |
+| [`webhook show`](webhook.md#pyn-webhook-show) | `pyn webhook show <ID>` | Show one subscription and its active secrets (never their values). |
+| [`webhook update`](webhook.md#pyn-webhook-update) | `pyn webhook update [--name <NAME>] [--url <URL>] [--event <EVENTS>... \| --all-events] [OPTIONS] <ID>` | Change a subscription; fields you leave out stay as they are. |
+| [`webhook delete`](webhook.md#pyn-webhook-delete) | `pyn webhook delete <ID>` | Delete a subscription with its secrets and deliveries. |
+| [`webhook rotate`](webhook.md#pyn-webhook-rotate) | `pyn webhook rotate <ID>` | Add a second active secret, printed once on stdout. The old one keeps signing until you retire it. |
+| [`webhook retire`](webhook.md#pyn-webhook-retire) | `pyn webhook retire <ID> <SECRET_ID>` | Stop signing with one active secret, once receivers use the new one. |
+| [`webhook deliveries`](webhook.md#pyn-webhook-deliveries) | `pyn webhook deliveries [--status <STATUS>] [--limit <LIMIT>] [--before <BEFORE>] <ID>` | List a subscription's deliveries, newest event first. |
+| [`webhook redeliver`](webhook.md#pyn-webhook-redeliver) | `pyn webhook redeliver <ID> <DELIVERY_ID>` | Queue a delivery again now. It keeps its delivery id, so receivers can dedupe. |
+| [`webhook ping`](webhook.md#pyn-webhook-ping) | `pyn webhook ping <ID>` | Send a test `ping` to a webhook, whatever event types it lists. |
 | [`member`](member.md) | `pyn member <COMMAND>` | List or change who has which role. |
 | [`member list`](member.md#pyn-member-list) | `pyn member list` |  |
 | [`member set`](member.md#pyn-member-set) | `pyn member set <USER> <ROLE>` | Give an existing account a role; register new people with `pyn user add` or an invitation. |

@@ -72,6 +72,7 @@ mod repo_about;
 mod repo_icon;
 mod repo_restriction;
 mod repo_storage_cap;
+mod repo_webhooks;
 mod revoke_all;
 mod role_scope;
 mod s3_store;

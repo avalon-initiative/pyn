@@ -90,6 +90,16 @@ async fn disabling_an_account_disables_the_webhooks_it_created() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PYN_DATABASE_URL"]
+async fn repository_events_reach_only_their_repository_webhooks() {
+    let store = pg().await;
+    let (meta, access, hooks): (Store, Access, Webhooks) =
+        (store.clone(), store.clone(), store.clone());
+    pyn_core::contract::repository_events_reach_only_their_repository_webhooks(meta, access, hooks)
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
 async fn lock_changes_queue_their_events() {
     let store = pg().await;
     let (meta, access, hooks): (Store, Access, Webhooks) =
@@ -123,6 +133,7 @@ async fn a_failed_event_append_rolls_the_change_back() {
     let sub = s
         .create_subscription(
             NewSubscription {
+                scope: pyn_core::WebhookScope::Server,
                 name: "all".into(),
                 url: "https://example.test/hook".into(),
                 event_types: vec![],

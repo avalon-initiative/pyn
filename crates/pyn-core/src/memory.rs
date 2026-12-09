@@ -70,8 +70,8 @@ use crate::types::{
 use crate::watch::{Notification, WatchLevel};
 use crate::webhook::{
     Delivery, DeliveryQuery, DeliveryStatus, DueDelivery, EventDraft, Jitter, MAX_ACTIVE_SECRETS,
-    NewSecret, NewSubscription, OutboxEvent, Subscription, SubscriptionUpdate, WebhookSecret,
-    WebhookStore, retry_delay,
+    NewSecret, NewSubscription, OutboxEvent, Subscription, SubscriptionUpdate, WebhookScope,
+    WebhookSecret, WebhookStore, is_repository_event, retry_delay,
 };
 use pyn_object::fold_key;
 
@@ -934,6 +934,12 @@ impl Outbox {
     fn disable_hooks_of(&self, user: &UserId, at: DateTime<Utc>) {
         if let Some(hooks) = &self.0 {
             hooks.disable_created_by(user, at);
+        }
+    }
+
+    fn delete_hooks_of_repo(&self, repo: &RepoId) {
+        if let Some(hooks) = &self.0 {
+            hooks.delete_of_repo(repo);
         }
     }
 
@@ -2863,6 +2869,7 @@ impl MetadataStore for MemoryMetadataStore {
             return Ok(false);
         }
         self.outbox.queue(events)?;
+        self.outbox.delete_hooks_of_repo(id);
         st.locks.retain(|(r, _), _| r != id);
         st.expiry_warned.retain(|(r, _), _| r != id);
         st.revisions.retain(|(r, _), _| r != id);
@@ -6048,6 +6055,7 @@ impl WebhookState {
         event_type: &str,
         payload: &str,
         now: DateTime<Utc>,
+        repo_id: Option<&str>,
     ) -> Result<OutboxEvent> {
         let event = OutboxEvent {
             id: self.next_event + 1,
@@ -6055,33 +6063,45 @@ impl WebhookState {
             payload: payload.to_string(),
             created_at: now,
         };
+        let repository_event = is_repository_event(event_type);
         let targets: Vec<i64> = self
             .subscriptions
             .values()
-            .filter(|sub| sub.wants(event_type))
+            .filter(|sub| {
+                sub.wants(event_type)
+                    && match &sub.scope {
+                        WebhookScope::Server => !repository_event,
+                        WebhookScope::Repository(id) => {
+                            repository_event && repo_id == Some(id.as_str())
+                        }
+                    }
+            })
             .map(|sub| sub.id)
             .collect();
-        let mut deliveries = Vec::new();
         for subscription_id in targets {
-            deliveries.push(Delivery {
-                id: crate::webhook::event_id()?,
-                subscription_id,
-                event_id: event.id,
-                attempt_count: 0,
-                next_attempt_at: now,
-                claimed_until: None,
-                status: DeliveryStatus::Pending,
-                last_status_code: None,
-                last_error: None,
-                created_at: now,
-                delivered_at: None,
-                failed_at: None,
-            });
+            let delivery = Self::delivery(subscription_id, event.id, now)?;
+            self.deliveries.push(delivery);
         }
         self.next_event = event.id;
-        self.deliveries.extend(deliveries);
         self.events.insert(event.id, event.clone());
         Ok(event)
+    }
+
+    fn delivery(subscription_id: i64, event_id: i64, now: DateTime<Utc>) -> Result<Delivery> {
+        Ok(Delivery {
+            id: crate::webhook::event_id()?,
+            subscription_id,
+            event_id,
+            attempt_count: 0,
+            next_attempt_at: now,
+            claimed_until: None,
+            status: DeliveryStatus::Pending,
+            last_status_code: None,
+            last_error: None,
+            created_at: now,
+            delivered_at: None,
+            failed_at: None,
+        })
     }
 }
 
@@ -6106,10 +6126,23 @@ impl MemoryWebhookStore {
     fn disable_created_by(&self, user: &UserId, at: DateTime<Utc>) {
         let mut st = self.state.locked();
         for s in st.subscriptions.values_mut() {
-            if &s.created_by == user && s.enabled {
+            if &s.created_by == user && s.enabled && s.scope == WebhookScope::Server {
                 (s.enabled, s.updated_at) = (false, at);
             }
         }
+    }
+
+    fn delete_of_repo(&self, repo: &RepoId) {
+        let mut st = self.state.locked();
+        let gone: Vec<i64> = st
+            .subscriptions
+            .values()
+            .filter(|s| s.scope.repo_id() == Some(repo))
+            .map(|s| s.id)
+            .collect();
+        st.subscriptions.retain(|id, _| !gone.contains(id));
+        st.secrets.retain(|x| !gone.contains(&x.subscription_id));
+        st.deliveries.retain(|d| !gone.contains(&d.subscription_id));
     }
 
     fn rename_creator(&self, old: &UserId, new: &UserId) {
@@ -6123,7 +6156,7 @@ impl MemoryWebhookStore {
     fn queue(&self, events: &[EventDraft]) -> Result<()> {
         let mut st = self.state.locked();
         for e in events {
-            let event = st.append_event(&e.event_type, &e.payload, e.at)?;
+            let event = st.append_event(&e.event_type, &e.payload, e.at, e.repo_id.as_deref())?;
             if let Some(repo) = &e.repo_id {
                 st.event_repos.insert(event.id, repo.clone());
                 if let Some(watches) = &self.watches {
@@ -6148,6 +6181,7 @@ impl WebhookStore for MemoryWebhookStore {
         s.next_subscription += 1;
         let sub = Subscription {
             id: s.next_subscription,
+            scope: new.scope,
             name: new.name,
             url: new.url,
             event_types: new.event_types,
@@ -6164,14 +6198,31 @@ impl WebhookStore for MemoryWebhookStore {
         Ok(self.state.locked().subscriptions.get(&id).cloned())
     }
 
-    async fn list_subscriptions(&self) -> Result<Vec<Subscription>> {
+    async fn list_subscriptions(&self, scope: &WebhookScope) -> Result<Vec<Subscription>> {
         Ok(self
             .state
             .locked()
             .subscriptions
             .values()
+            .filter(|s| &s.scope == scope)
             .cloned()
             .collect())
+    }
+
+    async fn count_subscriptions(&self, scope: &WebhookScope) -> Result<u64> {
+        let s = self.state.locked();
+        Ok(s.subscriptions
+            .values()
+            .filter(|s| &s.scope == scope)
+            .count() as u64)
+    }
+
+    async fn count_subscriptions_in(&self, repos: &[RepoId]) -> Result<u64> {
+        let s = self.state.locked();
+        Ok(s.subscriptions
+            .values()
+            .filter(|sub| matches!(&sub.scope, WebhookScope::Repository(id) if repos.contains(id)))
+            .count() as u64)
     }
 
     async fn update_subscription(
@@ -6298,7 +6349,31 @@ impl WebhookStore for MemoryWebhookStore {
         now: DateTime<Utc>,
     ) -> Result<OutboxEvent> {
         let mut s = self.state.locked();
-        s.append_event(event_type, payload, now)
+        s.append_event(event_type, payload, now, None)
+    }
+
+    async fn append_direct_event(
+        &self,
+        subscription_id: i64,
+        event_type: &str,
+        payload: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<(OutboxEvent, Delivery)>> {
+        let mut s = self.state.locked();
+        if !s.subscriptions.contains_key(&subscription_id) {
+            return Ok(None);
+        }
+        let event = OutboxEvent {
+            id: s.next_event + 1,
+            event_type: event_type.to_string(),
+            payload: payload.to_string(),
+            created_at: now,
+        };
+        let delivery = WebhookState::delivery(subscription_id, event.id, now)?;
+        s.next_event = event.id;
+        s.events.insert(event.id, event.clone());
+        s.deliveries.push(delivery.clone());
+        Ok(Some((event, delivery)))
     }
 
     async fn lock_events_after(
@@ -6344,7 +6419,7 @@ impl WebhookStore for MemoryWebhookStore {
         {
             return Ok(None);
         }
-        let event = s.append_event("owner.limit_reached", payload, now)?;
+        let event = s.append_event("owner.limit_reached", payload, now, None)?;
         s.limit_events.insert(key, now);
         Ok(Some(event))
     }

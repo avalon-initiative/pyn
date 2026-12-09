@@ -12,8 +12,8 @@ use pyn_proto::{
     Event, EventData, LimitKind as WireLimitKind, Limits, LockAcquiredData, LockExpiredData,
     LockExpiringData, LockForcedData, LockReleasedData, OrganizationCreatedData,
     OrganizationDeletedData, OwnerFrozenData, OwnerKind, OwnerLimitReachedData,
-    OwnerLimitsChangedData, OwnerUnfrozenData, RepositoryCreatedData, RepositoryDeletedData,
-    RepositoryRenamedData, RepositoryStorageCapChangedData,
+    OwnerLimitsChangedData, OwnerUnfrozenData, PingData, RepositoryCreatedData,
+    RepositoryDeletedData, RepositoryRenamedData, RepositoryStorageCapChangedData,
 };
 
 /// Builds webhook envelopes for the domain's limit refusals.
@@ -398,6 +398,21 @@ impl LimitEvents for WebhookLimitEvents {
                 actor: Some(name(actor)),
                 reason,
                 acting_admin: acting_admin.map(name),
+            }),
+            DomainEvent::WebhookPing {
+                owner,
+                owner_id,
+                repo,
+                repo_id,
+                webhook_id,
+                actor,
+            } => EventData::Ping(PingData {
+                owner: name(owner),
+                owner_id: owner_id.to_string(),
+                repo,
+                repo_id: repo_id.to_string(),
+                webhook_id,
+                actor: name(actor),
             }),
         };
         Ok(EventDraft {

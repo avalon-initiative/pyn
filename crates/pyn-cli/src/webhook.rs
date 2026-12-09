@@ -1,4 +1,5 @@
-//! Webhook subscription administration. Signing secrets are shown once, on create and rotate.
+//! Webhook subscription administration: `pyn admin webhook` for the server's, `pyn webhook` for a repository's.
+//! Signing secrets are shown once, on create and rotate.
 
 use crate::transport::Method;
 use anyhow::{Result, bail};
@@ -68,7 +69,40 @@ pub enum WebhookCommand {
     Redeliver { id: i64, delivery_id: String },
 }
 
-pub fn run(api: &Api, cmd: WebhookCommand) -> Result<()> {
+/// The repository's webhook commands: the shared ones and a test ping.
+#[derive(Subcommand)]
+pub enum RepoWebhookCommand {
+    #[command(flatten)]
+    Common(WebhookCommand),
+    /// Send a test `ping` to a webhook, whatever event types it lists.
+    Ping { id: i64 },
+}
+
+/// Whose webhooks a command works on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Server,
+    Repository,
+}
+
+impl Scope {
+    fn base(self, api: &Api) -> Result<String> {
+        match self {
+            Self::Server => Ok("/v1/admin/webhooks".to_string()),
+            Self::Repository => api.repo_route("/webhooks"),
+        }
+    }
+
+    fn command(self) -> &'static str {
+        match self {
+            Self::Server => "pyn admin webhook",
+            Self::Repository => "pyn webhook",
+        }
+    }
+}
+
+pub fn run(api: &Api, cmd: WebhookCommand, scope: Scope) -> Result<()> {
+    let base = scope.base(api)?;
     match cmd {
         WebhookCommand::Create {
             name,
@@ -83,7 +117,7 @@ pub fn run(api: &Api, cmd: WebhookCommand) -> Result<()> {
                 enabled: !disabled,
             };
             let made: api::CreatedWebhook = api
-                .send_sensitive(api.request(Method::POST, "/v1/admin/webhooks").json(&body))?
+                .send_sensitive(api.request(Method::POST, &base).json(&body))?
                 .json()?;
             println!("{}", made.secret);
             eprintln!(
@@ -92,7 +126,7 @@ pub fn run(api: &Api, cmd: WebhookCommand) -> Result<()> {
             );
         }
         WebhookCommand::List => {
-            let all: Vec<api::Webhook> = api.send(api.get("/v1/admin/webhooks"))?.json()?;
+            let all: Vec<api::Webhook> = api.send(api.get(&base))?.json()?;
             let rows: Vec<Vec<String>> = all
                 .into_iter()
                 .map(|w| {
@@ -113,9 +147,7 @@ pub fn run(api: &Api, cmd: WebhookCommand) -> Result<()> {
             );
         }
         WebhookCommand::Show { id } => {
-            let w: api::Webhook = api
-                .send(api.get(&format!("/v1/admin/webhooks/{id}")))?
-                .json()?;
+            let w: api::Webhook = api.send(api.get(&format!("{base}/{id}")))?.json()?;
             println!("id:      {}", w.id);
             println!("name:    {}", w.name);
             println!("url:     {}", w.url);
@@ -153,37 +185,35 @@ pub fn run(api: &Api, cmd: WebhookCommand) -> Result<()> {
             };
             let w: api::Webhook = api
                 .send_sensitive(
-                    api.request(Method::PATCH, &format!("/v1/admin/webhooks/{id}"))
+                    api.request(Method::PATCH, &format!("{base}/{id}"))
                         .json(&body),
                 )?
                 .json()?;
             println!("updated webhook {}", w.id);
         }
         WebhookCommand::Delete { id } => {
-            api.send(api.request(Method::DELETE, &format!("/v1/admin/webhooks/{id}")))?;
+            api.send(api.request(Method::DELETE, &format!("{base}/{id}")))?;
             println!("deleted webhook {id}");
         }
         WebhookCommand::Rotate { id } => {
             let made: api::RotatedWebhookSecret = api
-                .send_sensitive(
-                    api.request(Method::POST, &format!("/v1/admin/webhooks/{id}/secrets")),
-                )?
+                .send_sensitive(api.request(Method::POST, &format!("{base}/{id}/secrets")))?
                 .json()?;
             println!("{}", made.secret);
             eprintln!(
                 "secret {} added to webhook {id}; this is the only time it is shown. Deliveries carry a signature for \
-                 each active secret: once receivers use the new one, run `pyn admin webhook retire {id} <old secret id>`",
-                made.secret_id
+                 each active secret: once receivers use the new one, run `{} retire {id} <old secret id>`",
+                made.secret_id,
+                scope.command()
             );
         }
         WebhookCommand::Retire { id, secret_id } => {
             if secret_id <= 0 {
                 bail!("secret id must be positive");
             }
-            api.send_sensitive(api.request(
-                Method::DELETE,
-                &format!("/v1/admin/webhooks/{id}/secrets/{secret_id}"),
-            ))?;
+            api.send_sensitive(
+                api.request(Method::DELETE, &format!("{base}/{id}/secrets/{secret_id}")),
+            )?;
             println!("retired secret {secret_id} of webhook {id}");
         }
         WebhookCommand::Deliveries {
@@ -192,7 +222,7 @@ pub fn run(api: &Api, cmd: WebhookCommand) -> Result<()> {
             limit,
             before,
         } => {
-            let mut req = api.get(&format!("/v1/admin/webhooks/{id}/deliveries"));
+            let mut req = api.get(&format!("{base}/{id}/deliveries"));
             if let Some(s) = &status {
                 req = req.query(&[("status", s)]);
             }
@@ -236,13 +266,27 @@ pub fn run(api: &Api, cmd: WebhookCommand) -> Result<()> {
             let d: api::WebhookDelivery = api
                 .send(api.request(
                     Method::POST,
-                    &format!("/v1/admin/webhooks/{id}/deliveries/{delivery_id}/redeliver"),
+                    &format!("{base}/{id}/deliveries/{delivery_id}/redeliver"),
                 ))?
                 .json()?;
             println!("delivery {} of webhook {id} queued again", d.id);
         }
     }
     Ok(())
+}
+
+pub fn run_repository(api: &Api, cmd: RepoWebhookCommand) -> Result<()> {
+    match cmd {
+        RepoWebhookCommand::Common(cmd) => run(api, cmd, Scope::Repository),
+        RepoWebhookCommand::Ping { id } => {
+            let base = Scope::Repository.base(api)?;
+            let d: api::WebhookDelivery = api
+                .send(api.request(Method::POST, &format!("{base}/{id}/ping")))?
+                .json()?;
+            println!("ping queued for webhook {id} as delivery {}", d.id);
+            Ok(())
+        }
+    }
 }
 
 fn events_text(types: &[String]) -> String {

@@ -1,4 +1,4 @@
-//! Webhook subscriptions: administrators and service credentials with `manage_webhooks`.
+//! Server webhook subscriptions: administrators and service credentials with `manage_webhooks`.
 
 use crate::extract::{Path, Query};
 use crate::json::Json;
@@ -14,7 +14,7 @@ use serde::Deserialize;
 use crate::caller::ServiceCaller;
 use crate::{ApiResult, AppState};
 
-fn webhook_dto(d: WebhookDetail) -> api::Webhook {
+pub(crate) fn webhook_dto(d: WebhookDetail) -> api::Webhook {
     let s = d.subscription;
     api::Webhook {
         id: s.id,
@@ -37,36 +37,53 @@ fn webhook_dto(d: WebhookDetail) -> api::Webhook {
     }
 }
 
-/// Refuses a type outside the closed set; the core only checks the form.
-fn check_known_types(types: &[String]) -> Result<(), PynError> {
-    match types
-        .iter()
-        .find(|t| !api::KNOWN_EVENT_TYPES.contains(&t.as_str()))
-    {
-        Some(t) => Err(PynError::InvalidRequest(format!(
-            "unknown event type {t:?}: list them with GET /v1/admin/webhooks/event-types"
-        ))),
-        None => Ok(()),
+/// Refuses a type outside the closed set, or one that belongs to the other scope; the core only checks the form.
+pub(crate) fn check_known_types(
+    types: &[String],
+    scope: api::EventScope,
+    list: &str,
+) -> Result<(), PynError> {
+    for t in types {
+        match api::event_type_scope(t) {
+            Some(own) if own == scope => {}
+            Some(_) => {
+                let (this, other) = match scope {
+                    api::EventScope::Server => ("server", "repository"),
+                    api::EventScope::Repository => ("repository", "server"),
+                };
+                return Err(PynError::InvalidRequest(format!(
+                    "{t:?} is a {other} event: a {this} webhook cannot list it"
+                )));
+            }
+            None => {
+                return Err(PynError::InvalidRequest(format!(
+                    "unknown event type {t:?}: list them with GET {list}"
+                )));
+            }
+        }
     }
+    Ok(())
+}
+
+/// The event types of one scope with their descriptions.
+pub(crate) fn event_type_infos(scope: api::EventScope) -> Vec<api::WebhookEventTypeInfo> {
+    api::event_types_of(scope)
+        .map(|t| api::WebhookEventTypeInfo {
+            name: t.to_string(),
+            description: api::event_type_description(t)
+                .unwrap_or_default()
+                .to_string(),
+        })
+        .collect()
 }
 
 #[utoipa::path(get, tag = "Webhooks", summary = "List webhook event types", path = "/v1/admin/webhooks/event-types", operation_id = "list_webhook_event_types",
-    responses((status = 200, body = Vec<api::WebhookEventTypeInfo>, description = "every type a subscription may list, in the documented order, with a one-line description"),
+    responses((status = 200, body = Vec<api::WebhookEventTypeInfo>, description = "every server event type a subscription may list, in the documented order, with a one-line description; repository events belong to a repository's own webhooks"),
               (status = 403, body = api::ErrorBody, description = "server_admin_required, or service_scope_required for a service credential without manage_webhooks")))]
 pub(crate) async fn list_webhook_event_types(
     ServiceCaller(_who): ServiceCaller,
 ) -> Json<Vec<api::WebhookEventTypeInfo>> {
-    Json(
-        api::KNOWN_EVENT_TYPES
-            .iter()
-            .map(|t| api::WebhookEventTypeInfo {
-                name: (*t).to_string(),
-                description: api::event_type_description(t)
-                    .unwrap_or_default()
-                    .to_string(),
-            })
-            .collect(),
-    )
+    Json(event_type_infos(api::EventScope::Server))
 }
 
 #[utoipa::path(post, tag = "Webhooks", summary = "Create a webhook", path = "/v1/admin/webhooks", operation_id = "create_webhook", request_body = api::CreateWebhookRequest, responses(
@@ -82,7 +99,11 @@ pub(crate) async fn create_webhook(
     Json(req): Json<api::CreateWebhookRequest>,
 ) -> ApiResult<(StatusCode, Json<api::CreatedWebhook>)> {
     require_fresh(&s, &who, &headers).await?;
-    check_known_types(&req.event_types)?;
+    check_known_types(
+        &req.event_types,
+        api::EventScope::Server,
+        "/v1/admin/webhooks/event-types",
+    )?;
     let (detail, issued) = s
         .access
         .create_webhook(
@@ -146,7 +167,11 @@ pub(crate) async fn update_webhook(
     if req.url.is_some() || req.event_types.is_some() {
         require_fresh(&s, &who, &headers).await?;
     }
-    check_known_types(req.event_types.as_deref().unwrap_or_default())?;
+    check_known_types(
+        req.event_types.as_deref().unwrap_or_default(),
+        api::EventScope::Server,
+        "/v1/admin/webhooks/event-types",
+    )?;
     let update = SubscriptionUpdate {
         name: req.name,
         url: req.url,
@@ -215,7 +240,7 @@ pub(crate) async fn retire_webhook_secret(
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn delivery_dto(d: Delivery) -> api::WebhookDelivery {
+pub(crate) fn delivery_dto(d: Delivery) -> api::WebhookDelivery {
     api::WebhookDelivery {
         id: d.id,
         event_id: d.event_id,
@@ -236,9 +261,17 @@ fn delivery_dto(d: Delivery) -> api::WebhookDelivery {
 
 #[derive(Deserialize)]
 pub(crate) struct DeliveryParams {
-    status: Option<String>,
-    before: Option<i64>,
-    limit: Option<u32>,
+    pub(crate) status: Option<String>,
+    pub(crate) before: Option<i64>,
+    pub(crate) limit: Option<u32>,
+}
+
+pub(crate) fn parse_status(v: String) -> Result<DeliveryStatus, PynError> {
+    v.parse::<DeliveryStatus>().map_err(|_| {
+        PynError::InvalidRequest(format!(
+            "unknown status {v}: use pending, delivered or failed"
+        ))
+    })
 }
 
 #[utoipa::path(get, tag = "Webhooks", summary = "List a webhook's deliveries", path = "/v1/admin/webhooks/{id}/deliveries", operation_id = "list_webhook_deliveries",
@@ -256,16 +289,7 @@ pub(crate) async fn list_webhook_deliveries(
     Path(id): Path<i64>,
     Query(q): Query<DeliveryParams>,
 ) -> ApiResult<Json<api::WebhookDeliveryPage>> {
-    let status = q
-        .status
-        .map(|v| {
-            v.parse::<DeliveryStatus>().map_err(|_| {
-                PynError::InvalidRequest(format!(
-                    "unknown status {v}: use pending, delivered or failed"
-                ))
-            })
-        })
-        .transpose()?;
+    let status = q.status.map(parse_status).transpose()?;
     let page = s
         .access
         .list_webhook_deliveries(&who, id, status, q.before, q.limit)

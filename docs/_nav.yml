@@ -103,6 +103,7 @@
         - cli/org.md
         - cli/invitation.md
         - cli/team.md
+        - cli/webhook.md
         - cli/branch.md
         - cli/switch.md
         - cli/checkout.md

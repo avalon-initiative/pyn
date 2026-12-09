@@ -519,7 +519,7 @@ async fn disable_webhooks_of(
 ) -> Result<()> {
     sqlx::query(
         "UPDATE webhook_subscriptions SET enabled = false, updated_at = $2
-         WHERE created_by = $1 AND enabled",
+         WHERE created_by = $1 AND enabled AND repo_id IS NULL",
     )
     .bind(user.as_str())
     .bind(now)

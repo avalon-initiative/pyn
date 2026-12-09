@@ -12,7 +12,7 @@ Part of [Events](../events.md). When events are written and what a receiver does
 
 Account, organization, repository, lock, `repository.storage_cap_changed`, `owner.limits_changed`, `owner.frozen` and `owner.unfrozen` events go into the webhook outbox in the same database
 transaction as the change, so a crash never loses one and a refused or rolled-back change leaves none. Each is queued
-once per subscription whose filter matches. `owner.limit_reached` is the exception: it is recorded after the refusal and
+once per subscription of the right [scope](../webhooks.md#scopes) whose filter matches: a repository's lock events for the repository's webhooks, the others for the server's. `owner.limit_reached` is the exception: it is recorded after the refusal and
 throttled (see [`owner.limit_reached`](owners.md#ownerlimit_reached)). Events are queued only when the change really happens: a duplicate name, a missing target or a
 refused request raises nothing.
 

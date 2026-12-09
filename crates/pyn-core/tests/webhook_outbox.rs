@@ -27,6 +27,13 @@ async fn disabling_an_account_disables_the_webhooks_it_created() {
 }
 
 #[tokio::test]
+async fn repository_events_reach_only_their_repository_webhooks() {
+    let (meta, access, hooks) = memory();
+    pyn_core::contract::repository_events_reach_only_their_repository_webhooks(meta, access, hooks)
+        .await;
+}
+
+#[tokio::test]
 async fn lock_changes_queue_their_events() {
     let (meta, access, hooks) = memory();
     pyn_core::contract::lock_changes_queue_their_events(meta, access, hooks).await;

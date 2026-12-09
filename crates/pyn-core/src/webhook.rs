@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{PynError, Result};
 use crate::schemes::SealScheme;
-use crate::types::UserId;
+use crate::types::{RepoId, UserId};
 
 /// Generates a random UUID for an event or delivery record.
 pub fn event_id() -> Result<String> {
@@ -126,9 +126,34 @@ impl FromStr for DeliveryStatus {
     }
 }
 
+/// True for the event types a repository's own subscriptions receive and a server subscription never does.
+pub fn is_repository_event(event_type: &str) -> bool {
+    event_type.starts_with("lock.")
+}
+
+/// The type of a test delivery, sent to one subscription only.
+pub const PING_EVENT: &str = "ping";
+
+/// Whose events a subscription receives: the server's own, or one repository's.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum WebhookScope {
+    Server,
+    Repository(RepoId),
+}
+
+impl WebhookScope {
+    pub fn repo_id(&self) -> Option<&RepoId> {
+        match self {
+            Self::Server => None,
+            Self::Repository(id) => Some(id),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Subscription {
     pub id: i64,
+    pub scope: WebhookScope,
     pub name: String,
     pub url: String,
     /// Event types delivered; empty means every type.
@@ -148,6 +173,7 @@ impl Subscription {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewSubscription {
+    pub scope: WebhookScope,
     pub name: String,
     pub url: String,
     pub event_types: Vec<String>,
@@ -311,7 +337,14 @@ pub trait WebhookStore: Send + Sync {
 
     async fn get_subscription(&self, id: i64) -> Result<Option<Subscription>>;
 
-    async fn list_subscriptions(&self) -> Result<Vec<Subscription>>;
+    /// The subscriptions of one scope, oldest first.
+    async fn list_subscriptions(&self, scope: &WebhookScope) -> Result<Vec<Subscription>>;
+
+    /// How many subscriptions the scope has.
+    async fn count_subscriptions(&self, scope: &WebhookScope) -> Result<u64>;
+
+    /// Subscriptions of all the listed repositories together.
+    async fn count_subscriptions_in(&self, repos: &[RepoId]) -> Result<u64>;
 
     /// `None` when the subscription does not exist.
     async fn update_subscription(
@@ -351,12 +384,24 @@ pub trait WebhookStore: Send + Sync {
     ) -> Result<u64>;
 
     /// Queues the event and one pending delivery per enabled subscription whose filter matches, atomically.
+    /// A repository event (`is_repository_event`) goes to the subscriptions of its repository only, every other to
+    /// the server's.
     async fn append_event(
         &self,
         event_type: &str,
         payload: &str,
         now: DateTime<Utc>,
     ) -> Result<OutboxEvent>;
+
+    /// Queues the event with one pending delivery for this subscription alone, whatever its filter.
+    /// `None` when the subscription does not exist.
+    async fn append_direct_event(
+        &self,
+        subscription_id: i64,
+        event_type: &str,
+        payload: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<(OutboxEvent, Delivery)>>;
 
     /// Lock events of the repository with an id above `after`, oldest first. A reader that resumes from the last id it
     /// saw misses none: lock events become visible in id order.

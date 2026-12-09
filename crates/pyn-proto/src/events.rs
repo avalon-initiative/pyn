@@ -303,6 +303,19 @@ pub struct LockForcedData {
     pub acting_admin: Option<String>,
 }
 
+/// `ping`: a test delivery that a repository administrator asked for. It goes to that webhook alone and is not a type
+/// a webhook can list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PingData {
+    pub owner: String,
+    pub owner_id: String,
+    pub repo: String,
+    pub repo_id: String,
+    /// The webhook the ping was sent to.
+    pub webhook_id: i64,
+    pub actor: String,
+}
+
 /// One lock change in a repository's stream.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct LockStreamEvent {
@@ -348,6 +361,7 @@ pub enum EventData {
     LockExpiring(LockExpiringData),
     LockExpired(LockExpiredData),
     LockForced(LockForcedData),
+    Ping(PingData),
     /// A type this build does not know, kept verbatim so it round-trips.
     Other {
         event_type: String,
@@ -381,6 +395,33 @@ pub const KNOWN_EVENT_TYPES: [&str; 23] = [
     "lock.expired",
     "lock.forced",
 ];
+
+/// Who may subscribe to an event type: server webhooks take the server's events, a repository's webhooks its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EventScope {
+    Server,
+    Repository,
+}
+
+/// The scope that may subscribe to a known type; `None` for a type this build does not know.
+pub fn event_type_scope(event_type: &str) -> Option<EventScope> {
+    if !KNOWN_EVENT_TYPES.contains(&event_type) {
+        return None;
+    }
+    Some(if event_type.starts_with("lock.") {
+        EventScope::Repository
+    } else {
+        EventScope::Server
+    })
+}
+
+/// The known types of one scope, in the documented order.
+pub fn event_types_of(scope: EventScope) -> impl Iterator<Item = &'static str> {
+    KNOWN_EVENT_TYPES
+        .into_iter()
+        .filter(move |t| event_type_scope(t) == Some(scope))
+}
 
 /// The one-line description of a known event type, as offered to a webhook form.
 pub fn event_type_description(event_type: &str) -> Option<&'static str> {
@@ -459,6 +500,7 @@ impl EventData {
             Self::LockExpiring(_) => "lock.expiring",
             Self::LockExpired(_) => "lock.expired",
             Self::LockForced(_) => "lock.forced",
+            Self::Ping(_) => "ping",
             Self::Other { event_type, .. } => event_type,
         }
     }
@@ -488,6 +530,7 @@ impl EventData {
             Self::LockExpiring(d) => serde_json::to_value(d),
             Self::LockExpired(d) => serde_json::to_value(d),
             Self::LockForced(d) => serde_json::to_value(d),
+            Self::Ping(d) => serde_json::to_value(d),
             Self::Other { data, .. } => Ok(data.clone()),
         }
     }
@@ -523,6 +566,7 @@ impl EventData {
             "lock.expiring" => Self::LockExpiring(serde_json::from_value(data)?),
             "lock.expired" => Self::LockExpired(serde_json::from_value(data)?),
             "lock.forced" => Self::LockForced(serde_json::from_value(data)?),
+            "ping" => Self::Ping(serde_json::from_value(data)?),
             other => Self::Other {
                 event_type: other.to_string(),
                 data,

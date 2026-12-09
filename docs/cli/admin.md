@@ -555,7 +555,7 @@ pyn admin limits set [OPTIONS] <OWNER>
 
 ## pyn admin webhook
 
-Webhook subscriptions for lifecycle events, and their signing secrets.
+Server webhook subscriptions for account, organization and repository lifecycle events, and their signing secrets.
 
 ### Usage
 

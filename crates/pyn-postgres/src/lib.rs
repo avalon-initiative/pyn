@@ -4784,6 +4784,54 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs PYN_DATABASE_URL"]
+    async fn the_upgrade_takes_lock_events_off_server_subscriptions() {
+        let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+        let store = PgMetadataStore::connect_in_scratch_schema(&url)
+            .await
+            .unwrap();
+        for stmt in [
+            "ALTER TABLE webhook_subscriptions DROP COLUMN repo_id",
+            "INSERT INTO webhook_subscriptions (name, url, event_types, created_at, updated_at, created_by) VALUES
+             ('all', 'https://example.test/a', '{}', now(), now(), 'amy'),
+             ('mixed', 'https://example.test/b', '{lock.acquired,account.created,lock.forced}', now(), now(), 'amy'),
+             ('locks', 'https://example.test/c', '{lock.acquired,lock.released}', now(), now(), 'amy')",
+            "INSERT INTO webhook_events (event_type, payload, created_at) VALUES ('lock.acquired', '{}', now()), ('account.created', '{}', now())",
+            "INSERT INTO webhook_deliveries (subscription_id, event_id, next_attempt_at, created_at)
+             SELECT s.id, e.id, now(), now() FROM webhook_subscriptions s, webhook_events e",
+            "DELETE FROM _sqlx_migrations WHERE version = 104",
+        ] {
+            sqlx::query(stmt).execute(&store.pool).await.unwrap();
+        }
+        migrate(&store).await;
+        let subs: Vec<(String, Vec<String>, bool)> = sqlx::query_as(
+            "SELECT name, event_types, enabled FROM webhook_subscriptions ORDER BY id",
+        )
+        .fetch_all(&store.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            subs,
+            [
+                ("all".to_string(), vec![], true),
+                (
+                    "mixed".to_string(),
+                    vec!["account.created".to_string()],
+                    true
+                ),
+                ("locks".to_string(), vec![], false),
+            ]
+        );
+        let queued: Vec<String> = sqlx::query_scalar(
+            "SELECT e.event_type FROM webhook_deliveries d JOIN webhook_events e ON e.id = d.event_id",
+        )
+        .fetch_all(&store.pool)
+        .await
+        .unwrap();
+        assert_eq!(queued, ["account.created"; 3]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs PYN_DATABASE_URL"]
     async fn the_single_repository_data_is_registered_under_its_oldest_admin() {
         let store = rewound_store().await;
         for stmt in [

@@ -6,14 +6,32 @@ audience: operator
 
 # Webhooks: subscriptions and secrets
 
-A webhook subscription tells the server where to send [lifecycle events](events.md) and which types to send. This page
+A webhook subscription tells the server where to send [events](events.md) and which types to send. This page
 covers administering subscriptions and their signing secrets, and how events are signed and delivered.
+
+## Scopes
+
+A subscription belongs to a scope and receives only that scope's events. The signing, retries, delivery log, redelivery,
+secret rotation and [URL rules](#url-rules) are the same in every scope.
+
+| Scope | Receives | Managed by | Through |
+| --- | --- | --- | --- |
+| Server | Account, organization and repository lifecycle and limit events (`account.*`, `organization.*`, `repository.*`, `owner.*`). | A server administrator, or a [service credential](access.md) with the `manage_webhooks` scope. | `/v1/admin/webhooks`, `pyn admin webhook` |
+| Repository | The repository's own events: the `lock.*` types. | Those who administer the repository, see [repository webhooks](#repository-webhooks). | `/v1/repos/{owner}/{name}/webhooks`, `pyn webhook` |
+
+Each event type belongs to exactly one scope. A server subscription never receives a repository event, however its types
+are set, and listing one is refused with `400 invalid_request`; a repository subscription refuses a server type the same
+way. A repository webhook receives the events of its own repository only.
+
+Upgrading from a release where server subscriptions received lock events removes the lock types from their filters. A
+subscription that listed only lock types would now match everything, so it is turned off instead, and the lock events
+still waiting to be sent to server subscriptions are dropped. Create the webhook on the repository to keep receiving them.
 
 ## Who may manage them
 
-A server administrator, or a [service credential](access.md) with the `manage_webhooks` scope, uses `/v1/admin/webhooks`
-and `pyn admin webhook`. Anyone else gets `403 server_admin_required`, and a service credential without the scope gets
-`403 service_scope_required`.
+For the server scope: a server administrator, or a [service credential](access.md) with the `manage_webhooks` scope, uses
+`/v1/admin/webhooks` and `pyn admin webhook`. Anyone else gets `403 server_admin_required`, and a service credential
+without the scope gets `403 service_scope_required`. For a repository, see [below](#repository-webhooks).
 
 ## A subscription
 
@@ -22,12 +40,12 @@ and `pyn admin webhook`. Anyone else gets `403 server_admin_required`, and a ser
 | `id` | Assigned by the server. |
 | `name` | A label, 1 to 256 bytes. |
 | `url` | Where deliveries are sent, see [URL rules](#url-rules). |
-| `event_types` | Types to deliver, such as `repository.created`; empty means every type. Types are a closed set, the [event types](events.md#event-types) the server raises: an unknown type is `400 invalid_request` on create and update, and `GET /v1/admin/webhooks/event-types` lists them with a description. At most 64 types. |
+| `event_types` | Types to deliver, such as `repository.created`; empty means every type of the subscription's scope. Types are a closed set, the [event types](events.md#event-types) the server raises: an unknown type, or one of the other scope, is `400 invalid_request` on create and update, and `GET /v1/admin/webhooks/event-types` lists those of the server scope with a description. At most 64 types. |
 | `enabled` | A disabled subscription receives nothing. Default true. |
 | `secrets` | The active secrets: `id`, `created_at` and `encrypted`, never the value. |
 | `created_at`, `updated_at`, `created_by` | When and by whom. |
 
-When the account that created a subscription is disabled, or asks to be deleted, the subscription is disabled with it.
+When the account that created a server subscription is disabled, or asks to be deleted, the subscription is disabled with it.
 Enabling the account again does not enable it: an administrator reviews it and enables it
 (`pyn admin webhook update <id> --enable`). Deliveries queued before that are kept and sent once it is enabled. Losing
 administrator rights alone does not disable a subscription, and [host recovery](../deployment/recovery.md#lost-administrator)
@@ -38,7 +56,7 @@ scheduled for deletion or purged. Subscriptions created by a service credential 
 
 | Route | Does |
 | --- | --- |
-| `GET /v1/admin/webhooks/event-types` | `[{name, description}]`: every type a subscription may list, in the order of the [events page](events.md#event-types). The same set is the enum of `event_types` in the OpenAPI document |
+| `GET /v1/admin/webhooks/event-types` | `[{name, description}]`: every server type a subscription may list, in the order of the [events page](events.md#event-types). The enum of `event_types` in the OpenAPI document also holds the repository types |
 | `POST /v1/admin/webhooks` | `{name, url, event_types?, enabled?}`; `201` with `{webhook, secret}`. The secret is shown here once. Needs a [fresh check](access/sign-in.md#two-factor-authentication) |
 | `GET /v1/admin/webhooks` | every subscription, oldest first |
 | `GET /v1/admin/webhooks/{id}` | one subscription; `404 webhook_not_found` |
@@ -57,6 +75,45 @@ On the command line:
 | `pyn admin webhook delete <id>` | removes it |
 | `pyn admin webhook rotate <id>` | prints the new secret once |
 | `pyn admin webhook retire <id> <secret-id>` | stops signing with that secret |
+
+## Repository webhooks
+
+A repository's events belong to the repository, not to the server administrator: the people who run a repository watch it
+without asking the operator, and the operator does not receive every repository's events. A repository webhook is not tied
+to the account that created it: it keeps working when that account is disabled or deleted, and it is deleted with the
+repository. The audit entries name who changed it, in the repository's audit log. A repository renamed or moved keeps its
+webhooks, as they follow the repository's stable id.
+
+Who may use them follows the repository's role model: the permission to manage roles (the `administration` write grant for a
+token). The owner holds it, as does any role granted it; everyone else who can see the repository gets
+`403 forbidden`, and anyone who cannot see it gets `404 repo_not_found`. That covers reading the list, the secrets' ids and the
+delivery log as well as changing them. A frozen owner or a restricted repository refuses every change
+(`owner_frozen`, `repo_read_only`, `repo_disabled`) and still shows the webhooks.
+
+| Route | Does |
+| --- | --- |
+| `GET /v1/repos/{owner}/{name}/webhooks/event-types` | The types a repository webhook may list: the `lock.*` types |
+| `POST /v1/repos/{owner}/{name}/webhooks` | Create; same body and answer as the server scope, the secret shown once. Needs a [fresh check](access/sign-in.md#two-factor-authentication) |
+| `GET /v1/repos/{owner}/{name}/webhooks`, `GET .../webhooks/{id}` | List and show |
+| `PATCH .../webhooks/{id}`, `DELETE .../webhooks/{id}` | Change (a fresh check when `url` or `event_types` are sent) and delete |
+| `POST .../webhooks/{id}/secrets`, `DELETE .../webhooks/{id}/secrets/{secret_id}` | Rotate and retire, each with a fresh check |
+| `GET .../webhooks/{id}/deliveries`, `POST .../webhooks/{id}/deliveries/{delivery_id}/redeliver` | The delivery log and redelivery, as for the server scope |
+| `POST .../webhooks/{id}/ping` | `202` with a delivery of a `ping` event for this webhook alone, whatever types it lists. `409 webhook_disabled` while it is turned off |
+
+A webhook of another repository, or of the server scope, is `404 webhook_not_found` here, and the other way round.
+
+A `ping` event has the usual [envelope](events.md#envelope) with `type` `ping` and `data` holding `owner`, `owner_id`, `repo`,
+`repo_id`, `webhook_id` and `actor`. It is not a type a webhook lists, and it is signed, retried and logged like any
+delivery.
+
+A repository may have at most 20 webhooks, and the repositories of one user or organization together at most 200
+(`PYN_MAX_WEBHOOKS_PER_REPO`, `PYN_MAX_WEBHOOKS_PER_OWNER`); past either, creating one is `409 webhook_limit_reached`. The
+URL rules, TLS requirement and address checks are the server's and cannot be changed per repository, so a repository
+administrator cannot point the sender at a private address.
+
+On the command line, `pyn webhook` works on the current repository (or the one named by `--repo`) with the same
+subcommands as `pyn admin webhook`: `create`, `list`, `show`, `update`, `delete`, `rotate`, `retire`, `deliveries`,
+`redeliver` and `ping <id>`.
 
 ## URL rules
 
@@ -128,7 +185,8 @@ failed attempt and is retried with jittered exponential backoff: 8 attempts over
 ### Deliveries and redelivery
 
 Each event queued for a subscription is one delivery, identified by the `Pyn-Delivery` id. An administrator (or a
-service credential with `manage_webhooks`) can see how they are going and send one again:
+service credential with `manage_webhooks`) can see how they are going and send one again; the repository scope has the
+same routes under [its own prefix](#repository-webhooks):
 
 | Route | Does |
 | --- | --- |
@@ -160,7 +218,8 @@ From the CLI: `pyn admin webhook deliveries <id> [--status failed] [--limit N] [
 
 ## Audit
 
-Every change is recorded in the server audit log (`GET /v1/admin/audit`) with the actor: `webhook_created`,
+Every change to a server subscription is recorded in the server audit log (`GET /v1/admin/audit`), and every change to a
+repository webhook in the repository's audit log, with the actor: `webhook_created`,
 `webhook_updated` (naming the fields changed, not their values), `webhook_deleted`, `webhook_secret_rotated`,
 `webhook_secret_retired` and `webhook_redelivered` (naming the delivery id). An entry names the subscription's id and name and, for create, delete and a changed URL, the URL's scheme and
 host only, because a path or query often carries a token.

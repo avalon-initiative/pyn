@@ -430,6 +430,7 @@ pub fn run(command: Command, git: &GitHome, cwd: &Path) -> Result<()> {
         | Command::History(History::Token(_))
         | Command::Administration(Administration::Member(_))
         | Command::Administration(Administration::Role(_))
+        | Command::Administration(Administration::Webhook(_))
         | Command::Workspaces(Workspaces::LsRemote(_)) => {
             bail!("run from anywhere, not through a git home")
         }

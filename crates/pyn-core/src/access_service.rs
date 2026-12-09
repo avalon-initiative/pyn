@@ -129,7 +129,8 @@ pub use setup::{SetupRequest, SetupStatus, generate_setup_token};
 pub use teams::TeamDetail;
 pub use two_factor::{TotpConfirmed, TotpEnrolment, TwoFactorStatus};
 pub use webhooks::{
-    CreateWebhook, DeliveryPage, IssuedSecret, WebhookDetail, WebhookSecretInfo, WebhookSettings,
+    CreateWebhook, DEFAULT_MAX_WEBHOOKS_PER_OWNER, DEFAULT_MAX_WEBHOOKS_PER_REPO, DeliveryPage,
+    IssuedSecret, WebhookDetail, WebhookSecretInfo, WebhookSettings,
 };
 
 /// The outcome of changing or removing an organization member.
@@ -1608,6 +1609,7 @@ pub struct AccessService {
     setup: setup::SetupState,
     webhooks: Arc<dyn WebhookStore>,
     webhook_settings: WebhookSettings,
+    webhook_caps: (u64, u64),
     mail_health: Mutex<MailHealth>,
 }
 
@@ -1752,6 +1754,10 @@ impl AccessService {
             setup: setup::SetupState::default(),
             webhooks: Arc::new(MemoryWebhookStore::new()),
             webhook_settings: WebhookSettings::default(),
+            webhook_caps: (
+                webhooks::DEFAULT_MAX_WEBHOOKS_PER_REPO,
+                webhooks::DEFAULT_MAX_WEBHOOKS_PER_OWNER,
+            ),
             mail_health: Mutex::default(),
         }
     }

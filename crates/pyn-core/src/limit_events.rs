@@ -192,6 +192,15 @@ pub enum DomainEvent {
         /// The administrator acting as `actor` in an access session.
         acting_admin: Option<UserId>,
     },
+    /// A test delivery a repository administrator asked for.
+    WebhookPing {
+        owner: UserId,
+        owner_id: AccountId,
+        repo: String,
+        repo_id: RepoId,
+        webhook_id: i64,
+        actor: UserId,
+    },
 }
 
 /// What a store did to a lock, handed to the builder that turns it into a queued event.
@@ -222,7 +231,8 @@ impl DomainEvent {
             | Self::LockReleased { repo_id, .. }
             | Self::LockExpiring { repo_id, .. }
             | Self::LockExpired { repo_id, .. }
-            | Self::LockForced { repo_id, .. } => Some(repo_id),
+            | Self::LockForced { repo_id, .. }
+            | Self::WebhookPing { repo_id, .. } => Some(repo_id),
             _ => None,
         }
     }
@@ -251,6 +261,7 @@ impl DomainEvent {
             Self::LockExpiring { .. } => "lock.expiring",
             Self::LockExpired { .. } => "lock.expired",
             Self::LockForced { .. } => "lock.forced",
+            Self::WebhookPing { .. } => "ping",
         }
     }
 }

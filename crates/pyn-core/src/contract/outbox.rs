@@ -60,6 +60,7 @@ async fn world(meta: Store, access_store: Access, hooks: Webhooks) -> World {
     hooks
         .create_subscription(
             NewSubscription {
+                scope: crate::WebhookScope::Server,
                 name: "all".into(),
                 url: "https://example.test/hook".into(),
                 event_types: vec![],
@@ -127,6 +128,7 @@ pub async fn a_key_rotation_changes_seeds_and_webhook_secrets_together(
     let hook = hooks
         .create_subscription(
             NewSubscription {
+                scope: crate::WebhookScope::Server,
                 name: "rotation".into(),
                 url: "https://example.test/hook".into(),
                 event_types: vec![],
@@ -201,6 +203,7 @@ pub async fn only_unencrypted_rows_are_encrypted_and_once(access_store: Access, 
         .await
         .unwrap();
     let new_hook = |name: &str| NewSubscription {
+        scope: crate::WebhookScope::Server,
         name: name.into(),
         url: "https://example.test/hook".into(),
         event_types: vec![],
@@ -276,6 +279,7 @@ pub async fn disabling_an_account_disables_the_webhooks_it_created(
         let user = UserId::new(name);
         access_store.ensure_user(&user, t0()).await.unwrap();
         let hook = NewSubscription {
+            scope: crate::WebhookScope::Server,
             name: name.into(),
             url: "https://example.test/hook".into(),
             event_types: vec![],
@@ -346,6 +350,21 @@ pub async fn lock_changes_queue_their_events(meta: Store, access_store: Access, 
         .unwrap();
     let svc = w.repos.open("alice", "game").await.unwrap().service;
     let path = crate::RepoPath::try_from("Content/a.umap".to_string()).unwrap();
+    let repo_id = w.repos.open("alice", "game").await.unwrap().record.id;
+    w.hooks
+        .create_subscription(
+            NewSubscription {
+                scope: crate::WebhookScope::Repository(repo_id),
+                name: "repo".into(),
+                url: "https://example.test/hook".into(),
+                event_types: vec![],
+                enabled: true,
+                created_by: alice.user.clone(),
+            },
+            t0(),
+        )
+        .await
+        .unwrap();
 
     svc.checkout(&path, &alice.user, None).await.unwrap();
     svc.checkout(&path, &alice.user, None).await.unwrap();
@@ -394,6 +413,128 @@ pub async fn lock_changes_queue_their_events(meta: Store, access_store: Access, 
             "lock.acquired",
         ]
     );
+}
+
+/// Repository events reach the webhooks of their repository only, server events the server's, and a repository's
+/// webhooks go with it and survive their creator.
+pub async fn repository_events_reach_only_their_repository_webhooks(
+    meta: Store,
+    access_store: Access,
+    hooks: Webhooks,
+) {
+    let w = world(meta, access_store.clone(), hooks.clone()).await;
+    let alice = who("alice");
+    access_store.ensure_user(&alice.user, t0()).await.unwrap();
+    for name in ["game", "other"] {
+        w.repos
+            .create(&alice, &alice.user, name, None, None)
+            .await
+            .unwrap();
+    }
+    let game = w.repos.open("alice", "game").await.unwrap();
+    let other = w.repos.open("alice", "other").await.unwrap();
+    let subscribe = async |scope: crate::WebhookScope, name: &str| {
+        hooks
+            .create_subscription(
+                NewSubscription {
+                    scope,
+                    name: name.into(),
+                    url: "https://example.test/hook".into(),
+                    event_types: vec![],
+                    enabled: true,
+                    created_by: alice.user.clone(),
+                },
+                t0(),
+            )
+            .await
+            .unwrap()
+    };
+    let on_game = subscribe(
+        crate::WebhookScope::Repository(game.record.id.clone()),
+        "game",
+    )
+    .await;
+    let on_other = subscribe(
+        crate::WebhookScope::Repository(other.record.id.clone()),
+        "other",
+    )
+    .await;
+    let path = crate::RepoPath::try_from("a.bin".to_string()).unwrap();
+    game.service
+        .checkout(&path, &alice.user, None)
+        .await
+        .unwrap();
+
+    let types_of = async |id: i64| {
+        let mut due = hooks
+            .claim_due(1000, Duration::minutes(1), t0() + Duration::hours(1))
+            .await
+            .unwrap();
+        due.retain(|d| d.subscription.id == id);
+        due.into_iter()
+            .map(|d| d.event.event_type)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(types_of(on_game.id).await, ["lock.acquired"]);
+    assert!(types_of(on_other.id).await.is_empty());
+    let server = hooks
+        .list_subscriptions(&crate::WebhookScope::Server)
+        .await
+        .unwrap();
+    assert_eq!(server.len(), 1, "the world's own server subscription");
+    let queued = hooks
+        .claim_due(1000, Duration::minutes(1), t0() + Duration::hours(2))
+        .await
+        .unwrap();
+    assert!(
+        queued
+            .iter()
+            .all(|d| d.subscription.scope != crate::WebhookScope::Server
+                || !d.event.event_type.starts_with("lock.")),
+        "a server subscription receives no lock event"
+    );
+
+    let scope = crate::WebhookScope::Repository(game.record.id.clone());
+    assert_eq!(hooks.count_subscriptions(&scope).await.unwrap(), 1);
+    assert_eq!(
+        hooks
+            .count_subscriptions_in(&[game.record.id.clone(), other.record.id.clone()])
+            .await
+            .unwrap(),
+        2
+    );
+    let (direct, delivery) = hooks
+        .append_direct_event(on_game.id, "ping", "{}", t0())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(delivery.subscription_id, on_game.id);
+    assert_eq!(delivery.event_id, direct.id);
+    assert!(
+        hooks
+            .append_direct_event(i64::MAX, "ping", "{}", t0())
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // The creator going away leaves a repository webhook on; deleting the repository removes it.
+    access_store
+        .set_disabled(&alice.user, Some((t0(), None)))
+        .await
+        .unwrap();
+    assert!(
+        hooks
+            .get_subscription(on_game.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .enabled
+    );
+    access_store.set_disabled(&alice.user, None).await.unwrap();
+    w.repos.delete(&alice, &game.record).await.unwrap();
+    assert!(hooks.get_subscription(on_game.id).await.unwrap().is_none());
+    assert!(hooks.get_subscription(on_other.id).await.unwrap().is_some());
 }
 
 pub async fn lock_events_read_back_by_repository_and_cursor(
@@ -776,7 +917,11 @@ fn draft(event_type: &str) -> EventDraft {
 }
 
 async fn count(hooks: &Webhooks) -> usize {
-    let sub = hooks.list_subscriptions().await.unwrap()[0].id;
+    let sub = hooks
+        .list_subscriptions(&crate::WebhookScope::Server)
+        .await
+        .unwrap()[0]
+        .id;
     hooks
         .list_deliveries(
             sub,

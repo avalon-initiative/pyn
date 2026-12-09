@@ -26,8 +26,9 @@ use crate::{
     AppState, access_api, access_session_api, admin_api, announcement_api, branch_api, caller,
     deletion_api, diff_api, freeze_api, lfs_api, limits_api, merge_api, oidc_api, org_api,
     org_settings_api, pack_api, passkeys_api, profile_api, pulls_api, push_api, repo_api,
-    repo_policy_api, requirements_api, resource_owner_api, reviews_api, self_service_api,
-    server_invitation_api, session_api, setup_api, tag_api, team_api, two_factor_api, webhook_api,
+    repo_policy_api, repo_webhook_api, requirements_api, resource_owner_api, reviews_api,
+    self_service_api, server_invitation_api, session_api, setup_api, tag_api, team_api,
+    two_factor_api, webhook_api,
 };
 
 const fn need(resource: TokenResource, level: GrantLevel) -> GrantNeed {
@@ -1130,6 +1131,61 @@ fn table() -> Vec<Entry> {
             "/v1/repos/{owner}/{name}/base-role",
             Reach::RepoScoped(need(Members, Write)),
             team_api::set_base_role,
+        ),
+        get(
+            "/v1/repos/{owner}/{name}/webhooks/event-types",
+            Reach::RepoScoped(need(Administration, Write)),
+            repo_webhook_api::list_repo_webhook_event_types,
+        ),
+        get(
+            "/v1/repos/{owner}/{name}/webhooks",
+            Reach::RepoScoped(need(Administration, Write)),
+            repo_webhook_api::list_repo_webhooks,
+        ),
+        post(
+            "/v1/repos/{owner}/{name}/webhooks",
+            Reach::RepoScoped(need(Administration, Write)),
+            repo_webhook_api::create_repo_webhook,
+        ),
+        get(
+            "/v1/repos/{owner}/{name}/webhooks/{id}",
+            Reach::RepoScoped(need(Administration, Write)),
+            repo_webhook_api::get_repo_webhook,
+        ),
+        patch(
+            "/v1/repos/{owner}/{name}/webhooks/{id}",
+            Reach::RepoScoped(need(Administration, Write)),
+            repo_webhook_api::update_repo_webhook,
+        ),
+        delete(
+            "/v1/repos/{owner}/{name}/webhooks/{id}",
+            Reach::RepoScoped(need(Administration, Write)),
+            repo_webhook_api::delete_repo_webhook,
+        ),
+        post(
+            "/v1/repos/{owner}/{name}/webhooks/{id}/secrets",
+            Reach::RepoScoped(need(Administration, Write)),
+            repo_webhook_api::rotate_repo_webhook_secret,
+        ),
+        delete(
+            "/v1/repos/{owner}/{name}/webhooks/{id}/secrets/{secret_id}",
+            Reach::RepoScoped(need(Administration, Write)),
+            repo_webhook_api::retire_repo_webhook_secret,
+        ),
+        get(
+            "/v1/repos/{owner}/{name}/webhooks/{id}/deliveries",
+            Reach::RepoScoped(need(Administration, Write)),
+            repo_webhook_api::list_repo_webhook_deliveries,
+        ),
+        post(
+            "/v1/repos/{owner}/{name}/webhooks/{id}/deliveries/{delivery_id}/redeliver",
+            Reach::RepoScoped(need(Administration, Write)),
+            repo_webhook_api::redeliver_repo_webhook,
+        ),
+        post(
+            "/v1/repos/{owner}/{name}/webhooks/{id}/ping",
+            Reach::RepoScoped(need(Administration, Write)),
+            repo_webhook_api::ping_repo_webhook,
         ),
         get(
             "/v1/repos/{owner}/{name}/locks",

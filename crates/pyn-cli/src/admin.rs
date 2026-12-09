@@ -49,7 +49,7 @@ pub enum AdminCommand {
     /// Optional per-owner limits on repositories, members and stored content.
     #[command(subcommand)]
     Limits(crate::limits::LimitsCommand),
-    /// Webhook subscriptions for lifecycle events, and their signing secrets.
+    /// Server webhook subscriptions for account, organization and repository lifecycle events, and their signing secrets.
     #[command(subcommand, alias = "webhooks")]
     Webhook(crate::webhook::WebhookCommand),
     /// Invitations to the server itself: a one-time code, optionally emailed, with an optional role.
@@ -380,7 +380,7 @@ pub fn run(api: &Api, cmd: AdminCommand) -> Result<()> {
         AdminCommand::Frozen { owner } => crate::freeze::show(api, &owner),
         AdminCommand::Repo(cmd) => crate::freeze::repo(api, cmd),
         AdminCommand::Limits(cmd) => crate::limits::run(api, cmd),
-        AdminCommand::Webhook(cmd) => crate::webhook::run(api, cmd),
+        AdminCommand::Webhook(cmd) => crate::webhook::run(api, cmd, crate::webhook::Scope::Server),
         AdminCommand::Invite(cmd) => invite(api, cmd),
         AdminCommand::Announcement(cmd) => announcement(api, cmd),
     }

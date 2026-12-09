@@ -418,6 +418,7 @@ async fn main() -> anyhow::Result<()> {
         branch_stale_days,
         lock_expiring_minutes,
         fork_caps,
+        webhook_caps,
         archive_limits,
         update_check,
         cert_interval,
@@ -537,7 +538,8 @@ async fn main() -> anyhow::Result<()> {
         config.public_url.clone(),
     ));
     let mut service = AccessService::new(access_store, clock.clone(), events.clone())
-        .with_webhooks(webhooks.clone(), hook_settings.clone());
+        .with_webhooks(webhooks.clone(), hook_settings.clone())
+        .with_webhook_caps(webhook_caps.0, webhook_caps.1);
     if let Some(provider) = oidc {
         tracing::info!("sign-in with the OpenID Connect provider is on");
         service = service.with_oidc(provider);

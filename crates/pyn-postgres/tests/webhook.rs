@@ -60,6 +60,7 @@ async fn a_failed_outbox_append_does_not_consume_admission() {
     let sub = store
         .create_subscription(
             NewSubscription {
+                scope: pyn_core::WebhookScope::Server,
                 name: "all".into(),
                 url: "https://example.test/hook".into(),
                 event_types: vec![],
