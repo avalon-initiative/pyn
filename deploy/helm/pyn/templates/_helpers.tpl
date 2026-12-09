@@ -171,6 +171,23 @@ podAntiAffinity:
 {{- if and (eq .Values.mode "slot") (eq .Values.objectStore.type "filesystem") (not .Values.objectStore.filesystem.existingClaim) -}}
 {{- fail "two slots need shared content storage: use objectStore.type s3, or a ReadWriteMany claim" -}}
 {{- end -}}
+{{- with .Values.internalTls -}}
+{{- if and (include "pyn.webTlsEdge" $) (eq $.Values.mode "router") (not .existingSecret) -}}
+{{- fail "internalTls.webListener in mode router needs internalTls.existingSecret: one Secret shared with both slots" -}}
+{{- end -}}
+{{- if and (include "pyn.webTlsEdge" $) (not (has $.Values.ingress.controller (list "" "nginx" "traefik"))) -}}
+{{- fail "ingress.controller must be nginx, traefik or empty" -}}
+{{- end -}}
+{{- if and (include "pyn.webTlsEdge" $) $.Values.ingress.enabled $.Values.ingress.api.enabled -}}
+{{- fail "internalTls.webListener cannot be combined with ingress.api: the ingress reaches every backend one way, so route the API through your own Ingress" -}}
+{{- end -}}
+{{- if and .certManager.enabled .existingSecret -}}
+{{- fail "internalTls.certManager.enabled and internalTls.existingSecret are alternatives: set one" -}}
+{{- end -}}
+{{- if and .certManager.enabled (not .certManager.issuerRef.name) -}}
+{{- fail "internalTls.certManager.issuerRef.name is required with internalTls.certManager.enabled" -}}
+{{- end -}}
+{{- end -}}
 {{- if include "pyn.canary" . -}}
 {{- if ne .Values.mode "standalone" -}}
 {{- fail "server.canary needs mode standalone: slot and router are the manual blue/green swap, so use one or the other" -}}
@@ -182,4 +199,65 @@ podAntiAffinity:
 {{- fail "server.canary.steps cannot start with smokeCheck: no canary pod runs yet, put setWeight or setCanaryScale first" -}}
 {{- end -}}
 {{- end -}}
+{{- end }}
+
+{{/* "true" when the server serves TLS and the pods trust it. */}}
+{{- define "pyn.internalTls" -}}
+{{- if and (ne .Values.mode "router") (.Values.internalTls | default dict).enabled -}}true{{- end -}}
+{{- end }}
+
+{{- define "pyn.internalTlsSecret" -}}
+{{- default (printf "%s-internal-tls" (include "pyn.fullname" .)) (.Values.internalTls | default dict).existingSecret -}}
+{{- end }}
+
+{{/* "true" when the web pods serve TLS as well. */}}
+{{- define "pyn.webTls" -}}
+{{- if and (include "pyn.internalTls" .) .Values.web.enabled .Values.internalTls.webListener -}}true{{- end -}}
+{{- end }}
+
+{{/* Names the certificate carries: both Services at every depth of the cluster name, localhost and the extras. */}}
+{{- define "pyn.internalTlsNames" -}}
+{{- $ns := .Release.Namespace -}}
+{{- $names := list "localhost" -}}
+{{- range $svc := list (include "pyn.serverService" .) (include "pyn.webService" .) -}}
+{{- $names = concat $names (list $svc (printf "%s.%s" $svc $ns) (printf "%s.%s.svc" $svc $ns) (printf "%s.%s.svc.%s" $svc $ns $.Values.clusterDomain)) -}}
+{{- end -}}
+{{- $names = concat $names .Values.internalTls.extraNames -}}
+{{- join "," ($names | uniq) -}}
+{{- end }}
+
+{{/* DNS:a,IP:b form of the names. */}}
+{{- define "pyn.internalTlsAltNames" -}}
+{{- $alt := list -}}
+{{- range (splitList "," (include "pyn.internalTlsNames" .)) -}}
+{{- $alt = append $alt (ternary (printf "IP:%s" .) (printf "DNS:%s" .) (regexMatch "^[0-9.]+$" .)) -}}
+{{- end -}}
+{{- join "," $alt -}}
+{{- end }}
+
+{{/* Pod volume and mount of the certificate files; call with the root context. */}}
+{{- define "pyn.internalTlsVolume" -}}
+- name: internal-tls
+  secret:
+    secretName: {{ include "pyn.internalTlsSecret" . }}
+    defaultMode: 0440
+    items:
+      - {key: ca.crt, path: ca.crt}
+      - {key: tls.crt, path: tls.crt}
+      - {key: tls.key, path: tls.key}
+{{- end }}
+
+{{/* "true" when the server Service lists the TLS port: also in router mode, whose Service fronts the slots' pods. */}}
+{{- define "pyn.internalTlsService" -}}
+{{- if (.Values.internalTls | default dict).enabled -}}true{{- end -}}
+{{- end }}
+
+{{/* "true" when the ingress controller reaches the web pods over TLS: in router mode too. */}}
+{{- define "pyn.webTlsEdge" -}}
+{{- if and (include "pyn.internalTlsService" .) .Values.web.enabled .Values.internalTls.webListener -}}true{{- end -}}
+{{- end }}
+
+{{/* Name of the Traefik ServersTransport (and the Service annotation that names it). */}}
+{{- define "pyn.serversTransport" -}}
+{{- printf "%s-web" (include "pyn.fullname" .) -}}
 {{- end }}

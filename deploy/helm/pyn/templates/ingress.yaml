@@ -3,14 +3,27 @@
 {{- $web := .Values.web.enabled }}
 {{- $main := ternary (include "pyn.webService" .) (include "pyn.serverService" .) $web }}
 {{- $mainPort := ternary .Values.web.service.port .Values.server.service.port $web }}
+{{- if and $web (include "pyn.webTlsEdge" .) }}{{ $mainPort = 8443 }}{{ end }}
 {{- $api := include "pyn.serverService" . }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: {{ include "pyn.fullname" . }}
   labels: {{ include "pyn.labels" . | nindent 4 }}
-  {{- with .Values.ingress.annotations }}
-  annotations: {{ toYaml . | nindent 4 }}
+  {{- $webTls := include "pyn.webTlsEdge" . }}
+  {{- $nginx := and $webTls (eq .Values.ingress.controller "nginx") }}
+  {{- if or .Values.ingress.annotations $nginx }}
+  annotations:
+    {{- with .Values.ingress.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- if $nginx }}
+    nginx.ingress.kubernetes.io/backend-protocol: HTTPS
+    nginx.ingress.kubernetes.io/proxy-ssl-verify: "on"
+    nginx.ingress.kubernetes.io/proxy-ssl-secret: {{ printf "%s/%s" .Release.Namespace (include "pyn.internalTlsSecret" .) | quote }}
+    nginx.ingress.kubernetes.io/proxy-ssl-name: {{ printf "%s.%s.svc" (include "pyn.webService" .) .Release.Namespace | quote }}
+    nginx.ingress.kubernetes.io/proxy-ssl-protocols: TLSv1.3
+    {{- end }}
   {{- end }}
 spec:
   {{- with .Values.ingress.className }}

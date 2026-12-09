@@ -10,8 +10,16 @@ metadata:
     {{- if eq .Values.mode "router" }}
     pyn.io/active-slot: {{ .Values.activeSlot }}
     {{- end }}
-  {{- with .Values.web.service.annotations }}
-  annotations: {{ toYaml . | nindent 4 }}
+  {{- $tls := and (include "pyn.webTlsEdge" .) (eq .Values.ingress.controller "traefik") }}
+  {{- if or .Values.web.service.annotations $tls }}
+  annotations:
+    {{- with .Values.web.service.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- if $tls }}
+    traefik.ingress.kubernetes.io/service.serversscheme: https
+    traefik.ingress.kubernetes.io/service.serverstransport: {{ printf "%s-%s@kubernetescrd" .Release.Namespace (include "pyn.serversTransport" .) }}
+    {{- end }}
   {{- end }}
 spec:
   type: ClusterIP
@@ -19,6 +27,12 @@ spec:
     - name: http
       port: {{ .Values.web.service.port }}
       targetPort: http
+    {{- if include "pyn.webTlsEdge" . }}
+    - name: https
+      port: 8443
+      targetPort: https
+      appProtocol: https
+    {{- end }}
   {{- if eq .Values.mode "router" }}
   selector: {{ include "pyn.routerSelector" $sel | nindent 4 }}
   {{- else }}

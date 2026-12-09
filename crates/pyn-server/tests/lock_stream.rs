@@ -421,7 +421,7 @@ async fn renewal_over_the_api_and_the_expiring_warning_reach_the_stream() {
     assert_eq!(kinds(&page), ["lock.acquired", "lock.expiring"]);
     assert!(
         matches!(&page.events[1].event.data, api::EventData::LockExpiring(d)
-        if d.holder == "alice" && d.path == "Content/a.umap"
+        if d.holder.as_deref() == Some("alice") && d.path == "Content/a.umap"
             && Some(d.expires_at) == renewed.renewed[0].expires_at && d.renewable_until.is_none())
     );
 }

@@ -108,7 +108,7 @@ fn from_stream(item: &api::LockStreamEvent) -> Option<Change> {
             kind: "lock.expiring",
             at,
             path: d.path.clone(),
-            holder: Some(d.holder.clone()),
+            holder: d.holder.clone(),
             expires_at: Some(d.expires_at),
             renewable_until: d.renewable_until,
             actor: None,
@@ -422,6 +422,7 @@ mod tests {
                 identity: None,
                 acquired_at: Some(t(*acquired)),
                 expires_at: Some(t(*expires)),
+                unmerged_changes: Vec::new(),
             })
             .collect();
         let page = api::LockPage {
@@ -509,7 +510,7 @@ mod tests {
                     repo: "r".into(),
                     repo_id: "r1".into(),
                     path: "Content/a.umap".into(),
-                    holder: "alice".into(),
+                    holder: Some("alice".into()),
                     expires_at: t(480),
                     renewable_until: Some(t(600)),
                 }),
@@ -629,6 +630,7 @@ mod tests {
             identity: None,
             acquired_at: Some(t(acquired)),
             expires_at: Some(t(expires)),
+            unmerged_changes: Vec::new(),
         };
         for l in [
             lock("renewed", "a", 0, 10),
@@ -660,6 +662,7 @@ mod tests {
             identity: None,
             acquired_at: Some(t(acquired)),
             expires_at: Some(t(500)),
+            unmerged_changes: Vec::new(),
         };
         let before = BTreeMap::from([("p".to_string(), lock("alice", 0))]);
         let after = BTreeMap::from([("p".to_string(), lock("bob", 5))]);

@@ -24,6 +24,7 @@ use pyn_server::ready::Readiness;
 use pyn_server::settings::{Collector, Database, Problem, Settings, WebhookWorker, parse_logging};
 use pyn_server::shutdown::{self, Drain, Outcome};
 use pyn_server::storage::{ObjectStoreSetting, StorageReport, check_layout};
+use pyn_server::tls_listener::TlsListener;
 use pyn_server::update_check::{GithubReleases, ReleaseSource, UpdateChecker};
 use pyn_server::webhook_delivery::{DeliveryWorker, SafeSender, WorkerConfig};
 use pyn_server::{AppState, router_with_log};
@@ -422,6 +423,7 @@ async fn main() -> anyhow::Result<()> {
         archive_limits,
         update_check,
         cert_interval,
+        tls,
     } = settings;
     let log_config = logging.config;
     let drain = Drain::default();
@@ -718,15 +720,46 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     let bound = listener.local_addr()?;
     tracing::info!("pyn-server listening on {bound} with {meta_kind} storage");
-    let server = axum::serve(
+    let plain = axum::serve(
         listener,
-        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        app.clone()
+            .into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
     .with_graceful_shutdown({
         let drain = drain.clone();
         async move { drain.closed().await }
     })
     .into_future();
+    let tls_serve = match tls {
+        Some((tls_addr, tls_server)) => {
+            use axum::serve::ListenerExt;
+            tasks.push(tls_server.watch());
+            let tcp = tokio::net::TcpListener::bind(&tls_addr).await?;
+            let tls_listener = TlsListener::new(tcp, tls_server)?.tap_io(|_| {});
+            tracing::info!("pyn-server listening with TLS 1.3 on {tls_addr}");
+            Some(
+                axum::serve(
+                    tls_listener,
+                    app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+                )
+                .with_graceful_shutdown({
+                    let drain = drain.clone();
+                    async move { drain.closed().await }
+                })
+                .into_future(),
+            )
+        }
+        None => None,
+    };
+    let server = async move {
+        match tls_serve {
+            Some(tls_serve) => {
+                let (a, b) = tokio::join!(plain, tls_serve);
+                a.and(b)
+            }
+            None => plain.await,
+        }
+    };
     let outcome = shutdown::run(server, &drain, delay, grace, signals).await?;
     drain.start();
     if tokio::time::timeout(pyn_server::removal_sweep::FINISH_WAIT, removals)

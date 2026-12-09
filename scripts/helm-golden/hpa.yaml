@@ -69,6 +69,9 @@ spec:
     - name: http
       port: 7878
       targetPort: http
+    - name: tls
+      port: 7879
+      targetPort: tls
   selector: 
     app.kubernetes.io/name: pyn
     app.kubernetes.io/instance: hpa
@@ -155,7 +158,15 @@ spec:
           ports:
             - name: http
               containerPort: 7878
+            - name: tls
+              containerPort: 7879
           env:
+            - name: PYN_TLS_ADDR
+              value: "0.0.0.0:7879"
+            - name: PYN_TLS_CERT_FILE
+              value: /etc/pyn/tls/tls.crt
+            - name: PYN_TLS_KEY_FILE
+              value: /etc/pyn/tls/tls.key
             - name: PYN_DATABASE_URL
               valueFrom:
                 secretKeyRef:
@@ -216,10 +227,21 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            - name: internal-tls
+              mountPath: /etc/pyn/tls
+              readOnly: true
       volumes:
         - name: tmp
           emptyDir:
             sizeLimit: 2Gi
+        - name: internal-tls
+          secret:
+            secretName: hpa-pyn-internal-tls
+            defaultMode: 0440
+            items:
+              - {key: ca.crt, path: ca.crt}
+              - {key: tls.crt, path: tls.crt}
+              - {key: tls.key, path: tls.key}
       affinity:
         
         podAntiAffinity:
@@ -295,7 +317,9 @@ spec:
               containerPort: 8080
           env:
             - name: PYN_API_URL
-              value: "http://hpa-pyn-server.pyn.svc.cluster.local:7878"
+              value: "https://hpa-pyn-server.pyn.svc.cluster.local:7879"
+            - name: PYN_API_CA_FILE
+              value: /etc/pyn/tls/ca.crt
             - name: PYN_BEHIND_PROXY
               value: "true"
             - name: PYN_FONT_SET
@@ -319,11 +343,22 @@ spec:
               mountPath: /tmp
             - name: nginx-conf
               mountPath: /etc/nginx/conf.d
+            - name: internal-tls
+              mountPath: /etc/pyn/tls
+              readOnly: true
       volumes:
         - name: tmp
           emptyDir: {}
         - name: nginx-conf
           emptyDir: {}
+        - name: internal-tls
+          secret:
+            secretName: hpa-pyn-internal-tls
+            defaultMode: 0440
+            items:
+              - {key: ca.crt, path: ca.crt}
+              - {key: tls.crt, path: tls.crt}
+              - {key: tls.key, path: tls.key}
       affinity: 
         
         podAntiAffinity:
@@ -405,3 +440,268 @@ spec:
         target:
           type: Utilization
           averageUtilization: 70
+---
+# Source: pyn/templates/internal-tls.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: hpa-pyn-tls-init
+  labels: 
+    app.kubernetes.io/name: pyn
+    app.kubernetes.io/instance: hpa
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: pyn
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+
+---
+# Source: pyn/templates/internal-tls.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: hpa-pyn-tls-init
+  labels: 
+    app.kubernetes.io/name: pyn
+    app.kubernetes.io/instance: hpa
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: pyn
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: ["hpa-pyn-internal-tls"]
+    verbs: [get, patch, update]
+
+---
+# Source: pyn/templates/internal-tls.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hpa-pyn-tls-init
+  labels: 
+    app.kubernetes.io/name: pyn
+    app.kubernetes.io/instance: hpa
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: pyn
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: hpa-pyn-tls-init
+subjects:
+  - kind: ServiceAccount
+    name: hpa-pyn-tls-init
+    namespace: pyn
+
+---
+# Source: pyn/templates/internal-tls.yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: hpa-pyn-tls-init
+  labels:
+    app.kubernetes.io/name: pyn
+    app.kubernetes.io/instance: hpa
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: pyn
+    app.kubernetes.io/component: tls-init
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-5"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/part-of: pyn
+        app.kubernetes.io/name: pyn
+        app.kubernetes.io/instance: hpa
+        app.kubernetes.io/component: tls-init
+    spec:
+      restartPolicy: Never
+      serviceAccountName: hpa-pyn-tls-init
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: fetch
+          image: "alpine/k8s:1.35.11@sha256:be3e72d367419349b77ac6bae2cbb3106f475db746a4b2abad80684d429bd9c2"
+          securityContext: 
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          env: 
+            - name: HOME
+              value: /tmp
+            - name: NAMESPACE
+              value: pyn
+            - name: SECRET
+              value: hpa-pyn-internal-tls
+            - name: NAMES
+              value: localhost,hpa-pyn-server,hpa-pyn-server.pyn,hpa-pyn-server.pyn.svc,hpa-pyn-server.pyn.svc.cluster.local,hpa-pyn-web,hpa-pyn-web.pyn,hpa-pyn-web.pyn.svc,hpa-pyn-web.pyn.svc.cluster.local
+            - name: ALT_NAMES
+              value: DNS:localhost,DNS:hpa-pyn-server,DNS:hpa-pyn-server.pyn,DNS:hpa-pyn-server.pyn.svc,DNS:hpa-pyn-server.pyn.svc.cluster.local,DNS:hpa-pyn-web,DNS:hpa-pyn-web.pyn,DNS:hpa-pyn-web.pyn.svc,DNS:hpa-pyn-web.pyn.svc.cluster.local
+            - name: RENEW_SECS
+              value: "2592000"
+            - name: PART_OF
+              value: pyn
+          command:
+            - sh
+            - -ec
+            - |
+              cd /work
+              kubectl -n "$NAMESPACE" get secret "$SECRET" -o jsonpath='{.metadata.annotations.pyn\.io/names}' >have 2>/dev/null || true
+              for key in ca.crt ca.key tls.crt; do
+                kubectl -n "$NAMESPACE" get secret "$SECRET" -o jsonpath="{.data.$(echo "$key" | sed 's/\./\\./')}" 2>/dev/null | base64 -d >"$key" || true
+              done
+          resources: 
+            limits:
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 32Mi
+          volumeMounts: 
+            - mountPath: /tmp
+              name: tmp
+            - mountPath: /work
+              name: work
+        - name: issue
+          image: "alpine/openssl:3.5.10@sha256:397a274428e17bcddd5c4b3a9d8d7ae8c37fe478ccba90456c4e2354153f86b0"
+          securityContext: 
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          env: 
+            - name: HOME
+              value: /tmp
+            - name: NAMESPACE
+              value: pyn
+            - name: SECRET
+              value: hpa-pyn-internal-tls
+            - name: NAMES
+              value: localhost,hpa-pyn-server,hpa-pyn-server.pyn,hpa-pyn-server.pyn.svc,hpa-pyn-server.pyn.svc.cluster.local,hpa-pyn-web,hpa-pyn-web.pyn,hpa-pyn-web.pyn.svc,hpa-pyn-web.pyn.svc.cluster.local
+            - name: ALT_NAMES
+              value: DNS:localhost,DNS:hpa-pyn-server,DNS:hpa-pyn-server.pyn,DNS:hpa-pyn-server.pyn.svc,DNS:hpa-pyn-server.pyn.svc.cluster.local,DNS:hpa-pyn-web,DNS:hpa-pyn-web.pyn,DNS:hpa-pyn-web.pyn.svc,DNS:hpa-pyn-web.pyn.svc.cluster.local
+            - name: RENEW_SECS
+              value: "2592000"
+            - name: PART_OF
+              value: pyn
+          command:
+            - sh
+            - -ec
+            - |
+              umask 077
+              cd /work
+              if [ "$(cat have)" = "$NAMES" ] && [ -s tls.crt ] && openssl x509 -in tls.crt -noout -checkend "$RENEW_SECS"; then
+                echo "the certificate in $SECRET is current: kept"
+                exit 0
+              fi
+              if [ ! -s ca.crt ] || [ ! -s ca.key ]; then
+                openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj '/CN=pyn internal CA' -keyout ca.key -out ca.csr
+                printf '%s\n' basicConstraints=critical,CA:TRUE keyUsage=critical,keyCertSign subjectKeyIdentifier=hash >ca.ext
+                openssl x509 -req -in ca.csr -signkey ca.key -days 36500 -extfile ca.ext -out ca.crt
+              fi
+              openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=pyn-internal -keyout tls.key -out tls.csr
+              printf '%s\n' basicConstraints=critical,CA:FALSE keyUsage=critical,digitalSignature extendedKeyUsage=serverAuth "subjectAltName=$ALT_NAMES" >tls.ext
+              openssl x509 -req -in tls.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 3650 -extfile tls.ext -out tls.crt
+              touch changed
+          resources: 
+            limits:
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 32Mi
+          volumeMounts: 
+            - mountPath: /tmp
+              name: tmp
+            - mountPath: /work
+              name: work
+      containers:
+        - name: write
+          image: "alpine/k8s:1.35.11@sha256:be3e72d367419349b77ac6bae2cbb3106f475db746a4b2abad80684d429bd9c2"
+          securityContext: 
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          env: 
+            - name: HOME
+              value: /tmp
+            - name: NAMESPACE
+              value: pyn
+            - name: SECRET
+              value: hpa-pyn-internal-tls
+            - name: NAMES
+              value: localhost,hpa-pyn-server,hpa-pyn-server.pyn,hpa-pyn-server.pyn.svc,hpa-pyn-server.pyn.svc.cluster.local,hpa-pyn-web,hpa-pyn-web.pyn,hpa-pyn-web.pyn.svc,hpa-pyn-web.pyn.svc.cluster.local
+            - name: ALT_NAMES
+              value: DNS:localhost,DNS:hpa-pyn-server,DNS:hpa-pyn-server.pyn,DNS:hpa-pyn-server.pyn.svc,DNS:hpa-pyn-server.pyn.svc.cluster.local,DNS:hpa-pyn-web,DNS:hpa-pyn-web.pyn,DNS:hpa-pyn-web.pyn.svc,DNS:hpa-pyn-web.pyn.svc.cluster.local
+            - name: RENEW_SECS
+              value: "2592000"
+            - name: PART_OF
+              value: pyn
+          command:
+            - sh
+            - -ec
+            - |
+              umask 077
+              cd /work
+              [ -e changed ] || exit 0
+              {
+                echo 'apiVersion: v1'
+                echo 'kind: Secret'
+                echo 'type: kubernetes.io/tls'
+                echo 'metadata:'
+                echo "  name: $SECRET"
+                echo "  namespace: $NAMESPACE"
+                echo '  labels:'
+                echo "    app.kubernetes.io/name: $PART_OF"
+                echo '    app.kubernetes.io/part-of: pyn'
+                echo '  annotations:'
+                echo "    pyn.io/names: \"$NAMES\""
+                echo 'data:'
+                for f in ca.crt ca.key tls.crt tls.key; do echo "  $f: $(base64 -w0 "$f")"; done
+                echo "  tls.ca: $(base64 -w0 ca.crt)"
+              } >secret.yaml
+              # create and replace, not apply: apply would copy the keys into an annotation
+              if kubectl -n "$NAMESPACE" get secret "$SECRET" >/dev/null 2>&1; then kubectl replace -f secret.yaml; else kubectl create -f secret.yaml; fi
+              echo "wrote the certificate to $SECRET"
+          resources: 
+            limits:
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 32Mi
+          volumeMounts: 
+            - mountPath: /tmp
+              name: tmp
+            - mountPath: /work
+              name: work
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: work
+          emptyDir: {}
+

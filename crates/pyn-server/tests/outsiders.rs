@@ -1,20 +1,22 @@
 //! A public repository read by someone with no role in it, signed out or signed in: everything readable, but no lock
 //! holder, lock times or actor on any route, while members see them as before.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::cred;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
+use chrono::{Duration, Utc};
 use cred::{Cred, WithCred};
 use http_body_util::BodyExt;
 use pyn_core::memory::{
     MemoryAccessStore, MemoryAuditStore, MemoryMetadataStore, MemoryObjectStore, MemoryWebhookStore,
 };
 use pyn_core::{
-    AccessConfig, AccessMode, AccessService, AuthProvider, RegistrationMode, Repositories, Rules,
-    SystemClock, WebhookSettings,
+    AccessConfig, AccessMode, AccessService, AuthProvider, ManualClock, RegistrationMode,
+    Repositories, Rules, WebhookSettings,
 };
 use pyn_proto as api;
 use pyn_server::auth::{BearerAuth, DevHeaderAuth};
@@ -32,6 +34,8 @@ const HOLDER: &str = "hank";
 
 struct World {
     app: Router,
+    repos: Arc<Repositories>,
+    clock: Arc<ManualClock>,
     alice: Cred,
     hank: Cred,
     carol: Cred,
@@ -117,7 +121,7 @@ async fn blob(app: &Router, cred: &Cred, text: &str) -> String {
 /// `alice/open`, public: alice commits on `main` and `topic` and opens a pull request from `topic`; hank, a writer,
 /// had a lock forced away and holds `Content/m.umap`; carol has no role and watches the repository.
 async fn world() -> World {
-    let clock = Arc::new(SystemClock);
+    let clock = Arc::new(ManualClock::new(Utc::now()));
     let hooks = Arc::new(MemoryWebhookStore::new());
     let meta = Arc::new(MemoryMetadataStore::new().with_outbox(hooks.clone()));
     let objects = Arc::new(MemoryObjectStore::new());
@@ -146,11 +150,11 @@ async fn world() -> World {
         objects.clone(),
         audit,
         access.clone(),
-        clock,
+        clock.clone(),
         Rules::from_toml(RULES).unwrap(),
     ));
     let app = router(AppState {
-        repos,
+        repos: repos.clone(),
         objects,
         access: access.clone(),
         auth: Arc::new(BearerAuth { access }),
@@ -240,6 +244,8 @@ async fn world() -> World {
     .await;
     World {
         app,
+        repos,
+        clock,
         alice,
         hank,
         carol,
@@ -370,16 +376,44 @@ async fn the_summary_keeps_its_counts_and_activity_but_drops_the_actors_for_an_o
 #[tokio::test]
 async fn the_lock_stream_names_nobody_to_an_outsider() {
     let w = world().await;
+    // A release, then hank's live lock nears its end and lapses: every lock event type is in the stream.
+    for route in ["checkout", "release"] {
+        let uri = format!("{REPO}/{route}");
+        let body = json!({"path": "Content/r.umap"});
+        ok(&w.app, &w.hank, Method::POST, &uri, Some(body)).await;
+    }
+    w.clock.advance(Duration::hours(8) - Duration::minutes(10));
+    assert!(w.repos.warn_expiring_locks().await.unwrap() > 0);
+    w.clock.advance(Duration::hours(1));
+    assert!(w.repos.sweep_expired_locks().await.unwrap() > 0);
+
     let member = w.get(&w.hank, "locks/events?after=0").await;
     let events = member["events"].as_array().unwrap();
+    let seen_types: BTreeSet<_> = events
+        .iter()
+        .map(|e| e["event"]["type"].as_str().unwrap())
+        .collect();
+    let lock_types: BTreeSet<_> = api::KNOWN_EVENT_TYPES
+        .into_iter()
+        .filter(|t| t.starts_with("lock."))
+        .collect();
+    assert_eq!(seen_types, lock_types, "raise every lock event type here");
+    for kind in &lock_types {
+        assert!(
+            events
+                .iter()
+                .any(|e| e["event"]["type"] == *kind && e["event"]["data"]["holder"] == HOLDER),
+            "{kind}: no event of hank's lock"
+        );
+    }
     let forced = events
         .iter()
         .find(|e| e["event"]["type"] == "lock.forced")
         .unwrap();
-    assert_eq!(forced["event"]["data"]["holder"], HOLDER);
     assert_eq!(forced["event"]["data"]["actor"], "alice");
     for (who, cred) in w.outsiders() {
         let seen = w.get(&cred, "locks/events?after=0").await;
+        assert!(!seen.to_string().contains(HOLDER), "{who}: {seen}");
         let seen = seen["events"].as_array().unwrap();
         assert_eq!(seen.len(), events.len(), "{who}");
         for (s, m) in seen.iter().zip(events) {

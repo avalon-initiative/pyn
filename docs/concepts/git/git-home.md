@@ -63,7 +63,9 @@ and asks `Continue? [y/N]`; `-y` or `--yes` skips the question, and without a te
   `.git` is built in `.git.pyn-convert` and renamed into place only when complete, so an error leaves the workspace as it was.
   The index is written from `HEAD`, so unmodified files are clean and edited ones show as modified. The command then records
   `repo_tool = "git"`, hides `.pyn/` in `.git/info/exclude`, and removes `.pyn/local_only/state/` and `store/` (the marker alone
-  decides the home; the settings in `config.toml` stay). It refuses when a `.git` exists or a merge is in progress.
+  decides the home; the settings in `config.toml` stay). It refuses when a `.git` exists or a merge is in progress, and when
+  `.pyn/`, `local_only/` or the latter's `config.toml`, `repo.toml`, `state/` or `store/` is a symbolic link or not the expected
+  file or folder.
 
 ## Moving to a pyn server
 

@@ -14,6 +14,7 @@ mod pulls;
 mod push;
 mod push_merge;
 mod reviews;
+mod unmerged;
 mod uploads;
 mod verify;
 pub use lfs::is_lfs_oid;
@@ -43,6 +44,7 @@ pub use pages::{BranchView, LockView};
 pub use pulls::{MergePull, OpenPull, PullDetail, PullMergeability};
 pub use push::{PushObjects, Pushed};
 pub use reviews::{LineComment, ReviewBlock, ReviewStatus, SubmitReview, ThreadView, Verdict};
+pub use unmerged::UnmergedChange;
 pub use verify::VERIFY_BUDGET;
 pub(crate) use verify::verify_log_step;
 

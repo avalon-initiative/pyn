@@ -330,6 +330,41 @@ fn without_yes_and_without_a_terminal_it_refuses() {
     assert_eq!(snapshot(&ws), before);
 }
 
+#[cfg(unix)]
+#[test]
+fn nothing_is_written_or_removed_through_a_link() {
+    let (env, ws) = fixture();
+    let outside = env.dir("outside");
+    for name in [
+        ".pyn",
+        ".pyn/local_only",
+        ".pyn/local_only/state",
+        ".pyn/local_only/store",
+    ] {
+        let (at, moved) = (ws.join(name), outside.join("moved"));
+        std::fs::rename(&at, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &at).unwrap();
+        let before = snapshot(&moved);
+        let out = env.run(&ws, "alice", &["convert", "--home", "git", "--yes"]);
+        assert_eq!(out.status.code(), Some(128), "{name}");
+        assert_eq!(snapshot(&moved), before, "{name}");
+        assert!(!ws.join(".git").exists(), "{name}");
+        std::fs::remove_file(&at).unwrap();
+        std::fs::rename(&moved, &at).unwrap();
+    }
+    let (marker, target) = (ws.join(".pyn/local_only/repo.toml"), outside.join("marker"));
+    let _ = std::fs::remove_file(&marker);
+    std::fs::write(&target, "repo_tool = \"pyn\"\n").unwrap();
+    std::os::unix::fs::symlink(&target, &marker).unwrap();
+    let out = env.run(&ws, "alice", &["convert", "--home", "git", "--yes"]);
+    assert_eq!(out.status.code(), Some(128));
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "repo_tool = \"pyn\"\n"
+    );
+    assert!(!ws.join(".git").exists());
+}
+
 #[test]
 fn outside_a_server_workspace_it_fails() {
     let env = start();
