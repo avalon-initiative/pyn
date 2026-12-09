@@ -103,6 +103,7 @@ mod tests {
                 identity: None,
                 acquired_at: Some(chrono::Utc::now()),
                 expires_at: Some(chrono::Utc::now()),
+                unmerged_changes: Vec::new(),
             }),
         }
     }

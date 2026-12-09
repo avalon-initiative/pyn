@@ -3244,7 +3244,18 @@ fn run(cli: Cli) -> Result<()> {
                     })
                     .map_err(|e| held_by(api, &path, e))?;
                 let mut extra = serde_json::json!({});
-                let mut said = Vec::new();
+                let mut said = l
+                    .unmerged_changes
+                    .iter()
+                    .map(|c| {
+                        format!(
+                            "warning: {} has an unmerged change to {path} by {} ({})",
+                            c.branch,
+                            c.author,
+                            crate::time::local(c.at)
+                        )
+                    })
+                    .collect::<Vec<_>>();
                 let mut announced = false;
                 if let (Some(w), Some(head)) = (&ws, &forwarded) {
                     sync::after_lock(w, &path)?;

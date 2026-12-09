@@ -369,3 +369,57 @@ pub async fn a_lock_grant_compares_its_base_with_the_branch_in_the_same_step(sto
     assert!(matches!(err, PynError::StaleBase { .. }), "{err}");
     assert_eq!(store.list_locks(repo, now).await.unwrap().len(), 2);
 }
+
+pub async fn a_lock_lists_other_branches_with_a_change_it_does_not_contain(store: Store) {
+    let h = harness(store);
+    let (files, base) = seeded(&h).await;
+    let map = path(E);
+    let main = || h.svc.unmerged_changes("main", &map);
+    assert!(main().await.unwrap().is_empty());
+
+    let mut on_feature = files.clone();
+    set(&mut on_feature, E, blob(&h, "feature e").await);
+    let mut elsewhere = files.clone();
+    set(
+        &mut elsewhere,
+        "Source/a.cpp",
+        blob(&h, "elsewhere\n").await,
+    );
+    let branch_point = build(&elsewhere, Some(base.id), "branch off", 2);
+    let f1 = build(&on_feature, Some(branch_point.id), "repaint", 3);
+    h.svc
+        .push_commits(&who("alice"), "feature", objects(&[&branch_point]))
+        .await
+        .unwrap();
+    lock_from(&h, "feature", "alice", &branch_point.id)
+        .await
+        .unwrap();
+    h.svc
+        .push_commits(&who("alice"), "feature", objects(&[&f1]))
+        .await
+        .unwrap();
+
+    let found = main().await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].branch, "feature");
+    assert_eq!(found[0].revision, RevisionId(2));
+    assert_eq!(found[0].author, user("alice"));
+    // The other direction: main has nothing feature lacks, and a branch does not list itself.
+    assert!(
+        h.svc
+            .unmerged_changes("feature", &path(E))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // A path no other branch has changed lists nothing.
+    let b = path("Content/none.umap");
+    assert!(h.svc.unmerged_changes("main", &b).await.unwrap().is_empty());
+
+    // A stale branch (older revision than main's) is not an unmerged change.
+    let (_, s1) = server_moved(&h, &files, &base).await;
+    lock_from(&h, "main", "alice", &s1.id).await.unwrap();
+    let merge = build_merge(&on_feature, vec![s1.id, f1.id], "take feature", 5);
+    push(&h, "alice", &[&merge]).await.unwrap();
+    assert!(main().await.unwrap().is_empty());
+}

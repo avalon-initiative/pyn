@@ -272,6 +272,83 @@ async fn a_lock_names_the_commit_its_copy_is_based_on() {
 }
 
 #[tokio::test]
+async fn a_lock_warns_of_an_unmerged_change_on_another_branch() {
+    let app = app().await;
+    let map = "Content/m.umap";
+    let post = |who: &'static str, route: &'static str, body: serde_json::Value| {
+        let app = app.clone();
+        async move {
+            let r = app
+                .oneshot(json_post(
+                    &format!("/v1/repos/owner/game/{route}"),
+                    who,
+                    body,
+                ))
+                .await
+                .unwrap();
+            assert!(r.status().is_success(), "{route}: {}", r.status());
+            r
+        }
+    };
+    let put = |text: &'static str, base: Option<u64>, branch: &'static str| {
+        let app = app.clone();
+        async move {
+            let r = app
+                .clone()
+                .oneshot(
+                    Request::put("/v1/repos/owner/game/objects")
+                        .cred(&Cred::dev("alice"))
+                        .body(Body::from(text))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let obj: api::PutObjectResponse = body_json(r).await;
+            let body = serde_json::json!({"path": map, "content": obj.content, "base_revision": base, "message": text, "branch": branch});
+            let r = post("alice", "checkin", body).await;
+            body_json::<api::Revision>(r).await.commit
+        }
+    };
+    post("alice", "checkout", serde_json::json!({"path": map})).await;
+    let c1 = put("one", None, "main").await;
+    post(
+        "alice",
+        "branches",
+        serde_json::json!({"name": "feat", "start": c1}),
+    )
+    .await;
+    post(
+        "alice",
+        "checkout",
+        serde_json::json!({"path": map, "branch": "feat", "base_revision": 1}),
+    )
+    .await;
+    put("feat", Some(1), "feat").await;
+
+    let r = post(
+        "bob",
+        "checkout",
+        serde_json::json!({"path": map, "base_revision": 1}),
+    )
+    .await;
+    let lock: api::Lock = body_json(r).await;
+    let found = lock
+        .unmerged_changes
+        .iter()
+        .map(|c| (&*c.branch, c.revision, &*c.author))
+        .collect::<Vec<_>>();
+    assert_eq!(found, vec![("feat", 2, "alice")]);
+    let r = post(
+        "bob",
+        "checkout",
+        serde_json::json!({"path": map, "branch": "feat", "base_revision": 2}),
+    )
+    .await;
+    let lock: api::Lock = body_json(r).await;
+    assert!(lock.unmerged_changes.is_empty());
+}
+
+#[tokio::test]
 async fn unauthenticated_requests_are_rejected() {
     let r = app()
         .await

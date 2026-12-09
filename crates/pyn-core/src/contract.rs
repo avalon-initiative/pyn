@@ -3998,6 +3998,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_restore_of_an_older_version_is_a_new_head_to_lock_from);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_that_keeps_a_branchs_older_version_moves_the_base_to_the_merge);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_from_another_branchs_commit_compares_its_revision);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_lists_other_branches_with_a_change_it_does_not_contain);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deleted_or_not_yet_added_path_is_a_base_like_any_other);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_base_commit_is_checked_after_the_path_branch_and_repository);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_merge_between_the_base_check_and_the_grant_refuses_the_lock);

@@ -220,7 +220,7 @@ pub use service::{
     LINES_MAX, LockLimit, LockView, PathChange, PolicyPreview, PushObjects, Pushed, Recorded,
     RepoService, RepoServiceContext, ServiceConfig, Snapshot, SnapshotEntry,
     TUS_APPEND_LEASE_MINUTES, TUS_MAX_SESSIONS_PER_USER, TUS_SESSION_TTL_HOURS, TusAppended,
-    TusError, TusStatus, VERIFY_BUDGET, is_lfs_oid,
+    TusError, TusStatus, UnmergedChange, VERIFY_BUDGET, is_lfs_oid,
 };
 pub use signing::{SignatureCheck, UnverifiedReason, Verification};
 pub use store::{
