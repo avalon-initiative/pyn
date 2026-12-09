@@ -87,6 +87,7 @@ mod signatures;
 pub mod storage;
 mod tag_api;
 mod team_api;
+pub mod tls_listener;
 pub mod tus_sweep;
 mod two_factor_api;
 pub mod update_check;

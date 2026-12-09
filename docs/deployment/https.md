@@ -10,7 +10,7 @@ Part of [Deployment](../deployment.md). TLS in front of the server: choosing a r
 
 ## HTTPS
 
-The web container serves the app and forwards `/v1`, `/openapi.json`, `/healthz` and `/readyz` to the server over plain HTTP on 8080, and holds no certificate. HTTPS comes from a proxy in front of it: browsers and the `pyn` command then use one https address. Put the proxy in front of the web container, not the server's API port 7878 (that would skip the web app), and keep 7878 on loopback or a private network, where it carries no TLS.
+The web container serves the app and forwards `/v1`, `/openapi.json`, `/healthz` and `/readyz` to the server (over TLS 1.3 in the bundled Compose files, see [internal traffic](compose.md#internal-traffic)), serves plain HTTP on 8080 and holds no certificate. HTTPS comes from a proxy in front of it: browsers and the `pyn` command then use one https address. Put the proxy in front of the web container, not the server's API port 7878 (that would skip the web app), and keep 7878 on loopback or a private network, where it carries no TLS; 7879 is the TLS port.
 
 ### TLS 1.3 at the front
 

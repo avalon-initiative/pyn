@@ -85,9 +85,9 @@ base = {
     "PYN_API_URL": "https://pyn.example.com",
 }
 old_env = dict(base, PYN_PUBLIC_URL="http://192.168.1.20:8080", PYN_WEB_PUBLISH="0.0.0.0:8080")
-removed = re.compile(r"PYN_TLS|PYN_TRUSTED_PROXY_RANGES|CF_API_TOKEN|CF_TOKEN|pyn-tls|secrets:|sysctls|ip_unprivileged_port_start")
+removed = re.compile(r"PYN_TLS_MODE|PYN_TLS=|PYN_TRUSTED_PROXY_RANGES|CF_API_TOKEN|CF_TOKEN|secrets:|sysctls|ip_unprivileged_port_start")
 
-for name, plain in (("docker-compose.yml", {"db", "server", "web"}), ("docker-compose.web.yml", {"web"})):
+for name, plain in (("docker-compose.yml", {"db", "tls-init", "server", "web"}), ("docker-compose.web.yml", {"web"})):
     doc = load(name, base)
     svc = doc["services"]
     web = lambda env, name=name: load(name, env)["services"]["web"]
@@ -101,8 +101,9 @@ for name, plain in (("docker-compose.yml", {"db", "server", "web"}), ("docker-co
 
     w = web(old_env)
     upstream_tls = {"PYN_API_CA_FILE", "PYN_API_ALLOW_UNVERIFIED", "PYN_API_ALLOW_TLS12"} if name == "docker-compose.web.yml" else set()
+    internal_tls = {"PYN_API_CA_FILE"} if name == "docker-compose.yml" else set()
     check(f"{name}: web is plain HTTP on 8080 and reads only its address, proxy and upstream TLS settings",
-          set(w["environment"]) == {"PYN_API_URL", "PYN_BEHIND_PROXY"} | upstream_tls)
+          set(w["environment"]) == {"PYN_API_URL", "PYN_BEHIND_PROXY"} | upstream_tls | internal_tls)
     behind = lambda extra, web=web: web(dict(base, **extra))["environment"]["PYN_BEHIND_PROXY"]
     check(f"{name}: forwarded headers are replaced without a proxy and kept with Caddy",
           behind({}) in ("", None) and behind({"PYN_SITE": "pyn.example.com"}) == "true")
@@ -125,7 +126,7 @@ for name, plain in (("docker-compose.yml", {"db", "server", "web"}), ("docker-co
         check(f"{name}: the upstream opt-outs pass through",
               (s["environment"]["PYN_API_ALLOW_UNVERIFIED"], s["environment"]["PYN_API_ALLOW_TLS12"]) == ("true", "true"))
     else:
-        check(f"{name}: web has no volumes", "volumes" not in t)
+        check(f"{name}: web mounts only the internal CA, read-only", t.get("volumes") == ["pyn-internal-tls:/run/pyn-tls:ro"])
     check(f"{name}: no TLS setting remains in the file", not removed.search(text))
     check(f"{name}: the image is nginx's: the conf.d tmpfs is there", "/etc/nginx/conf.d" in text)
 
@@ -189,11 +190,32 @@ for name in (full, "docker-compose.web.yml", "docker-compose.server.yml"):
     check(f"{name}: the fixed network sorts before default", min(["default", "app-proxy"]) == "app-proxy" and "app-proxy" in doc["networks"])
 check("the database is not on the app-proxy network", all(networks(n, "db") == {"default"} for n in (full, "docker-compose.server.yml")))
 check("the web container calls the server by a name only the app-proxy network resolves",
-      load(full, base)["services"]["web"]["environment"]["PYN_API_URL"] == "http://server-api:7878"
+      load(full, base)["services"]["web"]["environment"]["PYN_API_URL"] == "https://server-api:7879"
       and load(full, base)["services"]["server"]["networks"]["app-proxy"]["aliases"] == ["server-api"])
 check("the server publish and volumes are as before",
       server["ports"] == ["127.0.0.1:7878:7878"] and "pyn-objects:/data" in server["volumes"])
-check("the full file's volumes are the database, objects and caddy's", set(load(full, base)["volumes"]) == {"pyn-db", "pyn-db-ca", "pyn-db-ca-key", "pyn-objects", "caddy-data", "caddy-config"})
+check("the full file's volumes are the database, objects and caddy's", set(load(full, base)["volumes"]) == {"pyn-db", "pyn-db-ca", "pyn-db-ca-key", "pyn-internal-ca-key", "pyn-internal-tls", "pyn-objects", "caddy-data", "caddy-config"})
+
+# Internal encryption: the server's TLS port, the generated certificate and the opt-out.
+for name in (full, "docker-compose.server.yml"):
+    doc = load(name, base)
+    srv, init = doc["services"]["server"], doc["services"]["tls-init"]
+    check(f"{name}: the server listens with TLS on 7879 with the generated files",
+          srv["environment"]["PYN_TLS_ADDR"] == "0.0.0.0:7879" and srv["environment"]["PYN_TLS_CERT_FILE"] == "/run/pyn-tls/server.crt"
+          and srv["environment"]["PYN_TLS_KEY_FILE"] == "/run/pyn-tls/server.key")
+    check(f"{name}: the server waits for the certificate and sees it read-only, never the CA key",
+          srv["depends_on"]["tls-init"] == {"condition": "service_completed_successfully"} and "pyn-internal-tls:/run/pyn-tls:ro" in srv["volumes"]
+          and not any("internal-ca-key" in v for v in srv["volumes"]))
+    check(f"{name}: an empty PYN_INTERNAL_TLS turns the server's TLS port and the generator off",
+          load(name, dict(base, PYN_INTERNAL_TLS=""))["services"]["server"]["environment"]["PYN_TLS_ADDR"] == ""
+          and load(name, dict(base, PYN_INTERNAL_TLS=""))["services"]["tls-init"]["environment"]["PYN_INTERNAL_TLS"] == "")
+    check(f"{name}: the certificate names the service and takes extra names", "DNS:server-api,DNS:server,DNS:localhost" in init["entrypoint"][2] and "PYN_INTERNAL_TLS_SAN" in init["entrypoint"][2])
+    check(f"{name}: the generator keeps the CA and key in volumes and has only the chown capability",
+          "pyn-internal-ca-key:/var/lib/pyn-internal-ca" in init["volumes"] and init["cap_drop"] == ["ALL"] and init["cap_add"] == ["CHOWN"])
+check("the full file's web app verifies the server against the internal CA",
+      load(full, base)["services"]["web"]["environment"]["PYN_API_CA_FILE"] == "/run/pyn-tls/ca.crt"
+      and load(full, dict(base, PYN_INTERNAL_TLS=""))["services"]["web"]["environment"]["PYN_API_CA_FILE"] == "")
+check("the server-only file publishes the TLS port on loopback", "127.0.0.1:7879:7879" in load("docker-compose.server.yml", base)["services"]["server"]["ports"])
 
 # The bundled database: TLS 1.3 and verified by the server. deploy/docker-compose.yml is the source for the other files.
 shipped = {n: load(n, base) for n in (full, "docker-compose.server.yml", os.path.join("..", "docker-compose.yml"))}

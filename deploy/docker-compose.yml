@@ -61,6 +61,46 @@ services:
       timeout: 5s
       retries: 10
 
+  # Makes the certificate the server presents on its TLS port (PYN_TLS_ADDR). The CA is made once and kept; the server
+  # certificate is reissued at every start. Skipped when PYN_INTERNAL_TLS is set empty (the opt-out).
+  tls-init:
+    image: postgres:${POSTGRES_VERSION:-16}
+    restart: "no"
+    logging: *logging
+    entrypoint:
+      - bash
+      - -ec
+      - |
+        [ -n "$$PYN_INTERNAL_TLS" ] || exit 0
+        umask 077
+        cd /var/lib/pyn-internal-ca
+        if [ ! -s ca.crt ] || [ ! -s ca.key ]; then
+          openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj '/CN=pyn internal CA' -keyout ca.key -out ca.csr
+          printf '%s\n' basicConstraints=critical,CA:TRUE keyUsage=critical,keyCertSign subjectKeyIdentifier=hash > ca.ext
+          openssl x509 -req -in ca.csr -signkey ca.key -days 36500 -extfile ca.ext -out ca.new
+          mv ca.new ca.crt
+        fi
+        cd /tmp
+        openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=server-api -keyout server.key -out server.csr
+        printf '%s\n' basicConstraints=critical,CA:FALSE keyUsage=critical,digitalSignature extendedKeyUsage=serverAuth "subjectAltName=DNS:server-api,DNS:server,DNS:localhost,IP:127.0.0.1$${PYN_INTERNAL_TLS_SAN:+,$$PYN_INTERNAL_TLS_SAN}" > server.ext
+        openssl x509 -req -in server.csr -CA /var/lib/pyn-internal-ca/ca.crt -CAkey /var/lib/pyn-internal-ca/ca.key -CAcreateserial -days 3650 -extfile server.ext -out server.crt
+        install -m 644 /var/lib/pyn-internal-ca/ca.crt /run/pyn-tls/ca.crt
+        install -m 644 server.crt /run/pyn-tls/server.crt
+        install -m 400 -o 10001 -g 10001 server.key /run/pyn-tls/server.key
+    environment:
+      PYN_INTERNAL_TLS: ${PYN_INTERNAL_TLS-on}
+      PYN_INTERNAL_TLS_SAN: ${PYN_INTERNAL_TLS_SAN:-}
+    volumes:
+      - pyn-internal-ca-key:/var/lib/pyn-internal-ca
+      - pyn-internal-tls:/run/pyn-tls
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt:
+      - no-new-privileges:true
+
   server:
     image: ghcr.io/avalon-initiative/pyn-core:${PYN_SERVER_VERSION:?set PYN_SERVER_VERSION in .env (for example v0.0.2)}
     restart: unless-stopped
@@ -69,12 +109,18 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      tls-init:
+        condition: service_completed_successfully
     env_file: .env
     environment:
       # Verifies the bundled database's certificate and its name
       PYN_DATABASE_URL: postgres://pyn:${POSTGRES_PASSWORD}@db:5432/pyn?sslmode=verify-full&sslrootcert=/run/pyn-db-ca/ca.crt
       PYN_SECRET_KEY: ${PYN_SECRET_KEY:?set PYN_SECRET_KEY in .env (openssl rand -hex 32)}
       PYN_DATA_DIR: /data
+      # Encrypted by default: the server also listens with TLS 1.3 on 7879 with the certificate tls-init made. PYN_INTERNAL_TLS= (empty) is the opt-out.
+      PYN_TLS_ADDR: ${PYN_INTERNAL_TLS-0.0.0.0:7879}
+      PYN_TLS_CERT_FILE: /run/pyn-tls/server.crt
+      PYN_TLS_KEY_FILE: /run/pyn-tls/server.key
       # An explicit value in .env wins; otherwise the address follows PYN_SITE (the Caddy option), else the plain trial address
       PYN_PUBLIC_URL: ${PYN_PUBLIC_URL:-${PYN_SITE:+https://}${PYN_SITE:-http://localhost:8080}}
       # X-Forwarded-For is believed only from these: the web and caddy containers below
@@ -89,6 +135,7 @@ services:
     volumes:
       - pyn-objects:/data
       - pyn-db-ca:/run/pyn-db-ca:ro
+      - pyn-internal-tls:/run/pyn-tls:ro
     read_only: true
     tmpfs:
       - /tmp
@@ -103,9 +150,13 @@ services:
     depends_on:
       - server
     environment:
-      PYN_API_URL: http://server-api:7878
+      # The server's TLS port, verified against the internal CA. Opt out with PYN_INTERNAL_TLS= and PYN_INTERNAL_API_URL=http://server-api:7878
+      PYN_API_URL: ${PYN_INTERNAL_API_URL:-https://server-api:7879}
+      PYN_API_CA_FILE: ${PYN_INTERNAL_TLS-/run/pyn-tls/ca.crt}
       # Keeps the X-Forwarded-Proto and -Host of the proxy in front: on with Caddy (PYN_SITE); set true for a proxy of your own
       PYN_BEHIND_PROXY: ${PYN_BEHIND_PROXY:-${PYN_SITE:+true}}
+    volumes:
+      - pyn-internal-tls:/run/pyn-tls:ro
     ports:
       - "${PYN_WEB_PUBLISH:-127.0.0.1:8080}:8080"
     networks:
@@ -166,6 +217,8 @@ volumes:
   pyn-db:
   pyn-db-ca:
   pyn-db-ca-key:
+  pyn-internal-ca-key:
+  pyn-internal-tls:
   pyn-objects:
   caddy-data:
   caddy-config:
