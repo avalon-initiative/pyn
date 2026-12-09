@@ -154,8 +154,8 @@ pub use history::{
 pub use integrity::{BreakKind, Problem, VerifyReport};
 pub use languages::LanguageShare;
 pub use limit_events::{
-    DomainEvent, LimitEvents, LimitKind, LimitReached, LimitsEvent, LockChange, LockEventBuilder,
-    MemoryLimitEvents,
+    BranchMove, DomainEvent, LimitEvents, LimitKind, LimitReached, LimitsEvent, LockChange,
+    LockEventBuilder, MemoryLimitEvents, RevisionKind,
 };
 pub use limits::{
     BREAKDOWN_PATHS, FolderUsage, GroupCap, Limits, LimitsChange, MAX_LIMIT_VALUE, PathUsage,

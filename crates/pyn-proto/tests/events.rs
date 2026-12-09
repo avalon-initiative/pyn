@@ -80,3 +80,13 @@ fn constructor_fills_type_and_version() {
     );
     assert_eq!(built, event);
 }
+
+#[test]
+fn a_ping_is_a_known_body_that_a_webhook_cannot_list() {
+    let text = fixture("ping");
+    let event: Event = serde_json::from_str(&text).unwrap();
+    assert!(matches!(event.data, EventData::Ping(_)));
+    assert!(!KNOWN_EVENT_TYPES.contains(&"ping"));
+    let again: Value = serde_json::to_value(&event).unwrap();
+    assert_eq!(again, serde_json::from_str::<Value>(&text).unwrap());
+}

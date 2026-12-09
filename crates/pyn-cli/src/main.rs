@@ -823,7 +823,7 @@ enum Administration {
         /// A user or organization; you by default.
         owner: Option<String>,
     },
-    /// Manage the repository's webhooks: where its lock events are sent, with signing secrets and a delivery log.
+    /// Manage the repository's webhooks: where its events are sent, with signing secrets and a delivery log.
     #[command(subcommand)]
     Webhook(webhook::RepoWebhookCommand),
     /// List or change who has which role.

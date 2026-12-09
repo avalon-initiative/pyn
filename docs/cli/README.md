@@ -358,7 +358,7 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`unwatch`](unwatch.md) | `pyn unwatch <NAME>` | Stop watching a repository. |
 | [`watching`](watching.md) | `pyn watching` | List the repositories you watch, with your level in each. |
 | [`usage`](usage.md) | `pyn usage [OWNER]` | Show what you or an organization you own use on the server, and any limits that apply. |
-| [`webhook`](webhook.md) | `pyn webhook <COMMAND>` | Manage the repository's webhooks: where its lock events are sent, with signing secrets and a delivery log. |
+| [`webhook`](webhook.md) | `pyn webhook <COMMAND>` | Manage the repository's webhooks: where its events are sent, with signing secrets and a delivery log. |
 | [`webhook create`](webhook.md#pyn-webhook-create) | `pyn webhook create --url <URL> [--event <EVENTS>...] [--disabled] <NAME>` | Create a subscription. Its signing secret is printed once on stdout. |
 | [`webhook list`](webhook.md#pyn-webhook-list) | `pyn webhook list` | List subscriptions. |
 | [`webhook show`](webhook.md#pyn-webhook-show) | `pyn webhook show <ID>` | Show one subscription and its active secrets (never their values). |

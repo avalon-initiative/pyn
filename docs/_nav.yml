@@ -209,6 +209,7 @@
         - concepts/events/repositories.md
         - concepts/events/owners.md
         - concepts/events/locks.md
+        - concepts/events/changes.md
     - concepts/webhooks.md
     - section: Git compatibility
       collapsed: true

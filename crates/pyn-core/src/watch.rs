@@ -24,10 +24,11 @@ impl WatchLevel {
         }
     }
 
-    /// Whether a watcher at this level is queued an event of `event_type`.
+    /// Whether a watcher at this level is queued an event of `event_type`. Membership changes go to no watcher: they
+    /// name people who may have no role in a public repository.
     pub fn wants(self, event_type: &str) -> bool {
         match self {
-            Self::All => true,
+            Self::All => !event_type.starts_with("member."),
             Self::Locks => event_type.starts_with("lock."),
             Self::Ignore => false,
         }

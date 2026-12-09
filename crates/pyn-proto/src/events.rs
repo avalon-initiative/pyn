@@ -303,6 +303,63 @@ pub struct LockForcedData {
     pub acting_admin: Option<String>,
 }
 
+/// How a branch came to move.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RevisionKind {
+    Checkin,
+    Restore,
+    Push,
+    Merge,
+    FastForward,
+}
+
+/// `revision.created`: a branch moved to a new head by a check-in, a restore, a push, a merge or a fast-forward. One
+/// event per move: a push of several commits raises one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RevisionCreatedData {
+    pub owner: String,
+    pub owner_id: String,
+    pub repo: String,
+    pub repo_id: String,
+    pub branch: String,
+    pub kind: RevisionKind,
+    /// The branch's new head commit.
+    pub head: String,
+    /// Its head before the move; null for a branch that had none.
+    #[schema(required = true)]
+    pub previous: Option<String>,
+    pub actor: String,
+}
+
+/// `policy.changed`: a policy revision (`.pyn/pyn.toml` on the default branch) was recorded and applied.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PolicyChangedData {
+    pub owner: String,
+    pub owner_id: String,
+    pub repo: String,
+    pub repo_id: String,
+    /// The policy file's revision number.
+    pub revision: u64,
+    pub commit: String,
+    pub actor: String,
+}
+
+/// `member.changed`: who may do what in the repository changed. Provisional: `change` and `detail` are the audit
+/// entry's kind and text, not a structured record of the grant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct MemberChangedData {
+    pub owner: String,
+    pub owner_id: String,
+    pub repo: String,
+    pub repo_id: String,
+    /// `member_added`, `role_changed`, `role_permissions_changed`, `team_access_set`, `team_access_removed` or
+    /// `base_role_changed`.
+    pub change: String,
+    pub detail: String,
+    pub actor: String,
+}
+
 /// `ping`: a test delivery that a repository administrator asked for. It goes to that webhook alone and is not a type
 /// a webhook can list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -361,6 +418,9 @@ pub enum EventData {
     LockExpiring(LockExpiringData),
     LockExpired(LockExpiredData),
     LockForced(LockForcedData),
+    RevisionCreated(RevisionCreatedData),
+    PolicyChanged(PolicyChangedData),
+    MemberChanged(MemberChangedData),
     Ping(PingData),
     /// A type this build does not know, kept verbatim so it round-trips.
     Other {
@@ -370,7 +430,7 @@ pub enum EventData {
 }
 
 /// Every event type this build knows.
-pub const KNOWN_EVENT_TYPES: [&str; 23] = [
+pub const KNOWN_EVENT_TYPES: [&str; 26] = [
     "account.created",
     "account.approved",
     "account.disabled",
@@ -394,6 +454,9 @@ pub const KNOWN_EVENT_TYPES: [&str; 23] = [
     "lock.expiring",
     "lock.expired",
     "lock.forced",
+    "revision.created",
+    "policy.changed",
+    "member.changed",
 ];
 
 /// Who may subscribe to an event type: server webhooks take the server's events, a repository's webhooks its own.
@@ -409,11 +472,16 @@ pub fn event_type_scope(event_type: &str) -> Option<EventScope> {
     if !KNOWN_EVENT_TYPES.contains(&event_type) {
         return None;
     }
-    Some(if event_type.starts_with("lock.") {
-        EventScope::Repository
-    } else {
-        EventScope::Server
-    })
+    Some(
+        if ["lock.", "revision.", "policy.", "member."]
+            .iter()
+            .any(|p| event_type.starts_with(p))
+        {
+            EventScope::Repository
+        } else {
+            EventScope::Server
+        },
+    )
 }
 
 /// The known types of one scope, in the documented order.
@@ -451,6 +519,13 @@ pub fn event_type_description(event_type: &str) -> Option<&'static str> {
         "lock.expiring" => "A lock's lease ends soon unless its holder renews it.",
         "lock.expired" => "A lock lapsed and its lease ended.",
         "lock.forced" => "An administrator or a policy change broke a lock.",
+        "revision.created" => {
+            "A branch moved to a new head by a check-in, restore, push, merge or fast-forward."
+        }
+        "policy.changed" => "A policy revision was recorded and applied.",
+        "member.changed" => {
+            "Who may do what in the repository changed: a member, a role, a team or the base role."
+        }
         _ => return None,
     })
 }
@@ -500,6 +575,9 @@ impl EventData {
             Self::LockExpiring(_) => "lock.expiring",
             Self::LockExpired(_) => "lock.expired",
             Self::LockForced(_) => "lock.forced",
+            Self::RevisionCreated(_) => "revision.created",
+            Self::PolicyChanged(_) => "policy.changed",
+            Self::MemberChanged(_) => "member.changed",
             Self::Ping(_) => "ping",
             Self::Other { event_type, .. } => event_type,
         }
@@ -530,6 +608,9 @@ impl EventData {
             Self::LockExpiring(d) => serde_json::to_value(d),
             Self::LockExpired(d) => serde_json::to_value(d),
             Self::LockForced(d) => serde_json::to_value(d),
+            Self::RevisionCreated(d) => serde_json::to_value(d),
+            Self::PolicyChanged(d) => serde_json::to_value(d),
+            Self::MemberChanged(d) => serde_json::to_value(d),
             Self::Ping(d) => serde_json::to_value(d),
             Self::Other { data, .. } => Ok(data.clone()),
         }
@@ -566,6 +647,9 @@ impl EventData {
             "lock.expiring" => Self::LockExpiring(serde_json::from_value(data)?),
             "lock.expired" => Self::LockExpired(serde_json::from_value(data)?),
             "lock.forced" => Self::LockForced(serde_json::from_value(data)?),
+            "revision.created" => Self::RevisionCreated(serde_json::from_value(data)?),
+            "policy.changed" => Self::PolicyChanged(serde_json::from_value(data)?),
+            "member.changed" => Self::MemberChanged(serde_json::from_value(data)?),
             "ping" => Self::Ping(serde_json::from_value(data)?),
             other => Self::Other {
                 event_type: other.to_string(),

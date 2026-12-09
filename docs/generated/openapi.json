@@ -31367,7 +31367,10 @@
           "lock.released",
           "lock.expiring",
           "lock.expired",
-          "lock.forced"
+          "lock.forced",
+          "revision.created",
+          "policy.changed",
+          "member.changed"
         ]
       },
       "WebhookEventTypeInfo": {

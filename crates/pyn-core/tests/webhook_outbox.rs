@@ -34,6 +34,15 @@ async fn repository_events_reach_only_their_repository_webhooks() {
 }
 
 #[tokio::test]
+async fn revisions_policy_and_membership_reach_the_repository_webhooks() {
+    let (meta, access, hooks) = memory();
+    pyn_core::contract::revisions_policy_and_membership_reach_the_repository_webhooks(
+        meta, access, hooks,
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn lock_changes_queue_their_events() {
     let (meta, access, hooks) = memory();
     pyn_core::contract::lock_changes_queue_their_events(meta, access, hooks).await;

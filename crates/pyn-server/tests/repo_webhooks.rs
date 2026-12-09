@@ -29,6 +29,8 @@ const PASSWORD: &str = "correct horse battery";
 struct World {
     app: Router,
     hooks: Arc<MemoryWebhookStore>,
+    repos: Arc<Repositories>,
+    access: Arc<AccessService>,
 }
 
 async fn world(caps: (u64, u64)) -> World {
@@ -74,10 +76,12 @@ async fn world(caps: (u64, u64)) -> World {
             .unwrap(),
     ));
     let app = router(AppState {
-        repos,
+        repos: repos.clone(),
         objects,
         access: access.clone(),
-        auth: Arc::new(BearerAuth { access }),
+        auth: Arc::new(BearerAuth {
+            access: access.clone(),
+        }),
         dev_auth: Some(Arc::new(DevHeaderAuth) as Arc<dyn AuthProvider>),
         trusted_proxies: Default::default(),
         updates: None,
@@ -85,7 +89,12 @@ async fn world(caps: (u64, u64)) -> World {
         certificate: Default::default(),
         ready: Default::default(),
     });
-    World { app, hooks }
+    World {
+        app,
+        hooks,
+        repos,
+        access,
+    }
 }
 
 struct Reply {
@@ -611,4 +620,101 @@ async fn the_caps_on_a_repository_and_on_an_owner_refuse_another_webhook() {
     )
     .await;
     assert_eq!(r.json::<Vec<api::Webhook>>().len(), 1);
+}
+
+#[tokio::test]
+async fn branch_moves_policy_and_membership_carry_their_facts() {
+    let w = world((20, 200)).await;
+    let alice = token_for(&w.app, "alice").await;
+    token_for(&w.app, "bob").await;
+    repo(&w.app, &alice, "game").await;
+    let made = hook(&w.app, &alice, "alice/game", &[]).await;
+
+    let open = w.repos.open("alice", "game").await.unwrap();
+    let admin = w
+        .access
+        .principal(&open.record.id, &UserId::new("alice"))
+        .await
+        .unwrap();
+    let put = async |path: &str, text: &str, base: Option<pyn_core::RevisionId>| {
+        let content = open
+            .service
+            .upload_blob(text.as_bytes().to_vec())
+            .await
+            .unwrap();
+        open.service
+            .checkin(
+                &admin,
+                &pyn_core::RepoPath::try_from(path.to_string()).unwrap(),
+                content,
+                base,
+                "m".into(),
+            )
+            .await
+            .unwrap()
+    };
+    put("Source/a.txt", "one", None).await;
+    let head = open.service.head_of("main").await.unwrap().unwrap();
+    let policy = pyn_core::RepoPath::try_from(".pyn/pyn.toml".to_string()).unwrap();
+    let before = open.service.head(&policy).await.unwrap().unwrap().id;
+    open.service
+        .checkout(&policy, &UserId::new("alice"), Some(before))
+        .await
+        .unwrap();
+    put(
+        ".pyn/pyn.toml",
+        "[meta]\ndefault = \"shared\"\n",
+        Some(before),
+    )
+    .await;
+    let r = send(
+        &w.app,
+        &alice,
+        "PUT",
+        "/v1/repos/alice/game/members/bob",
+        Some(json!({"role": "reader"})),
+    )
+    .await;
+    assert!(r.status.is_success());
+
+    let due = w
+        .hooks
+        .claim_due(
+            100,
+            Duration::minutes(1),
+            chrono::Utc::now() + Duration::hours(1),
+        )
+        .await
+        .unwrap();
+    let mut events: Vec<_> = due
+        .into_iter()
+        .filter(|d| d.subscription.id == made.webhook.id)
+        .map(|d| {
+            (
+                d.event.id,
+                serde_json::from_str::<api::Event>(&d.event.payload).unwrap(),
+            )
+        })
+        .collect();
+    events.sort_by_key(|(id, _)| *id);
+    let data: Vec<_> = events.into_iter().map(|(_, e)| e.data).collect();
+
+    let api::EventData::RevisionCreated(first) = &data[0] else {
+        panic!("{data:?}")
+    };
+    assert_eq!(
+        (first.branch.as_str(), first.kind, first.actor.as_str()),
+        ("main", api::RevisionKind::Checkin, "alice")
+    );
+    assert!(first.previous.as_ref().is_some_and(|p| *p != first.head));
+    assert_eq!(first.head, head.to_string());
+    assert_eq!(first.repo, "game");
+    assert!(data.iter().any(
+        |d| matches!(d, api::EventData::PolicyChanged(p) if p.actor == "alice" && p.revision == before.0 + 1)
+    ));
+    assert!(
+        data.iter()
+            .any(|d| matches!(d, api::EventData::MemberChanged(m)
+        if m.change == "member_added" && m.actor == "alice" && m.detail.contains("bob")))
+    );
 }

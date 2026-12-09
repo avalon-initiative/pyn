@@ -35,7 +35,7 @@ use crate::deletion::{QueuedRemoval, Removal};
 use crate::enforce::{PolicyStamp, WriteGuard};
 use crate::error::{PynError, Result};
 use crate::history::{HistoryBy, HistoryCursor, HistoryScan, PathSeek};
-use crate::limit_events::{LimitsEvent, LockChange, LockEventBuilder};
+use crate::limit_events::{BranchMove, LimitsEvent, LockChange, LockEventBuilder, RevisionKind};
 use crate::limits::{
     FolderUsage, Limits, LimitsChange, PathUsage, RepoBreakdown, RepoUsage, StorageCap, Usage,
     top_folder,
@@ -609,6 +609,30 @@ impl State {
             .filter(|(k, _)| !self.locks.contains_key(k))
             .map(|(_, l)| build(LockChange::CheckedIn(l)))
             .collect()
+    }
+
+    /// The event for `branch` having moved off `previous`, `None` when it did not move.
+    fn moved_draft(
+        &self,
+        repo: &RepoId,
+        branch: &str,
+        kind: RevisionKind,
+        previous: Option<ObjectId>,
+        build: LockEventBuilder<'_>,
+    ) -> Result<Option<EventDraft>> {
+        let Some(head) = self.branch(repo, branch)?.head else {
+            return Ok(None);
+        };
+        if previous == Some(head) {
+            return Ok(None);
+        }
+        let moved = BranchMove {
+            branch,
+            kind,
+            previous: previous.as_ref(),
+            head: &head,
+        };
+        build(LockChange::BranchMoved(moved)).map(Some)
     }
 
     fn set_head(&mut self, repo: &RepoId, branch: &str, id: ObjectId) {
@@ -1387,9 +1411,13 @@ impl MetadataStore for MemoryMetadataStore {
         let draft = st.draft(repo, parent.as_ref(), &items)?;
         let out = st.apply_items(repo, items, now, cap.as_ref(), &draft.record.id, &at_branch)?;
         if let Some(build) = events {
-            self.outbox.queue(&st.consumed_drafts(held, build)?)?;
+            let mut drafts = st.consumed_drafts(held, build)?;
+            st.append_commit(repo, branch, draft, &out);
+            drafts.extend(st.moved_draft(repo, branch, RevisionKind::Checkin, head, build)?);
+            self.outbox.queue(&drafts)?;
+        } else {
+            st.append_commit(repo, branch, draft, &out);
         }
-        st.append_commit(repo, branch, draft, &out);
         Ok(out)
     }
 
@@ -1410,11 +1438,14 @@ impl MetadataStore for MemoryMetadataStore {
         let mut st = self.state.locked();
         let guarded = st.guard_holds(repo, branch, guard, now);
         let held = st.repo_locks(repo);
+        let previous = st.branch(repo, branch).ok().and_then(|b| b.head);
         let mut work = st.clone();
         let out = work.push(repo, branch, commits, pusher, now, cap.as_ref())?;
         guarded?;
         if let Some(build) = events {
-            self.outbox.queue(&work.consumed_drafts(held, build)?)?;
+            let mut drafts = work.consumed_drafts(held, build)?;
+            drafts.extend(work.moved_draft(repo, branch, RevisionKind::Push, previous, build)?);
+            self.outbox.queue(&drafts)?;
         }
         *st = work;
         Ok(out)
@@ -1428,6 +1459,7 @@ impl MetadataStore for MemoryMetadataStore {
         now: DateTime<Utc>,
         cap: Option<StorageCap>,
         guard: &WriteGuard,
+        events: Option<LockEventBuilder<'_>>,
     ) -> Result<MergeWritten> {
         let mut st = self.state.locked();
         let head = st.branch(repo, branch)?.head;
@@ -1492,6 +1524,10 @@ impl MetadataStore for MemoryMetadataStore {
             .chain(made.iter().cloned())
             .collect();
         st.append_commit(repo, branch, draft, &pointed);
+        if let Some(build) = events {
+            let moved = st.moved_draft(repo, branch, RevisionKind::Merge, head, build)?;
+            self.outbox.queue(&moved.into_iter().collect::<Vec<_>>())?;
+        }
         Ok(MergeWritten {
             commit,
             revisions: made,
@@ -1506,6 +1542,7 @@ impl MetadataStore for MemoryMetadataStore {
         to: &ObjectId,
         now: DateTime<Utc>,
         guard: &WriteGuard,
+        events: Option<LockEventBuilder<'_>>,
     ) -> Result<()> {
         let mut st = self.state.locked();
         if st.commit_record(repo, to).is_none() {
@@ -1521,6 +1558,16 @@ impl MetadataStore for MemoryMetadataStore {
             .and_then(|v| v.iter_mut().find(|b| b.name == branch))
         {
             b.head = Some(*to);
+        }
+        if let Some(build) = events {
+            let moved = st.moved_draft(
+                repo,
+                branch,
+                RevisionKind::FastForward,
+                from.copied(),
+                build,
+            )?;
+            self.outbox.queue(&moved.into_iter().collect::<Vec<_>>())?;
         }
         Ok(())
     }
@@ -2861,6 +2908,10 @@ impl MetadataStore for MemoryMetadataStore {
 
     fn pulls(&self) -> &dyn crate::pull::PullStore {
         self
+    }
+
+    async fn queue_detached(&self, events: &[EventDraft]) -> Result<()> {
+        self.outbox.queue(events)
     }
 
     async fn delete_repo_with_events(&self, id: &RepoId, events: &[EventDraft]) -> Result<bool> {

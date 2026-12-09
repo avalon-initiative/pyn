@@ -128,7 +128,9 @@ impl FromStr for DeliveryStatus {
 
 /// True for the event types a repository's own subscriptions receive and a server subscription never does.
 pub fn is_repository_event(event_type: &str) -> bool {
-    event_type.starts_with("lock.")
+    ["lock.", "revision.", "policy.", "member."]
+        .iter()
+        .any(|p| event_type.starts_with(p))
 }
 
 /// The type of a test delivery, sent to one subscription only.

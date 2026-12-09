@@ -31,8 +31,9 @@ The set is closed for subscriptions: a [webhook](webhooks.md) lists only these t
 the one-line descriptions below, and the OpenAPI schema `WebhookEventType` is the enum of both, so a client never has to
 type a name.
 
-Each type belongs to one [scope](webhooks.md#scopes). The `lock.*` types are repository events, delivered to the webhooks of
-the repository they happened in and never to a server subscription; every other type is a server event. A `ping` is a test
+Each type belongs to one [scope](webhooks.md#scopes). The `lock.*`, `revision.*`, `policy.*` and `member.*` types are
+repository events, delivered to the webhooks of the repository they happened in and never to a server subscription; every
+other type is a server event. A `ping` is a test
 delivery that a repository administrator asks for and is not listed.
 
 | Type | Raised when (each has a section on the page of its family) |
@@ -60,6 +61,9 @@ delivery that a repository administrator asks for and is not listed.
 | `lock.expiring` | A lock's lease ends soon unless its holder renews it. |
 | `lock.expired` | A lock lapsed and its lease ended. |
 | `lock.forced` | An administrator or a policy change broke a lock. |
+| `revision.created` | A branch moved to a new head by a check-in, restore, push, merge or fast-forward. |
+| `policy.changed` | A policy revision was recorded and applied. |
+| `member.changed` | Who may do what in the repository changed: a member, a role, a team or the base role. |
 
 ## Pages
 
@@ -70,6 +74,7 @@ delivery that a repository administrator asks for and is not listed.
 | [Organization and repository events](events/repositories.md) | The `organization.*` and `repository.*` payloads. |
 | [Owner limit events](events/owners.md) | The `owner.*` payloads. |
 | [Lock event payloads](events/locks.md) | Lock events, following a repository's lock changes, and the `lock.*` payloads. |
+| [Repository change events](events/changes.md) | The `revision.created`, `policy.changed` and `member.changed` payloads, and the test `ping`. |
 
 ## Where sections moved
 

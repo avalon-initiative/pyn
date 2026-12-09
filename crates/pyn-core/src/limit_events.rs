@@ -6,7 +6,9 @@ use chrono::{DateTime, Utc};
 use crate::access::AccountKind;
 use crate::repo::Visibility;
 use crate::sync::Locked;
-use crate::{AccountId, EventDraft, Limits, Lock, PynError, RepoId, RepoPath, Result, UserId};
+use crate::{
+    AccountId, EventDraft, Limits, Lock, ObjectId, PynError, RepoId, RepoPath, Result, UserId,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LimitKind {
@@ -192,6 +194,38 @@ pub enum DomainEvent {
         /// The administrator acting as `actor` in an access session.
         acting_admin: Option<UserId>,
     },
+    /// A branch moved to a new head.
+    RevisionCreated {
+        owner: UserId,
+        owner_id: AccountId,
+        repo: String,
+        repo_id: RepoId,
+        branch: String,
+        kind: RevisionKind,
+        head: ObjectId,
+        previous: Option<ObjectId>,
+        actor: UserId,
+    },
+    /// A policy revision was recorded and applied.
+    PolicyChanged {
+        owner: UserId,
+        owner_id: AccountId,
+        repo: String,
+        repo_id: RepoId,
+        revision: u64,
+        commit: ObjectId,
+        actor: UserId,
+    },
+    /// Who may do what in the repository changed; `change` names the kind and `detail` is the audit text.
+    MemberChanged {
+        owner: UserId,
+        owner_id: AccountId,
+        repo: String,
+        repo_id: RepoId,
+        change: String,
+        detail: String,
+        actor: UserId,
+    },
     /// A test delivery a repository administrator asked for.
     WebhookPing {
         owner: UserId,
@@ -201,6 +235,37 @@ pub enum DomainEvent {
         webhook_id: i64,
         actor: UserId,
     },
+}
+
+/// How a branch came to move.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RevisionKind {
+    Checkin,
+    Restore,
+    Push,
+    Merge,
+    FastForward,
+}
+
+impl RevisionKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Checkin => "checkin",
+            Self::Restore => "restore",
+            Self::Push => "push",
+            Self::Merge => "merge",
+            Self::FastForward => "fast_forward",
+        }
+    }
+}
+
+/// A branch that moved in a store's transaction: `previous` is its head before, `head` after.
+#[derive(Debug, Clone, Copy)]
+pub struct BranchMove<'a> {
+    pub branch: &'a str,
+    pub kind: RevisionKind,
+    pub previous: Option<&'a ObjectId>,
+    pub head: &'a ObjectId,
 }
 
 /// What a store did to a lock, handed to the builder that turns it into a queued event.
@@ -214,6 +279,8 @@ pub enum LockChange<'a> {
     Expiring(&'a Lock),
     Expired(&'a Lock),
     Forced(&'a Lock),
+    /// A commit, push or merge moved a branch.
+    BranchMoved(BranchMove<'a>),
 }
 
 /// Builds the event for a lock change inside the store's transaction, once the change is known.
@@ -232,6 +299,9 @@ impl DomainEvent {
             | Self::LockExpiring { repo_id, .. }
             | Self::LockExpired { repo_id, .. }
             | Self::LockForced { repo_id, .. }
+            | Self::RevisionCreated { repo_id, .. }
+            | Self::PolicyChanged { repo_id, .. }
+            | Self::MemberChanged { repo_id, .. }
             | Self::WebhookPing { repo_id, .. } => Some(repo_id),
             _ => None,
         }
@@ -261,6 +331,9 @@ impl DomainEvent {
             Self::LockExpiring { .. } => "lock.expiring",
             Self::LockExpired { .. } => "lock.expired",
             Self::LockForced { .. } => "lock.forced",
+            Self::RevisionCreated { .. } => "revision.created",
+            Self::PolicyChanged { .. } => "policy.changed",
+            Self::MemberChanged { .. } => "member.changed",
             Self::WebhookPing { .. } => "ping",
         }
     }

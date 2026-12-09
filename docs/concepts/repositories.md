@@ -483,7 +483,7 @@ On the command line: `pyn repo star owner/name`, `pyn repo unstar owner/name` an
 An account can watch a repository to be told what happens in it (decision #1282, settled in #1301). Watching stores the choice and
 queues the events for the notification inbox; the inbox itself and email are separate work.
 
-- **Levels.** `all` (every event of the repository), `locks` (the pyn-specific one: `lock.acquired`, `lock.released`,
+- **Levels.** `all` (every event of the repository except `member.changed`, which names people), `locks` (the pyn-specific one: `lock.acquired`, `lock.released`,
   `lock.expiring`, `lock.expired` and `lock.forced`) and `ignore` (nothing). An account with no level watches nothing, which is the default,
   except that the account that creates a repository starts at `all` on it and can change that. Contributing does not start a watch.
 - **Who can watch.** A signed-in, full-scope credential (a session or a sign-in token; a fine-grained token or a service

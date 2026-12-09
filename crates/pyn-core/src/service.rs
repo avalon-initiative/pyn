@@ -69,7 +69,7 @@ use crate::history::{
 };
 use crate::integrity::{BreakKind, check_events, revision_breaks, verify_revisions};
 use crate::languages::LanguageShare;
-use crate::limit_events::{DomainEvent, LockChange};
+use crate::limit_events::{DomainEvent, LockChange, RevisionKind};
 use crate::limits::{StorageCap, StorageCaps};
 use crate::object::ObjectStore;
 use crate::object_space::{Area, ObjectBackend, RepoScope, Space};
@@ -663,6 +663,25 @@ impl RepoService {
         Some(std::mem::replace(&mut applied.rules, Arc::new(rules)))
     }
 
+    /// Queues `policy.changed` for a recorded policy revision, after its commit.
+    async fn queue_policy_changed(&self, who: &Principal, rev: &Revision) -> Result<()> {
+        let Some(record) = self.meta.get_repo(&self.repo).await? else {
+            return Ok(());
+        };
+        let (owner, owner_id, events) = self.limit_events.clone();
+        let event = DomainEvent::PolicyChanged {
+            owner,
+            owner_id,
+            repo: record.name,
+            repo_id: record.id,
+            revision: rev.id.0,
+            commit: rev.commit,
+            actor: who.user.clone(),
+        };
+        let draft = events.draft(event, self.clock.now())?;
+        self.meta.queue_detached(&[draft]).await
+    }
+
     /// Applies a recorded policy revision's conversions: releases locks on paths that became shared, gives paths that
     /// became exclusive a conversion revision of their current content, and audits each step.
     async fn policy_applied(
@@ -673,6 +692,7 @@ impl RepoService {
         new: &Rules,
     ) -> Result<Vec<StrandedVersion>> {
         let now = self.clock.now();
+        self.queue_policy_changed(who, rev).await?;
         let found = self.conversions(old, new).await?;
         let events = self
             .lock_events(Some(who.into()), Some("now shared by policy".to_string()))
@@ -951,6 +971,16 @@ impl RepoService {
         by: Option<Actor<'_>>,
         forced_reason: Option<String>,
     ) -> Option<LockEvents> {
+        self.change_events(by, forced_reason, false).await
+    }
+
+    /// `lock_events`, also for the branch moves of a commit; `restore` makes a check-in's move read as a restore.
+    async fn change_events(
+        &self,
+        by: Option<Actor<'_>>,
+        forced_reason: Option<String>,
+        restore: bool,
+    ) -> Option<LockEvents> {
         let acting_admin = by.and_then(|a| a.acting_admin.cloned());
         let by_user = by.map(|a| a.user.clone());
         let record = self.meta.get_repo(&self.repo).await.ok().flatten()?;
@@ -1009,6 +1039,20 @@ impl RepoService {
                     path: l.path.clone(),
                     holder: l.owner.clone(),
                     expires_at: l.expires_at,
+                },
+                LockChange::BranchMoved(m) => DomainEvent::RevisionCreated {
+                    owner,
+                    owner_id,
+                    repo,
+                    repo_id,
+                    branch: m.branch.to_string(),
+                    kind: match m.kind {
+                        RevisionKind::Checkin if restore => RevisionKind::Restore,
+                        other => other,
+                    },
+                    head: *m.head,
+                    previous: m.previous.copied(),
+                    actor: by_user.clone().unwrap_or_else(|| UserId::new("")),
                 },
                 LockChange::Forced(l) => {
                     let actor = by_user.clone().unwrap_or_else(|| l.owner.clone());
@@ -1413,7 +1457,9 @@ impl RepoService {
                 },
             )
             .await?;
-        let events = self.lock_events(Some(who.into()), None).await;
+        let events = self
+            .change_events(Some(who.into()), None, via == WritePath::Restore)
+            .await;
         let mut revs = self
             .limit_result(
                 self.meta

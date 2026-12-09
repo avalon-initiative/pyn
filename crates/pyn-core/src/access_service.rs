@@ -133,6 +133,19 @@ pub use webhooks::{
     IssuedSecret, WebhookDetail, WebhookSecretInfo, WebhookSettings,
 };
 
+/// The `member.changed` kind of an audit action in a repository's log, if it changes who may do what.
+fn member_change(action: AuditAction) -> Option<&'static str> {
+    Some(match action {
+        AuditAction::MemberAdded => "member_added",
+        AuditAction::RoleChanged => "role_changed",
+        AuditAction::RolePermissionsChanged => "role_permissions_changed",
+        AuditAction::TeamAccessSet => "team_access_set",
+        AuditAction::TeamAccessRemoved => "team_access_removed",
+        AuditAction::BaseRoleChanged => "base_role_changed",
+        _ => return None,
+    })
+}
+
 /// The outcome of changing or removing an organization member.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrgMemberChange {
@@ -1858,10 +1871,15 @@ impl AccessService {
         action: AuditAction,
         detail: impl Into<AuditDetail>,
     ) -> Result<()> {
+        let scope = scope.into();
+        let detail = detail.into();
+        if let (AuditScope::Repo(repo), Some(change)) = (&scope, member_change(action)) {
+            self.queue_member_changed(repo, actor.user, change, &detail.text)
+                .await?;
+        }
         let Some(store) = &self.audit else {
             return Ok(());
         };
-        let detail = detail.into();
         let event = NewAuditEvent {
             at: self.clock.now(),
             actor: actor.user.clone(),
@@ -1871,7 +1889,34 @@ impl AccessService {
             detail: detail.text,
             times: detail.times,
         };
-        store.record(&scope.into(), event).await
+        store.record(&scope, event).await
+    }
+
+    /// Queues `member.changed` for a repository's webhooks, after the change is stored.
+    async fn queue_member_changed(
+        &self,
+        repo: &RepoId,
+        actor: &UserId,
+        change: &str,
+        detail: &str,
+    ) -> Result<()> {
+        let Some(registry) = &self.registry else {
+            return Ok(());
+        };
+        let Some(record) = registry.get_repo(repo).await? else {
+            return Ok(());
+        };
+        let owner_id = self.account_id(&record.owner).await?;
+        let draft = self.draft(DomainEvent::MemberChanged {
+            owner: record.owner,
+            owner_id,
+            repo: record.name,
+            repo_id: record.id,
+            change: change.to_string(),
+            detail: detail.to_string(),
+            actor: actor.clone(),
+        })?;
+        registry.queue_detached(&[draft]).await
     }
 
     pub fn registration_mode(&self) -> RegistrationMode {

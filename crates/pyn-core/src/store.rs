@@ -393,7 +393,8 @@ pub trait MetadataStore: Send + Sync {
 
     /// Writes a merge commit on `branch` or nothing: the guard holds first, then its parents are the head, which must be
     /// `expected_head` (`MergeStale` otherwise), and `other`. Adopted and new revisions go in its tree and become the
-    /// paths' pointers.
+    /// paths' pointers. Queues `BranchMoved` in the same transaction.
+    #[allow(clippy::too_many_arguments)]
     async fn commit_merge_on(
         &self,
         repo: &RepoId,
@@ -402,10 +403,12 @@ pub trait MetadataStore: Send + Sync {
         now: DateTime<Utc>,
         cap: Option<StorageCap>,
         guard: &WriteGuard,
+        events: Option<LockEventBuilder<'_>>,
     ) -> Result<MergeWritten>;
 
     /// Moves `branch` from `from` to `to`, a descendant of it: no new commit. The guard holds first; `MergeStale` if
-    /// the branch is no longer at `from`.
+    /// the branch is no longer at `from`. Queues `BranchMoved` in the same transaction.
+    #[allow(clippy::too_many_arguments)]
     async fn fast_forward_branch(
         &self,
         repo: &RepoId,
@@ -414,6 +417,7 @@ pub trait MetadataStore: Send + Sync {
         to: &ObjectId,
         now: DateTime<Utc>,
         guard: &WriteGuard,
+        events: Option<LockEventBuilder<'_>>,
     ) -> Result<()>;
 
     /// The lowest common ancestors of `a` and `b` through every parent: their common ancestors (each commit counts
@@ -907,6 +911,10 @@ pub trait MetadataStore: Send + Sync {
 
     /// Like `delete_repo`, queueing `events` in the same transaction when a repository was removed.
     async fn delete_repo_with_events(&self, id: &RepoId, events: &[EventDraft]) -> Result<bool>;
+
+    /// Queues events of a change that is already committed, such as an applied policy or a membership change. They
+    /// are not in that change's transaction: a crash between the two loses them.
+    async fn queue_detached(&self, events: &[EventDraft]) -> Result<()>;
 
     /// Pull request storage; the repository's data goes with it when the repository is deleted.
     fn pulls(&self) -> &dyn crate::pull::PullStore;

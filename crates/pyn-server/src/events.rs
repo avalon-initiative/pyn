@@ -4,16 +4,17 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use pyn_core::{
     AccessService, AccountKind, DomainEvent, EventDraft, LimitEvents, LimitKind, LimitReached,
-    PynError, Result, Visibility, WebhookStore,
+    PynError, Result, RevisionKind, Visibility, WebhookStore,
 };
 use pyn_proto::{
     AccountApprovedData, AccountCreatedData, AccountDeletedData, AccountDeletionRestoredData,
     AccountDeletionScheduledData, AccountDisabledData, AccountEnabledData, AccountRenamedData,
     Event, EventData, LimitKind as WireLimitKind, Limits, LockAcquiredData, LockExpiredData,
-    LockExpiringData, LockForcedData, LockReleasedData, OrganizationCreatedData,
+    LockExpiringData, LockForcedData, LockReleasedData, MemberChangedData, OrganizationCreatedData,
     OrganizationDeletedData, OwnerFrozenData, OwnerKind, OwnerLimitReachedData,
-    OwnerLimitsChangedData, OwnerUnfrozenData, PingData, RepositoryCreatedData,
+    OwnerLimitsChangedData, OwnerUnfrozenData, PingData, PolicyChangedData, RepositoryCreatedData,
     RepositoryDeletedData, RepositoryRenamedData, RepositoryStorageCapChangedData,
+    RevisionCreatedData,
 };
 
 /// Builds webhook envelopes for the domain's limit refusals.
@@ -398,6 +399,67 @@ impl LimitEvents for WebhookLimitEvents {
                 actor: Some(name(actor)),
                 reason,
                 acting_admin: acting_admin.map(name),
+            }),
+            DomainEvent::RevisionCreated {
+                owner,
+                owner_id,
+                repo,
+                repo_id,
+                branch,
+                kind,
+                head,
+                previous,
+                actor,
+            } => EventData::RevisionCreated(RevisionCreatedData {
+                owner: name(owner),
+                owner_id: owner_id.to_string(),
+                repo,
+                repo_id: repo_id.to_string(),
+                branch,
+                kind: match kind {
+                    RevisionKind::Checkin => pyn_proto::RevisionKind::Checkin,
+                    RevisionKind::Restore => pyn_proto::RevisionKind::Restore,
+                    RevisionKind::Push => pyn_proto::RevisionKind::Push,
+                    RevisionKind::Merge => pyn_proto::RevisionKind::Merge,
+                    RevisionKind::FastForward => pyn_proto::RevisionKind::FastForward,
+                },
+                head: head.to_string(),
+                previous: previous.map(|p| p.to_string()),
+                actor: name(actor),
+            }),
+            DomainEvent::PolicyChanged {
+                owner,
+                owner_id,
+                repo,
+                repo_id,
+                revision,
+                commit,
+                actor,
+            } => EventData::PolicyChanged(PolicyChangedData {
+                owner: name(owner),
+                owner_id: owner_id.to_string(),
+                repo,
+                repo_id: repo_id.to_string(),
+                revision,
+                commit: commit.to_string(),
+                actor: name(actor),
+            }),
+            DomainEvent::MemberChanged {
+                owner,
+                owner_id,
+                repo,
+                repo_id,
+                change,
+                detail,
+                actor,
+            } => EventData::MemberChanged(MemberChangedData {
+                owner: name(owner),
+                owner_id: owner_id.to_string(),
+                repo,
+                repo_id: repo_id.to_string(),
+                change,
+                detail,
+                actor: name(actor),
             }),
             DomainEvent::WebhookPing {
                 owner,

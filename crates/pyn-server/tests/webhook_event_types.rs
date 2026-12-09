@@ -175,7 +175,50 @@ fn every_domain_event() -> Vec<DomainEvent> {
             reason: None,
             acting_admin: None,
         },
+        DomainEvent::RevisionCreated {
+            owner: u(),
+            owner_id: id(),
+            repo: "g".into(),
+            repo_id: repo(),
+            branch: "main".into(),
+            kind: pyn_core::RevisionKind::Push,
+            head: pyn_core::ObjectId::from_hex(pyn_core::Algorithm::Sha256, &"ab".repeat(32))
+                .unwrap(),
+            previous: None,
+            actor: u(),
+        },
+        DomainEvent::PolicyChanged {
+            owner: u(),
+            owner_id: id(),
+            repo: "g".into(),
+            repo_id: repo(),
+            revision: 2,
+            commit: pyn_core::ObjectId::from_hex(pyn_core::Algorithm::Sha256, &"cd".repeat(32))
+                .unwrap(),
+            actor: u(),
+        },
+        DomainEvent::MemberChanged {
+            owner: u(),
+            owner_id: id(),
+            repo: "g".into(),
+            repo_id: repo(),
+            change: "member_added".into(),
+            detail: "bob added as reader".into(),
+            actor: u(),
+        },
     ]
+}
+
+#[test]
+fn the_wire_scope_of_each_type_matches_the_core_routing() {
+    for t in KNOWN_EVENT_TYPES {
+        assert_eq!(
+            api::event_type_scope(t) == Some(api::EventScope::Repository),
+            pyn_core::is_repository_event(t),
+            "{t}"
+        );
+    }
+    assert_eq!(api::event_type_scope("ping"), None);
 }
 
 #[test]

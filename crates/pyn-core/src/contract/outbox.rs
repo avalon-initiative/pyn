@@ -5,6 +5,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Duration, TimeZone, Utc};
 
 use super::{Access, Store, Webhooks};
+use crate::is_repository_event;
 use crate::memory::{MemoryAuditStore, MemoryObjectStore};
 use crate::{
     AccessConfig, AccessService, Credential, DeliveryQuery, EventDraft, Identity, LimitsChange,
@@ -31,6 +32,10 @@ struct World {
 }
 
 async fn world(meta: Store, access_store: Access, hooks: Webhooks) -> World {
+    world_with(meta, access_store, hooks, Rules::empty()).await
+}
+
+async fn world_with(meta: Store, access_store: Access, hooks: Webhooks, rules: Rules) -> World {
     let clock = Arc::new(ManualClock::new(t0()));
     let audit = Arc::new(MemoryAuditStore::new());
     let access = Arc::new(
@@ -55,7 +60,7 @@ async fn world(meta: Store, access_store: Access, hooks: Webhooks) -> World {
         audit,
         access.clone(),
         clock.clone(),
-        Rules::empty(),
+        rules,
     );
     hooks
         .create_subscription(
@@ -535,6 +540,221 @@ pub async fn repository_events_reach_only_their_repository_webhooks(
     w.repos.delete(&alice, &game.record).await.unwrap();
     assert!(hooks.get_subscription(on_game.id).await.unwrap().is_none());
     assert!(hooks.get_subscription(on_other.id).await.unwrap().is_some());
+}
+
+/// Branch moves, policy changes and membership changes reach the repository's webhooks, watchers hear the moves but
+/// never the membership, and a server subscription hears none of them.
+pub async fn revisions_policy_and_membership_reach_the_repository_webhooks(
+    meta: Store,
+    access_store: Access,
+    hooks: Webhooks,
+) {
+    use super::push::{Files, build, objects, set};
+    use crate::merge::{FastForward, MergeRequest};
+    let rules =
+        Rules::from_toml("[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\"]\n")
+            .unwrap();
+    let w = world_with(meta, access_store.clone(), hooks.clone(), rules).await;
+    let (alice, bob, dave) = (who("alice"), who("bob"), who("dave"));
+    for user in ["alice", "bob", "dave"] {
+        access_store
+            .ensure_user(&UserId::new(user), t0())
+            .await
+            .unwrap();
+    }
+    let mut ids = Vec::new();
+    for name in ["game", "pushed"] {
+        let record = w
+            .repos
+            .create(&alice, &alice.user, name, None, None)
+            .await
+            .unwrap();
+        let sub = hooks
+            .create_subscription(
+                NewSubscription {
+                    scope: crate::WebhookScope::Repository(record.id.clone()),
+                    name: name.into(),
+                    url: "https://example.test/hook".into(),
+                    event_types: vec![],
+                    enabled: true,
+                    created_by: alice.user.clone(),
+                },
+                t0(),
+            )
+            .await
+            .unwrap();
+        ids.push((record, sub.id));
+    }
+    let (game, game_hook) = ids[0].clone();
+    let (pushed, pushed_hook) = ids[1].clone();
+    for (u, level) in [(&bob, WatchLevel::Locks), (&dave, WatchLevel::All)] {
+        access_store
+            .set_role(&game.id, &u.user, Role::Writer)
+            .await
+            .unwrap();
+        access_store
+            .set_watch(&game.id, &u.user, level, t0())
+            .await
+            .unwrap();
+    }
+
+    let svc = w.repos.open("alice", "game").await.unwrap().service;
+    let admin = w.access.principal(&game.id, &alice.user).await.unwrap();
+    let put = async |branch: &str, p: &str, text: &str| {
+        let content = svc.upload_blob(text.as_bytes().to_vec()).await.unwrap();
+        svc.checkin_on(
+            branch,
+            &admin,
+            &crate::RepoPath::try_from(p.to_string()).unwrap(),
+            content,
+            crate::FileMode::Regular,
+            None,
+            "x".into(),
+        )
+        .await
+        .unwrap()
+    };
+    put("main", "Source/a.txt", "one").await;
+    let policy = svc
+        .upload_blob(
+            b"[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\"]\n".to_vec(),
+        )
+        .await
+        .unwrap();
+    svc.checkin(
+        &admin,
+        &crate::RepoPath::try_from(".pyn/pyn.toml".to_string()).unwrap(),
+        policy,
+        None,
+        "policy".into(),
+    )
+    .await
+    .unwrap();
+
+    let exclusive = crate::RepoPath::try_from("Content/x.umap".to_string()).unwrap();
+    svc.checkout(&exclusive, &alice.user, None).await.unwrap();
+    let v1 = svc.upload_blob(b"v1".to_vec()).await.unwrap();
+    let r1 = svc
+        .checkin(&admin, &exclusive, v1, None, "v1".into())
+        .await
+        .unwrap();
+    svc.checkout(&exclusive, &alice.user, Some(r1.id))
+        .await
+        .unwrap();
+    let v2 = svc.upload_blob(b"v2".to_vec()).await.unwrap();
+    let r2 = svc
+        .checkin(&admin, &exclusive, v2, Some(r1.id), "v2".into())
+        .await
+        .unwrap();
+    svc.checkout(&exclusive, &alice.user, Some(r2.id))
+        .await
+        .unwrap();
+    svc.restore(
+        &admin,
+        &exclusive,
+        r1.id,
+        r2.id,
+        &format!("Content/x.umap@r{}", r2.id),
+        None,
+    )
+    .await
+    .unwrap();
+
+    svc.create_branch(&admin, "feature", Some("main"))
+        .await
+        .unwrap();
+    put("feature", "Source/b.txt", "b").await;
+    let merge = |source: &str| MergeRequest {
+        source: source.into(),
+        target: Some("main".into()),
+        fast_forward: FastForward::Allow,
+        message: None,
+        expect_target: None,
+        resolutions: Vec::new(),
+    };
+    svc.merge(&admin, merge("feature")).await.unwrap();
+    svc.create_branch(&admin, "side", Some("main"))
+        .await
+        .unwrap();
+    put("side", "Source/c.txt", "c").await;
+    put("main", "Source/d.txt", "d").await;
+    svc.merge(&admin, merge("side")).await.unwrap();
+
+    w.access
+        .set_user_role(&admin, &game.id, &UserId::new("bob"), Role::Reader)
+        .await
+        .unwrap();
+    w.access
+        .set_user_role(&admin, &game.id, &UserId::new("bob"), Role::Writer)
+        .await
+        .unwrap();
+
+    let other = w.repos.open("alice", "pushed").await.unwrap().service;
+    let mut files = Files::new();
+    let p = other.upload_blob(b"p".to_vec()).await.unwrap();
+    set(&mut files, "Source/p.txt", p);
+    let first = build(&files, None, "first", 1);
+    let padmin = w.access.principal(&pushed.id, &alice.user).await.unwrap();
+    other
+        .push_commits(&padmin, "main", objects(&[&first]))
+        .await
+        .unwrap();
+
+    let due = hooks
+        .claim_due(1000, Duration::minutes(1), t0() + Duration::days(1))
+        .await
+        .unwrap();
+    let by_hook = |id: i64| {
+        let mut events: Vec<_> = due
+            .iter()
+            .filter(|d| d.subscription.id == id)
+            .map(|d| (d.event.id, d.event.event_type.clone()))
+            .collect();
+        events.sort();
+        events
+            .into_iter()
+            .map(|(_, t)| t)
+            .filter(|t| !t.starts_with("lock."))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        by_hook(game_hook),
+        [
+            "revision.created", // a.txt
+            "revision.created", // policy
+            "policy.changed",
+            "revision.created", // v1
+            "revision.created", // v2
+            "revision.created", // restore
+            "revision.created", // feature
+            "revision.created", // fast-forward
+            "revision.created", // side
+            "revision.created", // main d.txt
+            "revision.created", // merge
+            "member.changed",
+            "member.changed",
+        ]
+    );
+    assert_eq!(by_hook(pushed_hook), ["revision.created"]);
+    assert!(
+        due.iter()
+            .filter(|d| d.subscription.scope == crate::WebhookScope::Server)
+            .all(|d| { !is_repository_event(&d.event.event_type) }),
+        "a server subscription hears no repository event"
+    );
+
+    let dave_types = queued_for(&access_store, "dave").await;
+    assert!(dave_types.iter().any(|t| t == "revision.created"));
+    assert!(dave_types.iter().any(|t| t == "policy.changed"));
+    assert!(
+        !dave_types.iter().any(|t| t.starts_with("member.")),
+        "watchers never hear membership"
+    );
+    let bob_types = queued_for(&access_store, "bob").await;
+    assert!(
+        bob_types.iter().all(|t| t.starts_with("lock.")),
+        "{bob_types:?}"
+    );
 }
 
 pub async fn lock_events_read_back_by_repository_and_cursor(

@@ -221,7 +221,7 @@ async fn append_event_in(
         sqlx::query(
             "INSERT INTO watch_notifications (user_id, repo, event_id)
              SELECT user_id, repo, $2 FROM repo_watches
-             WHERE repo = $1 AND (level = 'all' OR (level = 'locks' AND $3 LIKE 'lock.%'))",
+             WHERE repo = $1 AND ((level = 'all' AND $3 NOT LIKE 'member.%') OR (level = 'locks' AND $3 LIKE 'lock.%'))",
         )
         .bind(repo)
         .bind(event.id)
