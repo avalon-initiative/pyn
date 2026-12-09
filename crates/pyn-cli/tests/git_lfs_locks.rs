@@ -216,13 +216,7 @@ fn unlocking_anothers_lock_needs_force() {
     assert!(o.err.contains("403"), "{}", o.err);
     assert_eq!(r.srv.held().len(), 1);
 
-    let o = r.ok(&[
-        "unlock",
-        "--force",
-        "--reason",
-        "left the team",
-        "art/hero.psd",
-    ]);
+    let o = r.ok(&["unlock", "--force", "art/hero.psd"]);
     assert_eq!(o.out, "removed bob's lock on art/hero.psd\n");
     assert!(r.srv.held().is_empty());
     assert_eq!(r.srv.bodies().last().unwrap()["force"], true);
@@ -249,6 +243,17 @@ fn server_lock_options_are_refused_without_a_request() {
         assert_eq!(r.pyn(args).code, 129, "{args:?}");
     }
     assert_eq!(r.srv.count("POST") + r.srv.count("GET"), 0);
+}
+
+#[test]
+fn a_reason_is_refused_without_removing_the_lock() {
+    let r = Repo::seeded();
+    r.srv.lock_for("bob", "art/hero.psd");
+    let o = r.pyn(&["unlock", "--force", "--reason", "gone", "art/hero.psd"]);
+    assert_eq!(o.code, 129, "{}", o.err);
+    assert_eq!(r.srv.count("POST") + r.srv.count("GET"), 0);
+    r.ok(&["unlock", "--force", "art/hero.psd"]);
+    assert!(r.srv.count("POST") > 0);
 }
 
 #[test]
@@ -312,7 +317,7 @@ fn a_force_unlocked_file_can_be_pushed() {
     r.write("art/hero.psd", b"v2");
     r.commit_all("two");
     assert_ne!(r.pyn(&["push", "-q", "origin", "main"]).code, 0);
-    r.ok(&["unlock", "--force", "--reason", "x", "art/hero.psd"]);
+    r.ok(&["unlock", "--force", "art/hero.psd"]);
     r.ok(&["push", "-q", "origin", "main"]);
 }
 

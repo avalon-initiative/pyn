@@ -39,5 +39,15 @@ jobs:
       - name: Create the kind cluster
         uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
 
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      # The chart's internal TLS needs the server of this tree; a released image predates it.
+      - name: Build the server image and load it into the cluster
+        run: |
+          docker build --target server -t pyn-core:kind .
+          kind load docker-image pyn-core:kind --name chart-testing
+
       - name: Install, swap and upgrade
+        env:
+          PYN_KIND_SERVER_IMAGE: pyn-core:kind
         run: scripts/test-helm-kind.sh

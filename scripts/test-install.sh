@@ -1065,6 +1065,11 @@ expect ".env stays mode 600 with Caddy" test "$(mode_of "$c/pyn/.env")" = 600
 expect "says where to look when https does not answer" has "$c/out" "docker compose logs caddy"
 expect "the stack is started once, with the profile from .env" has "$c/log" "compose up --detach --wait"
 
+case_start s_webtls; printf 'PYN_INTERNAL_WEB_TLS=true\n' >"$c/web-tls.env"; extra_env=("${probe[@]}"); run_install --dir "$c/pyn" --yes --shape full --caddy --site Pyn.Example.com --env-file "$c/web-tls.env"
+expect "web TLS: the Caddyfile reaches the web service over https" has "$c/pyn/Caddyfile" "reverse_proxy https://web:8443 {"
+expect "web TLS: it trusts the internal authority and names the service" has "$c/pyn/Caddyfile" "tls_trust_pool file /run/pyn-tls/ca.crt"
+expect "web TLS: the server name is checked" has "$c/pyn/Caddyfile" "tls_server_name web"
+
 case_start s_ip; extra_env=("${probe[@]}"); run_install --dir "$c/pyn" --yes --shape full --caddy --site 192.168.1.5
 expect "an IP address: the https address is derived, not written" lacks "$c/pyn/.env" "PYN_PUBLIC_URL="
 expect "an IP address: PYN_SITE is the address" has "$c/pyn/.env" "PYN_SITE=192.168.1.5"

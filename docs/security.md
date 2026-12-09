@@ -165,18 +165,18 @@ TLS 1.3, refuses unencrypted TCP, and the server verifies its certificate and na
 
 ### Between the parts of an install
 
-The shipped setups do not yet encrypt all traffic between their own parts
-([#2004](https://github.com/avalon-initiative/pyn/issues/2004)). These connections are plain HTTP, and carry passwords,
-session cookies, tokens and content, so keep them on one host or a network you trust:
+The shipped setups encrypt the connections between their own parts by default: the server serves TLS 1.3 beside its
+plain port, with a generated certificate and no manual step, and the web app, proxy and ingress verify it. Operators can
+opt out. How the server terminates TLS was decided in [#2077](https://github.com/avalon-initiative/pyn/issues/2077).
 
-| Connection | Where |
-| --- | --- |
-| Web app container to server | The full-stack Compose file; the Helm chart unless `web.apiUrl` is `https://` |
-| Caddy to the web app container | The Compose files' Caddy option |
-| Your own proxy or tunnel to the web app container or the server | Every such layout: neither serves TLS |
-| Ingress controller or Traefik to the web and server `Service`s | Kubernetes, direct API routes and canary releases included |
-| Load balancer to the web and server hosts, health checks included | [Load balancing](load-balancing.md), where the balancer forwards HTTP |
-| Web-only install to its server | Only if `PYN_API_URL` is `http://`; on another machine the installer and `check-env.sh` warn |
+| Connection | Encrypted by default | Plain where |
+| --- | --- | --- |
+| Web app container to server | The Compose files and the Helm chart, on port 7879, verified against a generated authority ([Compose](deployment/compose.md#internal-traffic), [Kubernetes](deployment/kubernetes.md#internal-traffic)) | A web release that does not read `PYN_API_CA_FILE`, and after the opt-out |
+| Caddy, or the ingress controller, to the web app | With `PYN_INTERNAL_WEB_TLS` (Compose) or `internalTls.webListener` (Helm), for web releases that serve a mounted certificate | Until that is set |
+| Your own proxy or tunnel to the web app or the server | Not by the shipped files: the server's TLS port 7879 and `PYN_TLS_*` are there for it ([configuration](configuration.md)) | Every layout that uses the plain ports |
+| Traefik to the server `Service`s of a canary release | Not covered: canary routing uses port 7878 | Canary releases |
+| Load balancer to the web and server hosts, health checks included | Not by the shipped files | [Load balancing](load-balancing.md), where the balancer forwards HTTP |
+| Web-only install to its server | When `PYN_API_URL` is `https://`; the installer and `check-env.sh` warn about `http://` to another machine | `http://` |
 
 The bundled database uses TLS, and the object storage and SMTP rules above apply to those connections.
 

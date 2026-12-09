@@ -22923,7 +22923,6 @@
           "repo",
           "repo_id",
           "path",
-          "holder",
           "expires_at",
           "renewable_until"
         ],
@@ -22934,7 +22933,11 @@
             "description": "When the lease ends unless renewed."
           },
           "holder": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Member-only in a repository's lock stream; always present in a webhook delivery."
           },
           "owner": {
             "type": "string"

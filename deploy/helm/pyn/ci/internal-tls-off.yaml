@@ -1,0 +1,3 @@
+# The opt-out: plain HTTP between the parts, as before.
+internalTls:
+  enabled: false

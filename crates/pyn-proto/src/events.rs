@@ -258,7 +258,9 @@ pub struct LockExpiringData {
     pub repo: String,
     pub repo_id: String,
     pub path: String,
-    pub holder: String,
+    /// Member-only in a repository's lock stream; always present in a webhook delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder: Option<String>,
     /// When the lease ends unless renewed.
     pub expires_at: DateTime<Utc>,
     /// The latest a renewal can move the lease to, under the policy's `meta.max_lease_hours`; null when it sets none.

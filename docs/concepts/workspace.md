@@ -260,7 +260,9 @@ month (`Jun 09 2026`), a time is `HH:MM` on a 24-hour clock with no seconds or f
 line with `#` for comments, `!` to include a path again (the last matching line wins), a trailing `/` for folders only,
 a pattern without a `/` (`*.log`) at any depth, one with a `/` (`Saved/cache.bin`) from the root, and `*`, `?`, `[abc]`
 and `**`, where only `**` crosses folders. Nothing inside an ignored folder can be included again. On a disk that ignores
-case, matching does too. The file is shared like the rest of `.pyn/`, so a team keeps one list.
+case, matching does too. The file is shared like the rest of `.pyn/`, so a team keeps one list. As git does with a
+`.gitignore`, PYN does not follow a symbolic link here: a `.pyn/ignore` that is not a regular file holds no rules, and a
+command that meets one warns. The personal file below may be a link.
 
 `pyn add` and `pyn commit` leave out ignored files; naming an ignored file or folder is refused without `-f`. A file the
 repository already tracks stays tracked and its changes show, whatever the rules say. A `.git` folder is never listed.

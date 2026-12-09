@@ -544,6 +544,46 @@ fn a_policy_the_server_refuses_leaves_the_folder_a_git_home() {
     );
 }
 
+#[test]
+fn a_move_stopped_before_its_policy_says_nothing_is_locked_and_how_to_fix_it() {
+    let env = common::start_default_server();
+    let dir = env.dir("art");
+    git(&dir, &["init", "-q", "-b", "main"]);
+    commit(&dir, "hero.png", b"\x89PNG1", "art");
+    write(&dir, ".pyn/pyn.toml", b"this is [not toml");
+    let out = convert(&env, &dir, &MAIN);
+    assert_eq!(out.status.code(), Some(128));
+    let err = String::from_utf8_lossy(&out.stderr);
+    let clone = format!("pyn clone {}/{NEW}", env.url);
+    let delete = format!("repo delete {NEW}");
+    assert!(err.contains(&clone) && err.contains(&delete), "{err}");
+
+    // what the message says to do
+    let fixed = env.dir("fixed");
+    let source = format!("{}/{NEW}", env.url);
+    env.ok(
+        &env.dir("home"),
+        "alice",
+        &["clone", &source, fixed.to_str().unwrap()],
+    );
+    write(
+        &fixed,
+        POLICY,
+        pyn_core::rules::DEFAULT_INITIAL_POLICY.as_bytes(),
+    );
+    env.ok(&fixed, "alice", &["add", POLICY]);
+    env.ok(&fixed, "alice", &["commit", "-m", "policy"]);
+    env.ok(&fixed, "alice", &["push"]);
+    let active: api::ActivePolicy = get(&env, &format!("/v1/repos/{NEW}/policy"));
+    assert_eq!(active.source, api::PolicySource::File);
+    assert!(
+        active
+            .rules
+            .iter()
+            .any(|r| r.mode == api::PolicyMode::Exclusive)
+    );
+}
+
 /// A commit on top of HEAD with exactly `message` as the message bytes, written the way a web squash merge does.
 fn raw_commit(dir: &Path, file: &str, message: &str) {
     write(dir, file, b"x\n");
@@ -637,6 +677,51 @@ fn a_default_server_takes_a_history_with_files_the_starter_policy_locks() {
 }
 
 #[test]
+fn branches_forked_before_the_history_added_its_policy_are_moved() {
+    let env = common::start_default_server();
+    let dir = env.dir("art");
+    git(
+        &dir,
+        &["init", "-q", "-b", "main", "--object-format=sha256"],
+    );
+    commit(&dir, "hero.png", b"\x89PNG1", "art");
+    git(&dir, &["checkout", "-q", "-b", "old"]);
+    commit(&dir, "hero.png", b"\x89PNG2", "art on a branch");
+    // a branch that merges the policy in later, and one merged back and deleted
+    git(&dir, &["checkout", "-q", "-b", "updated", "main"]);
+    commit(&dir, "villain.png", b"\x89PNG3", "more art");
+    git(&dir, &["checkout", "-q", "-b", "gone", "main"]);
+    commit(&dir, "extra.png", b"\x89PNG4", "extra art");
+    git(&dir, &["checkout", "-q", "main"]);
+    commit(
+        &dir,
+        ".pyn/pyn.toml",
+        pyn_core::rules::DEFAULT_INITIAL_POLICY.as_bytes(),
+        "add the policy",
+    );
+    git(&dir, &["checkout", "-q", "updated"]);
+    git(&dir, &["merge", "-q", "--no-ff", "-m", "update", "main"]);
+    git(&dir, &["checkout", "-q", "main"]);
+    let tips: BTreeMap<String, String> = ["gone", "old", "updated"]
+        .iter()
+        .map(|b| {
+            (
+                b.to_string(),
+                git(&dir, &["rev-parse", b]).trim().to_string(),
+            )
+        })
+        .collect();
+
+    ok(&convert(&env, &dir, &MAIN));
+
+    let mut heads = server_heads(&env, NEW);
+    assert!(heads.remove("main").is_some());
+    assert_eq!(heads, tips);
+    let active: api::ActivePolicy = get(&env, &format!("/v1/repos/{NEW}/policy"));
+    assert_eq!(active.source, api::PolicySource::File);
+}
+
+#[test]
 fn an_existing_empty_repository_keeps_its_policy_for_the_move() {
     let env = common::start_default_server();
     env.ok(
@@ -650,6 +735,8 @@ fn an_existing_empty_repository_keeps_its_policy_for_the_move() {
     let out = convert(&env, &dir, &MAIN);
     assert_eq!(out.status.code(), Some(128));
     assert!(server_heads(&env, NEW).is_empty());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("is locked yet"), "{err}");
 }
 
 #[test]

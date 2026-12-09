@@ -28,7 +28,7 @@ canary_state() {
   kubectl -n argo-rollouts logs deploy/argo-rollouts | grep -E 'pyn-server' | grep -E 'Switched|Scaled|adopting|delaying|Abort|abort' | tail -60
 }
 
-trap 'canary_state >&2 || true; echo "--- cluster state" >&2; kubectl -n $ns get pods,svc,endpoints >&2 || true; kubectl -n $ns logs -l app.kubernetes.io/component=server --tail=40 --all-containers --prefix >&2 || true' ERR
+trap 'k logs -l app.kubernetes.io/component=tls-init --tail=60 --prefix >&2 || true; canary_state >&2 || true; echo "--- cluster state" >&2; kubectl -n $ns get pods,svc,endpoints >&2 || true; kubectl -n $ns logs -l app.kubernetes.io/component=server --tail=40 --all-containers --prefix >&2 || true' ERR
 
 k() { kubectl -n "$ns" "$@"; }
 hx() { helm --namespace "$ns" "$@"; }
@@ -98,6 +98,28 @@ create_bucket() {
   return 1
 }
 
+# The server's TLS port answers with TLS 1.3 under the Secret's authority, refuses TLS 1.2, and the plain port stays.
+check_tls() {
+  local svc=$1 secret=$2 local_port=$3 host ca pid
+  host="$svc.$ns.svc.cluster.local"
+  ca="$work/$secret.ca.crt"
+  k get secret "$secret" -o jsonpath='{.data.ca\.crt}' | base64 -d >"$ca"
+  k port-forward "svc/$svc" "$local_port:7879" >/dev/null &
+  pid=$!
+  pf+=("$pid")
+  local ok=""
+  for _ in $(seq 1 30); do
+    if curl -fsS --tlsv1.3 --cacert "$ca" --connect-to "$host:7879:127.0.0.1:$local_port" "https://$host:7879/readyz" >/dev/null 2>&1; then ok=1; break; fi
+    sleep 1
+  done
+  [ -n "$ok" ] || { echo "$svc did not answer TLS 1.3 on 7879" >&2; kill "$pid" 2>/dev/null || true; return 1; }
+  if curl -fsS --tls-max 1.2 --cacert "$ca" --connect-to "$host:7879:127.0.0.1:$local_port" "https://$host:7879/readyz" >/dev/null 2>&1; then
+    echo "$svc accepted TLS 1.2" >&2
+    return 1
+  fi
+  kill "$pid" 2>/dev/null || true
+}
+
 kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f -
 k create secret generic kind-postgres --from-literal=password="$(rand 16)"
 k create secret generic pyn-database --from-literal=url="postgres://pyn:$(k get secret kind-postgres -o jsonpath='{.data.password}' | base64 -d)@postgres:5432/pyn?sslmode=verify-full"
@@ -125,13 +147,19 @@ create_bucket
 # sqlx reads the CA as inline PEM, so no volume is needed.
 common=(-f "$kind_dir/values.yaml" --set-file server.env.PGSSLROOTCERT="$work/ca.crt")
 
-# A release pull request names an image that is only published after its tag: install the newest released one.
-app=$(sed -n 's/^appVersion: *//p' "$chart/Chart.yaml")
-if [ -z "$(git -C "$root" tag --list "$app" "$app-*")" ]; then
-  released=$(git -C "$root" tag --list 'v*' --sort=-v:refname | sed -n '1{s/-.*//;p}')
-  [ -n "$released" ] || { echo "no release tag to take a server image from" >&2; exit 1; }
-  echo "== $app is not released yet: using the $released server image"
-  common+=(--set "server.image.tag=$released")
+# PYN_KIND_SERVER_IMAGE (repository:tag, already loaded into the cluster) is the server built from this tree. Otherwise
+# a release pull request names an image that is only published after its tag: install the newest released one.
+if [ -n "${PYN_KIND_SERVER_IMAGE:-}" ]; then
+  echo "== using the server image $PYN_KIND_SERVER_IMAGE"
+  common+=(--set "server.image.repository=${PYN_KIND_SERVER_IMAGE%:*}" --set "server.image.tag=${PYN_KIND_SERVER_IMAGE##*:}" --set server.image.pullPolicy=Never)
+else
+  app=$(sed -n 's/^appVersion: *//p' "$chart/Chart.yaml")
+  if [ -z "$(git -C "$root" tag --list "$app" "$app-*")" ]; then
+    released=$(git -C "$root" tag --list 'v*' --sort=-v:refname | sed -n '1{s/-.*//;p}')
+    [ -n "$released" ] || { echo "no release tag to take a server image from" >&2; exit 1; }
+    echo "== $app is not released yet: using the $released server image"
+    common+=(--set "server.image.tag=$released")
+  fi
 fi
 # Likewise for a release made together with pyn-web.
 web=$(sed -n '/^web:/,/^[^ #]/ s/^    tag: *//p' "$chart/values.yaml")
@@ -147,6 +175,35 @@ echo "== standalone"
 hx install pyn "$chart" "${common[@]}" --wait --timeout 5m
 check_url pyn-web 8080 /readyz 18081
 check_url pyn-server 7878 /readyz 18082
+echo "== internal TLS"
+k get secret pyn-internal-tls >/dev/null
+check_tls pyn-server pyn-internal-tls 18101
+k get pod -l app.kubernetes.io/component=web -o jsonpath='{.items[0].spec.containers[0].env[?(@.name=="PYN_API_URL")].value}' | grep -q '^https://pyn-server\.pyn-test\.svc\.cluster\.local:7879$'
+before=$(k get secret pyn-internal-tls -o jsonpath='{.data.tls\.crt}')
+hx upgrade pyn "$chart" "${common[@]}" --wait --timeout 5m
+[ "$(k get secret pyn-internal-tls -o jsonpath='{.data.tls\.crt}')" = "$before" ] || { echo "an upgrade replaced a current certificate" >&2; exit 1; }
+hx uninstall pyn --wait
+
+echo "== an existing Secret replaces the generated one"
+k delete secret pyn-internal-tls
+names=""
+for n in pyn-server pyn-server.$ns pyn-server.$ns.svc pyn-server.$ns.svc.cluster.local pyn-web pyn-web.$ns pyn-web.$ns.svc pyn-web.$ns.svc.cluster.local; do names="$names,DNS:$n"; done
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=pyn-server \
+  -keyout "$work/own.key" -out "$work/own.csr"
+printf '%s\n' basicConstraints=critical,CA:FALSE extendedKeyUsage=serverAuth "subjectAltName=${names#,}" >"$work/own.ext"
+openssl x509 -req -in "$work/own.csr" -CA "$work/ca.crt" -CAkey "$work/ca.key" -CAcreateserial -days 2 -extfile "$work/own.ext" -out "$work/own.crt"
+k create secret generic pyn-own-tls --from-file=ca.crt="$work/ca.crt" --from-file=tls.crt="$work/own.crt" --from-file=tls.key="$work/own.key"
+hx install pyn "$chart" "${common[@]}" --set internalTls.existingSecret=pyn-own-tls --wait --timeout 5m
+check_url pyn-web 8080 /readyz 18102
+check_tls pyn-server pyn-own-tls 18103
+if k get secret pyn-internal-tls >/dev/null 2>&1; then echo "a generated Secret exists" >&2; exit 1; fi
+hx uninstall pyn --wait
+k delete secret pyn-own-tls
+
+echo "== the opt-out keeps plain HTTP"
+hx install pyn "$chart" "${common[@]}" --set internalTls.enabled=false --wait --timeout 5m
+check_url pyn-web 8080 /readyz 18104
+if k get secret pyn-internal-tls >/dev/null 2>&1; then echo "a generated Secret exists" >&2; exit 1; fi
 hx uninstall pyn --wait
 
 previous=""

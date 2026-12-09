@@ -357,7 +357,7 @@ impl LimitEvents for WebhookLimitEvents {
                 repo,
                 repo_id: repo_id.to_string(),
                 path: path.to_string(),
-                holder: name(holder),
+                holder: Some(name(holder)),
                 expires_at,
                 renewable_until,
             }),

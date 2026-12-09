@@ -71,6 +71,36 @@ services:
       PYN_DATABASE_ALLOW_PLAINTEXT: "true"
 ```
 
+### Internal traffic
+
+Traffic between the parts of the bundled setup is encrypted too, with nothing to set up. A one-shot `tls-init` service
+makes a certificate authority of its own (kept) and, at each start, a server certificate for `server-api`, `server`,
+`localhost` and `127.0.0.1`. The server serves the API over TLS 1.3 on port 7879 with it
+([`PYN_TLS_ADDR`](../configuration.md)), beside the plain port 7878, which stays for health checks and for
+proxies and installs that already use it. The web container calls `https://server-api:7879` and checks the certificate
+against the authority (`PYN_API_CA_FILE`), so it needs a web release that reads that setting (releases after v0.4.2).
+
+| Volume | Holds | Mounted in |
+| --- | --- | --- |
+| `pyn-internal-ca-key` | The authority's certificate and private key, made at the first start and then kept | `tls-init` only |
+| `pyn-internal-tls` | The authority's certificate, and the server certificate and key | `tls-init`, and read-only in `server` and `web` |
+
+- The server certificate lasts 10 years from the last `docker compose up`; the server notices a renewed pair within a
+  minute. The authority lasts 100 years. Neither volume needs a backup.
+- `docker-compose.server.yml` also publishes the TLS port, on `PYN_SERVER_TLS_PUBLISH` (default `127.0.0.1:7879`). A proxy
+  or web app on another machine connects to it and trusts `ca.crt`, which is in the `pyn-internal-tls` volume. For a
+  name other than the defaults, `PYN_INTERNAL_TLS_SAN=DNS:pyn.example.com,IP:10.0.0.5` in `.env` adds names to the
+  certificate.
+- The service also makes a certificate for the web container (`web`, key readable by its user, uid 101), in every Compose
+  file. The web app serves it only with `PYN_INTERNAL_WEB_TLS=true` in `.env`, for web releases that read
+  `PYN_TLS_CERT_FILE` and `PYN_TLS_KEY_FILE` and serve TLS 1.3 on 8443 beside the plain 8080: the Caddyfile the installer writes then
+  reaches the web container over `https://web:8443`, checking the internal authority (a kept Caddyfile is rewritten after you delete it).
+  `PYN_INTERNAL_TLS_WEB_SAN` adds names, as `PYN_INTERNAL_TLS_SAN` does for the server.
+- The service uses `bash` and `openssl` from the `postgres` image, like the database.
+
+To opt out, set both in `.env`: `PYN_INTERNAL_TLS=` (empty) stops the generator and the TLS port, and
+`PYN_INTERNAL_API_URL=http://server-api:7878` points the web container back at the plain port.
+
 ### Deployment shapes
 
 `deploy/` holds one self-contained Compose file per shape, each with its own env example, so there are no profiles or
