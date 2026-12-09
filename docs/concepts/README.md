@@ -68,6 +68,8 @@ path leaves the branch's files, trees and snapshots, and its content cannot be r
 - `.pyn/pyn.toml` cannot be deleted in a changeset, like it cannot be written in one. Resolving a conflict of a server merge
   (`pyn merge`) by deleting the file is not supported yet; a conflict in `pyn pull` can be resolved that way
   ([conflicts in a pull](commits.md#conflicts-in-a-pull)).
+- The default branch keeps `.pyn/pyn.toml`: a push, a merge, a fast-forward or a pull request merge that would remove it there is
+  refused and nothing is written. Add the file again on the source branch, then merge.
 - A deletion revision is hashed with its own [encoding, v3](integrity.md), over the content and mode of the version it removed.
 
 Every revision and every audit event is hashed and chained to the one before it, so history is tamper-evident and `pyn verify`
