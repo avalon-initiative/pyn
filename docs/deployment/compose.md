@@ -91,6 +91,11 @@ against the authority (`PYN_API_CA_FILE`), so it needs a web release that reads 
   or web app on another machine connects to it and trusts `ca.crt`, which is in the `pyn-internal-tls` volume. For a
   name other than the defaults, `PYN_INTERNAL_TLS_SAN=DNS:pyn.example.com,IP:10.0.0.5` in `.env` adds names to the
   certificate.
+- The service also makes a certificate for the web container (`web`, key readable by its user, uid 101), in every Compose
+  file. The web app serves it only with `PYN_INTERNAL_WEB_TLS=true` in `.env`, for web releases that read
+  `PYN_TLS_CERT_FILE` and `PYN_TLS_KEY_FILE` and serve TLS 1.3 on 8443 beside the plain 8080: the Caddyfile the installer writes then
+  reaches the web container over `https://web:8443`, checking the internal authority (a kept Caddyfile is rewritten after you delete it).
+  `PYN_INTERNAL_TLS_WEB_SAN` adds names, as `PYN_INTERNAL_TLS_SAN` does for the server.
 - The service uses `bash` and `openssl` from the `postgres` image, like the database.
 
 To opt out, set both in `.env`: `PYN_INTERNAL_TLS=` (empty) stops the generator and the TLS port, and

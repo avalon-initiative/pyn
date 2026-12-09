@@ -1,0 +1,10 @@
+# The web pods serve TLS too and the nginx ingress controller reaches them over it.
+config:
+  trustedProxyAddresses: [10.42.0.0/16]
+internalTls:
+  webListener: true
+ingress:
+  enabled: true
+  className: nginx
+  controller: nginx
+  host: pyn.example.com

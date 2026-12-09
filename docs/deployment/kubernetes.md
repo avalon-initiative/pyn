@@ -18,6 +18,7 @@ State stays outside the chart: PostgreSQL and the S3-compatible bucket are yours
 | Web `Deployment` and `Service` (port 8080) | The [web image](https://github.com/avalon-initiative/pyn-web/blob/main/docs/image.md) proxies `/v1`, `/openapi.json`, `/healthz` and `/readyz` to the server `Service` by its full name (`<service>.<namespace>.svc.<clusterDomain>`, because nginx does not use the pod's DNS search domains; set `clusterDomain` if the cluster's is not `cluster.local`), which spreads them over the server copies. Runs as uid 101 |
 | `Ingress` | Optional. `ingressClassName`, annotations and TLS secrets are values; nothing is specific to a cloud provider |
 | `ServiceAccount` | Without a token mounted |
+| Hook `Job`, `ServiceAccount`, `Role` and `RoleBinding` | Make the [internal TLS certificate](#internal-traffic) before install and upgrade, unless an existing `Secret` or cert-manager supplies it |
 
 The server image is `ghcr.io/avalon-initiative/pyn-core:<appVersion>` and the web image `ghcr.io/avalon-initiative/pyn-web:<web.image.tag>`. They are released apart, so the chart pins the server by its `appVersion` and the web app by its own value, and neither needs to match the other.
 
@@ -158,7 +159,7 @@ The ingress sends everything to the web app, which proxies the API, so browsers 
 
 ## The web app's server connection
 
-By default the web pods reach the server `Service` over plain HTTP ([plaintext connections](../security.md#between-the-parts-of-an-install)). With an `https://` `web.apiUrl`, web app releases from v0.4.3 check the server's certificate and require TLS 1.3; v0.4.2 and earlier do not check it. For a private authority, mount its certificate and name the file:
+By default the web pods reach the server `Service` over TLS 1.3 with the chart's own certificate ([internal traffic](#internal-traffic)); the next paragraph is for an `https://` `web.apiUrl` of your own. With an `https://` `web.apiUrl`, web app releases from v0.4.3 check the server's certificate and require TLS 1.3; v0.4.2 and earlier do not check it. For a private authority, mount its certificate and name the file:
 
 ```yaml
 web:
@@ -176,6 +177,27 @@ web:
 ```
 
 `PYN_API_ALLOW_TLS12` and `PYN_API_ALLOW_UNVERIFIED` go in `web.env` too ([what they do](compose.md#web-app-only-and-the-server-connection)). The file is read when a web pod starts, so restart the pods after replacing it.
+
+## Internal traffic
+
+The server also serves the API over TLS 1.3 on port 7879 (`PYN_TLS_ADDR`), beside the plain 7878 that probes and existing
+clients keep using, and the web pods call `https://<service>.<namespace>.svc.<clusterDomain>:7879` and check the
+certificate (`PYN_API_CA_FILE`). It is on by default and needs a web release that reads `PYN_API_CA_FILE`. The
+certificate comes from one of three places:
+
+| Source | How |
+| --- | --- |
+| Generated (default) | A Helm hook `Job` (`<release>-tls-init`, with its own `ServiceAccount` and a `Role` limited to creating and updating that one `Secret`) runs before install and upgrade. It writes the `Secret` `<release>-internal-tls` (`ca.crt`, `ca.key`, `tls.crt`, `tls.key`, `tls.ca`) once, and keeps it while the certificate has more than `internalTls.generate.renewDays` (30) days left and the names are unchanged; otherwise it signs a new certificate with the kept authority. The certificate lasts 10 years and the authority 100. The `Job` image (`kubectl` and `openssl`) is `internalTls.generate.image`, pinned by digest. The `Secret` is not part of the release: `helm uninstall` leaves it, and `kubectl delete secret` removes it |
+| An existing `Secret` | `internalTls.existingSecret: name` with `ca.crt`, `tls.crt` and `tls.key`. No `Job` runs. The certificate must name the server `Service` (and the web `Service` with `webListener`) at every depth, as the generated one does, and your own names go in `internalTls.extraNames` for the generated one |
+| cert-manager | `internalTls.certManager.enabled: true` and `internalTls.certManager.issuerRef` (an `Issuer` or `ClusterIssuer` that signs with a CA, so the `Secret` carries `ca.crt`). A `Certificate` is rendered instead of the `Job` |
+
+The pods mount only `ca.crt`, `tls.crt` and `tls.key`, never the authority's key. The certificate names `localhost`, both
+`Service`s (`name`, `name.namespace`, `.svc` and `.svc.<clusterDomain>`) and `internalTls.extraNames`.
+
+- Slot releases each make their own `Secret`, and the router release has none: the web pod of a slot talks to its own server. The stable `Service` the router owns lists port 7879 too; add its name to `internalTls.extraNames` before calling it over TLS.
+- The web pods serving TLS themselves (`internalTls.webListener: true`) is for web releases that serve a mounted certificate and key (`PYN_TLS_CERT_FILE`, `PYN_TLS_KEY_FILE`: TLS 1.3 on 8443, plain 8080 kept for the probes, certificate read at start so a renewal needs a pod restart). The chart then mounts the same `Secret`, exposes 8443 on the web `Service`, routes the ingress there and sets `ingress.controller` (`nginx` or `traefik`) so the controller reaches the web pods over TLS and verifies them. In router mode `existingSecret` is required, one `Secret` shared by both slots. The direct API routes (`ingress.api`) cannot be combined with it, and another controller needs its own annotations.
+- Canary releases route over port 7878, so that hop is not covered ([between the parts](../security.md#between-the-parts-of-an-install)).
+- To opt out, set `internalTls.enabled: false`: no `Job`, no port 7879, and the web pods call the plain port again.
 
 ## Upgrading
 
@@ -395,9 +417,10 @@ The full list, with a comment on each, is [`values.yaml`](https://github.com/ava
 | `objectStore` | The bucket, or a claim |
 | `server`, `web` | Image, replicas, probes, shutdown, resources, security context, disruption budget, autoscaling, extra settings |
 | `server.canary` | [Canary releases](#canary-releases): steps, scale-down delays, smoke check |
-| `ingress` | Class, host, annotations, TLS secrets, direct API routes |
+| `internalTls` | Encryption between the parts: generated, existing or cert-manager certificate, extra names, the web listener |
+| `ingress` | Class, host, annotations, controller, TLS secrets, direct API routes |
 | `podAntiAffinity`, `topologySpread`, `nodeSelector`, `tolerations`, `affinity` | Placement |
 
 ## Checks
 
-`make helm-check` (CI runs it) lints the chart, renders it with each file in `deploy/helm/pyn/ci/` (defaults, an external-state example, both slots and the router, the autoscaler, a claim, a canary), checks that the canary option changes nothing while off and rejects invalid combinations, validates the manifests with `kubeconform`, and checks that the chart `version` and `appVersion` follow the release version. A kind-cluster workflow installs the chart against a throwaway PostgreSQL and RustFS, waits for `/readyz`, runs both slots, swaps and swaps back, and upgrades from the chart of the previous release once one carries a chart. It then turns the canary on with Argo Rollouts, promotes one release, aborts another and turns it off.
+`make helm-check` (CI runs it) lints the chart, renders it with each file in `deploy/helm/pyn/ci/` (defaults, an external-state example, both slots and the router, the autoscaler, a claim, a canary, an existing certificate Secret, cert-manager, the web listener and the opt-out), checks that the canary option changes nothing while off and rejects invalid combinations, validates the manifests with `kubeconform`, and checks that the chart `version` and `appVersion` follow the release version. A kind-cluster workflow installs the chart against a throwaway PostgreSQL and RustFS, waits for `/readyz`, runs both slots, swaps and swaps back, and upgrades from the chart of the previous release once one carries a chart. It also checks the generated certificate (TLS 1.3 on 7879, TLS 1.2 refused, kept across an upgrade), an existing Secret and the opt-out. It then turns the canary on with Argo Rollouts, promotes one release, aborts another and turns it off.

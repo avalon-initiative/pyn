@@ -77,7 +77,19 @@ spec:
           ports:
             - name: http
               containerPort: 7878
+            {{- if include "pyn.internalTls" . }}
+            - name: tls
+              containerPort: 7879
+            {{- end }}
           env:
+            {{- if include "pyn.internalTls" . }}
+            - name: PYN_TLS_ADDR
+              value: "0.0.0.0:7879"
+            - name: PYN_TLS_CERT_FILE
+              value: /etc/pyn/tls/tls.crt
+            - name: PYN_TLS_KEY_FILE
+              value: /etc/pyn/tls/tls.key
+            {{- end }}
             {{- include "pyn.secretEnv" (dict "name" "PYN_DATABASE_URL" "ref" .Values.database.url "path" "database.url") | nindent 12 }}
             {{- include "pyn.secretEnv" (dict "name" "PYN_SECRET_KEY" "ref" .Values.secretKey "path" "secretKey") | nindent 12 }}
             {{- if .Values.setupToken.existingSecret }}
@@ -178,6 +190,11 @@ spec:
             - name: data
               mountPath: /data
             {{- end }}
+            {{- if include "pyn.internalTls" . }}
+            - name: internal-tls
+              mountPath: /etc/pyn/tls
+              readOnly: true
+            {{- end }}
             {{- if .Values.bootstrap.enabled }}
             - name: bootstrap
               mountPath: {{ .Values.bootstrap.mountPath | quote }}
@@ -196,6 +213,9 @@ spec:
         - name: data
           persistentVolumeClaim:
             claimName: {{ required "objectStore.filesystem.existingClaim is required" .Values.objectStore.filesystem.existingClaim }}
+        {{- end }}
+        {{- if include "pyn.internalTls" . }}
+        {{- include "pyn.internalTlsVolume" . | nindent 8 }}
         {{- end }}
         {{- if .Values.bootstrap.enabled }}
         - name: bootstrap

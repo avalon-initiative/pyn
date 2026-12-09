@@ -1,0 +1,13 @@
+{{- if and (include "pyn.webTlsEdge" .) (eq .Values.ingress.controller "traefik") .Values.ingress.enabled (ne .Values.mode "slot") }}
+apiVersion: traefik.io/v1alpha1
+kind: ServersTransport
+metadata:
+  name: {{ include "pyn.serversTransport" . }}
+  labels:
+    {{- include "pyn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: web
+spec:
+  serverName: {{ printf "%s.%s.svc" (include "pyn.webService" .) .Release.Namespace | quote }}
+  rootCAsSecrets:
+    - {{ include "pyn.internalTlsSecret" . }}
+{{- end }}

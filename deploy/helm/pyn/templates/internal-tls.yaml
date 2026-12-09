@@ -1,0 +1,184 @@
+{{- if include "pyn.internalTls" . }}
+{{- $secret := include "pyn.internalTlsSecret" . }}
+{{- if .Values.internalTls.certManager.enabled }}
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $secret }}
+  labels: {{ include "pyn.labels" . | nindent 4 }}
+spec:
+  secretName: {{ $secret }}
+  dnsNames: {{ splitList "," (include "pyn.internalTlsNames" .) | toYaml | nindent 4 }}
+  duration: {{ .Values.internalTls.certManager.duration }}
+  renewBefore: {{ .Values.internalTls.certManager.renewBefore }}
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  usages: [digital signature, server auth]
+  issuerRef: {{ toYaml .Values.internalTls.certManager.issuerRef | nindent 4 }}
+{{- else if not .Values.internalTls.existingSecret }}
+{{- $gen := .Values.internalTls.generate }}
+{{- $hook := "pre-install,pre-upgrade" }}
+{{- $name := printf "%s-tls-init" (include "pyn.fullname" .) }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  labels: {{ include "pyn.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: {{ $hook }}
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  labels: {{ include "pyn.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: {{ $hook }}
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [{{ $secret | quote }}]
+    verbs: [get, patch, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  labels: {{ include "pyn.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: {{ $hook }}
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "pyn.labels" . | nindent 4 }}
+    app.kubernetes.io/component: tls-init
+  annotations:
+    helm.sh/hook: {{ $hook }}
+    helm.sh/hook-weight: "-5"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        {{- include "pyn.commonLabels" . | nindent 8 }}
+        app.kubernetes.io/name: {{ include "pyn.name" . }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: tls-init
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: {{ $name }}
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: tls-init
+          image: {{ $gen.image | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          env:
+            - name: HOME
+              value: /tmp
+            - name: NAMESPACE
+              value: {{ .Release.Namespace | quote }}
+            - name: SECRET
+              value: {{ $secret | quote }}
+            - name: NAMES
+              value: {{ include "pyn.internalTlsNames" . | quote }}
+            - name: ALT_NAMES
+              value: {{ include "pyn.internalTlsAltNames" . | quote }}
+            - name: RENEW_SECS
+              value: {{ mul (int $gen.renewDays) 86400 | quote }}
+            - name: PART_OF
+              value: {{ include "pyn.name" . | quote }}
+          command:
+            - sh
+            - -ec
+            - |
+              umask 077
+              cd /tmp
+              if kubectl -n "$NAMESPACE" get secret "$SECRET" -o jsonpath='{.metadata.annotations.pyn\.io/names}' >have 2>/dev/null \
+                && [ "$(cat have)" = "$NAMES" ]; then
+                kubectl -n "$NAMESPACE" get secret "$SECRET" -o jsonpath='{.data.tls\.crt}' | base64 -d >cur.crt
+                if openssl x509 -in cur.crt -noout -checkend "$RENEW_SECS"; then
+                  echo "the certificate in $SECRET is current: kept"
+                  exit 0
+                fi
+              fi
+              kubectl -n "$NAMESPACE" get secret "$SECRET" -o jsonpath='{.data.ca\.crt}' 2>/dev/null | base64 -d >ca.crt || true
+              kubectl -n "$NAMESPACE" get secret "$SECRET" -o jsonpath='{.data.ca\.key}' 2>/dev/null | base64 -d >ca.key || true
+              if [ ! -s ca.crt ] || [ ! -s ca.key ]; then
+                openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj '/CN=pyn internal CA' -keyout ca.key -out ca.csr
+                printf '%s\n' basicConstraints=critical,CA:TRUE keyUsage=critical,keyCertSign subjectKeyIdentifier=hash >ca.ext
+                openssl x509 -req -in ca.csr -signkey ca.key -days 36500 -extfile ca.ext -out ca.crt
+              fi
+              openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=pyn-internal -keyout tls.key -out tls.csr
+              printf '%s\n' basicConstraints=critical,CA:FALSE keyUsage=critical,digitalSignature extendedKeyUsage=serverAuth "subjectAltName=$ALT_NAMES" >tls.ext
+              openssl x509 -req -in tls.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 3650 -extfile tls.ext -out tls.crt
+              {
+                echo 'apiVersion: v1'
+                echo 'kind: Secret'
+                echo 'type: kubernetes.io/tls'
+                echo 'metadata:'
+                echo "  name: $SECRET"
+                echo "  namespace: $NAMESPACE"
+                echo '  labels:'
+                echo "    app.kubernetes.io/name: $PART_OF"
+                echo '    app.kubernetes.io/part-of: pyn'
+                echo '  annotations:'
+                echo "    pyn.io/names: \"$NAMES\""
+                echo 'data:'
+                for f in ca.crt ca.key tls.crt tls.key; do echo "  $f: $(base64 -w0 "$f")"; done
+                echo "  tls.ca: $(base64 -w0 ca.crt)"
+              } >secret.yaml
+              # create and replace, not apply: apply would copy the keys into an annotation
+              if kubectl -n "$NAMESPACE" get secret "$SECRET" >/dev/null 2>&1; then kubectl replace -f secret.yaml; else kubectl create -f secret.yaml; fi
+              echo "wrote the certificate to $SECRET"
+          resources: {{ toYaml $gen.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{ toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}
+{{- end }}

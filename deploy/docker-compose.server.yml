@@ -82,15 +82,21 @@ services:
           mv ca.new ca.crt
         fi
         cd /tmp
-        openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=server-api -keyout server.key -out server.csr
-        printf '%s\n' basicConstraints=critical,CA:FALSE keyUsage=critical,digitalSignature extendedKeyUsage=serverAuth "subjectAltName=DNS:server-api,DNS:server,DNS:localhost,IP:127.0.0.1$${PYN_INTERNAL_TLS_SAN:+,$$PYN_INTERNAL_TLS_SAN}" > server.ext
-        openssl x509 -req -in server.csr -CA /var/lib/pyn-internal-ca/ca.crt -CAkey /var/lib/pyn-internal-ca/ca.key -CAcreateserial -days 3650 -extfile server.ext -out server.crt
+        # issue NAME UID ALT-NAMES: a leaf signed by the CA, its key readable by that uid only
+        issue() {
+          openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj "/CN=$$1" -keyout "$$1.key" -out "$$1.csr"
+          printf '%s\n' basicConstraints=critical,CA:FALSE keyUsage=critical,digitalSignature extendedKeyUsage=serverAuth "subjectAltName=$$3" > "$$1.ext"
+          openssl x509 -req -in "$$1.csr" -CA /var/lib/pyn-internal-ca/ca.crt -CAkey /var/lib/pyn-internal-ca/ca.key -CAcreateserial -days 3650 -extfile "$$1.ext" -out "$$1.crt"
+          install -m 644 "$$1.crt" "/run/pyn-tls/$$1.crt"
+          install -m 400 -o "$$2" -g "$$2" "$$1.key" "/run/pyn-tls/$$1.key"
+        }
         install -m 644 /var/lib/pyn-internal-ca/ca.crt /run/pyn-tls/ca.crt
-        install -m 644 server.crt /run/pyn-tls/server.crt
-        install -m 400 -o 10001 -g 10001 server.key /run/pyn-tls/server.key
+        issue server 10001 "DNS:server-api,DNS:server,DNS:localhost,IP:127.0.0.1$${PYN_INTERNAL_TLS_SAN:+,$$PYN_INTERNAL_TLS_SAN}"
+        issue web 101 "DNS:web,DNS:localhost,IP:127.0.0.1$${PYN_INTERNAL_TLS_WEB_SAN:+,$$PYN_INTERNAL_TLS_WEB_SAN}"
     environment:
       PYN_INTERNAL_TLS: ${PYN_INTERNAL_TLS-on}
       PYN_INTERNAL_TLS_SAN: ${PYN_INTERNAL_TLS_SAN:-}
+      PYN_INTERNAL_TLS_WEB_SAN: ${PYN_INTERNAL_TLS_WEB_SAN:-}
     volumes:
       - pyn-internal-ca-key:/var/lib/pyn-internal-ca
       - pyn-internal-tls:/run/pyn-tls

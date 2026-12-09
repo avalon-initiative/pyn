@@ -1,0 +1,4 @@
+# A Secret made elsewhere: no hook Job renders.
+internalTls:
+  existingSecret: pyn-internal-tls-own
+  extraNames: [pyn-api.internal.example.com, 10.0.0.5]

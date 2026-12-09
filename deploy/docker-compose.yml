@@ -81,15 +81,21 @@ services:
           mv ca.new ca.crt
         fi
         cd /tmp
-        openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=server-api -keyout server.key -out server.csr
-        printf '%s\n' basicConstraints=critical,CA:FALSE keyUsage=critical,digitalSignature extendedKeyUsage=serverAuth "subjectAltName=DNS:server-api,DNS:server,DNS:localhost,IP:127.0.0.1$${PYN_INTERNAL_TLS_SAN:+,$$PYN_INTERNAL_TLS_SAN}" > server.ext
-        openssl x509 -req -in server.csr -CA /var/lib/pyn-internal-ca/ca.crt -CAkey /var/lib/pyn-internal-ca/ca.key -CAcreateserial -days 3650 -extfile server.ext -out server.crt
+        # issue NAME UID ALT-NAMES: a leaf signed by the CA, its key readable by that uid only
+        issue() {
+          openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj "/CN=$$1" -keyout "$$1.key" -out "$$1.csr"
+          printf '%s\n' basicConstraints=critical,CA:FALSE keyUsage=critical,digitalSignature extendedKeyUsage=serverAuth "subjectAltName=$$3" > "$$1.ext"
+          openssl x509 -req -in "$$1.csr" -CA /var/lib/pyn-internal-ca/ca.crt -CAkey /var/lib/pyn-internal-ca/ca.key -CAcreateserial -days 3650 -extfile "$$1.ext" -out "$$1.crt"
+          install -m 644 "$$1.crt" "/run/pyn-tls/$$1.crt"
+          install -m 400 -o "$$2" -g "$$2" "$$1.key" "/run/pyn-tls/$$1.key"
+        }
         install -m 644 /var/lib/pyn-internal-ca/ca.crt /run/pyn-tls/ca.crt
-        install -m 644 server.crt /run/pyn-tls/server.crt
-        install -m 400 -o 10001 -g 10001 server.key /run/pyn-tls/server.key
+        issue server 10001 "DNS:server-api,DNS:server,DNS:localhost,IP:127.0.0.1$${PYN_INTERNAL_TLS_SAN:+,$$PYN_INTERNAL_TLS_SAN}"
+        issue web 101 "DNS:web,DNS:localhost,IP:127.0.0.1$${PYN_INTERNAL_TLS_WEB_SAN:+,$$PYN_INTERNAL_TLS_WEB_SAN}"
     environment:
       PYN_INTERNAL_TLS: ${PYN_INTERNAL_TLS-on}
       PYN_INTERNAL_TLS_SAN: ${PYN_INTERNAL_TLS_SAN:-}
+      PYN_INTERNAL_TLS_WEB_SAN: ${PYN_INTERNAL_TLS_WEB_SAN:-}
     volumes:
       - pyn-internal-ca-key:/var/lib/pyn-internal-ca
       - pyn-internal-tls:/run/pyn-tls
@@ -153,6 +159,9 @@ services:
       # The server's TLS port, verified against the internal CA. Opt out with PYN_INTERNAL_TLS= and PYN_INTERNAL_API_URL=http://server-api:7878
       PYN_API_URL: ${PYN_INTERNAL_API_URL:-https://server-api:7879}
       PYN_API_CA_FILE: ${PYN_INTERNAL_TLS-/run/pyn-tls/ca.crt}
+      # The web app serves TLS 1.3 on 8443 (plain 8080 stays) with its own certificate when PYN_INTERNAL_WEB_TLS is set (a web release that reads these)
+      PYN_TLS_CERT_FILE: ${PYN_INTERNAL_WEB_TLS:+/run/pyn-tls/web.crt}
+      PYN_TLS_KEY_FILE: ${PYN_INTERNAL_WEB_TLS:+/run/pyn-tls/web.key}
       # Keeps the X-Forwarded-Proto and -Host of the proxy in front: on with Caddy (PYN_SITE); set true for a proxy of your own
       PYN_BEHIND_PROXY: ${PYN_BEHIND_PROXY:-${PYN_SITE:+true}}
     volumes:
@@ -189,6 +198,7 @@ services:
         ipv4_address: ${PYN_NETWORK_PREFIX:-10.213.119}.131
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - pyn-internal-tls:/run/pyn-tls:ro
       - caddy-data:/data
       - caddy-config:/config
     healthcheck:

@@ -901,8 +901,12 @@ check_caddy_volume() {
   fi
 }
 
-write_caddyfile() { # tabs, as caddy fmt writes them
-  local f="$dir/Caddyfile" sni=${site#[} tlsline
+write_caddyfile() { # write_caddyfile ENVFILE; tabs, as caddy fmt writes them
+  local f="$dir/Caddyfile" sni=${site#[} tlsline upstream="web:8080" transport=""
+  if [ -n "$(get_env "$1" PYN_INTERNAL_WEB_TLS)" ]; then
+    upstream="https://web:8443"
+    transport=$'\n\t\ttransport http {\n\t\t\ttls_trust_pool file /run/pyn-tls/ca.crt\n\t\t\ttls_server_name web\n\t\t}'
+  fi
   sni=${sni%]}
   tlsline=$'\n\ttls {\n\t\tprotocols tls1.3\n\t}'
   [ "$cert" != internal ] || tlsline=$'\n\ttls internal {\n\t\tprotocols tls1.3\n\t}'
@@ -918,8 +922,8 @@ write_caddyfile() { # tabs, as caddy fmt writes them
 }
 
 $site {$tlsline
-	reverse_proxy web:8080 {
-		flush_interval -1
+	reverse_proxy $upstream {
+		flush_interval -1$transport
 	}
 }
 CADDY
@@ -930,7 +934,7 @@ CADDY
 write_caddy_env() { # write_caddy_env ENVFILE
   local f=$1 cur
   [ "$caddy" = yes ] || return 0
-  write_caddyfile
+  write_caddyfile "$f"
   cur=$(get_env "$f" COMPOSE_PROFILES)
   has_caddy_profile "$f" || set_env "$f" COMPOSE_PROFILES "${cur:+$cur,}caddy"
   [ "$(get_env "$f" PYN_SITE)" = "$site" ] || set_env "$f" PYN_SITE "$site"

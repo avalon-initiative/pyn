@@ -21,6 +21,42 @@
     "database": { "type": "object", "properties": { "url": { "$ref": "#/definitions/secretRef" } } },
     "secretKey": { "$ref": "#/definitions/secretRef" },
     "setupToken": { "$ref": "#/definitions/secretRef" },
+    "internalTls": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "existingSecret": { "type": "string" },
+        "extraNames": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9.*-]+$" } },
+        "webListener": { "type": "boolean" },
+        "generate": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "image": { "type": "string", "minLength": 1 },
+            "renewDays": { "type": "integer", "minimum": 1 },
+            "resources": { "type": "object" }
+          }
+        },
+        "certManager": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "issuerRef": {
+              "type": "object",
+              "properties": {
+                "name": { "type": "string" },
+                "kind": { "enum": ["Issuer", "ClusterIssuer"] },
+                "group": { "type": "string" }
+              }
+            },
+            "duration": { "type": "string", "pattern": "^[0-9]+h$" },
+            "renewBefore": { "type": "string", "pattern": "^[0-9]+h$" }
+          }
+        }
+      }
+    },
     "bootstrap": {
       "type": "object",
       "properties": {
@@ -161,6 +197,7 @@
       "properties": {
         "enabled": { "type": "boolean" },
         "className": { "type": "string" },
+        "controller": { "enum": ["", "nginx", "traefik"] },
         "host": { "type": "string" },
         "annotations": { "type": "object", "additionalProperties": { "type": "string" } },
         "tls": { "type": "array", "items": { "type": "object" } },
