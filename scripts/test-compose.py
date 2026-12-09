@@ -210,8 +210,8 @@ for name in (full, "docker-compose.server.yml"):
           load(name, dict(base, PYN_INTERNAL_TLS=""))["services"]["server"]["environment"]["PYN_TLS_ADDR"] == ""
           and load(name, dict(base, PYN_INTERNAL_TLS=""))["services"]["tls-init"]["environment"]["PYN_INTERNAL_TLS"] == "")
     check(f"{name}: the certificate names the service and takes extra names", "DNS:server-api,DNS:server,DNS:localhost" in init["entrypoint"][2] and "PYN_INTERNAL_TLS_SAN" in init["entrypoint"][2])
-    check(f"{name}: the generator keeps the CA and key in volumes and has only the chown capability",
-          "pyn-internal-ca-key:/var/lib/pyn-internal-ca" in init["volumes"] and init["cap_drop"] == ["ALL"] and init["cap_add"] == ["CHOWN"])
+    check(f"{name}: the generator keeps the CA and key in volumes and has only the chown and fowner capabilities",
+          "pyn-internal-ca-key:/var/lib/pyn-internal-ca" in init["volumes"] and init["cap_drop"] == ["ALL"] and init["cap_add"] == ["CHOWN", "FOWNER"])
 for name in (full, "docker-compose.web.yml"):
     on = load(name, dict(base, PYN_INTERNAL_WEB_TLS="true"))["services"]["web"]["environment"]
     off = load(name, base)["services"]["web"]["environment"]
