@@ -56,6 +56,69 @@ impl Planner<'_> {
         out
     }
 
+    fn temp(&mut self) -> String {
+        let name = format!("pyn-convert-{}", self.plan.temps.len() + 1);
+        self.plan.temps.push(name.clone());
+        name
+    }
+
+    /// The server takes anything unlocked until the default branch has a policy file, so the commits that do not hold
+    /// the one adding it are sent first. Returns the branches that this completes.
+    fn push_unfiled<'b>(&mut self, branches: &'b [(String, ObjectId)]) -> HashSet<&'b str> {
+        let mut done = HashSet::new();
+        let Some((_, tip)) = branches.first() else {
+            return done;
+        };
+        let line = self.chain(tip, &HashSet::new());
+        let Some(at) = line.iter().position(|c| self.policy.contains(c)) else {
+            return done;
+        };
+        let Some(&added) = line.get(at) else {
+            return done;
+        };
+        let before = at.checked_sub(1).and_then(|i| line.get(i)).copied();
+        let held = before.map_or_else(HashSet::new, |c| ancestors(self.parents, &c));
+        let holding = descendants(self.parents, &added);
+        let (mut stack, mut seen) = (Vec::new(), HashSet::new());
+        let mut early = Vec::new();
+        stack.extend(branches.iter().rev().map(|(_, tip)| *tip));
+        while let Some(c) = stack.pop() {
+            if !seen.insert(c) {
+                continue;
+            }
+            if holding.contains(&c) {
+                stack.extend(self.parents(&c).iter().rev().copied());
+            } else if !held.contains(&c) {
+                early.push(c);
+            }
+        }
+        if early.is_empty() {
+            return done;
+        }
+        if let Some(before) = before {
+            self.push(self.default.to_string(), before);
+        }
+        for head in early {
+            let own = branches
+                .iter()
+                .skip(1)
+                .find(|(_, tip)| *tip == head)
+                .map(|(name, _)| name.as_str());
+            if self.known.contains(&head) {
+                continue;
+            }
+            let name = match own {
+                Some(name) => {
+                    done.insert(name);
+                    name.to_string()
+                }
+                None => self.temp(),
+            };
+            self.push(name, head);
+        }
+        done
+    }
+
     /// Adds the step for `branch`, after temporary branches for the merged-in commits the server does not hold yet.
     fn push(&mut self, branch: String, tip: ObjectId) {
         let on_default = branch == self.default;
@@ -75,8 +138,7 @@ impl Planner<'_> {
             let Some(second) = missing else {
                 break chain;
             };
-            let name = format!("pyn-convert-{}", self.plan.temps.len() + 1);
-            self.plan.temps.push(name.clone());
+            let name = self.temp();
             self.push(name, second);
         };
         self.known.extend(chain.iter().copied());
@@ -88,7 +150,7 @@ impl Planner<'_> {
 }
 
 /// The steps that put `branches` (name and tip, the default first) on an empty repository. The default branch is
-/// pushed in parts, up to a commit in `policy`, when another branch would otherwise carry that commit first.
+/// pushed in parts around the commits in `policy` where the other branches need that order.
 pub(super) fn plan(
     parents: &Parents,
     branches: &[(String, ObjectId)],
@@ -102,8 +164,11 @@ pub(super) fn plan(
         policy,
         plan: Plan::default(),
     };
+    let done = planner.push_unfiled(branches);
     for (name, tip) in branches {
-        planner.push(name.clone(), *tip);
+        if !done.contains(name.as_str()) {
+            planner.push(name.clone(), *tip);
+        }
     }
     planner.plan
 }
@@ -259,6 +324,17 @@ fn ancestors(parents: &Parents, tip: &ObjectId) -> HashSet<ObjectId> {
     seen
 }
 
+/// `from` and every commit that has it as an ancestor.
+fn descendants(parents: &Parents, from: &ObjectId) -> HashSet<ObjectId> {
+    let mut children: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
+    for (id, of) in parents {
+        for parent in of {
+            children.entry(*parent).or_default().push(*id);
+        }
+    }
+    ancestors(&children, from)
+}
+
 /// Fails, naming the branches and commits, when the server would refuse a change to the policy file partway through the
 /// move. `heads` are by local name, and `default` is the default branch's name there and on the server.
 pub(super) fn check_policy_changes(
@@ -360,6 +436,37 @@ mod tests {
             ]
         );
         assert_eq!(plan.temps, ["pyn-convert-1"]);
+    }
+
+    #[test]
+    fn commits_without_the_added_policy_are_sent_before_it() {
+        // main 1-2-3(adds)-6, 6 merging 5; 4 and 5 fork from 2; "old" ends at 4
+        let parents: Parents = [
+            (id(1), vec![]),
+            (id(2), vec![id(1)]),
+            (id(3), vec![id(2)]),
+            (id(4), vec![id(2)]),
+            (id(5), vec![id(2)]),
+            (id(6), vec![id(3), id(5)]),
+        ]
+        .into_iter()
+        .collect();
+        let branches = [("main".into(), id(6)), ("old".into(), id(4))];
+        let plan = plan(&parents, &branches, &HashSet::from([id(3)]));
+        let chains: Vec<(&str, &[ObjectId])> = plan
+            .steps
+            .iter()
+            .map(|s| (s.branch.as_str(), s.chain.as_slice()))
+            .collect();
+        assert_eq!(
+            chains,
+            [
+                ("main", &[id(1), id(2)][..]),
+                ("pyn-convert-1", &[id(5)][..]),
+                ("old", &[id(4)][..]),
+                ("main", &[id(3), id(6)][..]),
+            ]
+        );
     }
 
     #[test]

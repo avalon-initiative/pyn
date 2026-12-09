@@ -1492,13 +1492,20 @@ pub fn abort(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
     } else {
         flat_tree(&store, &id_of(&op.result_tree)?)?
     };
+    // A file the workspace does not record is not the operation's to overwrite.
+    let known = ws.load_state()?;
+    let force: BTreeSet<String> = touched
+        .iter()
+        .filter(|p| known.contains_key(*p) || !localfile::exists(&ws.abs(p)))
+        .cloned()
+        .collect();
     materialize(
         &store,
         backend,
         ws,
         (&disk, &back),
         &BTreeMap::new(),
-        (&touched, &BTreeSet::new()),
+        (&force, &BTreeSet::new()),
     )?;
     let mut index = Index::load(ws)?;
     if op.paused {
