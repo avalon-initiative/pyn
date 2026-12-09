@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs deploy/docker-compose.yml's database and a server built from this tree with real docker, for a throwaway machine (CI):
-# upgrade of a plaintext database volume, TLS 1.3 only, unencrypted TCP refused and its opt-out, certificate and name
+# upgrade of a plaintext database volume, the server's TLS port, TLS 1.3 only, unencrypted TCP refused and its opt-out, certificate and name
 # verification, key access, restart, backup and restore.
 set -euo pipefail
 
@@ -61,6 +61,14 @@ up
 ready || fail "the server is not ready"
 [ "$(sql 'SELECT v FROM upgrade_marker')" = kept ] || fail "the existing data is gone"
 server_tls
+
+step "the server's TLS port answers TLS 1.3 under the internal CA, not TLS 1.2, and the plain port stays"
+tls_curl() { docker compose exec -T server curl --silent --fail --cacert /run/pyn-tls/ca.crt --resolve server-api:7879:127.0.0.1 "$@" https://server-api:7879/readyz </dev/null; }
+tls_curl --tlsv1.3 >/dev/null || fail "no verified TLS 1.3 answer on 7879"
+if tls_curl --tls-max 1.2 >/dev/null 2>&1; then fail "TLS 1.2 was accepted on 7879"; fi
+[ "$(docker compose exec -T server stat -c '%u %a' /run/pyn-tls/server.key </dev/null)" = "10001 400" ] || fail "unexpected owner or mode of the server key"
+[ "$(docker compose exec -T server ls -A /run/pyn-tls </dev/null | sort | tr '\n' ' ')" = "ca.crt server.crt server.key web.crt web.key " ] || fail "unexpected files in the certificate volume"
+ready || fail "the plain port stopped answering"
 
 step "the database accepts TLS 1.3 and nothing older"
 [ "$(sql 'SHOW ssl_min_protocol_version')" = TLSv1.3 ] || fail "ssl_min_protocol_version is not TLSv1.3"

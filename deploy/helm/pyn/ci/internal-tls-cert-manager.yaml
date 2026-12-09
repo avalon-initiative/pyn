@@ -1,0 +1,5 @@
+# cert-manager issues the certificate: a Certificate renders instead of the hook Job.
+internalTls:
+  certManager:
+    enabled: true
+    issuerRef: {name: pyn-ca, kind: ClusterIssuer}

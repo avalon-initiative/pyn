@@ -99,6 +99,55 @@ grep -q 'mountPath: /etc/pyn/ca' "$out/web-ca.yaml" && grep -q 'name: pyn-api-ca
   exit 1
 }
 
+# Internal TLS: a hook Job makes the Secret by default; an existing Secret, cert-manager or the opt-out replace it.
+has() { grep -q -- "$2" "$out/$1.yaml" || { echo "$1: expected '$2'" >&2; exit 1; }; }
+lacks() { ! grep -q -- "$2" "$out/$1.yaml" || { echo "$1: unexpected '$2'" >&2; exit 1; }; }
+for want in 'kind: Job' 'helm.sh/hook: pre-install,pre-upgrade' 'name: PYN_TLS_ADDR' 'containerPort: 7879' 'port: 7879' \
+  'https://defaults-pyn-server.pyn.svc.cluster.local:7879' 'name: PYN_API_CA_FILE' 'secretName: defaults-pyn-internal-tls'; do
+  has defaults "$want"
+done
+lacks defaults 'scheme: HTTPS'
+for want in 'kind: Job' 'PYN_TLS_ADDR' 'name: PYN_API_CA_FILE'; do lacks internal-tls-off "$want"; done
+lacks internal-tls-off '7879'
+has internal-tls-existing 'secretName: pyn-internal-tls-own'
+lacks internal-tls-existing 'kind: Job'
+has internal-tls-cert-manager 'kind: Certificate'
+has internal-tls-cert-manager 'name: pyn-ca'
+lacks internal-tls-cert-manager 'kind: Job'
+has internal-tls-web 'nginx.ingress.kubernetes.io/backend-protocol: HTTPS'
+has internal-tls-web 'nginx.ingress.kubernetes.io/proxy-ssl-verify: "on"'
+has internal-tls-web 'containerPort: 8443'
+has internal-tls-web 'number: 8443'
+has internal-tls-web 'appProtocol: https'
+has internal-tls-web 'name: PYN_TLS_KEY_FILE'
+helm template pyn "$chart" -f "$chart/ci/internal-tls-web.yaml" --set ingress.controller=traefik >"$out/web-traefik.yaml"
+has web-traefik 'kind: ServersTransport'
+has web-traefik 'traefik.ingress.kubernetes.io/service.serversscheme: https'
+helm template pyn "$chart" --show-only templates/internal-tls.yaml --set-json 'internalTls.extraNames=["pyn-api.example.com","10.0.0.5"]' >"$out/names.yaml"
+has names 'DNS:pyn-api.example.com,IP:10.0.0.5'
+has names 'resourceNames: \["pyn-internal-tls"\]'
+for mode in slot router; do
+  args=(--set "mode=$mode" --set internalTls.generate.renewDays=7)
+  [ "$mode" != slot ] || args+=(--set slot=blue)
+  helm template pyn "$chart" "${args[@]}" >"$out/mode-$mode.yaml"
+done
+has mode-slot 'kind: Job'
+lacks mode-router 'kind: Job'
+has mode-router 'port: 7879'
+internal_rejects() {
+  local want=$1
+  shift
+  if helm template pyn "$chart" "$@" >/dev/null 2>"$out/err"; then
+    echo "rendered although it should fail: $*" >&2
+    exit 1
+  fi
+  grep -q "$want" "$out/err" || { cat "$out/err" >&2; exit 1; }
+}
+internal_rejects 'needs internalTls.existingSecret' --set mode=router --set internalTls.webListener=true
+internal_rejects 'alternatives' --set internalTls.certManager.enabled=true --set internalTls.certManager.issuerRef.name=x --set internalTls.existingSecret=y
+internal_rejects 'issuerRef.name is required' --set internalTls.certManager.enabled=true
+internal_rejects 'cannot be combined with ingress.api' -f "$chart/ci/internal-tls-web.yaml" --set ingress.api.enabled=true
+
 rejects() {
   local want=$1
   shift

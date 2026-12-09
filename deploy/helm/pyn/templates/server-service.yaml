@@ -14,6 +14,11 @@ spec:
     - name: http
       port: {{ .Values.server.service.port }}
       targetPort: http
+    {{- if include "pyn.internalTlsService" . }}
+    - name: tls
+      port: 7879
+      targetPort: tls
+    {{- end }}
   selector: {{ include "pyn.routerSelector" $sel | nindent 4 }}
 {{- else }}
 {{- $sel := dict "root" . "component" "server" }}
@@ -33,5 +38,10 @@ spec:
     - name: http
       port: {{ .Values.server.service.port }}
       targetPort: http
+    {{- if include "pyn.internalTlsService" . }}
+    - name: tls
+      port: 7879
+      targetPort: tls
+    {{- end }}
   selector: {{ include "pyn.selectorLabels" $sel | nindent 4 }}
 {{- end }}

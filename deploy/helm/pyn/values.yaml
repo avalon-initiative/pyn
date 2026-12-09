@@ -71,6 +71,39 @@ setupToken:
   existingSecret: ""
   key: setup-token
 
+# Encryption between the parts of the install: the server also serves TLS 1.3 on port 7879 and the web pods call it
+# there, checking its certificate. Port 7878 stays plain for probes and existing clients. The certificate comes from
+# one of three places: a hook Job that writes a Secret once (the default), an existing Secret, or cert-manager.
+internalTls:
+  enabled: true
+  # A Secret with ca.crt, tls.crt and tls.key to use instead of generating one. It must name the server Service
+  # (and the web Service with webListener), as the generated one does.
+  existingSecret: ""
+  # Names added to the certificate: DNS names or IPv4 addresses, for example the stable Service of a router release.
+  extraNames: []
+  # The web pods serve TLS 1.3 on 8443 too (PYN_TLS_CERT_FILE and PYN_TLS_KEY_FILE; plain 8080 stays for probes), and the
+  # ingress controller reaches them there. The web app reads the certificate at start only, so restart the pods to renew.
+  # Needs a pyn-web release that serves a mounted certificate.
+  webListener: false
+  generate:
+    # kubectl, and openssl in a second image; the Job runs as a Helm hook before install and upgrade.
+    image: alpine/k8s:1.35.11@sha256:be3e72d367419349b77ac6bae2cbb3106f475db746a4b2abad80684d429bd9c2
+    opensslImage: alpine/openssl:3.5.10@sha256:397a274428e17bcddd5c4b3a9d8d7ae8c37fe478ccba90456c4e2354153f86b0
+    # The generated certificate is made again when it has this many days left or the names changed.
+    renewDays: 30
+    # The Job's pod gets this node placement as well as the global one.
+    resources:
+      requests: {cpu: 10m, memory: 32Mi}
+      limits: {memory: 128Mi}
+  certManager:
+    enabled: false
+    issuerRef:
+      name: ""
+      kind: Issuer
+      group: cert-manager.io
+    duration: 2160h
+    renewBefore: 360h
+
 objectStore:
   # s3 or filesystem. filesystem mounts an existing claim at /data: one copy, or a ReadWriteMany claim.
   type: s3
@@ -275,6 +308,9 @@ ingress:
   className: ""
   host: ""
   annotations: {}
+  # nginx or traefik: with internalTls.webListener, the chart sets what that controller needs to reach the web pods
+  # over TLS and verify them. Any other controller is configured by hand through annotations.
+  controller: ""
   # [{secretName: pyn-tls, hosts: [pyn.example.com]}]
   # Set TLS 1.3 as the minimum in the ingress controller; pyn clients accept nothing older (docs/deployment/kubernetes.md).
   tls: []

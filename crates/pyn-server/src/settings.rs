@@ -21,6 +21,7 @@ use crate::email::{MailerSetting, check_log_mailer_bind, email_verification};
 use crate::observe::{LogConfig, LogFormat};
 use crate::request_limits::RequestLimits;
 use crate::storage::{ObjectStoreSetting, check_instances};
+use crate::tls_listener::{TlsFiles, TlsServer};
 use crate::webhook_delivery::WorkerConfig;
 
 /// One thing wrong with the configuration. `message` is the text the real start fails with.
@@ -233,6 +234,42 @@ pub fn drain_delay_value(value: Option<&str>) -> Result<Duration, String> {
 }
 
 /// A listen address needs a host and a port number; whether it can be bound is only known at bind time.
+/// `PYN_TLS_ADDR`, `PYN_TLS_CERT_FILE` and `PYN_TLS_KEY_FILE` come together or not at all; an empty address turns it off.
+fn parse_tls(c: &mut Collector, plain: &str) -> Option<(String, TlsServer)> {
+    let (addr, cert, key) = (
+        var("PYN_TLS_ADDR"),
+        var("PYN_TLS_CERT_FILE"),
+        var("PYN_TLS_KEY_FILE"),
+    );
+    if addr.as_deref() == Some("") || (addr.is_none() && cert.is_none() && key.is_none()) {
+        return None;
+    }
+    let (Some(addr), Some(cert), Some(key)) = (addr, cert, key) else {
+        c.fail(
+            "PYN_TLS_ADDR",
+            "PYN_TLS_ADDR, PYN_TLS_CERT_FILE and PYN_TLS_KEY_FILE must all be set to serve TLS",
+        );
+        return None;
+    };
+    if let Err(e) = check_addr(&addr) {
+        c.fail("PYN_TLS_ADDR", e.replace("PYN_ADDR", "PYN_TLS_ADDR"));
+        return None;
+    }
+    if addr == plain {
+        c.fail("PYN_TLS_ADDR", "PYN_TLS_ADDR must differ from PYN_ADDR");
+        return None;
+    }
+    let files = TlsFiles {
+        cert: cert.into(),
+        key: key.into(),
+    };
+    let server = c.take(
+        "PYN_TLS_CERT_FILE",
+        TlsServer::new(files).map_err(|e| format!("PYN_TLS_CERT_FILE: {e}")),
+    )?;
+    Some((addr, server))
+}
+
 fn check_addr(addr: &str) -> Result<(), String> {
     let ok = addr
         .rsplit_once(':')
@@ -339,6 +376,7 @@ pub struct Settings {
     pub archive_limits: ArchiveLimits,
     pub update_check: bool,
     pub cert_interval: Option<Duration>,
+    pub tls: Option<(String, TlsServer)>,
 }
 
 impl Settings {
@@ -538,6 +576,7 @@ impl Settings {
                 crate::certificate::interval_from(var("PYN_CERT_CHECK_INTERVAL_SECS").as_deref()),
             )
             .unwrap_or(None);
+        let tls = parse_tls(c, &addr);
         Self {
             addr,
             logging,
@@ -572,6 +611,7 @@ impl Settings {
             archive_limits,
             update_check,
             cert_interval,
+            tls,
         }
     }
 
