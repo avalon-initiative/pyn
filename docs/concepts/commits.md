@@ -433,7 +433,7 @@ tree the clean paths gave. Only unpublished local commits are ever replayed; pub
   dropped. `pyn pull --skip` drops the commit being applied. The local branch moves only when the whole replay is done.
 - **Abort.** `pyn pull --abort` (or `pyn merge --abort`) puts the files the pull touched back to the local tip, forgets the
   record and leaves the branch, the local commits and the store as they were; a change in the working tree to any other file is
-  never touched.
+  never touched. A new file at a path the stopped operation removed makes `--abort` refuse and change nothing.
 
 ### Cherry-pick
 
