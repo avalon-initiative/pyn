@@ -34,6 +34,7 @@
           "additionalProperties": false,
           "properties": {
             "image": { "type": "string", "minLength": 1 },
+            "opensslImage": { "type": "string", "minLength": 1 },
             "renewDays": { "type": "integer", "minimum": 1 },
             "resources": { "type": "object" }
           }

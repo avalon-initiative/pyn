@@ -21,6 +21,9 @@ spec:
 {{- $gen := .Values.internalTls.generate }}
 {{- $hook := "pre-install,pre-upgrade" }}
 {{- $name := printf "%s-tls-init" (include "pyn.fullname" .) }}
+{{- $sc := dict "allowPrivilegeEscalation" false "readOnlyRootFilesystem" true "capabilities" (dict "drop" (list "ALL")) }}
+{{- $mounts := list (dict "name" "tmp" "mountPath" "/tmp") (dict "name" "work" "mountPath" "/work") }}
+{{- $env := list (dict "name" "HOME" "value" "/tmp") (dict "name" "NAMESPACE" "value" .Release.Namespace) (dict "name" "SECRET" "value" $secret) (dict "name" "NAMES" "value" (include "pyn.internalTlsNames" .)) (dict "name" "ALT_NAMES" "value" (include "pyn.internalTlsAltNames" .)) (dict "name" "RENEW_SECS" "value" (toString (mul (int $gen.renewDays) 86400))) (dict "name" "PART_OF" "value" (include "pyn.name" .)) }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -101,45 +104,36 @@ spec:
         runAsGroup: 10001
         seccompProfile:
           type: RuntimeDefault
-      containers:
-        - name: tls-init
+      initContainers:
+        - name: fetch
           image: {{ $gen.image | quote }}
-          securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop: [ALL]
-          env:
-            - name: HOME
-              value: /tmp
-            - name: NAMESPACE
-              value: {{ .Release.Namespace | quote }}
-            - name: SECRET
-              value: {{ $secret | quote }}
-            - name: NAMES
-              value: {{ include "pyn.internalTlsNames" . | quote }}
-            - name: ALT_NAMES
-              value: {{ include "pyn.internalTlsAltNames" . | quote }}
-            - name: RENEW_SECS
-              value: {{ mul (int $gen.renewDays) 86400 | quote }}
-            - name: PART_OF
-              value: {{ include "pyn.name" . | quote }}
+          securityContext: {{ toYaml $sc | nindent 12 }}
+          env: {{ toYaml $env | nindent 12 }}
+          command:
+            - sh
+            - -ec
+            - |
+              cd /work
+              kubectl -n "$NAMESPACE" get secret "$SECRET" -o jsonpath='{.metadata.annotations.pyn\.io/names}' >have 2>/dev/null || true
+              for key in ca.crt ca.key tls.crt; do
+                kubectl -n "$NAMESPACE" get secret "$SECRET" -o jsonpath="{.data.$(echo "$key" | sed 's/\./\\./')}" 2>/dev/null | base64 -d >"$key" || true
+              done
+          resources: {{ toYaml $gen.resources | nindent 12 }}
+          volumeMounts: {{ toYaml $mounts | nindent 12 }}
+        - name: issue
+          image: {{ $gen.opensslImage | quote }}
+          securityContext: {{ toYaml $sc | nindent 12 }}
+          env: {{ toYaml $env | nindent 12 }}
           command:
             - sh
             - -ec
             - |
               umask 077
-              cd /tmp
-              if kubectl -n "$NAMESPACE" get secret "$SECRET" -o jsonpath='{.metadata.annotations.pyn\.io/names}' >have 2>/dev/null \
-                && [ "$(cat have)" = "$NAMES" ]; then
-                kubectl -n "$NAMESPACE" get secret "$SECRET" -o jsonpath='{.data.tls\.crt}' | base64 -d >cur.crt
-                if openssl x509 -in cur.crt -noout -checkend "$RENEW_SECS"; then
-                  echo "the certificate in $SECRET is current: kept"
-                  exit 0
-                fi
+              cd /work
+              if [ "$(cat have)" = "$NAMES" ] && [ -s tls.crt ] && openssl x509 -in tls.crt -noout -checkend "$RENEW_SECS"; then
+                echo "the certificate in $SECRET is current: kept"
+                exit 0
               fi
-              kubectl -n "$NAMESPACE" get secret "$SECRET" -o jsonpath='{.data.ca\.crt}' 2>/dev/null | base64 -d >ca.crt || true
-              kubectl -n "$NAMESPACE" get secret "$SECRET" -o jsonpath='{.data.ca\.key}' 2>/dev/null | base64 -d >ca.key || true
               if [ ! -s ca.crt ] || [ ! -s ca.key ]; then
                 openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj '/CN=pyn internal CA' -keyout ca.key -out ca.csr
                 printf '%s\n' basicConstraints=critical,CA:TRUE keyUsage=critical,keyCertSign subjectKeyIdentifier=hash >ca.ext
@@ -148,6 +142,21 @@ spec:
               openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=pyn-internal -keyout tls.key -out tls.csr
               printf '%s\n' basicConstraints=critical,CA:FALSE keyUsage=critical,digitalSignature extendedKeyUsage=serverAuth "subjectAltName=$ALT_NAMES" >tls.ext
               openssl x509 -req -in tls.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 3650 -extfile tls.ext -out tls.crt
+              touch changed
+          resources: {{ toYaml $gen.resources | nindent 12 }}
+          volumeMounts: {{ toYaml $mounts | nindent 12 }}
+      containers:
+        - name: write
+          image: {{ $gen.image | quote }}
+          securityContext: {{ toYaml $sc | nindent 12 }}
+          env: {{ toYaml $env | nindent 12 }}
+          command:
+            - sh
+            - -ec
+            - |
+              umask 077
+              cd /work
+              [ -e changed ] || exit 0
               {
                 echo 'apiVersion: v1'
                 echo 'kind: Secret'
@@ -168,11 +177,11 @@ spec:
               if kubectl -n "$NAMESPACE" get secret "$SECRET" >/dev/null 2>&1; then kubectl replace -f secret.yaml; else kubectl create -f secret.yaml; fi
               echo "wrote the certificate to $SECRET"
           resources: {{ toYaml $gen.resources | nindent 12 }}
-          volumeMounts:
-            - name: tmp
-              mountPath: /tmp
+          volumeMounts: {{ toYaml $mounts | nindent 12 }}
       volumes:
         - name: tmp
+          emptyDir: {}
+        - name: work
           emptyDir: {}
       {{- with .Values.nodeSelector }}
       nodeSelector: {{ toYaml . | nindent 8 }}
