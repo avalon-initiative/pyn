@@ -36,6 +36,7 @@ mod http_transport;
 mod init_pyn;
 mod json_out;
 mod limits;
+mod local_branch_merge;
 mod local_branches;
 mod local_commit;
 mod local_merge;
@@ -664,25 +665,27 @@ enum Editing {
 
 #[derive(Subcommand)]
 enum History {
-    /// Make an older revision the new head (needs the lock and the restore permission, asks for confirmation), or
-    /// with --staged take paths out of the staged changes.
+    /// Bring an older revision of a file back, or with --staged take paths out of the staged changes.
     ///
     /// On a pyn server only an exclusive file can be restored to an older revision; for a shared file,
-    /// `pyn checkout <commit> -- <path>` brings the old content back to commit again. In a git repository this follows
-    /// `git restore`.
+    /// `pyn checkout <commit> -- <path>` brings the old content back to commit again. In a workspace this follows
+    /// `git restore --source`: the working copy (with --staged the index) takes the revision's content, for you to
+    /// commit and push. Outside a workspace, or in one without local commits, it makes the revision the new head on
+    /// the server at once, which needs the lock and the restore permission and asks for confirmation. In a git
+    /// repository this follows `git restore`.
     Restore {
         /// A path and its older revision (or use --source), or with --staged the paths to unstage.
         #[arg(required_unless_present_any = ["patch", "pathspec_from_file"])]
         args: Vec<String>,
         #[command(flatten)]
         pathspec_file: pathspec::PathspecFile,
-        /// The older revision to restore from, as in `git restore --source`; with --staged on a git repository, a commit.
+        /// The older revision to restore from, as in `git restore --source`; in a git repository, a commit.
         #[arg(short = 's', long)]
         source: Option<String>,
-        /// Unstage the paths instead: put the staged changes back to the last commit.
+        /// Unstage the paths: put the staged changes back to the last commit, or with a revision stage its content.
         #[arg(short = 'S', long)]
         staged: bool,
-        /// Restore the work tree files (with --staged, both); a git repository only.
+        /// Restore the work tree files (with --staged, both); on a pyn server only in a workspace with local commits.
         #[arg(short = 'W', long)]
         worktree: bool,
         /// Take the current branch's version of unmerged paths (a git repository only).
@@ -700,6 +703,7 @@ enum History {
         /// Choose the hunks to restore, one at a time (a git repository only).
         #[arg(short, long, conflicts_with_all = ["ours", "theirs", "merge", "message", "yes"])]
         patch: bool,
+        /// The restore's commit message, where the restore is made on the server.
         #[arg(short, long)]
         message: Option<String>,
         /// Skip the typed confirmation.
@@ -3874,6 +3878,38 @@ fn run(cli: Cli) -> Result<()> {
         | Command::History(History::Restore { merge: true, .. }) => usage_error(
             "`restore --ours`, `--theirs` and `--merge` need a git repository; a pyn server has no merge to take a side of",
         ),
+        Command::History(History::Restore {
+            args,
+            source,
+            staged,
+            worktree,
+            message,
+            yes,
+            ..
+        }) if own_repo
+            && ws.as_ref().is_some_and(|w| w.settings().local_store_on())
+            && (!staged || source.is_some()) =>
+        {
+            let w = in_workspace("restore")?;
+            if message.is_some() {
+                usage_error(
+                    "`restore` makes no commit here, so it takes no message; give it to `pyn commit -m`",
+                );
+            }
+            let (path, revision) = restore_target(&args, source.as_deref());
+            let path = rp(&path)?;
+            if is_shared(&backend, &path) {
+                bail!(not_exclusive(&path));
+            }
+            branch::restore_revision(
+                &backend,
+                w,
+                &path,
+                revision,
+                (staged, worktree || !staged),
+                yes,
+            )?;
+        }
         Command::History(History::Restore { worktree: true, .. }) => usage_error(
             "`restore --worktree` needs a git repository; on a pyn server a restore makes an older revision the new head",
         ),
@@ -4663,6 +4699,13 @@ fn is_shared(backend: &dyn Backend, path: &str) -> bool {
     })
 }
 
+fn not_exclusive(path: &str) -> String {
+    format!(
+        "not_exclusive: {path} is shared, and restore applies to exclusive files; \
+         take an older version with `pyn checkout <commit> -- {path}`"
+    )
+}
+
 fn restore(
     backend: &dyn Backend,
     path: String,
@@ -4671,10 +4714,7 @@ fn restore(
     yes: bool,
 ) -> Result<()> {
     if is_shared(backend, &path) {
-        bail!(
-            "not_exclusive: {path} is shared, and restore applies to exclusive files; \
-             take an older version with `pyn checkout <commit> -- {path}`"
-        );
+        bail!(not_exclusive(&path));
     }
     let revs = backend.path_history(&path)?;
     let head = revs
@@ -5876,6 +5916,10 @@ fn changed_copy_hint(err: anyhow::Error) -> anyhow::Error {
 
 /// Whether the command records commits, publishes, or moves branches and tags, which a workspace does locally.
 fn records(command: &Command) -> bool {
+    // Unstaging records nothing, so it works in a workspace that cannot adopt yet.
+    if let Command::History(History::Restore { staged, source, .. }) = command {
+        return !*staged || source.is_some();
+    }
     matches!(
         command,
         Command::Editing(Editing::Commit { .. })
@@ -5887,7 +5931,8 @@ fn records(command: &Command) -> bool {
                     | Syncing::Rebase(_)
             )
             | Command::Branching(
-                Branching::Branch(_)
+                Branching::Merge(_)
+                    | Branching::Branch(_)
                     | Branching::Switch(_)
                     | Branching::Checkout(_)
                     | Branching::Tag(_)

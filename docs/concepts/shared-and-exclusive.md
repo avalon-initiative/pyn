@@ -81,7 +81,7 @@ the head) ([a copy edited on an older revision](workspace.md#working-in-a-worksp
 state: the base the CLI sends is its statement of what the published change will build on, and publishing still needs
 the lock and a base equal to the head. In a pushed merge, an exclusive path both sides
 changed is accepted only under the pusher's lock, as the person's resolution
-([merges pushed from a local store](merging.md#merges-pushed-from-a-local-store)); pushed merges are not checked again.
+([merges pushed from a local store](merging.md#merges-in-a-workspace-with-local-commits)); pushed merges are not checked again.
 A merge, pushed or not, and a fast-forward that would move an exclusive path someone else holds a live lock on are refused
 with `lock_held` ([write rules](enforcement.md#the-rules)). The
 read-only bit on disk is a convenience that stops an editor saving the file in the first place; deleting it does not skip the

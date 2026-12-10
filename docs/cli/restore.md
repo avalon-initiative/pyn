@@ -1,14 +1,14 @@
 ---
 title: "pyn restore"
-description: "Make an older revision the new head (needs the lock and the restore permission, asks for confirmation), or with --staged take paths out of the staged changes."
+description: "Bring an older revision of a file back, or with --staged take paths out of the staged changes."
 audience: user
 ---
 
 # pyn restore
 
-Make an older revision the new head (needs the lock and the restore permission, asks for confirmation), or with --staged take paths out of the staged changes.
+Bring an older revision of a file back, or with --staged take paths out of the staged changes.
 
-On a pyn server only an exclusive file can be restored to an older revision; for a shared file, `pyn checkout <commit> -- <path>` brings the old content back to commit again. In a git repository this follows `git restore`.
+On a pyn server only an exclusive file can be restored to an older revision; for a shared file, `pyn checkout <commit> -- <path>` brings the old content back to commit again. In a workspace this follows `git restore --source`: the working copy (with --staged the index) takes the revision's content, for you to commit and push. Outside a workspace, or in one without local commits, it makes the revision the new head on the server at once, which needs the lock and the restore permission and asks for confirmation. In a git repository this follows `git restore`.
 
 See also: [Commits, snapshots and diff](../concepts/commits.md).
 
@@ -26,13 +26,13 @@ pyn restore [OPTIONS] [ARGS]...
 
 - `--pathspec-from-file <FILE>`: Read the pathspecs from this file (`-` for standard input) instead of the command line, one per line.
 - `--pathspec-file-nul`: Separate the pathspecs in that file with NUL and read them as written, without quoting.
-- `-s, --source <SOURCE>`: The older revision to restore from, as in `git restore --source`; with --staged on a git repository, a commit.
-- `-S, --staged`: Unstage the paths instead: put the staged changes back to the last commit.
-- `-W, --worktree`: Restore the work tree files (with --staged, both); a git repository only.
+- `-s, --source <SOURCE>`: The older revision to restore from, as in `git restore --source`; in a git repository, a commit.
+- `-S, --staged`: Unstage the paths: put the staged changes back to the last commit, or with a revision stage its content.
+- `-W, --worktree`: Restore the work tree files (with --staged, both); on a pyn server only in a workspace with local commits.
 - `--ours`: Take the current branch's version of unmerged paths (a git repository only).
 - `--theirs`: Take the merged-in version of unmerged paths (a git repository only).
 - `--merge`: Recreate the conflicted merge of unmerged paths (a git repository only).
 - `--ignore-skip-worktree-bits`: Restore paths outside the sparse-checkout patterns too (a git repository only).
 - `-p, --patch`: Choose the hunks to restore, one at a time (a git repository only).
-- `-m, --message <MESSAGE>`
+- `-m, --message <MESSAGE>`: The restore's commit message, where the restore is made on the server.
 - `--yes`: Skip the typed confirmation.

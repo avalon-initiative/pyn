@@ -108,6 +108,10 @@ fn fold_keys<'a>(paths: impl IntoIterator<Item = &'a Vec<u8>>) -> HashSet<String
         .collect()
 }
 
+fn forwarded_ref(branch: &str) -> String {
+    format!("refs/pyn/forwarded/{branch}")
+}
+
 pub(crate) fn local_ref(branch: &str) -> String {
     format!("refs/heads/{branch}")
 }
@@ -185,17 +189,71 @@ impl LocalStore {
     ) -> Result<Option<Outgoing>> {
         let known = self.ancestors(published)?;
         let outgoing = self.first_parents(tip, &known)?;
+        let mut stored = self.on_server()?;
+        stored.extend(known);
         for id in outgoing.iter().flat_map(|o| o.commits.iter().rev()) {
             let parents = self.repo().commit(id)?.parents;
-            if let Some(local) = parents.iter().skip(1).find(|p| !known.contains(p)) {
+            if let Some(local) = parents.iter().skip(1).find(|p| !stored.contains(p)) {
+                let holds = self
+                    .heads()?
+                    .into_iter()
+                    .find(|(_, tip)| tip == local)
+                    .map_or("<branch>".to_string(), |(name, _)| name);
                 bail!(
-                    "merge commit {} merges {}, which the server does not have; push that history first",
+                    "merge commit {} merges {}, which the server does not have; push that history first \
+                     (`pyn push origin {holds}`)",
                     short(&id.to_hex()),
                     short(&local.to_hex())
                 );
             }
         }
         Ok(outgoing)
+    }
+
+    /// Every commit of a remote-tracking branch, which the server therefore holds.
+    pub(crate) fn on_server(&self) -> Result<HashSet<ObjectId>> {
+        self.reach(self.remote_heads()?.into_iter().map(|(_, id)| id).collect())
+    }
+
+    /// Notes that `pyn merge` fast-forwarded the local `branch` to `to`.
+    pub(crate) fn note_forwarded(&self, branch: &str, to: &ObjectId) -> Result<()> {
+        self.repo().refs().update(&forwarded_ref(branch), to)?;
+        Ok(())
+    }
+
+    fn forget_forwarded(&self, branch: &str) -> Result<()> {
+        self.repo()
+            .refs()
+            .delete(&forwarded_ref(branch), Expect::Any)?;
+        Ok(())
+    }
+
+    /// The commit `pyn merge` fast-forwarded to, when it is an `outgoing` one that the server holds with all before it
+    /// and that descends from its head `at`; with the commits after it.
+    fn forwarded_prefix(
+        &self,
+        branch: &str,
+        outgoing: &Outgoing,
+        at: ObjectId,
+    ) -> Result<Option<(ObjectId, Option<Outgoing>)>> {
+        let Some(target) = self.repo().refs().resolve(&forwarded_ref(branch))? else {
+            return Ok(None);
+        };
+        let Some(position) = outgoing.commits.iter().position(|c| *c == target) else {
+            return Ok(None);
+        };
+        let stored = self.on_server()?;
+        let (prefix, rest) = outgoing.commits.split_at(position + 1);
+        if !prefix.iter().all(|c| stored.contains(c))
+            || !self.ancestors(Some(target))?.contains(&at)
+        {
+            return Ok(None);
+        }
+        let rest = (!rest.is_empty()).then(|| Outgoing {
+            commits: rest.to_vec(),
+            base: Some(target),
+        });
+        Ok(Some((target, rest)))
     }
 
     /// The first-parent chain from `tip` down to the first `known` commit, whatever it merges.
@@ -637,7 +695,7 @@ impl LocalStore {
     }
 
     /// The lowest common ancestors of `a` and `b`: common commits that no other common commit descends from.
-    fn merge_bases(&self, a: ObjectId, b: ObjectId) -> Result<Vec<ObjectId>> {
+    pub(crate) fn merge_bases(&self, a: ObjectId, b: ObjectId) -> Result<Vec<ObjectId>> {
         let (from_a, from_b) = (self.ancestors(Some(a))?, self.ancestors(Some(b))?);
         let common: Vec<ObjectId> = from_a.intersection(&from_b).copied().collect();
         let mut parents = Vec::new();
@@ -660,6 +718,18 @@ impl LocalStore {
         theirs: ObjectId,
         labels: (&str, &str),
     ) -> Result<Joined> {
+        let mut judge = Judge::new(remote, theirs);
+        self.join_judged(remote, &mut judge, (base, local, theirs), labels)
+    }
+
+    /// `join_trees` with the modes and locks `judge` answers.
+    pub(crate) fn join_judged(
+        &self,
+        remote: &dyn Backend,
+        judge: &mut Judge<'_>,
+        (base, local, theirs): (Option<ObjectId>, ObjectId, ObjectId),
+        labels: (&str, &str),
+    ) -> Result<Joined> {
         let flat = |c: Option<ObjectId>| -> Result<Files> {
             let tree = self.tree_of(c)?;
             Ok(self
@@ -675,7 +745,6 @@ impl LocalStore {
             kept: Vec::new(),
             tangled: Vec::new(),
         };
-        let mut judge = Judge::new(remote, theirs);
         let paths: std::collections::BTreeSet<&Vec<u8>> =
             b.keys().chain(o.keys()).chain(t.keys()).collect();
         for path in paths {
@@ -684,7 +753,7 @@ impl LocalStore {
                 o.get(path).copied(),
                 t.get(path).copied(),
             );
-            match self.join_path(remote, &mut judge, path, sides, false, labels)? {
+            match self.join_path(remote, judge, path, sides, false, labels)? {
                 Step::Take(entry) => set_entry(&mut joined.files, path, entry),
                 Step::Kept(entry) => {
                     set_entry(&mut joined.files, path, entry);
@@ -859,6 +928,11 @@ impl<'a> Judge<'a> {
             locks: None,
             keep_locked: true,
         }
+    }
+
+    /// Answers from `modes` (per path, whether it is shared) instead of asking the server about `at`.
+    pub(crate) fn preset(&mut self, modes: HashMap<String, bool>) {
+        self.modes = Some(modes);
     }
 
     /// An exclusive path both sides changed is a conflict even under the person's lock.
@@ -1420,7 +1494,7 @@ fn push_branch(
         Some(p) => Some(p),
         None => store.published_or_base(local)?,
     };
-    let Some(outgoing) = store.outgoing_to(Some(local_tip), published)? else {
+    let Some(mut outgoing) = store.outgoing_to(Some(local_tip), published)? else {
         if on_server.is_none() {
             bail!(
                 "the server has no branch '{branch}' and '{local}' has no commit it lacks, so a push would create nothing; commit first"
@@ -1448,8 +1522,35 @@ fn push_branch(
             branch,
         ));
     }
+    let current = local == crate::branch::name(Some(ws));
+    // A fast-forward `pyn merge` made onto commits the server has is published as the server's own merge, with its rules.
+    let (mut published, mut on_server) = (published, on_server);
+    let mut moved = None;
+    if let Some(at) = on_server
+        && let Some((target, rest)) = store.forwarded_prefix(local, &outgoing, at)?
+    {
+        if let Some(rest) = &rest {
+            check_resolved(ws, store, rest, branch)?;
+            if current {
+                check_edit_bases(backend, ws, store, rest, (Some(target), branch))?;
+            }
+            check_locks(backend, store, rest, (local, branch), Some(target))?;
+        }
+        let response = fast_forward_remote(backend, branch, &target)?;
+        store.repo().refs().update(&tracking_ref(branch), &target)?;
+        store.forget_forwarded(local)?;
+        if current {
+            adopt_pushed(backend, ws, store, &target, &response)?;
+        }
+        print_pushed(backend, (published, target), (local, branch), &response)?;
+        let Some(rest) = rest else {
+            return Ok(());
+        };
+        outgoing = rest;
+        (published, on_server, moved) = (Some(target), Some(target), Some(target));
+    }
     check_resolved(ws, store, &outgoing, branch)?;
-    if local == crate::branch::name(Some(ws)) {
+    if current {
         check_edit_bases(backend, ws, store, &outgoing, (published, branch))?;
     }
     check_locks(backend, store, &outgoing, (local, branch), on_server)?;
@@ -1481,7 +1582,15 @@ fn push_branch(
             })
         }
     }
-    .map_err(|e| explain_push(e, branch))?;
+    .map_err(|e| {
+        if let Some(to) = moved {
+            eprintln!(
+                "'{branch}' was fast-forwarded to {} on the server, but the commits after it were not pushed",
+                short(&to.to_hex())
+            );
+        }
+        explain_push(e, branch)
+    })?;
     let mut head = parse_id(&response.head)?;
     let changed = pushed_paths(&response);
     // A policy commit can make the server add conversion commits on top; `fetch` brings them in.
@@ -1495,13 +1604,87 @@ fn push_branch(
     }
     head = tip;
     store.repo().refs().update(&tracking_ref(branch), &head)?;
-    if local != crate::branch::name(Some(ws)) {
-        return print_pushed(backend, (published, head), (local, branch), &response);
+    if current {
+        adopt_pushed(backend, ws, store, &tip, &response)?;
     }
+    print_pushed(backend, (published, head), (local, branch), &response)
+}
+
+/// Moves the server's `branch` to `target`, a commit it holds that descends from the branch's head.
+fn fast_forward_remote(
+    backend: &dyn Backend,
+    branch: &str,
+    target: &ObjectId,
+) -> Result<api::PushResponse> {
+    let api = backend.pyn_server("push")?;
+    let body = api::MergeRequest {
+        source: target.to_hex(),
+        target: Some(branch.to_string()),
+        fast_forward: Some(api::MergeFastForward::Only),
+        message: None,
+        expect_target: None,
+        resolutions: Vec::new(),
+    };
+    let report: api::MergeReport = api
+        .send(
+            api.request(Method::POST, &api.repo_route("/merge")?)
+                .json(&body),
+        )
+        .map_err(|e| explain_push(e, branch))?
+        .json()?;
+    let mut paths: Vec<api::PushedPath> = report
+        .changes
+        .iter()
+        .filter_map(|c| {
+            Some(api::PushedPath {
+                path: c.path.clone(),
+                revision: c.revision?,
+                mode: c.mode,
+                deleted: false,
+            })
+        })
+        .collect();
+    paths.extend(
+        report
+            .removed
+            .into_iter()
+            .flatten()
+            .map(|path| api::PushedPath {
+                path,
+                revision: 0,
+                mode: api::Mode::Shared,
+                deleted: true,
+            }),
+    );
+    Ok(api::PushResponse {
+        branch: branch.to_string(),
+        head: target.to_hex(),
+        created: false,
+        revisions: Vec::new(),
+        stranded: report.stranded,
+        released_locks: Vec::new(),
+        paths,
+        counts: Some(api::PushCounts {
+            commits: 0,
+            revisions: 0,
+        }),
+    })
+}
+
+/// Records in the workspace the revisions, modes and read-only bits the server now has for the current branch.
+fn adopt_pushed(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    store: &LocalStore,
+    tip: &ObjectId,
+    response: &api::PushResponse,
+) -> Result<()> {
+    let changed = pushed_paths(response);
+    let policy_pushed = changed.iter().any(|p| p.path == crate::policy::POLICY_PATH);
     let (gone, kept): (Vec<_>, Vec<_>) = changed.iter().partition(|p| p.deleted);
     let files = store
         .repo()
-        .flatten(store.tree_of(Some(tip))?.as_ref(), &Pathspec::default())?;
+        .flatten(store.tree_of(Some(*tip))?.as_ref(), &Pathspec::default())?;
     let contents = kept
         .iter()
         .map(|p| {
@@ -1535,7 +1718,7 @@ fn push_branch(
     } else {
         sync::after_shared_push(ws, kept.iter().map(|p| p.path.as_str()))?;
     }
-    print_pushed(backend, (published, head), (local, branch), &response)
+    Ok(())
 }
 
 /// Each path the push changed at its last revision: the server's list, or one made from the full revisions of a server

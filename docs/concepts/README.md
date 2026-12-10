@@ -65,7 +65,8 @@ path leaves the branch's files, trees and snapshots, and its content cannot be r
   new content or by restoring an earlier revision. The branch no longer has the file, so neither needs a lock
   ([new files](enforcement.md#new-files-need-no-lock)). A restore cannot use a deletion revision as its source.
 - `.pyn/pyn.toml` cannot be deleted in a changeset, like it cannot be written in one. Resolving a conflict of a server merge
-  (`pyn merge`) by deleting the file is not supported yet; a conflict in `pyn pull` can be resolved that way
+  (`pyn merge` without local commits) by deleting the file is not supported yet; a conflict in `pyn pull`, or in
+  `pyn merge` with local commits, can be resolved that way
   ([conflicts in a pull](commits.md#conflicts-in-a-pull)).
 - The default branch keeps `.pyn/pyn.toml`: a push, a merge, a fast-forward or a pull request merge that would remove it there is
   refused and nothing is written. Add the file again on the source branch, then merge.
@@ -151,14 +152,25 @@ Sign-in sessions are not logged. The log is kept per repository, and a token's e
 
 Any revision of a file can be fetched read-only, without a lock: `pyn get <path> --rev N`.
 
-Making an older revision the working version again is a **restore**, and it is guarded because it changes the head for
-everyone. `pyn restore <path> <revision>` (or `pyn restore --source <revision> <path>`) needs the live lock on the path, the `restore` permission, and a
+Making an older revision the working version again is a **restore**: `pyn restore <path> <revision>` (or
+`pyn restore --source <revision> <path>`). The revision is written as listings print it (`r2`) or as the bare number (`2`), as
+for `pyn get --rev` and `--base`. Only an exclusive file can be restored; for a shared one, `pyn checkout <commit> -- <path>`
+brings the old content back.
+
+In a workspace with local commits, the default, it follows `git restore --source` and publishes nothing: the working copy
+takes that revision's content, to be staged, committed and pushed like any edit. `--staged` stages it and leaves the file,
+`--staged --worktree` does both. No lock is needed to restore; publishing needs it, as for any change to an exclusive file.
+Local edits of the file are discarded only after a confirmation (or `--yes`), and `-m` is refused (the message belongs to
+`pyn commit`). What is pushed is an ordinary revision: it needs the `checkin` permission, not `restore`, and records no
+`restored_from`.
+
+Outside a workspace, in a workspace without local commits, and through the API and the web app, a restore is made on the
+server at once, and it is guarded because it changes the head for everyone. It needs the live lock on the path, the `restore` permission, and a
 confirmation of the head being replaced. The server enforces all three. The API takes the confirmation as `<path>@r<head>`;
 the CLI shows the head and asks you to type the path (`--yes` skips the question), so nothing restores by accident. A restore
-releases the lock, as a checkin does. The revision is written as listings print it (`r2`) or as the bare number (`2`), as for `pyn get --rev` and `--base`.
-Run in a workspace, a restore also brings the workspace's copy of the path to the new head, as `pyn update <path>` does.
+releases the lock, as a checkin does. Run in a workspace, such a restore also brings the workspace's copy of the path to the new head, as `pyn update <path>` does.
 
-A restore appends a new revision on the same line. If the history is `a, b, c` and `b` is restored, the new head `d` has
+A server restore appends a new revision on the same line. If the history is `a, b, c` and `b` is restored, the new head `d` has
 `b`'s content (the same stored object, not a copy) and records `restored_from = b`. Nothing is removed: `c` stays in
 history, a mistaken restore can itself be undone by restoring `c`, and further edits build on `d`. `pyn log` shows
 restores.

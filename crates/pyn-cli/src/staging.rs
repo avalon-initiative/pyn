@@ -508,6 +508,36 @@ pub fn unstage(ws: &Workspace, cwd: &Path, paths: &[String]) -> Result<()> {
     index.save(ws)
 }
 
+/// Stages `bytes` as the content of `path`, leaving the working tree alone; the committed content unstages it.
+pub fn stage_content(
+    ws: &Workspace,
+    path: &str,
+    bytes: &[u8],
+    file_mode: api::FileMode,
+) -> Result<()> {
+    let mut index = Index::load(ws)?;
+    let known = ws.load_state()?.remove(path);
+    let hash = hash_of(bytes);
+    if known
+        .as_ref()
+        .is_some_and(|k| k.hash == hash && !localfile::mode_differs(k.file_mode, file_mode))
+    {
+        index.entries.remove(path);
+    } else {
+        store(ws, &hash, bytes)?;
+        index.entries.insert(
+            path.to_string(),
+            Entry {
+                hash,
+                file_mode,
+                base_revision: known.map(|k| k.revision),
+                deleted: false,
+            },
+        );
+    }
+    index.save(ws)
+}
+
 /// What a commit takes (`index`) and what stays staged after it (`rest`).
 struct Selection {
     index: Index,

@@ -13,6 +13,7 @@ use crate::branch::{self, BranchArgs, Step};
 use crate::client::Api;
 use crate::local_branches::DETACHED;
 use crate::local_store::LocalStore;
+use crate::local_sync::Rejected;
 use crate::snapshot::short;
 use crate::staging::Index;
 use crate::sync::{self, mode_name};
@@ -472,6 +473,50 @@ fn warn_left_behind(store: &LocalStore, old: &ObjectId) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Brings the working tree and its records to the commit `tip`, keeping local changes the move does not touch; refuses,
+/// changing nothing, when it would overwrite any.
+pub(crate) fn bring_to(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    store: &LocalStore,
+    tip: &ObjectId,
+) -> Result<()> {
+    let snap = entries_at(backend, store, tip)?;
+    let mut state = ws.load_state()?;
+    let mut index = Index::load(ws)?;
+    let (mut steps, conflicts) = branch::plan(ws, &state, &index, &snap)?;
+    if !conflicts.is_empty() {
+        let list: Vec<String> = conflicts
+            .iter()
+            .map(|(path, why)| format!("\t{path} ({why})"))
+            .collect();
+        return Err(Rejected(format!(
+            "error: your local changes to the following files would be overwritten by merge:\n{}\n\
+             commit them, or put them back with `pyn checkout -- <path>`, before you merge; nothing was changed",
+            list.join("\n")
+        ))
+        .into());
+    }
+    // Content the server has no revision of yet still builds on the revision the copy was at.
+    for (path, step) in &mut steps {
+        if let (Step::Adopt(w) | Step::Fetch(w), Some(known)) = (step, state.get(path))
+            && w.revision == 0
+        {
+            w.revision = known.revision;
+        }
+    }
+    let locks: Vec<api::Lock> = backend
+        .pyn_server("merge")
+        .and_then(|api| api.list_locks())
+        .unwrap_or_default();
+    let me = backend.whoami().unwrap_or_default();
+    branch::carry_staged(&mut index, &steps);
+    let applied = apply(backend, ws, &mut state, steps, &locks, &me);
+    ws.save_state(&state)?;
+    applied?;
+    index.save(ws)
 }
 
 fn apply(

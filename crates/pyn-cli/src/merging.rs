@@ -715,6 +715,9 @@ pub fn merge_command(backend: &dyn Backend, ws: Option<&Workspace>, args: MergeA
     if !args.more_sources.is_empty() {
         bail!("a pyn server merges one branch at a time; name one");
     }
+    if ws.settings().local_store_on() {
+        return crate::local_branch_merge::run(backend, api, ws, &args);
+    }
     let source = branch::start_point(backend, api, &spec)?;
     let fast_forward = if args.no_ff {
         api::MergeFastForward::Never

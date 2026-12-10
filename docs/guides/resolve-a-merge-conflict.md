@@ -66,9 +66,9 @@ Goal: finish a `pyn pull` or `pyn merge` that stopped because both sides changed
 
    `pyn commit` refuses while any conflicted path is not staged. What happens next depends on what stopped:
 
-   - A `pyn pull`: the merge commit is local (`pyn pull --continue` does the same). Publish it with `pyn push`.
-   - A `pyn merge <branch>`: the server merges two of its branches, so `pyn commit` sends your resolutions and the server
-     writes the merge commit on the branch. There is nothing to push.
+   The merge commit is local (`pyn merge --continue` and `pyn pull --continue` do the same). Publish it with `pyn push`.
+   In a workspace without local commits the server makes a `pyn merge`, so `pyn commit` sends your resolutions and there
+   is nothing to push.
 
 ## Start over instead
 
