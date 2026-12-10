@@ -352,7 +352,10 @@ pub async fn a_push_reports_the_locks_its_policy_releases(store: Store) {
 
 pub async fn a_policy_commit_changes_the_rules_for_the_commits_after_it(store: Store) {
     let h = harness(store);
-    let (mut files, base) = seeded(&h).await;
+    let (mut files, seed) = seeded(&h).await;
+    set(&mut files, "Tools/run.sh", blob(&h, "old").await);
+    let base = build(&files, Some(seed.id), "tool", 1);
+    push(&h, &who("alice"), "main", &[&base]).await.unwrap();
     let policy = blob(
         &h,
         "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Tools/\"]\n",

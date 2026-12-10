@@ -1,0 +1,356 @@
+//! Adding an exclusive file the branch lacks needs no lock and takes no lock slot; changing one it has, under any
+//! spelling, still does (decision #2172).
+
+use super::push::{Files, build, build_merge, objects, set};
+use super::push_merge::push;
+use super::{Harness, Store, blob, harness_with, path, user, who};
+use crate::{
+    ChangeEntry, Deletion, FastForward, FileMode, MergeRequest, ObjectId, PynError, RevisionId,
+    WritePath,
+};
+
+const LIMIT_ONE: &str =
+    "[meta]\ndefault = \"shared\"\nmax_locks_per_user = 1\n[exclusive]\npaths = [\"Content/\"]\n";
+
+async fn head(h: &Harness, branch: &str) -> Option<ObjectId> {
+    h.svc.head_of(branch).await.unwrap()
+}
+
+async fn checkin(
+    h: &Harness,
+    branch: &str,
+    who_: &str,
+    p: &str,
+    text: &str,
+    base: Option<RevisionId>,
+) -> crate::Result<()> {
+    let c = blob(h, text).await;
+    h.svc
+        .checkin_on(
+            branch,
+            &who(who_),
+            &path(p),
+            c,
+            FileMode::Regular,
+            base,
+            text.into(),
+        )
+        .await
+        .map(drop)
+}
+
+async fn changeset(
+    h: &Harness,
+    entries: &[(&str, &str, Option<u64>)],
+    deletions: &[(&str, u64)],
+) -> crate::Result<()> {
+    let mut changed = Vec::new();
+    for (p, text, base) in entries {
+        changed.push(ChangeEntry {
+            path: path(p),
+            content: blob(h, text).await,
+            file_mode: FileMode::Regular,
+            base: base.map(RevisionId),
+        });
+    }
+    let deletions = deletions
+        .iter()
+        .map(|(p, base)| Deletion {
+            path: path(p),
+            base: Some(RevisionId(*base)),
+        })
+        .collect();
+    h.svc
+        .checkin_changes_on("main", &who("alice"), changed, deletions, "set".into())
+        .await
+        .map(drop)
+}
+
+fn needs_lock(err: &PynError, p: &str) {
+    assert!(
+        matches!(err, PynError::LockRequired(at) if at == &path(p)),
+        "{err}"
+    );
+}
+
+fn held_by_bob(err: &PynError) {
+    assert!(
+        matches!(err, PynError::LockHeld { owner, .. } if owner == &user("bob")),
+        "{err}"
+    );
+}
+
+pub async fn new_exclusive_files_need_no_lock_and_no_lock_slot(store: Store) {
+    let h = harness_with(store, LIMIT_ONE);
+    let mine = path("Content/mine.umap");
+    h.svc.checkout(&mine, &user("alice"), None).await.unwrap();
+    let x = blob(&h, "x").await;
+    let mut files = Files::new();
+    for p in ["Content/a.umap", "Content/b.umap", "Content/c.umap"] {
+        set(&mut files, p, x);
+    }
+    let first = build(&files, None, "three", 1);
+    push(&h, "alice", &[&first]).await.unwrap();
+    checkin(&h, "main", "alice", "Content/d.umap", "d", None)
+        .await
+        .unwrap();
+    changeset(
+        &h,
+        &[("Content/e.umap", "e", None), ("Content/f.umap", "f", None)],
+        &[],
+    )
+    .await
+    .unwrap();
+
+    let held = h.svc.locks().await.unwrap();
+    assert_eq!(held.len(), 1, "the unrelated lock is kept: {held:?}");
+    assert_eq!(held[0].path, mine);
+
+    // A lock the writer took on a new path is still used up by the write.
+    checkin(&h, "main", "alice", mine.as_str(), "mine", None)
+        .await
+        .unwrap();
+    assert!(h.svc.locks().await.unwrap().is_empty());
+}
+
+pub async fn someone_elses_lock_stops_a_new_file_in_any_spelling(store: Store) {
+    let h = harness_with(store, LIMIT_ONE);
+    checkin(&h, "main", "alice", "Source/a.cpp", "a", None)
+        .await
+        .unwrap();
+    let tip = head(&h, "main").await;
+    let (a, x) = (blob(&h, "a").await, blob(&h, "x").await);
+    for locked in ["Content/new.umap", "Content/NEW.umap"] {
+        let bob = path(locked);
+        h.svc.checkout(&bob, &user("bob"), None).await.unwrap();
+        let err = checkin(&h, "main", "alice", "Content/new.umap", "n", None).await;
+        held_by_bob(&err.unwrap_err());
+        let err = changeset(&h, &[("Content/new.umap", "n", None)], &[]).await;
+        held_by_bob(&err.unwrap_err());
+        let mut files = Files::new();
+        set(&mut files, "Source/a.cpp", a);
+        set(&mut files, "Content/new.umap", x);
+        let add = build(&files, tip, "add", 2);
+        held_by_bob(&push(&h, "alice", &[&add]).await.unwrap_err());
+        let err = h
+            .svc
+            .push_commits(&who("alice"), "side", objects(&[&add]))
+            .await
+            .unwrap_err();
+        held_by_bob(&err);
+        assert_eq!(head(&h, "main").await, tip);
+        h.svc.release(&bob, &user("bob")).await.unwrap();
+    }
+}
+
+pub async fn a_lock_taken_while_a_new_file_is_written_stops_it(store: Store) {
+    let h = harness_with(store, LIMIT_ONE);
+    let p = path("Content/new.umap");
+    let (svc, locked) = (h.svc.clone(), p.clone());
+    h.svc.before_next_write(WritePath::Checkin, async move {
+        svc.checkout(&locked, &user("bob"), None).await.unwrap();
+    });
+    let err = checkin(&h, "main", "alice", p.as_str(), "n", None).await;
+    held_by_bob(&err.unwrap_err());
+    assert!(h.svc.head(&p).await.unwrap().is_none());
+}
+
+/// The file added meanwhile is no longer new to the writer that raced it.
+pub async fn a_file_added_while_another_adds_it_is_not_overwritten(store: Store) {
+    let h = harness_with(store, LIMIT_ONE);
+    let svc = h.svc.clone();
+    let theirs = blob(&h, "theirs").await;
+    let p = path("Content/new.umap");
+    let at = p.clone();
+    h.svc.before_next_write(WritePath::Checkin, async move {
+        svc.checkin(&who("bob"), &at, theirs, None, "theirs".into())
+            .await
+            .unwrap();
+    });
+    let err = checkin(&h, "main", "alice", p.as_str(), "mine", None)
+        .await
+        .unwrap_err();
+    needs_lock(&err, p.as_str());
+    assert_eq!(h.svc.head(&p).await.unwrap().unwrap().content, theirs);
+}
+
+pub async fn an_existing_exclusive_file_is_not_changed_through_the_new_file_rule(store: Store) {
+    let h = harness_with(store, LIMIT_ONE);
+    let (old, new) = (blob(&h, "old").await, blob(&h, "new").await);
+    let mut files = Files::new();
+    set(&mut files, "Content/a.umap", old);
+    let base = build(&files, None, "base", 1);
+    push(&h, "alice", &[&base]).await.unwrap();
+    let at = Some(base.id);
+
+    // Modified, with a new file beside it that needs no lock: nothing lands.
+    let mut edit = files.clone();
+    set(&mut edit, "Content/a.umap", new);
+    set(&mut edit, "Content/b.umap", new);
+    let edit = build(&edit, at, "edit", 2);
+    needs_lock(
+        &push(&h, "alice", &[&edit]).await.unwrap_err(),
+        "Content/a.umap",
+    );
+
+    let none = Files::new();
+    let gone = build(&none, at, "delete", 3);
+    needs_lock(
+        &push(&h, "alice", &[&gone]).await.unwrap_err(),
+        "Content/a.umap",
+    );
+    let mut back = Files::new();
+    set(&mut back, "Content/a.umap", new);
+    let back = build(&back, Some(gone.id), "add again", 4);
+    needs_lock(
+        &push(&h, "alice", &[&gone, &back]).await.unwrap_err(),
+        "Content/a.umap",
+    );
+
+    // Renamed, to another name and to another case.
+    for (n, to) in ["Content/z.umap", "Content/A.umap"].into_iter().enumerate() {
+        let mut moved = Files::new();
+        set(&mut moved, to, old);
+        let moved = build(&moved, at, "move", 5 + n as i64);
+        let err = push(&h, "alice", &[&moved]).await.unwrap_err();
+        assert!(matches!(err, PynError::LockRequired(_)), "{to}: {err}");
+    }
+
+    // Another case or normalization of the name beside the file is not a new file.
+    let mut twin = files.clone();
+    set(&mut twin, "Content/A.umap", new);
+    let twin = build(&twin, at, "twin", 8);
+    needs_lock(
+        &push(&h, "alice", &[&twin]).await.unwrap_err(),
+        "Content/A.umap",
+    );
+    let err = checkin(&h, "main", "alice", "Content/A.umap", "twin", None).await;
+    needs_lock(&err.unwrap_err(), "Content/A.umap");
+    let err = changeset(&h, &[("Content/A.umap", "twin", None)], &[]).await;
+    needs_lock(&err.unwrap_err(), "Content/A.umap");
+    let err = changeset(
+        &h,
+        &[("Content/A.umap", "twin", None)],
+        &[("Content/a.umap", 1)],
+    )
+    .await;
+    assert!(matches!(err, Err(PynError::LockRequired(_))), "{err:?}");
+
+    let err = checkin(&h, "main", "alice", "Content/a.umap", "new", None).await;
+    needs_lock(&err.unwrap_err(), "Content/a.umap");
+    let err = changeset(&h, &[], &[("Content/a.umap", 1)]).await;
+    needs_lock(&err.unwrap_err(), "Content/a.umap");
+
+    // A new branch starts with the files of the commit it starts from.
+    let err = h
+        .svc
+        .push_commits(&who("alice"), "side", objects(&[&edit]))
+        .await
+        .unwrap_err();
+    needs_lock(&err, "Content/a.umap");
+
+    assert_eq!(head(&h, "main").await, at);
+    assert_eq!(
+        h.svc.history(&path("Content/a.umap")).await.unwrap().len(),
+        1
+    );
+    assert!(h.svc.head(&path("Content/b.umap")).await.unwrap().is_none());
+}
+
+pub async fn a_file_added_earlier_in_the_push_stays_new(store: Store) {
+    let h = harness_with(store, LIMIT_ONE);
+    let (one, two) = (blob(&h, "one").await, blob(&h, "two").await);
+    let mut files = Files::new();
+    set(&mut files, "Content/a.umap", one);
+    let add = build(&files, None, "add", 1);
+    set(&mut files, "Content/a.umap", two);
+    let edit = build(&files, Some(add.id), "edit", 2);
+    let gone = build(&Files::new(), Some(edit.id), "delete", 3);
+    let back = build(&files, Some(gone.id), "back", 4);
+    push(&h, "alice", &[&add, &edit, &gone, &back])
+        .await
+        .unwrap();
+    let hist = h.svc.history(&path("Content/a.umap")).await.unwrap();
+    assert_eq!(hist.len(), 4);
+
+    // Once pushed it is a file of the branch.
+    set(&mut files, "Content/a.umap", one);
+    let next = build(&files, Some(back.id), "next", 5);
+    needs_lock(
+        &push(&h, "alice", &[&next]).await.unwrap_err(),
+        "Content/a.umap",
+    );
+}
+
+pub async fn a_deleted_file_and_one_only_on_another_branch_are_new(store: Store) {
+    let h = harness_with(store, LIMIT_ONE);
+    checkin(&h, "main", "alice", "Source/a.cpp", "a", None)
+        .await
+        .unwrap();
+    h.svc
+        .create_branch(&who("alice"), "side", Some("main"))
+        .await
+        .unwrap();
+    checkin(&h, "side", "alice", "Content/a.umap", "side", None)
+        .await
+        .unwrap();
+    checkin(&h, "main", "bob", "Content/a.umap", "main", None)
+        .await
+        .unwrap();
+    let main = h.svc.revision_on("main", &path("Content/a.umap")).await;
+    let main = main.unwrap().unwrap().id;
+
+    h.svc
+        .checkout(&path("Content/a.umap"), &user("alice"), Some(main))
+        .await
+        .unwrap();
+    changeset(&h, &[], &[("Content/a.umap", main.0)])
+        .await
+        .unwrap();
+    checkin(&h, "main", "carol", "Content/a.umap", "again", None)
+        .await
+        .unwrap();
+}
+
+/// Adding one path on two branches is not stopped by locks; merging the second one conflicts, and settling it changes
+/// an existing file.
+pub async fn the_same_file_added_on_two_branches_conflicts_when_merged(store: Store) {
+    let h = harness_with(store, LIMIT_ONE);
+    checkin(&h, "main", "alice", "Source/a.cpp", "a", None)
+        .await
+        .unwrap();
+    for (branch, who_) in [("one", "alice"), ("two", "bob")] {
+        h.svc
+            .create_branch(&who("alice"), branch, Some("main"))
+            .await
+            .unwrap();
+        checkin(&h, branch, who_, "Content/a.umap", branch, None)
+            .await
+            .unwrap();
+    }
+    let merge = |source: &str| MergeRequest {
+        source: source.into(),
+        target: Some("main".into()),
+        fast_forward: FastForward::Allow,
+        message: None,
+        expect_target: None,
+        resolutions: Vec::new(),
+    };
+    h.svc.merge(&who("alice"), merge("one")).await.unwrap();
+    let before = head(&h, "main").await;
+    let err = h.svc.merge(&who("bob"), merge("two")).await.unwrap_err();
+    assert!(matches!(err, PynError::MergeConflict(_)), "{err}");
+    assert_eq!(head(&h, "main").await, before);
+
+    // A pushed merge that takes the other branch's version needs the lock.
+    let one = before.unwrap();
+    let two = head(&h, "two").await.unwrap();
+    let mut files = Files::new();
+    set(&mut files, "Source/a.cpp", blob(&h, "a").await);
+    set(&mut files, "Content/a.umap", blob(&h, "two").await);
+    let settle = build_merge(&files, vec![one, two], "settle", 9);
+    needs_lock(
+        &push(&h, "bob", &[&settle]).await.unwrap_err(),
+        "Content/a.umap",
+    );
+}

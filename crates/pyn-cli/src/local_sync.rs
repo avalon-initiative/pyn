@@ -1340,7 +1340,13 @@ fn push_branch(
     if local == crate::branch::name(Some(ws)) {
         check_edit_bases(backend, ws, store, &outgoing, (published, branch))?;
     }
-    check_locks(backend, store, &outgoing, (local, branch))?;
+    check_locks(
+        backend,
+        store,
+        &outgoing,
+        (local, branch),
+        on_server.or(outgoing.base),
+    )?;
     let (blobs, commits, trees) = store.plan(&outgoing)?;
     let packed = backend
         .pyn_server("push")
@@ -1619,12 +1625,13 @@ fn check_resolved(
 }
 
 /// Refuses before sending when an exclusive path in the unpublished commits lacks the pusher's live lock; the server
-/// makes the same check. A push that changes the policy is left to the server.
+/// makes the same check, against the files of commit `at`. A push that changes the policy is left to the server.
 fn check_locks(
     backend: &dyn Backend,
     store: &LocalStore,
     outgoing: &Outgoing,
     (local, branch): (&str, &str),
+    at: Option<ObjectId>,
 ) -> Result<()> {
     let paths = store.outgoing_paths(outgoing)?;
     if paths.is_empty() || paths.contains(crate::policy::POLICY_PATH) {
@@ -1632,9 +1639,18 @@ fn check_locks(
     }
     let locks = Locks::fetch(backend)?;
     let declared = store.declared_policy_at_tip(local)?;
+    let files = store
+        .repo()
+        .flatten(store.tree_of(at)?.as_ref(), &Pathspec::default())?;
+    let present: HashSet<String> = files
+        .keys()
+        .map(|p| pyn_object::fold_key(&String::from_utf8_lossy(p)))
+        .collect();
+    let declared_mode = |p: &str| declared.as_ref().map(|d| d.mode_for(p));
+    let is_new = |p: &str| !present.contains(&pyn_object::fold_key(p));
     let gaps: Vec<Gap> = paths
         .iter()
-        .filter_map(|p| locks.gap(p, declared.as_ref().map(|d| d.mode_for(p))))
+        .filter_map(|p| locks.gap(p, declared_mode(p), is_new(p)))
         .collect();
     if gaps.is_empty() {
         return Ok(());
@@ -1649,15 +1665,41 @@ fn check_locks(
         .iter()
         .map(|g| format!("\n  {}", g.describe()))
         .collect();
-    let hint = if others {
-        "Wait for the holder to release the path, or ask them; for any path without your lock run `pyn lock <path>`, then push again."
-    } else {
-        "Run `pyn lock <path>` for each path named above, then push again."
+    // The existing exclusive files these commits change need their locks held all at once.
+    let needed = paths
+        .iter()
+        .filter(|p| !is_new(p))
+        .filter(|p| {
+            let mode = locks.files.get(*p).map(|e| e.mode).or(declared_mode(p));
+            mode == Some(api::Mode::Exclusive)
+        })
+        .count();
+    let hint = match lock_limit(backend) {
+        Some(limit) if needed > limit as usize => over_limit(needed, limit, outgoing.commits.len(), local),
+        _ if others => "Wait for the holder to release the path, or ask them; for any path without your lock run `pyn lock <path>`, then push again.".into(),
+        _ => "Run `pyn lock <path>` for each path named above, then push again.".into(),
     };
     Err(LockRejected(format!(
         " ! [rejected]        {branch} -> {branch} ({why})\nerror: failed to push some refs: an exclusive path in your commits needs your lock{lines}\nhint: {hint}\nnothing was pushed; the server is unchanged"
     ))
     .into())
+}
+
+/// How many locks one user may hold here; `None` when the server cannot say.
+fn lock_limit(backend: &dyn Backend) -> Option<u32> {
+    let api = backend.pyn_server("push").ok()?;
+    let route = api.repo_route("").ok()?;
+    let repo: api::RepoInfo = api.send(api.get(&route)).ok()?.json().ok()?;
+    Some(repo.max_locks_per_user)
+}
+
+fn over_limit(needed: usize, limit: u32, commits: usize, local: &str) -> String {
+    format!(
+        "These commits change {needed} existing exclusive files and your lock limit here is {limit}, so you cannot \
+         lock them all at once.\n\
+         hint: On '{local}', take the commits back with `pyn reset HEAD~{commits}` (your changes stay in the files), then \
+         lock, commit and push at most {limit} of those files at a time, or ask for a higher limit."
+    )
 }
 
 fn print_pushed(

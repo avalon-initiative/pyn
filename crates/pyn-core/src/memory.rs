@@ -575,6 +575,19 @@ impl State {
             .collect()
     }
 
+    /// The fold keys of the files `pointers` leaves live.
+    fn fold_keys_of(
+        &self,
+        repo: &RepoId,
+        pointers: &BTreeMap<RepoPath, RevisionId>,
+    ) -> HashSet<String> {
+        pointers
+            .iter()
+            .filter(|(path, id)| self.revision(repo, path, **id).is_some_and(|r| !r.deleted))
+            .map(|(path, _)| fold_key(path.as_str()))
+            .collect()
+    }
+
     /// `collision::check` for a commit over `parent`, merging `other`.
     fn check_spellings<'a>(
         &self,
@@ -689,9 +702,14 @@ impl State {
                 (key, size, prior)
             })
             .collect();
+        let taken = if items.iter().any(|i| i.lock_holder.is_some()) {
+            self.fold_keys_of(repo, at_branch)
+        } else {
+            HashSet::new()
+        };
         let mut out = Vec::with_capacity(items.len());
         for item in items {
-            match self.commit(repo, item, now, cap, commit, at_branch) {
+            match self.commit(repo, item, now, cap, commit, (at_branch, &taken)) {
                 Ok(rev) => out.push(rev),
                 Err(e) => {
                     for (key, size, (lock, len, stored)) in undo {
@@ -792,9 +810,22 @@ impl State {
                 last_use.insert(item.path.clone(), i);
             }
         }
+        let base = if created {
+            commits
+                .first()
+                .and_then(|c| c.record.parents.first().copied())
+        } else {
+            head
+        };
+        let taken = base.map_or_else(HashSet::new, |b| {
+            self.fold_keys_of(repo, &self.pointers_at(repo, &b))
+        });
+        let mut held = BTreeSet::new();
         for path in last_use.keys() {
             match self.locks.get(&(repo.clone(), path.clone())) {
-                Some(l) if live(l, now) && &l.owner == pusher => {}
+                Some(l) if live(l, now) && &l.owner == pusher => {
+                    held.insert(path.clone());
+                }
                 Some(l) if live(l, now) => {
                     return Err(PynError::LockHeld {
                         path: path.clone(),
@@ -802,7 +833,10 @@ impl State {
                         expires_at: l.expires_at,
                     });
                 }
-                _ => return Err(PynError::LockRequired(path.clone())),
+                _ if taken.contains(&fold_key(path.as_str())) => {
+                    return Err(PynError::LockRequired(path.clone()));
+                }
+                _ => {}
             }
         }
 
@@ -845,7 +879,7 @@ impl State {
             let revs = self.apply_items(repo, items, now, cap, &c.record.id, &pointers)?;
             for r in &revs {
                 pointers.insert(r.path.clone(), r.id);
-                if last_use.get(&r.path) == Some(&i) {
+                if held.contains(&r.path) && last_use.get(&r.path) == Some(&i) {
                     self.locks.remove(&(repo.clone(), r.path.clone()));
                 }
             }
@@ -875,7 +909,7 @@ impl State {
         now: DateTime<Utc>,
         cap: Option<&StorageCap>,
         commit: &ObjectId,
-        at_branch: &BTreeMap<RepoPath, RevisionId>,
+        (at_branch, taken): (&BTreeMap<RepoPath, RevisionId>, &HashSet<String>),
     ) -> Result<Revision> {
         let ChangesetItem {
             revision,
@@ -886,9 +920,10 @@ impl State {
         let st = self;
         let key = (repo.clone(), revision.path.clone());
 
+        let mut consumed = false;
         if let Some(user) = lock_holder {
             match st.locks.get(&key) {
-                Some(l) if live(l, now) && &l.owner == user => {}
+                Some(l) if live(l, now) && &l.owner == user => consumed = true,
                 Some(l) if live(l, now) => {
                     return Err(PynError::LockHeld {
                         path: revision.path,
@@ -896,7 +931,11 @@ impl State {
                         expires_at: l.expires_at,
                     });
                 }
-                _ => return Err(PynError::LockRequired(revision.path)),
+                // A file the branch lacks in every spelling is new and needs no lock.
+                _ if taken.contains(&fold_key(revision.path.as_str())) => {
+                    return Err(PynError::LockRequired(revision.path));
+                }
+                _ => {}
             }
         }
 
@@ -957,7 +996,7 @@ impl State {
             .entry(key.clone())
             .or_default()
             .push(created.clone());
-        if lock_holder.is_some() {
+        if consumed {
             st.locks.remove(&key);
         }
         Ok(created)

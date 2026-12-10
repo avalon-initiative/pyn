@@ -367,8 +367,8 @@ fn list(text: &mut String, history: &[String], branches: &[String]) {
     }
 }
 
-/// The `exclusive` paths merge `commit` needs a lock for: any it does not take as the merged side added it, and any
-/// that side changed and the merge dropped.
+/// The `exclusive` paths merge `commit` needs a lock for: files of its first parent that it changes, or that the
+/// merged side changed and it dropped.
 fn merge_needs_lock(
     git: &GitHome,
     commit: &Commit,
@@ -385,12 +385,12 @@ fn merge_needs_lock(
         .repo
         .diff_trees(Some(&first_tree), Some(&commit.tree), &all)?;
     let changed: HashSet<Vec<u8>> = merged.iter().map(|c| c.path.clone()).collect();
-    merged.retain(|c| exclusive(&c.path));
+    merged.retain(|c| c.old.is_some() && exclusive(&c.path));
     let theirs: HashMap<Vec<u8>, Entry> = git
         .repo
         .diff_trees(Some(&first_tree), Some(&second_tree), &all)?
         .into_iter()
-        .filter(|c| exclusive(&c.path))
+        .filter(|c| c.old.is_some() && exclusive(&c.path))
         .map(|c| (c.path, c.new.map(|e| (e.mode, e.id))))
         .collect();
     let mut base = None;
@@ -403,14 +403,7 @@ fn merge_needs_lock(
             None => Ok(None),
         }
     };
-    let mut out = Vec::new();
-    for change in merged {
-        let new = change.new.as_ref().map(|e| (e.mode, e.id));
-        let taken = theirs.get(&change.path) == Some(&new);
-        if !(taken && change.old.is_none() && in_base(&change.path)?.is_none()) {
-            out.push(change.path);
-        }
-    }
+    let mut out: Vec<Vec<u8>> = merged.into_iter().map(|c| c.path).collect();
     for (path, entry) in &theirs {
         if !changed.contains(path) && *entry != in_base(path)? {
             out.push(path.clone());
@@ -420,7 +413,7 @@ fn merge_needs_lock(
     Ok(out)
 }
 
-/// The commits that change a path the history's own policy makes exclusive, which the server takes only under a lock.
+/// The commits that change a file the history's own policy makes exclusive, which the server takes only under a lock.
 /// A default branch commit is judged by its first parent's policy, any other by the newest in its ancestry.
 fn locked_changes(
     git: &GitHome,
@@ -479,8 +472,11 @@ fn locked_changes(
             let changes =
                 git.repo
                     .diff_trees(before.as_ref(), Some(&commit.tree), &Pathspec::default())?;
-            let paths = changes.into_iter().map(|c| c.path);
-            ("changes", paths.filter(|p| exclusive(p)).collect())
+            let paths = changes.into_iter().filter(|c| c.old.is_some());
+            (
+                "changes",
+                paths.map(|c| c.path).filter(|p| exclusive(p)).collect(),
+            )
         };
         if let Some(path) = locked.first() {
             let more = match locked.len() - 1 {

@@ -161,6 +161,7 @@ fn an_exclusive_path_needs_a_live_lock_when_pushed() {
 
 #[test]
 fn a_new_exclusive_path_in_a_local_commit_shows_exclusive_and_locks_with_no_base() {
+    // A lock is optional for the new file; one that is taken is used up by the push.
     let (env, ws) = seeded();
     std::fs::create_dir_all(ws.join("Content")).unwrap();
     std::fs::write(ws.join("Content/fresh.uasset"), "x").unwrap();
@@ -169,12 +170,12 @@ fn a_new_exclusive_path_in_a_local_commit_shows_exclusive_and_locks_with_no_base
     let status = env.ok(&ws, "alice", &["status"]);
     let row = status.lines().find(|l| l.contains("fresh.uasset")).unwrap();
     assert!(row.starts_with("exclusive"), "{status}");
+    assert!(!status.contains("needs lock"), "{status}");
 
-    let err = env.fails(&ws, "alice", &["push"]);
-    assert!(err.contains("lock required"), "{err}");
     let out = env.ok(&ws, "alice", &["lock", "Content/fresh.uasset"]);
     assert!(out.contains("locked Content/fresh.uasset"), "{out}");
     env.ok(&ws, "alice", &["push"]);
+    assert!(env.ok(&ws, "alice", &["locks"]).contains("no locks"));
     assert_eq!(
         std::fs::read_to_string(clone_with(&env, "other", &[]).join("Content/fresh.uasset"))
             .unwrap(),

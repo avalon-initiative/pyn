@@ -105,17 +105,16 @@ pyn status
 ```
 
 `pyn status` shows each file's mode: `README.md` and `scripts/player.gd` are `shared`, the image, the sound and the level are
-`exclusive`. Exclusive files can be created and edited without a lock, but publishing them needs one, so take the three
-locks, then commit and push:
+`exclusive`. Exclusive files can be edited without a lock, but publishing a change to one needs it. Adding a new file needs
+no lock, so commit and push:
 
 <!-- smoke: ana -->
 ```bash
-pyn lock art/hero.png audio/theme.ogg levels/arena.tscn
 pyn commit -m "Sample project"
 pyn push
 ```
 
-Publishing releases the locks: the files are now on the server, read-only in the workspace until someone locks them again.
+The files are now on the server, and the exclusive ones are read-only in the workspace until someone locks them.
 
 Ana starts on a new version of the hero image:
 

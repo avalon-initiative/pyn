@@ -891,6 +891,8 @@ pub async fn every_write_path_is_judged_under_the_policy_it_writes_with(store: S
     let h = fresh(&store, "policy-retry");
     owner_put(&h, "main", &path("Source/base.txt"), "base").await;
     let asset = path("Assets/a.bin");
+    owner_put(&h, "main", &asset, "old").await;
+    let at = pointer(&h, "main", &asset).await;
     let svc = h.svc.clone();
     h.svc.before_next_write(WritePath::Checkin, async move {
         let p = path(POLICY_PATH);
@@ -910,13 +912,13 @@ pub async fn every_write_path_is_judged_under_the_policy_it_writes_with(store: S
     let c = blob(&h, "a").await;
     let err = h
         .svc
-        .checkin(&writer("mallory"), &asset, c, None, "a".into())
+        .checkin(&writer("mallory"), &asset, c, at, "a".into())
         .await
         .unwrap_err();
     assert!(matches!(err, PynError::PolicyChanged), "{err}");
     let err = h
         .svc
-        .checkin(&writer("mallory"), &asset, c, None, "a".into())
+        .checkin(&writer("mallory"), &asset, c, at, "a".into())
         .await
         .unwrap_err();
     assert!(matches!(err, PynError::LockRequired(_)), "{err}");
@@ -999,10 +1001,12 @@ pub async fn a_policy_commit_refuses_writes_to_other_branches_in_flight(store: S
 pub async fn a_write_on_a_stale_process_is_judged_under_the_stored_policy(store: Store) {
     let h = fresh(&store, "policy-replica");
     owner_put(&h, "main", &path("Source/base.txt"), "base").await;
+    let asset = path("Assets/a.bin");
+    owner_put(&h, "main", &asset, "old").await;
     let stale = replica(&h);
     stale.svc.load_policy().await.unwrap();
     policy_commit(&h, ASSETS_EXCLUSIVE).await;
-    let asset = path("Assets/a.bin");
+    let at = pointer(&h, "main", &asset).await;
     assert_eq!(
         stale.svc.mode_for(&asset),
         Mode::Shared,
@@ -1012,7 +1016,7 @@ pub async fn a_write_on_a_stale_process_is_judged_under_the_stored_policy(store:
     let c = blob(&stale, "a").await;
     let err = stale
         .svc
-        .checkin(&writer("mallory"), &asset, c, None, "a".into())
+        .checkin(&writer("mallory"), &asset, c, at, "a".into())
         .await
         .unwrap_err();
     assert!(matches!(err, PynError::LockRequired(_)), "{err}");
@@ -1028,10 +1032,7 @@ pub async fn a_write_on_a_stale_process_is_judged_under_the_stored_policy(store:
         .unwrap_err();
     assert!(matches!(err, PynError::LockRequired(_)), "{err}");
 
-    h.svc
-        .checkout(&asset, &user("mallory"), None)
-        .await
-        .unwrap();
+    h.svc.checkout(&asset, &user("mallory"), at).await.unwrap();
     let revs = stale
         .svc
         .push_commits(&writer("mallory"), "main", objects(&[&next]))
@@ -1123,6 +1124,7 @@ pub async fn renames_into_and_out_of_exclusive_paths_respect_locks(store: Store)
 pub async fn a_policy_change_in_the_same_push_applies_to_the_rest_of_it(store: Store) {
     let h = fresh(&store, "push-policy");
     owner_put(&h, "main", &path("Source/base.txt"), "base").await;
+    owner_put(&h, "main", &path("Assets/a.bin"), "old").await;
     let tip = head(&h, "main").await;
     let mut files = files_at(&h, &tip).await;
     set(&mut files, POLICY_PATH, blob(&h, ASSETS_EXCLUSIVE).await);

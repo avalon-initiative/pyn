@@ -35,7 +35,8 @@ between, refuses the write with `409 policy_changed`, to be sent again. Provisio
 list beyond administrators.
 
 **Locks.** No write moves an [exclusive](shared-and-exclusive.md) path while another account holds a live lock on it. A
-check-in, changeset, restore or pushed commit already needs the writer's own lock for each exclusive path it changes; a
+check-in, changeset, restore, merge resolution or pushed commit needs the writer's own lock for each exclusive file it
+changes or deletes, though not for one it adds ([new files](#new-files-need-no-lock)); a
 merge, a fast-forward, a pushed merge commit and a push that moves a branch onto existing commits are refused with
 `409 lock_held` too, although they need no lock of their own when nobody else holds one. A pull request merge refuses the
 same way, as `409 pull_locks_held` listing every holder, and as `409 lock_held` when a lock is taken while the merge is
@@ -43,6 +44,23 @@ written. No permission writes over a lock: an account with the `force_unlock` pe
 (`pyn unlock --force`, which releases it and records it in the audit log), then writes. A rename
 counts on both sides: renaming a file into an exclusive folder needs the lock on the new path, and renaming one out of it
 needs the lock on the old path.
+
+#### New files need no lock
+
+Adding an exclusive file takes no lock and does not count towards the [lock limit](pyn-toml.md#lock-limit): nobody can be
+waiting to edit a file that does not exist yet. A file is new when the branch being written has no file at its path, as
+the branch stands before the write:
+
+- A spelling that differs only in letter case or Unicode form is the same path. Beside `Content/a.umap`,
+  `Content/A.umap` is not a new file and needs a lock.
+- A file the branch has deleted is new again. So is one that only another branch has. A branch the push creates starts
+  with the files of the commit it starts from.
+- Deleting a file and adding it again in one push, or renaming it, changes a file the branch has: the lock is needed.
+  A file first added earlier in the same push is still new in its later commits.
+- Someone else's live lock on the path, in any spelling, still refuses the write.
+
+Two people can add the same path on two branches. The lock does not prevent it: the second merge finds the file added on
+both sides and stops with a [conflict](merging.md).
 
 **Spellings.** A write may not add a path that is another spelling of one the branch has: different only in the case of
 the extension or in Unicode form (`409 path_collision`). A lock covers every case and Unicode spelling of its path. See

@@ -73,6 +73,9 @@ proposal, where unlisted paths were shared.
 `meta.max_locks_per_user` caps how many live locks one user may hold in this repository. Locking past it is refused
 with `lock_limit_reached` (HTTP 409), and the message names the limit; renewing a lock already held is never refused.
 Unlocking, a forced unlock and expiry each free a slot.
+Adding a new file needs no lock, so it takes no slot ([new files](enforcement.md#new-files-need-no-lock)). A push that
+changes or deletes more existing exclusive files than the limit cannot hold all their locks at once: publish them in
+several pushes of at most that many files each.
 
 Where the limit comes from, first match wins:
 
