@@ -1,6 +1,7 @@
 //! The git home's Git LFS locking against a local Locks API server: `lockable` files read-only until locked, `lock`,
 //! `unlock` and `locks`, and the pre-push check. Real git only builds the remote repository.
 
+use crate::common;
 use crate::gitsrv;
 use crate::lockssrv;
 
@@ -76,6 +77,10 @@ impl Repo {
     }
 
     fn pyn_in(&self, cwd: &Path, args: &[&str]) -> Out {
+        self.pyn_with(cwd, &[], args)
+    }
+
+    fn pyn_with(&self, cwd: &Path, vars: &[(&str, &str)], args: &[&str]) -> Out {
         let out = Command::new(env!("CARGO_BIN_EXE_pyn"))
             .current_dir(cwd)
             .args(args)
@@ -90,6 +95,7 @@ impl Repo {
             .env("GIT_COMMITTER_DATE", "1700000000 +0000")
             .env("GIT_COMMITTER_NAME", "t")
             .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .envs(vars.iter().copied())
             .output()
             .unwrap();
         Out {
@@ -263,6 +269,91 @@ fn base_is_a_pyn_server_option() {
     assert_ne!(o.code, 0);
     assert!(o.err.contains("--base"), "{}", o.err);
     assert_eq!(r.srv.count("POST"), 0);
+}
+
+const LOCK_COMMANDS: [&[&str]; 3] = [
+    &["lock", "Content/m.umap"],
+    &["locks"],
+    &["unlock", "Content/m.umap"],
+];
+
+#[test]
+fn a_named_repository_is_what_the_lock_commands_act_on() {
+    let env = common::start();
+    let r = Repo::seeded();
+    r.srv.lock_for("bob", "Content/m.umap");
+    let flags = [
+        "--server",
+        &env.url,
+        "--repo",
+        "alice/game",
+        "--user",
+        "alice",
+    ];
+    let vars = [
+        ("PYN_SERVER", env.url.as_str()),
+        ("PYN_REPO", "alice/game"),
+        ("PYN_USER", "alice"),
+    ];
+    let ran = |args: &[&str], by_env: bool| {
+        let o = if by_env {
+            r.pyn_with(&r.dir, &vars, args)
+        } else {
+            r.pyn(&[&flags[..], args].concat())
+        };
+        assert_eq!(o.code, 0, "{args:?}: {}", o.err);
+        o.out
+    };
+    let outside = env.dir("outside");
+    let held = || env.ok(&outside, "alice", &["locks"]);
+    for by_env in [false, true] {
+        ran(LOCK_COMMANDS[0], by_env);
+        assert!(held().contains("Content/m.umap"));
+        let listed = ran(LOCK_COMMANDS[1], by_env);
+        assert!(
+            listed.contains("alice") && !listed.contains("bob"),
+            "{listed}"
+        );
+        assert!(ran(&["locks", "--json"], by_env).contains("Content/m.umap"));
+        ran(LOCK_COMMANDS[2], by_env);
+        assert!(!held().contains("Content/m.umap"));
+    }
+    assert_eq!(r.srv.count("POST") + r.srv.count("GET"), 0);
+}
+
+#[test]
+fn a_named_repository_that_cannot_be_reached_takes_no_lock_elsewhere() {
+    let r = Repo::seeded();
+    let flags = ["--server", "http://127.0.0.1:9", "--repo", "alice/sample"];
+    for args in LOCK_COMMANDS {
+        let o = r.pyn(&[&flags[..], args].concat());
+        assert_eq!(o.code, 128, "{args:?}: {}", o.err);
+    }
+    assert_eq!(r.srv.count("POST") + r.srv.count("GET"), 0);
+}
+
+#[test]
+fn a_server_named_without_a_repository_is_refused_by_the_lock_commands() {
+    let r = Repo::seeded();
+    for args in LOCK_COMMANDS {
+        let server = "http://127.0.0.1:9";
+        let flag = r.pyn(&[&["--server", server][..], args].concat());
+        let var = r.pyn_with(&r.dir, &[("PYN_SERVER", server)], args);
+        for o in [flag, var] {
+            assert_eq!(o.code, 128, "{args:?}: {}", o.err);
+            assert!(o.err.contains("--repo"), "{}", o.err);
+        }
+    }
+    assert_eq!(r.srv.count("POST") + r.srv.count("GET"), 0);
+}
+
+#[test]
+fn empty_variables_name_nothing() {
+    let r = Repo::seeded();
+    let vars = [("PYN_SERVER", ""), ("PYN_REPO", "")];
+    let o = r.pyn_with(&r.dir, &vars, &["lock", "art/hero.psd"]);
+    assert_eq!(o.code, 0, "{}", o.err);
+    assert_eq!(r.srv.held(), [("alice".into(), "art/hero.psd".into())]);
 }
 
 #[test]

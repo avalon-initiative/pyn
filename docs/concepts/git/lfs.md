@@ -115,6 +115,12 @@ on `fetch` and `push`, and per-path arguments on `ls-files`.
 `POST /locks/{id}/unlock`) with the same endpoint and credentials as the Batch client, sending the current branch as `ref`. Paths
 are repository-root relative whatever the working directory.
 
+**A pyn repository named for the run.** With `--repo` or `PYN_REPO`, `lock`, `unlock` and `locks` act on that repository
+on a pyn server (`--server`, `PYN_SERVER` or the user config) and never on the remote's LFS locks. Paths are then
+repository paths as written, as outside a workspace, and the work tree is left as it is. A server named with `--server` or
+`PYN_SERVER` without a repository fails (`128`) and takes no lock; `locks --mine`, `locks --all` and `unlock --all` need
+only the server. An empty variable names nothing.
+
 | Command | On a git home |
 | --- | --- |
 | `pyn lock <path>` | Creates the lock and prints `locked <path>`. A path already locked fails and names the holder. `--base` is refused: a git repository has no revisions. |

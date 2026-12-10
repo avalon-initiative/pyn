@@ -256,7 +256,7 @@ home that has them:
 fatal: `pyn policy` needs a pyn server, and this repository is a git repository; `pyn convert --home pyn` will move it to one
 ```
 
-These are `policy` (except `policy lint`, which runs on a git home), `audit`, `verify`, `summary` and `pr`. `lock`, `unlock` and `locks` run on a git home against the LFS server's Locks API, see [Git LFS](lfs.md).
+These are `policy` (except `policy lint`, which runs on a git home), `audit`, `verify`, `summary` and `pr`. `lock`, `unlock` and `locks` run on a git home against the LFS server's Locks API, or on a pyn server when the run names a repository there, see [Git LFS](lfs.md).
 
 The account and server-level commands run from anywhere, including inside a git repository, because they address a server
 through the global config (`--server`, `PYN_SERVER`, the user config file) and not the repository in the working directory:
