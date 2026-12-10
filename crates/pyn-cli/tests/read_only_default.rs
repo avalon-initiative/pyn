@@ -35,13 +35,15 @@ fn clone(env: &Env, repo: &str, name: &str) -> PathBuf {
 }
 
 fn commit_file(env: &Env, ws: &Path, path: &str, text: &str) {
-    let file = env.dir("upload").join("f");
+    let file = ws.join(path);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    if file.exists() {
+        common::make_writable(&file);
+    }
     std::fs::write(&file, text).unwrap();
-    env.ok(
-        ws,
-        "alice",
-        &["commit", path, "--file", file.to_str().unwrap(), "-m", "m"],
-    );
+    env.ok(ws, "alice", &["add", path]);
+    env.ok(ws, "alice", &["commit", "-m", "m"]);
+    env.ok(ws, "alice", &["push"]);
 }
 
 #[test]
@@ -81,9 +83,7 @@ fn the_organization_setting_applies_where_the_policy_file_is_silent() {
     let ws = clone(&env, "acme/game", "ws");
     commit_file(&env, &ws, ".pyn/pyn.toml", PLAIN);
     env.ok(&ws, "alice", &["lock", MAP]);
-    std::fs::create_dir_all(ws.join("Content")).unwrap();
-    std::fs::write(ws.join(MAP), "map one").unwrap();
-    env.ok(&ws, "alice", &["commit", MAP, "-m", "map"]);
+    commit_file(&env, &ws, MAP, "map one");
     env.ok(&ws, "alice", &["update"]);
     assert!(!writable(&ws, MAP), "on by default");
 

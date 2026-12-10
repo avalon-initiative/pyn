@@ -190,8 +190,8 @@ and it is the one a pyn server or local-store workspace uses for `add`, `rm`, `s
 
 Not built: `prefix:N` magic (git aborts on it), for `clean` a `:(glob)` pattern that names folders (it ends in a slash:
 usage error, `129`), `commit --pathspec-from-file`, and the `GIT_*_PATHSPECS` settings on a pyn server. On a pyn server `log`
-sends a literal path to the server, `update`, `lock` and `restore <path> <revision>` take exact paths, and `mv` and
-`commit <paths>` stay literal: they need a server contract change to take patterns.
+sends a literal path to the server, `update`, `lock` and `restore <path> <revision>` take exact paths, `mv` stays literal,
+and so does `commit <paths>` in a workspace without local commits: they need a server contract change to take patterns.
 
 Names in `diff --name-only`, `--name-status`, `--raw`, `--stat`, `--summary` and `log` / `show` with them are quoted as git
 quotes them (`core.quotePath`), and left as they are with `-z`.

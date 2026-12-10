@@ -623,7 +623,7 @@ enum Editing {
     /// Rename or move files and folders; on a pyn server the move is staged as a deletion and an addition.
     Mv(mv_plan::MvArgs),
     /// Commit the staged changes as one unit of work (or the named paths as they are). On a pyn server the commit is local
-    /// until `pyn push`, except that the path form and a `--no-local-store` workspace publish at once; publishing releases their locks.
+    /// until `pyn push`, which releases their locks. Only a workspace that opted out (`--no-local-store`) publishes at once.
     Commit {
         /// Commit only these paths, as they are on disk, instead of the staged changes.
         paths: Vec<String>,
@@ -2261,7 +2261,20 @@ fn run(cli: Cli) -> Result<()> {
              and `--file` is the content file"
         ));
     }
+    // A commit publishes at once only outside a workspace, or in one that opted out of local commits.
+    let here = Workspace::discover(&cwd);
+    let direct = here.as_ref().is_none_or(migrate::opted_out);
     if git.is_none()
+        && let Command::Editing(Editing::Commit { paths, .. }) = &cli.command
+        && let Some(local) = here.as_ref().map(|w| w.dir.join("local_only"))
+        && let Some(path) = paths.iter().find(|p| cwd.join(p).starts_with(&local))
+    {
+        usage_error(&format!(
+            "`pyn commit` takes no {path}: files under .pyn/local_only are never versioned"
+        ));
+    }
+    if git.is_none()
+        && direct
         && let Command::Editing(Editing::Commit {
             git: opts, paths, ..
         }) = &cli.command
@@ -2269,10 +2282,12 @@ fn run(cli: Cli) -> Result<()> {
         && opts.amend()
     {
         usage_error(
-            "`pyn commit --amend` replaces the unpublished local tip with what is staged; it takes no paths",
+            "`pyn commit --amend` replaces the unpublished local tip, so a path commit sent straight to the server \
+             cannot amend",
         );
     }
     if git.is_none()
+        && direct
         && let Command::Editing(Editing::Commit {
             git: opts, paths, ..
         }) = &cli.command
@@ -2280,8 +2295,18 @@ fn run(cli: Cli) -> Result<()> {
         && let Some(flag) = opts.author_flag()
     {
         usage_error(&format!(
-            "`pyn commit {flag}` applies to staged changes committed to the local store, not to a path commit"
+            "`pyn commit {flag}` applies to local commits, not to a path commit sent straight to the server"
         ));
+    }
+    if git.is_none()
+        && !direct
+        && let Command::Editing(Editing::Commit { file, base, .. }) = &cli.command
+        && (file.is_some() || base.is_some())
+    {
+        usage_error(
+            "`pyn commit --file` and `--base` send content straight to the server, and this workspace keeps local \
+             commits: put the content at the path and commit it",
+        );
     }
     if git.is_none()
         && let Command::Editing(Editing::Commit { git: opts, .. }) = &cli.command
@@ -2328,6 +2353,7 @@ fn run(cli: Cli) -> Result<()> {
         && message.is_empty()
         && !paths.is_empty()
         && git.is_none()
+        && direct
         && !Workspace::discover(&cwd)
             .is_some_and(|w| merging::in_progress(&w) && !merging::is_paused(&w))
     {
@@ -2426,7 +2452,6 @@ fn run(cli: Cli) -> Result<()> {
     }
     let repo_name = repo.clone();
     let server_url = base.clone();
-    let store = ws.as_ref().and_then(local_store::LocalStore::open);
     // The workspace's branch belongs to its own repository: not to a clone, nor to another one named for this run.
     let cloning = matches!(cli.command, Command::Accounts(Accounts::Clone { .. }));
     let own_repo = !cloning
@@ -2460,7 +2485,25 @@ fn run(cli: Cli) -> Result<()> {
     {
         branch::adopt_default(&mut api, w);
     }
-    let backend = PynServer::new(api).with_store(store);
+    let has_repo = api.repo.is_some();
+    let backend = PynServer::new(api);
+    // Before a command that records or publishes, so that a workspace with no store never publishes on its own.
+    if let Some(w) = &ws
+        && own_repo
+        && has_repo
+    {
+        if records(&cli.command) {
+            migrate::adopt(&backend, w)?;
+        } else if matches!(
+            cli.command,
+            Command::Syncing(Syncing::Fetch(_) | Syncing::Pull(_))
+        ) {
+            // A workspace that cannot adopt yet is brought up to date by these, so it adopts later.
+            let _ = migrate::adopt(&backend, w);
+        }
+    }
+    let store = ws.as_ref().and_then(local_store::LocalStore::open);
+    let backend = backend.with_store(store);
     let rp = |p: &str| -> Result<String> {
         match &ws {
             Some(w) => w.repo_path(&cwd, p),
@@ -2476,6 +2519,7 @@ fn run(cli: Cli) -> Result<()> {
     if let (Command::Editing(Editing::Commit { paths, .. }), Some(w)) = (&cli.command, &ws)
         && !paths.is_empty()
         && merging::in_progress(w)
+        && !merging::is_paused(w)
     {
         bail!(
             "you have not concluded your merge, so paths cannot be committed alone; \
@@ -2483,16 +2527,10 @@ fn run(cli: Cli) -> Result<()> {
         );
     }
 
-    if let Some(w) = &ws {
-        match &cli.command {
-            Command::Workspaces(Workspaces::Update { .. }) => {
-                branch::require_published(w, "update")?
-            }
-            Command::Editing(Editing::Commit { paths, .. }) if !paths.is_empty() => {
-                branch::require_published(w, "commit <path>")?
-            }
-            _ => {}
-        }
+    if let Some(w) = &ws
+        && let Command::Workspaces(Workspaces::Update { .. }) = &cli.command
+    {
+        branch::require_published(w, "update")?;
     }
 
     match cli.command {
@@ -3431,11 +3469,20 @@ fn run(cli: Cli) -> Result<()> {
             all,
             untracked,
             git: flags,
-        }) if paths.is_empty() => {
+        }) if paths.is_empty() || !direct => {
             if file.is_some() || base.is_some() {
                 bail!("--file and --base need a path");
             }
+            if !paths.is_empty() && (all || untracked) {
+                bail!("`commit -a` and `-u` stage what changed; name no paths with them");
+            }
             let w = in_workspace("commit")?;
+            let take = staging::Take {
+                cwd: &cwd,
+                paths: &paths,
+                all,
+                untracked,
+            };
             if flags.amend() {
                 if merging::in_progress(w) {
                     bail!(
@@ -3444,7 +3491,7 @@ fn run(cli: Cli) -> Result<()> {
                     );
                 }
                 let message = (!message.is_empty()).then(|| message.join("\n\n"));
-                staging::amend(&backend, w, message.as_deref(), (all, untracked), &flags)?;
+                staging::amend(&backend, w, message.as_deref(), take, &flags)?;
             } else if merging::in_progress(w) && !merging::is_paused(w) {
                 if let Some(flag) = flags.author_flag() {
                     bail!("`pyn commit {flag}` does not apply while finishing a merge");
@@ -3458,7 +3505,7 @@ fn run(cli: Cli) -> Result<()> {
                 merging::finish(&backend, backend.pyn_server("commit")?, w, message)?;
             } else {
                 let message = (!message.is_empty()).then(|| message.join("\n\n"));
-                staging::commit(&backend, w, message.as_deref(), (all, untracked), &flags)?;
+                staging::commit(&backend, w, message.as_deref(), take, &flags)?;
             }
         }
         Command::Editing(Editing::Commit { all, untracked, .. }) if all || untracked => {
@@ -3501,7 +3548,7 @@ fn run(cli: Cli) -> Result<()> {
             };
             let r = backend
                 .commit_changeset(&body)
-                .map_err(|e| path_commit_hint(e, Some(w)))?;
+                .map_err(|e| behind_hint(e, true))?;
             let mut done = Vec::new();
             for (rev, (path, hash, file_mode)) in r.revisions.iter().zip(&hashes) {
                 sync::after_commit(&backend, w, path, rev.id, hash, *file_mode)?;
@@ -3560,7 +3607,7 @@ fn run(cli: Cli) -> Result<()> {
             };
             let r = backend
                 .commit_file(&body)
-                .map_err(|e| path_commit_hint(e, ws.as_ref()))?;
+                .map_err(|e| behind_hint(e, ws.is_some()))?;
             if let Some(w) = &ws {
                 sync::after_commit(&backend, w, &path, r.id, &hash, file_mode)?;
                 staging::Index::forget(w, std::slice::from_ref(&path))?;
@@ -5818,23 +5865,6 @@ fn behind_hint(err: anyhow::Error, in_workspace: bool) -> anyhow::Error {
     }
 }
 
-/// With the local store, `pyn pull` merges only committed work, so a stale `commit <path>` is committed first.
-fn path_commit_hint(err: anyhow::Error, ws: Option<&Workspace>) -> anyhow::Error {
-    let text = err.to_string();
-    match ws {
-        Some(w)
-            if w.settings().local_store_on()
-                && text.starts_with("stale_base")
-                && !text.ends_with("head is none") =>
-        {
-            err.context(
-                "the server has a newer revision; commit the change with `pyn add` and `pyn commit`, then run `pyn pull` to merge it",
-            )
-        }
-        _ => behind_hint(err, ws.is_some()),
-    }
-}
-
 /// A stale lock on a changed copy is left only when the head could not be read or moved again in between.
 fn changed_copy_hint(err: anyhow::Error) -> anyhow::Error {
     let text = err.to_string();
@@ -5842,6 +5872,27 @@ fn changed_copy_hint(err: anyhow::Error) -> anyhow::Error {
         return err;
     }
     err.context("the server has a newer revision; run `pyn lock` again to take the lock at it")
+}
+
+/// Whether the command records commits, publishes, or moves branches and tags, which a workspace does locally.
+fn records(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Editing(Editing::Commit { .. })
+            | Command::Syncing(
+                Syncing::Push(_)
+                    | Syncing::CherryPick(_)
+                    | Syncing::Revert(_)
+                    | Syncing::Reset(_)
+                    | Syncing::Rebase(_)
+            )
+            | Command::Branching(
+                Branching::Branch(_)
+                    | Branching::Switch(_)
+                    | Branching::Checkout(_)
+                    | Branching::Tag(_)
+            )
+    )
 }
 
 fn interactive() -> bool {

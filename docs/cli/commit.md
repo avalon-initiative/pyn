@@ -1,12 +1,12 @@
 ---
 title: "pyn commit"
-description: "Commit the staged changes as one unit of work (or the named paths as they are). On a pyn server the commit is local until `pyn push`, except that the path form and a `--no-local-store` workspace publish at once; publishing releases their locks."
+description: "Commit the staged changes as one unit of work (or the named paths as they are). On a pyn server the commit is local until `pyn push`, which releases their locks. Only a workspace that opted out (`--no-local-store`) publishes at once."
 audience: user
 ---
 
 # pyn commit
 
-Commit the staged changes as one unit of work (or the named paths as they are). On a pyn server the commit is local until `pyn push`, except that the path form and a `--no-local-store` workspace publish at once; publishing releases their locks.
+Commit the staged changes as one unit of work (or the named paths as they are). On a pyn server the commit is local until `pyn push`, which releases their locks. Only a workspace that opted out (`--no-local-store`) publishes at once.
 
 See also: [Commits, snapshots and diff](../concepts/commits.md).
 

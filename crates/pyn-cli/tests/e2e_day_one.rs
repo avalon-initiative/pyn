@@ -256,9 +256,18 @@ fn a_git_project_moves_to_a_pyn_server_is_locked_and_returns_to_git() {
     );
     let (_, err) = day.refused(
         "bob commits to the held map",
-        &ws,
+        &day.root,
         bob,
-        &["commit", MAP, "--file", "README.md", "-m", "sneaky"],
+        &[
+            "--repo",
+            NEW,
+            "commit",
+            MAP,
+            "--file",
+            ws.join("README.md").to_str().unwrap(),
+            "-m",
+            "sneaky",
+        ],
     );
     assert!(
         err.contains("locked by alice"),
@@ -267,13 +276,13 @@ fn a_git_project_moves_to_a_pyn_server_is_locked_and_returns_to_git() {
 
     // check in releases the lock and locks the file down again
     write(&ws, MAP, "map two\n");
-    let out = day.ok(
-        "alice checks in",
+    day.ok(
+        "alice commits",
         &ws,
         alice,
         &["commit", MAP, "-m", "second map"],
     );
-    assert!(out.contains("revision"), "commit output: {out}");
+    day.ok("alice publishes", &ws, alice, &["push"]);
     assert!(read_only(&ws, MAP), "check in locks the file down again");
     assert!(
         !day.ok("locks after check in", &ws, alice, &["locks"])
@@ -286,15 +295,22 @@ fn a_git_project_moves_to_a_pyn_server_is_locked_and_returns_to_git() {
     day.clock.advance(Duration::hours(9));
     day.ok("bob takes the lapsed lease", &ws, bob, &["lock", MAP]);
     write(&ws, MAP, "alice after the lapse\n");
-    let (code, err) = day.refused(
-        "alice checks in on a lapsed lease",
+    day.ok(
+        "alice commits on a lapsed lease",
         &ws,
         alice,
         &["commit", MAP, "-m", "late"],
     );
+    let (code, err) = day.refused("alice pushes on a lapsed lease", &ws, alice, &["push"]);
     assert_eq!(code, 128, "{err}");
     assert!(err.contains("locked by bob"), "alice's refusal: {err}");
     day.ok("bob lets go", &ws, bob, &["unlock", MAP]);
+    day.ok(
+        "alice drops the late commit",
+        &ws,
+        alice,
+        &["reset", "HEAD~1"],
+    );
     write(&ws, MAP, "map two\n");
 
     // history and restore

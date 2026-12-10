@@ -453,7 +453,8 @@ fn the_folder_works_as_a_pyn_home_afterwards() {
         !status.contains(".git/") && !status.contains("untracked"),
         "{status}"
     );
-    let branch = env.ok(&dir, "alice", &["branch"]);
+    env.ok(&dir, "alice", &["fetch"]);
+    let branch = env.ok(&dir, "alice", &["branch", "-a"]);
     assert!(branch.contains("feature"), "{branch}");
     let log = env.ok(&dir, "alice", &["log"]);
     assert!(log.contains("after the merge"), "{log}");
@@ -464,6 +465,7 @@ fn the_folder_works_as_a_pyn_home_afterwards() {
         "alice",
         &["commit", "src/c.txt", "-m", "edit on the server"],
     );
+    env.ok(&dir, "alice", &["push"]);
     assert!(
         env.ok(&dir, "alice", &["log"])
             .contains("edit on the server")
@@ -482,6 +484,7 @@ fn the_folder_works_as_a_pyn_home_afterwards() {
         "alice",
         &["commit", "assets/m.bin", "-m", "edit the binary"],
     );
+    env.ok(&dir, "alice", &["push"]);
 }
 
 fn fast_import(dir: &Path, stream: &str) {
@@ -674,7 +677,8 @@ fn a_default_server_takes_a_history_with_files_the_starter_policy_locks() {
     );
     std::fs::remove_file(dir.join("art/hero.png")).unwrap();
     write(&dir, "art/hero.png", b"\x89PNG4");
-    let refused = env.run(&dir, "alice", &["commit", "art/hero.png", "-m", "unlocked"]);
+    env.ok(&dir, "alice", &["commit", "art/hero.png", "-m", "unlocked"]);
+    let refused = env.run(&dir, "alice", &["push"]);
     assert!(!refused.status.success());
     let err = String::from_utf8_lossy(&refused.stderr);
     assert!(err.contains("lock"), "{err}");

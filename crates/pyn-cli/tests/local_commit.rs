@@ -236,26 +236,6 @@ fn when_opted_out_commit_publishes_as_before() {
 }
 
 #[test]
-fn a_direct_commit_still_publishes_with_the_setting_on() {
-    let (env, ws) = seeded();
-    let file = env.dir("up").join("f");
-    std::fs::write(&file, "direct").unwrap();
-    let out = env.ok(
-        &ws,
-        "alice",
-        &[
-            "commit",
-            "Source/a.cpp",
-            "--file",
-            file.to_str().unwrap(),
-            "-m",
-            "d",
-        ],
-    );
-    assert!(out.contains("is now at revision 2"), "{out}");
-}
-
-#[test]
 fn branch_verbose_shows_the_local_tip_of_the_current_branch() {
     let (env, ws) = seeded();
     let plain = env.ok(&ws, "alice", &["branch", "-v"]);

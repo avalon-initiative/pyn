@@ -93,7 +93,7 @@ fn a_workspace_with_working_changes_is_refused_and_left_alone() {
     assert!(err.contains("nothing was changed"), "{err}");
     assert!(!store(&ws).exists());
     let config = std::fs::read_to_string(ws.join(".pyn/local_only/config.toml")).unwrap();
-    assert!(!config.contains("local_store"), "{config}");
+    assert!(config.contains("local_store = \"false\""), "{config}");
     assert_eq!(
         std::fs::read_to_string(ws.join("Source/a.cpp")).unwrap(),
         "edited"

@@ -29,16 +29,15 @@ Exclusive files are materialized **read-only** on disk (a repository or organiza
 grants a **leased lock** (8 hours by default) if nobody else holds it and the user's copy is at the current head. Given
 several paths, `pyn lock` and `pyn unlock` treat each on its own: a refused path is reported and the others still go
 through, and the command then exits `128` naming how many were not done.
-Publishing the change (`pyn commit <path>`, or `pyn commit` and then `pyn push` in a workspace with
-[local commits](workspace.md#local-commits), the default) uploads the new content, creates the next revision and releases the lock;
+Publishing the change (`pyn commit` and then `pyn push`; see [local commits](workspace.md#local-commits)) uploads the new content, creates the next revision and releases the lock;
 `pyn unlock <path>...` gives the lock up without committing.
 
 ![The Locks tab of a repository: one lock on locked/castle.blend, held by qa-erin, mode Exclusive, taken 3 hours ago, with the time left on its lease, and filters for all, mine, expiring soon and stale locks.](../images/locks.png)
 
 *Every live lock in a repository, with its holder and how long the lease has left.*
 
-`pyn commit a b c -m "message"` commits several paths as one **changeset**, and `pyn commit -m "message"` records what
-`pyn add` staged (see [staging](workspace.md#staging)) as one commit that `pyn push` publishes whole: one message, and every stale-base and lock
+`pyn commit a b c -m "message"` records [the named paths](workspace.md#committing-named-paths), and `pyn commit -m "message"`
+what `pyn add` staged (see [staging](workspace.md#staging)), as one commit that `pyn push` publishes whole as a **changeset**: one message, and every stale-base and lock
 check must pass or nothing is applied (no revision is written and no lock is released). The revisions of a changeset share
 a changeset id, shown by the API, and each path still has its own per-path revision number. The multi-path changeset route
 (`POST /v1/repos/{owner}/{name}/changesets`) refuses `.pyn/pyn.toml`; a policy change is a commit that the server validates

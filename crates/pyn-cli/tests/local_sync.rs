@@ -1879,31 +1879,19 @@ fn aborting_a_conflicted_pull_leaves_nothing_staged() {
 }
 
 #[test]
-fn a_stale_path_commit_suggests_commit_and_pull_and_that_resolves_it() {
+fn a_stale_path_commit_is_local_and_merges_at_pull() {
     let (env, ws) = seeded();
     let other = clone_with(&env, "other", &["--local-store"]);
     std::fs::write(other.join("Source/a.cpp"), "one\ntwo\nTHREE\n").unwrap();
     env.ok(&other, "alice", &["commit", "-m", "x", "Source/a.cpp"]);
+    env.ok(&other, "alice", &["push"]);
 
     std::fs::write(ws.join("Source/a.cpp"), "ONE\ntwo\nthree\n").unwrap();
-    for args in [
-        &["commit", "-m", "y", "Source/a.cpp"][..],
-        &["commit", "-m", "y", "Source/a.cpp", "Source/b.cpp"],
-    ] {
-        let err = env.fails(&ws, "alice", args);
-        assert!(
-            err.contains("stale_base")
-                && err.contains("pyn commit")
-                && err.contains("pyn pull")
-                && !err.contains("pyn update"),
-            "{err}"
-        );
-    }
-
-    env.ok(&ws, "alice", &["add", "Source/a.cpp"]);
-    env.ok(&ws, "alice", &["commit", "-m", "y"]);
+    env.ok(&ws, "alice", &["commit", "-m", "y", "Source/a.cpp"]);
+    env.fails(&ws, "alice", &["push"]);
     env.ok(&ws, "alice", &["pull"]);
     assert_eq!(read(&ws, "Source/a.cpp"), "ONE\ntwo\nTHREE\n");
+    env.ok(&ws, "alice", &["push"]);
 }
 
 #[test]

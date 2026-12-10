@@ -1315,6 +1315,13 @@ pub fn push(backend: &dyn Backend, ws: &Workspace, mut req: ServerPush) -> Resul
         if branch::is_detached(Some(ws)) {
             bail!("You are not currently on a branch; name the branch to push, or switch to one");
         }
+        // A clone of an empty repository had no server branch to follow yet; it follows the one of its name.
+        if store.upstream(&current)?.is_none()
+            && store.published(&current)?.is_none()
+            && backend.head_commit()?.is_none()
+        {
+            store.set_upstream(&current, Some(&current))?;
+        }
         let Some(remote) = store.upstream(&current)? else {
             if store.tip(&current)?.is_none() {
                 bail!("You are not currently on a branch with commits.");

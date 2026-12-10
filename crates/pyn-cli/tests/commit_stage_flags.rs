@@ -172,8 +172,8 @@ fn dash_m_is_taken_as_given_and_never_opens_the_editor() {
 }
 
 #[test]
-fn path_commits_still_need_a_message() {
-    let (env, ws) = seeded(&["--local-store"]);
+fn a_path_commit_that_publishes_still_needs_a_message() {
+    let (env, ws) = seeded(&["--no-local-store"]);
     let err = env.fails(&ws, "alice", &["commit", "Source/a.cpp"]);
     assert!(err.contains("--message"), "{err}");
 }
