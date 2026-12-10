@@ -3763,6 +3763,7 @@ impl AccessStore for MemoryAccessStore {
             return Err(PynError::MemberLimitReached {
                 org: org.to_string(),
                 limit,
+                pending: 0,
             });
         }
         if role == OrgRole::Owner {
@@ -3772,7 +3773,11 @@ impl AccessStore for MemoryAccessStore {
         Ok(true)
     }
 
-    async fn create_org_invitation(&self, invitation: &OrgInvitation) -> Result<InvitationCreate> {
+    async fn create_org_invitation(
+        &self,
+        invitation: &OrgInvitation,
+        max_members: Option<u64>,
+    ) -> Result<InvitationCreate> {
         let mut st = self.state.locked();
         let key = (invitation.org.clone(), invitation.user.clone());
         if st.org_roles.contains_key(&key) {
@@ -3780,6 +3785,22 @@ impl AccessStore for MemoryAccessStore {
         }
         if st.org_invitations.contains_key(&key) {
             return Ok(InvitationCreate::AlreadyInvited);
+        }
+        if let Some(limit) = max_members {
+            let org = &invitation.org;
+            let members = st.org_roles.keys().filter(|(o, _)| o == org).count() as u64;
+            let pending = st
+                .org_invitations
+                .values()
+                .filter(|i| &i.org == org && i.expires_at > invitation.created_at)
+                .count() as u64;
+            if members + pending >= limit {
+                return Err(PynError::MemberLimitReached {
+                    org: org.to_string(),
+                    limit,
+                    pending,
+                });
+            }
         }
         st.org_invitations.insert(key, invitation.clone());
         Ok(InvitationCreate::Created)
@@ -3862,6 +3883,7 @@ impl AccessStore for MemoryAccessStore {
             return Err(PynError::MemberLimitReached {
                 org: org.to_string(),
                 limit,
+                pending: 0,
             });
         }
         if invitation.role == OrgRole::Owner {

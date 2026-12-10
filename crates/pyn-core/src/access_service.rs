@@ -415,8 +415,13 @@ pub trait AccessStore: Send + Sync {
         max_owned: Option<u64>,
     ) -> Result<bool>;
 
-    /// Records the invitation unless the user already belongs to the organization or has one pending.
-    async fn create_org_invitation(&self, invitation: &OrgInvitation) -> Result<InvitationCreate>;
+    /// Records the invitation unless the user already belongs to the organization or has one pending. Members plus
+    /// invitations unexpired at `created_at` reaching `max_members` is `MemberLimitReached`; one atomic step.
+    async fn create_org_invitation(
+        &self,
+        invitation: &OrgInvitation,
+        max_members: Option<u64>,
+    ) -> Result<InvitationCreate>;
 
     /// The organization's invitations, ordered by user name.
     async fn org_invitations(&self, org: &UserId) -> Result<Vec<OrgInvitation>>;
