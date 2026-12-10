@@ -828,7 +828,7 @@ enum Administration {
     },
     /// Manage the repository's webhooks: where its events are sent, with signing secrets and a delivery log.
     #[command(subcommand)]
-    Webhook(webhook::RepoWebhookCommand),
+    Webhook(webhook::OwnedWebhookCommand),
     /// List or change who has which role.
     #[command(subcommand)]
     Member(MemberCommand),
@@ -1167,6 +1167,13 @@ enum OrgCommand {
     /// Show and change an organization's repository defaults (owners only).
     #[command(subcommand)]
     Settings(org_settings::OrgSettingsCommand),
+    /// Manage an organization's webhooks: where its events are sent, with signing secrets and a delivery log (owners only).
+    #[command(alias = "webhooks")]
+    Webhook {
+        org: String,
+        #[command(subcommand)]
+        command: webhook::OwnedWebhookCommand,
+    },
 }
 
 #[derive(Subcommand)]
@@ -2779,9 +2786,11 @@ fn run(cli: Cli) -> Result<()> {
         Command::Administration(Administration::Admin(cmd)) => {
             admin::run(backend.pyn_server("admin")?, cmd)?
         }
-        Command::Administration(Administration::Webhook(cmd)) => {
-            webhook::run_repository(backend.pyn_server("webhook")?, cmd)?
-        }
+        Command::Administration(Administration::Webhook(cmd)) => webhook::run_owned(
+            backend.pyn_server("webhook")?,
+            cmd,
+            webhook::Scope::Repository,
+        )?,
         Command::Administration(Administration::Watch { name, level }) => {
             watch::watch(backend.pyn_server("watch")?, &name, level)?
         }
@@ -5161,6 +5170,9 @@ fn delete_needs(name: &str) -> String {
 
 fn org_command(api: &Api, cmd: OrgCommand) -> Result<()> {
     match cmd {
+        OrgCommand::Webhook { org, command } => {
+            webhook::run_owned(api, command, webhook::Scope::Organization(org))?
+        }
         OrgCommand::Create { name } => {
             let body = api::CreateOrgRequest { name };
             let made: api::OrgInfo = api

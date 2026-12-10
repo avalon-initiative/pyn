@@ -1067,6 +1067,12 @@ impl Outbox {
         }
     }
 
+    fn delete_hooks_of_org(&self, org: &AccountId) {
+        if let Some(hooks) = &self.0 {
+            hooks.delete_of_org(org);
+        }
+    }
+
     fn delete_hooks_of_repo(&self, repo: &RepoId) {
         if let Some(hooks) = &self.0 {
             hooks.delete_of_repo(repo);
@@ -3743,13 +3749,15 @@ impl AccessStore for MemoryAccessStore {
 
     async fn delete_org_with_events(&self, org: &UserId, events: &[EventDraft]) -> Result<bool> {
         let mut st = self.state.locked();
-        if st
+        let Some(org_id) = st
             .accounts
             .get(org)
-            .is_none_or(|a| a.kind != AccountKind::Org)
-        {
+            .filter(|a| a.kind == AccountKind::Org)
+            .map(|a| a.id.clone())
+        else {
             return Ok(false);
-        }
+        };
+        self.outbox.delete_hooks_of_org(&org_id);
         self.outbox.queue(events)?;
         st.accounts.remove(org);
         st.limits.remove(org);
@@ -6323,6 +6331,7 @@ impl WebhookState {
         payload: &str,
         now: DateTime<Utc>,
         repo_id: Option<&str>,
+        owner_id: Option<&str>,
     ) -> Result<OutboxEvent> {
         let event = OutboxEvent {
             id: self.next_event + 1,
@@ -6338,6 +6347,9 @@ impl WebhookState {
                 sub.wants(event_type)
                     && match &sub.scope {
                         WebhookScope::Server => !repository_event,
+                        WebhookScope::Organization(id) => {
+                            !repository_event && owner_id == Some(id.as_str())
+                        }
                         WebhookScope::Repository(id) => {
                             repository_event && repo_id == Some(id.as_str())
                         }
@@ -6412,6 +6424,19 @@ impl MemoryWebhookStore {
         st.deliveries.retain(|d| !gone.contains(&d.subscription_id));
     }
 
+    fn delete_of_org(&self, org: &AccountId) {
+        let mut st = self.state.locked();
+        let gone: Vec<i64> = st
+            .subscriptions
+            .values()
+            .filter(|s| s.scope.org_id() == Some(org))
+            .map(|s| s.id)
+            .collect();
+        st.subscriptions.retain(|id, _| !gone.contains(id));
+        st.secrets.retain(|x| !gone.contains(&x.subscription_id));
+        st.deliveries.retain(|d| !gone.contains(&d.subscription_id));
+    }
+
     fn rename_creator(&self, old: &UserId, new: &UserId) {
         for s in self.state.locked().subscriptions.values_mut() {
             if &s.created_by == old {
@@ -6423,7 +6448,13 @@ impl MemoryWebhookStore {
     fn queue(&self, events: &[EventDraft]) -> Result<()> {
         let mut st = self.state.locked();
         for e in events {
-            let event = st.append_event(&e.event_type, &e.payload, e.at, e.repo_id.as_deref())?;
+            let event = st.append_event(
+                &e.event_type,
+                &e.payload,
+                e.at,
+                e.repo_id.as_deref(),
+                e.owner_id.as_deref(),
+            )?;
             if let Some(repo) = &e.repo_id {
                 st.event_repos.insert(event.id, repo.clone());
                 if let Some(watches) = &self.watches {
@@ -6616,7 +6647,7 @@ impl WebhookStore for MemoryWebhookStore {
         now: DateTime<Utc>,
     ) -> Result<OutboxEvent> {
         let mut s = self.state.locked();
-        s.append_event(event_type, payload, now, None)
+        s.append_event(event_type, payload, now, None, None)
     }
 
     async fn append_direct_event(
@@ -6674,6 +6705,7 @@ impl WebhookStore for MemoryWebhookStore {
     async fn append_limit_reached(
         &self,
         owner: &UserId,
+        owner_id: &AccountId,
         limit: &str,
         payload: &str,
         now: DateTime<Utc>,
@@ -6686,7 +6718,13 @@ impl WebhookStore for MemoryWebhookStore {
         {
             return Ok(None);
         }
-        let event = s.append_event("owner.limit_reached", payload, now, None)?;
+        let event = s.append_event(
+            "owner.limit_reached",
+            payload,
+            now,
+            None,
+            Some(owner_id.as_str()),
+        )?;
         s.limit_events.insert(key, now);
         Ok(Some(event))
     }

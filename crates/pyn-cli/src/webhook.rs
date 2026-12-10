@@ -1,5 +1,5 @@
-//! Webhook subscription administration: `pyn admin webhook` for the server's, `pyn webhook` for a repository's.
-//! Signing secrets are shown once, on create and rotate.
+//! Webhook subscription administration: `pyn admin webhook` for the server's, `pyn org webhook` for an
+//! organization's, `pyn webhook` for a repository's. Signing secrets are shown once, on create and rotate.
 
 use crate::transport::Method;
 use anyhow::{Result, bail};
@@ -69,9 +69,9 @@ pub enum WebhookCommand {
     Redeliver { id: i64, delivery_id: String },
 }
 
-/// The repository's webhook commands: the shared ones and a test ping.
+/// The commands of an organization's or a repository's webhooks: the shared ones and a test ping.
 #[derive(Subcommand)]
-pub enum RepoWebhookCommand {
+pub enum OwnedWebhookCommand {
     #[command(flatten)]
     Common(WebhookCommand),
     /// Send a test `ping` to a webhook, whatever event types it lists.
@@ -79,24 +79,27 @@ pub enum RepoWebhookCommand {
 }
 
 /// Whose webhooks a command works on.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Scope {
     Server,
+    Organization(String),
     Repository,
 }
 
 impl Scope {
-    fn base(self, api: &Api) -> Result<String> {
+    fn base(&self, api: &Api) -> Result<String> {
         match self {
             Self::Server => Ok("/v1/admin/webhooks".to_string()),
+            Self::Organization(org) => Ok(format!("/v1/orgs/{org}/webhooks")),
             Self::Repository => api.repo_route("/webhooks"),
         }
     }
 
-    fn command(self) -> &'static str {
+    fn command(&self) -> String {
         match self {
-            Self::Server => "pyn admin webhook",
-            Self::Repository => "pyn webhook",
+            Self::Server => "pyn admin webhook".to_string(),
+            Self::Organization(org) => format!("pyn org webhook {org}"),
+            Self::Repository => "pyn webhook".to_string(),
         }
     }
 }
@@ -275,11 +278,11 @@ pub fn run(api: &Api, cmd: WebhookCommand, scope: Scope) -> Result<()> {
     Ok(())
 }
 
-pub fn run_repository(api: &Api, cmd: RepoWebhookCommand) -> Result<()> {
+pub fn run_owned(api: &Api, cmd: OwnedWebhookCommand, scope: Scope) -> Result<()> {
     match cmd {
-        RepoWebhookCommand::Common(cmd) => run(api, cmd, Scope::Repository),
-        RepoWebhookCommand::Ping { id } => {
-            let base = Scope::Repository.base(api)?;
+        OwnedWebhookCommand::Common(cmd) => run(api, cmd, scope),
+        OwnedWebhookCommand::Ping { id } => {
+            let base = scope.base(api)?;
             let d: api::WebhookDelivery = api
                 .send(api.request(Method::POST, &format!("{base}/{id}/ping")))?
                 .json()?;

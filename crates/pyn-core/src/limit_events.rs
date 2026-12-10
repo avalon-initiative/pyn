@@ -269,8 +269,8 @@ pub enum DomainEvent {
     WebhookPing {
         owner: UserId,
         owner_id: AccountId,
-        repo: String,
-        repo_id: RepoId,
+        /// The repository's name and id; none for an organization's webhook.
+        repo: Option<(String, RepoId)>,
         webhook_id: i64,
         actor: UserId,
     },
@@ -402,8 +402,22 @@ impl DomainEvent {
             | Self::BranchChanged { repo_id, .. }
             | Self::PullChanged { repo_id, .. }
             | Self::PullReviewed { repo_id, .. }
-            | Self::MemberChanged { repo_id, .. }
-            | Self::WebhookPing { repo_id, .. } => Some(repo_id),
+            | Self::MemberChanged { repo_id, .. } => Some(repo_id),
+            Self::WebhookPing { repo, .. } => repo.as_ref().map(|(_, id)| id),
+            _ => None,
+        }
+    }
+
+    /// The owner of an event an organization's webhooks may receive (when that owner is an organization).
+    pub fn org_event_owner(&self) -> Option<&AccountId> {
+        match self {
+            Self::RepositoryCreated { owner_id, .. }
+            | Self::RepositoryRenamed { owner_id, .. }
+            | Self::RepositoryDeleted { owner_id, .. }
+            | Self::RepositoryStorageCapChanged { owner_id, .. }
+            | Self::OwnerLimitsChanged { owner_id, .. }
+            | Self::OwnerFrozen { owner_id, .. }
+            | Self::OwnerUnfrozen { owner_id, .. } => Some(owner_id),
             _ => None,
         }
     }
@@ -493,6 +507,7 @@ impl LimitEvents for MemoryLimitEvents {
             payload: format!("{{\"type\":\"{event_type}\"}}"),
             at: now,
             repo_id: event.repo_id().map(|r| r.to_string()),
+            owner_id: event.org_event_owner().map(|o| o.to_string()),
         })
     }
 }

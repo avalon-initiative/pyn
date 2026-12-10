@@ -8,7 +8,9 @@ audience: operator
 
 Goal: the server POSTs signed events to a receiver you run, such as a chat bot or a build trigger. Lock events go to a
 repository's own webhooks, set up by whoever administers the repository; the server's administrators have webhooks for
-account, organization and repository lifecycle events. This guide uses the repository case, and notes the server one.
+account, organization and repository lifecycle events, and an organization's owners have
+[organization webhooks](../concepts/webhooks.md#organization-webhooks) for the events about their organization
+(`pyn org webhook <org>`). This guide uses the repository case, and notes the others.
 
 ## Before you start
 

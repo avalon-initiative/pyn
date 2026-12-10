@@ -327,3 +327,41 @@ fn a_repository_administrator_manages_the_repository_webhooks() {
     let server = env.fails(&home, "root", &["admin", "webhook", "show", "1"]);
     assert!(server.contains("webhook_not_found"), "{server}");
 }
+
+#[test]
+fn an_organization_webhook_is_managed_by_its_owner() {
+    let (env, home) = set_up();
+    env.ok(&home, "root", &["org", "create", "acme"]);
+    let made = env.run(
+        &home,
+        "root",
+        &[
+            "org",
+            "webhook",
+            "acme",
+            "create",
+            "ci",
+            "--url",
+            "https://example.com/hook",
+        ],
+    );
+    assert!(made.status.success(), "{}", text(&made));
+    let secret = String::from_utf8_lossy(&made.stdout).trim().to_string();
+    assert!(secret.starts_with("whsec_"), "{secret}");
+
+    let out = env.ok(&home, "root", &["org", "webhook", "acme", "list"]);
+    assert!(!out.contains(&secret));
+    assert_eq!(cell_rows(&out).len(), 2, "{out}");
+    let out = env.ok(&home, "root", &["org", "webhook", "acme", "ping", "1"]);
+    assert!(out.contains("ping queued for webhook 1"), "{out}");
+    let rotated = env.run(&home, "root", &["org", "webhook", "acme", "rotate", "1"]);
+    assert!(
+        text(&rotated).contains("pyn org webhook acme retire 1"),
+        "{}",
+        text(&rotated)
+    );
+    let out = env.ok(&home, "root", &["admin", "webhook", "list"]);
+    assert_eq!(out.trim(), "no webhooks");
+    let out = env.ok(&home, "root", &["org", "webhook", "acme", "delete", "1"]);
+    assert!(out.contains("deleted webhook 1"));
+}

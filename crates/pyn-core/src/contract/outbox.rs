@@ -542,6 +542,179 @@ pub async fn repository_events_reach_only_their_repository_webhooks(
     assert!(hooks.get_subscription(on_other.id).await.unwrap().is_some());
 }
 
+/// An organization's webhooks hear the events about that organization and its repositories only, survive their
+/// creator, and go with the organization.
+pub async fn organization_events_reach_only_their_organization(
+    meta: Store,
+    access_store: Access,
+    hooks: Webhooks,
+) {
+    let w = world(meta, access_store.clone(), hooks.clone()).await;
+    let (root, alice, bob) = (who("root"), who("alice"), who("bob"));
+    for user in ["root", "alice", "bob"] {
+        access_store
+            .ensure_user(&UserId::new(user), t0())
+            .await
+            .unwrap();
+    }
+    access_store.set_admin(&root.user, true).await.unwrap();
+    let acme = w.access.create_org(&alice, "acme").await.unwrap();
+    let globex = w.access.create_org(&bob, "globex").await.unwrap();
+    let subscribe = async |scope: crate::WebhookScope| {
+        hooks
+            .create_subscription(
+                NewSubscription {
+                    scope,
+                    name: "org".into(),
+                    url: "https://example.test/hook".into(),
+                    event_types: vec![],
+                    enabled: true,
+                    created_by: alice.user.clone(),
+                },
+                t0(),
+            )
+            .await
+            .unwrap()
+    };
+    let acme_scope = crate::WebhookScope::Organization(acme.id.clone());
+    let on_acme = subscribe(acme_scope.clone()).await;
+    let on_globex = subscribe(crate::WebhookScope::Organization(globex.id.clone())).await;
+    assert_eq!(
+        hooks.list_subscriptions(&acme_scope).await.unwrap(),
+        std::slice::from_ref(&on_acme)
+    );
+    assert_eq!(hooks.count_subscriptions(&acme_scope).await.unwrap(), 1);
+    assert_eq!(
+        hooks
+            .count_subscriptions(&crate::WebhookScope::Server)
+            .await
+            .unwrap(),
+        1,
+        "the world's own server subscription"
+    );
+
+    for (who, owner, name) in [
+        (&alice, &acme.user, "game"),
+        (&bob, &globex.user, "tool"),
+        (&alice, &alice.user, "own"),
+    ] {
+        w.repos.create(who, owner, name, None, None).await.unwrap();
+    }
+    let game = w.repos.open("acme", "game").await.unwrap();
+    let path = crate::RepoPath::try_from("a.bin".to_string()).unwrap();
+    game.service
+        .checkout(&path, &alice.user, None)
+        .await
+        .unwrap();
+    for owner in [&acme.user, &alice.user] {
+        let change = LimitsChange {
+            repositories: Some(Some(30)),
+            ..Default::default()
+        };
+        w.access
+            .set_owner_limits(&root, owner, change)
+            .await
+            .unwrap();
+    }
+    w.access
+        .freeze_owner(&root, &acme.user, "review")
+        .await
+        .unwrap();
+    w.access.unfreeze_owner(&root, &acme.user).await.unwrap();
+    hooks
+        .append_limit_reached(&acme.user, &acme.id, "members", "{}", t0())
+        .await
+        .unwrap()
+        .unwrap();
+    w.repos
+        .update(
+            &alice,
+            &game.record,
+            RepoUpdate {
+                name: Some("game2".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let game = w.repos.open("acme", "game2").await.unwrap().record;
+    w.repos.delete(&alice, &game).await.unwrap();
+
+    let due = hooks
+        .claim_due(1000, Duration::minutes(1), t0() + Duration::hours(1))
+        .await
+        .unwrap();
+    let types_of = |id: i64| {
+        let mut events: Vec<_> = due.iter().filter(|d| d.subscription.id == id).collect();
+        events.sort_by_key(|d| d.event.id);
+        events
+            .into_iter()
+            .map(|d| d.event.event_type.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        types_of(on_acme.id),
+        [
+            "repository.created",
+            "owner.limits_changed",
+            "owner.frozen",
+            "owner.unfrozen",
+            "owner.limit_reached",
+            "repository.renamed",
+            "repository.deleted",
+        ]
+    );
+    assert_eq!(types_of(on_globex.id), ["repository.created"]);
+
+    let (direct, delivery) = hooks
+        .append_direct_event(on_acme.id, "ping", "{}", t0())
+        .await
+        .unwrap()
+        .expect("an organization webhook takes a ping");
+    assert_eq!(delivery.event_id, direct.id);
+    assert!(hooks.get_delivery(&delivery.id).await.unwrap().is_some());
+
+    access_store
+        .set_disabled(&alice.user, Some((t0(), None)))
+        .await
+        .unwrap();
+    access_store
+        .disable_account(&alice.user, t0(), None)
+        .await
+        .unwrap();
+    assert!(
+        hooks
+            .get_subscription(on_acme.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .enabled,
+        "its creator being disabled leaves it on"
+    );
+
+    let tool = w.repos.open("globex", "tool").await.unwrap().record;
+    w.repos.delete(&bob, &tool).await.unwrap();
+    w.access.delete_org(&bob, &globex.user).await.unwrap();
+    assert!(
+        hooks
+            .get_subscription(on_globex.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let again = w.access.create_org(&bob, "globex").await.unwrap();
+    assert_ne!(again.id, globex.id);
+    assert!(
+        hooks
+            .list_subscriptions(&crate::WebhookScope::Organization(again.id))
+            .await
+            .unwrap()
+            .is_empty(),
+        "a new organization of the same name starts with none"
+    );
+    assert!(hooks.get_subscription(on_acme.id).await.unwrap().is_some());
+}
+
 /// Branch moves, policy changes and membership changes reach the repository's webhooks, watchers hear the moves but
 /// never the membership, and a server subscription hears none of them.
 pub async fn revisions_policy_and_membership_reach_the_repository_webhooks(
@@ -848,6 +1021,7 @@ pub async fn a_membership_event_is_written_with_its_change_or_not_at_all(
         payload: format!("{{\"change\":\"{change}\"}}"),
         at: t0(),
         repo_id: Some(record.id.to_string()),
+        owner_id: None,
     };
     let round = std::cell::Cell::new(1);
     let queued = async || {
@@ -1396,6 +1570,7 @@ fn draft(event_type: &str) -> EventDraft {
         payload: "{}".into(),
         at: t0(),
         repo_id: None,
+        owner_id: None,
     }
 }
 

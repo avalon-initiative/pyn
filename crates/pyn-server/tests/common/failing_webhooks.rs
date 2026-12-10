@@ -106,6 +106,7 @@ impl WebhookStore for FailingWebhooks {
     async fn append_limit_reached(
         &self,
         owner: &UserId,
+        _owner_id: &AccountId,
         limit: &str,
         payload: &str,
         now: DateTime<Utc>,

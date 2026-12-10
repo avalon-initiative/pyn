@@ -57,6 +57,7 @@ mod me_scope;
 mod migrate_objects;
 mod oidc;
 mod openapi;
+mod org_webhooks;
 mod orgs;
 mod outbox_events;
 mod outsiders;

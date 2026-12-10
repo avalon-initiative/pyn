@@ -40,8 +40,9 @@ identities are left as they are. Other accounts are not touched. When the admini
 
 After a recovery, review what could still act or listen on the old administrator's behalf: webhooks
 (`pyn admin webhook list`, and `pyn admin webhook show <id>` for who created one) and service credentials (`pyn admin service-credential list`).
-Recovery changes neither. Disabling the account that created a webhook disables the webhook
-([webhooks](../concepts/webhooks.md)); a service credential is revoked with `pyn admin service-credential revoke <name>`.
+Recovery changes neither. Disabling the account that created a server webhook disables it
+([webhooks](../concepts/webhooks.md)); organization and repository webhooks stay on and are reviewed by those who manage
+them. A service credential is revoked with `pyn admin service-credential revoke <name>`.
 
 Each recovery is written to the server audit log (`GET /v1/admin/audit`) as `admin_granted`, plus `account_enabled` when
 it lifted a disable, with the actor `@host-recovery`, and to the server log as a `host recovery` warning.

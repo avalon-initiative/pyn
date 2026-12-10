@@ -714,6 +714,18 @@ async fn actions_that_grant_lasting_access_need_a_fresh_second_factor() {
         ("DELETE", "/v1/admin/webhooks/1/secrets/1", None),
         (
             "POST",
+            "/v1/orgs/acme/webhooks",
+            Some(json!({"name": "hook", "url": "https://hooks.example/in"})),
+        ),
+        (
+            "PATCH",
+            "/v1/orgs/acme/webhooks/1",
+            Some(json!({"url": "https://elsewhere.example/in"})),
+        ),
+        ("POST", "/v1/orgs/acme/webhooks/1/secrets", None),
+        ("DELETE", "/v1/orgs/acme/webhooks/1/secrets/1", None),
+        (
+            "POST",
             "/v1/me/emails",
             Some(json!({"address": "root@corp.example"})),
         ),

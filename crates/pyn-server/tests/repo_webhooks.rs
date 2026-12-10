@@ -26,14 +26,14 @@ use tower::ServiceExt;
 
 const PASSWORD: &str = "correct horse battery";
 
-struct World {
-    app: Router,
-    hooks: Arc<MemoryWebhookStore>,
-    repos: Arc<Repositories>,
-    access: Arc<AccessService>,
+pub(crate) struct World {
+    pub(crate) app: Router,
+    pub(crate) hooks: Arc<MemoryWebhookStore>,
+    pub(crate) repos: Arc<Repositories>,
+    pub(crate) access: Arc<AccessService>,
 }
 
-async fn world(caps: (u64, u64)) -> World {
+pub(crate) async fn world(caps: (u64, u64)) -> World {
     let clock = Arc::new(SystemClock);
     let hooks = Arc::new(MemoryWebhookStore::new());
     let meta = Arc::new(MemoryMetadataStore::new().with_outbox(hooks.clone()));
@@ -97,23 +97,29 @@ async fn world(caps: (u64, u64)) -> World {
     }
 }
 
-struct Reply {
-    status: StatusCode,
-    body: Vec<u8>,
+pub(crate) struct Reply {
+    pub(crate) status: StatusCode,
+    pub(crate) body: Vec<u8>,
 }
 
 impl Reply {
-    fn json<T: serde::de::DeserializeOwned>(&self) -> T {
+    pub(crate) fn json<T: serde::de::DeserializeOwned>(&self) -> T {
         serde_json::from_slice(&self.body)
             .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&self.body)))
     }
 
-    fn is(&self, status: StatusCode, code: &str) -> bool {
+    pub(crate) fn is(&self, status: StatusCode, code: &str) -> bool {
         self.status == status && self.json::<api::ErrorBody>().code == code
     }
 }
 
-async fn send(app: &Router, who: &str, method: &str, uri: &str, body: Option<Value>) -> Reply {
+pub(crate) async fn send(
+    app: &Router,
+    who: &str,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+) -> Reply {
     let builder = Request::builder()
         .method(method)
         .uri(uri)
@@ -129,12 +135,19 @@ async fn send(app: &Router, who: &str, method: &str, uri: &str, body: Option<Val
     }
 }
 
-async fn token_for(app: &Router, name: &str) -> String {
+pub(crate) async fn token_for(app: &Router, name: &str) -> String {
     let body = json!({"username": name, "password": PASSWORD});
     let r = send(app, "root", "POST", "/v1/register", Some(body.clone())).await;
     assert_eq!(r.status, StatusCode::CREATED);
     let r = send(app, "root", "POST", "/v1/login", Some(body)).await;
     r.json::<api::CreatedToken>().token
+}
+
+pub(crate) fn identity(name: &str) -> pyn_core::Identity {
+    pyn_core::Identity {
+        user: UserId::new(name),
+        credential: pyn_core::Credential::Session,
+    }
 }
 
 async fn repo(app: &Router, who: &str, name: &str) {
@@ -162,7 +175,7 @@ async fn hook(app: &Router, who: &str, repo: &str, types: &[&str]) -> api::Creat
     r.json()
 }
 
-async fn deliveries(app: &Router, who: &str, uri: &str) -> Vec<api::WebhookDelivery> {
+pub(crate) async fn deliveries(app: &Router, who: &str, uri: &str) -> Vec<api::WebhookDelivery> {
     let r = send(app, who, "GET", uri, None).await;
     assert_eq!(r.status, StatusCode::OK);
     r.json::<api::WebhookDeliveryPage>().deliveries
@@ -526,7 +539,7 @@ async fn a_ping_goes_to_one_webhook_and_a_delivery_can_be_sent_again() {
     let event: api::Event = serde_json::from_str(&due[0].event.payload).unwrap();
     assert_eq!(event.event_type, "ping");
     assert!(
-        matches!(event.data, api::EventData::Ping(p) if p.webhook_id == one.webhook.id && p.repo == "game" && p.actor == "alice")
+        matches!(event.data, api::EventData::Ping(p) if p.webhook_id == one.webhook.id && p.repo.as_deref() == Some("game") && p.actor == "alice")
     );
 
     let r = send(

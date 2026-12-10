@@ -6,11 +6,11 @@ use std::sync::Arc;
 use chrono::{DateTime, Duration, TimeZone, Utc};
 
 use super::Webhooks;
-use crate::UserId;
 use crate::webhook::{
     DeliveryQuery, DeliveryStatus, FixedJitter, MAX_ATTEMPTS, NewSecret, NewSubscription,
     SubscriptionUpdate, retention, retry_delay,
 };
+use crate::{AccountId, UserId};
 
 fn t0() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2030, 1, 1, 12, 0, 0).unwrap()
@@ -802,7 +802,13 @@ pub async fn limit_events_admit_each_owner_and_kind_only_after_an_hour(store: We
         for owner in ["alice", "studio"] {
             for kind in ["repositories", "members", "storage_bytes", "locks"] {
                 let event = store
-                    .append_limit_reached(&UserId::new(owner), kind, "1", clock.now())
+                    .append_limit_reached(
+                        &UserId::new(owner),
+                        &AccountId::new(owner),
+                        kind,
+                        "1",
+                        clock.now(),
+                    )
                     .await
                     .unwrap();
                 assert_eq!(
@@ -847,7 +853,13 @@ pub async fn racing_limit_admissions_append_exactly_one_event(store: Webhooks) {
         tasks.push(tokio::spawn(async move {
             barrier.wait().await;
             store
-                .append_limit_reached(&UserId::new("alice"), "repositories", "1", t0())
+                .append_limit_reached(
+                    &UserId::new("alice"),
+                    &AccountId::new("alice"),
+                    "repositories",
+                    "1",
+                    t0(),
+                )
                 .await
                 .unwrap()
         }));
@@ -882,7 +894,7 @@ impl crate::LimitEvents for RepositoryLimitEvents {
         assert_eq!(event.kind, crate::LimitKind::Repositories);
         assert_eq!(event.value, 0);
         self.0
-            .append_limit_reached(&event.owner, "repositories", "1", now)
+            .append_limit_reached(&event.owner, &event.owner_id, "repositories", "1", now)
             .await?;
         Ok(())
     }

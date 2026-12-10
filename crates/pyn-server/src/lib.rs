@@ -58,6 +58,7 @@ pub mod observe;
 mod oidc_api;
 mod org_api;
 mod org_settings_api;
+mod org_webhook_api;
 pub mod origin;
 mod outsiders;
 mod owner_locks_api;
@@ -146,6 +147,7 @@ struct RepoAddress {
         (name = "Organizations", description = "Organizations, their members, invitations, settings and policies."),
         (name = "Teams", description = "Teams within an organization."),
         (name = "Repositories", description = "Creating, finding, forking, starring, watching and managing repositories."),
+        (name = "Organization webhooks", description = "Webhooks an organization's owners manage: events about the organization and its repositories, delivery log, redelivery, test pings and secret rotation."),
         (name = "Repository webhooks", description = "Webhooks a repository's administrators manage: lock and other repository events, delivery log, redelivery, test pings and secret rotation."),
         (name = "Repository access", description = "Who can do what in a repository: members, teams, roles and invitations."),
         (name = "Files and policy", description = "Browsing and downloading files, and the collaboration policy that governs each path."),
@@ -312,6 +314,17 @@ struct RepoAddress {
         webhook_api::retire_webhook_secret,
         webhook_api::list_webhook_deliveries,
         webhook_api::redeliver_webhook,
+        org_webhook_api::list_org_webhook_event_types,
+        org_webhook_api::list_org_webhooks,
+        org_webhook_api::create_org_webhook,
+        org_webhook_api::get_org_webhook,
+        org_webhook_api::update_org_webhook,
+        org_webhook_api::delete_org_webhook,
+        org_webhook_api::rotate_org_webhook_secret,
+        org_webhook_api::retire_org_webhook_secret,
+        org_webhook_api::list_org_webhook_deliveries,
+        org_webhook_api::redeliver_org_webhook,
+        org_webhook_api::ping_org_webhook,
         repo_webhook_api::list_repo_webhook_event_types,
         repo_webhook_api::list_repo_webhooks,
         repo_webhook_api::create_repo_webhook,
