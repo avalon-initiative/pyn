@@ -1052,7 +1052,7 @@ enum RepoCommand {
     },
     /// List the repositories you belong to.
     List {
-        /// Only this owner's.
+        /// Only this owner's, including its public repositories you have no role in.
         #[arg(long)]
         owner: Option<String>,
     },
@@ -5001,7 +5001,7 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
         RepoCommand::List { owner } => {
             let mut req = api.get("/v1/repos");
             if let Some(owner) = &owner {
-                req = req.query(&[("owner", owner)]);
+                req = req.query(&[("owner", owner.as_str()), ("include", "public")]);
             }
             let repos = api.all_pages(&req, "after", |p: api::RepoPage| (p.repos, p.next_after))?;
             let rows: Vec<Vec<String>> = repos

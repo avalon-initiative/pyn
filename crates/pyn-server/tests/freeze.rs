@@ -880,6 +880,7 @@ pub(crate) async fn repo_state(app: &Router, who: &str, owner: &str) -> Vec<Valu
         format!("/v1/repos/{owner}/game/roles"),
         format!("/v1/repos/{owner}/game/audit"),
         format!("/v1/repos?owner={owner}"),
+        format!("/v1/repos?owner={owner}&include=public"),
     ] {
         let r = send(app, who, "GET", &uri, None).await;
         assert_eq!(r.status, StatusCode::OK, "{uri}: {}", r.code());

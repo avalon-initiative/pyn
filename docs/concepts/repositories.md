@@ -443,6 +443,13 @@ tokens, password), create repositories in its own namespace and read public repo
 - A token limited to other repositories, or a role without `read`, still reads a public repository (`read` only); its writes there, rename and delete included, answer `403`, never `401`.
 - `GET /v1/repos` and `GET /v1/me/locks` list only repositories where the caller has a role (or, for locks, can read);
   public repositories are reached by address or found through `GET /v1/explore/repos`. Both are [paged](#paged-lists).
+- **One owner's repositories.** `GET /v1/repos?owner=NAME&include=public` lists what the caller may know about among one
+  user's or organization's repositories: the public ones and those the caller has a role in, each with `role` (null where
+  the caller has none). A private repository is listed only where reading it by address would find it, so a token limited to
+  other repositories sees just the public ones, with a null role. It needs a credential, like every `GET /v1/repos`, and
+  `include` without `owner`, or with any value but `public`, is `400 invalid_request`. An unknown owner answers an empty page.
+  Public repositories of a frozen or disabled owner stay listed, as on `GET /v1/explore/repos`. On the command line,
+  `pyn repo list --owner NAME` prints this list, with `-` as the role where you have none.
 - **Discovery.** `GET /v1/explore/repos` lists public repositories, with or without credentials (a wrong or expired
   credential is still `401`); a private repository never appears. It is paged like the file list: `?limit=` (default 50,
   maximum 200) and `?after=owner/name`, answering `{repos, next_after}` in `owner/name` order, where `next_after` is null on
@@ -549,7 +556,7 @@ page is shorter than `limit` only when it is the last.
 
 | Route | Answer | Order and cursor | Filters |
 | --- | --- | --- | --- |
-| `GET /v1/repos` | `{repos, next_after}` | by `owner/name`; `after=owner/name` | `owner` |
+| `GET /v1/repos` | `{repos, next_after}` | by `owner/name`; `after=owner/name` | `owner`, `include=public` (with `owner`: [its public repositories too](#visibility)) |
 | `GET /v1/explore/repos` | `{repos, next_after}` | by `owner/name`; `after=owner/name` | |
 | `GET /v1/repos/{owner}/{name}/forks` | `{repos, next_after}` | by `owner/name`; `after=owner/name` | |
 | `GET /v1/repos/{owner}/{name}/branches` | `{branches, next_after}` | the default branch first, then by name; `after=<branch name>` | `filter=yours\|active\|stale` ([branches](branches.md#api)) |
@@ -569,7 +576,7 @@ Names and paths are ordered bytewise (`Zed` before `alpha`). The command line fo
 
 | Route | Purpose |
 | --- | --- |
-| `GET /v1/repos` | repositories you belong to, including every one of an organization you own (`?owner=` narrows it), each with your role, [paged](#paged-lists) (`?after=owner/name`, `?limit=`) |
+| `GET /v1/repos` | repositories you belong to, including every one of an organization you own (`?owner=` narrows it), each with your role, [paged](#paged-lists) (`?after=owner/name`, `?limit=`); `?owner=&include=public` adds that owner's [public ones](#visibility) |
 | `GET /v1/explore/repos` | public repositories, signed in or not (`?after=owner/name`, `?limit=`); see [Visibility](#visibility) |
 | `POST /v1/repos` | create `{name, owner?, visibility?, lease_hours?, max_locks_per_user?, default_branch?, description?, links?, topics?, allow_private_forks?, starter_policy?, starter_default?, import_policy?}` ([the starter policy](pyn-toml.md#pyntoml-is-a-tracked-file)) |
 | `GET /v1/repos/{owner}/{name}/collisions` | files that are one [where case is ignored](pyn-toml.md#paths-that-name-one-file) (`?branch=`, `?after=`, `?limit=`) |
