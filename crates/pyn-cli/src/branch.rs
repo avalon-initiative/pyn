@@ -1246,15 +1246,11 @@ pub fn restore_revision(
     };
     if worktree {
         let me = backend.whoami()?;
-        let targets = [(entry, revision)];
-        let edited = edited_exclusive(ws, &state, &targets)?;
-        if !edited.is_empty() && !yes {
-            confirm_discard(&edited)?;
+        if !yes && loses_content(ws, state.get(path), path, &source.content)? {
+            confirm_discard(&[path.to_string()])?;
         }
-        for (entry, revision) in &targets {
-            // The record keeps the revision the copy builds on, so the content reads as a change.
-            sync::fetch(backend, ws, entry, *revision, &me)?;
-        }
+        // The record keeps the revision the copy builds on, so the content reads as a change.
+        sync::fetch(backend, ws, &entry, revision, &me)?;
     }
     if staged {
         let bytes = backend.content(path, revision, None)?;
@@ -1262,6 +1258,23 @@ pub fn restore_revision(
     }
     crate::lockcheck::note_offline(backend, &[&path.to_string()]);
     Ok(())
+}
+
+/// Whether writing `incoming` at `path` would lose bytes that are neither it nor the recorded content: an edit, or a
+/// file pyn does not track.
+fn loses_content(
+    ws: &Workspace,
+    known: Option<&FileState>,
+    path: &str,
+    incoming: &str,
+) -> Result<bool> {
+    let abs = ws.abs(path);
+    if !localfile::exists(&abs) {
+        return Ok(false);
+    }
+    let (file_mode, bytes) = localfile::read(&abs)?;
+    Ok(crate::workspace::hash_of(&bytes) != incoming
+        && known.is_none_or(|k| k.changed(file_mode, &bytes)))
 }
 
 /// The exclusive paths among `targets` whose local edits a restore would overwrite, locked by the user or not.

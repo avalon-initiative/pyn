@@ -29,6 +29,7 @@ mod diffstat;
 mod dirstat;
 mod edit_base;
 mod ext_diff;
+mod forwarded;
 mod freeze;
 mod git_home;
 mod git_log_options;
@@ -3924,7 +3925,17 @@ fn run(cli: Cli) -> Result<()> {
                     "`restore --staged --source` needs a git repository; a pyn server has no commit to restore the index from",
                 );
             }
-            staging::unstage(in_workspace("restore --staged")?, &cwd, &args)?;
+            let w = in_workspace("restore --staged")?;
+            if let [_, revision] = args.as_slice()
+                && revision_number(revision).is_ok()
+                && !w.abs(&rp(revision)?).exists()
+            {
+                usage_error(
+                    "`restore --staged` takes paths; to stage a revision's content use \
+                     `restore --staged --source <revision> <path>`",
+                );
+            }
+            staging::unstage(w, &cwd, &args)?;
         }
         Command::History(History::Restore {
             args,

@@ -17,7 +17,7 @@ use crate::local_sync::{Joined, Judge, Rejected, local_ref};
 use crate::merging::MergeArgs;
 use crate::snapshot::{self, short};
 use crate::workspace::Workspace;
-use crate::{branch, local_merge, local_switch, local_tags};
+use crate::{branch, forwarded, local_merge, local_switch, local_tags};
 
 /// How deep the bases of a criss-cross merge are merged, as the server does.
 const MAX_BASE_DEPTH: u8 = 4;
@@ -337,7 +337,9 @@ pub fn run(backend: &dyn Backend, api: &Api, ws: &Workspace, args: &MergeArgs) -
             .refs()
             .update_checked(&local, was, &theirs)
             .context(moved)?;
-        store.note_forwarded(&here, &theirs)?;
+        if let Some(ours) = ours {
+            forwarded::note(&store, &here, (&ours, &theirs), &source.label())?;
+        }
         let from = ours.map_or_else(String::new, |o| short(&o.to_hex()).to_string());
         println!("Updating {from}..{}\nFast-forward", short(&theirs.to_hex()));
         print_paths(&before, &incoming);

@@ -16,6 +16,7 @@ use crate::backend::Backend;
 use crate::branch;
 use crate::client::Api;
 use crate::client::ApiError;
+use crate::forwarded;
 use crate::git_home::ServerPush;
 use crate::local_commit::signature;
 use crate::local_merge::{self, Control};
@@ -106,10 +107,6 @@ fn fold_keys<'a>(paths: impl IntoIterator<Item = &'a Vec<u8>>) -> HashSet<String
         .into_iter()
         .map(|p| pyn_object::fold_key(&String::from_utf8_lossy(p)))
         .collect()
-}
-
-fn forwarded_ref(branch: &str) -> String {
-    format!("refs/pyn/forwarded/{branch}")
 }
 
 pub(crate) fn local_ref(branch: &str) -> String {
@@ -213,47 +210,6 @@ impl LocalStore {
     /// Every commit of a remote-tracking branch, which the server therefore holds.
     pub(crate) fn on_server(&self) -> Result<HashSet<ObjectId>> {
         self.reach(self.remote_heads()?.into_iter().map(|(_, id)| id).collect())
-    }
-
-    /// Notes that `pyn merge` fast-forwarded the local `branch` to `to`.
-    pub(crate) fn note_forwarded(&self, branch: &str, to: &ObjectId) -> Result<()> {
-        self.repo().refs().update(&forwarded_ref(branch), to)?;
-        Ok(())
-    }
-
-    fn forget_forwarded(&self, branch: &str) -> Result<()> {
-        self.repo()
-            .refs()
-            .delete(&forwarded_ref(branch), Expect::Any)?;
-        Ok(())
-    }
-
-    /// The commit `pyn merge` fast-forwarded to, when it is an `outgoing` one that the server holds with all before it
-    /// and that descends from its head `at`; with the commits after it.
-    fn forwarded_prefix(
-        &self,
-        branch: &str,
-        outgoing: &Outgoing,
-        at: ObjectId,
-    ) -> Result<Option<(ObjectId, Option<Outgoing>)>> {
-        let Some(target) = self.repo().refs().resolve(&forwarded_ref(branch))? else {
-            return Ok(None);
-        };
-        let Some(position) = outgoing.commits.iter().position(|c| *c == target) else {
-            return Ok(None);
-        };
-        let stored = self.on_server()?;
-        let (prefix, rest) = outgoing.commits.split_at(position + 1);
-        if !prefix.iter().all(|c| stored.contains(c))
-            || !self.ancestors(Some(target))?.contains(&at)
-        {
-            return Ok(None);
-        }
-        let rest = (!rest.is_empty()).then(|| Outgoing {
-            commits: rest.to_vec(),
-            base: Some(target),
-        });
-        Ok(Some((target, rest)))
     }
 
     /// The first-parent chain from `tip` down to the first `known` commit, whatever it merges.
@@ -1297,7 +1253,7 @@ pub fn explain_push(err: anyhow::Error, branch: &str) -> anyhow::Error {
         return err;
     };
     let (headline, hint) = match e.code.as_str() {
-        "not_fast_forward" | "stale_base" => (
+        "not_fast_forward" | "stale_base" | "merge_stale" => (
             format!(" ! [rejected]        {branch} -> {branch} (non-fast-forward)"),
             "Updates were rejected because the server has commits you do not have locally.\n\
              hint: Run `pyn pull` to bring them in and merge them, then push again.",
@@ -1494,7 +1450,7 @@ fn push_branch(
         Some(p) => Some(p),
         None => store.published_or_base(local)?,
     };
-    let Some(mut outgoing) = store.outgoing_to(Some(local_tip), published)? else {
+    let Some(outgoing) = store.outgoing_to(Some(local_tip), published)? else {
         if on_server.is_none() {
             bail!(
                 "the server has no branch '{branch}' and '{local}' has no commit it lacks, so a push would create nothing; commit first"
@@ -1508,9 +1464,18 @@ fn push_branch(
         .last()
         .copied()
         .context("no outgoing commit to push")?;
+    let forward = forwarded::standing(store, local).filter(|f| f.destination == branch);
     if let Some(p) = published
         && !store.ancestors(Some(tip))?.contains(&p)
     {
+        if let Some(forward) = &forward {
+            eprintln!(
+                "hint: Merging them with `pyn pull` makes the push need your lock on the exclusive files the \
+                 fast-forward changed; to merge on top of them instead, run `pyn reset --hard origin/{branch}`, then \
+                 `pyn merge {}`.",
+                forward.source
+            );
+        }
         return Err(explain_push(
             ApiError {
                 code: "not_fast_forward".into(),
@@ -1523,31 +1488,24 @@ fn push_branch(
         ));
     }
     let current = local == crate::branch::name(Some(ws));
-    // A fast-forward `pyn merge` made onto commits the server has is published as the server's own merge, with its rules.
-    let (mut published, mut on_server) = (published, on_server);
-    let mut moved = None;
-    if let Some(at) = on_server
-        && let Some((target, rest)) = store.forwarded_prefix(local, &outgoing, at)?
+    // Only exactly what a fast-forward merge made, onto the head it was made on, goes as the server's own merge, with
+    // its rules; anything else is pushed and needs the locks.
+    if let Some(forward) = &forward
+        && let (from, to) = (forward.from()?, forward.to()?)
+        && to == tip
+        && on_server == Some(from)
+        && {
+            let stored = store.on_server()?;
+            outgoing.commits.iter().all(|c| stored.contains(c))
+        }
     {
-        if let Some(rest) = &rest {
-            check_resolved(ws, store, rest, branch)?;
-            if current {
-                check_edit_bases(backend, ws, store, rest, (Some(target), branch))?;
-            }
-            check_locks(backend, store, rest, (local, branch), Some(target))?;
-        }
-        let response = fast_forward_remote(backend, branch, &target)?;
-        store.repo().refs().update(&tracking_ref(branch), &target)?;
-        store.forget_forwarded(local)?;
+        check_resolved(ws, store, &outgoing, branch)?;
+        let response = fast_forward_remote(backend, branch, (&from, &to))?;
+        store.repo().refs().update(&tracking_ref(branch), &to)?;
         if current {
-            adopt_pushed(backend, ws, store, &target, &response)?;
+            adopt_pushed(backend, ws, store, &to, &response)?;
         }
-        print_pushed(backend, (published, target), (local, branch), &response)?;
-        let Some(rest) = rest else {
-            return Ok(());
-        };
-        outgoing = rest;
-        (published, on_server, moved) = (Some(target), Some(target), Some(target));
+        return print_pushed(backend, (published, to), (local, branch), &response);
     }
     check_resolved(ws, store, &outgoing, branch)?;
     if current {
@@ -1582,15 +1540,7 @@ fn push_branch(
             })
         }
     }
-    .map_err(|e| {
-        if let Some(to) = moved {
-            eprintln!(
-                "'{branch}' was fast-forwarded to {} on the server, but the commits after it were not pushed",
-                short(&to.to_hex())
-            );
-        }
-        explain_push(e, branch)
-    })?;
+    .map_err(|e| explain_push(e, branch))?;
     let mut head = parse_id(&response.head)?;
     let changed = pushed_paths(&response);
     // A policy commit can make the server add conversion commits on top; `fetch` brings them in.
@@ -1610,11 +1560,11 @@ fn push_branch(
     print_pushed(backend, (published, head), (local, branch), &response)
 }
 
-/// Moves the server's `branch` to `target`, a commit it holds that descends from the branch's head.
+/// Moves the server's `branch` from the head `from` to `target`, a commit it holds that descends from it.
 fn fast_forward_remote(
     backend: &dyn Backend,
     branch: &str,
-    target: &ObjectId,
+    (from, target): (&ObjectId, &ObjectId),
 ) -> Result<api::PushResponse> {
     let api = backend.pyn_server("push")?;
     let body = api::MergeRequest {
@@ -1622,7 +1572,7 @@ fn fast_forward_remote(
         target: Some(branch.to_string()),
         fast_forward: Some(api::MergeFastForward::Only),
         message: None,
-        expect_target: None,
+        expect_target: Some(from.to_hex()),
         resolutions: Vec::new(),
     };
     let report: api::MergeReport = api
@@ -1632,6 +1582,13 @@ fn fast_forward_remote(
         )
         .map_err(|e| explain_push(e, branch))?
         .json()?;
+    if report.outcome != api::MergeOutcome::FastForward {
+        return Err(Rejected(format!(
+            " ! [rejected]        {branch} -> {branch} (not a fast-forward)\n\
+             hint: Run `pyn pull`, then push again.\nnothing was pushed; the server is unchanged"
+        ))
+        .into());
+    }
     let mut paths: Vec<api::PushedPath> = report
         .changes
         .iter()

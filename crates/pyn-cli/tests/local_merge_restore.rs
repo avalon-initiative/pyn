@@ -113,6 +113,9 @@ fn a_fast_forward_of_a_server_branch_is_published_by_push_without_new_locks() {
     assert_eq!(head(&env, &direct), before, "merge publishes nothing");
     assert_eq!(status(&env, &ws), "");
 
+    // Neither reading the server nor looking at the workspace moves the branch.
+    env.ok(&ws, "alice", &["fetch"]);
+    env.ok(&ws, "alice", &["log", "--commits"]);
     env.ok(&ws, "alice", &["push"]);
     assert_ne!(head(&env, &direct), before);
     assert_eq!(published(&env, &direct, "Content/m.umap"), "map two");
@@ -131,21 +134,6 @@ fn a_push_that_no_merge_made_still_needs_the_lock() {
     let refused = env.fails(&ws, "alice", &["push", "origin", "feature:main"]);
     assert!(refused.contains("lock required"), "{refused}");
     assert_eq!(head(&env, &direct), before);
-}
-
-#[test]
-fn a_commit_on_a_fast_forward_is_pushed_with_it() {
-    let (env, ws, direct) = seeded();
-    server_branch(&env, &direct, "feature", &[("Content/m.umap", "map two")]);
-    env.ok(&ws, "alice", &["merge", "feature"]);
-    commit(&env, &ws, "Source/a.cpp", "mine\n");
-    let before = head(&env, &direct);
-
-    env.ok(&ws, "alice", &["push"]);
-    assert_ne!(head(&env, &direct), before);
-    assert_eq!(published(&env, &direct, "Content/m.umap"), "map two");
-    assert_eq!(published(&env, &direct, "Source/a.cpp"), "mine\n");
-    assert_eq!(status(&env, &ws), "");
 }
 
 #[test]
@@ -391,4 +379,142 @@ fn restore_with_staged_and_source_leaves_the_working_copy() {
     let refused = env.fails(&ws, "alice", &["push"]);
     assert!(refused.contains("lock required"), "{refused}");
     assert_eq!(head(&env, &direct), before);
+}
+
+/// A workspace whose `main` was fast-forwarded by `pyn merge` to a server branch that changed an exclusive file.
+fn forwarded() -> (Env, PathBuf, PathBuf) {
+    let (env, ws, direct) = seeded();
+    env.ok(&direct, "alice", &["branch", "release"]);
+    server_branch(&env, &direct, "feature", &[("Content/m.umap", "map two")]);
+    env.ok(&ws, "alice", &["fetch"]);
+    env.ok(&ws, "alice", &["merge", "feature"]);
+    (env, ws, direct)
+}
+
+fn push_needs_the_lock(env: &Env, ws: &Path, direct: &Path, args: &[&str]) {
+    let before = head(env, direct);
+    let refused = env.fails(ws, "alice", args);
+    assert!(refused.contains("lock required"), "{refused}");
+    assert_eq!(head(env, direct), before, "nothing was published");
+}
+
+#[test]
+fn a_branch_moved_since_the_fast_forward_needs_the_lock_even_when_moved_back() {
+    let (env, ws, direct) = forwarded();
+    commit(&env, &ws, "Source/a.cpp", "mine\n");
+    env.ok(&ws, "alice", &["reset", "--hard", "--yes", "HEAD~1"]);
+    assert_eq!(read(&ws, "Content/m.umap"), "map two");
+    push_needs_the_lock(&env, &ws, &direct, &["push"]);
+
+    env.ok(&ws, "alice", &["reset", "--hard", "--yes", "origin/main"]);
+    env.ok(&ws, "alice", &["merge", "feature"]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(published(&env, &direct, "Content/m.umap"), "map two");
+}
+
+#[test]
+fn a_recreated_branch_does_not_inherit_the_fast_forward() {
+    let (env, ws, direct) = forwarded();
+    env.ok(&ws, "alice", &["switch", "feature"]);
+    env.ok(&ws, "alice", &["branch", "-D", "main"]);
+    env.ok(&ws, "alice", &["branch", "main", "origin/feature"]);
+    env.ok(&ws, "alice", &["branch", "-u", "origin/main", "main"]);
+    env.ok(&ws, "alice", &["switch", "main"]);
+    push_needs_the_lock(&env, &ws, &direct, &["push"]);
+}
+
+#[test]
+fn a_fast_forward_is_published_only_to_the_branch_it_was_made_on() {
+    let (env, ws, direct) = forwarded();
+    push_needs_the_lock(&env, &ws, &direct, &["push", "origin", "main:release"]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(published(&env, &direct, "Content/m.umap"), "map two");
+}
+
+#[test]
+fn commits_on_top_of_a_fast_forward_publish_all_or_nothing() {
+    let (env, ws, direct) = forwarded();
+    commit(&env, &ws, "Source/a.cpp", "mine\n");
+    push_needs_the_lock(&env, &ws, &direct, &["push"]);
+    env.ok(&ws, "alice", &["lock", "Content/m.umap"]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(published(&env, &direct, "Content/m.umap"), "map two");
+    assert_eq!(published(&env, &direct, "Source/a.cpp"), "mine\n");
+}
+
+#[test]
+fn a_fast_forward_the_server_moved_past_is_refused_and_can_be_made_again() {
+    let (env, ws, direct) = forwarded();
+    write(&direct, "Source/a.cpp", "theirs\n");
+    env.ok(
+        &direct,
+        "alice",
+        &["commit", "Source/a.cpp", "-m", "main moves"],
+    );
+    let before = head(&env, &direct);
+
+    let refused = env.fails(&ws, "alice", &["push"]);
+    assert!(refused.contains("non-fast-forward"), "{refused}");
+    assert_eq!(head(&env, &direct), before);
+    env.ok(&ws, "alice", &["fetch"]);
+    let refused = env.fails(&ws, "alice", &["push"]);
+    assert!(
+        refused.contains("pyn reset --hard origin/main"),
+        "{refused}"
+    );
+
+    env.ok(&ws, "alice", &["reset", "--hard", "--yes", "origin/main"]);
+    env.ok(&ws, "alice", &["merge", "feature"]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(published(&env, &direct, "Content/m.umap"), "map two");
+    assert_eq!(published(&env, &direct, "Source/a.cpp"), "theirs\n");
+}
+
+#[test]
+fn a_fast_forward_the_server_already_took_reports_no_success() {
+    let (env, ws, direct) = forwarded();
+    env.ok(&direct, "alice", &["merge", "feature"]);
+    write(&direct, "Source/a.cpp", "later\n");
+    env.ok(
+        &direct,
+        "alice",
+        &["commit", "Source/a.cpp", "-m", "main moves"],
+    );
+    let before = head(&env, &direct);
+
+    let refused = env.fails(&ws, "alice", &["push"]);
+    assert!(refused.contains("non-fast-forward"), "{refused}");
+    assert_eq!(head(&env, &direct), before);
+    env.ok(&ws, "alice", &["pull"]);
+    assert_eq!(read(&ws, "Source/a.cpp"), "later\n");
+}
+
+#[test]
+fn restore_asks_before_overwriting_an_untracked_file() {
+    let (env, ws, direct) = seeded();
+    env.ok(&direct, "alice", &["lock", "Content/n.umap"]);
+    write(&direct, "Content/n.umap", "new map");
+    env.ok(&direct, "alice", &["add", "Content/n.umap"]);
+    env.ok(&direct, "alice", &["commit", "-m", "n"]);
+    write(&ws, "Content/n.umap", "my own work");
+
+    env.fails(&ws, "alice", &["restore", "Content/n.umap", "1"]);
+    assert_eq!(read(&ws, "Content/n.umap"), "my own work");
+    env.ok(&ws, "alice", &["restore", "Content/n.umap", "1", "--yes"]);
+    assert_eq!(read(&ws, "Content/n.umap"), "new map");
+}
+
+#[test]
+fn restore_staged_with_a_revision_names_the_source_form() {
+    let (env, ws, _direct) = seeded();
+    let out = env.run(
+        &ws,
+        "alice",
+        &["restore", "--staged", "Content/m.umap", "1"],
+    );
+    assert_eq!(out.status.code(), Some(129), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("--source"),
+        "{out:?}"
+    );
 }

@@ -160,7 +160,7 @@ brings the old content back.
 In a workspace with local commits, the default, it follows `git restore --source` and publishes nothing: the working copy
 takes that revision's content, to be staged, committed and pushed like any edit. `--staged` stages it and leaves the file,
 `--staged --worktree` does both. No lock is needed to restore; publishing needs it, as for any change to an exclusive file.
-Local edits of the file are discarded only after a confirmation (or `--yes`), and `-m` is refused (the message belongs to
+Local edits of the file, or an untracked file in its place, are overwritten only after a confirmation (or `--yes`), and `-m` is refused (the message belongs to
 `pyn commit`). What is pushed is an ordinary revision: it needs the `checkin` permission, not `restore`, and records no
 `restored_from`.
 

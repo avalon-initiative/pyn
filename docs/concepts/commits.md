@@ -397,8 +397,8 @@ says there is nothing to push).
   included. With packed transfer the blobs at or under 1 MiB, the trees and the commits go in one `POST .../push/packed`,
   streamed as it is built; a larger file's missing chunks are uploaded first, four at a time, and the pack carries its
   assembly, and small files beyond `upload_part_size` go first in `POST .../objects/packed` packs. The local history must contain the fetched tip, else `non-fast-forward`; a merge may only merge in commits the
-  server already has, on any branch. It is accepted or refused whole, except after a fast-forward `pyn merge` made onto
-  commits the server has, which is published first by the server's fast-forward
+  server already has, on any branch. It is accepted or refused whole. A push of exactly a fast-forward `pyn merge` made is
+  sent as the server's own fast-forward instead
   ([merging](merging.md#merges-in-a-workspace-with-local-commits)). On success the
   remote-tracking ref moves to the new head, so the commits are no longer unpublished; the files take the revisions the server
   made, and exclusive files go read-only again (a deleted path leaves the workspace's state). A commit that deletes a path or
