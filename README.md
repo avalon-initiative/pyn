@@ -92,7 +92,20 @@ Every answer is also a flag, so it runs unattended (`./install.sh --help`). The 
 
 ## Run it
 
-One command brings up a server with a seeded demo (in memory, so nothing to install):
+Building from a checkout needs Linux or macOS with:
+
+- Rust through [rustup](https://rustup.rs), at the version the build stage of the [`Dockerfile`](Dockerfile) names
+- `make`, a C compiler and `curl`
+- for the tests, `git`. CI compares against the version pinned in [`.github/actions/setup-git`](.github/actions/setup-git/action.yml),
+  so if a compatibility test fails only on your machine, check your git version first
+
+[`cargo-nextest`](https://nexte.st) is optional and makes the tests faster. Before opening a pull request, run:
+
+```bash
+make check-fast          # format check, clippy and tests; no database or Docker needed
+```
+
+One command brings up a server with a seeded demo, in memory, with no database to set up:
 
 ```bash
 make dev                 # builds, starts the server in the background, creates accounts, repositories, files and locks
