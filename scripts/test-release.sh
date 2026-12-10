@@ -313,10 +313,19 @@ printf '[]\n' > "$GH_FIX/releases.json"
 body_for() { PATH="$work/ghbin:$PATH" GITHUB_REPOSITORY=o/r GITHUB_SHA=abc "$src/scripts/release-body.sh" v1.0.0; }
 pr() { jq -n --arg b "$1" '[{number: 7, body: $b}]' > "$GH_FIX/pulls.json"; }
 notes() { jq -n --arg b "$1" '{name: "v1.0.0", body: $b}' > "$GH_FIX/notes.json"; }
-gen=$'## What\'s Changed\n* A fix by @x in #7\n\n**Full Changelog**: https://example.invalid/compare/a...b'
+gen=$'## What\'s Changed\n* A fix by @LunarVagabond in #7\n\n**Full Changelog**: https://example.invalid/compare/a...b'
 notes "$gen"
 pr $'Releases v1.0.0.\n\n## TLDR\n\nFirst line.\n\n- two\n\n## Other\nignored\n'
 expect "body is the TLDR, a blank line, then the notes" test "$(body_for)" = $'First line.\n\n- two\n\n'"$gen"
+notes $'## What\'s Changed\n* A by @LunarVagabond in u\n* B by @dependabot in u\n* C by @newdev in u\n* D by @newdev in u'
+expect "body thanks outside authors once" test "$(body_for | grep -c '^Thank you for contributing to this release: @newdev$')" = 1
+pr $'## TLDR\n\n## Thanks\n\n@tester for the report.\n'
+expect "body adds the Thanks section of the pull request" test "$(body_for | grep -c '^@tester for the report.$')" = 1
+notes "$gen"
+pr $'Releases v1.0.0.\n\n## TLDR\n\nFirst line.\n\n- two\n\n## Other\nignored\n'
+notes $'## What\'s Changed\n* A by @LunarVagabond in u'
+expect "body has no thanks without outside authors" test "$(body_for | grep -c 'Special thanks')" = 0
+notes "$gen"
 expect "body has one What's changed heading" test "$(body_for | grep -ci "^## what's changed")" = 1
 pr $'## TLDR\r\nCRLF text\r\n'
 expect "TLDR at the end of the description, CRLF" test "$(body_for | head -n 1)" = "CRLF text"

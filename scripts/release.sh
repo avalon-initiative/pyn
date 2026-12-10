@@ -122,7 +122,7 @@ release() {
   if confirm "Push the branch and open the pull request?"; then
     git push -u origin "$branch"
     gh pr create --base main --head "$branch" --title "$subject" \
-      --body "Releases $tag. The tag is created on the merged commit with \`make release-publish\`, which starts the release pipeline."$'\n\n## TLDR\n'
+      --body "Releases $tag. The tag is created on the merged commit with \`make release-publish\`, which starts the release pipeline."$'\n\n## TLDR\n\n## Thanks\n'
   else
     echo "release: to continue later:"
     echo "  git push -u origin $branch"
