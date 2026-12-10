@@ -45,7 +45,9 @@ fn commit(env: &Env, ws: &Path, path: &str, bytes: &[u8], message: &str) {
         std::fs::set_permissions(&file, perms).unwrap();
     }
     std::fs::write(&file, bytes).unwrap();
-    env.ok(ws, "alice", &["commit", path, "-m", message]);
+    env.ok(ws, "alice", &["add", path]);
+    env.ok(ws, "alice", &["commit", "-m", message]);
+    env.ok(ws, "alice", &["push"]);
 }
 
 /// Two branches, a merge commit, a file with several revisions and a binary file.

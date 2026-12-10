@@ -201,7 +201,7 @@ fn fill_clone(
         server: Some(server.to_string()),
         user: None,
         repo: Some(repo.to_string()),
-        local_store: local_store.then(|| "true".to_string()),
+        local_store: Some(local_store.to_string()),
         editor: None,
         email: None,
         upload_part_size: None,

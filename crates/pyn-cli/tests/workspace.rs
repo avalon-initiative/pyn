@@ -20,7 +20,12 @@ fn a_workspace_tracks_what_you_cloned_and_handles_locks_and_commits() {
     let out = env.ok(
         &env.dir("home"),
         "alice",
-        &["clone", &env.source(REPO), ws.to_str().unwrap()],
+        &[
+            "clone",
+            "--no-local-store",
+            &env.source(REPO),
+            ws.to_str().unwrap(),
+        ],
     );
     assert!(out.contains("cloned 2 files"), "{out}");
     let ws = pyn_git::canonicalize(&ws).unwrap();
@@ -169,7 +174,12 @@ fn locking_an_unmodified_file_that_is_behind_brings_it_up_to_date() {
     env.ok(
         &env.dir("home"),
         "alice",
-        &["clone", &env.source(REPO), ws.to_str().unwrap()],
+        &[
+            "clone",
+            "--no-local-store",
+            &env.source(REPO),
+            ws.to_str().unwrap(),
+        ],
     );
     let ws = pyn_git::canonicalize(&ws).unwrap();
 
@@ -269,7 +279,12 @@ fn commit_takes_several_paths_as_one_atomic_commit() {
     env.ok(
         &env.dir("home"),
         "alice",
-        &["clone", &env.source(REPO), ws.to_str().unwrap()],
+        &[
+            "clone",
+            "--no-local-store",
+            &env.source(REPO),
+            ws.to_str().unwrap(),
+        ],
     );
     let ws = pyn_git::canonicalize(&ws).unwrap();
 

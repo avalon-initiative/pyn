@@ -361,7 +361,7 @@ have no new field.
 
 ### Fetch, pull and push with a local store
 
-In a workspace with local commits, the default ([workspace](workspace.md#the-local-store)), the three commands use these routes; in a workspace cloned with `--no-local-store` they are unchanged (`fetch` and `pull` run `pyn update`, `push`
+In a workspace with local commits, the default ([workspace](workspace.md#the-local-store)), the three commands use these routes; in a workspace [opted out](workspace.md#the-local-store) with `--no-local-store` they are unchanged (`fetch` and `pull` run `pyn update`, `push`
 says there is nothing to push).
 
 - On a server that offers [packed transfer](#packed-transfer) the commands below use the packed routes, and the JSON routes

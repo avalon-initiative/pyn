@@ -52,7 +52,7 @@ fn a_clone_that_opts_out_has_no_store() {
     let ws = clone_with(&env, "ws", &["--no-local-store"]);
     assert!(!store(&ws).exists());
     let config = std::fs::read_to_string(ws.join(".pyn/local_only/config.toml")).unwrap();
-    assert!(!config.contains("local_store"), "{config}");
+    assert!(config.contains("local_store = \"false\""), "{config}");
     env.ok(&ws, "alice", &["update"]);
     assert!(!store(&ws).exists());
 }

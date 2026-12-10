@@ -248,7 +248,9 @@ fn clone_refuses_a_link_that_leaves_the_workspace() {
         env.seed("alice", "Source/ok.txt", "one", None);
         let seeded = clone_to(&env, "seeded");
         symlink(target, seeded.join("Source/l")).unwrap();
+        env.ok(&seeded, "alice", &["add", "Source/l"]);
         env.ok(&seeded, "alice", &["commit", "Source/l", "-m", "link"]);
+        env.ok(&seeded, "alice", &["push"]);
         let (ws, err) = try_clone(&env, "ws");
         assert!(err.contains("symbolic link target"), "{target}: {err}");
         assert!(
@@ -264,7 +266,9 @@ fn a_link_inside_the_workspace_is_still_made() {
     env.seed("alice", "Source/ok.txt", "one", None);
     let seeded = clone_to(&env, "seeded");
     symlink("ok.txt", seeded.join("Source/l")).unwrap();
+    env.ok(&seeded, "alice", &["add", "Source/l"]);
     env.ok(&seeded, "alice", &["commit", "Source/l", "-m", "link"]);
+    env.ok(&seeded, "alice", &["push"]);
     let ws = clone_to(&env, "ws");
     assert_eq!(
         std::fs::read_link(ws.join("Source/l")).unwrap(),

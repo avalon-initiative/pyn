@@ -196,9 +196,9 @@ fn lock_edit_and_commit_an_exclusive_file() {
     );
 
     std::fs::write(&file, "map two").unwrap();
-    let out = server.ok(&ws, "alice", &["commit", "Content/m.umap", "-m", "second"]);
-    assert!(out.contains("revision 2"), "{out}");
-    assert!(read_only(&file), "commit locks the file down again");
+    server.ok(&ws, "alice", &["commit", "Content/m.umap", "-m", "second"]);
+    server.ok(&ws, "alice", &["push"]);
+    assert!(read_only(&file), "push locks the file down again");
     assert!(
         !server
             .ok(&ws, "alice", &["locks"])
@@ -235,12 +235,12 @@ fn a_path_goes_exclusive_to_shared_and_back_through_policy_commits() {
     assert!(preview.contains("would release alice's lock"), "{preview}");
 
     std::fs::write(ws.join(".pyn/pyn.toml"), &shared).unwrap();
-    let out = server.ok(
+    server.ok(
         &ws,
         "alice",
         &["commit", ".pyn/pyn.toml", "-m", "Content is shared"],
     );
-    assert!(out.contains("revision"), "{out}");
+    server.ok(&ws, "alice", &["push"]);
     assert!(
         !server
             .ok(&ws, "alice", &["locks"])
@@ -261,6 +261,7 @@ fn a_path_goes_exclusive_to_shared_and_back_through_policy_commits() {
         "alice",
         &["commit", "Content/m.umap", "-m", "no lock needed"],
     );
+    server.ok(&ws, "alice", &["push"]);
 
     std::fs::write(ws.join(".pyn/pyn.toml"), POLICY).unwrap();
     server.ok(
@@ -273,6 +274,7 @@ fn a_path_goes_exclusive_to_shared_and_back_through_policy_commits() {
             "Content is exclusive again",
         ],
     );
+    server.ok(&ws, "alice", &["push"]);
     let log = server.ok(&ws, "alice", &["log", "Content/m.umap"]);
     assert_eq!(
         log.lines().count(),
@@ -280,13 +282,15 @@ fn a_path_goes_exclusive_to_shared_and_back_through_policy_commits() {
         "shared edit and conversion revision kept: {log}"
     );
     let (_, err) = server.fails(
-        &ws,
+        &server.dir("outside"),
         "bob",
         &[
+            "--repo",
+            "alice/game",
             "commit",
             "Content/m.umap",
             "--file",
-            "shared.toml",
+            ws.join("shared.toml").to_str().unwrap(),
             "-m",
             "sneaky",
         ],

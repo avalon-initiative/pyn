@@ -822,7 +822,8 @@ fn land(
         .map(|c| c.path.as_str())
         .chain(report.conflicts.iter().map(|c| c.path.as_str()))
         .collect();
-    adopt(backend, api, ws, &snap, &touched)
+    adopt(backend, api, ws, &snap, &touched)?;
+    crate::local_store::refresh(backend, ws)
 }
 
 /// Sets the workspace's record of each touched path to the revision the commit gives it, fetching the content unless the
@@ -1341,6 +1342,7 @@ pub fn finish(
     drop_files(ws, &dropped(backend, Some(&state.target_commit), &snap)?)?;
     let touched: BTreeSet<&str> = state.paths.keys().map(String::as_str).collect();
     adopt(backend, api, ws, &snap, &touched)?;
+    crate::local_store::refresh(backend, ws)?;
     Index::default().save(ws)?;
     clear(ws)?;
     crate::quiet::say!("Merge made; {} is now at {}.", state.branch, short(&commit));

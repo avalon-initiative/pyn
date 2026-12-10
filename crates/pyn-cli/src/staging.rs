@@ -13,12 +13,13 @@ use pyn_proto as api;
 use serde::{Deserialize, Serialize};
 
 use crate::backend::Backend;
+use crate::edit_base::Taking;
 use crate::git_home::GitCommitArgs;
 use crate::local_commit::{self, Made, Staged};
 use crate::local_store::LocalStore;
 use crate::lock_view::LockView;
 use crate::quiet::say;
-use crate::workspace::{Workspace, hash_of, set_read_only};
+use crate::workspace::{FileState, Workspace, hash_of, set_read_only};
 use crate::{branch, localfile, sync};
 
 const INDEX_VERSION: u32 = 1;
@@ -389,7 +390,31 @@ fn stage(
         }
         _ => {}
     }
-    for (path, op) in plan.ops {
+    apply(ws, &mut index, &state, plan.ops, args)?;
+    if !args.dry_run {
+        index.save(ws)?;
+    }
+    if plan.ignored.is_empty() {
+        return Ok(false);
+    }
+    eprintln!("The following paths are ignored by .pyn/ignore:");
+    for path in &plan.ignored {
+        eprintln!("{path}");
+    }
+    eprintln!("hint: Use -f if you really want to add them.");
+    Ok(true)
+}
+
+/// Takes the planned operations into `index`, keeping the content they stage; the index is not saved.
+fn apply(
+    ws: &Workspace,
+    index: &mut Index,
+    state: &BTreeMap<String, FileState>,
+    ops: BTreeMap<String, Op>,
+    args: &AddArgs,
+) -> Result<()> {
+    let conflicted = crate::merging::conflicted(ws);
+    for (path, op) in ops {
         match op {
             Op::Put { file_mode, bytes } => {
                 if args.dry_run || args.verbose {
@@ -440,26 +465,11 @@ fn stage(
             }
         }
     }
-    if !args.dry_run {
-        index.save(ws)?;
-    }
-    if plan.ignored.is_empty() {
-        return Ok(false);
-    }
-    eprintln!("The following paths are ignored by .pyn/ignore:");
-    for path in &plan.ignored {
-        eprintln!("{path}");
-    }
-    eprintln!("hint: Use -f if you really want to add them.");
-    Ok(true)
+    Ok(())
 }
 
 /// The `#` lines git shows under the message: the branch and the staged changes.
-fn staged_comment(
-    branch: &str,
-    index: &Index,
-    known: &BTreeMap<String, crate::workspace::FileState>,
-) -> String {
+fn staged_comment(branch: &str, index: &Index, known: &BTreeMap<String, FileState>) -> String {
     let mut out = format!("#\n# On branch {branch}\n# Changes to be committed:\n");
     for (path, staged) in &index.entries {
         let what = if staged.deleted {
@@ -498,20 +508,115 @@ pub fn unstage(ws: &Workspace, cwd: &Path, paths: &[String]) -> Result<()> {
     index.save(ws)
 }
 
-/// `pyn commit` of the staged changes, after staging the changed tracked files (`all`) and the untracked ones.
-/// Without a message the editor opens on the staged list.
+/// What a commit takes (`index`) and what stays staged after it (`rest`).
+struct Selection {
+    index: Index,
+    rest: Index,
+}
+
+/// What `pyn commit` was asked to take: named paths as they are on disk, or the staged changes after staging the
+/// changed tracked files (`all`) and the untracked ones.
+pub struct Take<'a> {
+    pub cwd: &'a Path,
+    pub paths: &'a [String],
+    pub all: bool,
+    pub untracked: bool,
+}
+
+fn select(backend: &dyn Backend, ws: &Workspace, take: &Take<'_>) -> Result<Selection> {
+    if !take.paths.is_empty() {
+        return select_paths(backend, ws, take.cwd, take.paths);
+    }
+    let mut paths: Vec<String> = Index::load(ws)?.entries.into_keys().collect();
+    if take.all {
+        for path in crate::stale_edit::pending(ws)?.into_keys() {
+            if !sync::unmodified(ws, &path)? {
+                paths.push(path);
+            }
+        }
+    }
+    crate::stale_edit::refuse_commit(ws, paths.iter().map(String::as_str))?;
+    stage_for_commit(backend, ws, (take.all, take.untracked))?;
+    Ok(Selection {
+        index: Index::load(ws)?,
+        rest: Index::default(),
+    })
+}
+
+/// The named paths as they are on disk, as `git commit <path>` takes them; other staged changes stay staged. Nothing
+/// is saved, so a refused commit leaves the index as it was.
+fn select_paths(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    cwd: &Path,
+    paths: &[String],
+) -> Result<Selection> {
+    let mut index = Index::load(ws)?;
+    let state = ws.load_state()?;
+    let specs = Specs::resolve(ws, cwd, paths)?;
+    let known: BTreeSet<&String> = state.keys().chain(index.entries.keys()).collect();
+    if let Some(arg) = specs
+        .spec
+        .first_unmatched(known.iter().map(|p| p.as_bytes()))
+    {
+        bail!(
+            "pathspec '{}' did not match any file(s) known to pyn; `pyn add` a new file first",
+            String::from_utf8_lossy(arg)
+        );
+    }
+    let named: BTreeSet<String> = known
+        .into_iter()
+        .filter(|p| specs.matches(p))
+        .cloned()
+        .collect();
+    crate::stale_edit::refuse_commit(ws, named.iter().map(String::as_str))?;
+    crate::edit_base::refuse_commit(backend, ws, Taking::Paths(&named))?;
+    let args = AddArgs {
+        paths: Vec::new(),
+        update: true,
+        dry_run: false,
+        verbose: false,
+        force: false,
+        new_only: false,
+    };
+    let mut ops = plan(ws, &index, &specs, &args)?.ops;
+    // A staged new file has no tracked state for the plan to compare it with.
+    for path in named.iter().filter(|p| !state.contains_key(*p)) {
+        let file = ws.abs(path);
+        if localfile::exists(&file) {
+            let (file_mode, bytes) = localfile::read(&file)?;
+            ops.insert(path.clone(), Op::Put { file_mode, bytes });
+        } else {
+            ops.insert(path.clone(), Op::Unstage);
+        }
+    }
+    apply(ws, &mut index, &state, ops, &args)?;
+    let (taken, rest) = index
+        .entries
+        .into_iter()
+        .partition(|(p, _)| named.contains(p));
+    Ok(Selection {
+        index: Index { entries: taken },
+        rest: Index { entries: rest },
+    })
+}
+
+/// `pyn commit` of the staged changes or of named paths. Without a message the editor opens on what it takes.
 pub fn commit(
     backend: &dyn Backend,
     ws: &Workspace,
     message: Option<&str>,
-    (all, untracked): (bool, bool),
+    take: Take<'_>,
     flags: &GitCommitArgs,
 ) -> Result<()> {
-    refuse_stale_edits(ws, all)?;
-    stage_for_commit(backend, ws, (all, untracked))?;
-    let index = Index::load(ws)?;
+    let selection = select(backend, ws, &take)?;
+    let index = &selection.index;
     if index.entries.is_empty() {
-        eprintln!("nothing to commit; stage changes with `pyn add`, or use `pyn commit -a`");
+        if take.paths.is_empty() {
+            eprintln!("nothing to commit; stage changes with `pyn add`, or use `pyn commit -a`");
+        } else {
+            eprintln!("nothing to commit; the named paths have no changes");
+        }
         std::process::exit(1);
     }
     let edited;
@@ -522,7 +627,7 @@ pub fn commit(
             let Some(text) = crate::local_rebase::edit_commit_message(
                 ws,
                 "",
-                &staged_comment(&branch::name(Some(ws)), &index, &known),
+                &staged_comment(&branch::name(Some(ws)), index, &known),
             )?
             else {
                 eprintln!("Aborting commit due to empty commit message.");
@@ -533,22 +638,9 @@ pub fn commit(
         }
     };
     if let Some(store) = LocalStore::open(ws) {
-        return commit_local(backend, ws, &store, &index, message, flags);
+        return commit_local(backend, ws, &store, selection, message, flags);
     }
-    commit_to_server(backend, ws, &index, message, flags)
-}
-
-/// Refuses, before anything is staged, a commit that would take in a copy edited on an older revision than its lock.
-fn refuse_stale_edits(ws: &Workspace, all: bool) -> Result<()> {
-    let mut paths: Vec<String> = Index::load(ws)?.entries.into_keys().collect();
-    if all {
-        for path in crate::stale_edit::pending(ws)?.into_keys() {
-            if !sync::unmodified(ws, &path)? {
-                paths.push(path);
-            }
-        }
-    }
-    crate::stale_edit::refuse_commit(ws, paths.iter().map(String::as_str))
+    commit_to_server(backend, ws, index, message, flags)
 }
 
 /// Stages the changed tracked files (`all`) and the untracked ones before a commit, once no exclusive copy among them
@@ -558,7 +650,7 @@ fn stage_for_commit(
     ws: &Workspace,
     (all, untracked): (bool, bool),
 ) -> Result<()> {
-    crate::edit_base::refuse_commit(backend, ws, all)?;
+    crate::edit_base::refuse_commit(backend, ws, Taking::Staged { all })?;
     if all || untracked {
         let args = AddArgs {
             paths: if untracked {
@@ -595,6 +687,13 @@ fn commit_to_server(
     message: &str,
     flags: &GitCommitArgs,
 ) -> Result<()> {
+    // The last guard of decision #2213: only a workspace that opted out publishes on commit.
+    if !crate::migrate::opted_out(ws) {
+        bail!(
+            "this workspace has no local commits yet, so nothing was committed; run `pyn update`, then run the \
+             command again"
+        );
+    }
     if let Some(flag) = flags.author_flag() {
         bail!(
             "`pyn commit {flag}` needs the local store: without it the server records the commit and \
@@ -665,7 +764,7 @@ pub fn amend(
     backend: &dyn Backend,
     ws: &Workspace,
     message: Option<&str>,
-    (all, untracked): (bool, bool),
+    take: Take<'_>,
     flags: &GitCommitArgs,
 ) -> Result<()> {
     let Some(store) = LocalStore::open(ws) else {
@@ -684,9 +783,8 @@ pub fn amend(
             crate::snapshot::short(&tip.to_hex())
         );
     }
-    refuse_stale_edits(ws, all)?;
-    stage_for_commit(backend, ws, (all, untracked))?;
-    let index = Index::load(ws)?;
+    let selection = select(backend, ws, &take)?;
+    let index = &selection.index;
     let old = store.repo().commit(&tip)?;
     let old_message = String::from_utf8_lossy(&old.message)
         .trim_end_matches('\n')
@@ -700,7 +798,7 @@ pub fn amend(
             let Some(text) = crate::local_rebase::edit_commit_message(
                 ws,
                 &format!("{old_message}\n"),
-                &staged_comment(&branch, &index, &known),
+                &staged_comment(&branch, index, &known),
             )?
             else {
                 eprintln!("Aborting commit due to empty commit message.");
@@ -712,7 +810,7 @@ pub fn amend(
     };
     let paths: Vec<&String> = index.entries.keys().collect();
     let listed = crate::lockcheck::note_offline(backend, &paths);
-    let changes = staged_changes(ws, &index)?;
+    let changes = staged_changes(ws, index)?;
     let who = local_commit::signature(backend, Some(ws))?;
     let author = flags.server_author(&old.author)?;
     let Some(made) = store.amend_tip(&branch, tip, &changes, message, &author, &who)? else {
@@ -721,18 +819,19 @@ pub fn amend(
         );
         std::process::exit(1);
     };
-    after_local_commit(backend, ws, (&index, listed), &branch, message, &made)
+    after_local_commit(backend, ws, (selection, listed), &branch, message, &made)
 }
 
-/// `pyn commit` with `local_store` on: records the staged changes in the local store and publishes nothing.
+/// `pyn commit` with `local_store` on: records the selected changes in the local store and publishes nothing.
 fn commit_local(
     backend: &dyn Backend,
     ws: &Workspace,
     store: &LocalStore,
-    index: &Index,
+    selection: Selection,
     message: &str,
     flags: &GitCommitArgs,
 ) -> Result<()> {
+    let index = &selection.index;
     let paths: Vec<&String> = index.entries.keys().collect();
     let listed = crate::lockcheck::note_offline(backend, &paths);
     let changes = staged_changes(ws, index)?;
@@ -745,10 +844,10 @@ fn commit_local(
     let who = local_commit::signature(backend, Some(ws))?;
     let author = flags.server_author(&who)?;
     let Some(made) = store.commit_staged(&branch, &changes, message, &author, &who)? else {
-        eprintln!("nothing to commit; the staged changes match the local branch");
+        eprintln!("nothing to commit; the changes match the local branch");
         std::process::exit(1);
     };
-    after_local_commit(backend, ws, (index, listed), &branch, message, &made)
+    after_local_commit(backend, ws, (selection, listed), &branch, message, &made)
 }
 
 /// The content of each staged change, as the local store takes it.
@@ -770,12 +869,12 @@ fn staged_changes(ws: &Workspace, index: &Index) -> Result<Vec<Staged>> {
     Ok(changes)
 }
 
-/// Records the committed files in the workspace state, clears the staged changes and prints the summary; `listed` is
-/// the server's listing read before the commit, when there is one.
+/// Records the committed files in the workspace state, keeps what was not taken staged and prints the summary;
+/// `listed` is the server's listing read before the commit, when there is one.
 fn after_local_commit(
     backend: &dyn Backend,
     ws: &Workspace,
-    (index, listed): (&Index, Option<crate::lockcheck::Locks>),
+    (Selection { index, rest }, listed): (Selection, Option<crate::lockcheck::Locks>),
     branch: &str,
     message: &str,
     made: &Made,
@@ -826,7 +925,7 @@ fn after_local_commit(
             }
         }
     }
-    Index::default().save(ws)?;
+    rest.save(ws)?;
     let first = crate::commit_format::subject_and_body(message).0;
     let root = if made.root { " (root-commit)" } else { "" };
     say!(
