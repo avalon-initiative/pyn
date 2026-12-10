@@ -94,6 +94,10 @@ for the gate.
 6. In parallel with step 5, after step 4, runs the [smoke test](#smoke-test) against the published images. It is not a dependency of the
    GitHub Release and never blocks it.
 
+Between the TLDR and the generated list, a "Special thanks" section names every outside author in that list. To also thank
+people who reported, tested or reviewed, write a line under `## Thanks` in the release pull request. The section is left out
+when there is nobody to name.
+
 Invariant: no public tag or Release exists unless the gate passed or was legitimately skipped. Only untagged digests
 (unreachable by version) are pushed before that. The image and archives are built from the same tagged commit. A failed run
 publishes no release. If it fails after the manifest in step 4, fix forward with a new patch version rather than re-tagging.
