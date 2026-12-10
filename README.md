@@ -143,6 +143,9 @@ New to pyn? Start with the [concepts](https://docs.pynlab.cloud/server/latest/co
 
 ## Contributing
 
+Not sure where to start? The [PYN Contributor Board](https://github.com/orgs/avalon-initiative/projects/4) lists the open work across all public PYN
+repositories. Begin with its [good first issues](https://github.com/orgs/avalon-initiative/projects/4/views/1), and comment `/claim` on an issue to reserve it.
+
 The organization's [contributing guide](https://github.com/avalon-initiative/.github/blob/main/CONTRIBUTING.md) applies. Before changing code, read the [architecture](docs/architecture.md) (the
 crates, the trait seams, the two homes and how a lock and a push flow through them) and the
 [security model](https://docs.pynlab.cloud/server/latest/security) (who can do what, the credentials and what the server enforces).
