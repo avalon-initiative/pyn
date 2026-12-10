@@ -2,6 +2,7 @@
 //! Markdown body and an optional expiry.
 
 use chrono::{DateTime, Duration, Utc};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 use crate::error::{PynError, Result};
 use crate::types::UserId;
@@ -130,10 +131,61 @@ pub fn expiry(now: DateTime<Utc>, hours: Option<u32>) -> Result<Option<DateTime<
     }
 }
 
-/// The start of the body as one line of plain text: whitespace collapsed, cut at a word with an ellipsis when long.
-/// Markdown syntax is left as written.
+/// The words of a Markdown source without its syntax: links and images keep their text, code keeps its content.
+fn plain_text(markdown: &str) -> String {
+    let options =
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let mut text = String::new();
+    // An HTML tag can span the lines of a block, so a block is stripped as a whole.
+    let mut html = String::new();
+    for event in Parser::new_ext(markdown, options) {
+        match event {
+            Event::Text(part) | Event::Code(part) => text.push_str(&part),
+            Event::Html(part) => html.push_str(&part),
+            Event::InlineHtml(tag) if tag.starts_with("<br") => text.push(' '),
+            Event::SoftBreak | Event::HardBreak | Event::Rule => text.push(' '),
+            Event::End(TagEnd::HtmlBlock) => {
+                push_without_tags(&mut text, &html);
+                html.clear();
+            }
+            Event::Start(
+                Tag::Emphasis
+                | Tag::Strong
+                | Tag::Strikethrough
+                | Tag::Link { .. }
+                | Tag::Image { .. },
+            )
+            | Event::End(
+                TagEnd::Emphasis
+                | TagEnd::Strong
+                | TagEnd::Strikethrough
+                | TagEnd::Link
+                | TagEnd::Image,
+            ) => {}
+            Event::Start(_) | Event::End(_) => text.push(' '),
+            _ => {}
+        }
+    }
+    text
+}
+
+/// Appends an HTML block's text, each tag or comment replaced by a space.
+fn push_without_tags(text: &mut String, html: &str) {
+    let mut rest = html;
+    while let Some((before, from)) = rest.find('<').and_then(|at| rest.split_at_checked(at)) {
+        text.push_str(before);
+        let close = if from.starts_with("<!--") { "-->" } else { ">" };
+        text.push(' ');
+        rest = from.split_once(close).map_or("", |(_, after)| after);
+    }
+    text.push_str(rest);
+}
+
+/// The start of the body as one line of plain text: Markdown syntax removed, whitespace collapsed, cut at a word with
+/// an ellipsis when long.
 pub fn excerpt(body: &str) -> String {
-    let flat = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    let plain = plain_text(body);
+    let flat = plain.split_whitespace().collect::<Vec<_>>().join(" ");
     if flat.chars().count() <= ANNOUNCEMENT_EXCERPT_CHARS {
         return flat;
     }
@@ -227,7 +279,7 @@ mod tests {
 
     #[test]
     fn an_excerpt_is_one_line_cut_at_a_word() {
-        assert_eq!(excerpt("# Hello\n\nworld  again"), "# Hello world again");
+        assert_eq!(excerpt("# Hello\n\nworld  again"), "Hello world again");
         let long = "word ".repeat(100);
         let cut = excerpt(&long);
         assert!(cut.ends_with("word…"), "{cut}");
@@ -236,6 +288,104 @@ mod tests {
         assert_eq!(
             excerpt(&unbroken).chars().count(),
             ANNOUNCEMENT_EXCERPT_CHARS + 1
+        );
+    }
+
+    fn excerpts(cases: &[(&str, &str)]) {
+        for (markdown, plain) in cases {
+            assert_eq!(excerpt(markdown), *plain, "{markdown:?}");
+        }
+    }
+
+    #[test]
+    fn an_excerpt_drops_emphasis_marks() {
+        excerpts(&[
+            ("**Break things.**", "Break things."),
+            ("*one* _two_ __three__ ~~four~~", "one two three four"),
+            ("***all*** of in**side**r", "all of insider"),
+        ]);
+    }
+
+    #[test]
+    fn an_excerpt_keeps_the_text_of_links_and_images() {
+        excerpts(&[
+            (
+                "Read [the **notes**](https://example.com/a_b \"t\") now.",
+                "Read the notes now.",
+            ),
+            (
+                "See [the guide][g].\n\n[g]: https://example.com",
+                "See the guide.",
+            ),
+            ("<https://example.com/a>", "https://example.com/a"),
+            ("Look: ![a chart](chart.png)", "Look: a chart"),
+            ("![](chart.png) After", "After"),
+            ("[![badge](b.svg)](https://example.com)", "badge"),
+        ]);
+    }
+
+    #[test]
+    fn an_excerpt_drops_block_markers() {
+        excerpts(&[
+            ("## Release ##\nNotes", "Release Notes"),
+            ("Title\n=====\n\nSub\n---", "Title Sub"),
+            ("- one\n* two\n\n1. three\n2) four", "one two three four"),
+            ("- outer\n  - inner", "outer inner"),
+            ("- [x] done\n- [ ] open", "done open"),
+            ("> quoted\n> > nested\n\nafter", "quoted nested after"),
+            ("above\n\n***\n\nbelow", "above below"),
+            ("| a | b |\n|---|:-:|\n| c | d |", "a b c d"),
+            ("one  \ntwo\\\nthree", "one two three"),
+        ]);
+    }
+
+    #[test]
+    fn an_excerpt_keeps_the_content_of_code() {
+        excerpts(&[
+            ("Run `pyn lock **x**` now", "Run pyn lock **x** now"),
+            ("```sh\npyn status\n```\nDone", "pyn status Done"),
+            ("~~~\n# not a heading\n~~~", "# not a heading"),
+            ("Text\n\n    indented_code()", "Text indented_code()"),
+        ]);
+    }
+
+    #[test]
+    fn an_excerpt_drops_html_tags() {
+        excerpts(&[
+            ("H<sub>2</sub>O<br>next", "H2O next"),
+            ("<div\n  align=\"center\">\nCentred\n</div>", "Centred"),
+            ("<!-- a > b -->\n\nShown", "Shown"),
+        ]);
+    }
+
+    #[test]
+    fn an_excerpt_leaves_ordinary_text_alone() {
+        for text in [
+            "Set max_lock_age and my_var_ in snake_case_names",
+            "Footnote* and 2 * 3 = 6",
+            "if a < b & c > d",
+            "#1718 is fixed [sic] (really)!",
+            "Costs 3.5 - 4 GB ~ roughly",
+        ] {
+            assert_eq!(excerpt(text), text);
+        }
+        excerpts(&[
+            (r"\*not emphasis\*", "*not emphasis*"),
+            ("Ben &amp; Jo", "Ben & Jo"),
+        ]);
+    }
+
+    #[test]
+    fn an_excerpt_is_cut_after_the_syntax_is_removed() {
+        let body = "[word](https://example.com/a/long/address) ".repeat(100);
+        let cut = excerpt(&body);
+        assert!(
+            cut.starts_with("word word") && cut.ends_with("word…"),
+            "{cut}"
+        );
+        assert!(
+            cut.chars().count() > ANNOUNCEMENT_EXCERPT_CHARS - 5,
+            "{cut}"
         );
     }
 }

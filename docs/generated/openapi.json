@@ -21030,7 +21030,7 @@
               "string",
               "null"
             ],
-            "description": "The start of the body as one line of plain text, at most 200 characters and an ellipsis, Markdown syntax as\nwritten; null when there is no body."
+            "description": "The start of the body as one line of plain text with the Markdown syntax removed, at most 200 characters and an\nellipsis; empty when the body holds no text, null when there is no body."
           },
           "expired": {
             "type": "boolean",

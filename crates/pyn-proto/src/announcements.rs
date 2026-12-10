@@ -13,8 +13,8 @@ pub struct Announcement {
     pub id: i64,
     /// 1 to 200 characters, plain text.
     pub title: String,
-    /// The start of the body as one line of plain text, at most 200 characters and an ellipsis, Markdown syntax as
-    /// written; null when there is no body.
+    /// The start of the body as one line of plain text with the Markdown syntax removed, at most 200 characters and an
+    /// ellipsis; empty when the body holds no text, null when there is no body.
     #[schema(required = true)]
     pub excerpt: Option<String>,
     /// The whole Markdown body. Null in a list page (use `excerpt` and read the announcement by id) and when there is
