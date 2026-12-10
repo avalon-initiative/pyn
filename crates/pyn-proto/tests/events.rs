@@ -10,7 +10,9 @@
     reason = "integration tests are outside the runtime panic lints (docs/ci.md)"
 )]
 
-use pyn_proto::{Event, EventData, KNOWN_EVENT_TYPES};
+use pyn_proto::{
+    Event, EventData, EventScope, KNOWN_EVENT_TYPES, event_type_scope, event_types_of,
+};
 use serde_json::Value;
 
 fn fixture(name: &str) -> String {
@@ -89,4 +91,26 @@ fn a_ping_is_a_known_body_that_a_webhook_cannot_list() {
     assert!(!KNOWN_EVENT_TYPES.contains(&"ping"));
     let again: Value = serde_json::to_value(&event).unwrap();
     assert_eq!(again, serde_json::from_str::<Value>(&text).unwrap());
+}
+
+#[test]
+fn an_organization_ping_names_no_repository() {
+    let text = fixture("ping_organization");
+    let event: Event = serde_json::from_str(&text).unwrap();
+    assert!(matches!(&event.data, EventData::Ping(p) if p.repo.is_none() && p.repo_id.is_none()));
+    let again: Value = serde_json::to_value(&event).unwrap();
+    assert_eq!(again, serde_json::from_str::<Value>(&text).unwrap());
+}
+
+#[test]
+fn an_organization_lists_only_server_events_about_itself() {
+    let types: Vec<&str> = event_types_of(EventScope::Organization).collect();
+    assert_eq!(types.len(), 8);
+    for t in &types {
+        assert_eq!(event_type_scope(t), Some(EventScope::Server), "{t}");
+        assert!(
+            t.starts_with("repository.") || t.starts_with("owner."),
+            "{t}"
+        );
+    }
 }

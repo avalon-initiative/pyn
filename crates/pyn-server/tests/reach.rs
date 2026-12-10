@@ -1422,6 +1422,61 @@ const ORGANIZATION_AND_ACCOUNT_ROUTES: &[(&str, &str, &str)] = &[
         "/v1/orgs/{org}/two-factor",
         "org_scoped:org_administration:write",
     ),
+    (
+        "GET",
+        "/v1/orgs/{org}/webhooks/event-types",
+        "org_scoped:org_administration:read",
+    ),
+    (
+        "GET",
+        "/v1/orgs/{org}/webhooks",
+        "org_scoped:org_administration:read",
+    ),
+    (
+        "POST",
+        "/v1/orgs/{org}/webhooks",
+        "org_scoped:org_administration:write",
+    ),
+    (
+        "GET",
+        "/v1/orgs/{org}/webhooks/{id}",
+        "org_scoped:org_administration:read",
+    ),
+    (
+        "PATCH",
+        "/v1/orgs/{org}/webhooks/{id}",
+        "org_scoped:org_administration:write",
+    ),
+    (
+        "DELETE",
+        "/v1/orgs/{org}/webhooks/{id}",
+        "org_scoped:org_administration:write",
+    ),
+    (
+        "POST",
+        "/v1/orgs/{org}/webhooks/{id}/secrets",
+        "org_scoped:org_administration:write",
+    ),
+    (
+        "DELETE",
+        "/v1/orgs/{org}/webhooks/{id}/secrets/{secret_id}",
+        "org_scoped:org_administration:write",
+    ),
+    (
+        "GET",
+        "/v1/orgs/{org}/webhooks/{id}/deliveries",
+        "org_scoped:org_administration:read",
+    ),
+    (
+        "POST",
+        "/v1/orgs/{org}/webhooks/{id}/deliveries/{delivery_id}/redeliver",
+        "org_scoped:org_administration:write",
+    ),
+    (
+        "POST",
+        "/v1/orgs/{org}/webhooks/{id}/ping",
+        "org_scoped:org_administration:write",
+    ),
     ("GET", "/v1/orgs/{org}/teams", "org_scoped:org_teams:read"),
     ("POST", "/v1/orgs/{org}/teams", "org_scoped:org_teams:write"),
     (

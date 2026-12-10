@@ -40,6 +40,17 @@ pyn org [OPTIONS] <COMMAND>
 - [`pyn org settings`](#pyn-org-settings)
 - [`pyn org settings show`](#pyn-org-settings-show)
 - [`pyn org settings set`](#pyn-org-settings-set)
+- [`pyn org webhook`](#pyn-org-webhook)
+- [`pyn org webhook create`](#pyn-org-webhook-create)
+- [`pyn org webhook list`](#pyn-org-webhook-list)
+- [`pyn org webhook show`](#pyn-org-webhook-show)
+- [`pyn org webhook update`](#pyn-org-webhook-update)
+- [`pyn org webhook delete`](#pyn-org-webhook-delete)
+- [`pyn org webhook rotate`](#pyn-org-webhook-rotate)
+- [`pyn org webhook retire`](#pyn-org-webhook-retire)
+- [`pyn org webhook deliveries`](#pyn-org-webhook-deliveries)
+- [`pyn org webhook redeliver`](#pyn-org-webhook-redeliver)
+- [`pyn org webhook ping`](#pyn-org-webhook-ping)
 
 ## pyn org create
 
@@ -370,3 +381,176 @@ pyn org settings set [OPTIONS] <ORG>
 
 - `--exclusive-read-only <EXCLUSIVE_READ_ONLY>`: Whether exclusive files are read-only until their lock is held, for repositories whose `.pyn/pyn.toml` does not say. `unset` follows the built-in default (on). Values: `on`, `off`, `unset`.
 - `--base-role <BASE_ROLE>`: The base role new repositories start with: `reader`, `writer`, `maintainer` or `admin`; `none` for none. Existing repositories keep theirs.
+
+## pyn org webhook
+
+Manage an organization's webhooks: where its events are sent, with signing secrets and a delivery log (owners only).
+
+### Usage
+
+```text
+pyn org webhook [OPTIONS] <ORG> <COMMAND>
+```
+
+### Arguments
+
+- `<ORG>`
+
+## pyn org webhook create
+
+Create a subscription. Its signing secret is printed once on stdout.
+
+### Usage
+
+```text
+pyn org webhook <ORG> create [OPTIONS] --url <URL> <NAME>
+```
+
+### Arguments
+
+- `<NAME>`
+
+### Options
+
+- `--url <URL>`: Where deliveries are sent: https only, no user name or password.
+- `--event <EVENTS>`: Event types to deliver, comma-separated or repeated; every type when left out.
+- `--disabled`: Create it turned off.
+
+## pyn org webhook list
+
+List subscriptions.
+
+### Usage
+
+```text
+pyn org webhook <ORG> list [OPTIONS]
+```
+
+## pyn org webhook show
+
+Show one subscription and its active secrets (never their values).
+
+### Usage
+
+```text
+pyn org webhook <ORG> show [OPTIONS] <ID>
+```
+
+### Arguments
+
+- `<ID>`
+
+## pyn org webhook update
+
+Change a subscription; fields you leave out stay as they are.
+
+### Usage
+
+```text
+pyn org webhook <ORG> update [OPTIONS] <ID>
+```
+
+### Arguments
+
+- `<ID>`
+
+### Options
+
+- `--name <NAME>`
+- `--url <URL>`
+- `--event <EVENTS>`: Replace the event types, comma-separated or repeated.
+- `--all-events`: Deliver every event type.
+- `--enable`
+- `--disable`
+
+## pyn org webhook delete
+
+Delete a subscription with its secrets and deliveries.
+
+### Usage
+
+```text
+pyn org webhook <ORG> delete [OPTIONS] <ID>
+```
+
+### Arguments
+
+- `<ID>`
+
+## pyn org webhook rotate
+
+Add a second active secret, printed once on stdout. The old one keeps signing until you retire it.
+
+### Usage
+
+```text
+pyn org webhook <ORG> rotate [OPTIONS] <ID>
+```
+
+### Arguments
+
+- `<ID>`
+
+## pyn org webhook retire
+
+Stop signing with one active secret, once receivers use the new one.
+
+### Usage
+
+```text
+pyn org webhook <ORG> retire [OPTIONS] <ID> <SECRET_ID>
+```
+
+### Arguments
+
+- `<ID>`
+- `<SECRET_ID>`
+
+## pyn org webhook deliveries
+
+List a subscription's deliveries, newest event first.
+
+### Usage
+
+```text
+pyn org webhook <ORG> deliveries [OPTIONS] <ID>
+```
+
+### Arguments
+
+- `<ID>`
+
+### Options
+
+- `--status <STATUS>`: Only this status: pending, delivered or failed.
+- `--limit <LIMIT>`: Page size (server default 50, at most 200).
+- `--before <BEFORE>`: Continue after a page: the event id printed at its end.
+
+## pyn org webhook redeliver
+
+Queue a delivery again now. It keeps its delivery id, so receivers can dedupe.
+
+### Usage
+
+```text
+pyn org webhook <ORG> redeliver [OPTIONS] <ID> <DELIVERY_ID>
+```
+
+### Arguments
+
+- `<ID>`
+- `<DELIVERY_ID>`
+
+## pyn org webhook ping
+
+Send a test `ping` to a webhook, whatever event types it lists.
+
+### Usage
+
+```text
+pyn org webhook <ORG> ping [OPTIONS] <ID>
+```
+
+### Arguments
+
+- `<ID>`

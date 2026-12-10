@@ -1,5 +1,5 @@
-//! Webhook subscriptions: server ones for administrators and `manage_webhooks` credentials, repository ones for
-//! the repository's administrators.
+//! Webhook subscriptions: server ones for administrators and `manage_webhooks` credentials, organization ones for
+//! the organization's owners, repository ones for the repository's administrators.
 
 use super::*;
 use crate::limit_events::DomainEvent;
@@ -16,6 +16,9 @@ pub const DEFAULT_MAX_WEBHOOKS_PER_REPO: u64 = 20;
 
 /// Subscriptions the repositories of one owner may have together.
 pub const DEFAULT_MAX_WEBHOOKS_PER_OWNER: u64 = 200;
+
+/// Subscriptions one organization may have of its own, unless the operator sets another cap.
+pub const DEFAULT_MAX_WEBHOOKS_PER_ORG: u64 = 20;
 
 /// Operator settings for webhook subscriptions.
 #[derive(Debug, Clone, Default)]
@@ -101,6 +104,7 @@ struct Hooks {
     scope: WebhookScope,
     audit: AuditScope,
     repo: Option<RepoRecord>,
+    org: Option<UserId>,
 }
 
 impl Hooks {
@@ -109,6 +113,16 @@ impl Hooks {
             scope: WebhookScope::Server,
             audit: AuditScope::Server,
             repo: None,
+            org: None,
+        }
+    }
+
+    fn organization(org: &AccountRecord) -> Self {
+        Self {
+            scope: WebhookScope::Organization(org.id.clone()),
+            audit: AuditScope::Org(org.user.clone()),
+            repo: None,
+            org: Some(org.user.clone()),
         }
     }
 
@@ -117,6 +131,7 @@ impl Hooks {
             scope: WebhookScope::Repository(record.id.clone()),
             audit: AuditScope::Repo(record.id.clone()),
             repo: Some(record.clone()),
+            org: None,
         }
     }
 }
@@ -136,6 +151,12 @@ impl AccessService {
     /// The most webhooks one repository may have, and the repositories of one owner together.
     pub fn with_webhook_caps(mut self, per_repository: u64, per_owner: u64) -> Self {
         self.webhook_caps = (per_repository, per_owner);
+        self
+    }
+
+    /// The most webhooks one organization may have of its own.
+    pub fn with_org_webhook_cap(mut self, per_organization: u64) -> Self {
+        self.org_webhook_cap = per_organization;
         self
     }
 
@@ -189,6 +210,14 @@ impl AccessService {
     }
 
     async fn check_webhook_caps(&self, hooks: &Hooks) -> Result<()> {
+        if let Some(org) = &hooks.org
+            && self.webhooks.count_subscriptions(&hooks.scope).await? >= self.org_webhook_cap
+        {
+            return Err(PynError::WebhookLimitReached {
+                what: org.to_string(),
+                limit: self.org_webhook_cap,
+            });
+        }
         let Some(record) = &hooks.repo else {
             return Ok(());
         };
@@ -677,6 +706,33 @@ impl AccessService {
         self.redeliver_in(&hooks, actor, id, delivery_id).await
     }
 
+    async fn ping_in(
+        &self,
+        hooks: &Hooks,
+        actor: &Identity,
+        id: i64,
+        owner: &UserId,
+        repo: Option<(String, RepoId)>,
+    ) -> Result<Delivery> {
+        let sub = self.require_webhook(hooks, id).await?;
+        if !sub.enabled {
+            return Err(PynError::WebhookDisabled(id));
+        }
+        let draft = self.draft(DomainEvent::WebhookPing {
+            owner: owner.clone(),
+            owner_id: self.account_id(owner).await?,
+            repo,
+            webhook_id: id,
+            actor: actor.user.clone(),
+        })?;
+        let (_, delivery) = self
+            .webhooks
+            .append_direct_event(id, PING_EVENT, &draft.payload, self.clock.now())
+            .await?
+            .ok_or(PynError::WebhookNotFound(id))?;
+        Ok(delivery)
+    }
+
     /// Queues a `ping` for this webhook alone, whatever event types it lists. Refused while it is turned off, as
     /// nothing would send it.
     pub async fn ping_repo_webhook(
@@ -687,24 +743,130 @@ impl AccessService {
         id: i64,
     ) -> Result<Delivery> {
         let hooks = self.repo_hooks(who, record, true).await?;
-        let sub = self.require_webhook(&hooks, id).await?;
-        if !sub.enabled {
-            return Err(PynError::WebhookDisabled(id));
+        let repo = Some((record.name.clone(), record.id.clone()));
+        self.ping_in(&hooks, actor, id, &record.owner, repo).await
+    }
+
+    /// An organization's webhooks are for its owners, through a full sign-in or a token holding the organization's
+    /// administration grant; `write` also refuses a frozen organization.
+    async fn org_hooks(&self, actor: &Identity, org: &UserId, write: bool) -> Result<Hooks> {
+        let need = if write {
+            ORG_ADMINISTRATION_WRITE
+        } else {
+            ORG_ADMINISTRATION_READ
+        };
+        actor.require_org_grant(org, need)?;
+        let account = self.org(org).await?;
+        self.require_org_owner(org, &actor.user).await?;
+        if write {
+            self.ensure_owner_writable(org).await?;
         }
-        let owner_id = self.account_id(&record.owner).await?;
-        let draft = self.draft(DomainEvent::WebhookPing {
-            owner: record.owner.clone(),
-            owner_id,
-            repo: record.name.clone(),
-            repo_id: record.id.clone(),
-            webhook_id: id,
-            actor: actor.user.clone(),
-        })?;
-        let (_, delivery) = self
-            .webhooks
-            .append_direct_event(id, PING_EVENT, &draft.payload, self.clock.now())
-            .await?
-            .ok_or(PynError::WebhookNotFound(id))?;
-        Ok(delivery)
+        Ok(Hooks::organization(&account))
+    }
+
+    /// Whether `actor` may see the organization's webhooks.
+    pub async fn require_org_webhooks(&self, actor: &Identity, org: &UserId) -> Result<()> {
+        self.org_hooks(actor, org, false).await.map(|_| ())
+    }
+
+    pub async fn create_org_webhook(
+        &self,
+        actor: &Identity,
+        org: &UserId,
+        req: CreateWebhook,
+    ) -> Result<(WebhookDetail, IssuedSecret)> {
+        let hooks = self.org_hooks(actor, org, true).await?;
+        self.create_in(&hooks, actor, req).await
+    }
+
+    pub async fn list_org_webhooks(
+        &self,
+        actor: &Identity,
+        org: &UserId,
+    ) -> Result<Vec<WebhookDetail>> {
+        let hooks = self.org_hooks(actor, org, false).await?;
+        self.list_in(&hooks).await
+    }
+
+    pub async fn get_org_webhook(
+        &self,
+        actor: &Identity,
+        org: &UserId,
+        id: i64,
+    ) -> Result<WebhookDetail> {
+        let hooks = self.org_hooks(actor, org, false).await?;
+        let sub = self.require_webhook(&hooks, id).await?;
+        self.detail(sub).await
+    }
+
+    pub async fn update_org_webhook(
+        &self,
+        actor: &Identity,
+        org: &UserId,
+        id: i64,
+        update: SubscriptionUpdate,
+    ) -> Result<WebhookDetail> {
+        let hooks = self.org_hooks(actor, org, true).await?;
+        self.update_in(&hooks, actor, id, update).await
+    }
+
+    pub async fn delete_org_webhook(&self, actor: &Identity, org: &UserId, id: i64) -> Result<()> {
+        let hooks = self.org_hooks(actor, org, true).await?;
+        self.delete_in(&hooks, actor, id).await
+    }
+
+    pub async fn rotate_org_webhook_secret(
+        &self,
+        actor: &Identity,
+        org: &UserId,
+        id: i64,
+    ) -> Result<IssuedSecret> {
+        let hooks = self.org_hooks(actor, org, true).await?;
+        self.rotate_in(&hooks, actor, id).await
+    }
+
+    pub async fn retire_org_webhook_secret(
+        &self,
+        actor: &Identity,
+        org: &UserId,
+        id: i64,
+        secret_id: i64,
+    ) -> Result<()> {
+        let hooks = self.org_hooks(actor, org, true).await?;
+        self.retire_in(&hooks, actor, id, secret_id).await
+    }
+
+    pub async fn list_org_webhook_deliveries(
+        &self,
+        actor: &Identity,
+        org: &UserId,
+        id: i64,
+        status: Option<DeliveryStatus>,
+        before: Option<i64>,
+        limit: Option<u32>,
+    ) -> Result<DeliveryPage> {
+        let hooks = self.org_hooks(actor, org, false).await?;
+        self.deliveries_in(&hooks, id, status, before, limit).await
+    }
+
+    pub async fn redeliver_org_webhook(
+        &self,
+        actor: &Identity,
+        org: &UserId,
+        id: i64,
+        delivery_id: &str,
+    ) -> Result<Delivery> {
+        let hooks = self.org_hooks(actor, org, true).await?;
+        self.redeliver_in(&hooks, actor, id, delivery_id).await
+    }
+
+    pub async fn ping_org_webhook(
+        &self,
+        actor: &Identity,
+        org: &UserId,
+        id: i64,
+    ) -> Result<Delivery> {
+        let hooks = self.org_hooks(actor, org, true).await?;
+        self.ping_in(&hooks, actor, id, org, None).await
     }
 }

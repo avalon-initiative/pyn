@@ -37,23 +37,29 @@ pub(crate) fn webhook_dto(d: WebhookDetail) -> api::Webhook {
     }
 }
 
-/// Refuses a type outside the closed set, or one that belongs to the other scope; the core only checks the form.
+/// Refuses a type outside the closed set, or one the scope may not list; the core only checks the form.
 pub(crate) fn check_known_types(
     types: &[String],
     scope: api::EventScope,
     list: &str,
 ) -> Result<(), PynError> {
     for t in types {
+        if api::scope_lists(scope, t) {
+            continue;
+        }
         match api::event_type_scope(t) {
-            Some(own) if own == scope => {}
-            Some(_) => {
-                let (this, other) = match scope {
-                    api::EventScope::Server => ("server", "repository"),
-                    api::EventScope::Repository => ("repository", "server"),
-                };
-                return Err(PynError::InvalidRequest(format!(
-                    "{t:?} is a {other} event: a {this} webhook cannot list it"
-                )));
+            Some(own) => {
+                return Err(PynError::InvalidRequest(match (scope, own) {
+                    (api::EventScope::Organization, _) => format!(
+                        "{t:?} is not an organization event: an organization webhook cannot list it"
+                    ),
+                    (api::EventScope::Server, _) => {
+                        format!("{t:?} is a repository event: a server webhook cannot list it")
+                    }
+                    (api::EventScope::Repository, _) => {
+                        format!("{t:?} is a server event: a repository webhook cannot list it")
+                    }
+                }));
             }
             None => {
                 return Err(PynError::InvalidRequest(format!(

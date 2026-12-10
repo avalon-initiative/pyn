@@ -73,20 +73,38 @@ async fn a_failed_outbox_append_does_not_consume_admission() {
         .unwrap();
     assert!(
         store
-            .append_limit_reached(&owner, "locks", "invalid json", now)
+            .append_limit_reached(
+                &owner,
+                &pyn_core::AccountId::new("ualice"),
+                "locks",
+                "invalid json",
+                now
+            )
             .await
             .is_err()
     );
     assert!(
         store
-            .append_limit_reached(&owner, "locks", "{}", now)
+            .append_limit_reached(
+                &owner,
+                &pyn_core::AccountId::new("ualice"),
+                "locks",
+                "{}",
+                now
+            )
             .await
             .unwrap()
             .is_some()
     );
     assert!(
         store
-            .append_limit_reached(&owner, "locks", "{}", now)
+            .append_limit_reached(
+                &owner,
+                &pyn_core::AccountId::new("ualice"),
+                "locks",
+                "{}",
+                now
+            )
             .await
             .unwrap()
             .is_none()
@@ -124,7 +142,13 @@ async fn limit_admission_and_outbox_use_database_time_with_skewed_callers() {
     let ahead = real + Duration::days(1);
     let owner = UserId::new("alice");
     let event = store
-        .append_limit_reached(&owner, "locks", "{}", behind)
+        .append_limit_reached(
+            &owner,
+            &pyn_core::AccountId::new("ualice"),
+            "locks",
+            "{}",
+            behind,
+        )
         .await
         .unwrap()
         .unwrap();
@@ -132,7 +156,13 @@ async fn limit_admission_and_outbox_use_database_time_with_skewed_callers() {
     assert!(event.created_at < ahead);
     assert!(
         store
-            .append_limit_reached(&owner, "locks", "{}", ahead)
+            .append_limit_reached(
+                &owner,
+                &pyn_core::AccountId::new("ualice"),
+                "locks",
+                "{}",
+                ahead
+            )
             .await
             .unwrap()
             .is_none()

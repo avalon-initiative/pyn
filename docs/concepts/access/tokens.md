@@ -45,7 +45,7 @@ they never clash with the repository resources of the same topic.
 | --- | --- | --- |
 | `org_members` | list members | list invitations; invite, change a role, remove a member, cancel an invitation |
 | `org_teams` | list and get teams | create, edit and delete teams, add and remove their members |
-| `org_administration` | read the repository-creation policy, the organization's repository settings and the [two-factor requirement](sign-in.md#requiring-two-factor-authentication) | edit the profile and avatar, change the creation policy and its rules, change the repository settings and the two-factor requirement, delete the organization |
+| `org_administration` | read the repository-creation policy, the organization's repository settings, the [two-factor requirement](sign-in.md#requiring-two-factor-authentication) and the [organization webhooks](../webhooks.md#organization-webhooks) | edit the profile and avatar, change the creation policy and its rules, change the repository settings and the two-factor requirement, manage the organization webhooks, delete the organization |
 | `org_audit` | read the organization audit log | (none) |
 
 **Account permissions** are for a token whose resource owner is the creator's own account. Their names carry an `account_` prefix.

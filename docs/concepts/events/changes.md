@@ -58,8 +58,9 @@ was given on and the `reviewer`. Dismissing a review raises nothing.
 
 ## `ping`
 
-A test delivery sent by `POST /v1/repos/{owner}/{name}/webhooks/{id}/ping` to that webhook alone. `data` holds `owner`,
-`owner_id`, `repo`, `repo_id`, `webhook_id` and `actor`. A webhook cannot list it.
+A test delivery sent by `POST /v1/repos/{owner}/{name}/webhooks/{id}/ping`, or `POST /v1/orgs/{org}/webhooks/{id}/ping`,
+to that webhook alone. `data` holds `owner`, `owner_id`, `repo`, `repo_id`, `webhook_id` and `actor`; an organization's
+ping leaves out `repo` and `repo_id`. A webhook cannot list it.
 
 ## Not raised
 

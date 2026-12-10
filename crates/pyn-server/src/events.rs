@@ -57,6 +57,7 @@ impl WebhookLimitEvents {
             payload,
             at: now,
             repo_id: None,
+            owner_id: None,
         })
     }
 }
@@ -91,13 +92,14 @@ impl LimitEvents for WebhookLimitEvents {
             now,
         )?;
         self.store
-            .append_limit_reached(&fact.owner, limit, &draft.payload, now)
+            .append_limit_reached(&fact.owner, &fact.owner_id, limit, &draft.payload, now)
             .await?;
         Ok(())
     }
 
     fn draft(&self, event: DomainEvent, now: DateTime<Utc>) -> Result<EventDraft> {
         let repo_id = event.repo_id().map(|r| r.to_string());
+        let org_owner = event.org_event_owner().map(|o| o.to_string());
         let data = match event {
             DomainEvent::AccountCreated {
                 user,
@@ -547,20 +549,20 @@ impl LimitEvents for WebhookLimitEvents {
                 owner,
                 owner_id,
                 repo,
-                repo_id,
                 webhook_id,
                 actor,
             } => EventData::Ping(PingData {
                 owner: name(owner),
                 owner_id: owner_id.to_string(),
-                repo,
-                repo_id: repo_id.to_string(),
+                repo_id: repo.as_ref().map(|(_, id)| id.to_string()),
+                repo: repo.map(|(name, _)| name),
                 webhook_id,
                 actor: name(actor),
             }),
         };
         Ok(EventDraft {
             repo_id,
+            owner_id: org_owner,
             ..self.envelope(data, now)?
         })
     }

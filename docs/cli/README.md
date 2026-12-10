@@ -94,6 +94,17 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`org settings`](org.md#pyn-org-settings) | `pyn org settings <COMMAND>` | Show and change an organization's repository defaults (owners only). |
 | [`org settings show`](org.md#pyn-org-settings-show) | `pyn org settings show <ORG>` | Show the settings. |
 | [`org settings set`](org.md#pyn-org-settings-set) | `pyn org settings set [--exclusive-read-only <EXCLUSIVE_READ_ONLY>] [--base-role <BASE_ROLE>] <ORG>` | Change the settings; one left out is cleared. |
+| [`org webhook`](org.md#pyn-org-webhook) | `pyn org webhook <ORG> <COMMAND>` | Manage an organization's webhooks: where its events are sent, with signing secrets and a delivery log (owners only). |
+| [`org webhook create`](org.md#pyn-org-webhook-create) | `pyn org webhook <ORG> create --url <URL> [--event <EVENTS>...] [--disabled] <NAME>` | Create a subscription. Its signing secret is printed once on stdout. |
+| [`org webhook list`](org.md#pyn-org-webhook-list) | `pyn org webhook <ORG> list` | List subscriptions. |
+| [`org webhook show`](org.md#pyn-org-webhook-show) | `pyn org webhook <ORG> show <ID>` | Show one subscription and its active secrets (never their values). |
+| [`org webhook update`](org.md#pyn-org-webhook-update) | `pyn org webhook <ORG> update [--name <NAME>] [--url <URL>] [--event <EVENTS>... \| --all-events] [OPTIONS] <ID>` | Change a subscription; fields you leave out stay as they are. |
+| [`org webhook delete`](org.md#pyn-org-webhook-delete) | `pyn org webhook <ORG> delete <ID>` | Delete a subscription with its secrets and deliveries. |
+| [`org webhook rotate`](org.md#pyn-org-webhook-rotate) | `pyn org webhook <ORG> rotate <ID>` | Add a second active secret, printed once on stdout. The old one keeps signing until you retire it. |
+| [`org webhook retire`](org.md#pyn-org-webhook-retire) | `pyn org webhook <ORG> retire <ID> <SECRET_ID>` | Stop signing with one active secret, once receivers use the new one. |
+| [`org webhook deliveries`](org.md#pyn-org-webhook-deliveries) | `pyn org webhook <ORG> deliveries [--status <STATUS>] [--limit <LIMIT>] [--before <BEFORE>] <ID>` | List a subscription's deliveries, newest event first. |
+| [`org webhook redeliver`](org.md#pyn-org-webhook-redeliver) | `pyn org webhook <ORG> redeliver <ID> <DELIVERY_ID>` | Queue a delivery again now. It keeps its delivery id, so receivers can dedupe. |
+| [`org webhook ping`](org.md#pyn-org-webhook-ping) | `pyn org webhook <ORG> ping <ID>` | Send a test `ping` to a webhook, whatever event types it lists. |
 | [`invitation`](invitation.md) | `pyn invitation <COMMAND>` | List, accept and decline your invitations to organizations. |
 | [`invitation list`](invitation.md#pyn-invitation-list) | `pyn invitation list` | List the organization invitations waiting for you. |
 | [`invitation accept`](invitation.md#pyn-invitation-accept) | `pyn invitation accept <ORG>` | Accept an invitation and join the organization with the offered role. |

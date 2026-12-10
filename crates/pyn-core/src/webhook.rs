@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{PynError, Result};
 use crate::schemes::SealScheme;
-use crate::types::{RepoId, UserId};
+use crate::types::{AccountId, RepoId, UserId};
 
 /// Generates a random UUID for an event or delivery record.
 pub fn event_id() -> Result<String> {
@@ -143,18 +143,27 @@ pub fn is_repository_event(event_type: &str) -> bool {
 /// The type of a test delivery, sent to one subscription only.
 pub const PING_EVENT: &str = "ping";
 
-/// Whose events a subscription receives: the server's own, or one repository's.
+/// Whose events a subscription receives: the server's own, one organization's or one repository's.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum WebhookScope {
     Server,
+    /// Keyed by the organization's account id, which is never issued again.
+    Organization(AccountId),
     Repository(RepoId),
 }
 
 impl WebhookScope {
     pub fn repo_id(&self) -> Option<&RepoId> {
         match self {
-            Self::Server => None,
+            Self::Server | Self::Organization(_) => None,
             Self::Repository(id) => Some(id),
+        }
+    }
+
+    pub fn org_id(&self) -> Option<&AccountId> {
+        match self {
+            Self::Server | Self::Repository(_) => None,
+            Self::Organization(id) => Some(id),
         }
     }
 }
@@ -298,6 +307,8 @@ pub struct EventDraft {
     pub at: DateTime<Utc>,
     /// The repository a lock or repository event belongs to, so a stream can read one repository's events and watchers hear them.
     pub repo_id: Option<String>,
+    /// The account an organization's webhooks would receive this about; unset for events they never get.
+    pub owner_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -394,7 +405,7 @@ pub trait WebhookStore: Send + Sync {
 
     /// Queues the event and one pending delivery per enabled subscription whose filter matches, atomically.
     /// A repository event (`is_repository_event`) goes to the subscriptions of its repository only, every other to
-    /// the server's.
+    /// the server's, and to an organization's when the event names it as its owner.
     async fn append_event(
         &self,
         event_type: &str,
@@ -429,6 +440,7 @@ pub trait WebhookStore: Send + Sync {
     async fn append_limit_reached(
         &self,
         owner: &UserId,
+        owner_id: &AccountId,
         limit: &str,
         payload: &str,
         now: DateTime<Utc>,
