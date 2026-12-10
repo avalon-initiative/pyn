@@ -376,15 +376,21 @@ async fn storage_and_member_limits_have_their_own_codes() {
     );
     let r = send(&app, &bob, "POST", "/v1/me/invitations/acme/accept", None).await;
     assert_eq!(r.status, StatusCode::OK);
+    let invite = Some(json!({"user": "carol", "role": "member"}));
     let r = send(
         &app,
         &alice,
         "POST",
         "/v1/orgs/acme/members",
-        Some(json!({"user": "carol", "role": "member"})),
+        invite.clone(),
     )
     .await;
+    assert!(r.is(StatusCode::CONFLICT, "member_limit_reached"));
+    let limits = "/v1/admin/owners/acme/limits";
+    send(&app, "root", "PATCH", limits, Some(json!({"members": 3}))).await;
+    let r = send(&app, &alice, "POST", "/v1/orgs/acme/members", invite).await;
     assert_eq!(r.status, StatusCode::ACCEPTED);
+    send(&app, "root", "PATCH", limits, Some(json!({"members": 2}))).await;
     let r = send(&app, &carol, "POST", "/v1/me/invitations/acme/accept", None).await;
     assert!(r.is(StatusCode::CONFLICT, "member_limit_reached"));
     let r = send(&app, &alice, "GET", "/v1/owners/acme/usage", None).await;

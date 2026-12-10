@@ -300,6 +300,7 @@ async fn insert_member(
             return Err(PynError::MemberLimitReached {
                 org: org.to_string(),
                 limit,
+                pending: 0,
             });
         }
     }
@@ -2679,8 +2680,20 @@ impl AccessStore for PgMetadataStore {
         Ok(added)
     }
 
-    async fn create_org_invitation(&self, invitation: &OrgInvitation) -> Result<InvitationCreate> {
+    async fn create_org_invitation(
+        &self,
+        invitation: &OrgInvitation,
+        max_members: Option<u64>,
+    ) -> Result<InvitationCreate> {
         let mut tx = self.pool.begin().await.map_err(db)?;
+        if max_members.is_some() {
+            // Same lock as `insert_member`, so invites and joins cannot pass the cap together.
+            sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
+                .bind(invitation.org.as_str())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?;
+        }
         let member: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM org_members WHERE org = $1 AND user_id = $2)",
         )
@@ -2691,6 +2704,41 @@ impl AccessStore for PgMetadataStore {
         .map_err(db)?;
         if member {
             return Ok(InvitationCreate::AlreadyMember);
+        }
+        if let Some(limit) = max_members {
+            let invited: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM org_invitations WHERE org = $1 AND user_id = $2)",
+            )
+            .bind(invitation.org.as_str())
+            .bind(invitation.user.as_str())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?;
+            if invited {
+                return Ok(InvitationCreate::AlreadyInvited);
+            }
+            let members: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM org_members WHERE org = $1")
+                    .bind(invitation.org.as_str())
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(db)?;
+            let pending: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM org_invitations WHERE org = $1 AND expires_at > $2",
+            )
+            .bind(invitation.org.as_str())
+            .bind(invitation.created_at)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?;
+            let pending: u64 = stored(pending, "invitations")?;
+            if stored::<_, u64>(members, "members")? + pending >= limit {
+                return Err(PynError::MemberLimitReached {
+                    org: invitation.org.to_string(),
+                    limit,
+                    pending,
+                });
+            }
         }
         let inserted = sqlx::query(
             "INSERT INTO org_invitations (org, user_id, role, invited_by, created_at, expires_at) \

@@ -47,7 +47,12 @@ impl AccessService {
             created_at: now,
             expires_at: clock::saturating_add(now, self.config.org_invitation_ttl),
         };
-        match self.store.create_org_invitation(&invitation).await? {
+        let max_members = self.effective_limits(org).await?.members;
+        let result = self
+            .store
+            .create_org_invitation(&invitation, max_members)
+            .await;
+        match self.limit_result(org, result, now).await? {
             InvitationCreate::Created => {}
             InvitationCreate::AlreadyMember => {
                 return Err(PynError::AlreadyOrgMember {

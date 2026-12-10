@@ -214,7 +214,7 @@ fn member_info((user, role): (UserId, OrgRole)) -> api::OrgMember {
               (status = 400, body = api::ErrorBody, description = "invalid_request: bad role, or the name is an organization"),
               (status = 403, body = api::ErrorBody, description = "not_org_owner, or a token without the organization grant"),
               (status = 404, body = api::ErrorBody, description = "org_not_found, or user_not_found"),
-              (status = 409, body = api::ErrorBody, description = "already_org_member, or already_invited")))]
+              (status = 409, body = api::ErrorBody, description = "already_org_member, already_invited, or member_limit_reached: members and pending invitations fill the organization")))]
 pub(crate) async fn add_member(
     State(s): State<AppState>,
     OrgCaller(who): OrgCaller,
