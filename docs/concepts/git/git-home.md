@@ -117,8 +117,10 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
   a move that fails midway leaves a repository where every path is still shared. These need locks, which a move does not take,
   so they are refused:
   - an existing empty repository, which keeps the policy it was created with;
-  - a history that tracks `.pyn/pyn.toml` and changes a path that file makes exclusive, in or after the commit that adds it
-    (commits without the file are sent before it, so they need no lock);
+  - a history that tracks `.pyn/pyn.toml` and changes a path that file makes exclusive after the commit that adds it, or
+    merges such a change (commits without the file are sent before it, so they need no lock). This is checked before
+    anything is sent, naming the branches and commits: leave a listed branch out of the move, or rewrite the default
+    branch's history so that no commit touches `.pyn/pyn.toml` and keep the file in the folder untracked;
   - a server too old to take an import policy, whose initial policy makes a path of the history exclusive.
 - **How:** everything the server would refuse is checked first, and a refusal lists the commits and changes nothing, on the server
   or in the folder: a submodule entry, a merge of more than two parents, an empty commit, a commit that changes more than
