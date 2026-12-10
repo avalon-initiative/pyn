@@ -347,7 +347,9 @@ A fork is a copy of a repository under another owner, to work on without access 
   Nothing else is: **no locks** (a lock on the source means nothing to the fork, and the fork's locks mean nothing to the source),
   no members, roles, invitations, tokens, watches, stars, upload sessions or pull requests. The caller becomes the fork's `admin`
   (an organization's owners are already), and its audit log starts with a `repo_created` event whose detail reads `forked
-  alice/game to bob/game (public)`. Later commits to either repository stay in that repository.
+  alice/game to bob/game (public)`. For a private source it reads `forked a private repository to bob/game (private)`, since
+  people who can read the fork's log may not see the source; entries written by earlier versions keep the source's name.
+  The source's log records nothing about its forks. Later commits to either repository stay in that repository.
 - **Who can fork.** Anyone who can read the source, with a credential that may create repositories in the target namespace (their own,
   or an organization whose [creation policy](#repository-creation-policy) allows the source's visibility; a token must be unscoped and
   carry `manage_roles`). A public repository can always be forked. A private one only when its owner allows it: the repository

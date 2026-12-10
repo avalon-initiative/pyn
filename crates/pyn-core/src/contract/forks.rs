@@ -5,7 +5,12 @@ use std::collections::HashSet;
 
 use sha2::{Digest, Sha256};
 
-use crate::{ForkCopy, ForkLimits, PynError};
+use crate::memory::MemoryObjectStore;
+use crate::{
+    AccessService, AuditAction, AuditQuery, AuditScope, Credential, ForkCopy, ForkLimits, Identity,
+    ManualClock, MemoryLimitEvents, PynError, RepoSettings, RepoUpdate, Repositories, Role, Rules,
+    Visibility,
+};
 
 fn fork_record(id: &str, owner: &str, name: &str) -> RepoRecord {
     let mut r = repo_record(id, owner, name);
@@ -393,4 +398,91 @@ pub async fn a_default_branch_fork_copies_only_what_the_default_branch_reaches(s
     assert_eq!(names(tags, |t| &t.name).await, ["f1", "v1"]);
     let usage = store.owner_usage(&user("carol")).await.unwrap();
     assert_eq!((usage.stored_bytes, usage.lfs_bytes), (55, 26));
+}
+
+pub async fn a_forks_audit_entry_names_only_a_public_source(
+    meta: Store,
+    access_store: Access,
+    audit: Audit,
+) {
+    let clock = Arc::new(ManualClock::new(chrono::Utc::now()));
+    let [alice, bob] = ["alice", "bob"].map(|name| Identity {
+        user: user(name),
+        credential: Credential::Session,
+    });
+    for who in [&alice, &bob] {
+        access_store
+            .ensure_user(&who.user, chrono::Utc::now())
+            .await
+            .unwrap();
+    }
+    let access = Arc::new(
+        AccessService::new(
+            access_store.clone(),
+            clock.clone(),
+            Arc::new(MemoryLimitEvents::new()),
+        )
+        .with_registry(meta.clone()),
+    );
+    let repos = Repositories::new(
+        meta,
+        Arc::new(MemoryObjectStore::new()),
+        audit.clone(),
+        access,
+        clock,
+        Rules::empty(),
+    );
+    for (name, visibility, from) in [
+        ("open", Visibility::Public, "alice/open"),
+        ("secret", Visibility::Private, "a private repository"),
+    ] {
+        let source = repos
+            .create(&alice, &alice.user, name, Some(visibility), None)
+            .await
+            .unwrap();
+        access_store
+            .set_role(&source.id, &bob.user, Role::Reader)
+            .await
+            .unwrap();
+        let update = RepoUpdate {
+            settings: Some(RepoSettings {
+                allow_private_forks: true,
+                ..source.settings
+            }),
+            ..RepoUpdate::default()
+        };
+        repos.update(&alice, &source, update).await.unwrap();
+        let fork = repos
+            .fork(&bob, "alice", name, &bob.user, None, false)
+            .await
+            .unwrap();
+        let created = AuditQuery {
+            action: Some(AuditAction::RepoCreated),
+            limit: 10,
+            ..AuditQuery::default()
+        };
+        let events = audit
+            .list(&AuditScope::Repo(fork.id), &created)
+            .await
+            .unwrap();
+        let details: Vec<_> = events.into_iter().map(|e| e.detail).collect();
+        assert_eq!(
+            details,
+            [format!("forked {from} to bob/{name} ({visibility})")]
+        );
+        let in_source = audit
+            .list(
+                &AuditScope::Repo(source.id),
+                &AuditQuery {
+                    limit: 100,
+                    ..AuditQuery::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            in_source.iter().all(|e| !e.detail.contains("bob/")),
+            "the source's log does not name the fork"
+        );
+    }
 }
