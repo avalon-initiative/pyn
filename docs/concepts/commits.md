@@ -347,7 +347,9 @@ second parent:
   tree keeps the first parent's content is accepted as an explicit choice only if the pusher holds the path's lock; otherwise the
   push is refused whole with `merge_conflict`, naming the paths. A shared version that met a conversion is diverged in the same
   way. A version the branch already held before the push is not diverged, even when a policy commit earlier in the same
-  push made its path exclusive: the edit came first, so a merge that takes it needs no lock.
+  push made its path exclusive: the edit came first, so a merge that takes it needs no lock. A file the push adds from
+  nothing is not diverged from a deletion of the same path on the other side either: the merge records a new revision that
+  follows both, with no lock.
 - A content the tree gives a path that is neither pointer's is a new revision, so an exclusive file the branch has needs the
   lock then too. A path the tree removes is a deletion revision.
 - A policy file the merge adopts on the default branch is checked and applied like an arriving policy (`edit_policy` permission,
@@ -409,7 +411,7 @@ says there is nothing to push).
   and an exclusive path needs the pusher's lock even when nobody holds it and the push would fast-forward, decision #1062); `invalid_rules` (an invalid policy file, nothing pushed) and `forbidden` (also a policy
   change without the `edit_policy` permission) are named; so are `object_missing`, `push_invalid`, `push_unsupported`,
   `storage_limit_reached` and `merge_conflict` (a merge commit leaves a diverged exclusive path unresolved: lock it and
-  pull again). A lock the client finds missing before it sends anything exits `128` instead.
+  push again). A lock the client finds missing before it sends anything exits `128` instead.
 
 ### Conflicts in a pull
 

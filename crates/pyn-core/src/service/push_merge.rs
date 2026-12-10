@@ -60,6 +60,8 @@ pub(super) struct MergeOutcome {
 enum Verdict {
     Keep,
     Adopt,
+    /// A new revision following both sides, with no conflict to settle.
+    Revive,
     Conflict,
 }
 
@@ -200,6 +202,12 @@ impl RepoService {
         {
             return Ok(Verdict::Adopt);
         }
+        // A file the push added from nothing is still new over the other side's deletion (decision #2172).
+        if theirs.deleted
+            && matches!(ours, Pointer::New { roots, .. } if roots.iter().all(|r| r.deleted))
+        {
+            return Ok(Verdict::Revive);
+        }
         Ok(Verdict::Conflict)
     }
 
@@ -305,6 +313,7 @@ impl RepoService {
                     }
                     true
                 }
+                Verdict::Revive => true,
                 _ => merged != expected,
             };
             if is_new {

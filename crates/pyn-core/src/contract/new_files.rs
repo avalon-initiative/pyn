@@ -536,6 +536,85 @@ pub async fn a_file_the_push_created_stops_being_its_own_once_a_merge_has_it(sto
     }
 }
 
+/// `main` added `MAP` and deleted it under bob's lock; `add` brings in another `MAP` from the commit before both.
+async fn added_and_deleted(store: Store) -> (Forked, ObjectId, Built, Files) {
+    let f = forked(store).await;
+    let gone = build(&f.without(), Some(f.added.id), "delete", 4);
+    f.h.svc
+        .checkout(&path(MAP), &user("bob"), Some(RevisionId(1)))
+        .await
+        .unwrap();
+    push(&f.h, "bob", &[&gone]).await.unwrap();
+    let mine = f.with("mine").await;
+    let add = build(&mine, Some(f.root.id), "mine", 5);
+    (f, gone.id, add, mine)
+}
+
+pub async fn a_file_added_over_one_since_deleted_merges_without_a_lock(store: Store) {
+    let (f, gone, add, mine) = added_and_deleted(store).await;
+    let merge = build_merge(&mine, vec![add.id, gone], "merge", 6);
+    push(&f.h, "alice", &[&add, &merge]).await.unwrap();
+    let now = f.h.svc.head(&path(MAP)).await.unwrap().unwrap();
+    assert_eq!(now.content, blob(&f.h, "mine").await);
+    assert!(f.h.svc.locks().await.unwrap().is_empty());
+    let report = f.h.svc.verify(None, true).await.unwrap();
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
+
+    // Once pushed it is a file of the branch.
+    let next = build(&f.with("next").await, Some(merge.id), "next", 7);
+    needs_lock(&push(&f.h, "alice", &[&next]).await.unwrap_err(), MAP);
+}
+
+pub async fn someone_elses_lock_stops_a_file_added_over_a_deleted_one(store: Store) {
+    let (f, gone, add, mine) = added_and_deleted(store).await;
+    let merge = build_merge(&mine, vec![add.id, gone], "merge", 6);
+    f.h.svc
+        .checkout(&path(MAP), &user("bob"), None)
+        .await
+        .unwrap();
+    held_by_bob(&push(&f.h, "alice", &[&add, &merge]).await.unwrap_err());
+    assert_eq!(head(&f.h, "main").await, Some(gone));
+}
+
+/// The file is back on `main`: merging the old deletion on the way must not carry the push's own copy over it.
+pub async fn merging_a_deletion_does_not_replace_a_live_file_without_a_lock(store: Store) {
+    let (f, gone, add, mine) = added_and_deleted(store).await;
+    let live = f.with("live").await;
+    let back = build(&live, Some(gone), "back", 7);
+    push(&f.h, "bob", &[&back]).await.unwrap();
+    let merge = build_merge(&mine, vec![add.id, gone], "merge", 8);
+
+    let keep_mine = build_merge(&mine, vec![merge.id, back.id], "keep mine", 9);
+    let third = f.with("third").await;
+    let overwrite = build_merge(&third, vec![merge.id, back.id], "third", 10);
+    for last in [&keep_mine, &overwrite] {
+        let err = push(&f.h, "alice", &[&add, &merge, last])
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, PynError::MergeConflict(p) if p == &[path(MAP)])
+                || matches!(&err, PynError::LockRequired(p) if p == &path(MAP)),
+            "{err}"
+        );
+    }
+    assert_eq!(head(&f.h, "main").await, Some(back.id));
+}
+
+/// An addition the server already has is a file from then on, over a deletion too.
+pub async fn a_stored_addition_merged_over_a_deletion_needs_the_lock(store: Store) {
+    let (f, gone, add, mine) = added_and_deleted(store).await;
+    f.h.svc
+        .push_commits(&who("alice"), "side", objects(&[&add]))
+        .await
+        .unwrap();
+    let merge = build_merge(&mine, vec![add.id, gone], "merge", 6);
+    needs_lock(
+        &push(&f.h, "alice", &[&add, &merge]).await.unwrap_err(),
+        MAP,
+    );
+    assert_eq!(head(&f.h, "main").await, Some(gone));
+}
+
 /// A server merge that brings back a file the target deleted changes what the source has.
 pub async fn a_merge_resolution_of_a_file_only_the_source_has_needs_the_lock(store: Store) {
     let h = harness_with(store, LIMIT_ONE);

@@ -60,6 +60,8 @@ second parent has none.
 - A push is judged commit by commit. A file that one of its commits adds from nothing stays new in its later commits. A file
   that arrives any other way, by a commit already on the server or by a merge, is a file from then on: a branch cut before
   the file existed that merges it in needs the lock to change or delete it.
+- A file the push adds from nothing may be merged with a commit that deleted the same path without a lock. A file the
+  branch had and a commit of the push changed still needs the lock when the merge keeps it over the deletion.
 - A merge that takes a file as one of its parents has it needs no lock. One that writes other content, or drops a file its
   second parent has, needs it, as does a resolution in a server-side merge.
 - Someone else's live lock on the path, in any spelling, still refuses the write.
