@@ -117,8 +117,10 @@ are the server's.
 On the command line, `pyn org webhook <org>` takes the same subcommands as `pyn webhook`, for example
 `pyn org webhook acme create chat --url https://hooks.example.com/pyn`.
 
-A server of the release before organization webhooks, run against an upgraded database, lists them among the server's
-webhooks and queues no new event for them.
+A server of the release before organization webhooks, run against an upgraded database (a rollback or a rolling
+upgrade), treats them as server webhooks. Its administrators and `manage_webhooks` credentials can see their URLs and
+change, repoint or delete them, and it turns one off when its creator's account is disabled. It queues no new event for
+them. Review organization webhooks after a rollback.
 
 ## Repository webhooks
 
