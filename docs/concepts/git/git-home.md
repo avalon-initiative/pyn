@@ -122,6 +122,11 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
     anything is sent, naming the branches and commits: leave a listed branch out of the move, or rewrite the default
     branch's history so that no commit touches `.pyn/pyn.toml` and keep the file in the folder untracked;
   - a server too old to take an import policy, whose initial policy makes a path of the history exclusive.
+- **A mode change partway through the default branch:** when a commit of the history makes existing files exclusive, the
+  server adds its own commit recording the change on top of the push that carries it, so no later push of the default
+  branch can follow. A move that needs one is refused before anything is sent, naming the commit: this happens when a
+  branch forked after that commit is merged back, or when the history is too long for one push and the commit is not in
+  the last one. Rewrite the default branch's history so that no commit touches `.pyn/pyn.toml` and keep the file in the folder untracked.
 - **How:** everything the server would refuse is checked first, and a refusal lists the commits and changes nothing, on the server
   or in the folder: a submodule entry, a merge of more than two parents, an empty commit, a commit that changes more than
   10000 files, a tree over 100000 entries, a commit the server cannot store byte-for-byte (not in git's canonical form, or not
