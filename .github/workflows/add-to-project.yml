@@ -5,7 +5,7 @@ name: Add to project
 
 on:
   issues:
-    types: [opened, transferred]
+    types: [opened, reopened, transferred]
 
 permissions: {}
 
