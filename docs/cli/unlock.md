@@ -8,6 +8,8 @@ audience: user
 
 Give up your locks without committing; with --force, remove someone else's (needs force_unlock, and on a pyn server a reason). With --force --all, remove the locks the filters select across an owner's repositories, after confirming.
 
+In a git repository this removes a Git LFS lock; `--repo` or `PYN_REPO` unlocks on a pyn server instead.
+
 Takes `--json`: see [CLI JSON output](../cli-json.md#success) for the document it prints.
 
 See also: [Shared and exclusive paths](../concepts/shared-and-exclusive.md).

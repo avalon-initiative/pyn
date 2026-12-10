@@ -503,7 +503,7 @@ enum Locking {
     /// repositories (--repo then takes a repository name to narrow to).
     ///
     /// In a git repository this lists the Git LFS locks of the remote, with `--mine` only yours there; `--watch` needs a
-    /// pyn server.
+    /// pyn server. `--repo` or `PYN_REPO` lists that repository on a pyn server instead.
     Locks {
         #[arg(long)]
         mine: bool,
@@ -536,7 +536,7 @@ enum Locking {
     /// Take the lock on exclusive files, each on its own; with --renew, extend the leases of locks you already hold.
     ///
     /// In a git repository this takes a Git LFS lock on the remote's LFS server; `--base` and `--renew` need a pyn
-    /// server.
+    /// server. `--repo` or `PYN_REPO` locks in that repository on a pyn server instead.
     Lock {
         /// The files to lock; with --renew, the locks to renew (by default every lock you hold in the repository).
         #[arg(required_unless_present = "renew", value_name = "PATH")]
@@ -557,6 +557,8 @@ enum Locking {
     /// Give up your locks without committing; with --force, remove someone else's (needs force_unlock, and on a pyn
     /// server a reason).
     /// With --force --all, remove the locks the filters select across an owner's repositories, after confirming.
+    ///
+    /// In a git repository this removes a Git LFS lock; `--repo` or `PYN_REPO` unlocks on a pyn server instead.
     Unlock {
         #[arg(required_unless_present = "all", conflicts_with = "all")]
         paths: Vec<String>,
@@ -2098,6 +2100,31 @@ fn runs_anywhere(command: &Command) -> bool {
     )
 }
 
+/// Whether a lock command in a git repository goes to a pyn server, because the run names one instead of the git
+/// repository's LFS locks. A server without the repository it needs is refused.
+fn locks_on_server(cli: &Cli) -> Result<bool> {
+    let needs_repo = match &cli.command {
+        Command::Locking(Locking::Locks { mine, all, .. }) => !(*mine || *all),
+        Command::Locking(Locking::Unlock { all, .. }) => !*all,
+        Command::Locking(Locking::Lock { .. }) => true,
+        _ => return Ok(false),
+    };
+    let named = |value: &Option<String>| value.as_ref().is_some_and(|v| !v.is_empty());
+    if needs_repo && named(&cli.repo) {
+        return Ok(true);
+    }
+    if !named(&cli.server) {
+        return Ok(false);
+    }
+    if needs_repo {
+        bail!(
+            "a pyn server is named but no repository, and this is a git repository: pass --repo owner/name \
+             (or set PYN_REPO), or leave out --server and PYN_SERVER to use the Git LFS locks of the remote"
+        );
+    }
+    Ok(true)
+}
+
 /// Clones from a git remote when the address is one; `None` leaves it to the pyn server clone.
 fn clone_from_git(cli: &Cli, cwd: &std::path::Path) -> Result<Option<()>> {
     let Command::Accounts(Accounts::Clone {
@@ -2299,11 +2326,12 @@ fn run(cli: Cli) -> Result<()> {
     {
         usage_error("the following required arguments were not provided:\n  --message <MESSAGE>");
     }
-    if json_out::on() && git.is_some() && !runs_anywhere(&cli.command) {
+    let anywhere = runs_anywhere(&cli.command) || (git.is_some() && locks_on_server(&cli)?);
+    if json_out::on() && git.is_some() && !anywhere {
         usage_error("`--json` needs a pyn server, and this is a git repository");
     }
     if let Some(git) = &git
-        && !runs_anywhere(&cli.command)
+        && !anywhere
     {
         return git_home::run(cli.command, git, &cwd);
     }
