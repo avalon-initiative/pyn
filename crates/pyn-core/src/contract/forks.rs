@@ -5,11 +5,12 @@ use std::collections::HashSet;
 
 use sha2::{Digest, Sha256};
 
-use crate::memory::MemoryObjectStore;
+use crate::memory::{MemoryAuditStore, MemoryObjectStore};
 use crate::{
-    AccessService, AuditAction, AuditQuery, AuditScope, Credential, ForkCopy, ForkLimits, Identity,
-    ManualClock, MemoryLimitEvents, PynError, RepoSettings, RepoUpdate, Repositories, Role, Rules,
-    Visibility,
+    AccessService, AccessSessionReason, AccessSessionRecord, AccountId, AuditAction, AuditQuery,
+    AuditScope, Credential, ForkCopy, ForkLimits, Identity, ManualClock, MemoryLimitEvents,
+    PynError, RepoAccess, RepoRecord, RepoSettings, RepoUpdate, Repositories, Role, Rules,
+    ServiceCredentialRecord, TokenId, TokenRecord, Visibility,
 };
 
 fn fork_record(id: &str, owner: &str, name: &str) -> RepoRecord {
@@ -484,5 +485,168 @@ pub async fn a_forks_audit_entry_names_only_a_public_source(
             in_source.iter().all(|e| !e.detail.contains("bob/")),
             "the source's log does not name the fork"
         );
+    }
+}
+
+/// A fork names its source only where the caller's credential may know of it, as `open_visible` judges.
+pub async fn a_fork_names_its_source_only_to_a_caller_who_may_know_of_it(
+    meta: Store,
+    access_store: Access,
+) {
+    let now = at(0);
+    for name in ["alice", "bob", "carol"] {
+        access_store.ensure_user(&user(name), now).await.unwrap();
+    }
+    let mut source = repo_record("game", "alice", "game");
+    meta.create_repo(source.clone()).await.unwrap();
+    let mut fork = fork_record("fork", "bob", "game");
+    fork.visibility = Visibility::Public;
+    meta.create_repo(fork.clone()).await.unwrap();
+    access_store
+        .set_role(&source.id, &user("bob"), Role::Reader)
+        .await
+        .unwrap();
+
+    let clock = Arc::new(ManualClock::new(now));
+    let events = Arc::new(crate::MemoryLimitEvents::new());
+    let access =
+        AccessService::new(access_store, clock.clone(), events).with_registry(meta.clone());
+    let repos = Repositories::new(
+        meta.clone(),
+        Arc::new(MemoryObjectStore::new()),
+        Arc::new(MemoryAuditStore::new()),
+        Arc::new(access),
+        clock,
+        Rules::empty(),
+    );
+
+    let token = |owner: &str, repo_access: RepoAccess, covered: &[&RepoRecord], sign_in: bool| {
+        Credential::Token(TokenRecord {
+            id: TokenId("t".into()),
+            user: user("bob"),
+            name: "token".into(),
+            description: None,
+            secret_hash: "00".repeat(32),
+            owner: user(owner),
+            repo_access,
+            repos: covered.iter().map(|r| r.id.clone()).collect(),
+            grants: TokenRecord::full_grants(),
+            created_at: now,
+            expires_at: None,
+            revoked_at: None,
+            last_used_at: None,
+            sign_in,
+        })
+    };
+    let access_session = |name: &str| {
+        Credential::AccessSession(AccessSessionRecord {
+            id: TokenId("s".into()),
+            secret_hash: "00".repeat(32),
+            admin_session: "11".repeat(32),
+            admin_id: AccountId::new("u-root"),
+            admin: user("root"),
+            account_id: AccountId::new("u-any"),
+            user: user(name),
+            reason: AccessSessionReason::Other,
+            notes: None,
+            started_at: now,
+            expires_at: at(60),
+            ended_at: None,
+            end: None,
+        })
+    };
+    let service = Credential::Service(ServiceCredentialRecord {
+        id: TokenId("c".into()),
+        name: "service".into(),
+        secret_hash: "00".repeat(32),
+        scopes: Default::default(),
+        created_by: user("root"),
+        created_at: now,
+        revoked_at: None,
+        last_used_at: None,
+        last_used_from: None,
+        expires_at: None,
+        allowed_sources: Vec::new(),
+        rate_limit_per_minute: None,
+    });
+    use RepoAccess::{All, Public, Selected};
+    let callers = [
+        ("anonymous", "", None, false),
+        ("session", "bob", Some(Credential::Session), true),
+        ("no role", "carol", Some(Credential::Session), false),
+        ("development", "carol", Some(Credential::Unrestricted), true),
+        ("access session", "bob", Some(access_session("bob")), true),
+        (
+            "access session without a role",
+            "carol",
+            Some(access_session("carol")),
+            false,
+        ),
+        ("sign-in", "bob", Some(token("bob", All, &[], true)), true),
+        (
+            "selected, source covered",
+            "bob",
+            Some(token("alice", Selected, &[&source], false)),
+            true,
+        ),
+        (
+            "selected, source not covered",
+            "bob",
+            Some(token("alice", Selected, &[], false)),
+            false,
+        ),
+        (
+            "selected, fork only",
+            "bob",
+            Some(token("bob", Selected, &[&fork], false)),
+            false,
+        ),
+        (
+            "another resource owner",
+            "bob",
+            Some(token("bob", All, &[], false)),
+            false,
+        ),
+        (
+            "public repositories only",
+            "bob",
+            Some(token("alice", Public, &[], false)),
+            false,
+        ),
+        ("service", "bob", Some(service), false),
+    ];
+    let callers = callers.map(|(case, name, credential, named)| {
+        let who = credential.map(|credential| Identity {
+            user: user(name),
+            credential,
+        });
+        (case, who, named)
+    });
+
+    let source_of = async |who: Option<&Identity>| {
+        let facts = repos.facts(std::slice::from_ref(&fork), who).await.unwrap();
+        facts[0].fork_of.as_ref().map(RepoRecord::address)
+    };
+    for (case, who, named) in &callers {
+        let found = source_of(who.as_ref()).await;
+        assert_eq!(found.is_some(), *named, "private source, {case}");
+        let readable = repos.open_visible("alice", "game", who.as_ref()).await;
+        assert_eq!(readable.is_ok(), *named, "by address, {case}");
+    }
+
+    source = meta
+        .update_repo_with_events(
+            &source.id,
+            RepoUpdate {
+                visibility: Some(Visibility::Public),
+                ..RepoUpdate::default()
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    for (case, who, _) in &callers {
+        let found = source_of(who.as_ref()).await;
+        assert_eq!(found, Some(source.address()), "public source, {case}");
     }
 }

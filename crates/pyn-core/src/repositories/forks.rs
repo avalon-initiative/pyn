@@ -218,25 +218,6 @@ impl Repositories {
         self.meta.count_forks(&record.id).await
     }
 
-    /// The repository this one was forked from, when it still exists and is public or `viewer` has a role in it.
-    pub async fn fork_source(
-        &self,
-        record: &RepoRecord,
-        viewer: Option<&UserId>,
-    ) -> Result<Option<RepoRecord>> {
-        let Some(id) = &record.fork_of else {
-            return Ok(None);
-        };
-        let Some(source) = self.meta.get_repo(id).await? else {
-            return Ok(None);
-        };
-        if source.visibility == Visibility::Public {
-            return Ok(Some(source));
-        }
-        let Some(user) = viewer else { return Ok(None) };
-        Ok(self.access.role_in(&source.id, user).await?.map(|_| source))
-    }
-
     /// A fork of a private repository may not be made public while its source is still private.
     pub(super) async fn require_public_source(&self, record: &RepoRecord) -> Result<()> {
         let Some(id) = &record.fork_of else {

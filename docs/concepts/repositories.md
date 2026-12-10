@@ -361,10 +361,11 @@ A fork is a copy of a repository under another owner, to work on without access 
   and a private fork of a root made public stays private until its owner makes it public, which is then allowed.
 - **The link.** Every repository payload carries `fork_of` (`{owner, name}` of the source, or null) and `fork_count` (forks of this
   repository, whoever owns them). `fork_of` is null for an original, once the source is deleted (the fork keeps everything it copied and
-  becomes an ordinary repository), and when the caller can see the fork but not a private source, so a fork never reveals a private
-  repository's address. `GET /v1/repos/{owner}/{name}/forks` lists the forks the caller may see, ordered by owner then name,
-  [paged](#paged-lists) as `{repos, next_after}`. Pull requests
-  between a fork and its source come later.
+  becomes an ordinary repository), and when the caller can see the fork but not a private source, so `fork_of` never reveals a private
+  repository's address. The source is judged as reading it by address would be: a token limited to other repositories, to another
+  owner or to public repositories gets null for a private source its user has a role in.
+  `GET /v1/repos/{owner}/{name}/forks` lists the forks the caller may see, ordered by owner then name,
+  [paged](#paged-lists) as `{repos, next_after}`. Pull requests between a fork and its source come later.
 - **Storage.** A fork counts in full against the forking owner's [storage limit](limits.md): the revision and LFS bytes it copies,
   as if uploaded, even where the server shares the stored objects; a default-branch fork counts only what it copied. A fork that would take the owner past the limit is refused with
   `409 storage_limit_reached`, whose message says how many bytes the fork needs, how many the owner uses and the limit, and nothing is
