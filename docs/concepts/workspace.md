@@ -137,7 +137,8 @@ you are inside the workspace and take paths relative to your current directory.
   ([paths that name one file](pyn-toml.md#paths-that-name-one-file)).
 - **Exclusive work offline.** `pyn add` and `pyn commit` accept an exclusive path without the lock and print a note per path
   that publishing a change needs it (`pyn lock <path>`; another holder is named). A new file needs no lock
-  ([new files](enforcement.md#new-files-need-no-lock)). `pyn status` marks a file that needs one: `STATE` says
+  ([new files](enforcement.md#new-files-need-no-lock)). A file a local commit changed that the server has since deleted
+  is not new, and keeping it needs the lock. `pyn status` marks a file that needs one: `STATE` says
   `needs lock to push`, or `push blocked: locked by <owner>` when someone else holds it, and a line under the counts says how
   many files `pyn push` will refuse. A lock held by you shows nothing. See [Local commits](#local-commits).
 - **`pyn update`** downloads new and newer files. A file with local changes is never overwritten; it is reported as skipped.

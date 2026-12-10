@@ -595,6 +595,15 @@ impl LocalStore {
         Ok(changed)
     }
 
+    /// The unpublished paths of `branch` that change a file instead of adding one.
+    pub(crate) fn unpublished_changes(&self, branch: &str) -> Result<HashSet<String>> {
+        let Some(outgoing) = self.outgoing(branch)? else {
+            return Ok(HashSet::new());
+        };
+        let writes = self.outgoing_writes(&outgoing)?;
+        self.changed_files(&outgoing, &writes, self.published(branch)?)
+    }
+
     /// The lowest common ancestors of `a` and `b`: common commits that no other common commit descends from.
     fn merge_bases(&self, a: ObjectId, b: ObjectId) -> Result<Vec<ObjectId>> {
         let (from_a, from_b) = (self.ancestors(Some(a))?, self.ancestors(Some(b))?);
@@ -1216,8 +1225,8 @@ pub fn explain_push(err: anyhow::Error, branch: &str) -> anyhow::Error {
         ),
         "merge_conflict" => (
             format!(" ! [rejected]        {branch} -> {branch} (merge conflict)"),
-            "A merge commit leaves an exclusive file that changed on both sides without a new version of it.\n\
-             hint: Take the lock with `pyn lock <path>` for the path named above, run `pyn pull` again to make the merge, and push.",
+            "A merge commit settles an exclusive file that both sides changed, or that one side deleted, which needs your lock.\n\
+             hint: Take the lock with `pyn lock <path>` for the path named above, then push again.",
         ),
         "storage_limit_reached" => (
             format!(" ! [rejected]        {branch} -> {branch} (storage limit)"),

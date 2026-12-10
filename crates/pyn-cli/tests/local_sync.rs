@@ -1920,3 +1920,76 @@ fn a_stale_path_commit_without_the_local_store_suggests_update() {
     );
     assert!(!err.contains("pyn pull"), "{err}");
 }
+
+#[test]
+fn a_new_file_merged_over_one_since_deleted_is_pushed_without_a_lock() {
+    const NEW: &str = "Content/n.umap";
+    let (env, ws) = seeded();
+    let other = clone_with(&env, "other", &["--local-store"]);
+    commit_local(&env, &other, "bob", NEW, "theirs", "add");
+    env.ok(&other, "bob", &["push"]);
+    env.ok(&other, "bob", &["lock", NEW]);
+    delete_local(&env, &other, "bob", NEW, "drop");
+    env.ok(&other, "bob", &["push"]);
+
+    commit_local(&env, &ws, "alice", NEW, "mine", "add mine");
+    env.ok(&ws, "alice", &["pull"]);
+    let status = env.ok(&ws, "alice", &["status"]);
+    assert!(!status.contains("needs lock"), "{status}");
+
+    env.ok(&other, "bob", &["lock", NEW]);
+    let err = env.fails(&ws, "alice", &["push"]);
+    assert!(err.contains("locked by someone else"), "{err}");
+    env.ok(&other, "bob", &["unlock", NEW]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(read(&clone_with(&env, "third", &[]), NEW), "mine");
+}
+
+#[test]
+fn an_edited_file_kept_over_its_deletion_still_needs_the_lock() {
+    const MAP: &str = "Content/m.umap";
+    let (env, ws) = seeded();
+    let other = clone_with(&env, "other", &["--local-store"]);
+    env.ok(&other, "bob", &["lock", MAP]);
+    delete_local(&env, &other, "bob", MAP, "drop");
+    env.ok(&other, "bob", &["push"]);
+
+    commit_local(&env, &ws, "alice", MAP, "mine", "edit");
+    env.fails(&ws, "alice", &["pull"]);
+    env.ok(&ws, "alice", &["add", MAP]);
+    env.ok(&ws, "alice", &["commit"]);
+    let status = env.ok(&ws, "alice", &["status"]);
+    let row = status.lines().find(|l| l.contains(MAP)).unwrap();
+    assert!(row.contains("needs lock to push"), "{status}");
+
+    let err = env.fails(&ws, "alice", &["push"]);
+    assert!(
+        err.contains("pyn lock") && err.contains("push again") && !err.contains("pyn pull"),
+        "{err}"
+    );
+    env.ok(&ws, "alice", &["lock", MAP]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(read(&clone_with(&env, "third", &[]), MAP), "mine");
+}
+
+#[test]
+fn a_file_added_again_on_the_server_is_not_replaced_by_that_merge_without_a_lock() {
+    const NEW: &str = "Content/n.umap";
+    let (env, ws) = seeded();
+    let other = clone_with(&env, "other", &["--local-store"]);
+    commit_local(&env, &other, "bob", NEW, "theirs", "add");
+    env.ok(&other, "bob", &["push"]);
+    env.ok(&other, "bob", &["lock", NEW]);
+    delete_local(&env, &other, "bob", NEW, "drop");
+    env.ok(&other, "bob", &["push"]);
+
+    commit_local(&env, &ws, "alice", NEW, "mine", "add mine");
+    env.ok(&ws, "alice", &["pull"]);
+    commit_local(&env, &other, "bob", NEW, "live", "add again");
+    env.ok(&other, "bob", &["push"]);
+
+    env.fails(&ws, "alice", &["push"]);
+    let err = env.fails(&ws, "alice", &["pull"]);
+    assert!(err.contains("CONFLICT (exclusive)"), "{err}");
+    assert_eq!(read(&clone_with(&env, "third", &[]), NEW), "live");
+}
