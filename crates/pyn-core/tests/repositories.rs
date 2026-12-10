@@ -1076,3 +1076,13 @@ async fn an_owners_page_holds_only_what_the_viewer_may_know_about() {
     );
     assert_eq!(page(Some(alice), None, 10).await.0.len(), 4);
 }
+
+#[tokio::test]
+async fn a_forks_audit_entry_names_only_a_public_source() {
+    pyn_core::contract::a_forks_audit_entry_names_only_a_public_source(
+        Arc::new(MemoryMetadataStore::new()),
+        Arc::new(MemoryAccessStore::new()),
+        Arc::new(MemoryAuditStore::new()),
+    )
+    .await;
+}

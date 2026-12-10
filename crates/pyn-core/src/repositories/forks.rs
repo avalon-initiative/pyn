@@ -92,9 +92,13 @@ impl Repositories {
             .await?;
         self.copy_fork_objects(&source, &record, &actor.user)
             .await?;
+        // The fork's log is readable without access to the source.
+        let from = match source.visibility {
+            Visibility::Public => source.address(),
+            Visibility::Private => "a private repository".to_string(),
+        };
         let detail = format!(
-            "forked {} to {} ({})",
-            source.address(),
+            "forked {from} to {} ({})",
             record.address(),
             record.visibility
         );
