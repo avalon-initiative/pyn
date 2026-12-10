@@ -575,3 +575,30 @@ fn new_files_push_without_locks_and_changing_more_than_the_limit_says_so() {
         env.ok(&ws, "alice", &["push"]);
     }
 }
+
+/// The push to `side` carries main's commit adding the map, then an edit of it: the map is not new to the edit.
+#[test]
+fn a_file_an_outgoing_server_commit_brings_in_is_not_new_after_it() {
+    let env = start();
+    let rules = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\"]\n";
+    env.seed("alice", ".pyn/pyn.toml", rules, None);
+    let ws = clone_with(&env, "ws", &[]);
+    std::fs::write(ws.join("shared.txt"), "one").unwrap();
+    env.ok(&ws, "alice", &["add", "shared.txt"]);
+    env.ok(&ws, "alice", &["commit", "-m", "shared"]);
+    env.ok(&ws, "alice", &["push", "origin", "main:side"]);
+    env.ok(&ws, "alice", &["push"]);
+    env.seed("alice", MAP, "theirs", None);
+    env.ok(&ws, "alice", &["pull"]);
+    write(&ws, MAP, "mine");
+    env.ok(&ws, "alice", &["commit", "-a", "-m", "edit"]);
+
+    let (code, err) = refused(&env, &ws, "alice", &["push", "origin", "main:side"]);
+    assert_eq!(code, 128, "{err}");
+    assert!(
+        err.contains("lock required") && err.contains("never taken"),
+        "{err}"
+    );
+    env.ok(&ws, "alice", &["lock", MAP]);
+    env.ok(&ws, "alice", &["push", "origin", "main:side"]);
+}

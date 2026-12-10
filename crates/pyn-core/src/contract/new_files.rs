@@ -1,12 +1,12 @@
 //! Adding an exclusive file the branch lacks needs no lock and takes no lock slot; changing one it has, under any
 //! spelling, still does (decision #2172).
 
-use super::push::{Files, build, build_merge, objects, set};
+use super::push::{Built, Files, build, build_merge, objects, set};
 use super::push_merge::push;
 use super::{Harness, Store, blob, harness_with, path, user, who};
 use crate::{
-    ChangeEntry, Deletion, FastForward, FileMode, MergeRequest, ObjectId, PynError, RevisionId,
-    WritePath,
+    ChangeEntry, Deletion, FastForward, FileMode, MergeRequest, ObjectId, PynError, Resolution,
+    RevisionId, WritePath,
 };
 
 const LIMIT_ONE: &str =
@@ -353,4 +353,224 @@ pub async fn the_same_file_added_on_two_branches_conflicts_when_merged(store: St
         &push(&h, "bob", &[&settle]).await.unwrap_err(),
         "Content/a.umap",
     );
+}
+
+const MAP: &str = "Content/a.umap";
+
+/// `main` is at `added`, which brought `MAP` onto `root`; `side` was cut at `root`, before the file existed.
+struct Forked {
+    h: Harness,
+    root: Built,
+    added: Built,
+    files: Files,
+}
+
+async fn forked(store: Store) -> Forked {
+    let h = harness_with(store, LIMIT_ONE);
+    let mut files = Files::new();
+    set(&mut files, "Source/a.cpp", blob(&h, "a").await);
+    let root = build(&files, None, "root", 1);
+    push(&h, "alice", &[&root]).await.unwrap();
+    h.svc
+        .create_branch(&who("alice"), "side", Some("main"))
+        .await
+        .unwrap();
+    set(&mut files, MAP, blob(&h, "theirs").await);
+    let added = build(&files, Some(root.id), "add", 2);
+    push(&h, "bob", &[&added]).await.unwrap();
+    Forked {
+        h,
+        root,
+        added,
+        files,
+    }
+}
+
+impl Forked {
+    async fn with(&self, text: &str) -> Files {
+        let mut files = self.files.clone();
+        set(&mut files, MAP, blob(&self.h, text).await);
+        files
+    }
+
+    fn without(&self) -> Files {
+        let mut files = self.files.clone();
+        files.remove(MAP);
+        files
+    }
+
+    /// The push to `side` needs a lock; if it lands, what a fast-forward of `main` then does is reported.
+    async fn refused(&self, what: &str, parts: &[&Built]) {
+        let pushed = self
+            .h
+            .svc
+            .push_commits(&who("alice"), "side", objects(parts))
+            .await;
+        match pushed {
+            Err(e) => needs_lock(&e, MAP),
+            Ok(_) => {
+                let forwarded = self.forward().await;
+                let content = self.h.svc.head(&path(MAP)).await.unwrap();
+                panic!("{what} landed without a lock; main: {forwarded:?}, now {content:?}");
+            }
+        }
+    }
+
+    async fn forward(&self) -> crate::Result<Option<ObjectId>> {
+        let request = MergeRequest {
+            source: "side".into(),
+            target: Some("main".into()),
+            fast_forward: FastForward::Allow,
+            message: None,
+            expect_target: None,
+            resolutions: Vec::new(),
+        };
+        self.h
+            .svc
+            .merge(&who("alice"), request)
+            .await
+            .map(|r| r.commit)
+    }
+
+    /// A commit on `side` alone, so merging `main` there is a real merge.
+    async fn diverge(&self) -> (Built, Files) {
+        let mut files = self.files.clone();
+        files.remove(MAP);
+        set(&mut files, "Source/side.cpp", blob(&self.h, "s").await);
+        let own = build(&files, Some(self.root.id), "side", 3);
+        self.h
+            .svc
+            .push_commits(&who("alice"), "side", objects(&[&own]))
+            .await
+            .unwrap();
+        (own, files)
+    }
+}
+
+pub async fn a_file_a_known_commit_brings_in_is_not_new_to_the_commits_after_it(store: Store) {
+    let f = forked(store).await;
+    let edit = build(&f.with("mine").await, Some(f.added.id), "edit", 4);
+    f.refused("an edit", &[&f.added, &edit]).await;
+    let gone = build(&f.without(), Some(f.added.id), "delete", 5);
+    f.refused("a deletion", &[&f.added, &gone]).await;
+    assert_eq!(head(&f.h, "side").await, Some(f.root.id));
+
+    f.h.svc
+        .checkout_on("side", &path(MAP), &user("alice"), None)
+        .await
+        .unwrap();
+    f.h.svc
+        .push_commits(&who("alice"), "side", objects(&[&f.added, &edit]))
+        .await
+        .unwrap();
+    assert!(f.h.svc.locks().await.unwrap().is_empty());
+    f.forward().await.unwrap();
+}
+
+pub async fn a_pushed_merge_cannot_change_or_drop_a_file_it_brings_in(store: Store) {
+    let f = forked(store).await;
+    let (own, mine) = f.diverge().await;
+    let parents = vec![own.id, f.added.id];
+    for (what, content) in [
+        ("a changing merge", Some("mine")),
+        ("a dropping merge", None),
+    ] {
+        let mut files = mine.clone();
+        if let Some(text) = content {
+            set(&mut files, MAP, blob(&f.h, text).await);
+        }
+        let merge = build_merge(&files, parents.clone(), what, 6);
+        f.refused(what, &[&merge]).await;
+    }
+    assert_eq!(head(&f.h, "side").await, Some(own.id));
+}
+
+pub async fn a_file_a_pushed_merge_adopts_is_not_new_to_the_commits_after_it(store: Store) {
+    let f = forked(store).await;
+    let (own, mine) = f.diverge().await;
+    let mut files = mine.clone();
+    set(&mut files, MAP, blob(&f.h, "theirs").await);
+    let merge = build_merge(&files, vec![own.id, f.added.id], "merge", 6);
+    set(&mut files, MAP, blob(&f.h, "mine").await);
+    let edit = build(&files, Some(merge.id), "edit", 7);
+    f.refused("an edit after a merge", &[&merge, &edit]).await;
+    let mut dropped = files.clone();
+    dropped.remove(MAP);
+    let gone = build(&dropped, Some(merge.id), "delete", 8);
+    f.refused("a deletion after a merge", &[&merge, &gone])
+        .await;
+
+    // Taking the file as it is needs no lock; changing it afterwards does.
+    f.h.svc
+        .push_commits(&who("alice"), "side", objects(&[&merge]))
+        .await
+        .unwrap();
+    f.refused("a later push", &[&edit]).await;
+    f.forward().await.unwrap();
+}
+
+/// The push creates the file itself, then merges the branch that already has it.
+pub async fn a_file_the_push_created_stops_being_its_own_once_a_merge_has_it(store: Store) {
+    let f = forked(store).await;
+    let (own, mine) = f.diverge().await;
+    for (n, text) in [(10, "mine"), (20, "theirs")] {
+        let mut files = mine.clone();
+        set(&mut files, MAP, blob(&f.h, text).await);
+        let add = build(&files, Some(own.id), "add", n);
+        set(&mut files, MAP, blob(&f.h, "third").await);
+        // Both sides added it and the merge settles on other content.
+        if text == "mine" {
+            let merge = build_merge(&files, vec![add.id, f.added.id], "settle", n + 1);
+            f.refused("an add/add resolution", &[&add, &merge]).await;
+        } else {
+            let merge_files = {
+                let mut m = files.clone();
+                set(&mut m, MAP, blob(&f.h, "theirs").await);
+                m
+            };
+            let merge = build_merge(&merge_files, vec![add.id, f.added.id], "same", n + 1);
+            let edit = build(&files, Some(merge.id), "edit", n + 2);
+            f.refused("an edit after an identical add", &[&add, &merge, &edit])
+                .await;
+        }
+    }
+}
+
+/// A server merge that brings back a file the target deleted changes what the source has.
+pub async fn a_merge_resolution_of_a_file_only_the_source_has_needs_the_lock(store: Store) {
+    let h = harness_with(store, LIMIT_ONE);
+    checkin(&h, "main", "alice", MAP, "base", None)
+        .await
+        .unwrap();
+    h.svc
+        .create_branch(&who("alice"), "side", Some("main"))
+        .await
+        .unwrap();
+    let at = Some(RevisionId(1));
+    h.svc
+        .checkout_on("side", &path(MAP), &user("alice"), at)
+        .await
+        .unwrap();
+    checkin(&h, "side", "alice", MAP, "side", at).await.unwrap();
+    h.svc
+        .checkout(&path(MAP), &user("alice"), at)
+        .await
+        .unwrap();
+    changeset(&h, &[], &[(MAP, 1)]).await.unwrap();
+    let before = head(&h, "main").await;
+    let request = MergeRequest {
+        source: "side".into(),
+        target: Some("main".into()),
+        fast_forward: FastForward::Allow,
+        message: None,
+        expect_target: None,
+        resolutions: vec![Resolution {
+            path: path(MAP),
+            content: blob(&h, "settled").await,
+            file_mode: FileMode::Regular,
+        }],
+    };
+    let err = h.svc.merge(&who("alice"), request).await.unwrap_err();
+    needs_lock(&err, MAP);
+    assert_eq!(head(&h, "main").await, before);
 }

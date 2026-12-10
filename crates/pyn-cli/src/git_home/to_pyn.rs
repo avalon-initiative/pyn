@@ -25,6 +25,7 @@ use super::to_git::{ConvertArgs, fatal};
 use crate::backend::Backend;
 use crate::client::{Api, ApiError};
 use crate::init_pyn::{self, Remote};
+use crate::policy::Policy;
 use crate::pyn_server::PynServer;
 use crate::repo_tool::{self, RepoTool};
 use crate::transport::Method;
@@ -545,6 +546,13 @@ fn warn_if_unlocked(api: &Api, base: &str, repo: &str, unsure: bool) {
     }
 }
 
+/// The policy an existing empty repository judges a history by until the history brings its own.
+fn existing_policy(api: &Api) -> Result<Policy> {
+    let active: api::ActivePolicy = api.send(api.get(&api.repo_route("/policy")?))?.json()?;
+    Policy::of_active(&active)
+        .context("the repository's policy could not be read; nothing was changed")
+}
+
 /// Deletes the repository this run created when nothing reached it, so a refused move leaves nothing behind.
 fn discard_if_empty(api: &Api, owner: &str, name: &str) {
     if is_empty(api) {
@@ -915,7 +923,19 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     let policy_commits = convert_plan::policy_commits(&git, &rw.parents, default_tip)?;
     let plan = convert_plan::plan(&rw.parents, &ordered, &policy_commits);
     convert_plan::check_policy_changes(&git, &rw.parents, &plan, &heads, local_default, &default)?;
-    convert_plan::check_locked_changes(&git, &order, &rw.parents, &heads, local_default, &default)?;
+    let target = match &existing {
+        Some(_) => Some(existing_policy(&api)?),
+        None => None,
+    };
+    convert_plan::check_locked_changes(
+        &git,
+        &order,
+        &rw.parents,
+        &heads,
+        local_default,
+        &default,
+        target.as_ref(),
+    )?;
     if !policy_commits.is_empty() {
         let pushes = default_pushes(&git, &rw, &plan, &default)?;
         convert_plan::check_conversion_commits(&git, &rw.parents, &pushes, &policy_commits)?;

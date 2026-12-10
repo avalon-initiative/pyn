@@ -2,7 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use pyn_core::{ObjectId, PynError, RepoId, RepoPath, Result, collision};
+use chrono::{DateTime, Utc};
+use pyn_core::{ChangesetItem, ObjectId, PynError, RepoId, RepoPath, Result, collision};
 use pyn_object::{fold_key, path_key};
 use sqlx::{PgPool, Postgres, Transaction};
 
@@ -163,6 +164,52 @@ pub(crate) async fn check_spellings(
         None => None,
     };
     collision::check(&changes, &before, merged.as_ref())
+}
+
+/// The paths of `items` that need their writer's lock and may land without it: files none of `bases` has. Asked
+/// inside the write; a path left out is treated as a file the branch has.
+pub(crate) async fn new_without_lock(
+    tx: &mut Transaction<'_, Postgres>,
+    repo: &RepoId,
+    items: &[ChangesetItem],
+    now: Option<DateTime<Utc>>,
+    bases: &[Option<&ObjectId>],
+) -> Result<HashSet<String>> {
+    let Some(writer) = items.iter().find_map(|i| i.lock_holder.as_ref()) else {
+        return Ok(HashSet::new());
+    };
+    let locked: Vec<&RepoPath> = items
+        .iter()
+        .filter(|i| i.lock_holder.is_some())
+        .map(|i| &i.revision.path)
+        .collect();
+    let named: Vec<&str> = locked.iter().map(|p| p.as_str()).collect();
+    let held: HashSet<String> = sqlx::query_scalar(
+        "SELECT path FROM locks
+         WHERE repo = $1 AND path = ANY($2) AND owner = $3 AND expires_at > COALESCE($4, clock_timestamp())",
+    )
+    .bind(repo.as_str())
+    .bind(named)
+    .bind(writer.as_str())
+    .bind(now)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?
+    .into_iter()
+    .collect();
+    let unlocked: Vec<&RepoPath> = locked
+        .into_iter()
+        .filter(|p| !held.contains(p.as_str()))
+        .collect();
+    let mut taken = HashSet::new();
+    for base in bases {
+        taken.extend(taken_keys(tx, repo, *base, unlocked.iter().copied()).await?);
+    }
+    Ok(unlocked
+        .into_iter()
+        .filter(|p| !taken.contains(&fold_key(p.as_str())))
+        .map(ToString::to_string)
+        .collect())
 }
 
 /// The fold keys of those of `paths` that `commit` has a live file at, in any spelling.

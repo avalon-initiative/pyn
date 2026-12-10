@@ -48,15 +48,20 @@ needs the lock on the old path.
 #### New files need no lock
 
 Adding an exclusive file takes no lock and does not count towards the [lock limit](pyn-toml.md#lock-limit): nobody can be
-waiting to edit a file that does not exist yet. A file is new when the branch being written has no file at its path, as
-the branch stands before the write:
+waiting to edit a file that does not exist yet. A file is new when it is not there at the point of the commit that writes
+it: the branch being written has no file at its path, no earlier commit of the same push brought one in, and a merge's
+second parent has none.
 
 - A spelling that differs only in letter case or Unicode form is the same path. Beside `Content/a.umap`,
   `Content/A.umap` is not a new file and needs a lock.
 - A file the branch has deleted is new again. So is one that only another branch has. A branch the push creates starts
   with the files of the commit it starts from.
 - Deleting a file and adding it again in one push, or renaming it, changes a file the branch has: the lock is needed.
-  A file first added earlier in the same push is still new in its later commits.
+- A push is judged commit by commit. A file that one of its commits adds from nothing stays new in its later commits. A file
+  that arrives any other way, by a commit already on the server or by a merge, is a file from then on: a branch cut before
+  the file existed that merges it in needs the lock to change or delete it.
+- A merge that takes a file as one of its parents has it needs no lock. One that writes other content, or drops a file its
+  second parent has, needs it, as does a resolution in a server-side merge.
 - Someone else's live lock on the path, in any spelling, still refuses the write.
 
 Two people can add the same path on two branches. The lock does not prevent it: the second merge finds the file added on

@@ -3961,6 +3961,11 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_earlier_in_the_push_stays_new);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deleted_file_and_one_only_on_another_branch_are_new);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_same_file_added_on_two_branches_conflicts_when_merged);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_a_known_commit_brings_in_is_not_new_to_the_commits_after_it);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_merge_cannot_change_or_drop_a_file_it_brings_in);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_a_pushed_merge_adopts_is_not_new_to_the_commits_after_it);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_the_push_created_stops_being_its_own_once_a_merge_has_it);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_resolution_of_a_file_only_the_source_has_needs_the_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; second_user_cannot_take_a_held_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_covers_every_spelling_of_its_path);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_covers_a_normalization_variant);

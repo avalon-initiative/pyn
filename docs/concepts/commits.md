@@ -292,9 +292,10 @@ repository is readable without credentials). A client that keeps commits and tre
   person, the pusher as its account, the commit's time and message, and the path's mode under the branch's policy (an unlisted path
   is exclusive by default). The blob of each must already be in the object store (`object_missing`), and a tree the commit needs must
   be in the push or already stored (`push_invalid`).
-- An exclusive file the branch already has needs the pusher's live lock at the moment of the push (`lock_required`, or
-  `lock_held` when someone else has it); a lapsed lease is refused. Adding a file needs none, though someone else's lock on its
-  path still refuses it ([new files](enforcement.md#new-files-need-no-lock)). The lock is used up with the path's last revision in the push, so a push may carry several
+- Changing or deleting an exclusive file needs the pusher's live lock at the moment of the push (`lock_required`, or
+  `lock_held` when someone else has it); a lapsed lease is refused. The file counts when the branch has it, or an earlier
+  commit of the push or a merged side brought it in. Adding a file needs no lock, though someone else's lock on its path
+  still refuses it ([new files](enforcement.md#new-files-need-no-lock)). The lock is used up with the path's last revision in the push, so a push may carry several
   commits that edit it. Each revision is based on the branch's pointer for the path as the commits before it leave it
   ([branches](branches.md)), not on the newest revision of another branch.
 - The whole push is accepted or refused as one: a refusal at any commit leaves no commit, revision, tree, lock change or branch
