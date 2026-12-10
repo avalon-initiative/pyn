@@ -533,6 +533,68 @@ pub(super) fn check_locked_changes(
     bail!("{text}\nnothing was changed");
 }
 
+/// A path of `tip` that the policy change in `commit` takes from shared to exclusive.
+fn newly_exclusive(
+    git: &GitHome,
+    parents: &Parents,
+    commit: &ObjectId,
+    tip: &ObjectId,
+) -> Result<Option<String>> {
+    let Some(new) = read_policy(git, policy_entry(git, commit)?)? else {
+        return Ok(None);
+    };
+    // before the history's first policy file the import policy has every other path shared
+    let old = match parents.get(commit).and_then(|p| p.first()) {
+        Some(p) => read_policy(git, policy_entry(git, p)?)?,
+        None => None,
+    };
+    let tree = super::to_pyn::read_commit(git, tip)?.1.tree;
+    let files = git.repo.flatten(Some(&tree), &Pathspec::default())?;
+    Ok(files
+        .keys()
+        .map(|path| String::from_utf8_lossy(path))
+        .find(|path| {
+            path != POLICY_PATH
+                && old
+                    .as_ref()
+                    .is_none_or(|p| p.mode_for(path) == api::Mode::Shared)
+                && new.mode_for(path) == api::Mode::Exclusive
+        })
+        .map(|path| path.into_owned()))
+}
+
+/// Fails when the server would commit a mode change on top of a push to the default branch that another one follows,
+/// which would no longer fast-forward. `pushes` are the default branch's, in order.
+pub(super) fn check_conversion_commits(
+    git: &GitHome,
+    parents: &Parents,
+    pushes: &[Vec<ObjectId>],
+    policy: &HashSet<ObjectId>,
+) -> Result<()> {
+    let Some((_, followed)) = pushes.split_last() else {
+        return Ok(());
+    };
+    for push in followed {
+        let Some(tip) = push.last() else {
+            continue;
+        };
+        for id in push.iter().filter(|c| policy.contains(c)) {
+            let Some(path) = newly_exclusive(git, parents, id, tip)? else {
+                continue;
+            };
+            let hex = id.to_hex();
+            let short = hex.get(..12).unwrap_or(&hex);
+            bail!(
+                "the server would refuse part of this history: commit {short} makes {path} exclusive, so the server \
+                 adds a commit of its own, and the default branch is sent in more than one push, so the next one would \
+                 not build on it\nRewrite the default branch's history so that no commit touches {POLICY_PATH}, and keep \
+                 the file in the folder untracked; it is sent after the history.\nnothing was changed"
+            );
+        }
+    }
+    Ok(())
+}
+
 fn ancestors(parents: &Parents, tip: &ObjectId) -> HashSet<ObjectId> {
     let (mut seen, mut stack) = (HashSet::new(), vec![*tip]);
     while let Some(id) = stack.pop() {

@@ -484,6 +484,25 @@ fn the_folder_works_as_a_pyn_home_afterwards() {
     );
 }
 
+fn fast_import(dir: &Path, stream: &str) {
+    use std::io::Write;
+    let mut child = Command::new(crate::gitsrv::program("git"))
+        .arg("-C")
+        .arg(dir)
+        .args(["fast-import", "--quiet"])
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stream.as_bytes())
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
 #[test]
 fn a_long_history_goes_in_several_pushes() {
     let env = start_empty();
@@ -499,22 +518,7 @@ fn a_long_history_goes_in_several_pushes() {
     }
     stream.push_str("commit refs/heads/side\ncommitter C <c@x> 5000 +0000\ndata 5\nside\nfrom :100\nM 100644 inline g.txt\ndata 2\ng\n\n");
     stream.push_str("commit refs/heads/main\ncommitter C <c@x> 6000 +0000\ndata 6\nmerge\nmerge refs/heads/side\nM 100644 inline h.txt\ndata 2\nh\n\n");
-    let mut child = Command::new(crate::gitsrv::program("git"))
-        .arg("-C")
-        .arg(&dir)
-        .args(["fast-import", "--quiet"])
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .stdin(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    use std::io::Write;
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(stream.as_bytes())
-        .unwrap();
-    assert!(child.wait().unwrap().success());
+    fast_import(&dir, &stream);
     git(&dir, &["checkout", "-q", "-f", "main"]);
     let count = lines(&git(&dir, &["rev-list", "--all"])).len();
     assert_eq!(count, 2102);
@@ -1240,6 +1244,64 @@ fn locked_paths_the_move_needs_no_lock_for_are_moved() {
     assert_eq!(server_heads(&env, NEW).len(), 2);
     assert_eq!(get_file(&env, "art/x"), "2");
     assert_eq!(get_file(&env, "art/new"), "n");
+}
+
+/// The server commits the mode change on top of a push, so a later push of the default branch would not build on it.
+#[test]
+fn a_default_branch_pushed_on_past_a_mode_change_is_refused_before_anything_is_sent() {
+    let env = start_empty();
+
+    // the merged branch forked after the policy, which the default branch therefore gets first
+    let dir = locked_art(&env, "parts", |_| {});
+    side_branch(&dir, "side", "src.txt", b"s");
+    let at = short(&dir, "main");
+    merge_and_drop(&dir, "side");
+    refused_policy(&env, &dir, &[&at, "art/x"]);
+
+    // what the message says to do
+    git(&dir, &["rm", "-q", "--cached", POLICY]);
+    git(&dir, &["commit", "-q", "-m", "untrack"]);
+    git(&dir, &["checkout", "-q", "--orphan", "new"]);
+    git(&dir, &["commit", "-q", "-m", "without the policy"]);
+    git(&dir, &["branch", "-q", "-M", "main"]);
+    ok(&convert(&env, &dir, &MAIN));
+    assert_eq!(get_file(&env, "art/x"), "1");
+    assert_eq!(get_file(&env, POLICY).as_bytes(), ART_LOCKED);
+}
+
+#[test]
+fn a_long_default_history_with_an_early_mode_change_is_refused_before_anything_is_sent() {
+    let env = start_empty();
+    let dir = locked_art(&env, "long-locked", |_| {});
+    let at = short(&dir, "main");
+    let tip = git(&dir, &["rev-parse", "main"]);
+    let mut stream = String::new();
+    for n in 1..=2100 {
+        let body = format!("{n}\n");
+        let from = if n == 1 {
+            format!("from {}\n", tip.trim())
+        } else {
+            String::new()
+        };
+        stream.push_str(&format!(
+            "commit refs/heads/main\ncommitter C <c@x> {n} +0000\ndata 2\nc\n{from}M 100644 inline f.txt\ndata {}\n{body}\n",
+            body.len()
+        ));
+    }
+    fast_import(&dir, &stream);
+    git(&dir, &["checkout", "-q", "-f", "main"]);
+    refused_policy(&env, &dir, &[&at, "art/x"]);
+}
+
+#[test]
+fn a_default_branch_in_parts_moves_when_the_policy_locks_nothing_there_yet() {
+    let env = start_empty();
+    let dir = plain(&env, "nothing-locked");
+    commit(&dir, POLICY, ART_LOCKED, "lock art");
+    side_branch(&dir, "side", "src.txt", b"s");
+    merge_and_drop(&dir, "side");
+    ok(&convert(&env, &dir, &MAIN));
+    assert_eq!(get_file(&env, "src.txt"), "s");
 }
 
 /// git with `home` holding its global excludes file; standard output.
