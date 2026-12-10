@@ -251,6 +251,7 @@ mod local_amend;
 mod local_branches;
 mod local_commit;
 mod local_log;
+mod local_merge_restore;
 mod local_pick;
 mod local_read;
 // Driven by `/bin/sh` editor scripts.

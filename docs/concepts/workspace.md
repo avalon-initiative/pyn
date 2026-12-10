@@ -207,7 +207,9 @@ refers to. `pyn update` skips a staged file and says so. An index in a newer ver
 
 `pyn merge <branch>` merges into the workspace's branch ([merging](merging.md) has the rules). A merge that fast-forwards or merges
 cleanly is done when the command returns, and the workspace follows it. A merge with conflicts, or one stopped with
-`--no-commit`, is **in progress** until `pyn commit` concludes it or `pyn merge --abort` gives it up.
+`--no-commit`, is **in progress** until `pyn commit` concludes it or `pyn merge --abort` gives it up. With local commits the
+merge and its commit are local until `pyn push` ([merging](merging.md#merges-in-a-workspace-with-local-commits)); without
+them the server makes it.
 
 Files the merge deletes leave the working tree with the rest of the merge: `status` shows them as removed while it is in
 progress, and `--abort` brings them back; if a new file has taken the place of one, the abort is refused and nothing changes
@@ -239,7 +241,7 @@ version = 1
 branch = "main"                  # the branch being merged into
 source = "feature"               # what was typed; the commit it named is source_commit
 source_commit = "<commit id>"
-target_commit = "<commit id>"    # the branch's head when the merge started; the merge fails with merge_stale if it moved
+target_commit = "<commit id>"    # the branch's head when the merge started; a server merge fails with merge_stale if it moved
 message = "Merge branch 'feature' into main"
 
 [paths."Source/a.cpp"]
@@ -250,7 +252,8 @@ revision = 3
 file_mode = "100644"
 ```
 
-Nothing is sent to the server until the merge is concluded, so aborting changes nothing there.
+A merge made locally records further fields of its own. Nothing is sent to the server before the merge is concluded (with
+local commits, before `pyn push`), so aborting changes nothing there.
 
 ## Listing output
 
@@ -343,8 +346,9 @@ controls it:
   (`pyn fetch` and `pyn pull` then fill it from the server's commits instead, see below); `pyn migrate` is the safe way.
 
 **Opting out is the only case in which a commit publishes.** There `pyn commit` goes straight to the server and `pyn push`
-says there is nothing to push. In every other workspace only `pyn push` publishes what was committed. A merge of two server
-branches (`pyn merge`) is made by the server itself, also when `pyn commit` concludes it after conflicts.
+says there is nothing to push, and `pyn merge` and `pyn restore` are made by the server at once. In every other workspace only
+`pyn push` publishes: commits, [merges](#merging) and [restores](README.md#looking-at-and-restoring-older-versions) are local
+until then.
 
 A workspace with no setting and no store (one made by `pyn init` or `pyn convert --home pyn`, or before local commits)
 starts keeping local commits at its first `commit`, `push`, `branch`, `switch`, `checkout`, `tag`, `cherry-pick`, `revert`,

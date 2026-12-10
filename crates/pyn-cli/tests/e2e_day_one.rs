@@ -329,26 +329,29 @@ fn a_git_project_moves_to_a_pyn_server_is_locked_and_returns_to_git() {
         "history of the map: {log}"
     );
     day.ok("alice locks to restore", &ws, alice, &["lock", MAP]);
-    let restored = day.ok(
-        "restore the first map",
-        &ws,
-        alice,
-        &["restore", MAP, "1", "--yes"],
-    );
-    assert!(
-        restored.contains("restored from r1"),
-        "restore output: {restored}"
-    );
-    assert_eq!(
-        day.ok("read the head", &ws, alice, &["get", MAP]),
-        "map one\n",
-        "the restore is the new head"
-    );
-    day.ok("update after the restore", &ws, alice, &["update"]);
+    day.ok("restore the first map", &ws, alice, &["restore", MAP, "1"]);
     assert_eq!(
         std::fs::read_to_string(ws.join(MAP)).unwrap(),
         "map one\n",
-        "update brings the restored bytes into the work tree"
+        "the restore changes the work tree"
+    );
+    assert_eq!(
+        day.ok("read the head", &ws, alice, &["get", MAP]),
+        "map two\n",
+        "a restore publishes nothing"
+    );
+    day.ok("stage the restore", &ws, alice, &["add", MAP]);
+    day.ok(
+        "commit the restore",
+        &ws,
+        alice,
+        &["commit", "-m", "back to the first map"],
+    );
+    day.ok("push the restore", &ws, alice, &["push"]);
+    assert_eq!(
+        day.ok("read the new head", &ws, alice, &["get", MAP]),
+        "map one\n",
+        "the push makes the restored content the head"
     );
     let log = day.ok("log after the restore", &ws, alice, &["log", MAP]);
     assert!(

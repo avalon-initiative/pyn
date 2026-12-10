@@ -165,11 +165,15 @@ pub struct LocalOp {
     no_ff: bool,
     #[serde(default)]
     autostash: BTreeMap<String, Stashed>,
+    /// A merge started by `pyn merge`, not by a pull.
+    #[serde(default)]
+    by_merge: bool,
 }
 
 impl LocalOp {
     pub fn name(&self) -> &'static str {
         match self.op {
+            Op::Merge if self.by_merge => "merge",
             Op::Merge => "pull",
             Op::Rebase => "rebase",
             Op::Pick => "cherry-pick",
@@ -188,6 +192,9 @@ impl LocalOp {
                 .into();
         }
         match self.op {
+            Op::Merge if self.by_merge => {
+                "conclude it with `pyn commit` or give it up with `pyn merge --abort`".into()
+            }
             Op::Merge => "conclude it with `pyn commit` or give it up with `pyn pull --abort`".into(),
             Op::Rebase => {
                 "conclude this step with `pyn commit` (or `pyn pull --continue`), drop the commit with `pyn pull --skip`, \
@@ -220,6 +227,9 @@ impl LocalOp {
             );
         }
         match self.op {
+            Op::Merge if self.by_merge => {
+                "  (use \"pyn merge --abort\" to abort the merge)\n".into()
+            }
             Op::Merge => "  (use \"pyn pull --abort\" to abort the merge)\n".into(),
             Op::Rebase => {
                 let at = self.total.saturating_sub(self.todo.len());
@@ -471,6 +481,10 @@ fn record(
     op: LocalOp,
     message: String,
 ) -> Result<()> {
+    let source = match op.op {
+        Op::Pick | Op::Revert | Op::Rewrite => op.op.noun().to_string(),
+        _ => format!("origin/{branch}"),
+    };
     let working: BTreeMap<Vec<u8>, Vec<u8>> = conflicts
         .iter()
         .filter_map(|(p, c)| c.working.clone().map(|w| (p.clone(), w)))
@@ -510,10 +524,7 @@ fn record(
         &MergeState {
             version: STATE_VERSION,
             branch: branch.to_string(),
-            source: match op.op {
-                Op::Pick | Op::Revert | Op::Rewrite => op.op.noun().to_string(),
-                _ => format!("origin/{branch}"),
-            },
+            source,
             source_commit: op.theirs.clone(),
             target_commit: op.orig.clone(),
             message,
@@ -524,14 +535,16 @@ fn record(
     )
 }
 
-/// Leaves a merge of the local branch and the fetched commits in progress, with markers in the conflicted files.
-pub fn stop_merge(
+/// Records a merge of `stop.theirs` into the local branch as in progress, conflicts marked in the working tree;
+/// `by_merge` is `pyn merge` rather than a pull.
+pub fn record_merge(
     backend: &dyn Backend,
     ws: &Workspace,
     store: &LocalStore,
     branch: &str,
     stop: Stop,
-    joined: Joined,
+    joined: &Joined,
+    by_merge: bool,
 ) -> Result<()> {
     let result_tree = write_trees(store, &joined.files)?;
     let op = LocalOp {
@@ -549,6 +562,7 @@ pub fn stop_merge(
         paused: false,
         no_ff: false,
         autostash: BTreeMap::new(),
+        by_merge,
     };
     let disk = flat(store, Some(stop.orig))?;
     record(
@@ -561,14 +575,33 @@ pub fn stop_merge(
         &joined.conflicts,
         op,
         stop.message,
-    )?;
+    )
+}
+
+/// What a merge that stopped on conflicts says; `abort` is the command that gives it up.
+pub fn stopped_text(joined: &Joined, abort: &str) -> String {
     let (mut text, exclusive) = conflict_lines(&joined.conflicts, &joined.kept);
     text.push_str(&format!("Automatic merge failed; {RESOLVE}.\n{SIDES}\n"));
     if exclusive {
         text.push_str(&format!("{LOCKS}\n"));
     }
-    text.push_str("hint: To put everything back as it was, run `pyn pull --abort`.");
-    Err(Rejected(text).into())
+    text.push_str(&format!(
+        "hint: To put everything back as it was, run `{abort}`."
+    ));
+    text
+}
+
+/// Leaves a merge of the local branch and the fetched commits in progress, with markers in the conflicted files.
+pub fn stop_merge(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    store: &LocalStore,
+    branch: &str,
+    stop: Stop,
+    joined: Joined,
+) -> Result<()> {
+    record_merge(backend, ws, store, branch, stop, &joined, false)?;
+    Err(Rejected(stopped_text(&joined, "pyn pull --abort")).into())
 }
 
 /// The local commits being replayed onto the fetched tip.
@@ -624,6 +657,7 @@ impl Run {
             paused,
             no_ff: self.no_ff,
             autostash: self.stash.clone(),
+            by_merge: false,
         }
     }
 }
@@ -1280,7 +1314,12 @@ pub fn finish(backend: &dyn Backend, ws: &Workspace, message: Option<String>) ->
             Index::default().save(ws)?;
             merging::clear(ws)?;
             println!("Merge made by the 'ort' strategy.");
-            sync::update(backend, ws, &[], None)
+            if op.by_merge {
+                // `update` would bring in server commits the branch has not merged.
+                crate::local_switch::bring_to(backend, ws, &store, &tip)
+            } else {
+                sync::update(backend, ws, &[], None)
+            }
         }
         Op::Rebase | Op::Pick | Op::Revert | Op::Rewrite => {
             let item = parse_move(
@@ -1762,6 +1801,7 @@ mod tests {
             paused: false,
             no_ff: false,
             autostash: BTreeMap::new(),
+            by_merge: false,
         };
         let state = MergeState {
             version: STATE_VERSION,
@@ -1819,6 +1859,7 @@ mod tests {
             paused: false,
             no_ff: false,
             autostash: BTreeMap::new(),
+            by_merge: false,
         };
         assert!(op.header().contains("commit 2 of 3, 1 left"));
     }
@@ -1840,6 +1881,7 @@ mod tests {
             paused: false,
             no_ff: false,
             autostash: BTreeMap::new(),
+            by_merge: false,
         };
         assert!(op.header().contains("commit 0 of 1, 2 left"));
         let rebase = LocalOp {

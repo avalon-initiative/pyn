@@ -260,6 +260,12 @@ fn restore_takes_revisions_as_listings_print_them_and_updates_the_workspace() {
 
         env.ok(&ws, "alice", &["restore", MAP, "--source", "r1", "--yes"]);
         assert_eq!(read(&ws, MAP), "map one", "{name}");
+        // With local commits the restore is the working copy's change, to be committed and pushed.
+        if extra.is_empty() {
+            env.ok(&ws, "alice", &["add", MAP]);
+            env.ok(&ws, "alice", &["commit", "-m", "back to the first map"]);
+            env.ok(&ws, "alice", &["push"]);
+        }
         let status: serde_json::Value =
             serde_json::from_str(&env.ok(&ws, "alice", &["--json", "status", MAP])).unwrap();
         assert_eq!(status["counts"]["behind"], 0, "{name}: {status}");
