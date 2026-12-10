@@ -1117,6 +1117,131 @@ fn a_policy_that_lists_itself_shared_may_change_anywhere_after_it() {
     assert_eq!(server_heads(&env, NEW).len(), 2);
 }
 
+const ART_LOCKED: &[u8] = b"[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"art/\"]\n";
+
+/// A repository with `art/x` on `main`, then the commits of `before`, then the policy that makes `art/` exclusive.
+fn locked_art(env: &Env, name: &str, before: impl Fn(&Path)) -> PathBuf {
+    let dir = plain(env, name);
+    commit(&dir, "art/x", b"1", "art");
+    before(&dir);
+    commit(&dir, POLICY, ART_LOCKED, "lock art");
+    dir
+}
+
+fn side_branch(dir: &Path, name: &str, path: &str, bytes: &[u8]) {
+    git(dir, &["checkout", "-q", "-b", name]);
+    commit(dir, path, bytes, name);
+    git(dir, &["checkout", "-q", "main"]);
+}
+
+fn merge_and_drop(dir: &Path, name: &str) {
+    git(dir, &["merge", "-q", "--no-ff", "-m", "merge", name]);
+    git(dir, &["branch", "-q", "-D", name]);
+}
+
+#[test]
+fn a_default_commit_that_changes_a_locked_path_is_refused_before_anything_is_sent() {
+    let env = start_empty();
+    for (name, path) in [("changed", "art/x"), ("added", "art/y")] {
+        let dir = locked_art(&env, name, |_| {});
+        commit(&dir, path, b"2", "after the policy");
+        commit(&dir, "src.txt", b"s", "shared");
+        let line = format!(
+            "default branch 'main': commit {} changes {path}",
+            short(&dir, "main~1")
+        );
+        refused_policy(&env, &dir, &[&line, "rewrite it"]);
+    }
+}
+
+#[test]
+fn a_merge_that_brings_in_a_locked_path_change_is_refused_before_anything_is_sent() {
+    let env = start_empty();
+
+    // the branch changed the path before the policy existed
+    let early = locked_art(&env, "early", |d| side_branch(d, "side", "art/x", b"2"));
+    merge_and_drop(&early, "side");
+    let line = format!(
+        "default branch 'main': commit {} merges a change to art/x",
+        short(&early, "main")
+    );
+    refused_policy(&env, &early, &[&line]);
+
+    // both sides changed it and the merge kept the default branch's version
+    let ours = locked_art(&env, "ours", |d| {
+        side_branch(d, "side", "art/x", b"2");
+        commit(d, "art/x", b"3", "art on main");
+    });
+    git(
+        &ours,
+        &["merge", "-q", "--no-ff", "-s", "ours", "-m", "keep", "side"],
+    );
+    git(&ours, &["branch", "-q", "-D", "side"]);
+    let line = format!("commit {} merges a change to art/x", short(&ours, "main"));
+    refused_policy(&env, &ours, &[&line]);
+
+    // the merged branch forked after the policy
+    let late = locked_art(&env, "late", |_| {});
+    side_branch(&late, "side", "art/x", b"2");
+    let line = format!("commit {} changes art/x", short(&late, "side"));
+    merge_and_drop(&late, "side");
+    refused_policy(&env, &late, &[&line]);
+}
+
+#[test]
+fn a_branch_that_changes_a_locked_path_is_refused_until_it_is_left_out() {
+    let env = start_empty();
+    let dir = locked_art(&env, "branches", |d| {
+        side_branch(d, "feature", "f.txt", b"f");
+        commit(d, "art/x", b"2", "art on main");
+    });
+    side_branch(&dir, "paint", "art/x", b"3");
+    git(&dir, &["checkout", "-q", "feature"]);
+    git(&dir, &["merge", "-q", "--no-ff", "-m", "update", "main"]);
+    git(&dir, &["checkout", "-q", "main"]);
+    refused_policy(
+        &env,
+        &dir,
+        &[
+            &format!(
+                "branch 'paint': commit {} changes art/x",
+                short(&dir, "paint")
+            ),
+            &format!(
+                "branch 'feature': commit {} merges a change to art/x",
+                short(&dir, "feature")
+            ),
+            "pyn branch -D",
+        ],
+    );
+
+    for name in ["paint", "feature"] {
+        git(&dir, &["branch", "-q", "-D", name]);
+    }
+    ok(&convert(&env, &dir, &MAIN));
+    assert_eq!(listed(&env, NEW), named(&[("main", true)]));
+}
+
+#[test]
+fn locked_paths_the_move_needs_no_lock_for_are_moved() {
+    let env = start_empty();
+    // changed by the commit that adds the policy, and added on a branch from before it
+    let dir = plain(&env, "free");
+    commit(&dir, "art/x", b"1", "art");
+    side_branch(&dir, "old", "art/new", b"n");
+    side_branch(&dir, "kept", "art/kept", b"k");
+    write(&dir, "art/x", b"2");
+    write(&dir, POLICY, ART_LOCKED);
+    git(&dir, &["add", "art/x", POLICY]);
+    git(&dir, &["commit", "-q", "-m", "lock art"]);
+    merge_and_drop(&dir, "old");
+    commit(&dir, "src.txt", b"s", "shared");
+    ok(&convert(&env, &dir, &MAIN));
+    assert_eq!(server_heads(&env, NEW).len(), 2);
+    assert_eq!(get_file(&env, "art/x"), "2");
+    assert_eq!(get_file(&env, "art/new"), "n");
+}
+
 /// git with `home` holding its global excludes file; standard output.
 fn git_at(home: &Path, dir: &Path, args: &[&str]) -> String {
     let out = Command::new(crate::gitsrv::program("git"))
