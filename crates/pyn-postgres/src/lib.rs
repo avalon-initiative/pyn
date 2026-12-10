@@ -5006,13 +5006,42 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs PYN_DATABASE_URL"]
+    async fn a_previous_release_queues_nothing_for_an_organization_webhook() {
+        let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
+        let store = PgMetadataStore::connect_in_scratch_schema(&url)
+            .await
+            .unwrap();
+        // The inserts of the previous release, which knows neither `org_id` nor `owner_id`.
+        for stmt in [
+            "INSERT INTO users (id, created_at, kind, account_id) VALUES ('acme', now(), 'org', 'oacme')",
+            "INSERT INTO webhook_subscriptions (name, url, created_at, updated_at, created_by, org_id)
+             VALUES ('org', 'https://example.test/a', now(), now(), 'amy', 'oacme')",
+            "INSERT INTO webhook_subscriptions (name, url, created_at, updated_at, created_by)
+             VALUES ('server', 'https://example.test/b', now(), now(), 'amy')",
+            "INSERT INTO webhook_events (event_type, payload, created_at) VALUES ('account.created', '{}', now())",
+            "INSERT INTO webhook_deliveries (subscription_id, event_id, next_attempt_at, created_at)
+             SELECT s.id, e.id, now(), now() FROM webhook_subscriptions s, webhook_events e",
+        ] {
+            sqlx::query(stmt).execute(&store.pool).await.unwrap();
+        }
+        let queued: Vec<String> = sqlx::query_scalar(
+            "SELECT s.name FROM webhook_deliveries d JOIN webhook_subscriptions s ON s.id = d.subscription_id",
+        )
+        .fetch_all(&store.pool)
+        .await
+        .unwrap();
+        assert_eq!(queued, ["server"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs PYN_DATABASE_URL"]
     async fn the_upgrade_takes_lock_events_off_server_subscriptions() {
         let url = std::env::var("PYN_DATABASE_URL").expect("PYN_DATABASE_URL must be set");
         let store = PgMetadataStore::connect_in_scratch_schema(&url)
             .await
             .unwrap();
         for stmt in [
-            "ALTER TABLE webhook_subscriptions DROP COLUMN repo_id",
+            "ALTER TABLE webhook_subscriptions DROP COLUMN repo_id CASCADE",
             "INSERT INTO webhook_subscriptions (name, url, event_types, created_at, updated_at, created_by) VALUES
              ('all', 'https://example.test/a', '{}', now(), now(), 'amy'),
              ('mixed', 'https://example.test/b', '{lock.acquired,account.created,lock.forced}', now(), now(), 'amy'),

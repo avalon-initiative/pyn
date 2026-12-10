@@ -567,6 +567,48 @@ pub(crate) fn write_cases(owner: &str, org: bool, content: &str) -> Vec<Case> {
                 None,
             ),
             case(
+                "create_org_webhook",
+                "POST",
+                format!("{base}/webhooks"),
+                Some(json!({"name": "ci", "url": "https://example.com/hook"})),
+            ),
+            case(
+                "update_org_webhook",
+                "PATCH",
+                format!("{base}/webhooks/1"),
+                Some(json!({"enabled": false})),
+            ),
+            case(
+                "delete_org_webhook",
+                "DELETE",
+                format!("{base}/webhooks/1"),
+                None,
+            ),
+            case(
+                "rotate_org_webhook_secret",
+                "POST",
+                format!("{base}/webhooks/1/secrets"),
+                None,
+            ),
+            case(
+                "retire_org_webhook_secret",
+                "DELETE",
+                format!("{base}/webhooks/1/secrets/1"),
+                None,
+            ),
+            case(
+                "redeliver_org_webhook",
+                "POST",
+                format!("{base}/webhooks/1/deliveries/x/redeliver"),
+                None,
+            ),
+            case(
+                "ping_org_webhook",
+                "POST",
+                format!("{base}/webhooks/1/ping"),
+                None,
+            ),
+            case(
                 "update_org_profile",
                 "PUT",
                 format!("{base}/profile"),

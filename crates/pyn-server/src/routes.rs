@@ -25,8 +25,8 @@ use crate::json::Json;
 use crate::{
     AppState, access_api, access_session_api, admin_api, announcement_api, branch_api, caller,
     deletion_api, diff_api, freeze_api, lfs_api, limits_api, merge_api, oidc_api, org_api,
-    org_settings_api, pack_api, passkeys_api, profile_api, pulls_api, push_api, repo_api,
-    repo_policy_api, repo_webhook_api, requirements_api, resource_owner_api, reviews_api,
+    org_settings_api, org_webhook_api, pack_api, passkeys_api, profile_api, pulls_api, push_api,
+    repo_api, repo_policy_api, repo_webhook_api, requirements_api, resource_owner_api, reviews_api,
     self_service_api, server_invitation_api, session_api, setup_api, tag_api, team_api,
     two_factor_api, webhook_api,
 };
@@ -983,6 +983,61 @@ fn table() -> Vec<Entry> {
             "/v1/orgs/{org}/teams/{team}/members/{user}",
             Reach::OrgScoped(need(OrgTeams, Write)),
             team_api::remove_team_member,
+        ),
+        get(
+            "/v1/orgs/{org}/webhooks/event-types",
+            Reach::OrgScoped(need(OrgAdministration, Read)),
+            org_webhook_api::list_org_webhook_event_types,
+        ),
+        get(
+            "/v1/orgs/{org}/webhooks",
+            Reach::OrgScoped(need(OrgAdministration, Read)),
+            org_webhook_api::list_org_webhooks,
+        ),
+        post(
+            "/v1/orgs/{org}/webhooks",
+            Reach::OrgScoped(need(OrgAdministration, Write)),
+            org_webhook_api::create_org_webhook,
+        ),
+        get(
+            "/v1/orgs/{org}/webhooks/{id}",
+            Reach::OrgScoped(need(OrgAdministration, Read)),
+            org_webhook_api::get_org_webhook,
+        ),
+        patch(
+            "/v1/orgs/{org}/webhooks/{id}",
+            Reach::OrgScoped(need(OrgAdministration, Write)),
+            org_webhook_api::update_org_webhook,
+        ),
+        delete(
+            "/v1/orgs/{org}/webhooks/{id}",
+            Reach::OrgScoped(need(OrgAdministration, Write)),
+            org_webhook_api::delete_org_webhook,
+        ),
+        post(
+            "/v1/orgs/{org}/webhooks/{id}/secrets",
+            Reach::OrgScoped(need(OrgAdministration, Write)),
+            org_webhook_api::rotate_org_webhook_secret,
+        ),
+        delete(
+            "/v1/orgs/{org}/webhooks/{id}/secrets/{secret_id}",
+            Reach::OrgScoped(need(OrgAdministration, Write)),
+            org_webhook_api::retire_org_webhook_secret,
+        ),
+        get(
+            "/v1/orgs/{org}/webhooks/{id}/deliveries",
+            Reach::OrgScoped(need(OrgAdministration, Read)),
+            org_webhook_api::list_org_webhook_deliveries,
+        ),
+        post(
+            "/v1/orgs/{org}/webhooks/{id}/deliveries/{delivery_id}/redeliver",
+            Reach::OrgScoped(need(OrgAdministration, Write)),
+            org_webhook_api::redeliver_org_webhook,
+        ),
+        post(
+            "/v1/orgs/{org}/webhooks/{id}/ping",
+            Reach::OrgScoped(need(OrgAdministration, Write)),
+            org_webhook_api::ping_org_webhook,
         ),
         get("/v1/me/orgs", Reach::FullScope, org_api::my_orgs),
         get(

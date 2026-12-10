@@ -421,14 +421,17 @@ pub struct PullReviewedData {
     pub reviewer: String,
 }
 
-/// `ping`: a test delivery that a repository administrator asked for. It goes to that webhook alone and is not a type
-/// a webhook can list.
+/// `ping`: a test delivery that a repository administrator or an organization owner asked for. It goes to that webhook
+/// alone and is not a type a webhook can list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct PingData {
     pub owner: String,
     pub owner_id: String,
-    pub repo: String,
-    pub repo_id: String,
+    /// The repository of a repository webhook; left out for an organization's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_id: Option<String>,
     /// The webhook the ping was sent to.
     pub webhook_id: i64,
     pub actor: String,
@@ -536,15 +539,28 @@ pub const KNOWN_EVENT_TYPES: [&str; 34] = [
     "pull.reviewed",
 ];
 
-/// Who may subscribe to an event type: server webhooks take the server's events, a repository's webhooks its own.
+/// Whose webhooks may list an event type: the server's, an organization's or a repository's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum EventScope {
     Server,
+    Organization,
     Repository,
 }
 
-/// The scope that may subscribe to a known type; `None` for a type this build does not know.
+/// The server types that are also about one organization, which its own webhooks may list.
+const ORGANIZATION_EVENT_TYPES: [&str; 8] = [
+    "repository.created",
+    "repository.renamed",
+    "repository.deleted",
+    "repository.storage_cap_changed",
+    "owner.limits_changed",
+    "owner.frozen",
+    "owner.unfrozen",
+    "owner.limit_reached",
+];
+
+/// The server or repository family of a known type; `None` for a type this build does not know.
 pub fn event_type_scope(event_type: &str) -> Option<EventScope> {
     if !KNOWN_EVENT_TYPES.contains(&event_type) {
         return None;
@@ -568,11 +584,19 @@ pub fn event_type_scope(event_type: &str) -> Option<EventScope> {
     )
 }
 
+/// Whether a webhook of `scope` may list the type.
+pub fn scope_lists(scope: EventScope, event_type: &str) -> bool {
+    match scope {
+        EventScope::Organization => ORGANIZATION_EVENT_TYPES.contains(&event_type),
+        _ => event_type_scope(event_type) == Some(scope),
+    }
+}
+
 /// The known types of one scope, in the documented order.
 pub fn event_types_of(scope: EventScope) -> impl Iterator<Item = &'static str> {
     KNOWN_EVENT_TYPES
         .into_iter()
-        .filter(move |t| event_type_scope(t) == Some(scope))
+        .filter(move |t| scope_lists(scope, t))
 }
 
 /// The one-line description of a known event type, as offered to a webhook form.

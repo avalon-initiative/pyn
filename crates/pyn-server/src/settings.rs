@@ -10,9 +10,10 @@ use pyn_core::memory::MemoryAccessStore;
 use pyn_core::merge::default_concurrent_merges;
 use pyn_core::{
     AccessConfig, AccessService, ArchiveLimits, DEFAULT_BRANCH_STALE_DAYS,
-    DEFAULT_MAX_FORKS_PER_OWNER, DEFAULT_MAX_FORKS_PER_REPOSITORY, DEFAULT_MAX_WEBHOOKS_PER_OWNER,
-    DEFAULT_MAX_WEBHOOKS_PER_REPO, EmailSender, ExternalPolicy, Limits, MemoryLimitEvents,
-    NullEmailSender, RateLimits, Rules, SecretKey, SystemClock, WebhookSettings,
+    DEFAULT_MAX_FORKS_PER_OWNER, DEFAULT_MAX_FORKS_PER_REPOSITORY, DEFAULT_MAX_WEBHOOKS_PER_ORG,
+    DEFAULT_MAX_WEBHOOKS_PER_OWNER, DEFAULT_MAX_WEBHOOKS_PER_REPO, EmailSender, ExternalPolicy,
+    Limits, MemoryLimitEvents, NullEmailSender, RateLimits, Rules, SecretKey, SystemClock,
+    WebhookSettings,
 };
 use pyn_oidc::{HttpOidcProvider, OidcConfig};
 
@@ -375,6 +376,8 @@ pub struct Settings {
     pub fork_caps: (u64, u64),
     /// Webhooks one repository may have, and the repositories of one owner together.
     pub webhook_caps: (u64, u64),
+    /// Webhooks one organization may have of its own.
+    pub org_webhook_cap: u64,
     pub archive_limits: ArchiveLimits,
     pub update_check: bool,
     pub cert_interval: Option<Duration>,
@@ -554,6 +557,11 @@ impl Settings {
                 DEFAULT_MAX_WEBHOOKS_PER_OWNER,
             ),
         );
+        let org_webhook_cap = c.or_default(
+            "PYN_MAX_WEBHOOKS_PER_ORG",
+            number("PYN_MAX_WEBHOOKS_PER_ORG", DEFAULT_MAX_WEBHOOKS_PER_ORG),
+            DEFAULT_MAX_WEBHOOKS_PER_ORG,
+        );
         let archive_defaults = ArchiveLimits::default();
         let archive_limits = ArchiveLimits {
             max_files: c.or_default(
@@ -623,6 +631,7 @@ impl Settings {
             lock_expiring_minutes,
             fork_caps,
             webhook_caps,
+            org_webhook_cap,
             archive_limits,
             update_check,
             cert_interval,

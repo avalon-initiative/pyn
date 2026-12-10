@@ -17,11 +17,14 @@ secret rotation and [URL rules](#url-rules) are the same in every scope.
 | Scope | Receives | Managed by | Through |
 | --- | --- | --- | --- |
 | Server | Account, organization and repository lifecycle and limit events (`account.*`, `organization.*`, `repository.*`, `owner.*`). | A server administrator, or a [service credential](access.md) with the `manage_webhooks` scope. | `/v1/admin/webhooks`, `pyn admin webhook` |
+| Organization | The `repository.*` and `owner.*` events about that organization and its repositories, see [organization webhooks](#organization-webhooks). | The organization's owners. | `/v1/orgs/{org}/webhooks`, `pyn org webhook` |
 | Repository | The repository's own events: `lock.*`, [`revision.created`, `policy.changed`, `member.changed`, `branch.*` and `pull.*`](events/changes.md). | Those who administer the repository, see [repository webhooks](#repository-webhooks). | `/v1/repos/{owner}/{name}/webhooks`, `pyn webhook` |
 
-Each event type belongs to exactly one scope. A server subscription never receives a repository event, however its types
-are set, and listing one is refused with `400 invalid_request`; a repository subscription refuses a server type the same
-way. A repository webhook receives the events of its own repository only.
+Each event type is either a repository event or a server event. A server subscription never receives a repository event,
+however its types are set, and listing one is refused with `400 invalid_request`; a repository subscription refuses a
+server type the same way. A repository webhook receives the events of its own repository only. An organization webhook
+may list the server events that are about one organization, and receives them for its own organization only; the
+server's webhooks receive those too.
 
 Upgrading from a release where server subscriptions received lock events removes the lock types from their filters. A
 subscription that listed only lock types would now match everything, so it is turned off instead, and the lock events
@@ -31,7 +34,8 @@ still waiting to be sent to server subscriptions are dropped. Create the webhook
 
 For the server scope: a server administrator, or a [service credential](access.md) with the `manage_webhooks` scope, uses
 `/v1/admin/webhooks` and `pyn admin webhook`. Anyone else gets `403 server_admin_required`, and a service credential
-without the scope gets `403 service_scope_required`. For a repository, see [below](#repository-webhooks).
+without the scope gets `403 service_scope_required`. For an organization, see
+[organization webhooks](#organization-webhooks); for a repository, [repository webhooks](#repository-webhooks).
 
 ## A subscription
 
@@ -75,6 +79,48 @@ On the command line:
 | `pyn admin webhook delete <id>` | removes it |
 | `pyn admin webhook rotate <id>` | prints the new secret once |
 | `pyn admin webhook retire <id> <secret-id>` | stops signing with that secret |
+
+## Organization webhooks
+
+An organization's webhooks belong to the organization, as its [tokens](access/tokens.md) belong to it, so an integration
+that serves the organization survives people leaving. A webhook is not tied to the account that created it: it keeps
+working when that account is disabled, deleted or removed from the organization, and it is deleted with the organization.
+A later organization of the same name starts with none. The audit entries name who changed it, in the organization's
+audit log.
+
+Only the organization's owners reach them, with a sign-in or with a token of that organization holding
+`org_administration` (`read` to look, `write` to change). A token acts with its creator's current role. Members and
+everyone else, server administrators who are not owners included, get `403 not_org_owner`, and service credentials are
+refused. A frozen organization refuses every change (`owner_frozen`) and still shows the webhooks.
+
+It may list these types, and an empty list means all of them: `repository.created`, `repository.renamed`,
+`repository.deleted`, `repository.storage_cap_changed`, `owner.limits_changed`, `owner.frozen`, `owner.unfrozen` and
+`owner.limit_reached`. The payloads are the ones the server's webhooks receive, so they name the acting account.
+Repository events such as locks and pushes are not delivered to it; add a [repository webhook](#repository-webhooks) for
+those. `organization.deleted` is not delivered either, as the webhooks are gone with the organization.
+
+| Route | Does |
+| --- | --- |
+| `GET /v1/orgs/{org}/webhooks/event-types` | The types an organization webhook may list |
+| `POST /v1/orgs/{org}/webhooks` | Create; same body and answer as the server scope, the secret shown once. Needs a [fresh check](access/sign-in.md#two-factor-authentication) |
+| `GET /v1/orgs/{org}/webhooks`, `GET .../webhooks/{id}` | List and show |
+| `PATCH .../webhooks/{id}`, `DELETE .../webhooks/{id}` | Change (a fresh check when `url` or `event_types` are sent) and delete |
+| `POST .../webhooks/{id}/secrets`, `DELETE .../webhooks/{id}/secrets/{secret_id}` | Rotate and retire, each with a fresh check |
+| `GET .../webhooks/{id}/deliveries`, `POST .../webhooks/{id}/deliveries/{delivery_id}/redeliver` | The delivery log and redelivery, as for the server scope |
+| `POST .../webhooks/{id}/ping` | `202` with a delivery of a [`ping`](events/changes.md#ping) for this webhook alone. `409 webhook_disabled` while it is turned off |
+
+A webhook of another organization, of a repository or of the server is `404 webhook_not_found` here, and the other way
+round. An organization may have at most 20 of its own (`PYN_MAX_WEBHOOKS_PER_ORG`), apart from those of its
+repositories; past that, creating one is `409 webhook_limit_reached`. The URL rules, TLS requirement and address checks
+are the server's.
+
+On the command line, `pyn org webhook <org>` takes the same subcommands as `pyn webhook`, for example
+`pyn org webhook acme create chat --url https://hooks.example.com/pyn`.
+
+A server of the release before organization webhooks, run against an upgraded database (a rollback or a rolling
+upgrade), treats them as server webhooks. Its administrators and `manage_webhooks` credentials can see their URLs and
+change, repoint or delete them, and it turns one off when its creator's account is disabled. It queues no new event for
+them. Review organization webhooks after a rollback.
 
 ## Repository webhooks
 
@@ -186,7 +232,7 @@ failed attempt and is retried with jittered exponential backoff: 8 attempts over
 
 Each event queued for a subscription is one delivery, identified by the `Pyn-Delivery` id. An administrator (or a
 service credential with `manage_webhooks`) can see how they are going and send one again; the repository scope has the
-same routes under [its own prefix](#repository-webhooks):
+same routes under their own prefixes ([organization](#organization-webhooks), [repository](#repository-webhooks)):
 
 | Route | Does |
 | --- | --- |
@@ -218,7 +264,8 @@ From the CLI: `pyn admin webhook deliveries <id> [--status failed] [--limit N] [
 
 ## Audit
 
-Every change to a server subscription is recorded in the server audit log (`GET /v1/admin/audit`), and every change to a
+Every change to a server subscription is recorded in the server audit log (`GET /v1/admin/audit`), every change to an
+organization webhook in the organization's audit log (`GET /v1/orgs/{org}/audit`), and every change to a
 repository webhook in the repository's audit log, with the actor: `webhook_created`,
 `webhook_updated` (naming the fields changed, not their values), `webhook_deleted`, `webhook_secret_rotated`,
 `webhook_secret_retired` and `webhook_redelivered` (naming the delivery id). An entry names the subscription's id and name and, for create, delete and a changed URL, the URL's scheme and

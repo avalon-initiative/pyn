@@ -8,7 +8,7 @@ audience: operator
 
 pyn can tell other systems when something happens on the server: an account is approved, a repository is created, an
 owner reaches a limit. This page is the schema of those events, the JSON body of a webhook delivery. Signing and delivery are separate, and
-[subscriptions and their secrets](webhooks.md) are administered through the API, by the server's administrators for the server's events and by a repository's administrators for the repository's. The schema lives in `pyn-proto` and is part of the OpenAPI document
+[subscriptions and their secrets](webhooks.md) are administered through the API, by the server's administrators for the server's events, by an organization's owners for the organization's and by a repository's administrators for the repository's. The schema lives in `pyn-proto` and is part of the OpenAPI document
 (`docs/generated/openapi.json`, schemas `Event` and `*Data`).
 
 ## Envelope
@@ -33,8 +33,9 @@ type a name.
 
 Each type belongs to one [scope](webhooks.md#scopes). The `lock.*`, `revision.*`, `policy.*`, `member.*`, `branch.*` and `pull.*` types are
 repository events, delivered to the webhooks of the repository they happened in and never to a server subscription; every
-other type is a server event. A `ping` is a test
-delivery that a repository administrator asks for and is not listed.
+other type is a server event. An organization's webhooks may list the server events about their organization
+([which](webhooks.md#organization-webhooks)). A `ping` is a test
+delivery that a repository administrator or an organization owner asks for and is not listed.
 
 | Type | Raised when (each has a section on the page of its family) |
 | --- | --- |

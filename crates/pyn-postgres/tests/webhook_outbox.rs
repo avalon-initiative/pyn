@@ -28,6 +28,7 @@ fn good() -> EventDraft {
         payload: r#"{"ok":true}"#.into(),
         at: t0(),
         repo_id: None,
+        owner_id: None,
     }
 }
 
@@ -37,6 +38,7 @@ fn bad() -> EventDraft {
         payload: "not json".into(),
         at: t0(),
         repo_id: None,
+        owner_id: None,
     }
 }
 
@@ -95,6 +97,16 @@ async fn repository_events_reach_only_their_repository_webhooks() {
     let (meta, access, hooks): (Store, Access, Webhooks) =
         (store.clone(), store.clone(), store.clone());
     pyn_core::contract::repository_events_reach_only_their_repository_webhooks(meta, access, hooks)
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
+async fn organization_events_reach_only_their_organization() {
+    let store = pg().await;
+    let (meta, access, hooks): (Store, Access, Webhooks) =
+        (store.clone(), store.clone(), store.clone());
+    pyn_core::contract::organization_events_reach_only_their_organization(meta, access, hooks)
         .await;
 }
 
