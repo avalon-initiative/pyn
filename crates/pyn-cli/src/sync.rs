@@ -410,9 +410,10 @@ pub fn status(
     // A file the server no longer has still needs the lock when a local commit changes it.
     let off_branch = |p: &String| !on_branch.contains(&pyn_object::fold_key(p));
     let changed_off_branch = match LocalStore::open(ws) {
-        Some(store) if unpublished.paths.keys().any(off_branch) => {
-            store.unpublished_changes(&crate::branch::name(Some(ws)))?
-        }
+        Some(store) if unpublished.paths.keys().any(off_branch) => store.unpublished_changes(
+            &crate::branch::name(Some(ws)),
+            unpublished.paths.keys().filter(|p| off_branch(p)),
+        )?,
         _ => Default::default(),
     };
     let adds = index

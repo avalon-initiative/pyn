@@ -1993,3 +1993,25 @@ fn a_file_added_again_on_the_server_is_not_replaced_by_that_merge_without_a_lock
     assert!(err.contains("CONFLICT (exclusive)"), "{err}");
     assert_eq!(read(&clone_with(&env, "third", &[]), NEW), "live");
 }
+
+#[test]
+fn status_works_after_merging_commits_the_upstream_does_not_have() {
+    let (env, ws) = seeded();
+    env.ok(&ws, "alice", &["switch", "-c", "feature"]);
+    commit_local(&env, &ws, "alice", "Content/n.umap", "new", "add");
+    env.ok(&ws, "alice", &["push", "-u", "origin", "feature"]);
+    env.ok(&ws, "alice", &["switch", "main"]);
+    commit_local(&env, &ws, "alice", "Source/a.cpp", "mine", "own");
+    env.ok(
+        &ws,
+        "alice",
+        &["branch", "--set-upstream-to=origin/feature"],
+    );
+    env.ok(&ws, "alice", &["pull"]);
+    env.ok(&ws, "alice", &["branch", "--set-upstream-to=origin/main"]);
+    let status = env.ok(&ws, "alice", &["status"]);
+    assert!(
+        status.contains("Content/n.umap") && !status.contains("needs lock"),
+        "{status}"
+    );
+}

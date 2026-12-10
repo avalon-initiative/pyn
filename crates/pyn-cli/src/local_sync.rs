@@ -183,17 +183,10 @@ impl LocalStore {
         tip: Option<ObjectId>,
         published: Option<ObjectId>,
     ) -> Result<Option<Outgoing>> {
-        let Some(tip) = tip else {
-            return Ok(None);
-        };
         let known = self.ancestors(published)?;
-        let (mut commits, mut at, mut base) = (Vec::new(), Some(tip), None);
-        while let Some(id) = at {
-            if known.contains(&id) {
-                base = Some(id);
-                break;
-            }
-            let parents = self.repo().commit(&id)?.parents;
+        let outgoing = self.first_parents(tip, &known)?;
+        for id in outgoing.iter().flat_map(|o| o.commits.iter().rev()) {
+            let parents = self.repo().commit(id)?.parents;
             if let Some(local) = parents.iter().skip(1).find(|p| !known.contains(p)) {
                 bail!(
                     "merge commit {} merges {}, which the server does not have; push that history first",
@@ -201,8 +194,24 @@ impl LocalStore {
                     short(&local.to_hex())
                 );
             }
+        }
+        Ok(outgoing)
+    }
+
+    /// The first-parent chain from `tip` down to the first `known` commit, whatever it merges.
+    fn first_parents(
+        &self,
+        tip: Option<ObjectId>,
+        known: &HashSet<ObjectId>,
+    ) -> Result<Option<Outgoing>> {
+        let (mut commits, mut at, mut base) = (Vec::new(), tip, None);
+        while let Some(id) = at {
+            if known.contains(&id) {
+                base = Some(id);
+                break;
+            }
             commits.push(id);
-            at = parents.first().copied();
+            at = self.repo().commit(&id)?.parents.first().copied();
         }
         commits.reverse();
         Ok((!commits.is_empty()).then_some(Outgoing { commits, base }))
@@ -595,13 +604,36 @@ impl LocalStore {
         Ok(changed)
     }
 
-    /// The unpublished paths of `branch` that change a file instead of adding one.
-    pub(crate) fn unpublished_changes(&self, branch: &str) -> Result<HashSet<String>> {
-        let Some(outgoing) = self.outgoing(branch)? else {
+    /// The unpublished paths of `branch` that change a file instead of adding one, whether or not a push would be
+    /// accepted; nothing when none of `paths` can be such a change.
+    pub(crate) fn unpublished_changes<'a>(
+        &self,
+        branch: &str,
+        mut paths: impl Iterator<Item = &'a String>,
+    ) -> Result<HashSet<String>> {
+        let published = self.published(branch)?;
+        let known = self.ancestors(published)?;
+        let Some(outgoing) = self.first_parents(self.tip(branch)?, &known)? else {
             return Ok(HashSet::new());
         };
         let writes = self.outgoing_writes(&outgoing)?;
-        self.changed_files(&outgoing, &writes, self.published(branch)?)
+        // Only a file that was there before, or that is written twice, is worth judging.
+        let mut before = self.file_keys(published)?;
+        before.extend(self.file_keys(outgoing.base)?);
+        let mut written = HashSet::new();
+        for w in &writes {
+            before.extend(w.merged.iter().cloned());
+            for (path, _) in &w.paths {
+                let key = pyn_object::fold_key(path);
+                if !written.insert(key.clone()) {
+                    before.insert(key);
+                }
+            }
+        }
+        if !paths.any(|p| before.contains(&pyn_object::fold_key(p))) {
+            return Ok(HashSet::new());
+        }
+        self.changed_files(&outgoing, &writes, published)
     }
 
     /// The lowest common ancestors of `a` and `b`: common commits that no other common commit descends from.
