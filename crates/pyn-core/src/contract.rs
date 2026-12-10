@@ -1679,6 +1679,38 @@ pub async fn repositories_are_read_by_id_in_one_call(store: Store) {
     assert!(store.repos_by_id(&[]).await.unwrap().is_empty());
 }
 
+pub async fn an_owners_repositories_are_listed_whatever_their_visibility(store: Store) {
+    for (id, owner, name, visibility) in [
+        ("r1", "alice", "open", Visibility::Public),
+        ("r2", "alice", "closed", Visibility::Private),
+        ("r3", "alice-corp", "open", Visibility::Public),
+        ("r4", "bob", "open", Visibility::Public),
+    ] {
+        let mut r = repo_record(id, owner, name);
+        r.visibility = visibility;
+        store.create_repo(r).await.unwrap();
+    }
+    let listed = store.list_repos(Some(&user("alice"))).await.unwrap();
+    let found: Vec<_> = listed
+        .into_iter()
+        .map(|r| (r.address(), r.visibility))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("alice/closed".to_string(), Visibility::Private),
+            ("alice/open".to_string(), Visibility::Public),
+        ]
+    );
+    assert!(
+        store
+            .list_repos(Some(&user("carol")))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
 pub async fn public_repositories_are_listed_in_pages_after_an_address(store: Store) {
     for (id, owner, name, public) in [
         ("r1", "alice", "alpha", true),
@@ -4072,6 +4104,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_repository_keeps_its_initial_policy_or_none);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_repository_and_its_fork_keep_the_import_policy);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_repository_and_its_fork_keep_the_object_format);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_owners_repositories_are_listed_whatever_their_visibility);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; public_repositories_are_listed_in_pages_after_an_address);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; repositories_are_read_by_id_in_one_call);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; every_repository_is_listed_in_pages_with_a_name_filter);

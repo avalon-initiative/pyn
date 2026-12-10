@@ -703,3 +703,32 @@ fn an_administrator_shows_and_changes_registration() {
     let denied = env.fails(&home, "-", &["admin", "registration", "open"]);
     assert!(denied.contains("server_admin_required"), "{denied}");
 }
+
+#[test]
+fn an_owners_repository_list_includes_public_ones_without_a_role() {
+    let (env, home) = set_up();
+    for args in [
+        &["repo", "create", "alice/open", "--visibility", "public"][..],
+        &["repo", "create", "alice/closed"],
+    ] {
+        env.ok(&home, "alice", args);
+    }
+    // The development header sees every repository, so the reader signs in.
+    let login = env.run_stdin(
+        &home,
+        "-",
+        &["login", "bob", "--password-stdin"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(login.status.success(), "{}", text(&login));
+    let listed = cell_rows(&env.ok(&home, "-", &["repo", "list", "--owner", "alice"]));
+    assert_eq!(
+        listed,
+        [
+            vec!["VISIBILITY", "ROLE", "REPOSITORY"],
+            vec!["public", "-", "alice/open"],
+        ]
+    );
+    let own = env.ok(&home, "-", &["repo", "list"]);
+    assert!(own.contains("no repositories"), "{own}");
+}

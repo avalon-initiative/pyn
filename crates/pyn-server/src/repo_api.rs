@@ -222,19 +222,28 @@ fn watch_level_from(l: api::WatchLevel) -> WatchLevel {
     }
 }
 
+/// What a repository listing holds besides the repositories the caller has a role in.
+#[derive(Clone, Copy, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RepoInclude {
+    Public,
+}
+
 #[derive(Deserialize)]
 pub(crate) struct ListReposQuery {
     owner: Option<String>,
+    include: Option<RepoInclude>,
     after: Option<String>,
     limit: Option<usize>,
 }
 
 #[utoipa::path(get, tag = "Repositories", summary = "List repositories you can access", path = "/v1/repos",
     params(("owner" = Option<String>, Query, description = "only this owner's repositories"),
+           ("include" = inline(Option<RepoInclude>), Query, description = "`public`, which needs `owner`: also list that owner's public repositories, with a null `role` where the caller has none"),
            ("after" = Option<String>, Query, description = "return repositories after this `owner/name`"),
            ("limit" = Option<usize>, Query, description = "page size, default 50, max 200")),
-    responses((status = 200, body = api::RepoPage, description = "the repositories the caller has a role in; public repositories without a role are read by address"),
-              (status = 400, body = api::ErrorBody, description = "invalid_request: a malformed `after`"),
+    responses((status = 200, body = api::RepoPage, description = "the repositories the caller has a role in; public repositories without a role are listed only with `include=public`"),
+              (status = 400, body = api::ErrorBody, description = "invalid_request: a malformed `after`, an unknown `include`, or `include` without `owner`"),
               (status = 401, body = api::ErrorBody)))]
 pub(crate) async fn list_repos(
     State(s): State<AppState>,
@@ -242,15 +251,19 @@ pub(crate) async fn list_repos(
     Query(q): Query<ListReposQuery>,
 ) -> ApiResult<Json<api::RepoPage>> {
     let owner = q.owner.map(crate::owner_path::typed_owner);
-    let (found, next_after) = s
-        .repos
-        .list(
-            &who,
-            owner.as_ref(),
-            q.after.as_deref(),
-            crate::page_size(q.limit),
-        )
-        .await?;
+    let after = q.after.as_deref();
+    let limit = crate::page_size(q.limit);
+    let (found, next_after) = match (q.include, owner) {
+        (None, owner) => s.repos.list(&who, owner.as_ref(), after, limit).await?,
+        (Some(RepoInclude::Public), Some(owner)) => {
+            s.repos
+                .visible_page(&owner, Some(&who), after, limit)
+                .await?
+        }
+        (Some(RepoInclude::Public), None) => {
+            return Err(PynError::InvalidRequest("`include` needs `owner`".into()).into());
+        }
+    };
     let repos = repo_infos(&s, found, Some(&who.user)).await?;
     Ok(Json(api::RepoPage { repos, next_after }))
 }

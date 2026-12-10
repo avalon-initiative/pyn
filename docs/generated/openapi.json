@@ -10186,6 +10186,19 @@
             }
           },
           {
+            "name": "include",
+            "in": "query",
+            "description": "`public`, which needs `owner`: also list that owner's public repositories, with a null `role` where the caller has none",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "What a repository listing holds besides the repositories the caller has a role in.",
+              "enum": [
+                "public"
+              ]
+            }
+          },
+          {
             "name": "after",
             "in": "query",
             "description": "return repositories after this `owner/name`",
@@ -10207,7 +10220,7 @@
         ],
         "responses": {
           "200": {
-            "description": "the repositories the caller has a role in; public repositories without a role are read by address",
+            "description": "the repositories the caller has a role in; public repositories without a role are listed only with `include=public`",
             "content": {
               "application/json": {
                 "schema": {
@@ -10217,7 +10230,7 @@
             }
           },
           "400": {
-            "description": "invalid_request: a malformed `after`",
+            "description": "invalid_request: a malformed `after`, an unknown `include`, or `include` without `owner`",
             "content": {
               "application/json": {
                 "schema": {

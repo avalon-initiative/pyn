@@ -258,10 +258,16 @@ async fn a_disabled_repository_refuses_reads_writes_and_the_lock_stream_and_show
         "a private repository stays hidden from outsiders"
     );
 
+    let uri = "/v1/repos?owner=alice&include=public";
+    let included = send(&f.app, &f.alice, "GET", uri, None)
+        .await
+        .json::<api::RepoPage>()
+        .repos;
     let listed = send(&f.app, &f.alice, "GET", "/v1/repos?owner=alice", None)
         .await
         .json::<api::RepoPage>()
         .repos;
+    assert_eq!(included, listed);
     let game = listed.iter().find(|r| r.name == "game").unwrap();
     let shown = game
         .restriction
