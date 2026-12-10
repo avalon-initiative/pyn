@@ -726,7 +726,7 @@ fn branches_forked_before_the_history_added_its_policy_are_moved() {
 }
 
 #[test]
-fn an_existing_empty_repository_keeps_its_policy_for_the_move() {
+fn an_existing_empty_repository_takes_files_it_does_not_have_without_locks() {
     let env = common::start_default_server();
     env.ok(
         &env.dir("home"),
@@ -736,11 +736,9 @@ fn an_existing_empty_repository_keeps_its_policy_for_the_move() {
     let dir = env.dir("art");
     git(&dir, &["init", "-q", "-b", "main"]);
     commit(&dir, "hero.png", b"\x89PNG", "art");
-    let out = convert(&env, &dir, &MAIN);
-    assert_eq!(out.status.code(), Some(128));
-    assert!(server_heads(&env, NEW).is_empty());
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(!err.contains("is locked yet"), "{err}");
+    commit(&dir, "villain.png", b"\x89PNG2", "new art");
+    ok(&convert(&env, &dir, &MAIN));
+    assert_eq!(server_heads(&env, NEW).len(), 1);
 }
 
 #[test]
@@ -1146,16 +1144,30 @@ fn merge_and_drop(dir: &Path, name: &str) {
 #[test]
 fn a_default_commit_that_changes_a_locked_path_is_refused_before_anything_is_sent() {
     let env = start_empty();
-    for (name, path) in [("changed", "art/x"), ("added", "art/y")] {
-        let dir = locked_art(&env, name, |_| {});
-        commit(&dir, path, b"2", "after the policy");
-        commit(&dir, "src.txt", b"s", "shared");
-        let line = format!(
-            "default branch 'main': commit {} changes {path}",
-            short(&dir, "main~1")
-        );
-        refused_policy(&env, &dir, &[&line, "rewrite it"]);
-    }
+    let dir = locked_art(&env, "changed", |_| {});
+    commit(&dir, "art/x", b"2", "after the policy");
+    commit(&dir, "src.txt", b"s", "shared");
+    let line = format!(
+        "default branch 'main': commit {} changes art/x",
+        short(&dir, "main~1")
+    );
+    refused_policy(&env, &dir, &[&line, "rewrite it"]);
+}
+
+#[test]
+fn a_locked_path_the_history_only_adds_to_is_moved() {
+    let env = start_empty();
+    let dir = locked_art(&env, "added", |d| side_branch(d, "side", "f.txt", b"f"));
+    commit(&dir, "art/y", b"2", "after the policy");
+    // a file the merge itself adds
+    git(&dir, &["merge", "-q", "--no-ff", "--no-commit", "side"]);
+    write(&dir, "art/z", b"3");
+    git(&dir, &["add", "art/z"]);
+    git(&dir, &["commit", "-q", "-m", "merge"]);
+    git(&dir, &["branch", "-q", "-D", "side"]);
+    ok(&convert(&env, &dir, &MAIN));
+    assert_eq!(get_file(&env, "art/y"), "2");
+    assert_eq!(get_file(&env, "art/z"), "3");
 }
 
 #[test]
@@ -1544,9 +1556,9 @@ fn the_ignore_file_is_committed_before_a_policy_that_locks_it() {
 }
 
 #[test]
-fn an_ignore_file_that_needs_a_lock_is_left_in_the_folder() {
+fn a_new_ignore_file_needs_no_lock_after_the_historys_own_policy() {
     let env = start_empty();
-    let dir = plain(&env, "needs-lock");
+    let dir = plain(&env, "needs-no-lock");
     commit(&dir, ".gitignore", b"*.log\n", "rules");
     commit(
         &dir,
@@ -1555,12 +1567,7 @@ fn an_ignore_file_that_needs_a_lock_is_left_in_the_folder() {
         "own policy",
     );
     ok(&convert(&env, &dir, &MAIN));
-    assert!(!get_file(&env, ".pyn/ignore").contains("*.log"));
-    let ignore = std::fs::read_to_string(dir.join(".pyn/ignore")).unwrap();
-    assert!(ignore.contains("*.log"));
-    env.ok(&dir, "alice", &["lock", ".pyn/ignore"]);
-    env.ok(&dir, "alice", &["commit", ".pyn/ignore", "-m", "ignore"]);
-    assert_eq!(get_file(&env, ".pyn/ignore"), ignore);
+    assert!(get_file(&env, ".pyn/ignore").contains("*.log"));
 }
 
 #[cfg(unix)]
@@ -1624,4 +1631,59 @@ fn files_reached_through_a_link_are_left_alone() {
     ok(&convert(&env, &dir, &MAIN));
     let meta = outside.join("art.png").metadata().unwrap();
     assert!(!meta.permissions().readonly());
+}
+
+/// A server whose initial policy locks `png` files, with `NEW` created empty.
+fn empty_locking_repository() -> Env {
+    let env = common::start_default_server();
+    env.ok(
+        &env.dir("home"),
+        "alice",
+        &["repo", "create", NEW, "--no-policy"],
+    );
+    env
+}
+
+/// Refused with the folder untouched and nothing on the server.
+fn refused_by_the_repository(env: &Env, dir: &Path, needles: &[&str]) {
+    let before = snapshot(dir);
+    let out = convert(env, dir, &MAIN);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(128), "{err}");
+    for needle in needles.iter().chain(&["nothing was changed"]) {
+        assert!(err.contains(needle), "{needle}: {err}");
+    }
+    assert_eq!(snapshot(dir), before);
+    assert!(server_heads(env, NEW).is_empty(), "{err}");
+}
+
+#[test]
+fn a_history_the_existing_repository_would_stop_partway_is_refused_before_anything_is_sent() {
+    let env = empty_locking_repository();
+    let dir = env.dir("branch");
+    git(&dir, &["init", "-q", "-b", "main"]);
+    commit(&dir, "hero.png", b"\x89PNG1", "art");
+    side_branch(&dir, "side", "hero.png", b"\x89PNG2");
+    commit(&dir, "src.txt", b"s", "shared");
+    let line = format!(
+        "branch 'side': commit {} changes hero.png",
+        short(&dir, "side")
+    );
+    refused_by_the_repository(&env, &dir, &[&line]);
+}
+
+#[test]
+fn a_merge_that_rewrites_a_file_only_the_merged_side_has_is_refused_before_anything_is_sent() {
+    let env = start_empty();
+    let dir = locked_art(&env, "rewritten", |d| side_branch(d, "side", "f.txt", b"f"));
+    git(&dir, &["checkout", "-q", "side"]);
+    commit(&dir, "art/n", b"side", "art on side");
+    git(&dir, &["checkout", "-q", "main"]);
+    git(&dir, &["merge", "-q", "--no-ff", "--no-commit", "side"]);
+    write(&dir, "art/n", b"other");
+    git(&dir, &["add", "art/n"]);
+    git(&dir, &["commit", "-q", "-m", "merge"]);
+    git(&dir, &["branch", "-q", "-D", "side"]);
+    let line = format!("commit {} merges a change to art/n", short(&dir, "main"));
+    refused_policy(&env, &dir, &[&line]);
 }

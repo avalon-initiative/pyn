@@ -61,6 +61,31 @@ impl Policy {
         Self::check(text).ok()
     }
 
+    /// The policy the server says is in force; `None` when an entry of it does not compile.
+    pub fn of_active(active: &api::ActivePolicy) -> Option<Self> {
+        let mode = |m| match m {
+            api::PolicyMode::Shared => api::Mode::Shared,
+            api::PolicyMode::Exclusive => api::Mode::Exclusive,
+        };
+        let section = |wanted| Section {
+            paths: active
+                .rules
+                .iter()
+                .filter(|r| r.mode == wanted)
+                .map(|r| r.pattern.clone())
+                .collect(),
+        };
+        Self::build(File {
+            meta: Meta {
+                default: Some(mode(active.default_mode)),
+                exclusive_read_only: None,
+            },
+            exclusive: section(api::PolicyMode::Exclusive),
+            shared: section(api::PolicyMode::Shared),
+        })
+        .ok()
+    }
+
     /// Like `parse`, with why the file is not a policy. The server checks more (unknown keys, path forms).
     pub fn check(text: &str) -> Result<Self, String> {
         let file = toml::from_str(text).map_err(|e| e.to_string())?;

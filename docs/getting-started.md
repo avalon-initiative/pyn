@@ -295,16 +295,16 @@ stored in its normal form (`http:192.168.1.20:8080` becomes `http://192.168.1.20
 Create a repository and take your first lock. A new repository starts `shared` with a starter policy that locks the file
 kinds that cannot be merged (images, models, audio, archives and the like; see
 [the starter policy](concepts/pyn-toml.md#the-starter-policy)), so a `.png` needs a lock before it can be changed and a text
-file does not:
+file does not. Adding a file needs none:
 
 ```bash
 pyn repo create demo                    # creates <you>/demo
 pyn clone <you>/demo && cd demo
 cp ~/hero.png .                         # any image
-pyn lock hero.png                       # fails with lock_held if someone else has it
 pyn add hero.png
 pyn commit -m "First file"
-pyn push                                # publishing releases your lock
+pyn push                                # a new file needs no lock
+pyn lock hero.png                       # to change it; fails with lock_held if someone else has it
 ```
 
 Change which paths are locked by editing the repository's policy, [`pyn.toml`](concepts/pyn-toml.md). The starter is the repository's own `.pyn/pyn.toml`, so open it and swap entries. To start a repository

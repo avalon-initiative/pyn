@@ -63,8 +63,18 @@ async fn a_scaled_clock_expires_a_lease_in_seconds() {
     let svc = opened.service;
     let path = RepoPath::try_from("Content/a.umap".to_string()).unwrap();
 
-    svc.checkout(&path, &alice.user, None).await.unwrap();
-    assert!(svc.checkout(&path, &bob.user, None).await.is_err());
+    let writer = access
+        .principal(&opened.record.id, &alice.user)
+        .await
+        .unwrap();
+    let seed = svc.upload_blob(b"v0".to_vec()).await.unwrap();
+    let base = svc
+        .checkin(&writer, &path, seed, None, "seed".into())
+        .await
+        .unwrap()
+        .id;
+    svc.checkout(&path, &alice.user, Some(base)).await.unwrap();
+    assert!(svc.checkout(&path, &bob.user, Some(base)).await.is_err());
 
     tokio::time::sleep(Duration::from_secs(2)).await;
 
@@ -74,9 +84,9 @@ async fn a_scaled_clock_expires_a_lease_in_seconds() {
         .unwrap();
     let content = svc.upload_blob(b"v1".to_vec()).await.unwrap();
     let err = svc
-        .checkin(&principal, &path, content, None, "late".into())
+        .checkin(&principal, &path, content, Some(base), "late".into())
         .await
         .unwrap_err();
     assert!(matches!(err, PynError::LockRequired(_)), "{err}");
-    svc.checkout(&path, &bob.user, None).await.unwrap();
+    svc.checkout(&path, &bob.user, Some(base)).await.unwrap();
 }

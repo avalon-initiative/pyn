@@ -62,8 +62,9 @@ repository.
 
 ## What the server enforces
 
-The server is the only enforcer. Committing an exclusive path is rejected unless the caller holds a live lock and the change is
-based on the current head, whichever client sent it. The base is checked when the lock is taken: the lock request names
+The server is the only enforcer. A change to an exclusive file is rejected unless the caller holds a live lock and the change is
+based on the current head, whichever client sent it. Adding a file the branch does not have needs no lock
+([new files](enforcement.md#new-files-need-no-lock)). The base is checked when the lock is taken: the lock request names
 the commit the client's copy is based on (`base_commit`), and the server works out the path's revision at that commit from its
 own history. The commit may be on any branch, since a path has one lock across branches. The lock is refused with
 `stale_base` unless that revision is the locking branch's current revision of the path; a path no file has on either side

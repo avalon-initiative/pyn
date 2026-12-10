@@ -284,6 +284,7 @@ pub async fn moving_a_branch_onto_a_known_commit_needs_the_locks_a_new_one_would
     let (x, m) = (blob(&h, "x").await, blob(&h, "map").await);
     let mut files = Files::new();
     set(&mut files, "Source/a.cpp", x);
+    set(&mut files, "Content/Dungeon.umap", x);
     let root = build(&files, None, "root", 1);
     h.svc
         .push_commits(&who("alice"), "main", objects(&[&root]))
@@ -296,7 +297,11 @@ pub async fn moving_a_branch_onto_a_known_commit_needs_the_locks_a_new_one_would
     set(&mut files, "Content/Dungeon.umap", m);
     let map = build(&files, Some(root.id), "map", 2);
     h.svc
-        .checkout(&path("Content/Dungeon.umap"), &user("alice"), None)
+        .checkout(
+            &path("Content/Dungeon.umap"),
+            &user("alice"),
+            Some(RevisionId(1)),
+        )
         .await
         .unwrap();
     h.svc
@@ -313,7 +318,11 @@ pub async fn moving_a_branch_onto_a_known_commit_needs_the_locks_a_new_one_would
     assert_eq!(head(&h, "main").await, Some(root.id));
 
     h.svc
-        .checkout(&path("Content/Dungeon.umap"), &user("bob"), None)
+        .checkout(
+            &path("Content/Dungeon.umap"),
+            &user("bob"),
+            Some(RevisionId(1)),
+        )
         .await
         .unwrap();
     h.svc
@@ -326,10 +335,17 @@ pub async fn moving_a_branch_onto_a_known_commit_needs_the_locks_a_new_one_would
 pub async fn an_exclusive_path_needs_the_pushers_live_lock_at_push_time(store: Store) {
     let h = harness(store);
     let map = path("Content/Dungeon.umap");
-    let c = blob(&h, "map").await;
+    let (old, c) = (blob(&h, "old").await, blob(&h, "map").await);
     let mut files = Files::new();
+    set(&mut files, "Content/Dungeon.umap", old);
+    let base = build(&files, None, "base", 0);
+    h.svc
+        .push_commits(&who("alice"), "main", objects(&[&base]))
+        .await
+        .unwrap();
     set(&mut files, "Content/Dungeon.umap", c);
-    let commit = build(&files, None, "map", 1);
+    let commit = build(&files, Some(base.id), "map", 1);
+    let at = Some(RevisionId(1));
 
     let err = h
         .svc
@@ -338,7 +354,7 @@ pub async fn an_exclusive_path_needs_the_pushers_live_lock_at_push_time(store: S
         .unwrap_err();
     assert!(matches!(err, PynError::LockRequired(_)), "{err}");
 
-    h.svc.checkout(&map, &user("bob"), None).await.unwrap();
+    h.svc.checkout(&map, &user("bob"), at).await.unwrap();
     let err = h
         .svc
         .push_commits(&who("alice"), "main", objects(&[&commit]))
@@ -351,7 +367,7 @@ pub async fn an_exclusive_path_needs_the_pushers_live_lock_at_push_time(store: S
     assert_eq!(h.svc.locks().await.unwrap().len(), 1, "bob keeps his lock");
 
     h.svc.release(&map, &user("bob")).await.unwrap();
-    h.svc.checkout(&map, &user("alice"), None).await.unwrap();
+    h.svc.checkout(&map, &user("alice"), at).await.unwrap();
     h.clock.advance(Duration::hours(9));
     let err = h
         .svc
@@ -364,7 +380,7 @@ pub async fn an_exclusive_path_needs_the_pushers_live_lock_at_push_time(store: S
     );
     absent(&h, &[commit.id]).await;
 
-    h.svc.checkout(&map, &user("alice"), None).await.unwrap();
+    h.svc.checkout(&map, &user("alice"), at).await.unwrap();
     let revs = h
         .svc
         .push_commits(&who("alice"), "main", objects(&[&commit]))
@@ -561,8 +577,14 @@ pub async fn a_rejected_push_leaves_nothing_behind(store: Store) {
     let (x, y) = (blob(&h, "x").await, blob(&h, "y").await);
     h.svc.checkout(&held, &user("alice"), None).await.unwrap();
     let mut files = Files::new();
+    set(&mut files, "Content/a.umap", x);
+    let base = build(&files, None, "base", 0);
+    h.svc
+        .push_commits(&who("alice"), "main", objects(&[&base]))
+        .await
+        .unwrap();
     set(&mut files, "Source/a.cpp", x);
-    let first = build(&files, None, "shared part", 1);
+    let first = build(&files, Some(base.id), "shared part", 1);
     set(&mut files, "Content/a.umap", y);
     let second = build(&files, Some(first.id), "needs a lock", 2);
 
@@ -572,16 +594,19 @@ pub async fn a_rejected_push_leaves_nothing_behind(store: Store) {
         .await
         .unwrap_err();
     assert!(matches!(err, PynError::LockRequired(_)), "{err}");
-    assert_eq!(head(&h, "main").await, None);
+    assert_eq!(head(&h, "main").await, Some(base.id));
     absent(&h, &[first.id, second.id]).await;
     assert!(h.svc.head(&path("Source/a.cpp")).await.unwrap().is_none());
-    assert!(h.svc.head(&map).await.unwrap().is_none());
+    assert_eq!(h.svc.history(&map).await.unwrap().len(), 1);
     assert_eq!(h.svc.locks().await.unwrap().len(), 1, "unrelated lock kept");
-    assert_eq!(h.svc.commits(None, None).await.unwrap().commits.len(), 0);
+    assert_eq!(h.svc.commits(None, None).await.unwrap().commits.len(), 1);
     let report = h.svc.verify(None, false).await.unwrap();
     assert!(report.problems.is_empty(), "{report:?}");
 
-    h.svc.checkout(&map, &user("alice"), None).await.unwrap();
+    h.svc
+        .checkout(&map, &user("alice"), Some(RevisionId(1)))
+        .await
+        .unwrap();
     let revs = h
         .svc
         .push_commits(&who("alice"), "main", objects(&[&first, &second]))
@@ -804,7 +829,13 @@ pub async fn an_unlisted_path_is_exclusive_in_a_push(store: Store) {
     let c = blob(&h, "x").await;
     let mut files = Files::new();
     set(&mut files, "Notes/todo.txt", c);
-    let commit = build(&files, None, "todo", 1);
+    let base = build(&files, None, "todo", 1);
+    h.svc
+        .push_commits(&who("alice"), "main", objects(&[&base]))
+        .await
+        .unwrap();
+    set(&mut files, "Notes/todo.txt", blob(&h, "y").await);
+    let commit = build(&files, Some(base.id), "more", 2);
     let err = h
         .svc
         .push_commits(&who("alice"), "main", objects(&[&commit]))
@@ -813,7 +844,7 @@ pub async fn an_unlisted_path_is_exclusive_in_a_push(store: Store) {
     assert!(matches!(err, PynError::LockRequired(_)), "{err}");
 
     h.svc
-        .checkout(&path("Notes/todo.txt"), &user("alice"), None)
+        .checkout(&path("Notes/todo.txt"), &user("alice"), Some(RevisionId(1)))
         .await
         .unwrap();
     let revs = h
@@ -929,7 +960,13 @@ pub async fn a_refused_push_to_an_unknown_branch_leaves_no_branch(store: Store) 
     let c = blob(&h, "x").await;
     let mut files = Files::new();
     set(&mut files, "Notes/todo.txt", c);
-    let commit = build(&files, None, "todo", 1);
+    let base = build(&files, None, "todo", 1);
+    h.svc
+        .push_commits(&who("alice"), "main", objects(&[&base]))
+        .await
+        .unwrap();
+    set(&mut files, "Notes/todo.txt", blob(&h, "y").await);
+    let commit = build(&files, Some(base.id), "more", 2);
     let err = h
         .svc
         .push_commits(&who("alice"), "feature", objects(&[&commit]))

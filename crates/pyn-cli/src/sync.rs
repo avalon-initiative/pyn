@@ -382,6 +382,7 @@ pub fn status(
         .map(|e| (e.path.clone(), e))
         .collect();
     let live = entries.values().filter(|e| e.revision.is_some());
+    let on_branch = crate::lockcheck::fold_keys(live.clone().map(|e| e.path.as_str()));
     let mut colliding = pyn_object::fold_groups(live.map(|e| e.path.as_str()));
     colliding.retain(|g| {
         let mut paths = g.names.iter().flatten();
@@ -615,6 +616,8 @@ pub fn status(
                     notes.push(format!("push blocked: locked by {}", l.holder()));
                     states.push("blocked_by_lock");
                 }
+                // A file the branch does not have yet is published without a lock.
+                None if !on_branch.contains(&pyn_object::fold_key(path)) => {}
                 None => {
                     needs_lock += 1;
                     notes.push("needs lock to push".into());

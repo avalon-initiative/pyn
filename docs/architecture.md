@@ -90,8 +90,8 @@ asks `Backend::pyn_server(feature)`, so a git home refuses it with a message; ac
    missing.
 2. It sends the commits to `POST .../push/packed` (or `POST .../push` on a server without packed transfer).
 3. Both handlers call `RepoService::push_commits_recorded`, which validates the commits and any policy file change.
-4. `MetadataStore::push_commits_on_with_events` records them in one transaction: each exclusive path must be under the
-   pusher's live lock and based on the current revision (`lock_required`, `lock_held`, `stale_base` otherwise), the locks
+4. `MetadataStore::push_commits_on_with_events` records them in one transaction: each exclusive file the branch already has
+   must be under the pusher's live lock and based on the current revision (`lock_required`, `lock_held`, `stale_base` otherwise), the locks
    it consumes are released, and the events are queued with the change. A refused push leaves nothing behind.
 
 ## The web app and the component library

@@ -1,7 +1,7 @@
 //! `fetch`, `pull` and `push` of a workspace with `local_store` on (docs/concepts/commits.md): commits and trees travel
 //! git-encoded, every id is verified by hashing, and a push is accepted or refused as a whole.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use anyhow::{Context, Result, bail};
 use base64::Engine;
@@ -9,7 +9,7 @@ use base64::engine::general_purpose::STANDARD;
 use pyn_git::Expect;
 use pyn_gitwork::{Entry, Pathspec};
 use pyn_merge::{Outcome, merge_text, render_markers};
-use pyn_object::{Commit, FileMode, Kind, ObjectId, hash_object, parse_tree};
+use pyn_object::{Commit, FileMode, Kind, ObjectId, Presence, hash_object, parse_tree};
 use pyn_proto as api;
 
 use crate::backend::Backend;
@@ -92,6 +92,20 @@ pub struct Outgoing {
 
 fn tracking_ref(branch: &str) -> String {
     format!("refs/remotes/origin/{branch}")
+}
+
+/// What one outgoing commit changes or deletes, `(path, removes)`, and the files of its second parent.
+struct Written {
+    commit: ObjectId,
+    paths: Vec<(String, bool)>,
+    merged: HashSet<String>,
+}
+
+fn fold_keys<'a>(paths: impl IntoIterator<Item = &'a Vec<u8>>) -> HashSet<String> {
+    paths
+        .into_iter()
+        .map(|p| pyn_object::fold_key(&String::from_utf8_lossy(p)))
+        .collect()
 }
 
 pub(crate) fn local_ref(branch: &str) -> String {
@@ -505,7 +519,16 @@ impl LocalStore {
 
     /// The paths the outgoing commits change or delete, leaving out what a merge commit takes from its second parent.
     fn outgoing_paths(&self, outgoing: &Outgoing) -> Result<std::collections::BTreeSet<String>> {
-        let mut out = std::collections::BTreeSet::new();
+        let writes = self.outgoing_writes(outgoing)?;
+        Ok(writes
+            .into_iter()
+            .flat_map(|w| w.paths.into_iter().map(|(path, _)| path))
+            .collect())
+    }
+
+    /// `outgoing_paths` one commit at a time, oldest first.
+    fn outgoing_writes(&self, outgoing: &Outgoing) -> Result<Vec<Written>> {
+        let mut out = Vec::new();
         let mut parent = outgoing.base;
         for id in &outgoing.commits {
             let commit = self.repo().commit(id)?;
@@ -517,6 +540,7 @@ impl LocalStore {
                 }
                 None => Default::default(),
             };
+            let mut paths = Vec::new();
             for change in
                 self.repo()
                     .diff_trees(before.as_ref(), Some(&commit.tree), &Pathspec::default())?
@@ -524,11 +548,51 @@ impl LocalStore {
                 if change.new.is_some() && merged_in.get(&change.path) == change.new.as_ref() {
                     continue;
                 }
-                out.insert(String::from_utf8_lossy(&change.path).into_owned());
+                let path = String::from_utf8_lossy(&change.path).into_owned();
+                paths.push((path, change.new.is_none()));
             }
+            out.push(Written {
+                commit: *id,
+                paths,
+                merged: fold_keys(merged_in.keys()),
+            });
             parent = Some(*id);
         }
         Ok(out)
+    }
+
+    /// The fold keys of the files at `commit`.
+    fn file_keys(&self, commit: Option<ObjectId>) -> Result<HashSet<String>> {
+        let tree = self.tree_of(commit)?;
+        let files = self.repo().flatten(tree.as_ref(), &Pathspec::default())?;
+        Ok(fold_keys(files.keys()))
+    }
+
+    /// The outgoing paths that change a file instead of adding one, judged commit by commit as the server does, for
+    /// a push onto the server's commit `at`.
+    fn changed_files(
+        &self,
+        outgoing: &Outgoing,
+        writes: &[Written],
+        at: Option<ObjectId>,
+    ) -> Result<HashSet<String>> {
+        let remotes = self.remote_heads()?.into_iter().map(|(_, id)| id).collect();
+        let stored = self.reach(remotes)?;
+        let mut live = self.file_keys(at)?;
+        live.extend(self.file_keys(outgoing.base)?);
+        let mut chain = Presence::new(live);
+        let mut changed = HashSet::new();
+        for w in writes {
+            let paths: Vec<_> = w
+                .paths
+                .iter()
+                .map(|(p, gone)| (p.as_str(), *gone))
+                .collect();
+            let verdicts = chain.commit(&paths, &w.merged, !stored.contains(&w.commit));
+            let files = w.paths.iter().zip(verdicts).filter(|(_, changes)| *changes);
+            changed.extend(files.map(|((path, _), _)| path.clone()));
+        }
+        Ok(changed)
     }
 
     /// The lowest common ancestors of `a` and `b`: common commits that no other common commit descends from.
@@ -1340,7 +1404,7 @@ fn push_branch(
     if local == crate::branch::name(Some(ws)) {
         check_edit_bases(backend, ws, store, &outgoing, (published, branch))?;
     }
-    check_locks(backend, store, &outgoing, (local, branch))?;
+    check_locks(backend, store, &outgoing, (local, branch), on_server)?;
     let (blobs, commits, trees) = store.plan(&outgoing)?;
     let packed = backend
         .pyn_server("push")
@@ -1619,22 +1683,30 @@ fn check_resolved(
 }
 
 /// Refuses before sending when an exclusive path in the unpublished commits lacks the pusher's live lock; the server
-/// makes the same check. A push that changes the policy is left to the server.
+/// makes the same check, onto its commit `at`. A push that changes the policy is left to the server.
 fn check_locks(
     backend: &dyn Backend,
     store: &LocalStore,
     outgoing: &Outgoing,
     (local, branch): (&str, &str),
+    at: Option<ObjectId>,
 ) -> Result<()> {
-    let paths = store.outgoing_paths(outgoing)?;
+    let writes = store.outgoing_writes(outgoing)?;
+    let paths: BTreeSet<&str> = writes
+        .iter()
+        .flat_map(|w| w.paths.iter().map(|(path, _)| path.as_str()))
+        .collect();
     if paths.is_empty() || paths.contains(crate::policy::POLICY_PATH) {
         return Ok(());
     }
     let locks = Locks::fetch(backend)?;
     let declared = store.declared_policy_at_tip(local)?;
+    let changed = store.changed_files(outgoing, &writes, at)?;
+    let declared_mode = |p: &str| declared.as_ref().map(|d| d.mode_for(p));
+    let is_new = |p: &str| !changed.contains(p);
     let gaps: Vec<Gap> = paths
         .iter()
-        .filter_map(|p| locks.gap(p, declared.as_ref().map(|d| d.mode_for(p))))
+        .filter_map(|p| locks.gap(p, declared_mode(p), is_new(p)))
         .collect();
     if gaps.is_empty() {
         return Ok(());
@@ -1649,15 +1721,41 @@ fn check_locks(
         .iter()
         .map(|g| format!("\n  {}", g.describe()))
         .collect();
-    let hint = if others {
-        "Wait for the holder to release the path, or ask them; for any path without your lock run `pyn lock <path>`, then push again."
-    } else {
-        "Run `pyn lock <path>` for each path named above, then push again."
+    // The existing exclusive files these commits change need their locks held all at once.
+    let needed = paths
+        .iter()
+        .filter(|p| !is_new(p))
+        .filter(|p| {
+            let mode = locks.files.get(**p).map(|e| e.mode).or(declared_mode(p));
+            mode == Some(api::Mode::Exclusive)
+        })
+        .count();
+    let hint = match lock_limit(backend) {
+        Some(limit) if needed > limit as usize => over_limit(needed, limit, outgoing.commits.len(), local),
+        _ if others => "Wait for the holder to release the path, or ask them; for any path without your lock run `pyn lock <path>`, then push again.".into(),
+        _ => "Run `pyn lock <path>` for each path named above, then push again.".into(),
     };
     Err(LockRejected(format!(
         " ! [rejected]        {branch} -> {branch} ({why})\nerror: failed to push some refs: an exclusive path in your commits needs your lock{lines}\nhint: {hint}\nnothing was pushed; the server is unchanged"
     ))
     .into())
+}
+
+/// How many locks one user may hold here; `None` when the server cannot say.
+fn lock_limit(backend: &dyn Backend) -> Option<u32> {
+    let api = backend.pyn_server("push").ok()?;
+    let route = api.repo_route("").ok()?;
+    let repo: api::RepoInfo = api.send(api.get(&route)).ok()?.json().ok()?;
+    Some(repo.max_locks_per_user)
+}
+
+fn over_limit(needed: usize, limit: u32, commits: usize, local: &str) -> String {
+    format!(
+        "These commits change {needed} existing exclusive files and your lock limit here is {limit}, so you cannot \
+         lock them all at once.\n\
+         hint: On '{local}', take the commits back with `pyn reset HEAD~{commits}` (your changes stay in the files), then \
+         lock, commit and push at most {limit} of those files at a time, or ask for a higher limit."
+    )
 }
 
 fn print_pushed(

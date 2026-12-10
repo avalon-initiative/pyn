@@ -55,16 +55,16 @@ author, time, message and `restored_from` empty, and it gets an audit event, `de
 revisions stay in history and `pyn log <path>` shows the deletion, and `pyn get <path> --rev N` still reads an older revision. The
 path leaves the branch's files, trees and snapshots, and its content cannot be read at the head.
 
-- An exclusive path needs the caller's live lock, which the deletion consumes like a checkin; without it the changeset is refused
+- Deleting an exclusive path needs the caller's live lock, which the deletion consumes like a checkin; without it the changeset is refused
   (`lock_required`, or `lock_held`) and nothing is written. A shared path follows the shared rules: the base must be the branch's
   revision (`stale_base` otherwise).
 - A path the branch does not have, or has already deleted, cannot be deleted: `404 path_not_found`, and nothing is written.
 - A deletion is judged and recorded on one branch; other branches keep the path until a merge brings the deletion (a merge that
   meets a deletion on one side and an edit on the other is a conflict, as before).
 - The path can be written again. A caller that sees no file may send no base; the server takes the deletion revision as the
-  base, so the new revision continues the path's numbering. A deleted exclusive path comes back the same way, by locking it
-  (`pyn lock <path>`, no base) and checking in new content, or by restoring an earlier revision, which needs the lock too.
-  A restore cannot use a deletion revision as its source.
+  base, so the new revision continues the path's numbering. A deleted exclusive path comes back the same way, by checking in
+  new content or by restoring an earlier revision. The branch no longer has the file, so neither needs a lock
+  ([new files](enforcement.md#new-files-need-no-lock)). A restore cannot use a deletion revision as its source.
 - `.pyn/pyn.toml` cannot be deleted in a changeset, like it cannot be written in one. Resolving a conflict of a server merge
   (`pyn merge`) by deleting the file is not supported yet; a conflict in `pyn pull` can be resolved that way
   ([conflicts in a pull](commits.md#conflicts-in-a-pull)).
@@ -78,8 +78,9 @@ can check it; see [integrity](integrity.md).
 Every write is one **commit**, a git commit named by its hash, and the repository as of any commit can be listed, cloned,
 compared and diffed; see [commits](commits.md).
 
-The server is the only enforcer. A commit of an exclusive path is rejected unless the caller holds a live lock *and*
-the base revision equals the current head, so bypassing the CLI (uploading directly) cannot skip the lock. The
+The server is the only enforcer. A change to an exclusive file is rejected unless the caller holds a live lock *and*
+the base revision equals the current head, so bypassing the CLI (uploading directly) cannot skip the lock. Adding a file
+the branch does not have needs no lock ([new files](enforcement.md#new-files-need-no-lock)). The
 read-only bit on disk is a convenience that stops editors from silently making unshippable edits.
 
 Locks expire so abandoned work cannot block a file forever. One user may hold only a limited number of locks in a repository (5

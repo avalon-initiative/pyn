@@ -1,15 +1,15 @@
 //! The one enforcement point every branch write passes (docs/concepts/enforcement.md): the ways a branch moves, the
 //! path rule every write applies, and what a store checks again inside the write's own transaction.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use pyn_object::fold_key;
+use pyn_object::{ObjectId, Presence, fold_key};
 
 use crate::error::{PynError, Result};
 use crate::review::{Review, ReviewRule};
 use crate::rules::{Mode, Rules};
-use crate::types::{RepoPath, RevisionId, UserId};
+use crate::types::{PushedCommit, RepoPath, RevisionId, UserId};
 
 /// Every way a branch moves. `ALL` lists each; the rule matrix (`contract::enforcement`) drives every one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -214,6 +214,38 @@ impl WriteGuard {
             _ => Ok(()),
         }
     }
+}
+
+/// The commits whose live files `changed_by_push` reads: the branch `head`, the first commit's parent and each merged one.
+pub fn push_bases(commits: &[PushedCommit], head: Option<ObjectId>) -> HashSet<ObjectId> {
+    let start = commits.first().and_then(|c| c.record.parents.first());
+    let merged = commits.iter().filter_map(|c| c.record.parents.get(1));
+    head.iter().chain(start).chain(merged).copied().collect()
+}
+
+/// The pushed paths that change a file instead of adding one, each needing the pusher's lock if exclusive. `live`
+/// holds the fold keys of the files at each of `push_bases`, at least those of the paths asked about.
+pub fn changed_by_push(
+    commits: &[PushedCommit],
+    head: Option<ObjectId>,
+    live: &HashMap<ObjectId, HashSet<String>>,
+) -> HashSet<RepoPath> {
+    let none = HashSet::new();
+    let at = |c: Option<&ObjectId>| c.and_then(|c| live.get(c)).unwrap_or(&none);
+    let start = commits.first().and_then(|c| c.record.parents.first());
+    let mut chain = Presence::new(at(head.as_ref()).union(at(start)).cloned());
+    let mut changed = HashSet::new();
+    for c in commits {
+        let writes: Vec<_> = c
+            .items
+            .iter()
+            .map(|i| (i.path.as_str(), i.deleted))
+            .collect();
+        let verdicts = chain.commit(&writes, at(c.record.parents.get(1)), !c.known);
+        let files = c.items.iter().zip(verdicts).filter(|(_, changes)| *changes);
+        changed.extend(files.map(|(i, _)| i.path.clone()));
+    }
+    changed
 }
 
 /// A path a write may bring to a branch: one every client can materialize, on every platform (pyn#1752).

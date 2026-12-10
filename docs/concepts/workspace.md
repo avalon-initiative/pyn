@@ -136,7 +136,8 @@ you are inside the workspace and take paths relative to your current directory.
   Files that are one where case or Unicode form is ignored are listed after it, even when clean
   ([paths that name one file](pyn-toml.md#paths-that-name-one-file)).
 - **Exclusive work offline.** `pyn add` and `pyn commit` accept an exclusive path without the lock and print a note per path
-  that publishing needs it (`pyn lock <path>`; another holder is named). `pyn status` marks such a file: `STATE` says
+  that publishing a change needs it (`pyn lock <path>`; another holder is named). A new file needs no lock
+  ([new files](enforcement.md#new-files-need-no-lock)). `pyn status` marks a file that needs one: `STATE` says
   `needs lock to push`, or `push blocked: locked by <owner>` when someone else holds it, and a line under the counts says how
   many files `pyn push` will refuse. A lock held by you shows nothing. See [Local commits](#local-commits).
 - **`pyn update`** downloads new and newer files. A file with local changes is never overwritten; it is reported as skipped.
@@ -167,8 +168,8 @@ changing one, only with the lock held, and publishing consumes the lock. `pyn up
 workspace has no changes to it, and reports it as skipped when it has. See [deleting a path](README.md#deleting-a-path).
 
 Exclusive files are different only where they are published. `pyn add` stages an exclusive path without
-its lock and prints a note naming `pyn lock <path>`; the lock is what publishing needs. Lock, edit, commit stays the
-exclusive flow, and publishing releases the lock. Without the local store a commit goes straight to the server, so there it
+its lock and prints a note naming `pyn lock <path>`; the lock is what publishing a change needs. Lock, edit, commit stays the
+exclusive flow, and publishing releases the lock. A new file is added without one. Without the local store a commit goes straight to the server, so there it
 (and `commit -a`) still refuses an exclusive path you do not hold, naming `pyn lock <path>`; with the store the commit is
 local and the lock is checked at `pyn push`. The server enforces the lock either way, and `pyn rm` and `pyn mv` still ask for
 it up front.
@@ -381,11 +382,14 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   address unless you chose a verified one), else `<name>@pyn.invalid` (a server too old to report one). `--author` still
   sets the author of one commit. `pyn push` keeps the author and committer the client wrote.
 - `pyn commit` commits an exclusive path without its lock and prints a note naming `pyn lock <path>` (decisions #1062,
-  #300 item 5). Taking a lock needs the server, a lease can lapse while you work, and an exclusive path is published only
-  by the account that holds a live lock, so the lock is checked when the commits are pushed. Shared paths need no lock.
-- Before it sends anything, `pyn push` checks every exclusive path in the unpublished commits: one held by someone else, one
-  with no live lock (never taken, or the lease lapsed) and a clean fast-forward are all refused, naming the paths, exit
-  `128`, nothing sent, with the hint to run `pyn lock <path>` (a path someone else holds has to be released first). A path
+  #300 item 5). Taking a lock needs the server, a lease can lapse while you work, and a change to an exclusive file is published
+  only by the account that holds a live lock, so the lock is checked when the commits are pushed. Shared paths and new files
+  need no lock.
+- Before it sends anything, `pyn push` checks every exclusive path in the unpublished commits: one held by someone else, and
+  an existing file with no live lock (never taken, or the lease lapsed), are refused even for a clean fast-forward, naming the
+  paths, exit `128`, nothing sent, with the hint to run `pyn lock <path>` (a path someone else holds has to be released
+  first). When the commits change more existing exclusive files than your [lock limit](pyn-toml.md#lock-limit), the hint says
+  to publish them in several pushes instead. A path
   the server does not list yet is judged by the policy file in your commits, and a push that changes `.pyn/pyn.toml` is left
   to the server. The server makes the same check and stays the guarantee. With the server unreachable the push cannot
   happen, and the commits stay local.
@@ -452,8 +456,8 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   and takes the lock to conclude it ([conflicts in a pull](commits.md#conflicts-in-a-pull)), so a newer revision is never
   overwritten unseen. A path that
   exists only in a local commit or is staged as new (the server has no revision of it) is locked with no base, and `pyn status`
-  shows the mode the policy at the local branch's tip gives it, so a new path under an exclusive rule is `exclusive` and
-  `pyn lock <path>` then `pyn push` works.
+  shows the mode the policy at the local branch's tip gives it, so a new path under an exclusive rule is `exclusive`. `pyn push`
+  publishes it with no lock; `pyn lock <path>` is still accepted, to keep others from adding it first.
 - `pyn commit` refuses a staged `.pyn/pyn.toml` that is not valid TOML or has the wrong shape (a mode that is not `shared` or
   `exclusive`, a glob that does not compile) and commits nothing; the server's fuller check (unknown keys, path forms,
   an entry in both lists) still runs at push.
