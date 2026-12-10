@@ -6098,25 +6098,25 @@ pub async fn organization_invitations_are_recorded_accepted_expired_and_removed_
 
     assert_eq!(
         store
-            .create_org_invitation(&invite("alice", OrgRole::Member, 60))
+            .create_org_invitation(&invite("alice", OrgRole::Member, 60), None)
             .await
             .unwrap(),
         InvitationCreate::AlreadyMember
     );
     let bob = invite("bob", OrgRole::Owner, 60);
     assert_eq!(
-        store.create_org_invitation(&bob).await.unwrap(),
+        store.create_org_invitation(&bob, None).await.unwrap(),
         InvitationCreate::Created
     );
     assert_eq!(
         store
-            .create_org_invitation(&invite("bob", OrgRole::Member, 90))
+            .create_org_invitation(&invite("bob", OrgRole::Member, 90), None)
             .await
             .unwrap(),
         InvitationCreate::AlreadyInvited
     );
     let carol = invite("carol", OrgRole::Member, 10);
-    store.create_org_invitation(&carol).await.unwrap();
+    store.create_org_invitation(&carol, None).await.unwrap();
     assert_eq!(
         store.org_invitations(&acme).await.unwrap(),
         [bob.clone(), carol.clone()]
@@ -6171,7 +6171,7 @@ pub async fn organization_invitations_are_recorded_accepted_expired_and_removed_
     );
     assert!(store.org_invitations(&acme).await.unwrap().is_empty());
 
-    store.create_org_invitation(&bob).await.unwrap();
+    store.create_org_invitation(&bob, None).await.unwrap();
     assert_eq!(
         store
             .accept_org_invitation(&acme, &user("bob"), at(30), None, None)
@@ -6185,7 +6185,7 @@ pub async fn organization_invitations_are_recorded_accepted_expired_and_removed_
     );
     assert!(store.org_invitations(&acme).await.unwrap().is_empty());
 
-    store.create_org_invitation(&carol).await.unwrap();
+    store.create_org_invitation(&carol, None).await.unwrap();
     assert_eq!(
         store
             .delete_org_invitation(&acme, &user("carol"))
@@ -6201,7 +6201,7 @@ pub async fn organization_invitations_are_recorded_accepted_expired_and_removed_
         None
     );
 
-    store.create_org_invitation(&carol).await.unwrap();
+    store.create_org_invitation(&carol, None).await.unwrap();
     store.delete_org(&acme).await.unwrap();
     assert!(
         store
@@ -7490,14 +7490,17 @@ pub async fn revoking_everything_ends_sessions_and_sign_ins_and_tokens_only_when
         .await
         .unwrap();
     store
-        .create_org_invitation(&OrgInvitation {
-            org: acme.clone(),
-            user: user("bob"),
-            role: OrgRole::Member,
-            invited_by: user("alice"),
-            created_at: at(0),
-            expires_at: at(100),
-        })
+        .create_org_invitation(
+            &OrgInvitation {
+                org: acme.clone(),
+                user: user("bob"),
+                role: OrgRole::Member,
+                invited_by: user("alice"),
+                created_at: at(0),
+                expires_at: at(100),
+            },
+            None,
+        )
         .await
         .unwrap();
     assert!(
@@ -7659,7 +7662,10 @@ pub async fn expiries_saturated_at_the_calendar_end_are_stored_and_still_live(st
         expires_at: end,
     };
     assert_eq!(
-        store.create_org_invitation(&invitation).await.unwrap(),
+        store
+            .create_org_invitation(&invitation, None)
+            .await
+            .unwrap(),
         InvitationCreate::Created
     );
     assert!(
@@ -9894,7 +9900,7 @@ pub async fn organization_members_stop_at_the_cap(store: Access) {
         .await
         .unwrap_err();
     assert!(
-        matches!(err, PynError::MemberLimitReached { ref org, limit: 2 } if org == "acme"),
+        matches!(err, PynError::MemberLimitReached { ref org, limit: 2, .. } if org == "acme"),
         "{err}"
     );
     assert_eq!(store.org_role(&acme, &carol).await.unwrap(), None);
@@ -9929,6 +9935,87 @@ pub async fn racing_member_adds_cannot_exceed_the_cap(store: Access) {
     }
     assert_eq!(won, 3);
     assert_eq!(store.org_members(&user("acme")).await.unwrap().len(), 4);
+}
+
+pub async fn organization_invitations_stop_at_the_member_cap(store: Access) {
+    org_with_members(&store, "acme", "alice", &[]).await;
+    let (acme, bob, carol) = (user("acme"), user("bob"), user("carol"));
+    for name in ["bob", "carol"] {
+        store.create_user(&user(name), at(0)).await.unwrap();
+    }
+    let invite = |who: &UserId, from, until| OrgInvitation {
+        org: acme.clone(),
+        user: who.clone(),
+        role: OrgRole::Member,
+        invited_by: user("alice"),
+        created_at: at(from),
+        expires_at: at(until),
+    };
+    let first = invite(&bob, 1, 10);
+    assert_eq!(
+        store.create_org_invitation(&first, Some(2)).await.unwrap(),
+        InvitationCreate::Created
+    );
+    assert_eq!(
+        store.create_org_invitation(&first, Some(2)).await.unwrap(),
+        InvitationCreate::AlreadyInvited,
+        "an invitation already pending is not counted against itself"
+    );
+    let err = store
+        .create_org_invitation(&invite(&carol, 2, 20), Some(2))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            PynError::MemberLimitReached {
+                limit: 2,
+                pending: 1,
+                ..
+            }
+        ),
+        "{err}"
+    );
+    assert_eq!(store.org_invitations(&acme).await.unwrap().len(), 1);
+    assert_eq!(
+        store
+            .create_org_invitation(&invite(&carol, 10, 20), Some(2))
+            .await
+            .unwrap(),
+        InvitationCreate::Created,
+        "an expired invitation holds no seat"
+    );
+}
+
+pub async fn racing_invitations_cannot_exceed_the_cap(store: Access) {
+    org_with_members(&store, "acme", "alice", &[]).await;
+    let mut tasks = Vec::new();
+    for i in 0..10 {
+        let store = store.clone();
+        tasks.push(tokio::spawn(async move {
+            let who = user(&format!("u{i}"));
+            store.create_user(&who, at(0)).await.unwrap();
+            let invitation = OrgInvitation {
+                org: user("acme"),
+                user: who,
+                role: OrgRole::Member,
+                invited_by: user("alice"),
+                created_at: at(1),
+                expires_at: at(100),
+            };
+            store.create_org_invitation(&invitation, Some(4)).await
+        }));
+    }
+    let mut won = 0;
+    for task in tasks {
+        match task.await.unwrap() {
+            Ok(InvitationCreate::Created) => won += 1,
+            Ok(other) => unreachable!("{other:?}"),
+            Err(e) => assert!(matches!(e, PynError::MemberLimitReached { .. }), "{e}"),
+        }
+    }
+    assert_eq!(won, 3);
+    assert_eq!(store.org_invitations(&user("acme")).await.unwrap().len(), 3);
 }
 
 pub async fn organization_ownership_stops_at_the_owned_cap(store: Access) {
@@ -9990,7 +10077,7 @@ pub async fn organization_ownership_stops_at_the_owned_cap(store: Access) {
         created_at: at(3),
         expires_at: at(100),
     };
-    store.create_org_invitation(&invite).await.unwrap();
+    store.create_org_invitation(&invite, None).await.unwrap();
     let err = store
         .accept_org_invitation(&one, &bob, at(4), None, Some(1))
         .await
@@ -10060,14 +10147,17 @@ pub async fn the_member_cap_is_reported_before_the_owned_organization_cap(store:
         .unwrap_err();
     assert!(matches!(err, PynError::MemberLimitReached { .. }), "{err}");
     store
-        .create_org_invitation(&OrgInvitation {
-            org: acme.clone(),
-            user: bob.clone(),
-            role: OrgRole::Owner,
-            invited_by: user("alice"),
-            created_at: at(1),
-            expires_at: at(100),
-        })
+        .create_org_invitation(
+            &OrgInvitation {
+                org: acme.clone(),
+                user: bob.clone(),
+                role: OrgRole::Owner,
+                invited_by: user("alice"),
+                created_at: at(1),
+                expires_at: at(100),
+            },
+            None,
+        )
         .await
         .unwrap();
     let err = store
@@ -11913,6 +12003,8 @@ macro_rules! access_contract_tests {
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_settings_are_owner_only_audited_and_dropped_with_the_organization);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_members_stop_at_the_cap);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; racing_member_adds_cannot_exceed_the_cap);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_invitations_stop_at_the_member_cap);
+        $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; racing_invitations_cannot_exceed_the_cap);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; organization_ownership_stops_at_the_owned_cap);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; racing_ownership_grants_cannot_exceed_the_owned_cap);
         $crate::access_contract_tests!(@one $factory; [$(#[$attr])*]; the_member_cap_is_reported_before_the_owned_organization_cap);

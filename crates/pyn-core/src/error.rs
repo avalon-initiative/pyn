@@ -74,8 +74,16 @@ pub enum PynError {
         if *limit == 1 { "repository" } else { "repositories" }
     )]
     RepoLimitReached { owner: String, limit: u64 },
-    #[error("member limit reached: {org} may have at most {limit} members on this server")]
-    MemberLimitReached { org: String, limit: u64 },
+    #[error(
+        "member limit reached: {org} may have at most {limit} members on this server{}",
+        if *pending > 0 { " (pending invitations count)" } else { "" }
+    )]
+    MemberLimitReached {
+        org: String,
+        limit: u64,
+        /// Pending invitations counted against the limit; 0 when only members were.
+        pending: u64,
+    },
     #[error(
         "owned organization limit reached: {user} may own at most {limit} {} on this server",
         if *limit == 1 { "organization" } else { "organizations" }

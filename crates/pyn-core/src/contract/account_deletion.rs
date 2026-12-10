@@ -331,14 +331,17 @@ pub async fn purging_an_account_removes_its_access_and_reserves_its_name(store: 
         .unwrap();
     assert!(store.create_org(&other, &bob, at(2)).await.unwrap());
     store
-        .create_org_invitation(&OrgInvitation {
-            org: other.clone(),
-            user: alice.clone(),
-            role: OrgRole::Member,
-            invited_by: bob.clone(),
-            created_at: at(3),
-            expires_at: at(900),
-        })
+        .create_org_invitation(
+            &OrgInvitation {
+                org: other.clone(),
+                user: alice.clone(),
+                role: OrgRole::Member,
+                invited_by: bob.clone(),
+                created_at: at(3),
+                expires_at: at(900),
+            },
+            None,
+        )
         .await
         .unwrap();
 
@@ -494,14 +497,17 @@ pub async fn disabling_or_purging_an_account_revokes_the_invitations_it_created(
                 .unwrap()
         );
         store
-            .create_org_invitation(&OrgInvitation {
-                org: acme.clone(),
-                user: user(&format!("guest-{name}")),
-                role: OrgRole::Member,
-                invited_by: user(name),
-                created_at: at(1),
-                expires_at: at(600),
-            })
+            .create_org_invitation(
+                &OrgInvitation {
+                    org: acme.clone(),
+                    user: user(&format!("guest-{name}")),
+                    role: OrgRole::Member,
+                    invited_by: user(name),
+                    created_at: at(1),
+                    expires_at: at(600),
+                },
+                None,
+            )
             .await
             .unwrap();
     }
