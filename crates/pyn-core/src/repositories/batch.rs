@@ -127,6 +127,9 @@ impl Repositories {
         ids: &[RepoId],
         who: Option<&Identity>,
     ) -> Result<HashMap<RepoId, RepoRecord>> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
         let records = self.meta.repos_by_id(ids).await?;
         let held = self.principals_for(&records, who).await?;
         Ok(records
@@ -141,7 +144,7 @@ impl Repositories {
     pub async fn facts(
         &self,
         records: &[RepoRecord],
-        viewer: Option<&UserId>,
+        who: Option<&Identity>,
     ) -> Result<Vec<RepoFacts>> {
         let ids: Vec<RepoId> = records.iter().map(|r| r.id.clone()).collect();
         let mut owners: Vec<UserId> = records.iter().map(|r| r.owner.clone()).collect();
@@ -152,9 +155,13 @@ impl Repositories {
             .cloned()
             .zip(self.access.account_ids(&owners).await?)
             .collect();
+        let viewer = who.map(|w| &w.user);
         let social = self.access.social_facts(&ids, viewer).await?;
         let forks = self.meta.fork_counts(&ids).await?;
-        let sources = self.fork_sources(records, viewer).await?;
+        let mut sources: Vec<RepoId> = records.iter().filter_map(|r| r.fork_of.clone()).collect();
+        sources.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        sources.dedup();
+        let sources = self.known_to(&sources, who).await?;
         let mut org_read_only = HashMap::new();
         let mut out = Vec::with_capacity(records.len());
         for (record, social) in records.iter().zip(social) {
@@ -199,36 +206,6 @@ impl Repositories {
             });
         }
         Ok(out)
-    }
-
-    /// The fork sources of `records` the viewer may know about: the public ones and those the viewer has a role in.
-    async fn fork_sources(
-        &self,
-        records: &[RepoRecord],
-        viewer: Option<&UserId>,
-    ) -> Result<HashMap<RepoId, RepoRecord>> {
-        let mut ids: Vec<RepoId> = records.iter().filter_map(|r| r.fork_of.clone()).collect();
-        if ids.is_empty() {
-            return Ok(HashMap::new());
-        }
-        ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-        ids.dedup();
-        let (mut shown, hidden): (Vec<_>, Vec<_>) = self
-            .meta
-            .repos_by_id(&ids)
-            .await?
-            .into_iter()
-            .partition(|r| r.visibility == Visibility::Public);
-        if let Some(user) = viewer {
-            let roles = self.access.roles_in(&targets(&hidden), user).await?;
-            shown.extend(
-                hidden
-                    .into_iter()
-                    .zip(roles)
-                    .filter_map(|(r, role)| role.map(|_| r)),
-            );
-        }
-        Ok(shown.into_iter().map(|r| (r.id.clone(), r)).collect())
     }
 }
 

@@ -640,3 +640,61 @@ async fn a_fork_copies_the_default_branch_only_unless_asked_for_every_branch() {
         "storage counts what was copied"
     );
 }
+
+#[tokio::test]
+async fn a_token_that_does_not_cover_a_private_source_never_sees_it_named() {
+    let app = server().await;
+    let (alice, bob) = (token_for(&app, "alice").await, token_for(&app, "bob").await);
+    make_repo(&app, &alice, "game", "public").await;
+    let r = fork(&app, &bob, "alice/game", json!({})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text());
+    let r = call(
+        &app,
+        &alice,
+        "PUT",
+        "/v1/repos/alice/game/members/bob",
+        Some(json!({"role": "reader"})),
+    )
+    .await;
+    assert!(r.status.is_success(), "{}", r.text());
+    let r = patch(&app, &alice, "alice/game", json!({"visibility": "private"})).await;
+    assert!(r.status.is_success(), "{}", r.text());
+    let r = call(&app, &bob, "PUT", "/v1/repos/bob/game/star", None).await;
+    assert!(r.status.is_success(), "{}", r.text());
+
+    let read = json!({"resource": "contents", "level": "read"});
+    let body = json!({
+        "name": "fork only",
+        "repository_access": {"mode": "selected", "repos": ["bob/game"]},
+        "permissions": [read],
+    });
+    let r = call(&app, &bob, "POST", "/v1/tokens", Some(body)).await;
+    assert!(r.status.is_success(), "{}", r.text());
+    let narrow = r.json::<api::CreatedToken>().token;
+
+    let source = Some(api::RepoRef {
+        owner: "alice".into(),
+        name: "game".into(),
+    });
+    assert_eq!(info(&app, &bob, "bob/game").await.fork_of, source);
+    assert_eq!(info(&app, &narrow, "bob/game").await.fork_of, None);
+    let r = call(&app, &narrow, "GET", "/v1/repos/alice/game", None).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.text());
+
+    for uri in [
+        "/v1/repos",
+        "/v1/repos?owner=bob&include=public",
+        "/v1/explore/repos",
+        "/v1/users/bob",
+        "/v1/users/bob/starred",
+    ] {
+        let r = call(&app, &narrow, "GET", uri, None).await;
+        assert_eq!(r.status, StatusCode::OK, "{uri}: {}", r.text());
+        assert!(r.text().contains("\"game\""), "{uri}: {}", r.text());
+        assert!(
+            !r.text().contains("\"owner\":\"alice\""),
+            "{uri}: {}",
+            r.text()
+        );
+    }
+}

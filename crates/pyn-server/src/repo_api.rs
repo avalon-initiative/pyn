@@ -10,9 +10,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use chrono::Duration;
 use pyn_core::{
-    AccountStatus, GrantLevel, GrantNeed, InviteId, InviteRecord, MAX_INVITE_HOURS, OwnerProfile,
-    Permission, PynError, ReadOnlySource, RepoAbout, RepoFacts, RepoRecord, RepoSettings,
-    RepoUpdate, Role, TokenResource, UserId, WatchLevel,
+    AccountStatus, GrantLevel, GrantNeed, Identity, InviteId, InviteRecord, MAX_INVITE_HOURS,
+    OwnerProfile, Permission, PynError, ReadOnlySource, RepoAbout, RepoFacts, RepoRecord,
+    RepoSettings, RepoUpdate, Role, TokenResource, UserId, WatchLevel,
 };
 use pyn_proto as api;
 use serde::Deserialize;
@@ -51,9 +51,9 @@ pub(crate) async fn repo_info(
     s: &AppState,
     r: RepoRecord,
     role: Option<Role>,
-    viewer: Option<&UserId>,
+    who: Option<&Identity>,
 ) -> ApiResult<api::RepoInfo> {
-    repo_infos(s, vec![(r, role)], viewer)
+    repo_infos(s, vec![(r, role)], who)
         .await?
         .pop()
         .ok_or_else(|| PynError::Storage("a repository has no listing entry".into()).into())
@@ -63,12 +63,12 @@ pub(crate) async fn repo_info(
 pub(crate) async fn repo_infos(
     s: &AppState,
     found: Vec<(RepoRecord, Option<Role>)>,
-    viewer: Option<&UserId>,
+    who: Option<&Identity>,
 ) -> ApiResult<Vec<api::RepoInfo>> {
     let (records, roles): (Vec<_>, Vec<_>) = found.into_iter().unzip();
     let owners: Vec<UserId> = records.iter().map(|r| r.owner.clone()).collect();
     let identities = owner_identities(s, &owners).await?;
-    let facts = s.repos.facts(&records, viewer).await?;
+    let facts = s.repos.facts(&records, who).await?;
     Ok(records
         .into_iter()
         .zip(roles)
@@ -264,7 +264,7 @@ pub(crate) async fn list_repos(
             return Err(PynError::InvalidRequest("`include` needs `owner`".into()).into());
         }
     };
-    let repos = repo_infos(&s, found, Some(&who.user)).await?;
+    let repos = repo_infos(&s, found, Some(&who)).await?;
     Ok(Json(api::RepoPage { repos, next_after }))
 }
 
@@ -293,8 +293,7 @@ pub(crate) async fn explore_repos(
         .repos
         .list_public(who.as_ref(), q.after.as_deref(), limit)
         .await?;
-    let viewer = who.as_ref().map(|w| &w.user);
-    let repos = repo_infos(&s, found, viewer).await?;
+    let repos = repo_infos(&s, found, who.as_ref()).await?;
     Ok(Json(api::RepoPage { repos, next_after }))
 }
 
@@ -402,7 +401,7 @@ pub(crate) async fn create_repo(
         .await?;
     Ok((
         StatusCode::CREATED,
-        Json(repo_info(&s, record, Some(Role::Admin), Some(&who.user)).await?),
+        Json(repo_info(&s, record, Some(Role::Admin), Some(&who)).await?),
     ))
 }
 
@@ -422,8 +421,7 @@ pub(crate) async fn get_repo(
     }: RepoReader,
 ) -> ApiResult<Json<api::RepoInfo>> {
     let role = s.access.role_for(&open.record.id, who.as_ref()).await?;
-    let viewer = who.as_ref().map(|w| &w.user);
-    Ok(Json(repo_info(&s, open.record, role, viewer).await?))
+    Ok(Json(repo_info(&s, open.record, role, who.as_ref()).await?))
 }
 
 #[utoipa::path(patch, tag = "Repositories", summary = "Update a repository's name, visibility or settings", path = "/v1/repos/{owner}/{name}", params(RepoAddress), request_body = api::UpdateRepoRequest, responses(
@@ -466,7 +464,7 @@ pub(crate) async fn update_repo(
     };
     let record = s.repos.update(&who, &open.record, update).await?;
     let role = s.access.role_in(&record.id, &who.user).await?;
-    Ok(Json(repo_info(&s, record, role, Some(&who.user)).await?))
+    Ok(Json(repo_info(&s, record, role, Some(&who)).await?))
 }
 
 #[utoipa::path(put, tag = "Repositories", summary = "Upload a repository's icon", path = "/v1/repos/{owner}/{name}/icon", params(RepoAddress),
@@ -491,7 +489,7 @@ pub(crate) async fn put_icon(
 ) -> ApiResult<Json<api::RepoInfo>> {
     let bytes = crate::profile_api::avatar_bytes(&headers, body).await?;
     let record = s.repos.set_icon(&who, &open.record, Some(bytes)).await?;
-    edited_info(&s, record, &who.user).await
+    edited_info(&s, record, &who).await
 }
 
 #[utoipa::path(delete, tag = "Repositories", summary = "Remove a repository's icon", path = "/v1/repos/{owner}/{name}/icon", params(RepoAddress),
@@ -509,7 +507,7 @@ pub(crate) async fn delete_icon(
     }: RepoCaller,
 ) -> ApiResult<Json<api::RepoInfo>> {
     let record = s.repos.set_icon(&who, &open.record, None).await?;
-    edited_info(&s, record, &who.user).await
+    edited_info(&s, record, &who).await
 }
 
 #[utoipa::path(get, tag = "Repositories", summary = "Get a repository's icon", path = "/v1/repos/{owner}/{name}/icon",
@@ -531,10 +529,10 @@ pub(crate) async fn get_icon(
 async fn edited_info(
     s: &AppState,
     record: RepoRecord,
-    user: &UserId,
+    who: &Identity,
 ) -> ApiResult<Json<api::RepoInfo>> {
-    let role = s.access.role_in(&record.id, user).await?;
-    Ok(Json(repo_info(s, record, role, Some(user)).await?))
+    let role = s.access.role_in(&record.id, &who.user).await?;
+    Ok(Json(repo_info(s, record, role, Some(who)).await?))
 }
 
 #[utoipa::path(delete, tag = "Repositories", summary = "Delete a repository", path = "/v1/repos/{owner}/{name}", params(RepoAddress), responses(
@@ -584,7 +582,7 @@ pub(crate) async fn fork_repo(
     let role = s.access.role_in(&record.id, &who.user).await?;
     Ok((
         StatusCode::CREATED,
-        Json(repo_info(&s, record, role, Some(&who.user)).await?),
+        Json(repo_info(&s, record, role, Some(&who)).await?),
     ))
 }
 
@@ -606,7 +604,6 @@ pub(crate) async fn list_forks(
     }: RepoReader,
     Query(q): Query<PageQuery>,
 ) -> ApiResult<Json<api::RepoPage>> {
-    let viewer = who.as_ref().map(|w| &w.user);
     let (found, next_after) = s
         .repos
         .forks_visible(
@@ -616,7 +613,7 @@ pub(crate) async fn list_forks(
             crate::page_size(q.limit),
         )
         .await?;
-    let repos = repo_infos(&s, found, viewer).await?;
+    let repos = repo_infos(&s, found, who.as_ref()).await?;
     Ok(Json(api::RepoPage { repos, next_after }))
 }
 
@@ -745,7 +742,7 @@ pub(crate) async fn list_watching(
         .into_iter()
         .map(|(record, role, level, updated_at)| ((record, role), (level, updated_at)))
         .unzip();
-    let infos = repo_infos(&s, found, Some(&who.user)).await?;
+    let infos = repo_infos(&s, found, Some(&who)).await?;
     let repos = infos
         .into_iter()
         .zip(watches)
