@@ -138,8 +138,8 @@ There is at most one pending invitation per organization and user. An invitation
 (`PYN_ORG_INVITATION_DAYS`); an expired one is gone from the lists, cannot be accepted, and a new one can be made.
 Errors: `404 user_not_found`, `400 invalid_request` for an organization name or a bad role, `409 already_org_member`,
 `409 already_invited`, `404 org_invitation_not_found` (accept, decline or cancel with nothing pending, also after
-expiry). The member limit is checked when the invitation is accepted (`409 member_limit_reached`, the invitation
-stays; an owner invitation past the user's [owned-organization limit](limits.md#owned-organizations) is `409 owned_org_limit_reached`, likewise), and a frozen organization refuses to accept or cancel. Accepting or declining needs, for a token,
+expiry). The [member limit](limits.md#organization-members) is checked when inviting (members plus pending
+invitations, `409 member_limit_reached`) and again on accept (the invitation stays; an owner invitation past the user's [owned-organization limit](limits.md#owned-organizations) is `409 owned_org_limit_reached`, likewise), and a frozen organization refuses to accept or cancel. Accepting or declining needs, for a token,
 `administration` write on all of its account's repositories; listing needs a full-scope credential.
 
 The operator can allow **direct add**. When the operator sets `PYN_ORG_MEMBER_ADD=direct`, a server administrator who owns the organization is
@@ -588,7 +588,7 @@ Names and paths are ordered bytewise (`Zed` before `alpha`). The command line fo
 | `DELETE /v1/orgs/{org}` | delete, when it owns no repositories |
 | `GET /v1/me/orgs` | the organizations you belong to, each `{id, name, created_at, role}` (same answer as `GET /v1/orgs`) |
 | `GET /v1/orgs/{org}/members` | members `{members: [{user, role}], next_after}` (any member), [paged](#paged-lists) |
-| `POST /v1/orgs/{org}/members` | invite an existing account `{user, role?}` (owners): `202` with the [invitation](#invitations); `201` with the member instead when the server's `PYN_ORG_MEMBER_ADD=direct` and you are a server administrator. `404 user_not_found`, `400` for an organization name, `409 already_org_member` or `already_invited`; anyone else gets `403 not_org_owner` whether or not the account exists. User names and organization names are already public (registration, `GET /v1/orgs/{org}`), so an owner learns nothing new |
+| `POST /v1/orgs/{org}/members` | invite an existing account `{user, role?}` (owners): `202` with the [invitation](#invitations); `201` with the member instead when the server's `PYN_ORG_MEMBER_ADD=direct` and you are a server administrator. `404 user_not_found`, `400` for an organization name, `409 already_org_member`, `already_invited` or `member_limit_reached`; anyone else gets `403 not_org_owner` whether or not the account exists. User names and organization names are already public (registration, `GET /v1/orgs/{org}`), so an owner learns nothing new |
 | `GET /v1/orgs/{org}/invitations` | pending invitations `[{org, user, role, invited_by, created_at, expires_at}]` (owners) |
 | `DELETE /v1/orgs/{org}/invitations/{user}` | cancel a pending invitation (owners; `404 org_invitation_not_found`) |
 | `GET /v1/me/invitations` | your pending organization invitations, ordered by organization |

@@ -870,6 +870,7 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     let policy_commits = convert_plan::policy_commits(&git, &rw.parents, default_tip)?;
     let plan = convert_plan::plan(&rw.parents, &ordered, &policy_commits);
     convert_plan::check_policy_changes(&git, &rw.parents, &plan, &heads, local_default, &default)?;
+    convert_plan::check_locked_changes(&git, &order, &rw.parents, &heads, local_default, &default)?;
     let default_tree = read_commit(&git, default_tip)?.1.tree;
     let on_default = git
         .repo

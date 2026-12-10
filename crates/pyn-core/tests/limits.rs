@@ -372,7 +372,7 @@ async fn an_organization_member_limit_applies_to_organizations_only() {
         .await
         .unwrap();
     w.access
-        .set_owner_limits(&root, &user("acme"), change(None, Some(Some(2)), None))
+        .set_owner_limits(&root, &user("acme"), change(None, Some(Some(3)), None))
         .await
         .unwrap();
     w.access
@@ -395,6 +395,10 @@ async fn an_organization_member_limit_applies_to_organizations_only() {
             &user("carol"),
             OrgRole::Member,
         )
+        .await
+        .unwrap();
+    w.access
+        .set_owner_limits(&root, &user("acme"), change(None, Some(Some(2)), None))
         .await
         .unwrap();
     let err = w
@@ -420,6 +424,39 @@ async fn an_organization_member_limit_applies_to_organizations_only() {
         .await
         .unwrap();
     assert_eq!(user_view.effective.members, None);
+}
+
+#[tokio::test]
+async fn an_invitation_that_could_not_be_accepted_is_refused() {
+    let w = world();
+    let root = admin(&w).await;
+    for name in ["bob", "carol"] {
+        signup(&w, name).await;
+    }
+    let (alice, acme) = (session("alice"), user("acme"));
+    w.access.create_org(&alice, "acme").await.unwrap();
+    w.access
+        .set_owner_limits(&root, &acme, change(None, Some(Some(2)), None))
+        .await
+        .unwrap();
+    let invite = |name: &'static str| {
+        let (access, alice, acme) = (w.access.clone(), alice.clone(), acme.clone());
+        async move {
+            access
+                .add_org_member(&alice, &acme, &user(name), OrgRole::Member)
+                .await
+        }
+    };
+    invite("bob").await.unwrap();
+    let err = invite("carol").await.unwrap_err();
+    assert_eq!(err.code(), "member_limit_reached", "{err}");
+    assert!(
+        w.access
+            .my_org_invitations(&session("carol"))
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]

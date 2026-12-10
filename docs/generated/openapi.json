@@ -7497,7 +7497,7 @@
             }
           },
           "409": {
-            "description": "already_org_member, or already_invited",
+            "description": "already_org_member, already_invited, or member_limit_reached: members and pending invitations fill the organization",
             "content": {
               "application/json": {
                 "schema": {
