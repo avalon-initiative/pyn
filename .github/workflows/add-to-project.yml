@@ -14,3 +14,10 @@ jobs:
     uses: avalon-initiative/.github/.github/workflows/add-to-project.yml@caaad5b81328328425b06a079019f163d683d264 # main
     secrets:
       PROJECT_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+
+  contributor-board:
+    uses: avalon-initiative/.github/.github/workflows/add-to-project.yml@caaad5b81328328425b06a079019f163d683d264 # main
+    with:
+      project-url: https://github.com/orgs/avalon-initiative/projects/4
+    secrets:
+      PROJECT_TOKEN: ${{ secrets.PROJECT_TOKEN }}
