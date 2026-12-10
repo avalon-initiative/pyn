@@ -359,16 +359,24 @@ fn server_branches(api: &Api) -> Result<Option<Vec<api::Branch>>> {
     }
 }
 
-/// Sends commits to the server in batches the push limits allow, remembering what it now holds.
-struct Pusher<'a> {
+type Objects = Vec<(ObjectId, Vec<u8>)>;
+
+/// Cuts chains into pushes the server's limits allow, remembering the trees sent so far.
+struct Batches<'a> {
     git: &'a GitHome,
     rw: &'a Rewrite,
-    api: &'a Api,
     sent_trees: HashSet<ObjectId>,
-    stranded: Vec<api::StrandedVersion>,
 }
 
-impl Pusher<'_> {
+impl<'a> Batches<'a> {
+    fn new(git: &'a GitHome, rw: &'a Rewrite) -> Self {
+        Self {
+            git,
+            rw,
+            sent_trees: HashSet::new(),
+        }
+    }
+
     fn parents(&self, id: &ObjectId) -> &[ObjectId] {
         self.rw.parents.get(id).map_or(&[], Vec::as_slice)
     }
@@ -392,38 +400,76 @@ impl Pusher<'_> {
         Ok(())
     }
 
+    /// The commits and trees of the next push of `chain`, which it then counts as sent.
+    fn next(&mut self, chain: &[ObjectId]) -> Result<(Objects, Objects)> {
+        let (mut commits, mut trees, mut seen) = (Vec::new(), Vec::new(), HashSet::new());
+        let (mut changes, mut bytes) = (0, 0);
+        let rooted_push = chain.first().is_some_and(|c| self.parents(c).is_empty());
+        for id in chain.iter().take(BATCH_COMMITS) {
+            // the server accounts a merge against the commit before the push, so a push holding the root has none
+            if rooted_push && !commits.is_empty() && self.parents(id).len() > 1 {
+                break;
+            }
+            let before = trees.len();
+            let tree = read_commit(self.git, id)?.1.tree;
+            self.new_trees(&tree, &mut seen, &mut trees)?;
+            let body = self.rw.commit_body(self.git, id)?;
+            let size: usize = body.len()
+                + trees
+                    .iter()
+                    .skip(before)
+                    .map(|(_, b)| b.len())
+                    .sum::<usize>();
+            let step = self.rw.changes.get(id).copied().unwrap_or(0);
+            if !commits.is_empty() && (changes + step > BATCH_CHANGES || bytes + size > BATCH_BYTES)
+            {
+                trees.truncate(before);
+                break;
+            }
+            commits.push((converted(&self.rw.commits, id)?, body));
+            changes += step;
+            bytes += size;
+        }
+        self.sent_trees.extend(trees.iter().map(|(id, _)| *id));
+        Ok((commits, trees))
+    }
+}
+
+/// The source commits of each push of `plan` to `default`, in order.
+fn default_pushes(
+    git: &GitHome,
+    rw: &Rewrite,
+    plan: &convert_plan::Plan,
+    default: &str,
+) -> Result<Vec<Vec<ObjectId>>> {
+    let mut batches = Batches::new(git, rw);
+    let mut out = Vec::new();
+    for step in &plan.steps {
+        let mut rest = step.chain.as_slice();
+        while !rest.is_empty() {
+            let len = batches.next(rest)?.0.len();
+            let (sent, left) = rest.split_at(len);
+            if step.branch == default {
+                out.push(sent.to_vec());
+            }
+            rest = left;
+        }
+    }
+    Ok(out)
+}
+
+/// Sends commits to the server in batches, collecting the versions its policy commits strand.
+struct Pusher<'a> {
+    api: &'a Api,
+    batches: Batches<'a>,
+    stranded: Vec<api::StrandedVersion>,
+}
+
+impl Pusher<'_> {
     fn push_chain(&mut self, branch: &str, chain: &[ObjectId]) -> Result<()> {
         let mut rest = chain;
-        while let Some(first) = rest.first() {
-            let (mut commits, mut trees, mut seen) = (Vec::new(), Vec::new(), HashSet::new());
-            let (mut changes, mut bytes) = (0, 0);
-            for id in rest.iter().take(BATCH_COMMITS) {
-                // the server accounts a merge against the commit before the push, so a push holding the root has none
-                let rooted = !commits.is_empty() && self.parents(first).is_empty();
-                if rooted && self.parents(id).len() > 1 {
-                    break;
-                }
-                let before = trees.len();
-                let tree = read_commit(self.git, id)?.1.tree;
-                self.new_trees(&tree, &mut seen, &mut trees)?;
-                let body = self.rw.commit_body(self.git, id)?;
-                let size: usize = body.len()
-                    + trees
-                        .iter()
-                        .skip(before)
-                        .map(|(_, b)| b.len())
-                        .sum::<usize>();
-                let step = self.rw.changes.get(id).copied().unwrap_or(0);
-                if !commits.is_empty()
-                    && (changes + step > BATCH_CHANGES || bytes + size > BATCH_BYTES)
-                {
-                    trees.truncate(before);
-                    break;
-                }
-                commits.push((converted(&self.rw.commits, id)?, body));
-                changes += step;
-                bytes += size;
-            }
+        while !rest.is_empty() {
+            let (commits, trees) = self.batches.next(rest)?;
             let encode = |(id, body): &(ObjectId, Vec<u8>)| api::PushObject {
                 id: id.to_hex(),
                 data: STANDARD.encode(body),
@@ -451,7 +497,6 @@ impl Pusher<'_> {
                 );
             }
             self.stranded.extend(reply.stranded);
-            self.sent_trees.extend(trees.iter().map(|(id, _)| *id));
             rest = rest.get(commits.len()..).unwrap_or_default();
         }
         Ok(())
@@ -871,6 +916,10 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
     let plan = convert_plan::plan(&rw.parents, &ordered, &policy_commits);
     convert_plan::check_policy_changes(&git, &rw.parents, &plan, &heads, local_default, &default)?;
     convert_plan::check_locked_changes(&git, &order, &rw.parents, &heads, local_default, &default)?;
+    if !policy_commits.is_empty() {
+        let pushes = default_pushes(&git, &rw, &plan, &default)?;
+        convert_plan::check_conversion_commits(&git, &rw.parents, &pushes, &policy_commits)?;
+    }
     let default_tree = read_commit(&git, default_tip)?.1.tree;
     let on_default = git
         .repo
@@ -990,10 +1039,8 @@ pub fn to_pyn(args: &ConvertArgs, cwd: &Path, remote: Remote) -> Result<()> {
         let uploaded = upload_blobs(&backend, &git, &rw, &ws.dir.join("local_only/cache"))?;
 
         let mut pusher = Pusher {
-            git: &git,
-            rw: &rw,
             api,
-            sent_trees: HashSet::new(),
+            batches: Batches::new(&git, &rw),
             stranded: Vec::new(),
         };
         for step in &plan.steps {
