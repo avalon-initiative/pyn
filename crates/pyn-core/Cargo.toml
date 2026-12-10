@@ -21,6 +21,7 @@ getrandom = "0.4.3"
 globset = "0.4.20"
 hex = "0.4.3"
 hmac = "0.13.0"
+pulldown-cmark = { version = "0.13.6", default-features = false }
 pyn-chunk = { version = "0.4.4", path = "../pyn-chunk" }
 pyn-diff = { version = "0.4.4", path = "../pyn-diff" }
 pyn-gitattr = { version = "0.4.4", path = "../pyn-gitattr" }

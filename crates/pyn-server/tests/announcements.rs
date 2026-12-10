@@ -254,7 +254,7 @@ async fn a_body_is_read_whole_on_its_own_and_as_an_excerpt_in_the_list() {
     assert_eq!(made.body.as_deref(), Some(post.trim()));
     let excerpt = made.excerpt.clone().unwrap();
     assert!(
-        excerpt.starts_with("# Release 0.4 Lots of news."),
+        excerpt.starts_with("Release 0.4 Lots of news."),
         "{excerpt}"
     );
     assert!(
