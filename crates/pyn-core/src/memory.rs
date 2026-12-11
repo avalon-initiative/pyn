@@ -483,11 +483,11 @@ impl State {
         Some(commit)
     }
 
-    /// Stores the commit with its trees and pointers, and moves `branch` to it.
+    /// Stores the commit with its trees and pointers, and moves `branch` to it if one is given.
     fn append_commit(
         &mut self,
         repo: &RepoId,
-        branch: &str,
+        branch: Option<&str>,
         draft: CommitDraft,
         revs: &[Revision],
     ) {
@@ -503,7 +503,9 @@ impl State {
             .entry(repo.clone())
             .or_default()
             .push(draft.record);
-        self.set_head(repo, branch, id);
+        if let Some(branch) = branch {
+            self.set_head(repo, branch, id);
+        }
     }
 
     /// `PolicyChanged` or `LockHeld` when the guard no longer holds; checked once a write's own preconditions hold and
@@ -788,9 +790,26 @@ impl State {
         }
         let head = self.branch(repo, branch)?.head;
         let mut tip = head;
-        for (i, c) in commits.iter().enumerate() {
+        let mut pushed = HashSet::new();
+        let mut line = 0;
+        for c in &commits {
             let first = c.record.parents.first().copied();
-            let linked = match (i, head) {
+            if c.side {
+                let reachable = !c.record.parents.is_empty()
+                    && c.record
+                        .parents
+                        .iter()
+                        .all(|p| pushed.contains(p) || self.commit_record(repo, p).is_some());
+                if !reachable || self.commit_record(repo, &c.record.id).is_some() {
+                    return Err(PynError::PushInvalid(format!(
+                        "side commit {} does not build on the repository",
+                        c.record.id
+                    )));
+                }
+                pushed.insert(c.record.id);
+                continue;
+            }
+            let linked = match (line, head) {
                 (0, Some(h)) => {
                     first.is_some_and(|p| p == h || self.ancestors(repo, &h).contains(&p))
                 }
@@ -813,7 +832,7 @@ impl State {
                 });
             }
             for other in c.record.parents.iter().skip(1) {
-                if self.commit_record(repo, other).is_none() {
+                if !pushed.contains(other) && self.commit_record(repo, other).is_none() {
                     return Err(PynError::PushInvalid(format!(
                         "commit {} merges {other}, which is not in the repository",
                         c.record.id
@@ -831,6 +850,8 @@ impl State {
                 )));
             }
             tip = Some(c.record.id);
+            pushed.insert(c.record.id);
+            line += 1;
         }
 
         let mut last_use = BTreeMap::new();
@@ -887,24 +908,30 @@ impl State {
             }
         }
 
-        let known = commits.iter().take_while(|c| c.known).count();
-        let last_known = known
-            .checked_sub(1)
-            .and_then(|k| commits.get(k))
-            .map(|c| c.record.id);
-        let start = match last_known {
-            None => commits
-                .first()
-                .and_then(|c| c.record.parents.first().copied()),
-            known => known,
-        };
+        let on_line = commits.iter().filter(|c| !c.side);
+        let first_parent = on_line
+            .clone()
+            .next()
+            .and_then(|c| c.record.parents.first().copied());
+        let last_known = on_line.take_while(|c| c.known).last().map(|c| c.record.id);
+        let start = last_known.or(first_parent);
         let mut pointers = start.map_or_else(BTreeMap::new, |p| self.pointers_at(repo, &p));
         let mut out = Vec::new();
+        // The revisions this push has made, by the commit that made them.
+        let mut made: HashMap<(ObjectId, RepoPath), Revision> = HashMap::new();
         if let Some(id) = last_known {
             self.set_head(repo, branch, id);
         }
-        for (i, c) in commits.into_iter().enumerate().skip(known) {
+        for (i, c) in commits.into_iter().enumerate() {
+            if c.known {
+                continue;
+            }
             let parents = &c.record.parents;
+            let adopted: Vec<Revision> = c
+                .adopted
+                .into_iter()
+                .map(|r| made.get(&(r.commit, r.path.clone())).cloned().unwrap_or(r))
+                .collect();
             self.check_spellings(
                 repo,
                 parents.first(),
@@ -912,33 +939,40 @@ impl State {
                 c.items
                     .iter()
                     .map(|r| (&r.path, r.deleted, r.content))
-                    .chain(c.adopted.iter().map(|r| (&r.path, r.deleted, r.content))),
+                    .chain(adopted.iter().map(|r| (&r.path, r.deleted, r.content))),
             )?;
+            let mut beside = match (c.side, parents.first()) {
+                (true, Some(p)) => Some(self.pointers_at(repo, p)),
+                _ => None,
+            };
+            let at = beside.as_mut().unwrap_or(&mut pointers);
             let items = c
                 .items
                 .into_iter()
                 .map(|revision| ChangesetItem {
-                    expected_head: pointers.get(&revision.path).copied(),
+                    expected_head: at.get(&revision.path).copied(),
                     revision,
                     lock_holder: None,
                 })
                 .collect();
-            let revs = self.apply_items(repo, items, now, cap, &c.record.id, (&pointers, None))?;
+            let revs = self.apply_items(repo, items, now, cap, &c.record.id, (&*at, None))?;
             for r in &revs {
-                pointers.insert(r.path.clone(), r.id);
+                at.insert(r.path.clone(), r.id);
+                made.insert((c.record.id, r.path.clone()), r.clone());
                 if held.contains(&r.path) && last_use.get(&r.path) == Some(&i) {
                     self.locks.remove(&(repo.clone(), r.path.clone()));
                 }
             }
-            for r in &c.adopted {
-                pointers.insert(r.path.clone(), r.id);
+            for r in &adopted {
+                at.insert(r.path.clone(), r.id);
             }
-            let pointed: Vec<Revision> = c.adopted.iter().chain(&revs).cloned().collect();
+            let pointed: Vec<Revision> = adopted.iter().chain(&revs).cloned().collect();
             let draft = CommitDraft {
                 record: c.record,
                 trees: c.trees,
             };
-            self.append_commit(repo, branch, draft, &pointed);
+            let on = (!c.side).then_some(branch);
+            self.append_commit(repo, on, draft, &pointed);
             out.extend(revs);
         }
         if let Some(h) = head
@@ -1525,11 +1559,11 @@ impl MetadataStore for MemoryMetadataStore {
         let out = st.apply_items(repo, items, now, cap.as_ref(), commit, (&at_branch, None))?;
         if let Some(build) = events {
             let mut drafts = st.consumed_drafts(held, build)?;
-            st.append_commit(repo, branch, draft, &out);
+            st.append_commit(repo, Some(branch), draft, &out);
             drafts.extend(st.moved_drafts(repo, branch, RevisionKind::Checkin, head, build)?);
             self.outbox.queue(&drafts)?;
         } else {
-            st.append_commit(repo, branch, draft, &out);
+            st.append_commit(repo, Some(branch), draft, &out);
         }
         Ok(out)
     }
@@ -1647,7 +1681,7 @@ impl MetadataStore for MemoryMetadataStore {
             .into_iter()
             .chain(made.iter().cloned())
             .collect();
-        st.append_commit(repo, branch, draft, &pointed);
+        st.append_commit(repo, Some(branch), draft, &pointed);
         if let Some(build) = events {
             let moved = st.moved_drafts(repo, branch, RevisionKind::Merge, head, build)?;
             self.outbox.queue(&moved)?;

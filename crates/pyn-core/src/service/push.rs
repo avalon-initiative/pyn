@@ -9,6 +9,7 @@ use pyn_object::{
 };
 
 use super::enforce::Admission;
+use super::pending::Pending;
 use super::push_merge::Chain;
 use super::{RepoService, changeset_id};
 use crate::access::{Permission, Principal};
@@ -161,13 +162,24 @@ impl RepoService {
                 "a push holds at most {MAX_PUSH_MERGES} merge commits"
             )));
         }
+        let line = first_parent_line(&records);
+        let records = self.without_stored_sides(records, &line).await?;
+        let beside = records.iter().any(|r| !line.contains(&r.id));
+        let mut pending = Pending::default();
+        // The rules and policy of each side commit's own branch.
+        let mut side_rules: HashMap<ObjectId, (Arc<Rules>, Option<RevisionId>)> = HashMap::new();
+        // The side revisions the branch ends up pointing at.
+        let mut taken: HashSet<(ObjectId, RepoPath)> = HashSet::new();
         let default = self.default_branch().await?;
         let on_default = default.name == branch;
         let created = self.meta.get_branch(&self.repo, branch).await?.is_none() && !on_default;
         if created {
             self.require_new_branch_name(branch).await?;
         }
-        let first_parent = records.first().and_then(|r| r.parents.first().copied());
+        let first_parent = records
+            .iter()
+            .find(|r| line.contains(&r.id))
+            .and_then(|r| r.parents.first().copied());
         let tip = if created {
             first_parent
         } else {
@@ -193,7 +205,7 @@ impl RepoService {
         };
         let mut chain = records
             .iter()
-            .any(|r| r.parents.len() > 1)
+            .any(|r| line.contains(&r.id) && r.parents.len() > 1)
             .then(|| Chain::new(first_parent, tip));
         let mut policies = Vec::new();
         let mut merges = Vec::new();
@@ -206,6 +218,46 @@ impl RepoService {
         let mut total_changes = 0usize;
         let mut in_known_prefix = true;
         for record in records {
+            if !line.contains(&record.id) {
+                let parent_rules = match record.parents.first() {
+                    Some(parent) => match side_rules.get(parent) {
+                        Some(found) => found.clone(),
+                        None if pending.contains(parent) => (rules.clone(), rules_id),
+                        None => (
+                            self.rules_at(Some(parent)).await?,
+                            self.policy_revision_at(parent).await?.map(|r| r.id),
+                        ),
+                    },
+                    None => {
+                        return Err(invalid(format!(
+                            "commit {} has no parent in the repository",
+                            record.id
+                        )));
+                    }
+                };
+                let side = self
+                    .judge_side(
+                        who,
+                        &mut pending,
+                        record,
+                        parent_rules,
+                        &pushed_trees,
+                        MAX_PUSH_CHANGES.saturating_sub(total_changes),
+                    )
+                    .await?;
+                side_rules.insert(side.commit.record.id, side.rules);
+                total_changes += side.commit.items.len() + side.commit.adopted.len();
+                if total_changes > MAX_PUSH_CHANGES {
+                    return Err(too_large_push());
+                }
+                note_paths(
+                    &side.commit,
+                    &side.mode_of,
+                    (&mut present, &mut removed, &mut exclusive),
+                );
+                commits.push(side.commit);
+                continue;
+            }
             let known = in_known_prefix
                 && self
                     .meta
@@ -222,8 +274,7 @@ impl RepoService {
                     )));
                 }
                 (None, Some(parent)) => Some(
-                    self.meta
-                        .get_commit(&self.repo, parent)
+                    self.commit_in(&pending, parent)
                         .await?
                         .ok_or_else(|| PynError::CommitNotFound(parent.to_string()))?
                         .tree,
@@ -249,25 +300,26 @@ impl RepoService {
             }
             if let (Some(&second), Some(chain)) = (record.parents.get(1), chain.as_mut()) {
                 if !on_default
-                    && let Some(theirs) = self.policy_revision_at(&second).await?
+                    && let Some(theirs) = self.policy_revision_beside(&pending, &second).await?
                     && Some(theirs.id) > rules_id
                 {
                     rules_id = Some(theirs.id);
                     rules = self.rules_of(&theirs).await?;
                 }
                 let out = self
-                    .account_merge(who, chain, &record, &changes, &rules)
+                    .account_merge(who, &pending, chain, &record, &changes, &rules)
                     .await?;
                 changes = out.news;
                 adopted = out.adopted;
                 if on_default && let Some(tip) = &tip {
-                    let before = self.snapshot_of(chain, tip).await?;
+                    let before = self.snapshot_of(&pending, chain, tip).await?;
                     let moves: Vec<_> = adopted
                         .iter()
                         .filter(|rev| rules.mode_for(&rev.path) == Mode::Exclusive)
                         .map(|rev| (before.get(&rev.path).cloned(), Some(rev.clone())))
                         .collect();
-                    self.require_replacement_locks(who, &moves).await?;
+                    self.require_replacement_locks(who, &pending, &moves)
+                        .await?;
                 }
                 for rev in &adopted {
                     if rev.deleted {
@@ -291,6 +343,9 @@ impl RepoService {
                     }
                     if rev.deleted {
                         return Err(removes_policy(record.id));
+                    }
+                    if pending.made(rev) {
+                        return Err(side_policy(record.id));
                     }
                     let parsed = self.check_policy_edit(who, &rev.content).await?;
                     arrivals.push((record.id, rev.clone(), parsed.clone()));
@@ -317,7 +372,7 @@ impl RepoService {
             if record.parents.len() < 2
                 && let Some(chain) = chain.as_mut()
             {
-                self.note_pushed(chain, &items).await?;
+                self.note_pushed(&pending, chain, &items).await?;
             }
             if let Some(rules_in) = arriving {
                 has_policy = true;
@@ -352,7 +407,7 @@ impl RepoService {
             if items.len() > 1 && !known {
                 record.changeset = Some(changeset_id()?);
             }
-            let items = items
+            let items: Vec<NewRevision> = items
                 .into_iter()
                 .map(|mut i| {
                     i.changeset = record.changeset.clone();
@@ -360,6 +415,16 @@ impl RepoService {
                 })
                 .collect();
             previous = Some(record.clone());
+            taken.extend(
+                adopted
+                    .iter()
+                    .filter(|r| pending.made(r))
+                    .map(|r| (r.commit, r.path.clone())),
+            );
+            if beside && !known {
+                self.add_pending(&mut pending, &record, &items, &adopted)
+                    .await?;
+            }
             commits.push(PushedCommit {
                 record,
                 trees: if known { Vec::new() } else { diff.trees },
@@ -367,6 +432,7 @@ impl RepoService {
                 unlocked,
                 adopted: if known { Vec::new() } else { adopted },
                 known,
+                side: false,
             });
         }
         let commits_ids: Vec<ObjectId> = commits.iter().map(|c| c.record.id).collect();
@@ -460,6 +526,11 @@ impl RepoService {
                 stranded.extend(self.policy_applied(who, &rev, &old, &new).await?);
             }
         }
+        // A side revision the branch does not point at is no part of what the push did to it.
+        let revs = revs
+            .into_iter()
+            .filter(|r| line.contains(&r.commit) || taken.contains(&(r.commit, r.path.clone())))
+            .collect();
         Ok(Pushed {
             created,
             commits: commits_ids.len(),
@@ -467,6 +538,152 @@ impl RepoService {
             stranded,
             released_locks: released,
         })
+    }
+
+    /// A side commit the repository already holds is not sent again.
+    async fn without_stored_sides(
+        &self,
+        records: Vec<Commit>,
+        line: &HashSet<ObjectId>,
+    ) -> Result<Vec<Commit>> {
+        // Every other commit must come in through a merge of the line.
+        let by_id: HashMap<ObjectId, &Commit> = records.iter().map(|r| (r.id, r)).collect();
+        let mut queue: Vec<ObjectId> = records
+            .iter()
+            .filter(|r| line.contains(&r.id))
+            .filter_map(|r| r.parents.get(1).copied())
+            .collect();
+        let mut reached = HashSet::new();
+        while let Some(id) = queue.pop() {
+            if !line.contains(&id)
+                && let Some(record) = by_id.get(&id)
+                && reached.insert(id)
+            {
+                queue.extend(record.parents.iter().copied());
+            }
+        }
+        if let Some(stray) = records
+            .iter()
+            .find(|r| !line.contains(&r.id) && !reached.contains(&r.id))
+        {
+            return Err(invalid(format!(
+                "commit {} must be a child of the commit before it, or one a merge of the push brings in",
+                stray.id
+            )));
+        }
+        let mut kept = Vec::with_capacity(records.len());
+        for record in records {
+            if line.contains(&record.id)
+                || self
+                    .meta
+                    .get_commit(&self.repo, &record.id)
+                    .await?
+                    .is_none()
+            {
+                kept.push(record);
+            }
+        }
+        Ok(kept)
+    }
+
+    /// Judges a side commit as a push to a branch of its own would, and records it for the merges that bring it in.
+    async fn judge_side(
+        &self,
+        who: &Principal,
+        pending: &mut Pending,
+        record: Commit,
+        (mut rules, mut rules_id): (Arc<Rules>, Option<RevisionId>),
+        pushed_trees: &HashMap<ObjectId, Vec<u8>>,
+        room: usize,
+    ) -> Result<Side> {
+        let mut parent_trees = Vec::new();
+        for parent in &record.parents {
+            let found = self.commit_in(pending, parent).await?.ok_or_else(|| {
+                invalid(format!(
+                    "commit {} comes before its parent {parent}",
+                    record.id
+                ))
+            })?;
+            parent_trees.push(found.tree);
+        }
+        let diff = self
+            .diff_pushed(
+                parent_trees.first().copied(),
+                record.tree,
+                pushed_trees,
+                ChangeCap::new(room),
+            )
+            .await?;
+        let mut changes = diff.changes;
+        let mut adopted = Vec::new();
+        if let (Some(&first), Some(&second)) = (record.parents.first(), record.parents.get(1)) {
+            if let Some(theirs) = self.policy_revision_beside(pending, &second).await?
+                && Some(theirs.id) > rules_id
+            {
+                rules_id = Some(theirs.id);
+                rules = self.rules_of(&theirs).await?;
+            }
+            let mut chain = Chain::new(Some(first), Some(first));
+            let out = self
+                .account_merge(who, pending, &mut chain, &record, &changes, &rules)
+                .await?;
+            changes = out.news;
+            adopted = out.adopted;
+        }
+        let stage = Stage {
+            on_default: false,
+            has_policy: false,
+            merge: record.parents.len() > 1,
+        };
+        let (mut items, _) = self
+            .revisions_of(&record, &changes, &rules, who, stage)
+            .await?;
+        if items.iter().any(|i| i.path.as_str() == POLICY_PATH) {
+            return Err(side_policy(record.id));
+        }
+        self.mark_restores(who, &record, &mut items).await?;
+        self.add_pending(pending, &record, &items, &adopted).await?;
+        let mut record = record;
+        if items.len() > 1 {
+            record.changeset = Some(changeset_id()?);
+        }
+        for item in &mut items {
+            item.changeset.clone_from(&record.changeset);
+        }
+        let mode_of = adopted
+            .iter()
+            .map(|r| (r.path.clone(), rules.mode_for(&r.path)))
+            .collect();
+        Ok(Side {
+            commit: PushedCommit {
+                record,
+                trees: diff.trees,
+                items,
+                unlocked: Vec::new(),
+                adopted,
+                known: false,
+                side: true,
+            },
+            rules: (rules, rules_id),
+            mode_of,
+        })
+    }
+
+    /// The newest policy of the stored history a side commit builds on; side commits change none.
+    async fn policy_revision_beside(
+        &self,
+        pending: &Pending,
+        commit: &ObjectId,
+    ) -> Result<Option<Revision>> {
+        let mut newest: Option<Revision> = None;
+        for stored in pending.stored_roots(commit) {
+            if let Some(rev) = self.policy_revision_at(&stored).await?
+                && newest.as_ref().is_none_or(|n| rev.id > n.id)
+            {
+                newest = Some(rev);
+            }
+        }
+        Ok(newest)
     }
 
     /// A name a new branch may take: valid, and not clashing with an existing branch's path-like name.
@@ -737,6 +954,58 @@ impl RepoService {
             });
         }
         Ok((items, policy))
+    }
+}
+
+/// The commits of `records` on the first-parent line of the last one, which is what the branch moves along.
+fn first_parent_line(records: &[Commit]) -> HashSet<ObjectId> {
+    let by_id: HashMap<ObjectId, &Commit> = records.iter().map(|r| (r.id, r)).collect();
+    let mut line = HashSet::new();
+    let mut at = records.last().map(|r| r.id);
+    while let Some(record) = at.and_then(|id| by_id.get(&id)) {
+        if !line.insert(record.id) {
+            break;
+        }
+        at = record.parents.first().copied();
+    }
+    line
+}
+
+fn side_policy(commit: ObjectId) -> PynError {
+    unsupported(format!(
+        "commit {commit} changes the policy file on a merged branch; push that branch first"
+    ))
+}
+
+/// A judged side commit: the rules of its branch and the modes of the paths it adopts.
+struct Side {
+    commit: PushedCommit,
+    rules: (Arc<Rules>, Option<RevisionId>),
+    mode_of: HashMap<RepoPath, Mode>,
+}
+
+/// Adds the paths a side commit writes or adopts to what admission checks.
+fn note_paths(
+    commit: &PushedCommit,
+    mode_of: &HashMap<RepoPath, Mode>,
+    (present, removed, exclusive): (&mut Vec<RepoPath>, &mut Vec<RepoPath>, &mut Vec<RepoPath>),
+) {
+    let written = commit
+        .items
+        .iter()
+        .map(|i| (&i.path, i.deleted, Some(i.mode)));
+    let adopted = commit
+        .adopted
+        .iter()
+        .map(|r| (&r.path, r.deleted, mode_of.get(&r.path).copied()));
+    for (path, deleted, mode) in written.chain(adopted) {
+        match deleted {
+            true => removed.push(path.clone()),
+            false => present.push(path.clone()),
+        }
+        if mode == Some(Mode::Exclusive) {
+            exclusive.push(path.clone());
+        }
     }
 }
 

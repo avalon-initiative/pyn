@@ -176,7 +176,7 @@ A `branch` the server does not have is created by the push, atomically with the 
 
 The route is additive: `changesets` and `checkin` remain the direct route, and no existing field changed.
 
-`GET /v1/capabilities` needs no credentials and answers `{local_commits: true, version, revision, packed_transfer, push_restores, passkeys}` on a server with these routes (`packed_transfer` is true on a server with the [packed routes](#packed-transfer)). `version` is the server's release version and `revision` the commit it was built from (null when the build did not record one: `PYN_REVISION` at compile time, set by the Docker `REVISION` build arg and the release binaries). A response without `version` comes from an older server, and the CLI still reads `local_commits` from it. A client checks it before it keeps commits locally (`pyn clone`, `pyn migrate`); a server without the route (404) or with `local_commits` false is too old, and the client refuses with a message to upgrade or opt out. The direct routes stay for the web app and for use without a workspace.
+`GET /v1/capabilities` needs no credentials and answers `{local_commits: true, version, revision, packed_transfer, push_restores, push_side_commits, passkeys}` on a server with these routes (`packed_transfer` is true on a server with the [packed routes](#packed-transfer)). `version` is the server's release version and `revision` the commit it was built from (null when the build did not record one: `PYN_REVISION` at compile time, set by the Docker `REVISION` build arg and the release binaries). A response without `version` comes from an older server, and the CLI still reads `local_commits` from it. A client checks it before it keeps commits locally (`pyn clone`, `pyn migrate`); a server without the route (404) or with `local_commits` false is too old, and the client refuses with a message to upgrade or opt out. The direct routes stay for the web app and for use without a workspace.
 
 Errors, as `{code, message}`: `not_fast_forward` (409), `lock_required` and `lock_held` (409), `stale_base` (409),
 `storage_limit_reached` (409), `push_invalid` (400, an id that does not hash, bytes that are not a git object, a missing tree, a merge of a commit the
@@ -341,9 +341,9 @@ The header records what the client did; it does not stop anyone with `checkin` f
 
 A commit with two parents is accepted (decision #300, issue #338) and judged as the server's own [merge](merging.md) judges it,
 so a rejected push is resolved by pulling, merging and pushing the merge. The first parent is the previous commit of the push
-(or, for the first one, an existing commit that is the branch's head or an ancestor of it); the second parent must already be
-in the repository, otherwise `push_invalid`. The push as a whole must contain the branch's head, or `not_fast_forward`.
-Merging commits that exist only in the same push is not supported: push that history first.
+(or, for the first one, an existing commit that is the branch's head or an ancestor of it); the second parent must be in the
+repository or in the push as a [side commit](#side-commits), otherwise `push_invalid`. The push as a whole must contain the
+branch's head, or `not_fast_forward`.
 
 The content of a merge is what its tree records. For each path the two parents' pointers differ on (or the merge tree changes),
 the pointer is worked out from the pointers at the first parent (as the commits before it in the push leave them) and at the
@@ -370,6 +370,22 @@ second parent:
 The push is still all or nothing, and the commits keep their ids. A merge is audited as `branch_merged` (detail `(push)`), and
 each new revision as a checkin. The wire is unchanged: the route accepts what it refused before, and the request and answer
 have no new field.
+
+#### Side commits
+
+A server with `push_side_commits` in its capabilities takes, in the same push, the commits a merge brings in that the
+repository lacks (a branch merged before it was ever pushed). They go in `commits` (or as commit frames), each after its
+parents and before the merge that needs it. The branch moves along the first-parent line of the **last** commit; every other
+commit must be reachable from the second parent of a merge on that line (`push_invalid`), and one the repository already holds
+is ignored.
+
+A side commit is judged as a push of its own branch would be: its revisions are the pusher's, exclusive files need the
+pusher's lock (`lock_required`, `lock_held`), the rules are those of the policy in its history, and it counts to every push
+limit. It is stored with the push, atomically, and no branch is made for it. A side commit that changes `.pyn/pyn.toml` is
+refused (`push_unsupported`): push that branch first. Content a side commit added again after a deletion replaces a file of
+the default branch only under the pusher's lock, as [any merge into it](enforcement.md) does. The answer lists the side
+revisions the branch ends up pointing at, and leaves out the ones the merge dropped. An older server needs the merged
+branch pushed first, and `pyn` says so.
 
 ### Fetch, pull and push with a local store
 
@@ -408,8 +424,8 @@ says there is nothing to push).
   a merge took from the fetched side), then sends the commits and the trees they need in one `POST .../push`, merge commits
   included. With packed transfer the blobs at or under 1 MiB, the trees and the commits go in one `POST .../push/packed`,
   streamed as it is built; a larger file's missing chunks are uploaded first, four at a time, and the pack carries its
-  assembly, and small files beyond `upload_part_size` go first in `POST .../objects/packed` packs. The local history must contain the fetched tip, else `non-fast-forward`; a merge may only merge in commits the
-  server already has, on any branch. It is accepted or refused whole. A push of exactly a fast-forward `pyn merge` or `pyn rebase` made is
+  assembly, and small files beyond `upload_part_size` go first in `POST .../objects/packed` packs. The local history must contain the fetched tip, else `non-fast-forward`; a merge of commits the server lacks takes
+  them along as [side commits](#side-commits). It is accepted or refused whole. A push of exactly a fast-forward `pyn merge` or `pyn rebase` made is
   sent as the server's own fast-forward instead
   ([merging](merging.md#merges-in-a-workspace-with-local-commits)). On success the
   remote-tracking ref moves to the new head, so the commits are no longer unpublished; the files take the revisions the server

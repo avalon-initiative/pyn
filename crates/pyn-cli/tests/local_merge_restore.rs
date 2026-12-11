@@ -193,28 +193,30 @@ fn a_local_branch_fast_forward_is_pushed_in_one_step_under_the_lock() {
 }
 
 #[test]
-fn a_merge_of_an_unpushed_local_branch_asks_for_that_branch_to_be_pushed_first() {
+fn a_merge_of_an_unpushed_local_branch_is_pushed_with_its_commits() {
     let (env, ws, direct) = seeded();
     env.ok(&ws, "alice", &["switch", "-c", "topic"]);
     commit(&env, &ws, "Source/b.cpp", "topic\n");
+    env.ok(&ws, "alice", &["lock", "Content/m.umap"]);
+    commit(&env, &ws, "Content/m.umap", "map two");
+    env.ok(&ws, "alice", &["unlock", "Content/m.umap"]);
     env.ok(&ws, "alice", &["switch", "main"]);
-    let before = head(&env, &direct);
-
-    let out = env.run(&ws, "alice", &["merge", "--no-ff", "topic"]);
-    assert!(out.status.success(), "{out:?}");
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("pyn push origin topic"),
-        "{out:?}"
-    );
+    commit(&env, &ws, "Source/a.cpp", "mine\n");
+    env.ok(&ws, "alice", &["merge", "topic"]);
     assert!(parents(&env, &ws, "HEAD"));
-    assert_eq!(head(&env, &direct), before);
 
-    let refused = env.fails(&ws, "alice", &["push"]);
-    assert!(refused.contains("pyn push origin topic"), "{refused}");
-    assert_eq!(head(&env, &direct), before);
-    env.ok(&ws, "alice", &["push", "origin", "topic"]);
+    // The side commits need the locks a push of their branch would.
+    push_needs_the_lock(&env, &ws, &direct, &["push"]);
+    env.ok(&ws, "alice", &["lock", "Content/m.umap"]);
     env.ok(&ws, "alice", &["push"]);
+    assert_eq!(published(&env, &direct, "Source/a.cpp"), "mine\n");
     assert_eq!(published(&env, &direct, "Source/b.cpp"), "topic\n");
+    assert_eq!(published(&env, &direct, "Content/m.umap"), "map two");
+    assert_eq!(status(&env, &ws), "");
+    let branches = env.ok(&direct, "alice", &["branch"]);
+    assert!(!branches.contains("topic"), "{branches}");
+    env.ok(&ws, "alice", &["pull"]);
+    assert_eq!(status(&env, &ws), "");
 }
 
 #[test]

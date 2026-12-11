@@ -216,24 +216,46 @@ impl WriteGuard {
     }
 }
 
-/// The commits whose live files `changed_by_push` reads: the branch `head`, the first commit's parent and each merged one.
+/// The stored commits whose live files `changed_by_push` reads: the branch `head`, the parent the pushed line starts
+/// from, each merged one and the parents of side commits.
 pub fn push_bases(commits: &[PushedCommit], head: Option<ObjectId>) -> HashSet<ObjectId> {
-    let start = commits.first().and_then(|c| c.record.parents.first());
+    let made: HashSet<ObjectId> = commits.iter().map(|c| c.record.id).collect();
+    let start = commits
+        .iter()
+        .find(|c| !c.side)
+        .and_then(|c| c.record.parents.first());
     let merged = commits.iter().filter_map(|c| c.record.parents.get(1));
-    head.iter().chain(start).chain(merged).copied().collect()
+    let sides = commits
+        .iter()
+        .filter(|c| c.side)
+        .filter_map(|c| c.record.parents.first());
+    head.iter()
+        .chain(start)
+        .chain(merged)
+        .chain(sides)
+        .copied()
+        .filter(|c| !made.contains(c))
+        .collect()
 }
 
 /// The pushed paths that change a file instead of adding one, each needing the pusher's lock if exclusive. `live`
-/// holds the fold keys of the files at each of `push_bases`, at least those of the paths asked about.
+/// holds the fold keys of the files at each of `push_bases`, at least those of the paths asked about. Side commits are
+/// judged as a push of their own branch would be.
 pub fn changed_by_push(
     commits: &[PushedCommit],
     head: Option<ObjectId>,
     live: &HashMap<ObjectId, HashSet<String>>,
 ) -> HashSet<RepoPath> {
     let none = HashSet::new();
-    let at = |c: Option<&ObjectId>| c.and_then(|c| live.get(c)).unwrap_or(&none);
-    let start = commits.first().and_then(|c| c.record.parents.first());
-    let mut chain = Presence::new(at(head.as_ref()).union(at(start)).cloned());
+    let start = commits
+        .iter()
+        .find(|c| !c.side)
+        .and_then(|c| c.record.parents.first());
+    let stored = |c: Option<&ObjectId>| c.and_then(|c| live.get(c)).unwrap_or(&none);
+    let mut line = Presence::new(stored(head.as_ref()).union(stored(start)).cloned());
+    // The files at each pushed commit, and for the side commits what their own chain has made.
+    let mut files: HashMap<ObjectId, HashSet<String>> = HashMap::new();
+    let mut sides: HashMap<ObjectId, Presence> = HashMap::new();
     let mut changed = HashSet::new();
     for c in commits {
         let writes: Vec<_> = c
@@ -241,9 +263,30 @@ pub fn changed_by_push(
             .iter()
             .map(|i| (i.path.as_str(), i.deleted))
             .collect();
-        let verdicts = chain.commit(&writes, at(c.record.parents.get(1)), !c.known);
-        let files = c.items.iter().zip(verdicts).filter(|(_, changes)| *changes);
-        changed.extend(files.map(|(i, _)| i.path.clone()));
+        let parent = c.record.parents.first();
+        let at = |c: Option<&ObjectId>| c.and_then(|c| files.get(c)).unwrap_or(stored(c));
+        let merged = at(c.record.parents.get(1));
+        let verdicts = if c.side {
+            let mut side = parent
+                .and_then(|p| sides.get(p).cloned())
+                .unwrap_or_else(|| Presence::new(at(parent).iter().cloned()));
+            let verdicts = side.commit(&writes, merged, true);
+            sides.insert(c.record.id, side);
+            verdicts
+        } else {
+            line.commit(&writes, merged, !c.known)
+        };
+        let mut after = at(parent).clone();
+        let adopted = c.adopted.iter().map(|r| (r.path.as_str(), r.deleted));
+        for (path, removes) in writes.iter().copied().chain(adopted) {
+            match removes {
+                true => after.remove(&pyn_object::fold_key(path)),
+                false => after.insert(pyn_object::fold_key(path)),
+            };
+        }
+        files.insert(c.record.id, after);
+        let judged = c.items.iter().zip(verdicts).filter(|(_, changes)| *changes);
+        changed.extend(judged.map(|(i, _)| i.path.clone()));
     }
     changed
 }

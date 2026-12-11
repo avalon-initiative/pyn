@@ -685,7 +685,7 @@ async fn store_commit(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     repo: &RepoId,
     seq: u64,
-    branch: &str,
+    branch: Option<&str>,
     draft: &CommitDraft,
     revisions: &[Revision],
 ) -> Result<()> {
@@ -715,13 +715,15 @@ async fn store_commit(
     }
     counts::count_commit(tx, repo, &draft.record.id).await?;
     keep_policy(tx, repo, &draft.record.id).await?;
-    sqlx::query("UPDATE branches SET head = $3 WHERE repo = $1 AND name = $2")
-        .bind(repo.as_str())
-        .bind(branch)
-        .bind(draft.record.id.to_hex())
-        .execute(&mut **tx)
-        .await
-        .map_err(db)?;
+    if let Some(branch) = branch {
+        sqlx::query("UPDATE branches SET head = $3 WHERE repo = $1 AND name = $2")
+            .bind(repo.as_str())
+            .bind(branch)
+            .bind(draft.record.id.to_hex())
+            .execute(&mut **tx)
+            .await
+            .map_err(db)?;
+    }
     Ok(())
 }
 
@@ -2374,7 +2376,7 @@ impl MetadataStore for PgMetadataStore {
                 .await?,
             );
         }
-        store_commit(&mut tx, repo, seq, branch, &draft, &out).await?;
+        store_commit(&mut tx, repo, seq, Some(branch), &draft, &out).await?;
         self.queue_checkins(&mut tx, events, &released).await?;
         self.queue_moved(
             &mut tx,
@@ -2441,9 +2443,25 @@ impl MetadataStore for PgMetadataStore {
             .map(|h| object_id(&h, "branch head"))
             .transpose()?;
         let mut tip = head;
-        for (i, c) in commits.iter().enumerate() {
+        let mut pushed = HashSet::new();
+        let mut line = 0;
+        for c in &commits {
             let first = c.record.parents.first().copied();
-            let linked = match (i, head) {
+            if c.side {
+                let mut reachable = !c.record.parents.is_empty();
+                for p in &c.record.parents {
+                    reachable &= pushed.contains(p) || commit_known(&mut tx, repo, p).await?;
+                }
+                if !reachable || commit_known(&mut tx, repo, &c.record.id).await? {
+                    return Err(PynError::PushInvalid(format!(
+                        "side commit {} does not build on the repository",
+                        c.record.id
+                    )));
+                }
+                pushed.insert(c.record.id);
+                continue;
+            }
+            let linked = match (line, head) {
                 (0, Some(h)) => match first {
                     Some(p) => p == h || is_ancestor_in(&mut tx, repo, &p, &h).await?,
                     None => false,
@@ -2473,7 +2491,7 @@ impl MetadataStore for PgMetadataStore {
                 });
             }
             for other in c.record.parents.iter().skip(1) {
-                if !commit_known(&mut tx, repo, other).await? {
+                if !pushed.contains(other) && !commit_known(&mut tx, repo, other).await? {
                     return Err(PynError::PushInvalid(format!(
                         "commit {} merges {other}, which is not in the repository",
                         c.record.id
@@ -2493,6 +2511,8 @@ impl MetadataStore for PgMetadataStore {
                 )));
             }
             tip = Some(c.record.id);
+            pushed.insert(c.record.id);
+            line += 1;
         }
 
         // Judged before the writes move the head; its verdict yields to not_fast_forward below, as in the memory store.
@@ -2568,14 +2588,13 @@ impl MetadataStore for PgMetadataStore {
             .iter()
             .flat_map(|c| c.items.iter().map(|i| i.path.as_str().to_string()))
             .collect();
-        let known = commits.iter().take_while(|c| c.known).count();
-        let last_known = known.checked_sub(1).and_then(|n| commits.get(n));
-        let start = match last_known {
-            Some(c) => Some(c.record.id),
-            None => commits
-                .first()
-                .and_then(|c| c.record.parents.first().copied()),
-        };
+        let on_line = commits.iter().filter(|c| !c.side);
+        let first_parent = on_line
+            .clone()
+            .next()
+            .and_then(|c| c.record.parents.first().copied());
+        let last_known = on_line.take_while(|c| c.known).last().map(|c| c.record.id);
+        let start = last_known.or(first_parent);
         let mut at_branch: HashMap<String, i64> = match &start {
             Some(p) => pointers(&mut *tx, repo, p, Some(&paths))
                 .await?
@@ -2584,36 +2603,58 @@ impl MetadataStore for PgMetadataStore {
             None => HashMap::new(),
         };
         let mut out = Vec::new();
+        // The revisions this push has made, by the commit that made them.
+        let mut made: HashMap<(ObjectId, RepoPath), Revision> = HashMap::new();
         let mut released = Vec::new();
-        if let Some(c) = last_known {
+        let mut stored = false;
+        if let Some(id) = last_known {
             sqlx::query("UPDATE branches SET head = $3 WHERE repo = $1 AND name = $2")
                 .bind(repo.as_str())
                 .bind(branch)
-                .bind(c.record.id.to_hex())
+                .bind(id.to_hex())
                 .execute(&mut *tx)
                 .await
                 .map_err(db)?;
         }
-        for (i, c) in commits.into_iter().enumerate().skip(known) {
-            if i > known {
+        for (i, c) in commits.into_iter().enumerate() {
+            if c.known {
+                continue;
+            }
+            if stored {
                 seq = next_commit(&mut tx, repo).await?;
             }
+            stored = true;
+            let adopted: Vec<Revision> = c
+                .adopted
+                .into_iter()
+                .map(|r| made.get(&(r.commit, r.path.clone())).cloned().unwrap_or(r))
+                .collect();
             let changes = c
                 .items
                 .iter()
                 .map(|r| (r.path.clone(), (!r.deleted).then_some(r.content)))
                 .chain(
-                    c.adopted
+                    adopted
                         .iter()
                         .map(|r| (r.path.clone(), (!r.deleted).then_some(r.content))),
                 )
                 .collect();
             let parents = &c.record.parents;
             folds::check_spellings(&mut tx, repo, parents.first(), parents.get(1), changes).await?;
+            let mut beside: Option<HashMap<String, i64>> = match (c.side, parents.first()) {
+                (true, Some(p)) => Some(
+                    pointers(&mut *tx, repo, p, Some(&paths))
+                        .await?
+                        .into_iter()
+                        .collect(),
+                ),
+                _ => None,
+            };
+            let at = beside.as_mut().unwrap_or(&mut at_branch);
             let mut revs = Vec::with_capacity(c.items.len());
             for revision in c.items {
                 let item = ChangesetItem {
-                    expected_head: at_branch
+                    expected_head: at
                         .get(revision.path.as_str())
                         .and_then(|r| u64::try_from(*r).ok())
                         .map(RevisionId),
@@ -2629,27 +2670,29 @@ impl MetadataStore for PgMetadataStore {
                         self.bound_now(now),
                         cap.as_ref(),
                         commit,
-                        (&at_branch, &HashSet::new()),
+                        (&*at, &HashSet::new()),
                         &mut Vec::new(),
                     )
                     .await?,
                 );
             }
             for r in &revs {
-                at_branch.insert(r.path.as_str().to_string(), column(r.id.0, "revision id")?);
+                at.insert(r.path.as_str().to_string(), column(r.id.0, "revision id")?);
+                made.insert((c.record.id, r.path.clone()), r.clone());
                 if held.contains(r.path.as_str()) && last_use.get(r.path.as_str()) == Some(&i) {
                     released.extend(delete_lock(&mut tx, repo, r.path.as_str()).await?);
                 }
             }
-            for r in &c.adopted {
-                at_branch.insert(r.path.as_str().to_string(), column(r.id.0, "revision id")?);
+            for r in &adopted {
+                at.insert(r.path.as_str().to_string(), column(r.id.0, "revision id")?);
             }
-            let pointed: Vec<Revision> = c.adopted.iter().chain(&revs).cloned().collect();
+            let pointed: Vec<Revision> = adopted.iter().chain(&revs).cloned().collect();
             let draft = CommitDraft {
                 record: c.record,
                 trees: c.trees,
             };
-            store_commit(&mut tx, repo, seq, branch, &draft, &pointed).await?;
+            let on = (!c.side).then_some(branch);
+            store_commit(&mut tx, repo, seq, on, &draft, &pointed).await?;
             out.extend(revs);
         }
         if let (Some(h), Some(t)) = (head, tip)
@@ -2793,7 +2836,7 @@ impl MetadataStore for PgMetadataStore {
             );
         }
         let pointed: Vec<Revision> = merge.adopted.iter().chain(&made).cloned().collect();
-        store_commit(&mut tx, repo, seq, branch, &draft, &pointed).await?;
+        store_commit(&mut tx, repo, seq, Some(branch), &draft, &pointed).await?;
         self.queue_moved(
             &mut tx,
             events,

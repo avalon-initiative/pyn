@@ -365,6 +365,8 @@ pub struct PushedCommit {
     pub adopted: Vec<Revision>,
     /// The repository already holds this commit (from another branch): the push only moves the branch onto it.
     pub known: bool,
+    /// A side commit a merge of the push brings in: stored with the push, and no branch moves to it.
+    pub side: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

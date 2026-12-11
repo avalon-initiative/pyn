@@ -16868,7 +16868,7 @@
             }
           },
           "400": {
-            "description": "invalid_request for an invalid new branch name; push_invalid when the first commit of a new branch is not a child of a commit the repository has on a repository with history, for an id that does not match its bytes, bytes that are not a git object, a missing tree, a merge of a commit the repository does not have, or a commit already stored; object_missing for a blob that was not uploaded; invalid_path for a path no client can write (docs/concepts/enforcement.md); invalid_request for an empty push or bad base64; invalid_rules for a policy file on the default branch that does not validate",
+            "description": "invalid_request for an invalid new branch name; push_invalid when the first commit of a new branch is not a child of a commit the repository has on a repository with history, for an id that does not match its bytes, bytes that are not a git object, a missing tree, a merge of a commit the repository does not have and the push does not carry, a commit no merge of the push reaches, or a commit already stored; object_missing for a blob that was not uploaded; invalid_path for a path no client can write (docs/concepts/enforcement.md); invalid_request for an empty push or bad base64; invalid_rules for a policy file on the default branch that does not validate",
             "content": {
               "application/json": {
                 "schema": {
@@ -16918,7 +16918,7 @@
             }
           },
           "422": {
-            "description": "push_unsupported: a commit with more than two parents or the same parent twice, a submodule, an empty commit, or the removal of the policy file from the default branch",
+            "description": "push_unsupported: a commit with more than two parents or the same parent twice, a submodule, an empty commit, the removal of the policy file from the default branch, or a policy change on a merged branch",
             "content": {
               "application/json": {
                 "schema": {
@@ -29917,6 +29917,10 @@
           "push_restores": {
             "type": "boolean",
             "description": "A pushed commit's `pyn-restored-from` header records a restore; an older server records an ordinary revision."
+          },
+          "push_side_commits": {
+            "type": "boolean",
+            "description": "A push may carry the unpublished commits its merges bring in (side commits); an older server needs them pushed\nfirst."
           },
           "revision": {
             "type": [
