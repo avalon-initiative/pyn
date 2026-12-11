@@ -625,6 +625,7 @@ pub fn status(
                     notes.push(format!("push blocked: locked by {}", l.holder()));
                     states.push("blocked_by_lock");
                 }
+                None if crate::lockcheck::holds_spelling(entries.values(), &me, path) => {}
                 // A new file is published without a lock.
                 None if off_branch(path) && !changed_off_branch.contains(path.as_str()) => {}
                 None => {

@@ -3989,6 +3989,8 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; someone_elses_lock_stops_a_new_file_in_any_spelling);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_taken_while_a_new_file_is_written_stops_it);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_while_another_adds_it_is_not_overwritten);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_case_only_rename_in_a_changeset_needs_one_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_case_only_rename_in_a_push_needs_one_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_existing_exclusive_file_is_not_changed_through_the_new_file_rule);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_earlier_in_the_push_stays_new);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deleted_file_and_one_only_on_another_branch_are_new);

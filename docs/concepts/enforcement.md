@@ -52,6 +52,8 @@ waiting to edit a file that does not exist yet. A file is new when it is not the
 it: the branch being written has no file at its path, no earlier commit of the same push brought one in, and a merge's
 second parent has none.
 
+- Your lock on one spelling of a path covers the others, so a rename that changes only letter case needs one lock, and
+  publishing it releases that lock.
 - A spelling that differs only in letter case or Unicode form is the same path. Beside `Content/a.umap`,
   `Content/A.umap` is not a new file and needs a lock.
 - A file the branch has deleted is new again. So is one that only another branch has. A branch the push creates starts

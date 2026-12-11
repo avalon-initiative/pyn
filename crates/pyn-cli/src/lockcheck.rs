@@ -58,12 +58,24 @@ impl Locks {
                 path: path.to_string(),
                 holder: Some(l.holder().to_string()),
             }),
-            None => (!new).then(|| Gap {
+            None => (!new && !holds_spelling(self.files.values(), &self.me, path)).then(|| Gap {
                 path: path.to_string(),
                 holder: None,
             }),
         }
     }
+}
+
+/// Whether `me` holds a lock on `path` under another spelling; a lock covers all of them.
+pub(crate) fn holds_spelling<'a>(
+    entries: impl IntoIterator<Item = &'a api::FileEntry>,
+    me: &str,
+    path: &str,
+) -> bool {
+    let key = pyn_object::fold_key(path);
+    entries.into_iter().any(|e| {
+        e.lock.as_ref().is_some_and(|l| l.held_by(me)) && pyn_object::fold_key(&e.path) == key
+    })
 }
 
 /// The fold keys of the files `paths` names, for telling a new file from another spelling of one.
@@ -140,6 +152,17 @@ mod tests {
             Some("bob")
         );
         assert!(l.gap("c", None, false).is_none() && l.gap("d", None, false).is_none());
+    }
+
+    #[test]
+    fn my_lock_on_another_spelling_leaves_no_gap() {
+        let l = locks(vec![
+            entry("art/hero.png", api::Mode::Exclusive, Some("alice")),
+            entry("art/map.png", api::Mode::Exclusive, Some("bob")),
+        ]);
+        let exclusive = Some(api::Mode::Exclusive);
+        assert!(l.gap("art/Hero.png", exclusive, false).is_none());
+        assert!(l.gap("art/Map.png", exclusive, false).is_some());
     }
 
     #[test]

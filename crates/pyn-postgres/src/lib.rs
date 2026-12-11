@@ -25,6 +25,7 @@ use pyn_core::{
     RevisionHash, RevisionId, RevisionKind, StorageCap, Tag, TusCancel, TusClaim, TusSession,
     UploadReservation, Usage, UserId, Visibility, WriteGuard, subtree_ids,
 };
+use pyn_object::fold_key;
 use sqlx::migrate::MigrateDatabase;
 use sqlx::postgres::{PgPoolOptions, PgRow};
 use sqlx::{AssertSqlSafe, PgPool, Postgres, Row};
@@ -396,6 +397,32 @@ async fn delete_lock(
     .await
     .map_err(db)?;
     row.as_ref().map(lock_from).transpose()
+}
+
+/// Releases the writer's locks on any spelling with one of `keys` and returns them.
+async fn release_spellings(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    repo: &RepoId,
+    writer: &UserId,
+    keys: &HashSet<String>,
+    now: Option<DateTime<Utc>>,
+) -> Result<Vec<Lock>> {
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query(
+        "DELETE FROM locks
+         WHERE repo = $1 AND fold_key = ANY($2) AND owner = $3 AND expires_at > COALESCE($4, clock_timestamp())
+         RETURNING path, owner, acquired_at, expires_at",
+    )
+    .bind(repo.as_str())
+    .bind(keys.iter().cloned().collect::<Vec<_>>())
+    .bind(writer.as_str())
+    .bind(now)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    rows.iter().map(lock_from).collect()
 }
 
 /// Appends the revision inside `tx` if its head, lock and storage checks pass; the caller commits.
@@ -2354,7 +2381,8 @@ impl MetadataStore for PgMetadataStore {
         folds::check_spellings(&mut tx, repo, head.as_ref(), None, changes).await?;
         let bases = [head.as_ref()];
         let now_at = self.bound_now(now);
-        let fresh = folds::new_without_lock(&mut tx, repo, &items, now_at, &bases).await?;
+        let unlocked = folds::may_land_unlocked(&mut tx, repo, &items, now_at, &bases).await?;
+        let writer = items.iter().find_map(|i| i.lock_holder.clone());
         let draft = draft(&mut tx, repo, head.as_ref(), &items).await?;
         let mut out = Vec::with_capacity(items.len());
         let mut released = Vec::new();
@@ -2368,11 +2396,15 @@ impl MetadataStore for PgMetadataStore {
                     self.bound_now(now),
                     cap.as_ref(),
                     commit,
-                    (&at_branch, &fresh),
+                    (&at_branch, &unlocked.paths),
                     &mut released,
                 )
                 .await?,
             );
+        }
+        if let Some(writer) = &writer {
+            released
+                .extend(release_spellings(&mut tx, repo, writer, &unlocked.covered, now_at).await?);
         }
         store_commit(&mut tx, repo, seq, branch, &draft, &out).await?;
         self.queue_checkins(&mut tx, events, &released).await?;
@@ -2543,6 +2575,14 @@ impl MetadataStore for PgMetadataStore {
             }
             changed = changed_by_push(&commits, head, &live);
         }
+        let covered = folds::spellings_locked(
+            &mut tx,
+            repo,
+            pusher,
+            unlocked.iter().copied(),
+            self.bound_now(now),
+        )
+        .await?;
         let mut held = HashSet::new();
         for (path, lock) in &rows {
             match lock {
@@ -2557,7 +2597,7 @@ impl MetadataStore for PgMetadataStore {
                     }
                     held.insert(path.as_str().to_string());
                 }
-                None if changed.contains(path) => {
+                None if changed.contains(path) && !covered.contains(&fold_key(path.as_str())) => {
                     return Err(PynError::LockRequired(path.clone()));
                 }
                 None => {}
@@ -2652,6 +2692,8 @@ impl MetadataStore for PgMetadataStore {
             store_commit(&mut tx, repo, seq, branch, &draft, &pointed).await?;
             out.extend(revs);
         }
+        released
+            .extend(release_spellings(&mut tx, repo, pusher, &covered, self.bound_now(now)).await?);
         if let (Some(h), Some(t)) = (head, tip)
             && !is_ancestor_in(&mut tx, repo, &h, &t).await?
         {
@@ -2753,7 +2795,9 @@ impl MetadataStore for PgMetadataStore {
         .await?;
         let bases = [Some(&merge.expected_head), Some(&merge.other)];
         let now_at = self.bound_now(now);
-        let fresh = folds::new_without_lock(&mut tx, repo, &merge.items, now_at, &bases).await?;
+        let unlocked =
+            folds::may_land_unlocked(&mut tx, repo, &merge.items, now_at, &bases).await?;
+        let writer = merge.items.iter().find_map(|i| i.lock_holder.clone());
         let changes = merge
             .adopted
             .iter()
@@ -2786,11 +2830,14 @@ impl MetadataStore for PgMetadataStore {
                     self.bound_now(now),
                     cap.as_ref(),
                     commit,
-                    (&at_branch, &fresh),
+                    (&at_branch, &unlocked.paths),
                     &mut Vec::new(),
                 )
                 .await?,
             );
+        }
+        if let Some(writer) = &writer {
+            release_spellings(&mut tx, repo, writer, &unlocked.covered, now_at).await?;
         }
         let pointed: Vec<Revision> = merge.adopted.iter().chain(&made).cloned().collect();
         store_commit(&mut tx, repo, seq, branch, &draft, &pointed).await?;
