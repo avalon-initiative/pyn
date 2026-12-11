@@ -97,15 +97,20 @@ mod tests {
 
     #[test]
     fn a_served_app_answers_until_dropped() {
-        let served = Served::start(Router::new().fallback(|| async { "hello" }));
+        // Only the app holds the other reference, so it is gone once the server has let go of the app.
+        let app = std::sync::Arc::new(());
+        let held = app.clone();
+        let served = Served::start(Router::new().fallback(move || {
+            let _held = held.clone();
+            async { "hello" }
+        }));
         let mut tcp = std::net::TcpStream::connect(served.addr).unwrap();
         tcp.write_all(b"GET / HTTP/1.0\r\n\r\n").unwrap();
         let mut reply = String::new();
         tcp.read_to_string(&mut reply).unwrap();
         assert!(reply.starts_with("HTTP/1.0 200"), "{reply}");
         assert!(reply.ends_with("hello"), "{reply}");
-        let addr = served.addr;
         drop(served);
-        assert!(std::net::TcpStream::connect(addr).is_err());
+        assert_eq!(std::sync::Arc::strong_count(&app), 1);
     }
 }
