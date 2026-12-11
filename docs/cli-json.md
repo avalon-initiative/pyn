@@ -79,6 +79,7 @@ and `lock` null when unlocked. `TreeEntry` is `{name, path, kind, mode, last_cha
   ],
   "counts": {"staged": 0, "modified": 1, "behind": 1, "ahead": 0, "unmerged": 0, "new": 0, "untracked": 0,
              "locked_by_you": 1, "locked_by_others": 0, "needs_lock": 0, "blocked_by_lock": 0, "needs_resolve": 0},
+  "upstream_gone": false,
   "unpublished_commits": 0,
   "collisions": [{"key": "art/arena.png", "names": [["Art/Arena.png"], ["Art/arena.png"]]}]
 }
@@ -94,6 +95,8 @@ commit while the signed-in user holds no lock on it: `needs_lock` when nobody ho
 does (`lock.owner` names them). `pyn push` refuses both; `counts.needs_lock` and `counts.blocked_by_lock` total them.
 `needs_resolve` is for an exclusive file with changes on an older revision than the head its lock was taken at
 ([below](#lock-on-a-copy-edited-on-an-older-revision)); `counts.needs_resolve` totals them, and commit and push refuse them.
+`upstream_gone` is true when the branch follows a server branch that no longer exists; the listing's modes and locks are
+then those of the default branch.
 `collisions` lists the [paths that name one file](concepts/pyn-toml.md#paths-that-name-one-file) among the files read, as
 `CollisionGroup` (see `audit --collisions`), and is empty when there are none.
 `lock.mine` is true when the signed-in user holds it. `pyn edit` has no `--json` document.

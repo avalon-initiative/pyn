@@ -110,6 +110,15 @@ impl LocalStore {
         self.published_or_base(branch)
     }
 
+    /// What the unpublished commits are measured from: the published tip, or with the upstream gone, what the server's
+    /// other branches hold.
+    pub(crate) fn compared_to(&self, branch: &str) -> Result<Option<ObjectId>> {
+        match self.published(branch)? {
+            None => self.newest_on_server(branch),
+            published => Ok(published),
+        }
+    }
+
     /// The policy file at the tip of the local branch; none when the file does not parse.
     pub(crate) fn policy_at_tip(&self, branch: &str) -> Result<Option<crate::policy::Policy>> {
         let tree = self.tree_of(self.tip(branch)?)?;
@@ -271,7 +280,7 @@ impl LocalStore {
     /// The local commits the server's tip does not have, and the paths whose content they changed in all.
     pub fn unpublished(&self, branch: &str) -> Result<Unpublished> {
         let repo = self.repo();
-        let (Some(tip), published) = (self.tip(branch)?, self.published(branch)?) else {
+        let (Some(tip), published) = (self.tip(branch)?, self.compared_to(branch)?) else {
             return Ok(Unpublished::default());
         };
         if Some(tip) == published {

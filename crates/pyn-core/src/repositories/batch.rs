@@ -121,6 +121,19 @@ impl Repositories {
         Ok(records.into_iter().zip(roles).collect())
     }
 
+    /// `owner/name` of each of `ids` the viewer may know about, in order; the others are left out.
+    pub async fn known_addresses(
+        &self,
+        ids: &[RepoId],
+        who: Option<&Identity>,
+    ) -> Result<Vec<String>> {
+        let known = self.known_to(ids, who).await?;
+        Ok(ids
+            .iter()
+            .filter_map(|id| known.get(id).map(RepoRecord::address))
+            .collect())
+    }
+
     /// The records of `ids` the viewer may know about, by id.
     pub(super) async fn known_to(
         &self,
