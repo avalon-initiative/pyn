@@ -83,8 +83,8 @@ the lock and a base equal to the head. In a pushed merge, an exclusive path both
 changed is accepted only under the pusher's lock, as the person's resolution
 ([merges pushed from a local store](merging.md#merges-in-a-workspace-with-local-commits)); pushed merges are not checked again.
 A merge, pushed or not, and a fast-forward that would move an exclusive path someone else holds a live lock on are refused
-with `lock_held` ([write rules](enforcement.md#the-rules)). One that puts a file added again after a deletion over the
-default branch's file needs your own lock ([new files](enforcement.md#new-files-need-no-lock)). The
+with `lock_held` ([write rules](enforcement.md#the-rules)). One that puts over the
+default branch's file a version not edited from it needs your own lock ([new files](enforcement.md#new-files-need-no-lock)). The
 read-only bit on disk is a convenience that stops an editor saving the file in the first place; deleting it does not skip the
 lock, it only means the rejection comes at commit time instead of save time. A rejected change leaves nothing behind.
 
