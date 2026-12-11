@@ -412,6 +412,7 @@ mod tests {
             user: None,
             repo: Some("o/r".into()),
             branch: None,
+            follows_upstream: false,
             on_git: false,
             part_size: DEFAULT_PART_SIZE,
         }
