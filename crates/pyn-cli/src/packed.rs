@@ -18,22 +18,26 @@ pub const PARALLEL: usize = 4;
 /// The largest frame the client accepts from a server.
 const MAX_FRAME: u64 = 64 << 20;
 
-/// Whether the server advertises packed transfer, asked once per server and run.
+/// Whether the server advertises packed transfer.
 pub fn offered(api: &Api) -> bool {
-    static SEEN: Mutex<Option<HashMap<String, bool>>> = Mutex::new(None);
+    capabilities(api).is_some_and(|c| c.packed_transfer)
+}
+
+/// What the server says it supports, asked once per server and run.
+pub fn capabilities(api: &Api) -> Option<api::ServerCapabilities> {
+    static SEEN: Mutex<Option<HashMap<String, Option<api::ServerCapabilities>>>> = Mutex::new(None);
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(known) = seen.as_ref().and_then(|m| m.get(&api.base)) {
-        return *known;
+        return known.clone();
     }
     let offered = api
         .transport
         .send(api.anonymous(Method::GET, "/v1/capabilities"))
         .ok()
         .filter(|r| r.is_success())
-        .and_then(|r| r.json::<api::ServerCapabilities>().ok())
-        .is_some_and(|c| c.packed_transfer);
+        .and_then(|r| r.json::<api::ServerCapabilities>().ok());
     seen.get_or_insert_default()
-        .insert(api.base.clone(), offered);
+        .insert(api.base.clone(), offered.clone());
     offered
 }
 
