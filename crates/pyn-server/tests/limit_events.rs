@@ -722,7 +722,7 @@ async fn an_assembly_refused_at_recording_queues_nothing_and_leaves_the_storage_
     assert_one_storage_event(&w, sub, 1).await;
 }
 
-use crate::failing_webhooks;
+use crate::{failing_webhooks, logs};
 
 #[derive(Clone, Default)]
 struct LogBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
@@ -749,7 +749,7 @@ async fn a_failed_webhook_append_preserves_the_limit_error_and_logs_the_loss() {
         .with_ansi(false)
         .with_writer(move || capture.clone())
         .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    let _guard = logs::set_default(subscriber);
     let hooks = Arc::new(failing_webhooks::FailingWebhooks::default());
     let meta = Arc::new(MemoryMetadataStore::new());
     let clock = Arc::new(ManualClock::new(
