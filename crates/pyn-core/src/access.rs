@@ -1796,7 +1796,7 @@ pub mod ssh {
 
     use super::*;
 
-    const MIN_RSA_BITS: usize = 2048;
+    pub(crate) const MIN_RSA_BITS: u32 = 2048;
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct ParsedKey {
@@ -1818,11 +1818,7 @@ pub mod ssh {
             | Algorithm::SkEd25519
             | Algorithm::SkEcdsaSha2NistP256 => {}
             Algorithm::Rsa { .. } => {
-                let bits = key
-                    .key_data()
-                    .rsa()
-                    .and_then(|r| r.n.as_positive_bytes())
-                    .map_or(0, |n| n.len() * 8);
+                let bits = key.key_data().rsa().map_or(0, |r| r.key_size());
                 if bits < MIN_RSA_BITS {
                     return Err(bad(format!(
                         "RSA keys must be at least {MIN_RSA_BITS} bits; this one is {bits}"

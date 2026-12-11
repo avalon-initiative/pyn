@@ -87,7 +87,7 @@ impl Authenticator {
     pub fn cose_key(&self) -> Vec<u8> {
         match &self.key {
             Key::Es256(k) => {
-                let pt = k.verifying_key().to_encoded_point(false);
+                let pt = k.verifying_key().to_sec1_point(false);
                 map(&[
                     (int(1), int(2)),
                     (int(3), int(-7)),

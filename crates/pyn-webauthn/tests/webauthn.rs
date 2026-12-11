@@ -262,7 +262,7 @@ fn registration_key_rejections() {
     );
     let ok = Authenticator::es256(2);
     let pt = match &ok.key {
-        Key::Es256(k) => k.verifying_key().to_encoded_point(false),
+        Key::Es256(k) => k.verifying_key().to_sec1_point(false),
         _ => unreachable!(),
     };
     for (kty, crv) in [(1, 1), (2, 2)] {
