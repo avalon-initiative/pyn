@@ -176,7 +176,7 @@ A `branch` the server does not have is created by the push, atomically with the 
 
 The route is additive: `changesets` and `checkin` remain the direct route, and no existing field changed.
 
-`GET /v1/capabilities` needs no credentials and answers `{local_commits: true, version, revision, packed_transfer, passkeys}` on a server with these routes (`packed_transfer` is true on a server with the [packed routes](#packed-transfer)). `version` is the server's release version and `revision` the commit it was built from (null when the build did not record one: `PYN_REVISION` at compile time, set by the Docker `REVISION` build arg and the release binaries). A response without `version` comes from an older server, and the CLI still reads `local_commits` from it. A client checks it before it keeps commits locally (`pyn clone`, `pyn migrate`); a server without the route (404) or with `local_commits` false is too old, and the client refuses with a message to upgrade or opt out. The direct routes stay for the web app and for use without a workspace.
+`GET /v1/capabilities` needs no credentials and answers `{local_commits: true, version, revision, packed_transfer, push_restores, passkeys}` on a server with these routes (`packed_transfer` is true on a server with the [packed routes](#packed-transfer)). `version` is the server's release version and `revision` the commit it was built from (null when the build did not record one: `PYN_REVISION` at compile time, set by the Docker `REVISION` build arg and the release binaries). A response without `version` comes from an older server, and the CLI still reads `local_commits` from it. A client checks it before it keeps commits locally (`pyn clone`, `pyn migrate`); a server without the route (404) or with `local_commits` false is too old, and the client refuses with a message to upgrade or opt out. The direct routes stay for the web app and for use without a workspace.
 
 Errors, as `{code, message}`: `not_fast_forward` (409), `lock_required` and `lock_held` (409), `stale_base` (409),
 `storage_limit_reached` (409), `push_invalid` (400, an id that does not hash, bytes that are not a git object, a missing tree, a merge of a commit the
@@ -324,6 +324,18 @@ repository is readable without credentials). A client that keeps commits and tre
   wrote, email included: the [commit email](access/accounts.md#your-commit-email) setting applies only to commits the server writes,
   and the CLI's [local commits](workspace.md#local-commits) take it as their default. Readers of the repository see whatever
   email the commits carry.
+
+### Restores in a push
+
+A commit that brings a path back to an older revision says so in a git extra header, one per path:
+`pyn-restored-from <revision> <path>`, with every byte of the path outside `A-Z a-z 0-9 - . _ ~ /` percent-encoded. A server
+with `push_restores` in its capabilities needs the `restore` permission for such a push (`forbidden`), sets `restored_from`
+on the new revision and writes a restore audit entry beside the checkin. A header that names a path the commit does not
+write, a revision the path does not have (or its deletion), or content other than that revision's refuses the push with
+`push_invalid`. On a shared path, and on a commit the repository already holds, the header changes nothing. A server without
+the capability ignores it.
+
+The header records what the client did; it does not stop anyone with `checkin` from committing old bytes as an ordinary change.
 
 ### Merge commits in a push
 

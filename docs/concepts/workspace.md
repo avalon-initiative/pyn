@@ -403,7 +403,7 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
 - `pyn add` stages as before; an exclusive path needs no lock to be staged, and `add` says the lock is needed to publish.
 - `pyn commit` records one commit on the local branch in `store/` and publishes nothing: the commit is git-encoded with
   SHA-256 ids, so the id is the one the server will accept on push, and the blobs of the staged files go into the store.
-  The output says the commit is local and not yet published. The author and committer are your account name with the
+  The author and committer are your account name with the
   `email` setting (the workspace's, else your user file's: `pyn config set email you@example.org`, `--global` for every
   workspace), else the [commit email](access/accounts.md#your-commit-email) the server reports in `GET /v1/me` (your private commit
   address unless you chose a verified one), else `<name>@pyn.invalid` (a server too old to report one). `--author` still
@@ -490,9 +490,8 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   `exclusive`, a glob that does not compile) and commits nothing; the server's fuller check (unknown keys, path forms,
   an entry in both lists) still runs at push.
 
-Two commands still act on the server at once, with or without the store: `pyn merge <branch>` merges two server branches
-(as does concluding it with `pyn commit` after conflicts), and `pyn restore <path> <revision>` publishes the older content
-as a new revision. The server stays the only authority over commits, locks and policy.
+The server stays the only authority over commits, locks and policy: what is committed, merged or restored here is judged
+when it is pushed.
 
 ### Local branches
 
@@ -519,6 +518,8 @@ some branches exist only here, some only on the server, and the remote-tracking 
 - A branch the server does not have (a local-only branch) has no server counterpart, so `pyn update`
   refuses on it, `pyn pull` needs an upstream, and the server's file listing, modes and locks are those of the default branch.
   `pyn merge <branch>` is still the server's merge of two server branches.
+- When the server branch a local one follows is deleted, `pyn status` says the upstream is gone, as git does (`[gone]` with
+  `-sb`), and reports the local state with the default branch's modes and locks.
 - In a workspace cloned with `--no-local-store` the branch commands, and the web app, act on the server as before.
 
 ### Fetch, pull and push

@@ -62,10 +62,7 @@ fn amend_with_a_message_replaces_the_tip_on_the_same_parent() {
     commit(&env, &ws, "Source/a.cpp", "changed\n", "first try");
     let before = git(&ws, &["rev-parse", "main"]);
     let out = env.ok(&ws, "alice", &["commit", "--amend", "-m", "better words"]);
-    assert!(
-        out.contains("better words") && out.contains("not yet published"),
-        "{out}"
-    );
+    assert!(out.contains("better words"), "{out}");
 
     let after = git(&ws, &["rev-parse", "main"]);
     assert_ne!(after, before);

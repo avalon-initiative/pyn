@@ -11,7 +11,10 @@ use super::{
     Harness, Store, blob, capped_service, harness, harness_with, path, repo_record, user, who,
 };
 use crate::commit_record::{TreeChange, tree_of};
-use crate::{FileMode, Mode, ObjectId, Permission, Principal, PushObjects, PynError, RevisionId};
+use crate::{
+    AuditAction, AuditQuery, FileMode, Mode, ObjectId, Permission, Principal, PushObjects,
+    PynError, RevisionId,
+};
 
 pub(super) type Files = BTreeMap<String, (FileMode, ObjectId)>;
 
@@ -50,6 +53,22 @@ fn commit_raw(
     }
     .encode(Algorithm::Sha256)
     .unwrap()
+}
+
+/// `build` with the header saying `p` is revision `revision` again.
+fn restoring(files: &Files, parent: ObjectId, p: &str, revision: u64, n: i64) -> Built {
+    let tree = snapshot_tree(files);
+    let raw = pyn_object::Commit {
+        tree: tree.root,
+        parents: vec![parent],
+        author: who_signed(T0 + n),
+        committer: who_signed(T0 + n),
+        extra_headers: vec![pyn_object::restored_header(p, revision)],
+        message: b"back\n".to_vec(),
+    }
+    .encode(Algorithm::Sha256)
+    .unwrap();
+    built_from(raw, tree.trees)
 }
 
 fn built_from(raw: Vec<u8>, trees: Vec<(ObjectId, Vec<u8>)>) -> Built {
@@ -169,6 +188,85 @@ pub async fn a_push_lands_its_commits_under_their_own_ids(store: Store) {
     assert_eq!(report.commits, 2);
     let snap = h.svc.snapshot_on("main").await.unwrap();
     assert_eq!(snap.entries.len(), 3);
+}
+
+pub async fn a_pushed_restore_is_recorded_and_checked(store: Store) {
+    let h = harness(store);
+    let (one, two) = (blob(&h, "one").await, blob(&h, "two").await);
+    let map = "Content/Mine map.umap";
+    let mut files = Files::new();
+    set(&mut files, map, one);
+    let first = build(&files, None, "first", 1);
+    set(&mut files, map, two);
+    let second = build(&files, Some(first.id), "second", 2);
+    h.svc
+        .push_commits(&who("alice"), "main", objects(&[&first]))
+        .await
+        .unwrap();
+    h.svc
+        .checkout(&path(map), &user("alice"), Some(RevisionId(1)))
+        .await
+        .unwrap();
+    h.svc
+        .push_commits(&who("alice"), "main", objects(&[&second]))
+        .await
+        .unwrap();
+    h.svc
+        .checkout(&path(map), &user("alice"), Some(RevisionId(2)))
+        .await
+        .unwrap();
+
+    set(&mut files, map, one);
+    for (bad, why) in [
+        (restoring(&files, second.id, map, 9, 3), "no revision"),
+        (restoring(&files, second.id, map, 2, 4), "other content"),
+        (
+            restoring(&files, second.id, "Content/other.umap", 1, 5),
+            "unchanged path",
+        ),
+    ] {
+        let err = h
+            .svc
+            .push_commits(&who("alice"), "main", objects(&[&bad]))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, PynError::PushInvalid(_)), "{why}: {err}");
+    }
+    let back = restoring(&files, second.id, map, 1, 6);
+    let weak = Principal {
+        permissions: BTreeSet::from([Permission::Read, Permission::Checkin]),
+        ..who("alice")
+    };
+    let err = h
+        .svc
+        .push_commits(&weak, "main", objects(&[&back]))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, PynError::Forbidden(Permission::Restore)),
+        "{err}"
+    );
+    assert_eq!(head(&h, "main").await, Some(second.id));
+
+    let revs = h
+        .svc
+        .push_commits(&who("alice"), "main", objects(&[&back]))
+        .await
+        .unwrap();
+    assert_eq!(revs[0].restored_from, Some(RevisionId(1)));
+    let history = h.svc.history(&path(map)).await.unwrap();
+    assert_eq!(history[2].restored_from, Some(RevisionId(1)));
+    let log = h
+        .svc
+        .audit(&AuditQuery {
+            action: Some(AuditAction::Restore),
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(log.len(), 1);
+    assert!(h.svc.verify(None, true).await.unwrap().problems.is_empty());
 }
 
 pub async fn a_push_must_fast_forward_the_branch(store: Store) {

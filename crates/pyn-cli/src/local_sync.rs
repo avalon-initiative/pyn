@@ -9,7 +9,9 @@ use base64::engine::general_purpose::STANDARD;
 use pyn_git::Expect;
 use pyn_gitwork::{Entry, Pathspec};
 use pyn_merge::{Outcome, merge_text, render_markers};
-use pyn_object::{Commit, FileMode, Kind, ObjectId, Presence, hash_object, parse_tree};
+use pyn_object::{
+    Commit, FileMode, Kind, ObjectId, Presence, RESTORED_FROM, hash_object, parse_tree,
+};
 use pyn_proto as api;
 
 use crate::backend::Backend;
@@ -625,7 +627,7 @@ impl LocalStore {
         branch: &str,
         mut paths: impl Iterator<Item = &'a String>,
     ) -> Result<HashSet<String>> {
-        let published = self.published(branch)?;
+        let published = self.compared_to(branch)?;
         let known = self.ancestors(published)?;
         let Some(outgoing) = self.first_parents(self.tip(branch)?, &known)? else {
             return Ok(HashSet::new());
@@ -998,7 +1000,7 @@ fn fetch_for(backend: &dyn Backend, ws: &Workspace, files: bool) -> Result<Fetch
     Ok((fetched, pinned))
 }
 
-fn is_code(e: &anyhow::Error, code: &str) -> bool {
+pub(crate) fn is_code(e: &anyhow::Error, code: &str) -> bool {
     e.downcast_ref::<ApiError>().is_some_and(|e| e.code == code)
 }
 
@@ -1300,7 +1302,7 @@ pub fn explain_push(err: anyhow::Error, branch: &str) -> anyhow::Error {
         ),
         "forbidden" => (
             format!(" ! [rejected]        {branch} -> {branch} (forbidden)"),
-            "You need the checkin permission on this repository, and the `edit_policy` permission to change `.pyn/pyn.toml` on the default branch.",
+            "You need the checkin permission on this repository, `restore` to push a restore, and `edit_policy` to change `.pyn/pyn.toml` on the default branch.",
         ),
         "invalid_rules" => (
             format!(" ! [rejected]        {branch} -> {branch} (invalid policy)"),
@@ -1513,6 +1515,7 @@ fn push_branch(
     }
     check_locks(backend, store, &outgoing, (local, branch), on_server)?;
     let (blobs, commits, trees) = store.plan(&outgoing)?;
+    note_unrecorded_restores(backend, store, &outgoing)?;
     let packed = backend
         .pyn_server("push")
         .ok()
@@ -1558,6 +1561,30 @@ fn push_branch(
         adopt_pushed(backend, ws, store, &tip, &response)?;
     }
     print_pushed(backend, (published, head), (local, branch), &response)
+}
+
+/// Says so when the server is too old to record the restores in the commits it is sent.
+fn note_unrecorded_restores(
+    backend: &dyn Backend,
+    store: &LocalStore,
+    outgoing: &Outgoing,
+) -> Result<()> {
+    let mut restores = false;
+    for id in &outgoing.commits {
+        let headers = store.repo().commit(id)?.extra_headers;
+        restores |= headers.iter().any(|(n, _)| n.as_slice() == RESTORED_FROM);
+    }
+    let recorded = || {
+        let api = backend.pyn_server("push").ok();
+        api.and_then(packed::capabilities)
+            .is_some_and(|c| c.push_restores)
+    };
+    if restores && !recorded() {
+        eprintln!(
+            "note: this server is too old to record a restore; the restored files are pushed as ordinary revisions"
+        );
+    }
+    Ok(())
 }
 
 /// Moves the server's `branch` from the head `from` to `target`, a commit it holds that descends from it.

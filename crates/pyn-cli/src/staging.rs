@@ -19,6 +19,7 @@ use crate::local_commit::{self, Made, Staged};
 use crate::local_store::LocalStore;
 use crate::lock_view::LockView;
 use crate::quiet::say;
+use crate::restore_notes;
 use crate::workspace::{FileState, Workspace, hash_of, set_read_only};
 use crate::{branch, localfile, sync};
 
@@ -843,12 +844,15 @@ pub fn amend(
     let changes = staged_changes(ws, index)?;
     let who = local_commit::signature(backend, Some(ws))?;
     let author = flags.server_author(&old.author)?;
-    let Some(made) = store.amend_tip(&branch, tip, &changes, message, &author, &who)? else {
+    let restored = restore_notes::headers(ws, &changes)?;
+    let Some(made) = store.amend_tip(&branch, tip, &changes, message, (&author, &who), restored)?
+    else {
         eprintln!(
             "the amended commit would change no file; drop it with `pyn reset --soft HEAD~1` instead"
         );
         std::process::exit(1);
     };
+    restore_notes::forget(ws, &changes)?;
     after_local_commit(backend, ws, (selection, listed), &branch, message, &made)
 }
 
@@ -873,10 +877,13 @@ fn commit_local(
     }
     let who = local_commit::signature(backend, Some(ws))?;
     let author = flags.server_author(&who)?;
-    let Some(made) = store.commit_staged(&branch, &changes, message, &author, &who)? else {
+    let restored = restore_notes::headers(ws, &changes)?;
+    let Some(made) = store.commit_staged(&branch, &changes, message, &author, &who, restored)?
+    else {
         eprintln!("nothing to commit; the changes match the local branch");
         std::process::exit(1);
     };
+    restore_notes::forget(ws, &changes)?;
     after_local_commit(backend, ws, (selection, listed), &branch, message, &made)
 }
 
@@ -963,7 +970,6 @@ fn after_local_commit(
         crate::snapshot::short(&made.id.to_hex())
     );
     say!("{} file(s) changed", made.changed);
-    say!("this commit is local and not yet published to the server");
     Ok(())
 }
 

@@ -161,8 +161,10 @@ In a workspace with local commits, the default, it follows `git restore --source
 takes that revision's content, to be staged, committed and pushed like any edit. `--staged` stages it and leaves the file,
 `--staged --worktree` does both. No lock is needed to restore; publishing needs it, as for any change to an exclusive file.
 Local edits of the file, or an untracked file in its place, are overwritten only after a confirmation (or `--yes`), and `-m` is refused (the message belongs to
-`pyn commit`). What is pushed is an ordinary revision: it needs the `checkin` permission, not `restore`, and records no
-`restored_from`.
+`pyn commit`). While the committed content is still the restored one, the local commit also carries the restore (a
+`pyn-restored-from` header), so pushing it needs the `restore` permission too, records `restored_from` and writes a restore
+audit entry ([restores in a push](commits.md#restores-in-a-push)). Edited further, it is an ordinary revision. A server too
+old for the header records an ordinary revision, and `pyn push` says so.
 
 Outside a workspace, in a workspace without local commits, and through the API and the web app, a restore is made on the
 server at once, and it is guarded because it changes the head for everyone. It needs the live lock on the path, the `restore` permission, and a

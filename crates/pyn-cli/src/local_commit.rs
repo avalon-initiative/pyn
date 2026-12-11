@@ -6,12 +6,13 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use anyhow::{Context, Result, bail};
 use pyn_git::Expect;
 use pyn_gitwork::{Entry, Pathspec};
-use pyn_object::{Commit, Kind, ObjectId, Signature, hash_object};
+use pyn_object::{Commit, Kind, ObjectId, RESTORED_FROM, Signature, hash_object, parse_restored};
 use pyn_proto as api;
 
 use crate::backend::Backend;
 use crate::git_home::clean_message;
 use crate::local_store::{ALGORITHM, Files, LocalStore, build_trees, file_mode};
+use crate::restore_notes::{self, Header};
 use crate::workspace::{Settings, Workspace};
 
 /// A staged change: the new mode and content of a path, or `None` for its removal.
@@ -110,6 +111,15 @@ impl LocalStore {
         self.published_or_base(branch)
     }
 
+    /// What the unpublished commits are measured from: the published tip, or with the upstream gone, what the server's
+    /// other branches hold.
+    pub(crate) fn compared_to(&self, branch: &str) -> Result<Option<ObjectId>> {
+        match self.published(branch)? {
+            None => self.newest_on_server(branch),
+            published => Ok(published),
+        }
+    }
+
     /// The policy file at the tip of the local branch; none when the file does not parse.
     pub(crate) fn policy_at_tip(&self, branch: &str) -> Result<Option<crate::policy::Policy>> {
         let tree = self.tree_of(self.tip(branch)?)?;
@@ -155,6 +165,7 @@ impl LocalStore {
         message: &str,
         author: &Signature,
         who: &Signature,
+        headers: Vec<Header>,
     ) -> Result<Option<Made>> {
         let parent = self.tip(branch)?;
         let parent_tree = self.tree_of(parent)?;
@@ -164,7 +175,7 @@ impl LocalStore {
                 parents: parent.into_iter().collect(),
                 author: author.clone(),
                 committer: who.clone(),
-                extra_headers: Vec::new(),
+                extra_headers: headers,
                 message: clean_message(&[message.to_string()]),
             }
         })
@@ -178,8 +189,8 @@ impl LocalStore {
         tip: ObjectId,
         staged: &[Staged],
         message: &str,
-        author: &Signature,
-        who: &Signature,
+        (author, who): (&Signature, &Signature),
+        headers: Vec<Header>,
     ) -> Result<Option<Made>> {
         let old = self.repo().commit(&tip)?;
         let parent_tree = self.tree_of(old.parents.first().copied())?;
@@ -188,17 +199,41 @@ impl LocalStore {
             Some(tip),
             (Some(old.tree), parent_tree),
             staged,
-            |tree| Commit {
-                tree,
-                parents: old.parents,
-                author: author.clone(),
-                committer: who.clone(),
-                extra_headers: old
+            |tree| {
+                let mut kept: Vec<Header> = old
                     .extra_headers
-                    .into_iter()
-                    .filter(|(k, _)| k.as_slice() != b"gpgsig" && k.as_slice() != b"gpgsig-sha256")
-                    .collect(),
-                message: clean_message(&[message.to_string()]),
+                    .iter()
+                    .filter(|(k, _)| {
+                        k.as_slice() != b"gpgsig"
+                            && k.as_slice() != b"gpgsig-sha256"
+                            && k.as_slice() != RESTORED_FROM
+                    })
+                    .cloned()
+                    .collect();
+                // What was staged now wins over what the amended commit restored.
+                let mut restores = headers;
+                restores.extend(
+                    restore_notes::carried(
+                        self,
+                        &old.extra_headers,
+                        (tree, parent_tree),
+                        Some(old.tree),
+                    )
+                    .unwrap_or_default(),
+                );
+                let mut named = HashSet::new();
+                restores.retain(|(_, value)| {
+                    parse_restored(value).is_ok_and(|(path, _)| named.insert(path))
+                });
+                kept.extend(restores);
+                Commit {
+                    tree,
+                    parents: old.parents.clone(),
+                    author: author.clone(),
+                    committer: who.clone(),
+                    extra_headers: kept,
+                    message: clean_message(&[message.to_string()]),
+                }
             },
         )
     }
@@ -271,7 +306,7 @@ impl LocalStore {
     /// The local commits the server's tip does not have, and the paths whose content they changed in all.
     pub fn unpublished(&self, branch: &str) -> Result<Unpublished> {
         let repo = self.repo();
-        let (Some(tip), published) = (self.tip(branch)?, self.published(branch)?) else {
+        let (Some(tip), published) = (self.tip(branch)?, self.compared_to(branch)?) else {
             return Ok(Unpublished::default());
         };
         if Some(tip) == published {
