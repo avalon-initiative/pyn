@@ -1143,3 +1143,45 @@ async fn can_delete_follows_the_delete_rule_with_token_narrowing_and_organizatio
     let r = send(&w.app, &w.bob, "DELETE", "/v1/repos/acme/tools", None).await;
     assert_eq!(r.status, StatusCode::NO_CONTENT);
 }
+
+#[tokio::test]
+async fn a_token_listing_names_no_repository_its_user_can_no_longer_see() {
+    let w = member_of_one_repository().await;
+    let r = create(
+        &w.app,
+        &w.bob,
+        body("acme", "selected", &["acme/tools"], WRITE),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let repos_of = |app: Router, who: String| async move {
+        let r = send(&app, &who, "GET", "/v1/tokens", None).await;
+        r.json::<Vec<api::TokenInfo>>()
+            .into_iter()
+            .find(|t| t.name == "ci")
+            .unwrap()
+            .repository_access
+            .repos
+    };
+    assert_eq!(repos_of(w.app.clone(), w.bob.clone()).await, ["acme/tools"]);
+
+    let r = send(
+        &w.app,
+        &w.alice,
+        "DELETE",
+        "/v1/orgs/acme/members/bob",
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let r = send(
+        &w.app,
+        &w.alice,
+        "PATCH",
+        "/v1/repos/acme/tools",
+        Some(json!({"name": "secret-project"})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(repos_of(w.app.clone(), w.bob.clone()).await.is_empty());
+}

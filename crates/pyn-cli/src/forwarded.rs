@@ -1,4 +1,4 @@
-//! A `pyn merge` that only fast-forwarded the local branch, so that `pyn push` can publish it as the server's own
+//! A `pyn merge` or `pyn rebase` that only fast-forwarded the local branch, so that `pyn push` can publish it as the server's own
 //! fast-forward. It holds only while the branch ref is the very one the merge wrote; anything else discards it.
 
 use std::collections::BTreeMap;
@@ -18,12 +18,12 @@ pub struct Forward {
     to: String,
     /// What was merged, as it can be merged again.
     pub source: String,
-    /// The identity of the ref file the merge wrote.
+    /// The identity of the ref file the fast-forward wrote.
     stamp: String,
 }
 
 impl Forward {
-    /// The server head the merge started from.
+    /// The server head the fast-forward started from.
     pub fn from(&self) -> Result<ObjectId> {
         parse_id(&self.from)
     }
@@ -62,7 +62,7 @@ fn stamp(store: &LocalStore, branch: &str) -> Option<String> {
     Some(format!("{}.{node}", written.as_nanos()))
 }
 
-/// Notes that `pyn merge` has just fast-forwarded `branch`, whose ref is written, from `from` to `to`.
+/// Notes that `branch`, whose ref is written, has just been fast-forwarded from `from` to `to`.
 pub fn note(
     store: &LocalStore,
     branch: &str,
