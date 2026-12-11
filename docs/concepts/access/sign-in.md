@@ -277,7 +277,7 @@ ships, a linked key opens no session and authenticates no request.
 
 As on GitHub, a key belongs to exactly one account: its fingerprint, the same `SHA256:...` that `ssh-keygen -l` prints,
 is unique across the server, and linking a key that another account has is refused. Ed25519, ECDSA, security keys and RSA
-of at least 2048 bits are accepted; DSA and small RSA keys are not. Keys belong to the account: only its holder reaches them, and a
+of 2048 to 8192 bits are accepted; DSA and RSA keys outside that range are not. Keys belong to the account: only its holder reaches them, and a
 [server administrator](joining.md#protecting-open-registration) can list and remove another account's keys with `?user=`. A
 repository role, `manage_users` included, never reaches an account's keys; with it someone lists and revokes only the
 tokens limited to repositories they manage (below).

@@ -3018,7 +3018,7 @@ pub struct CreatedInvite {
 pub struct AddKeyRequest {
     /// A name for the key; defaults to the key's own comment.
     pub title: Option<String>,
-    /// The public key as an OpenSSH line.
+    /// The public key as an OpenSSH line: Ed25519, ECDSA, a security key, or RSA of 2048 to 8192 bits.
     pub key: String,
 }
 

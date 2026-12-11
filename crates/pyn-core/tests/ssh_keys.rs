@@ -3,15 +3,18 @@ use std::sync::Arc;
 use chrono::{TimeZone, Utc};
 use pyn_core::memory::MemoryAccessStore;
 use pyn_core::{
-    AccessService, Credential, Identity, ManualClock, Permission, PynError, RepoId, Role, UserId,
-    ssh,
+    AccessService, AccessStore, Credential, Identity, ManualClock, Permission, PynError, RepoId,
+    Role, SshKeyRecord, UserId, ssh,
 };
+use ssh_key::public::RsaPublicKey;
+use ssh_key::{Mpint, PublicKey};
 
 const ED1: &str = include_str!("fixtures/keys/ed1.pub");
 const ED2: &str = include_str!("fixtures/keys/ed2.pub");
 const EC: &str = include_str!("fixtures/keys/ec.pub");
 const RSA2048: &str = include_str!("fixtures/keys/rsa2048.pub");
 const RSA1024: &str = include_str!("fixtures/keys/rsa1024.pub");
+const RSA8192: &str = include_str!("fixtures/keys/rsa8192.pub");
 const DSA: &str = include_str!("fixtures/keys/dsa.pub");
 const FINGERPRINTS: &str = include_str!("fixtures/keys/fingerprints.txt");
 
@@ -24,7 +27,13 @@ fn fingerprint_from_ssh_keygen(name: &str) -> &'static str {
 
 #[test]
 fn fingerprints_match_what_ssh_keygen_prints() {
-    for (name, key) in [("ed1", ED1), ("ed2", ED2), ("ec", EC), ("rsa2048", RSA2048)] {
+    for (name, key) in [
+        ("ed1", ED1),
+        ("ed2", ED2),
+        ("ec", EC),
+        ("rsa2048", RSA2048),
+        ("rsa8192", RSA8192),
+    ] {
         let parsed = ssh::parse(key).unwrap();
         assert_eq!(
             parsed.fingerprint,
@@ -77,8 +86,50 @@ fn weak_unknown_and_malformed_keys_are_refused() {
     );
 }
 
+// A public key with a modulus of exactly `bits` bits; registration needs no private half.
+fn rsa_of(bits: usize) -> String {
+    let mut n = vec![0xff; bits.div_ceil(8)];
+    n[0] >>= n.len() * 8 - bits;
+    let e = Mpint::from_bytes(&[1, 0, 1]).unwrap();
+    let key = RsaPublicKey::new(e, Mpint::from_bytes(&n).unwrap()).unwrap();
+    PublicKey::from(key).to_openssh().unwrap()
+}
+
+#[test]
+fn rsa_keys_larger_than_8192_bits_are_refused() {
+    ssh::parse(&rsa_of(8192)).unwrap();
+    for bits in [8193, 16384] {
+        let err = ssh::parse(&rsa_of(bits)).unwrap_err();
+        assert!(
+            matches!(&err, PynError::InvalidRequest(why) if why.contains("at most 8192 bits")),
+            "{bits}: {err}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_larger_key_registered_earlier_can_still_be_listed_and_removed() {
+    let (w, _root, alice) = world().await;
+    let user = UserId::new("alice");
+    let record = SshKeyRecord {
+        id: "old".into(),
+        user: user.clone(),
+        title: "big".into(),
+        algorithm: "ssh-rsa".into(),
+        public_key: rsa_of(16384),
+        fingerprint: "SHA256:old".into(),
+        created_at: Utc.with_ymd_and_hms(2026, 10, 1, 0, 0, 0).unwrap(),
+        last_used_at: None,
+    };
+    assert!(w.store.add_ssh_key(record.clone()).await.unwrap());
+    assert_eq!(w.svc.list_ssh_keys(&alice, &user).await.unwrap(), [record]);
+    w.svc.delete_ssh_key(&alice, &user, "old").await.unwrap();
+    assert!(w.svc.list_ssh_keys(&alice, &user).await.unwrap().is_empty());
+}
+
 struct World {
     svc: AccessService,
+    store: Arc<MemoryAccessStore>,
     repo: RepoId,
 }
 
@@ -93,12 +144,10 @@ async fn world() -> (World, Identity, Identity) {
     let clock = Arc::new(ManualClock::new(
         Utc.with_ymd_and_hms(2026, 10, 8, 9, 0, 0).unwrap(),
     ));
+    let store = Arc::new(MemoryAccessStore::new());
     let w = World {
-        svc: AccessService::new(
-            Arc::new(MemoryAccessStore::new()),
-            clock,
-            Arc::new(pyn_core::MemoryLimitEvents::new()),
-        ),
+        store: store.clone(),
+        svc: AccessService::new(store, clock, Arc::new(pyn_core::MemoryLimitEvents::new())),
         repo: RepoId::new("game"),
     };
     w.svc.admin_for_tests(&UserId::new("root")).await.unwrap();
