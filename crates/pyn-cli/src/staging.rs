@@ -963,7 +963,6 @@ fn after_local_commit(
         crate::snapshot::short(&made.id.to_hex())
     );
     say!("{} file(s) changed", made.changed);
-    say!("this commit is local and not yet published to the server");
     Ok(())
 }
 

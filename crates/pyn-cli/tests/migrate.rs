@@ -40,8 +40,7 @@ fn a_clean_legacy_workspace_migrates_and_then_commits_locally() {
 
     std::fs::write(ws.join("Source/a.cpp"), "two").unwrap();
     env.ok(&ws, "alice", &["add", "Source/a.cpp"]);
-    let out = env.ok(&ws, "alice", &["commit", "-m", "local"]);
-    assert!(out.contains("not yet published"), "{out}");
+    env.ok(&ws, "alice", &["commit", "-m", "local"]);
     let log = env.ok(&ws, "alice", &["log"]);
     let rows = common::cell_rows(&log);
     assert!(
