@@ -1338,6 +1338,7 @@ async fn capabilities(State(s): State<AppState>) -> Json<api::ServerCapabilities
             .map(str::to_string),
         packed_transfer: true,
         push_restores: true,
+        push_side_commits: true,
     })
 }
 

@@ -389,7 +389,9 @@ pub fn run(backend: &dyn Backend, api: &Api, ws: &Workspace, args: &MergeArgs) -
             println!("Auto-merging {}", String::from_utf8_lossy(path));
         }
     }
-    let unpublished = !store.on_server()?.contains(&theirs);
+    // An older server takes a merge only once it holds the merged commits.
+    let unpublished = !store.on_server()?.contains(&theirs)
+        && !crate::packed::capabilities(api).is_some_and(|c| c.push_side_commits);
     let hint = || {
         if unpublished {
             let name = match &source {

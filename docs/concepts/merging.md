@@ -195,8 +195,8 @@ The server judges the merge when it is pushed, with the rules above:
 - When the server's branch moved before the merge was pushed, the push is refused (`non-fast-forward`). `pyn pull` merges
   the server's commits, after which publishing needs your lock on the exclusive files the fast-forward changed. To avoid
   the locks, with nothing else committed on the branch, run `pyn reset --hard origin/<branch>` and merge again.
-- The server needs the merged commits before the merge commit that names them: after merging a local branch that was never
-  pushed (not a fast-forward), run `pyn push origin <branch>` first. `pyn push` says so.
+- Merging a local branch that was never pushed (not a fast-forward) needs no separate push: `pyn push` sends its commits with
+  the merge ([side commits](commits.md#side-commits)). An older server needs that branch pushed first, and `pyn push` says so.
 
 A conflict inside a pull is the same flow, see [conflicts in a pull](commits.md#conflicts-in-a-pull). The errors a push of a
 merge can give are `merge_conflict`, `lock_required`, `lock_held` and `not_fast_forward`.

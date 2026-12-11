@@ -91,6 +91,8 @@ pub struct Fetched {
 pub struct Outgoing {
     pub commits: Vec<ObjectId>,
     pub base: Option<ObjectId>,
+    /// `commits` and the side commits their merges bring in that the server lacks, parents first.
+    pub order: Vec<ObjectId>,
 }
 
 fn tracking_ref(branch: &str) -> String {
@@ -100,6 +102,7 @@ fn tracking_ref(branch: &str) -> String {
 /// What one outgoing commit changes or deletes, `(path, removes)`, and the files of its second parent.
 struct Written {
     commit: ObjectId,
+    side: bool,
     paths: Vec<(String, bool)>,
     merged: HashSet<String>,
 }
@@ -186,32 +189,78 @@ impl LocalStore {
         tip: Option<ObjectId>,
         published: Option<ObjectId>,
     ) -> Result<Option<Outgoing>> {
-        let known = self.ancestors(published)?;
-        let outgoing = self.first_parents(tip, &known)?;
-        let mut stored = self.on_server()?;
-        stored.extend(known);
-        for id in outgoing.iter().flat_map(|o| o.commits.iter().rev()) {
-            let parents = self.repo().commit(id)?.parents;
-            if let Some(local) = parents.iter().skip(1).find(|p| !stored.contains(p)) {
-                let holds = self
-                    .heads()?
-                    .into_iter()
-                    .find(|(_, tip)| tip == local)
-                    .map_or("<branch>".to_string(), |(name, _)| name);
-                bail!(
-                    "merge commit {} merges {}, which the server does not have; push that history first \
-                     (`pyn push origin {holds}`)",
-                    short(&id.to_hex()),
-                    short(&local.to_hex())
-                );
-            }
-        }
-        Ok(outgoing)
+        self.outgoing_with(tip, published, || false)
     }
 
-    /// Every commit of a remote-tracking branch, which the server therefore holds.
-    pub(crate) fn on_server(&self) -> Result<HashSet<ObjectId>> {
-        self.reach(self.remote_heads()?.into_iter().map(|(_, id)| id).collect())
+    /// Like `outgoing_to`; where `takes_sides` says the server accepts them, unpushed merged commits go along.
+    pub(crate) fn outgoing_with(
+        &self,
+        tip: Option<ObjectId>,
+        published: Option<ObjectId>,
+        takes_sides: impl FnOnce() -> bool,
+    ) -> Result<Option<Outgoing>> {
+        let known = self.ancestors(published)?;
+        let Some(mut outgoing) = self.first_parents(tip, &known)? else {
+            return Ok(None);
+        };
+        let mut stored = self.on_server()?;
+        stored.extend(known.iter().copied());
+        let mut missing = None;
+        for id in outgoing.commits.iter().rev() {
+            let parents = self.repo().commit(id)?.parents;
+            if let Some(local) = parents.iter().skip(1).find(|p| !stored.contains(p)) {
+                missing = Some((*id, *local));
+                break;
+            }
+        }
+        let Some((id, local)) = missing else {
+            return Ok(Some(outgoing));
+        };
+        if !takes_sides() {
+            let holds = self
+                .heads()?
+                .into_iter()
+                .find(|(_, tip)| *tip == local)
+                .map_or("<branch>".to_string(), |(name, _)| name);
+            bail!(
+                "merge commit {} merges {}, which the server does not have; push that history first \
+                 (`pyn push origin {holds}`)",
+                short(&id.to_hex()),
+                short(&local.to_hex())
+            );
+        }
+        outgoing.order = self.parents_first(&outgoing.commits, &stored, &known)?;
+        Ok(Some(outgoing))
+    }
+
+    /// The `line` commits and every commit they merge that is not `stored`, each after its parents.
+    fn parents_first(
+        &self,
+        line: &[ObjectId],
+        stored: &HashSet<ObjectId>,
+        known: &HashSet<ObjectId>,
+    ) -> Result<Vec<ObjectId>> {
+        let on_line: HashSet<&ObjectId> = line.iter().collect();
+        let (mut order, mut seen) = (Vec::new(), HashSet::new());
+        let mut stack: Vec<(ObjectId, bool)> =
+            line.last().map(|id| (*id, false)).into_iter().collect();
+        while let Some((id, done)) = stack.pop() {
+            if done {
+                order.push(id);
+                continue;
+            }
+            if !seen.insert(id) {
+                continue;
+            }
+            stack.push((id, true));
+            for parent in self.repo().commit(&id)?.parents.into_iter().rev() {
+                let send = on_line.contains(&parent) || !stored.contains(&parent);
+                if send && !known.contains(&parent) {
+                    stack.push((parent, false));
+                }
+            }
+        }
+        Ok(order)
     }
 
     /// The first-parent chain from `tip` down to the first `known` commit, whatever it merges.
@@ -230,7 +279,16 @@ impl LocalStore {
             at = self.repo().commit(&id)?.parents.first().copied();
         }
         commits.reverse();
-        Ok((!commits.is_empty()).then_some(Outgoing { commits, base }))
+        Ok((!commits.is_empty()).then(|| Outgoing {
+            order: commits.clone(),
+            commits,
+            base,
+        }))
+    }
+
+    /// Every commit of a remote-tracking branch, which the server therefore holds.
+    pub(crate) fn on_server(&self) -> Result<HashSet<ObjectId>> {
+        self.reach(self.remote_heads()?.into_iter().map(|(_, id)| id).collect())
     }
 
     /// Stores the commits and trees of a page, all verified first; a commit needs its tree and parents already stored.
@@ -506,10 +564,9 @@ impl LocalStore {
     )> {
         let (mut blobs, mut commits, mut trees) = (Vec::new(), Vec::new(), Vec::new());
         let (mut seen_blobs, mut seen_trees) = (HashSet::new(), HashSet::new());
-        let mut parent = outgoing.base;
-        for id in &outgoing.commits {
+        for id in &outgoing.order {
             let commit = self.repo().commit(id)?;
-            let before = self.tree_of(parent)?;
+            let before = self.tree_of(commit.parents.first().copied())?;
             let merged_in = match commit.parents.get(1) {
                 Some(other) => {
                     let tree = self.tree_of(Some(*other))?;
@@ -537,7 +594,6 @@ impl LocalStore {
             }
             self.new_trees(&commit.tree, before, &mut trees, &mut seen_trees, 1)?;
             commits.push((*id, self.repo().objects().read(id)?.data));
-            parent = Some(*id);
         }
         Ok((blobs, commits, trees))
     }
@@ -554,10 +610,10 @@ impl LocalStore {
     /// `outgoing_paths` one commit at a time, oldest first.
     fn outgoing_writes(&self, outgoing: &Outgoing) -> Result<Vec<Written>> {
         let mut out = Vec::new();
-        let mut parent = outgoing.base;
-        for id in &outgoing.commits {
+        let line: HashSet<&ObjectId> = outgoing.commits.iter().collect();
+        for id in &outgoing.order {
             let commit = self.repo().commit(id)?;
-            let before = self.tree_of(parent)?;
+            let before = self.tree_of(commit.parents.first().copied())?;
             let merged_in = match commit.parents.get(1) {
                 Some(other) => {
                     let tree = self.tree_of(Some(*other))?;
@@ -578,10 +634,10 @@ impl LocalStore {
             }
             out.push(Written {
                 commit: *id,
+                side: !line.contains(id),
                 paths,
                 merged: fold_keys(merged_in.keys()),
             });
-            parent = Some(*id);
         }
         Ok(out)
     }
@@ -605,8 +661,17 @@ impl LocalStore {
         let stored = self.reach(remotes)?;
         let mut live = self.file_keys(at)?;
         live.extend(self.file_keys(outgoing.base)?);
-        let mut chain = Presence::new(live);
         let mut changed = HashSet::new();
+        // A side commit is judged only against the files the server has: what its own line adds needs no lock.
+        for w in writes.iter().filter(|w| w.side) {
+            let there = w
+                .paths
+                .iter()
+                .filter(|(p, _)| live.contains(&pyn_object::fold_key(p)));
+            changed.extend(there.map(|(p, _)| p.clone()));
+        }
+        let writes = writes.iter().filter(|w| !w.side);
+        let mut chain = Presence::new(live);
         for w in writes {
             let paths: Vec<_> = w
                 .paths
@@ -1452,7 +1517,12 @@ fn push_branch(
         Some(p) => Some(p),
         None => store.published_or_base(local)?,
     };
-    let Some(outgoing) = store.outgoing_to(Some(local_tip), published)? else {
+    let takes_sides = || {
+        let api = backend.pyn_server("push").ok();
+        api.and_then(packed::capabilities)
+            .is_some_and(|c| c.push_side_commits)
+    };
+    let Some(outgoing) = store.outgoing_with(Some(local_tip), published, takes_sides)? else {
         if on_server.is_none() {
             bail!(
                 "the server has no branch '{branch}' and '{local}' has no commit it lacks, so a push would create nothing; commit first"
@@ -1549,7 +1619,7 @@ fn push_branch(
     // A policy commit can make the server add conversion commits on top; `fetch` brings them in.
     let policy_pushed = changed.iter().any(|p| p.path == crate::policy::POLICY_PATH);
     let merged = outgoing
-        .commits
+        .order
         .iter()
         .any(|c| store.repo().commit(c).is_ok_and(|c| c.parents.len() > 1));
     if head != tip && !policy_pushed && !merged {
@@ -1570,7 +1640,7 @@ fn note_unrecorded_restores(
     outgoing: &Outgoing,
 ) -> Result<()> {
     let mut restores = false;
-    for id in &outgoing.commits {
+    for id in &outgoing.order {
         let headers = store.repo().commit(id)?.extra_headers;
         restores |= headers.iter().any(|(n, _)| n.as_slice() == RESTORED_FROM);
     }

@@ -554,3 +554,183 @@ pub async fn a_policy_file_a_pushed_merge_adopts_applies_on_the_default_branch(s
     assert_eq!(h.svc.mode_for(&a), Mode::Exclusive);
     verified(&h).await;
 }
+
+const MAP: &str = "Content/e.umap";
+
+async fn lock(h: &Harness, who_: &str, base: u64) {
+    h.svc
+        .checkout(&path(MAP), &user(who_), Some(RevisionId(base)))
+        .await
+        .unwrap();
+}
+
+/// A side line the server lacks, changing a shared and the exclusive file, and the merge of it into a local commit.
+async fn with_side(h: &Harness) -> (Built, Built, Built, Built) {
+    let (files, base) = seeded(h).await;
+    let (a1, b1, e1) = (
+        blob(h, "a changed\n").await,
+        blob(h, "b changed\n").await,
+        blob(h, "e1").await,
+    );
+    let mut side = files.clone();
+    set(&mut side, "Source/a.cpp", a1);
+    let one = build(&side, Some(base.id), "side one", 2);
+    set(&mut side, MAP, e1);
+    let two = build(&side, Some(one.id), "side two", 3);
+    let mut ours = files.clone();
+    set(&mut ours, "Source/b.cpp", b1);
+    let local = build(&ours, Some(base.id), "local", 4);
+    set(&mut side, "Source/b.cpp", b1);
+    let merge = build_merge(&side, vec![local.id, two.id], "merge side", 5);
+    (one, two, local, merge)
+}
+
+pub async fn a_pushed_merge_brings_its_side_commits(store: Store) {
+    let h = harness(store);
+    let (one, two, local, merge) = with_side(&h).await;
+    let parts = [&one, &two, &local, &merge];
+    let before = head(&h).await;
+
+    let err = push(&h, "alice", &parts).await.unwrap_err();
+    assert!(matches!(err, PynError::LockRequired(_)), "{err}");
+    lock(&h, "bob", 1).await;
+    let err = push(&h, "alice", &parts).await.unwrap_err();
+    assert!(matches!(err, PynError::LockHeld { .. }), "{err}");
+    assert_eq!(head(&h).await, before);
+    assert!(h.svc.get_commit(&one.id).await.is_err(), "nothing stored");
+    h.svc.release(&path(MAP), &user("bob")).await.unwrap();
+
+    lock(&h, "alice", 1).await;
+    let pushed = push(&h, "alice", &parts).await.unwrap();
+    assert_eq!(head(&h).await, Some(merge.id));
+    assert_eq!(pushed.commits, 4);
+    h.svc.get_commit(&two.id).await.unwrap();
+    assert_eq!(
+        h.svc.branches().await.unwrap().len(),
+        1,
+        "no branch is made"
+    );
+    assert!(
+        h.svc.locks().await.unwrap().is_empty(),
+        "the lock is used up"
+    );
+    // The merge points at the side's revisions, so they are what the push made on the branch.
+    assert_eq!(
+        revision_ids(&h).await,
+        [
+            (MAP.to_string(), 2),
+            ("Source/a.cpp".to_string(), 2),
+            ("Source/b.cpp".to_string(), 2),
+        ]
+    );
+    let mut made: Vec<_> = pushed
+        .revisions
+        .iter()
+        .map(|r| (r.path.to_string(), r.id.0))
+        .collect();
+    made.sort();
+    assert_eq!(made, revision_ids(&h).await);
+    verified(&h).await;
+}
+
+pub async fn a_side_revision_the_merge_drops_is_not_reported(store: Store) {
+    let h = harness(store);
+    let (files, base) = seeded(&h).await;
+    let (theirs, mine) = (blob(&h, "side\n").await, blob(&h, "mine\n").await);
+    let mut side = files.clone();
+    set(&mut side, "Source/a.cpp", theirs);
+    let one = build(&side, Some(base.id), "side", 2);
+    let mut ours = files.clone();
+    set(&mut ours, "Source/a.cpp", mine);
+    let local = build(&ours, Some(base.id), "local", 3);
+    let merge = build_merge(&ours, vec![local.id, one.id], "keep ours", 4);
+    let pushed = push(&h, "alice", &[&one, &local, &merge]).await.unwrap();
+    assert!(pushed.revisions.iter().all(|r| r.commit != one.id));
+    assert_eq!(h.svc.history(&path("Source/a.cpp")).await.unwrap().len(), 3);
+    verified(&h).await;
+}
+
+pub async fn a_side_line_that_merged_the_branch_is_taken(store: Store) {
+    let h = harness(store);
+    let (files, base) = seeded(&h).await;
+    let (theirs, s1) = server_moved(&h, &files, &base).await;
+    let a1 = blob(&h, "a changed\n").await;
+    let mut side = files.clone();
+    set(&mut side, "Source/a.cpp", a1);
+    let one = build(&side, Some(base.id), "side", 3);
+    let mut joined = theirs.clone();
+    set(&mut joined, "Source/a.cpp", a1);
+    let two = build_merge(&joined, vec![one.id, s1.id], "side takes main", 4);
+    let merge = build_merge(&joined, vec![s1.id, two.id], "merge side", 5);
+    push(&h, "alice", &[&one, &two, &merge]).await.unwrap();
+    assert_eq!(head(&h).await, Some(merge.id));
+    assert_eq!(
+        pointers(&h, merge.id).await,
+        [("Source/a.cpp".to_string(), 2)]
+    );
+    verified(&h).await;
+}
+
+/// pyn#2189: a file deleted on another branch and added again without a lock replaces the default branch's only
+/// under one.
+pub async fn a_side_commit_cannot_replace_a_file_through_a_deletion(store: Store) {
+    let h = harness(store);
+    let (files, base) = seeded(&h).await;
+    let mut gone = files.clone();
+    gone.remove(MAP);
+    let removal = build(&gone, Some(base.id), "drop the map", 2);
+    h.svc
+        .create_branch(&who("alice"), "x", Some("main"))
+        .await
+        .unwrap();
+    lock(&h, "alice", 1).await;
+    h.svc
+        .push_commits(&who("alice"), "x", objects(&[&removal]))
+        .await
+        .unwrap();
+    let e9 = blob(&h, "e9").await;
+    let mut back = gone.clone();
+    set(&mut back, MAP, e9);
+    let added = build(&back, Some(removal.id), "add it again", 3);
+    let merge = build_merge(&back, vec![base.id, added.id], "merge", 4);
+
+    let err = push(&h, "carol", &[&added, &merge]).await.unwrap_err();
+    assert!(matches!(err, PynError::LockRequired(_)), "{err}");
+    assert_eq!(head(&h).await, Some(base.id));
+    lock(&h, "carol", 1).await;
+    push(&h, "carol", &[&added, &merge]).await.unwrap();
+    verified(&h).await;
+}
+
+pub async fn side_commits_a_push_may_not_carry_are_refused(store: Store) {
+    let h = harness(store);
+    let (files, base) = seeded(&h).await;
+    let a1 = blob(&h, "a changed\n").await;
+    let mut side = files.clone();
+    set(&mut side, "Source/a.cpp", a1);
+    let one = build(&side, Some(base.id), "side", 2);
+    let b1 = blob(&h, "b changed\n").await;
+    let mut ours = files.clone();
+    set(&mut ours, "Source/b.cpp", b1);
+    let local = build(&ours, Some(base.id), "local", 3);
+    set(&mut ours, "Source/a.cpp", a1);
+    let merge = build_merge(&ours, vec![local.id, one.id], "merge", 4);
+
+    let err = push(&h, "alice", &[&one, &local]).await.unwrap_err();
+    assert!(matches!(err, PynError::PushInvalid(_)), "{err}");
+    let err = push(&h, "alice", &[&local, &merge]).await.unwrap_err();
+    assert!(matches!(err, PynError::PushInvalid(_)), "{err}");
+    let err = push(&h, "alice", &[&one, &one, &local, &merge])
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::PushInvalid(_)), "{err}");
+
+    let policy = blob(&h, "[meta]\ndefault = \"shared\"\n").await;
+    let mut ruled = files.clone();
+    set(&mut ruled, POLICY, policy);
+    let rules = build(&ruled, Some(base.id), "side policy", 5);
+    let carried = build_merge(&ruled, vec![base.id, rules.id], "merge policy", 6);
+    let err = push(&h, "alice", &[&rules, &carried]).await.unwrap_err();
+    assert!(matches!(err, PynError::PushUnsupported(_)), "{err}");
+    assert_eq!(head(&h).await, Some(base.id));
+}

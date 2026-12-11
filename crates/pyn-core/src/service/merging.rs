@@ -11,6 +11,7 @@ use pyn_object::{FileMode, ObjectId};
 
 use super::RepoService;
 use super::enforce::{Admission, PullReview};
+use super::pending::Pending;
 use crate::access::{Permission, Principal};
 use crate::audit::{AuditAction, brief};
 use crate::branch::Branch;
@@ -642,8 +643,8 @@ impl RepoService {
             (Some(o), Some(t)) => {
                 let same = o.deleted == t.deleted && (o.deleted || version_of(o) == version_of(t));
                 if !same
-                    && (self.is_diverged(o, &source).await?
-                        || self.is_diverged(t, &ours_head).await?)
+                    && (self.is_diverged(&Pending::default(), o, &source).await?
+                        || self.is_diverged(&Pending::default(), t, &ours_head).await?)
                 {
                     return Ok(Verdict::Conflict(ConflictKind::ExclusiveConversion));
                 }
@@ -654,9 +655,9 @@ impl RepoService {
                         Verdict::Point(Box::new(t.clone()))
                     });
                 }
-                if self.descends(o, t).await? {
+                if self.descends(&Pending::default(), o, t).await? {
                     Ok(Verdict::Keep)
-                } else if self.descends(t, o).await? {
+                } else if self.descends(&Pending::default(), t, o).await? {
                     Ok(Verdict::Point(Box::new(t.clone())))
                 } else if o.deleted != t.deleted {
                     Ok(Verdict::Conflict(ConflictKind::DeleteModify))
@@ -669,7 +670,12 @@ impl RepoService {
 
     /// Whether `rev` is `ancestor` or follows it: through the recorded bases, or because the commit that made `rev`
     /// has the one that made `ancestor` in its history (a merge's revision follows both sides).
-    pub(super) async fn descends(&self, rev: &Revision, ancestor: &Revision) -> Result<bool> {
+    pub(super) async fn descends(
+        &self,
+        pending: &Pending,
+        rev: &Revision,
+        ancestor: &Revision,
+    ) -> Result<bool> {
         let mut at = rev.clone();
         while let Some(base) = at.base {
             if base == ancestor.id {
@@ -678,25 +684,26 @@ impl RepoService {
             if base < ancestor.id {
                 break;
             }
-            match self.meta.get_revision(&self.repo, &at.path, base).await? {
+            match self.revision_in(pending, &at.path, base).await? {
                 Some(next) => at = next,
                 None => break,
             }
         }
         Ok(rev.id > ancestor.id
             && self
-                .meta
-                .is_ancestor(&self.repo, &ancestor.commit, &rev.commit)
+                .is_ancestor_in(pending, &ancestor.commit, &rev.commit)
                 .await?)
     }
 
     /// Whether `rev` is a shared version the history ending at `other` does not contain.
-    pub(super) async fn is_diverged(&self, rev: &Revision, other: &ObjectId) -> Result<bool> {
+    pub(super) async fn is_diverged(
+        &self,
+        pending: &Pending,
+        rev: &Revision,
+        other: &ObjectId,
+    ) -> Result<bool> {
         Ok(rev.mode == Some(Mode::Shared)
-            && !self
-                .meta
-                .is_ancestor(&self.repo, &rev.commit, other)
-                .await?)
+            && !self.is_ancestor_in(pending, &rev.commit, other).await?)
     }
 
     /// What a conversion conflict met: the conversion revision on the side that holds it, and the diverged version.
@@ -704,7 +711,10 @@ impl RepoService {
         let (Some(o), Some(t), Some(head)) = (&p.ours, &p.theirs, plan.target.head) else {
             return Ok(None);
         };
-        let (diverged, other_head) = if self.is_diverged(o, &plan.source).await? {
+        let (diverged, other_head) = if self
+            .is_diverged(&Pending::default(), o, &plan.source)
+            .await?
+        {
             (o, plan.source)
         } else {
             (t, head)
@@ -1057,7 +1067,8 @@ impl RepoService {
             .filter_map(|(o, t)| t.as_ref().or(o.as_ref()).map(|r| r.path.clone()))
             .collect();
         if target.default {
-            self.require_replacement_locks(who, &moves).await?;
+            self.require_replacement_locks(who, &Pending::default(), &moves)
+                .await?;
         }
         let guard = self
             .admit(
@@ -1176,7 +1187,8 @@ impl RepoService {
                     _ => None,
                 })
                 .collect();
-            self.require_replacement_locks(who, &moves).await?;
+            self.require_replacement_locks(who, &Pending::default(), &moves)
+                .await?;
         }
         let moved = plan
             .paths

@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use crate::fold::fold_key;
 
 /// The files a chain of commits has met, by `fold_key`, and which of them the chain made from nothing.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Presence {
     present: HashSet<String>,
     created: HashSet<String>,
