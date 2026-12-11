@@ -25,6 +25,7 @@ fn setup() -> (Env, PathBuf) {
         "alice",
         &["commit", "Source/a.txt", "Source/b.txt", "-m", "change"],
     );
+    env.ok(&ws, "alice", &["push"]);
     (env, ws)
 }
 

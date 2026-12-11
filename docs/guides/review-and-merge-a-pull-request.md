@@ -76,11 +76,14 @@ Goal: propose the changes on a branch, get them reviewed, and merge them into th
 
    ```bash
    pyn switch castle-level
-   pyn merge main
+   pyn fetch
+   pyn merge origin/main
+   pyn push
    ```
 
-   The server writes the merge on `castle-level`; when it stops on conflicts, resolve them as in
-   [Resolve a merge conflict](resolve-a-merge-conflict.md) and conclude with `pyn commit`. The pull request follows the branch.
+   The merge is made in your workspace and `pyn push` publishes it. When it stops on conflicts, resolve them as in
+   [Resolve a merge conflict](resolve-a-merge-conflict.md), conclude with `pyn commit`, then push. The pull request follows
+   the branch.
 
 2. Merge it:
 

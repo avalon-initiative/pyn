@@ -367,8 +367,8 @@ fn list(text: &mut String, history: &[String], branches: &[String]) {
     }
 }
 
-/// The `exclusive` paths merge `commit` needs a lock for: any it does not take as the merged side added it, and any
-/// that side changed and the merge dropped.
+/// The `exclusive` paths merge `commit` needs a lock for: files either parent has that it writes in other content, or
+/// that the merged side changed and it dropped.
 fn merge_needs_lock(
     git: &GitHome,
     commit: &Commit,
@@ -405,11 +405,16 @@ fn merge_needs_lock(
     };
     let mut out = Vec::new();
     for change in merged {
-        let new = change.new.as_ref().map(|e| (e.mode, e.id));
-        let taken = theirs.get(&change.path) == Some(&new);
-        if !(taken && change.old.is_none() && in_base(&change.path)?.is_none()) {
-            out.push(change.path);
+        // a file the first parent lacks is a change only when the merged side has it in other content
+        if change.old.is_none() {
+            let new = change.new.as_ref().map(|e| (e.mode, e.id));
+            match theirs.get(&change.path) {
+                None => continue,
+                Some(t) if *t == new && in_base(&change.path)?.is_none() => continue,
+                Some(_) => {}
+            }
         }
+        out.push(change.path);
     }
     for (path, entry) in &theirs {
         if !changed.contains(path) && *entry != in_base(path)? {
@@ -420,13 +425,15 @@ fn merge_needs_lock(
     Ok(out)
 }
 
-/// The commits that change a path the history's own policy makes exclusive, which the server takes only under a lock.
-/// A default branch commit is judged by its first parent's policy, any other by the newest in its ancestry.
+/// The commits that change a file the history's own policy makes exclusive, which the server takes only under a lock.
+/// A default branch commit is judged by its first parent's policy, any other by the newest in its ancestry, and by
+/// `target` where the history has none.
 fn locked_changes(
     git: &GitHome,
     order: &[ObjectId],
     parents: &Parents,
     tip: &ObjectId,
+    target: Option<&Policy>,
 ) -> Result<Vec<(ObjectId, String)>> {
     let mut line = vec![*tip];
     let mut at = *tip;
@@ -460,7 +467,7 @@ fn locked_changes(
             Slot::Occupied(slot) => slot.into_mut(),
             Slot::Vacant(slot) => slot.insert(read_policy(git, entry)?),
         };
-        let Some(policy) = policy else {
+        let Some(policy) = policy.as_ref().or(target) else {
             continue;
         };
         let exclusive = |path: &[u8]| {
@@ -479,8 +486,11 @@ fn locked_changes(
             let changes =
                 git.repo
                     .diff_trees(before.as_ref(), Some(&commit.tree), &Pathspec::default())?;
-            let paths = changes.into_iter().map(|c| c.path);
-            ("changes", paths.filter(|p| exclusive(p)).collect())
+            let paths = changes.into_iter().filter(|c| c.old.is_some());
+            (
+                "changes",
+                paths.map(|c| c.path).filter(|p| exclusive(p)).collect(),
+            )
         };
         if let Some(path) = locked.first() {
             let more = match locked.len() - 1 {
@@ -494,8 +504,8 @@ fn locked_changes(
     Ok(out)
 }
 
-/// Fails, naming the branches and commits, when the history changes a path its own policy locks. `order` is every
-/// commit, parents first.
+/// Fails, naming the branches and commits, when the history changes a file that its own policy, or `target`'s before
+/// it has one, locks. `order` is every commit, parents first.
 pub(super) fn check_locked_changes(
     git: &GitHome,
     order: &[ObjectId],
@@ -503,13 +513,19 @@ pub(super) fn check_locked_changes(
     heads: &BTreeMap<String, ObjectId>,
     local_default: &str,
     default: &str,
+    target: Option<&Policy>,
 ) -> Result<()> {
     let Some(tip) = heads.get(local_default) else {
         return Ok(());
     };
-    let found = locked_changes(git, order, parents, tip)?;
+    let found = locked_changes(git, order, parents, tip, None)?;
     if found.is_empty() {
-        return Ok(());
+        return match target {
+            Some(target) => {
+                check_target_changes(git, order, parents, heads, (local_default, default), target)
+            }
+            None => Ok(()),
+        };
     }
     let (history, branches) = by_branch(parents, &found, heads, local_default, default);
     let mut text = format!(
@@ -593,6 +609,33 @@ pub(super) fn check_conversion_commits(
         }
     }
     Ok(())
+}
+
+/// `check_locked_changes` against the policy of the existing repository the history is moved into.
+fn check_target_changes(
+    git: &GitHome,
+    order: &[ObjectId],
+    parents: &Parents,
+    heads: &BTreeMap<String, ObjectId>,
+    (local_default, default): (&str, &str),
+    target: &Policy,
+) -> Result<()> {
+    let Some(tip) = heads.get(local_default) else {
+        return Ok(());
+    };
+    let found = locked_changes(git, order, parents, tip, Some(target))?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    let (history, branches) = by_branch(parents, &found, heads, local_default, default);
+    let mut text = "the server would refuse part of this history: the repository's policy makes paths exclusive that \
+                    later commits change, and a history move takes no locks"
+        .to_string();
+    list(&mut text, &history, &branches);
+    text.push_str(
+        "\nConvert into a repository that does not exist yet, which takes the whole history.",
+    );
+    bail!("{text}\nnothing was changed");
 }
 
 fn ancestors(parents: &Parents, tip: &ObjectId) -> HashSet<ObjectId> {

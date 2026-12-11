@@ -1379,3 +1379,198 @@ async fn owner_names_are_url_forms_in_bodies_and_paths() {
     assert_eq!(r.status, StatusCode::CREATED);
     assert_eq!(r.json::<api::Registered>().user, "carol-jones");
 }
+
+/// `owner/name role` of each entry (`-` for a null role) and the next cursor.
+async fn listing(app: &Router, who: &str, query: &str) -> (Vec<String>, Option<String>) {
+    let r = call(app, who, "GET", &format!("/v1/repos?{query}"), None).await;
+    assert_eq!(r.status, StatusCode::OK, "{query}: {}", r.code());
+    let page = r.json::<api::RepoPage>();
+    let entries = page
+        .repos
+        .into_iter()
+        .map(|r| {
+            let role = r.role.unwrap_or_else(|| "-".into());
+            format!("{}/{} {role}", r.owner, r.name)
+        })
+        .collect();
+    (entries, page.next_after)
+}
+
+/// acme owns public `a-open` and `c-open` and private `b-closed` and `d-closed`; alice is its owner, bob a member
+/// without a role in any of them, carol has nothing to do with it.
+async fn acme_world() -> (Router, String, String, String) {
+    let app = server(OrgCreation::Anyone).await;
+    let (alice, bob, carol) = (
+        token_for(&app, "alice").await,
+        token_for(&app, "bob").await,
+        token_for(&app, "carol").await,
+    );
+    assert_eq!(
+        create_org(&app, &alice, "acme").await.status,
+        StatusCode::CREATED
+    );
+    join(&app, &alice, "acme", "bob", &bob, "member").await;
+    for (name, visibility) in [
+        ("a-open", "public"),
+        ("b-closed", "private"),
+        ("c-open", "public"),
+        ("d-closed", "private"),
+    ] {
+        let req = json!({"owner": "acme", "name": name, "visibility": visibility});
+        let r = call(&app, &alice, "POST", "/v1/repos", Some(req)).await;
+        assert_eq!(r.status, StatusCode::CREATED, "{}", r.code());
+    }
+    (app, alice, bob, carol)
+}
+
+#[tokio::test]
+async fn an_owners_listing_can_include_the_public_repositories_the_caller_has_no_role_in() {
+    let (app, alice, bob, carol) = acme_world().await;
+    let public = ["acme/a-open -", "acme/c-open -"];
+    for who in [&bob, &carol] {
+        assert!(listing(&app, who, "owner=acme").await.0.is_empty());
+        assert_eq!(
+            listing(&app, who, "owner=acme&include=public").await.0,
+            public
+        );
+        assert_eq!(
+            listing(&app, who, "owner=ACME&include=public").await.0,
+            public
+        );
+    }
+    let all = [
+        "acme/a-open admin",
+        "acme/b-closed admin",
+        "acme/c-open admin",
+        "acme/d-closed admin",
+    ];
+    assert_eq!(listing(&app, &alice, "owner=acme").await.0, all);
+    assert_eq!(
+        listing(&app, &alice, "owner=acme&include=public").await.0,
+        all
+    );
+
+    let grant = json!({"role": "reader"});
+    let r = call(
+        &app,
+        &alice,
+        "PUT",
+        "/v1/repos/acme/d-closed/members/bob",
+        Some(grant),
+    )
+    .await;
+    assert!(r.status.is_success(), "{}", r.code());
+    let mixed = ["acme/a-open -", "acme/c-open -", "acme/d-closed reader"];
+    assert_eq!(
+        listing(&app, &bob, "owner=acme&include=public").await.0,
+        mixed
+    );
+    assert_eq!(
+        listing(&app, &bob, "owner=acme").await.0,
+        ["acme/d-closed reader"]
+    );
+
+    let (first, next) = listing(&app, &bob, "owner=acme&include=public&limit=2").await;
+    assert_eq!(first, ["acme/a-open -", "acme/c-open -"]);
+    assert_eq!(next.as_deref(), Some("acme/c-open"));
+    let (rest, next) = listing(
+        &app,
+        &bob,
+        "owner=acme&include=public&limit=2&after=acme/c-open",
+    )
+    .await;
+    assert_eq!(
+        (rest, next),
+        (vec!["acme/d-closed reader".to_string()], None)
+    );
+    let (_, next) = listing(&app, &carol, "owner=acme&include=public&limit=2").await;
+    assert_eq!(next, None, "hidden repositories do not leave an empty page");
+
+    assert!(
+        listing(&app, &carol, "owner=nobody&include=public")
+            .await
+            .0
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn an_owners_listing_with_public_repositories_gives_a_token_no_more_than_it_reaches() {
+    let (app, alice, _, _) = acme_world().await;
+    let mine = json!({"name": "mine"});
+    let r = call(&app, &alice, "POST", "/v1/repos", Some(mine)).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.code());
+    let token = |owner: &str, access: serde_json::Value, permissions: serde_json::Value| {
+        let (app, alice) = (app.clone(), alice.clone());
+        let req = json!({"name": "t", "owner": owner, "repository_access": access, "permissions": permissions});
+        async move {
+            let r = call(&app, &alice, "POST", "/v1/tokens", Some(req)).await;
+            assert!(r.status.is_success(), "{}", r.code());
+            r.json::<api::CreatedToken>().token
+        }
+    };
+    let read = json!([{"resource": "contents", "level": "read"}]);
+
+    let selected = token(
+        "acme",
+        json!({"mode": "selected", "repos": ["acme/b-closed"]}),
+        read.clone(),
+    )
+    .await;
+    let found = listing(&app, &selected, "owner=acme&include=public")
+        .await
+        .0;
+    assert_eq!(
+        found,
+        ["acme/a-open -", "acme/b-closed admin", "acme/c-open -"]
+    );
+
+    let public_only = token("alice", json!({"mode": "public"}), json!([])).await;
+    let own = token("alice", json!({"mode": "all"}), read).await;
+    for who in [&public_only, &own] {
+        let found = listing(&app, who, "owner=acme&include=public").await.0;
+        assert_eq!(found, ["acme/a-open -", "acme/c-open -"]);
+    }
+}
+
+#[tokio::test]
+async fn including_public_repositories_needs_an_owner_a_known_value_and_a_credential() {
+    let (app, alice, _, _) = acme_world().await;
+    for query in [
+        "include=public",
+        "owner=acme&include=private",
+        "owner=acme&include=",
+    ] {
+        let r = call(&app, &alice, "GET", &format!("/v1/repos?{query}"), None).await;
+        assert_eq!(code(&r), (400, "invalid_request".to_string()), "{query}");
+    }
+    let r = call(
+        &app,
+        &alice,
+        "GET",
+        "/v1/repos?owner=acme&include=public&after=junk",
+        None,
+    )
+    .await;
+    assert_eq!(code(&r), (400, "invalid_request".to_string()));
+    let r = call(&app, "", "GET", "/v1/repos?owner=acme&include=public", None).await;
+    assert_eq!(code(&r), (401, "unauthenticated".to_string()));
+}
+
+#[tokio::test]
+async fn a_disabled_owners_public_repositories_stay_listed_and_private_ones_stay_hidden() {
+    let app = server(OrgCreation::Anyone).await;
+    let (alice, bob) = (token_for(&app, "alice").await, token_for(&app, "bob").await);
+    for (name, visibility) in [("open", "public"), ("closed", "private")] {
+        let req = json!({"name": name, "visibility": visibility});
+        let r = call(&app, &alice, "POST", "/v1/repos", Some(req)).await;
+        assert_eq!(r.status, StatusCode::CREATED, "{}", r.code());
+    }
+    let uri = "/v1/admin/users/alice/disable";
+    let r = call(&app, "root", "POST", uri, Some(json!({}))).await;
+    assert!(r.status.is_success(), "{}", r.code());
+    assert_eq!(
+        listing(&app, &bob, "owner=alice&include=public").await.0,
+        ["alice/open -"]
+    );
+}

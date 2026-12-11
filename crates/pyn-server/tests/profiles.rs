@@ -1260,6 +1260,7 @@ async fn a_private_repository_is_in_no_list_search_or_count_and_its_error_matche
         for uri in [
             "/v1/users/alice",
             "/v1/repos?owner=alice",
+            "/v1/repos?owner=alice&include=public",
             "/v1/explore/repos",
             "/v1/users?q=vault",
             "/v1/users?q=alice",

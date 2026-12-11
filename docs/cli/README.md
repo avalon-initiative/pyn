@@ -94,6 +94,17 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`org settings`](org.md#pyn-org-settings) | `pyn org settings <COMMAND>` | Show and change an organization's repository defaults (owners only). |
 | [`org settings show`](org.md#pyn-org-settings-show) | `pyn org settings show <ORG>` | Show the settings. |
 | [`org settings set`](org.md#pyn-org-settings-set) | `pyn org settings set [--exclusive-read-only <EXCLUSIVE_READ_ONLY>] [--base-role <BASE_ROLE>] <ORG>` | Change the settings; one left out is cleared. |
+| [`org webhook`](org.md#pyn-org-webhook) | `pyn org webhook <ORG> <COMMAND>` | Manage an organization's webhooks: where its events are sent, with signing secrets and a delivery log (owners only). |
+| [`org webhook create`](org.md#pyn-org-webhook-create) | `pyn org webhook <ORG> create --url <URL> [--event <EVENTS>...] [--disabled] <NAME>` | Create a subscription. Its signing secret is printed once on stdout. |
+| [`org webhook list`](org.md#pyn-org-webhook-list) | `pyn org webhook <ORG> list` | List subscriptions. |
+| [`org webhook show`](org.md#pyn-org-webhook-show) | `pyn org webhook <ORG> show <ID>` | Show one subscription and its active secrets (never their values). |
+| [`org webhook update`](org.md#pyn-org-webhook-update) | `pyn org webhook <ORG> update [--name <NAME>] [--url <URL>] [--event <EVENTS>... \| --all-events] [OPTIONS] <ID>` | Change a subscription; fields you leave out stay as they are. |
+| [`org webhook delete`](org.md#pyn-org-webhook-delete) | `pyn org webhook <ORG> delete <ID>` | Delete a subscription with its secrets and deliveries. |
+| [`org webhook rotate`](org.md#pyn-org-webhook-rotate) | `pyn org webhook <ORG> rotate <ID>` | Add a second active secret, printed once on stdout. The old one keeps signing until you retire it. |
+| [`org webhook retire`](org.md#pyn-org-webhook-retire) | `pyn org webhook <ORG> retire <ID> <SECRET_ID>` | Stop signing with one active secret, once receivers use the new one. |
+| [`org webhook deliveries`](org.md#pyn-org-webhook-deliveries) | `pyn org webhook <ORG> deliveries [--status <STATUS>] [--limit <LIMIT>] [--before <BEFORE>] <ID>` | List a subscription's deliveries, newest event first. |
+| [`org webhook redeliver`](org.md#pyn-org-webhook-redeliver) | `pyn org webhook <ORG> redeliver <ID> <DELIVERY_ID>` | Queue a delivery again now. It keeps its delivery id, so receivers can dedupe. |
+| [`org webhook ping`](org.md#pyn-org-webhook-ping) | `pyn org webhook <ORG> ping <ID>` | Send a test `ping` to a webhook, whatever event types it lists. |
 | [`invitation`](invitation.md) | `pyn invitation <COMMAND>` | List, accept and decline your invitations to organizations. |
 | [`invitation list`](invitation.md#pyn-invitation-list) | `pyn invitation list` | List the organization invitations waiting for you. |
 | [`invitation accept`](invitation.md#pyn-invitation-accept) | `pyn invitation accept <ORG>` | Accept an invitation and join the organization with the offered role. |
@@ -285,12 +296,12 @@ In the order `pyn --help` lists them, each followed by its subcommands. A synops
 | [`add`](add.md) | `pyn add [--pathspec-from-file <FILE>] [--pathspec-file-nul] [-u \| -A] [-n] [-v] [-f] [-p] [OPTIONS] [PATHS]...` | Stage changes for the next commit: paths, folders or `.`. An exclusive path needs your lock only to publish. |
 | [`rm`](rm.md) | `pyn rm [-n] [-q] [--cached] [-f] [-r] [--ignore-unmatch] [--pathspec-from-file <FILE>] [OPTIONS] [PATHS]...` | Remove files from the work tree and stage the removal (`--cached` keeps the files). Exclusive paths need your lock. |
 | [`mv`](mv.md) | `pyn mv [-f] [-n] [-k] [-v] <PATHS>...` | Rename or move files and folders; on a pyn server the move is staged as a deletion and an addition. |
-| [`commit`](commit.md) | `pyn commit [--file <FILE>] [--base <BASE>] [-m <MESSAGE>...] [-a] [-u] [-F <FILE>] [OPTIONS] [PATHS]...` | Commit the staged changes as one unit of work (or the named paths as they are). On a pyn server the commit is local until `pyn push`, except that the path form and a `--no-local-store` workspace publish at once; publishing releases their locks. |
+| [`commit`](commit.md) | `pyn commit [--file <FILE>] [--base <BASE>] [-m <MESSAGE>...] [-a] [-u] [-F <FILE>] [OPTIONS] [PATHS]...` | Commit the staged changes as one unit of work (or the named paths as they are). On a pyn server the commit is local until `pyn push`, which releases their locks. Only a workspace that opted out (`--no-local-store`) publishes at once. |
 | [`get`](get.md) | `pyn get [--rev <REV> \| --commit <COMMIT>] [-o <OUTPUT>] <PATH>` | Fetch a file's content at a revision (the head if omitted). |
 | [`policy`](policy.md) | `pyn policy <COMMAND>` | Inspect policy changes before committing them. |
 | [`policy preview`](policy.md#pyn-policy-preview) | `pyn policy preview <FILE>` | Show which paths would change mode, and which locks would be released, if this policy file were committed. |
 | [`policy lint`](policy.md#pyn-policy-lint) | `pyn policy lint [--policy <POLICY>]` | List tracked paths where `lockable` in `.gitattributes` and `exclusive` in `.pyn/pyn.toml` disagree (git repositories). |
-| [`restore`](restore.md) | `pyn restore [--pathspec-from-file <FILE>] [--pathspec-file-nul] [-s <SOURCE>] [-S] [-W] [OPTIONS] [ARGS]...` | Make an older revision the new head (needs the lock and the restore permission, asks for confirmation), or with --staged take paths out of the staged changes. |
+| [`restore`](restore.md) | `pyn restore [--pathspec-from-file <FILE>] [--pathspec-file-nul] [-s <SOURCE>] [-S] [-W] [OPTIONS] [ARGS]...` | Bring an older revision of a file back, or with --staged take paths out of the staged changes. |
 | [`activity`](activity.md) | `pyn activity [--owner <OWNER> \| --repo <REPO>] [--kind <KIND>] [--before <BEFORE>] [--limit <LIMIT>]` | Show recent activity across the repositories you take part in or watch, newest first. |
 | [`audit`](audit.md) | `pyn audit [--path <PATH> \| --collisions] [--actor <ACTOR>] [--action <ACTION>] [--before <BEFORE>] [OPTIONS]` | Show the audit log, newest first (needs the view_audit permission). |
 | [`log`](log.md) | `pyn log [--filter <FILTER> \| --commits] [-n <LIMIT>] [OPTIONS] [PATH] [REV_OR_PATH]... [-- <PATH>...]` | Show a path's revisions, or without a path the repository's, newest first: each row's commit, and `rN` for an exclusive path. |

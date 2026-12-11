@@ -39,6 +39,7 @@ mod cli_json;
 mod closed_pipe;
 mod commit_email;
 mod commit_format_server;
+mod commit_never_publishes;
 mod commit_stage_flags;
 // The git-home suite runs real git, shell scripts and Unix file modes, so it is Unix only.
 #[cfg(unix)]
@@ -250,6 +251,7 @@ mod local_amend;
 mod local_branches;
 mod local_commit;
 mod local_log;
+mod local_merge_restore;
 mod local_pick;
 mod local_read;
 // Driven by `/bin/sh` editor scripts.

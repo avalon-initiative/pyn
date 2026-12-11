@@ -715,6 +715,9 @@ pub fn merge_command(backend: &dyn Backend, ws: Option<&Workspace>, args: MergeA
     if !args.more_sources.is_empty() {
         bail!("a pyn server merges one branch at a time; name one");
     }
+    if ws.settings().local_store_on() {
+        return crate::local_branch_merge::run(backend, api, ws, &args);
+    }
     let source = branch::start_point(backend, api, &spec)?;
     let fast_forward = if args.no_ff {
         api::MergeFastForward::Never
@@ -822,7 +825,8 @@ fn land(
         .map(|c| c.path.as_str())
         .chain(report.conflicts.iter().map(|c| c.path.as_str()))
         .collect();
-    adopt(backend, api, ws, &snap, &touched)
+    adopt(backend, api, ws, &snap, &touched)?;
+    crate::local_store::refresh(backend, ws)
 }
 
 /// Sets the workspace's record of each touched path to the revision the commit gives it, fetching the content unless the
@@ -1341,6 +1345,7 @@ pub fn finish(
     drop_files(ws, &dropped(backend, Some(&state.target_commit), &snap)?)?;
     let touched: BTreeSet<&str> = state.paths.keys().map(String::as_str).collect();
     adopt(backend, api, ws, &snap, &touched)?;
+    crate::local_store::refresh(backend, ws)?;
     Index::default().save(ws)?;
     clear(ws)?;
     crate::quiet::say!("Merge made; {} is now at {}.", state.branch, short(&commit));

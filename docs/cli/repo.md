@@ -187,7 +187,7 @@ pyn repo list [OPTIONS]
 
 ### Options
 
-- `--owner <OWNER>`: Only this owner's.
+- `--owner <OWNER>`: Only this owner's, including its public repositories you have no role in.
 
 ## pyn repo explore
 

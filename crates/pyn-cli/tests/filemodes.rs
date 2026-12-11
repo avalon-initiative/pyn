@@ -55,6 +55,7 @@ fn an_executable_file_keeps_its_bit_through_commit_show_and_clone() {
         "alice",
         &["commit", "Source/run.sh", "-m", "make executable"],
     );
+    env.ok(&ws, "alice", &["push"]);
     assert!(
         env.ok(&ws, "alice", &["status"])
             .contains("everything is up to date")
@@ -73,7 +74,9 @@ fn a_new_executable_file_is_created_with_its_mode() {
     let tool = ws.join("tool.sh");
     std::fs::write(&tool, "#!/bin/sh\n").unwrap();
     std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    env.ok(&ws, "alice", &["add", "tool.sh"]);
     env.ok(&ws, "alice", &["commit", "tool.sh", "-m", "add tool"]);
+    env.ok(&ws, "alice", &["push"]);
     let shown = env.ok(&ws, "alice", &["show"]);
     assert!(
         shown.contains("new file mode 100755"),
@@ -90,7 +93,9 @@ fn a_symlink_is_committed_as_its_target_and_recreated_on_clone() {
     let status = env.ok(&ws, "alice", &["status"]);
     assert!(status.contains("untracked"), "{status}");
 
+    env.ok(&ws, "alice", &["add", "Source/link"]);
     env.ok(&ws, "alice", &["commit", "Source/link", "-m", "add link"]);
+    env.ok(&ws, "alice", &["push"]);
     let shown = env.ok(&ws, "alice", &["show"]);
     assert!(shown.contains("new file mode 120000"), "{shown}");
     assert!(

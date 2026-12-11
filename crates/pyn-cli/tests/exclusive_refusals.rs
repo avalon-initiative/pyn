@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{Duration, Utc};
-use common::{Env, REPO, start, start_with_clock};
+use common::{Env, REPO, start, start_empty, start_with_clock};
 use pyn_core::ManualClock;
 
 const MAP: &str = "Content/m.umap";
@@ -260,6 +260,12 @@ fn restore_takes_revisions_as_listings_print_them_and_updates_the_workspace() {
 
         env.ok(&ws, "alice", &["restore", MAP, "--source", "r1", "--yes"]);
         assert_eq!(read(&ws, MAP), "map one", "{name}");
+        // With local commits the restore is the working copy's change, to be committed and pushed.
+        if extra.is_empty() {
+            env.ok(&ws, "alice", &["add", MAP]);
+            env.ok(&ws, "alice", &["commit", "-m", "back to the first map"]);
+            env.ok(&ws, "alice", &["push"]);
+        }
         let status: serde_json::Value =
             serde_json::from_str(&env.ok(&ws, "alice", &["--json", "status", MAP])).unwrap();
         assert_eq!(status["counts"]["behind"], 0, "{name}: {status}");
@@ -523,4 +529,82 @@ fn lock_and_unlock_take_several_paths_and_report_each_refusal() {
     assert_eq!(code, 129);
     let (code, _) = refused(&env, &ws, "alice", &["lock"]);
     assert_eq!(code, 129);
+}
+
+#[test]
+fn new_files_push_without_locks_and_changing_more_than_the_limit_says_so() {
+    let env = start_empty();
+    let home = env.dir("home");
+    env.ok(
+        &home,
+        "alice",
+        &["repo", "create", "art", "--max-locks", "1"],
+    );
+    let ws = env.dir("art");
+    let source = env.source("alice/art");
+    env.ok(
+        &home,
+        "alice",
+        &["clone", source.as_str(), ws.to_str().unwrap()],
+    );
+    let ws = pyn_git::canonicalize(&ws).unwrap();
+    let files = ["a.png", "b.png"];
+    for file in files {
+        write(&ws, file, "one");
+    }
+    env.ok(&ws, "alice", &["add", "."]);
+    env.ok(&ws, "alice", &["commit", "-m", "two new images"]);
+    let status = env.ok(&ws, "alice", &["status"]);
+    assert!(!status.contains("needs lock"), "{status}");
+    env.ok(&ws, "alice", &["push"]);
+    assert!(files.iter().all(|f| read_only(&ws, f)));
+
+    for file in files {
+        write(&ws, file, "two");
+    }
+    env.ok(&ws, "alice", &["commit", "-a", "-m", "change both"]);
+    let status = env.ok(&ws, "alice", &["status"]);
+    assert!(status.contains("needs lock"), "{status}");
+    let (code, err) = refused(&env, &ws, "alice", &["push"]);
+    assert_eq!(code, 128, "{err}");
+    assert!(
+        err.contains("change 2 existing exclusive files")
+            && err.contains("lock limit here is 1")
+            && err.contains("pyn reset HEAD~1"),
+        "{err}"
+    );
+
+    env.ok(&ws, "alice", &["reset", "HEAD~1"]);
+    for file in files {
+        env.ok(&ws, "alice", &["lock", file]);
+        env.ok(&ws, "alice", &["commit", file, "-m", "change one"]);
+        env.ok(&ws, "alice", &["push"]);
+    }
+}
+
+/// The push to `side` carries main's commit adding the map, then an edit of it: the map is not new to the edit.
+#[test]
+fn a_file_an_outgoing_server_commit_brings_in_is_not_new_after_it() {
+    let env = start();
+    let rules = "[meta]\ndefault = \"shared\"\n[exclusive]\npaths = [\"Content/\"]\n";
+    env.seed("alice", ".pyn/pyn.toml", rules, None);
+    let ws = clone_with(&env, "ws", &[]);
+    std::fs::write(ws.join("shared.txt"), "one").unwrap();
+    env.ok(&ws, "alice", &["add", "shared.txt"]);
+    env.ok(&ws, "alice", &["commit", "-m", "shared"]);
+    env.ok(&ws, "alice", &["push", "origin", "main:side"]);
+    env.ok(&ws, "alice", &["push"]);
+    env.seed("alice", MAP, "theirs", None);
+    env.ok(&ws, "alice", &["pull"]);
+    write(&ws, MAP, "mine");
+    env.ok(&ws, "alice", &["commit", "-a", "-m", "edit"]);
+
+    let (code, err) = refused(&env, &ws, "alice", &["push", "origin", "main:side"]);
+    assert_eq!(code, 128, "{err}");
+    assert!(
+        err.contains("lock required") && err.contains("never taken"),
+        "{err}"
+    );
+    env.ok(&ws, "alice", &["lock", MAP]);
+    env.ok(&ws, "alice", &["push", "origin", "main:side"]);
 }

@@ -344,8 +344,8 @@ fn author_and_date_are_refused_without_the_local_store() {
 }
 
 #[test]
-fn author_and_date_are_refused_on_a_path_commit() {
-    let (env, ws) = seeded(&["--local-store"]);
+fn author_and_date_are_refused_on_a_path_commit_that_publishes() {
+    let (env, ws) = seeded(&["--no-local-store"]);
     std::fs::write(ws.join("Source/a.cpp"), "two").unwrap();
     let out = env.run(
         &ws,

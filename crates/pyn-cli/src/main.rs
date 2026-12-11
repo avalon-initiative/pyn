@@ -29,6 +29,7 @@ mod diffstat;
 mod dirstat;
 mod edit_base;
 mod ext_diff;
+mod forwarded;
 mod freeze;
 mod git_home;
 mod git_log_options;
@@ -36,6 +37,7 @@ mod http_transport;
 mod init_pyn;
 mod json_out;
 mod limits;
+mod local_branch_merge;
 mod local_branches;
 mod local_commit;
 mod local_merge;
@@ -623,7 +625,7 @@ enum Editing {
     /// Rename or move files and folders; on a pyn server the move is staged as a deletion and an addition.
     Mv(mv_plan::MvArgs),
     /// Commit the staged changes as one unit of work (or the named paths as they are). On a pyn server the commit is local
-    /// until `pyn push`, except that the path form and a `--no-local-store` workspace publish at once; publishing releases their locks.
+    /// until `pyn push`, which releases their locks. Only a workspace that opted out (`--no-local-store`) publishes at once.
     Commit {
         /// Commit only these paths, as they are on disk, instead of the staged changes.
         paths: Vec<String>,
@@ -664,25 +666,27 @@ enum Editing {
 
 #[derive(Subcommand)]
 enum History {
-    /// Make an older revision the new head (needs the lock and the restore permission, asks for confirmation), or
-    /// with --staged take paths out of the staged changes.
+    /// Bring an older revision of a file back, or with --staged take paths out of the staged changes.
     ///
     /// On a pyn server only an exclusive file can be restored to an older revision; for a shared file,
-    /// `pyn checkout <commit> -- <path>` brings the old content back to commit again. In a git repository this follows
-    /// `git restore`.
+    /// `pyn checkout <commit> -- <path>` brings the old content back to commit again. In a workspace this follows
+    /// `git restore --source`: the working copy (with --staged the index) takes the revision's content, for you to
+    /// commit and push. Outside a workspace, or in one without local commits, it makes the revision the new head on
+    /// the server at once, which needs the lock and the restore permission and asks for confirmation. In a git
+    /// repository this follows `git restore`.
     Restore {
         /// A path and its older revision (or use --source), or with --staged the paths to unstage.
         #[arg(required_unless_present_any = ["patch", "pathspec_from_file"])]
         args: Vec<String>,
         #[command(flatten)]
         pathspec_file: pathspec::PathspecFile,
-        /// The older revision to restore from, as in `git restore --source`; with --staged on a git repository, a commit.
+        /// The older revision to restore from, as in `git restore --source`; in a git repository, a commit.
         #[arg(short = 's', long)]
         source: Option<String>,
-        /// Unstage the paths instead: put the staged changes back to the last commit.
+        /// Unstage the paths: put the staged changes back to the last commit, or with a revision stage its content.
         #[arg(short = 'S', long)]
         staged: bool,
-        /// Restore the work tree files (with --staged, both); a git repository only.
+        /// Restore the work tree files (with --staged, both); on a pyn server only in a workspace with local commits.
         #[arg(short = 'W', long)]
         worktree: bool,
         /// Take the current branch's version of unmerged paths (a git repository only).
@@ -700,6 +704,7 @@ enum History {
         /// Choose the hunks to restore, one at a time (a git repository only).
         #[arg(short, long, conflicts_with_all = ["ours", "theirs", "merge", "message", "yes"])]
         patch: bool,
+        /// The restore's commit message, where the restore is made on the server.
         #[arg(short, long)]
         message: Option<String>,
         /// Skip the typed confirmation.
@@ -828,7 +833,7 @@ enum Administration {
     },
     /// Manage the repository's webhooks: where its events are sent, with signing secrets and a delivery log.
     #[command(subcommand)]
-    Webhook(webhook::RepoWebhookCommand),
+    Webhook(webhook::OwnedWebhookCommand),
     /// List or change who has which role.
     #[command(subcommand)]
     Member(MemberCommand),
@@ -1052,7 +1057,7 @@ enum RepoCommand {
     },
     /// List the repositories you belong to.
     List {
-        /// Only this owner's.
+        /// Only this owner's, including its public repositories you have no role in.
         #[arg(long)]
         owner: Option<String>,
     },
@@ -1167,6 +1172,13 @@ enum OrgCommand {
     /// Show and change an organization's repository defaults (owners only).
     #[command(subcommand)]
     Settings(org_settings::OrgSettingsCommand),
+    /// Manage an organization's webhooks: where its events are sent, with signing secrets and a delivery log (owners only).
+    #[command(alias = "webhooks")]
+    Webhook {
+        org: String,
+        #[command(subcommand)]
+        command: webhook::OwnedWebhookCommand,
+    },
 }
 
 #[derive(Subcommand)]
@@ -2254,7 +2266,20 @@ fn run(cli: Cli) -> Result<()> {
              and `--file` is the content file"
         ));
     }
+    // A commit publishes at once only outside a workspace, or in one that opted out of local commits.
+    let here = Workspace::discover(&cwd);
+    let direct = here.as_ref().is_none_or(migrate::opted_out);
     if git.is_none()
+        && let Command::Editing(Editing::Commit { paths, .. }) = &cli.command
+        && let Some(local) = here.as_ref().map(|w| w.dir.join("local_only"))
+        && let Some(path) = paths.iter().find(|p| cwd.join(p).starts_with(&local))
+    {
+        usage_error(&format!(
+            "`pyn commit` takes no {path}: files under .pyn/local_only are never versioned"
+        ));
+    }
+    if git.is_none()
+        && direct
         && let Command::Editing(Editing::Commit {
             git: opts, paths, ..
         }) = &cli.command
@@ -2262,10 +2287,12 @@ fn run(cli: Cli) -> Result<()> {
         && opts.amend()
     {
         usage_error(
-            "`pyn commit --amend` replaces the unpublished local tip with what is staged; it takes no paths",
+            "`pyn commit --amend` replaces the unpublished local tip, so a path commit sent straight to the server \
+             cannot amend",
         );
     }
     if git.is_none()
+        && direct
         && let Command::Editing(Editing::Commit {
             git: opts, paths, ..
         }) = &cli.command
@@ -2273,8 +2300,18 @@ fn run(cli: Cli) -> Result<()> {
         && let Some(flag) = opts.author_flag()
     {
         usage_error(&format!(
-            "`pyn commit {flag}` applies to staged changes committed to the local store, not to a path commit"
+            "`pyn commit {flag}` applies to local commits, not to a path commit sent straight to the server"
         ));
+    }
+    if git.is_none()
+        && !direct
+        && let Command::Editing(Editing::Commit { file, base, .. }) = &cli.command
+        && (file.is_some() || base.is_some())
+    {
+        usage_error(
+            "`pyn commit --file` and `--base` send content straight to the server, and this workspace keeps local \
+             commits: put the content at the path and commit it",
+        );
     }
     if git.is_none()
         && let Command::Editing(Editing::Commit { git: opts, .. }) = &cli.command
@@ -2321,6 +2358,7 @@ fn run(cli: Cli) -> Result<()> {
         && message.is_empty()
         && !paths.is_empty()
         && git.is_none()
+        && direct
         && !Workspace::discover(&cwd)
             .is_some_and(|w| merging::in_progress(&w) && !merging::is_paused(&w))
     {
@@ -2419,7 +2457,6 @@ fn run(cli: Cli) -> Result<()> {
     }
     let repo_name = repo.clone();
     let server_url = base.clone();
-    let store = ws.as_ref().and_then(local_store::LocalStore::open);
     // The workspace's branch belongs to its own repository: not to a clone, nor to another one named for this run.
     let cloning = matches!(cli.command, Command::Accounts(Accounts::Clone { .. }));
     let own_repo = !cloning
@@ -2453,7 +2490,25 @@ fn run(cli: Cli) -> Result<()> {
     {
         branch::adopt_default(&mut api, w);
     }
-    let backend = PynServer::new(api).with_store(store);
+    let has_repo = api.repo.is_some();
+    let backend = PynServer::new(api);
+    // Before a command that records or publishes, so that a workspace with no store never publishes on its own.
+    if let Some(w) = &ws
+        && own_repo
+        && has_repo
+    {
+        if records(&cli.command) {
+            migrate::adopt(&backend, w)?;
+        } else if matches!(
+            cli.command,
+            Command::Syncing(Syncing::Fetch(_) | Syncing::Pull(_))
+        ) {
+            // A workspace that cannot adopt yet is brought up to date by these, so it adopts later.
+            let _ = migrate::adopt(&backend, w);
+        }
+    }
+    let store = ws.as_ref().and_then(local_store::LocalStore::open);
+    let backend = backend.with_store(store);
     let rp = |p: &str| -> Result<String> {
         match &ws {
             Some(w) => w.repo_path(&cwd, p),
@@ -2469,6 +2524,7 @@ fn run(cli: Cli) -> Result<()> {
     if let (Command::Editing(Editing::Commit { paths, .. }), Some(w)) = (&cli.command, &ws)
         && !paths.is_empty()
         && merging::in_progress(w)
+        && !merging::is_paused(w)
     {
         bail!(
             "you have not concluded your merge, so paths cannot be committed alone; \
@@ -2476,16 +2532,10 @@ fn run(cli: Cli) -> Result<()> {
         );
     }
 
-    if let Some(w) = &ws {
-        match &cli.command {
-            Command::Workspaces(Workspaces::Update { .. }) => {
-                branch::require_published(w, "update")?
-            }
-            Command::Editing(Editing::Commit { paths, .. }) if !paths.is_empty() => {
-                branch::require_published(w, "commit <path>")?
-            }
-            _ => {}
-        }
+    if let Some(w) = &ws
+        && let Command::Workspaces(Workspaces::Update { .. }) = &cli.command
+    {
+        branch::require_published(w, "update")?;
     }
 
     match cli.command {
@@ -2779,9 +2829,11 @@ fn run(cli: Cli) -> Result<()> {
         Command::Administration(Administration::Admin(cmd)) => {
             admin::run(backend.pyn_server("admin")?, cmd)?
         }
-        Command::Administration(Administration::Webhook(cmd)) => {
-            webhook::run_repository(backend.pyn_server("webhook")?, cmd)?
-        }
+        Command::Administration(Administration::Webhook(cmd)) => webhook::run_owned(
+            backend.pyn_server("webhook")?,
+            cmd,
+            webhook::Scope::Repository,
+        )?,
         Command::Administration(Administration::Watch { name, level }) => {
             watch::watch(backend.pyn_server("watch")?, &name, level)?
         }
@@ -3422,11 +3474,20 @@ fn run(cli: Cli) -> Result<()> {
             all,
             untracked,
             git: flags,
-        }) if paths.is_empty() => {
+        }) if paths.is_empty() || !direct => {
             if file.is_some() || base.is_some() {
                 bail!("--file and --base need a path");
             }
+            if !paths.is_empty() && (all || untracked) {
+                bail!("`commit -a` and `-u` stage what changed; name no paths with them");
+            }
             let w = in_workspace("commit")?;
+            let take = staging::Take {
+                cwd: &cwd,
+                paths: &paths,
+                all,
+                untracked,
+            };
             if flags.amend() {
                 if merging::in_progress(w) {
                     bail!(
@@ -3435,7 +3496,7 @@ fn run(cli: Cli) -> Result<()> {
                     );
                 }
                 let message = (!message.is_empty()).then(|| message.join("\n\n"));
-                staging::amend(&backend, w, message.as_deref(), (all, untracked), &flags)?;
+                staging::amend(&backend, w, message.as_deref(), take, &flags)?;
             } else if merging::in_progress(w) && !merging::is_paused(w) {
                 if let Some(flag) = flags.author_flag() {
                     bail!("`pyn commit {flag}` does not apply while finishing a merge");
@@ -3449,7 +3510,7 @@ fn run(cli: Cli) -> Result<()> {
                 merging::finish(&backend, backend.pyn_server("commit")?, w, message)?;
             } else {
                 let message = (!message.is_empty()).then(|| message.join("\n\n"));
-                staging::commit(&backend, w, message.as_deref(), (all, untracked), &flags)?;
+                staging::commit(&backend, w, message.as_deref(), take, &flags)?;
             }
         }
         Command::Editing(Editing::Commit { all, untracked, .. }) if all || untracked => {
@@ -3492,7 +3553,7 @@ fn run(cli: Cli) -> Result<()> {
             };
             let r = backend
                 .commit_changeset(&body)
-                .map_err(|e| path_commit_hint(e, Some(w)))?;
+                .map_err(|e| behind_hint(e, true))?;
             let mut done = Vec::new();
             for (rev, (path, hash, file_mode)) in r.revisions.iter().zip(&hashes) {
                 sync::after_commit(&backend, w, path, rev.id, hash, *file_mode)?;
@@ -3551,7 +3612,7 @@ fn run(cli: Cli) -> Result<()> {
             };
             let r = backend
                 .commit_file(&body)
-                .map_err(|e| path_commit_hint(e, ws.as_ref()))?;
+                .map_err(|e| behind_hint(e, ws.is_some()))?;
             if let Some(w) = &ws {
                 sync::after_commit(&backend, w, &path, r.id, &hash, file_mode)?;
                 staging::Index::forget(w, std::slice::from_ref(&path))?;
@@ -3818,6 +3879,38 @@ fn run(cli: Cli) -> Result<()> {
         | Command::History(History::Restore { merge: true, .. }) => usage_error(
             "`restore --ours`, `--theirs` and `--merge` need a git repository; a pyn server has no merge to take a side of",
         ),
+        Command::History(History::Restore {
+            args,
+            source,
+            staged,
+            worktree,
+            message,
+            yes,
+            ..
+        }) if own_repo
+            && ws.as_ref().is_some_and(|w| w.settings().local_store_on())
+            && (!staged || source.is_some()) =>
+        {
+            let w = in_workspace("restore")?;
+            if message.is_some() {
+                usage_error(
+                    "`restore` makes no commit here, so it takes no message; give it to `pyn commit -m`",
+                );
+            }
+            let (path, revision) = restore_target(&args, source.as_deref());
+            let path = rp(&path)?;
+            if is_shared(&backend, &path) {
+                bail!(not_exclusive(&path));
+            }
+            branch::restore_revision(
+                &backend,
+                w,
+                &path,
+                revision,
+                (staged, worktree || !staged),
+                yes,
+            )?;
+        }
         Command::History(History::Restore { worktree: true, .. }) => usage_error(
             "`restore --worktree` needs a git repository; on a pyn server a restore makes an older revision the new head",
         ),
@@ -3832,7 +3925,17 @@ fn run(cli: Cli) -> Result<()> {
                     "`restore --staged --source` needs a git repository; a pyn server has no commit to restore the index from",
                 );
             }
-            staging::unstage(in_workspace("restore --staged")?, &cwd, &args)?;
+            let w = in_workspace("restore --staged")?;
+            if let [_, revision] = args.as_slice()
+                && revision_number(revision).is_ok()
+                && !w.abs(&rp(revision)?).exists()
+            {
+                usage_error(
+                    "`restore --staged` takes paths; to stage a revision's content use \
+                     `restore --staged --source <revision> <path>`",
+                );
+            }
+            staging::unstage(w, &cwd, &args)?;
         }
         Command::History(History::Restore {
             args,
@@ -4607,6 +4710,13 @@ fn is_shared(backend: &dyn Backend, path: &str) -> bool {
     })
 }
 
+fn not_exclusive(path: &str) -> String {
+    format!(
+        "not_exclusive: {path} is shared, and restore applies to exclusive files; \
+         take an older version with `pyn checkout <commit> -- {path}`"
+    )
+}
+
 fn restore(
     backend: &dyn Backend,
     path: String,
@@ -4615,10 +4725,7 @@ fn restore(
     yes: bool,
 ) -> Result<()> {
     if is_shared(backend, &path) {
-        bail!(
-            "not_exclusive: {path} is shared, and restore applies to exclusive files; \
-             take an older version with `pyn checkout <commit> -- {path}`"
-        );
+        bail!(not_exclusive(&path));
     }
     let revs = backend.path_history(&path)?;
     let head = revs
@@ -5001,7 +5108,7 @@ fn repo_command(api: &Api, cmd: RepoCommand) -> Result<()> {
         RepoCommand::List { owner } => {
             let mut req = api.get("/v1/repos");
             if let Some(owner) = &owner {
-                req = req.query(&[("owner", owner)]);
+                req = req.query(&[("owner", owner.as_str()), ("include", "public")]);
             }
             let repos = api.all_pages(&req, "after", |p: api::RepoPage| (p.repos, p.next_after))?;
             let rows: Vec<Vec<String>> = repos
@@ -5161,6 +5268,9 @@ fn delete_needs(name: &str) -> String {
 
 fn org_command(api: &Api, cmd: OrgCommand) -> Result<()> {
     match cmd {
+        OrgCommand::Webhook { org, command } => {
+            webhook::run_owned(api, command, webhook::Scope::Organization(org))?
+        }
         OrgCommand::Create { name } => {
             let body = api::CreateOrgRequest { name };
             let made: api::OrgInfo = api
@@ -5806,23 +5916,6 @@ fn behind_hint(err: anyhow::Error, in_workspace: bool) -> anyhow::Error {
     }
 }
 
-/// With the local store, `pyn pull` merges only committed work, so a stale `commit <path>` is committed first.
-fn path_commit_hint(err: anyhow::Error, ws: Option<&Workspace>) -> anyhow::Error {
-    let text = err.to_string();
-    match ws {
-        Some(w)
-            if w.settings().local_store_on()
-                && text.starts_with("stale_base")
-                && !text.ends_with("head is none") =>
-        {
-            err.context(
-                "the server has a newer revision; commit the change with `pyn add` and `pyn commit`, then run `pyn pull` to merge it",
-            )
-        }
-        _ => behind_hint(err, ws.is_some()),
-    }
-}
-
 /// A stale lock on a changed copy is left only when the head could not be read or moved again in between.
 fn changed_copy_hint(err: anyhow::Error) -> anyhow::Error {
     let text = err.to_string();
@@ -5830,6 +5923,32 @@ fn changed_copy_hint(err: anyhow::Error) -> anyhow::Error {
         return err;
     }
     err.context("the server has a newer revision; run `pyn lock` again to take the lock at it")
+}
+
+/// Whether the command records commits, publishes, or moves branches and tags, which a workspace does locally.
+fn records(command: &Command) -> bool {
+    // Unstaging records nothing, so it works in a workspace that cannot adopt yet.
+    if let Command::History(History::Restore { staged, source, .. }) = command {
+        return !*staged || source.is_some();
+    }
+    matches!(
+        command,
+        Command::Editing(Editing::Commit { .. })
+            | Command::Syncing(
+                Syncing::Push(_)
+                    | Syncing::CherryPick(_)
+                    | Syncing::Revert(_)
+                    | Syncing::Reset(_)
+                    | Syncing::Rebase(_)
+            )
+            | Command::Branching(
+                Branching::Merge(_)
+                    | Branching::Branch(_)
+                    | Branching::Switch(_)
+                    | Branching::Checkout(_)
+                    | Branching::Tag(_)
+            )
+    )
 }
 
 fn interactive() -> bool {

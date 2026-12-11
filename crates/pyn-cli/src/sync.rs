@@ -201,7 +201,7 @@ fn fill_clone(
         server: Some(server.to_string()),
         user: None,
         repo: Some(repo.to_string()),
-        local_store: local_store.then(|| "true".to_string()),
+        local_store: Some(local_store.to_string()),
         editor: None,
         email: None,
         upload_part_size: None,
@@ -382,6 +382,7 @@ pub fn status(
         .map(|e| (e.path.clone(), e))
         .collect();
     let live = entries.values().filter(|e| e.revision.is_some());
+    let on_branch = crate::lockcheck::fold_keys(live.clone().map(|e| e.path.as_str()));
     let mut colliding = pyn_object::fold_groups(live.map(|e| e.path.as_str()));
     colliding.retain(|g| {
         let mut paths = g.names.iter().flatten();
@@ -405,6 +406,15 @@ pub fn status(
     let unpublished = match LocalStore::open(ws) {
         Some(store) => store.unpublished(&crate::branch::name(Some(ws)))?,
         None => Unpublished::default(),
+    };
+    // A file the server no longer has still needs the lock when a local commit changes it.
+    let off_branch = |p: &String| !on_branch.contains(&pyn_object::fold_key(p));
+    let changed_off_branch = match LocalStore::open(ws) {
+        Some(store) if unpublished.paths.keys().any(off_branch) => store.unpublished_changes(
+            &crate::branch::name(Some(ws)),
+            unpublished.paths.keys().filter(|p| off_branch(p)),
+        )?,
+        _ => Default::default(),
     };
     let adds = index
         .entries
@@ -615,6 +625,8 @@ pub fn status(
                     notes.push(format!("push blocked: locked by {}", l.holder()));
                     states.push("blocked_by_lock");
                 }
+                // A new file is published without a lock.
+                None if off_branch(path) && !changed_off_branch.contains(path.as_str()) => {}
                 None => {
                     needs_lock += 1;
                     notes.push("needs lock to push".into());

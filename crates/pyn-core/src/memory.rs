@@ -32,7 +32,7 @@ use crate::collision;
 use crate::commit_record::{CommitDraft, TreeChange, TreeEdit, draft_commit};
 use crate::deletion::{AccountDeletion, AccountPurge, DeletionSchedule, NameReservation};
 use crate::deletion::{QueuedRemoval, Removal};
-use crate::enforce::{PolicyStamp, WriteGuard};
+use crate::enforce::{PolicyStamp, WriteGuard, changed_by_push, push_bases};
 use crate::error::{PynError, Result};
 use crate::history::{HistoryBy, HistoryCursor, HistoryScan, PathSeek};
 use crate::limit_events::{
@@ -575,6 +575,56 @@ impl State {
             .collect()
     }
 
+    /// The fold keys among `wanted` that `pointers` leaves a live file at.
+    fn live_keys(
+        &self,
+        repo: &RepoId,
+        pointers: &BTreeMap<RepoPath, RevisionId>,
+        wanted: &HashSet<String>,
+    ) -> HashSet<String> {
+        pointers
+            .iter()
+            .filter(|(path, id)| self.revision(repo, path, **id).is_some_and(|r| !r.deleted))
+            .map(|(path, _)| fold_key(path.as_str()))
+            .filter(|key| wanted.contains(key))
+            .collect()
+    }
+
+    /// The paths of `items` that need their writer's lock and may land without it: files that neither the branch at
+    /// `at_branch` nor a `merged_in` commit has.
+    fn new_without_lock(
+        &self,
+        repo: &RepoId,
+        items: &[ChangesetItem],
+        now: DateTime<Utc>,
+        at_branch: &BTreeMap<RepoPath, RevisionId>,
+        merged_in: Option<&ObjectId>,
+    ) -> HashSet<RepoPath> {
+        let unlocked: Vec<&RepoPath> = items
+            .iter()
+            .filter(|i| {
+                i.lock_holder.as_ref().is_some_and(|user| {
+                    let held = self.locks.get(&(repo.clone(), i.revision.path.clone()));
+                    !held.is_some_and(|l| live(l, now) && &l.owner == user)
+                })
+            })
+            .map(|i| &i.revision.path)
+            .collect();
+        if unlocked.is_empty() {
+            return HashSet::new();
+        }
+        let wanted = unlocked.iter().map(|p| fold_key(p.as_str())).collect();
+        let mut taken = self.live_keys(repo, at_branch, &wanted);
+        if let Some(commit) = merged_in {
+            taken.extend(self.live_keys(repo, &self.pointers_at(repo, commit), &wanted));
+        }
+        unlocked
+            .into_iter()
+            .filter(|p| !taken.contains(&fold_key(p.as_str())))
+            .cloned()
+            .collect()
+    }
+
     /// `collision::check` for a commit over `parent`, merging `other`.
     fn check_spellings<'a>(
         &self,
@@ -674,8 +724,9 @@ impl State {
         now: DateTime<Utc>,
         cap: Option<&StorageCap>,
         commit: &ObjectId,
-        at_branch: &BTreeMap<RepoPath, RevisionId>,
+        (at_branch, merged_in): (&BTreeMap<RepoPath, RevisionId>, Option<&ObjectId>),
     ) -> Result<Vec<Revision>> {
+        let fresh = self.new_without_lock(repo, &items, now, at_branch, merged_in);
         let undo: Vec<_> = items
             .iter()
             .map(|i| {
@@ -691,7 +742,7 @@ impl State {
             .collect();
         let mut out = Vec::with_capacity(items.len());
         for item in items {
-            match self.commit(repo, item, now, cap, commit, at_branch) {
+            match self.commit(repo, item, now, cap, commit, (at_branch, &fresh)) {
                 Ok(rev) => out.push(rev),
                 Err(e) => {
                     for (key, size, (lock, len, stored)) in undo {
@@ -792,6 +843,33 @@ impl State {
                 last_use.insert(item.path.clone(), i);
             }
         }
+        let held: BTreeSet<RepoPath> = last_use
+            .keys()
+            .filter(|path| {
+                let lock = self.locks.get(&(repo.clone(), (*path).clone()));
+                lock.is_some_and(|l| live(l, now) && &l.owner == pusher)
+            })
+            .cloned()
+            .collect();
+        let wanted: HashSet<String> = last_use
+            .keys()
+            .filter(|path| !held.contains(path))
+            .map(|path| fold_key(path.as_str()))
+            .collect();
+        let changed = if wanted.is_empty() {
+            HashSet::new()
+        } else {
+            let live: HashMap<_, _> = push_bases(&commits, head)
+                .into_iter()
+                .map(|c| {
+                    (
+                        c,
+                        self.live_keys(repo, &self.pointers_at(repo, &c), &wanted),
+                    )
+                })
+                .collect();
+            changed_by_push(&commits, head, &live)
+        };
         for path in last_use.keys() {
             match self.locks.get(&(repo.clone(), path.clone())) {
                 Some(l) if live(l, now) && &l.owner == pusher => {}
@@ -802,7 +880,10 @@ impl State {
                         expires_at: l.expires_at,
                     });
                 }
-                _ => return Err(PynError::LockRequired(path.clone())),
+                _ if changed.contains(path) => {
+                    return Err(PynError::LockRequired(path.clone()));
+                }
+                _ => {}
             }
         }
 
@@ -842,10 +923,10 @@ impl State {
                     lock_holder: None,
                 })
                 .collect();
-            let revs = self.apply_items(repo, items, now, cap, &c.record.id, &pointers)?;
+            let revs = self.apply_items(repo, items, now, cap, &c.record.id, (&pointers, None))?;
             for r in &revs {
                 pointers.insert(r.path.clone(), r.id);
-                if last_use.get(&r.path) == Some(&i) {
+                if held.contains(&r.path) && last_use.get(&r.path) == Some(&i) {
                     self.locks.remove(&(repo.clone(), r.path.clone()));
                 }
             }
@@ -875,7 +956,7 @@ impl State {
         now: DateTime<Utc>,
         cap: Option<&StorageCap>,
         commit: &ObjectId,
-        at_branch: &BTreeMap<RepoPath, RevisionId>,
+        (at_branch, fresh): (&BTreeMap<RepoPath, RevisionId>, &HashSet<RepoPath>),
     ) -> Result<Revision> {
         let ChangesetItem {
             revision,
@@ -886,9 +967,10 @@ impl State {
         let st = self;
         let key = (repo.clone(), revision.path.clone());
 
+        let mut consumed = false;
         if let Some(user) = lock_holder {
             match st.locks.get(&key) {
-                Some(l) if live(l, now) && &l.owner == user => {}
+                Some(l) if live(l, now) && &l.owner == user => consumed = true,
                 Some(l) if live(l, now) => {
                     return Err(PynError::LockHeld {
                         path: revision.path,
@@ -896,7 +978,10 @@ impl State {
                         expires_at: l.expires_at,
                     });
                 }
-                _ => return Err(PynError::LockRequired(revision.path)),
+                _ if !fresh.contains(&revision.path) => {
+                    return Err(PynError::LockRequired(revision.path));
+                }
+                _ => {}
             }
         }
 
@@ -957,7 +1042,7 @@ impl State {
             .entry(key.clone())
             .or_default()
             .push(created.clone());
-        if lock_holder.is_some() {
+        if consumed {
             st.locks.remove(&key);
         }
         Ok(created)
@@ -979,6 +1064,12 @@ impl Outbox {
     fn disable_hooks_of(&self, user: &UserId, at: DateTime<Utc>) {
         if let Some(hooks) = &self.0 {
             hooks.disable_created_by(user, at);
+        }
+    }
+
+    fn delete_hooks_of_org(&self, org: &AccountId) {
+        if let Some(hooks) = &self.0 {
+            hooks.delete_of_org(org);
         }
     }
 
@@ -1430,7 +1521,8 @@ impl MetadataStore for MemoryMetadataStore {
                 .map(|i| (&i.revision.path, i.revision.deleted, i.revision.content)),
         )?;
         let draft = st.draft(repo, parent.as_ref(), &items)?;
-        let out = st.apply_items(repo, items, now, cap.as_ref(), &draft.record.id, &at_branch)?;
+        let commit = &draft.record.id;
+        let out = st.apply_items(repo, items, now, cap.as_ref(), commit, (&at_branch, None))?;
         if let Some(build) = events {
             let mut drafts = st.consumed_drafts(held, build)?;
             st.append_commit(repo, branch, draft, &out);
@@ -1547,7 +1639,7 @@ impl MetadataStore for MemoryMetadataStore {
             now,
             cap.as_ref(),
             &draft.record.id,
-            &at_branch,
+            (&at_branch, Some(&merge.other)),
         )?;
         let commit = draft.record.id;
         let pointed: Vec<Revision> = merge
@@ -3657,13 +3749,15 @@ impl AccessStore for MemoryAccessStore {
 
     async fn delete_org_with_events(&self, org: &UserId, events: &[EventDraft]) -> Result<bool> {
         let mut st = self.state.locked();
-        if st
+        let Some(org_id) = st
             .accounts
             .get(org)
-            .is_none_or(|a| a.kind != AccountKind::Org)
-        {
+            .filter(|a| a.kind == AccountKind::Org)
+            .map(|a| a.id.clone())
+        else {
             return Ok(false);
-        }
+        };
+        self.outbox.delete_hooks_of_org(&org_id);
         self.outbox.queue(events)?;
         st.accounts.remove(org);
         st.limits.remove(org);
@@ -6237,6 +6331,7 @@ impl WebhookState {
         payload: &str,
         now: DateTime<Utc>,
         repo_id: Option<&str>,
+        owner_id: Option<&str>,
     ) -> Result<OutboxEvent> {
         let event = OutboxEvent {
             id: self.next_event + 1,
@@ -6252,6 +6347,9 @@ impl WebhookState {
                 sub.wants(event_type)
                     && match &sub.scope {
                         WebhookScope::Server => !repository_event,
+                        WebhookScope::Organization(id) => {
+                            !repository_event && owner_id == Some(id.as_str())
+                        }
                         WebhookScope::Repository(id) => {
                             repository_event && repo_id == Some(id.as_str())
                         }
@@ -6326,6 +6424,19 @@ impl MemoryWebhookStore {
         st.deliveries.retain(|d| !gone.contains(&d.subscription_id));
     }
 
+    fn delete_of_org(&self, org: &AccountId) {
+        let mut st = self.state.locked();
+        let gone: Vec<i64> = st
+            .subscriptions
+            .values()
+            .filter(|s| s.scope.org_id() == Some(org))
+            .map(|s| s.id)
+            .collect();
+        st.subscriptions.retain(|id, _| !gone.contains(id));
+        st.secrets.retain(|x| !gone.contains(&x.subscription_id));
+        st.deliveries.retain(|d| !gone.contains(&d.subscription_id));
+    }
+
     fn rename_creator(&self, old: &UserId, new: &UserId) {
         for s in self.state.locked().subscriptions.values_mut() {
             if &s.created_by == old {
@@ -6337,7 +6448,13 @@ impl MemoryWebhookStore {
     fn queue(&self, events: &[EventDraft]) -> Result<()> {
         let mut st = self.state.locked();
         for e in events {
-            let event = st.append_event(&e.event_type, &e.payload, e.at, e.repo_id.as_deref())?;
+            let event = st.append_event(
+                &e.event_type,
+                &e.payload,
+                e.at,
+                e.repo_id.as_deref(),
+                e.owner_id.as_deref(),
+            )?;
             if let Some(repo) = &e.repo_id {
                 st.event_repos.insert(event.id, repo.clone());
                 if let Some(watches) = &self.watches {
@@ -6530,7 +6647,7 @@ impl WebhookStore for MemoryWebhookStore {
         now: DateTime<Utc>,
     ) -> Result<OutboxEvent> {
         let mut s = self.state.locked();
-        s.append_event(event_type, payload, now, None)
+        s.append_event(event_type, payload, now, None, None)
     }
 
     async fn append_direct_event(
@@ -6588,6 +6705,7 @@ impl WebhookStore for MemoryWebhookStore {
     async fn append_limit_reached(
         &self,
         owner: &UserId,
+        owner_id: &AccountId,
         limit: &str,
         payload: &str,
         now: DateTime<Utc>,
@@ -6600,7 +6718,13 @@ impl WebhookStore for MemoryWebhookStore {
         {
             return Ok(None);
         }
-        let event = s.append_event("owner.limit_reached", payload, now, None)?;
+        let event = s.append_event(
+            "owner.limit_reached",
+            payload,
+            now,
+            None,
+            Some(owner_id.as_str()),
+        )?;
         s.limit_events.insert(key, now);
         Ok(Some(event))
     }

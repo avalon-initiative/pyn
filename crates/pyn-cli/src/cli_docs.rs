@@ -508,16 +508,31 @@ pub fn pages() -> BTreeMap<String, String> {
     let mut pages = BTreeMap::new();
     let mut index = Vec::new();
     for sub in root.get_subcommands().filter(|s| documented(s)) {
-        index.push(row(sub, &[], &format!("{}.md", sub.get_name())));
+        let name = sub.get_name();
+        index.push(row(sub, &[], name, &format!("{name}.md")));
         for path in subcommands(sub) {
             let mut cmd = sub;
+            let mut invocation = path[0].clone();
             for part in &path[1..] {
+                for arg in cmd
+                    .get_arguments()
+                    .filter(|a| shown(a) && a.is_positional() && a.is_required_set())
+                {
+                    let value = arg.get_value_names().and_then(|n| n.first());
+                    let _ = write!(
+                        invocation,
+                        " <{}>",
+                        value.map_or(arg.get_id().as_str(), |v| v)
+                    );
+                }
                 cmd = cmd.find_subcommand(part).expect("listed subcommand");
+                let _ = write!(invocation, " {part}");
             }
             let anchor = slug(&format!("pyn {}", path.join(" ")));
             index.push(row(
                 cmd,
                 &path[..path.len() - 1],
+                &invocation,
                 &format!("{}.md#{anchor}", path[0]),
             ));
         }
@@ -577,13 +592,13 @@ fn index_page(root: &Command, commands: &[String]) -> String {
 }
 
 /// The overview's table row for `cmd`, whose parents are `parents`, linking to `link`.
-fn row(cmd: &Command, parents: &[String], link: &str) -> String {
+fn row(cmd: &Command, parents: &[String], invocation: &str, link: &str) -> String {
     let mut path: Vec<&str> = parents.iter().map(String::as_str).collect();
     path.push(cmd.get_name());
     let name = path.join(" ");
     format!(
         "| [`{name}`]({link}) | `{}` | {} |\n",
-        synopsis(cmd, &name).replace('|', "\\|"),
+        synopsis(cmd, invocation).replace('|', "\\|"),
         cell(&sentence(&about(cmd)))
     )
 }

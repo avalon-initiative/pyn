@@ -195,7 +195,7 @@ fn amend_is_refused_without_an_unpublished_tip() {
 }
 
 #[test]
-fn amend_is_refused_during_a_merge_and_with_paths() {
+fn amend_is_refused_during_a_merge() {
     let (env, ws) = seeded();
     let other = clone_with(&env, "other", &[]);
     commit(&env, &other, "Source/a.cpp", "theirs\ntwo\nthree\n", "t");
@@ -210,12 +210,6 @@ fn amend_is_refused_during_a_merge_and_with_paths() {
         Some(128)
     );
     env.ok(&ws, "alice", &["pull", "--abort"]);
-    assert_eq!(git(&ws, &["rev-parse", "main"]), local);
-
-    assert_eq!(
-        code(&env, &ws, &["commit", "--amend", "-m", "x", "Source/a.cpp"]),
-        Some(129)
-    );
     assert_eq!(git(&ws, &["rev-parse", "main"]), local);
 }
 

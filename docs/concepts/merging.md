@@ -129,7 +129,7 @@ shared path from then on.
 
 ## Conflicts and resolution
 
-The conflict state lives in the **client**; the server is stateless and stays the authority.
+This is the flow of the server's merge, which a workspace without local commits uses. The conflict state lives in the **client**; the server is stateless and stays the authority.
 
 1. The client asks for a preview: the outcome, the paths the merge changes (each with the content it ends up with, and
    when that is new text the three inputs to merge it), the paths it removes (`removed`), and the conflicts. A conflict names the path, its mode, why it is a
@@ -163,13 +163,43 @@ holds, `forbidden` and `invalid_rules` for a policy file, and the [write rules](
 `policy_changed` and `invalid_path`.
 A merge is audited as `branch_merged`, and each new revision as a checkin.
 
-## Merges pushed from a local store
+## Merges in a workspace with local commits
 
-In a workspace with local commits, the default ([workspace](workspace.md#the-local-store)) the merge is made by the client, in `pyn pull`,
-and published by `pyn push` as a merge commit that the server judges with the rules above: the descendant pointer is adopted,
-a diverged exclusive path needs a new revision under the pusher's live lease, and shared content is the pushed tree's. A pull that conflicts is resolved with the flow above (markers, `pyn add`, `pyn commit`, `--abort`), see [conflicts in a pull](commits.md#conflicts-in-a-pull). See
-[merge commits in a push](commits.md#merge-commits-in-a-push) for the accounting and the errors
-(`merge_conflict`, `lock_required`, `lock_held`, `not_fast_forward`).
+In a workspace with local commits, the default ([workspace](workspace.md#the-local-store)), `pyn merge` and `pyn pull` make
+the merge in the local store, as git does, and nothing reaches the server until `pyn push`.
+
+`pyn merge <what>` takes, in this order: a local branch, `origin/<branch>` as last fetched, a tag, a branch of the server
+(fetched first), or a commit. A local branch wins over the server branch of the same name, as in git: `pyn fetch` and merge
+`origin/<branch>` for the server's. `-m`, `--no-ff`, `--ff-only`, `--no-commit`, `--continue`, `--abort` and `--preview`
+work as below, and the default message is git's (`Merge branch 'topic'`, ` into <branch>` unless the branch is `main` or
+`master`).
+
+- A **fast-forward** moves the local branch and writes the files.
+- Otherwise the files are merged per path by the rules above and a **merge commit** is made. Several merge bases are merged
+  into a virtual one. Unrelated histories are not refused, and a deletion against an edit can be resolved either way.
+- An **exclusive** file both sides changed is a conflict, also while you hold its lock; take a side
+  (`pyn checkout --ours|--theirs -- <path>`), stage it and conclude with `pyn commit`, which needs the lock.
+- Uncommitted changes to files the merge leaves alone are kept; a merge that would overwrite others is refused.
+
+The server judges the merge when it is pushed, with the rules above:
+
+- A merge commit is pushed like any commit ([merge commits in a push](commits.md#merge-commits-in-a-push)): the descendant
+  pointer of an exclusive path is adopted without a lock, a diverged one needs a new revision under the pusher's live lease.
+- A fast-forward `pyn merge` made onto commits the server already has is published by the server's own fast-forward
+  (`POST .../merge` with `fast_forward: only` and `expect_target`), so it needs no lock beyond what that merge needs. This
+  is so only for a push of exactly that fast-forward: to the branch the local one followed, from the server head the merge
+  started on, with the local branch not written since (a commit, reset, switch of its commit, rename or recreation ends it,
+  even if the branch is later back on the same commit). Every other push is an ordinary one, which needs your lock on each
+  existing exclusive file the commits change, also for commits the server already has. So push a fast-forward before
+  committing on top of it, or lock those files.
+- When the server's branch moved before the merge was pushed, the push is refused (`non-fast-forward`). `pyn pull` merges
+  the server's commits, after which publishing needs your lock on the exclusive files the fast-forward changed. To avoid
+  the locks, with nothing else committed on the branch, run `pyn reset --hard origin/<branch>` and merge again.
+- The server needs the merged commits before the merge commit that names them: after merging a local branch that was never
+  pushed (not a fast-forward), run `pyn push origin <branch>` first. `pyn push` says so.
+
+A conflict inside a pull is the same flow, see [conflicts in a pull](commits.md#conflicts-in-a-pull). The errors a push of a
+merge can give are `merge_conflict`, `lock_required`, `lock_held` and `not_fast_forward`.
 
 ## Command line
 

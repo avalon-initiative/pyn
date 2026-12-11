@@ -161,6 +161,7 @@ fn an_exclusive_path_needs_a_live_lock_when_pushed() {
 
 #[test]
 fn a_new_exclusive_path_in_a_local_commit_shows_exclusive_and_locks_with_no_base() {
+    // A lock is optional for the new file; one that is taken is used up by the push.
     let (env, ws) = seeded();
     std::fs::create_dir_all(ws.join("Content")).unwrap();
     std::fs::write(ws.join("Content/fresh.uasset"), "x").unwrap();
@@ -169,12 +170,12 @@ fn a_new_exclusive_path_in_a_local_commit_shows_exclusive_and_locks_with_no_base
     let status = env.ok(&ws, "alice", &["status"]);
     let row = status.lines().find(|l| l.contains("fresh.uasset")).unwrap();
     assert!(row.starts_with("exclusive"), "{status}");
+    assert!(!status.contains("needs lock"), "{status}");
 
-    let err = env.fails(&ws, "alice", &["push"]);
-    assert!(err.contains("lock required"), "{err}");
     let out = env.ok(&ws, "alice", &["lock", "Content/fresh.uasset"]);
     assert!(out.contains("locked Content/fresh.uasset"), "{out}");
     env.ok(&ws, "alice", &["push"]);
+    assert!(env.ok(&ws, "alice", &["locks"]).contains("no locks"));
     assert_eq!(
         std::fs::read_to_string(clone_with(&env, "other", &[]).join("Content/fresh.uasset"))
             .unwrap(),
@@ -1878,31 +1879,19 @@ fn aborting_a_conflicted_pull_leaves_nothing_staged() {
 }
 
 #[test]
-fn a_stale_path_commit_suggests_commit_and_pull_and_that_resolves_it() {
+fn a_stale_path_commit_is_local_and_merges_at_pull() {
     let (env, ws) = seeded();
     let other = clone_with(&env, "other", &["--local-store"]);
     std::fs::write(other.join("Source/a.cpp"), "one\ntwo\nTHREE\n").unwrap();
     env.ok(&other, "alice", &["commit", "-m", "x", "Source/a.cpp"]);
+    env.ok(&other, "alice", &["push"]);
 
     std::fs::write(ws.join("Source/a.cpp"), "ONE\ntwo\nthree\n").unwrap();
-    for args in [
-        &["commit", "-m", "y", "Source/a.cpp"][..],
-        &["commit", "-m", "y", "Source/a.cpp", "Source/b.cpp"],
-    ] {
-        let err = env.fails(&ws, "alice", args);
-        assert!(
-            err.contains("stale_base")
-                && err.contains("pyn commit")
-                && err.contains("pyn pull")
-                && !err.contains("pyn update"),
-            "{err}"
-        );
-    }
-
-    env.ok(&ws, "alice", &["add", "Source/a.cpp"]);
-    env.ok(&ws, "alice", &["commit", "-m", "y"]);
+    env.ok(&ws, "alice", &["commit", "-m", "y", "Source/a.cpp"]);
+    env.fails(&ws, "alice", &["push"]);
     env.ok(&ws, "alice", &["pull"]);
     assert_eq!(read(&ws, "Source/a.cpp"), "ONE\ntwo\nTHREE\n");
+    env.ok(&ws, "alice", &["push"]);
 }
 
 #[test]
@@ -1918,4 +1907,99 @@ fn a_stale_path_commit_without_the_local_store_suggests_update() {
         "{err}"
     );
     assert!(!err.contains("pyn pull"), "{err}");
+}
+
+#[test]
+fn a_new_file_merged_over_one_since_deleted_is_pushed_without_a_lock() {
+    const NEW: &str = "Content/n.umap";
+    let (env, ws) = seeded();
+    let other = clone_with(&env, "other", &["--local-store"]);
+    commit_local(&env, &other, "bob", NEW, "theirs", "add");
+    env.ok(&other, "bob", &["push"]);
+    env.ok(&other, "bob", &["lock", NEW]);
+    delete_local(&env, &other, "bob", NEW, "drop");
+    env.ok(&other, "bob", &["push"]);
+
+    commit_local(&env, &ws, "alice", NEW, "mine", "add mine");
+    env.ok(&ws, "alice", &["pull"]);
+    let status = env.ok(&ws, "alice", &["status"]);
+    assert!(!status.contains("needs lock"), "{status}");
+
+    env.ok(&other, "bob", &["lock", NEW]);
+    let err = env.fails(&ws, "alice", &["push"]);
+    assert!(err.contains("locked by someone else"), "{err}");
+    env.ok(&other, "bob", &["unlock", NEW]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(read(&clone_with(&env, "third", &[]), NEW), "mine");
+}
+
+#[test]
+fn an_edited_file_kept_over_its_deletion_still_needs_the_lock() {
+    const MAP: &str = "Content/m.umap";
+    let (env, ws) = seeded();
+    let other = clone_with(&env, "other", &["--local-store"]);
+    env.ok(&other, "bob", &["lock", MAP]);
+    delete_local(&env, &other, "bob", MAP, "drop");
+    env.ok(&other, "bob", &["push"]);
+
+    commit_local(&env, &ws, "alice", MAP, "mine", "edit");
+    env.fails(&ws, "alice", &["pull"]);
+    env.ok(&ws, "alice", &["add", MAP]);
+    env.ok(&ws, "alice", &["commit"]);
+    let status = env.ok(&ws, "alice", &["status"]);
+    let row = status.lines().find(|l| l.contains(MAP)).unwrap();
+    assert!(row.contains("needs lock to push"), "{status}");
+
+    let err = env.fails(&ws, "alice", &["push"]);
+    assert!(
+        err.contains("pyn lock") && err.contains("push again") && !err.contains("pyn pull"),
+        "{err}"
+    );
+    env.ok(&ws, "alice", &["lock", MAP]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(read(&clone_with(&env, "third", &[]), MAP), "mine");
+}
+
+#[test]
+fn a_file_added_again_on_the_server_is_not_replaced_by_that_merge_without_a_lock() {
+    const NEW: &str = "Content/n.umap";
+    let (env, ws) = seeded();
+    let other = clone_with(&env, "other", &["--local-store"]);
+    commit_local(&env, &other, "bob", NEW, "theirs", "add");
+    env.ok(&other, "bob", &["push"]);
+    env.ok(&other, "bob", &["lock", NEW]);
+    delete_local(&env, &other, "bob", NEW, "drop");
+    env.ok(&other, "bob", &["push"]);
+
+    commit_local(&env, &ws, "alice", NEW, "mine", "add mine");
+    env.ok(&ws, "alice", &["pull"]);
+    commit_local(&env, &other, "bob", NEW, "live", "add again");
+    env.ok(&other, "bob", &["push"]);
+
+    env.fails(&ws, "alice", &["push"]);
+    let err = env.fails(&ws, "alice", &["pull"]);
+    assert!(err.contains("CONFLICT (exclusive)"), "{err}");
+    assert_eq!(read(&clone_with(&env, "third", &[]), NEW), "live");
+}
+
+#[test]
+fn status_works_after_merging_commits_the_upstream_does_not_have() {
+    let (env, ws) = seeded();
+    env.ok(&ws, "alice", &["switch", "-c", "feature"]);
+    commit_local(&env, &ws, "alice", "Content/n.umap", "new", "add");
+    env.ok(&ws, "alice", &["push", "-u", "origin", "feature"]);
+    env.ok(&ws, "alice", &["switch", "main"]);
+    commit_local(&env, &ws, "alice", "Source/a.cpp", "mine", "own");
+    env.ok(
+        &ws,
+        "alice",
+        &["branch", "--set-upstream-to=origin/feature"],
+    );
+    env.ok(&ws, "alice", &["pull"]);
+    env.ok(&ws, "alice", &["branch", "--set-upstream-to=origin/main"]);
+    let status = env.ok(&ws, "alice", &["status"]);
+    assert!(
+        status.contains("Content/n.umap") && !status.contains("needs lock"),
+        "{status}"
+    );
 }

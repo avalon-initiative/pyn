@@ -2,7 +2,7 @@
 //! edit of an older revision on top of a newer one would replace the newer one unseen, and the server cannot tell: it
 //! only sees a commit on its head. So commit and push refuse it until one side is kept.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, bail};
 use pyn_gitwork::Pathspec;
@@ -94,9 +94,15 @@ fn refuse(behind: &[Behind], below: &str) -> Result<()> {
     )
 }
 
-/// Refuses, before anything is staged or written, a local-store commit of the staged changes (and with `all` the
-/// changed tracked files) that takes in an exclusive copy edited on an older revision than the local branch has.
-pub fn refuse_commit(backend: &dyn Backend, ws: &Workspace, all: bool) -> Result<()> {
+/// What a commit takes in: the staged changes (with `all`, the changed tracked files too), or the named paths.
+pub enum Taking<'a> {
+    Staged { all: bool },
+    Paths(&'a BTreeSet<String>),
+}
+
+/// Refuses, before anything is staged or written, a local-store commit that takes in an exclusive copy edited on an
+/// older revision than the local branch has.
+pub fn refuse_commit(backend: &dyn Backend, ws: &Workspace, taking: Taking<'_>) -> Result<()> {
     let Some(store) = LocalStore::open(ws) else {
         return Ok(());
     };
@@ -115,7 +121,12 @@ pub fn refuse_commit(backend: &dyn Backend, ws: &Workspace, all: bool) -> Result
                 .is_some_and(|e| e.id.to_hex() == known.hash)
     };
     let mut suspects = BTreeMap::new();
-    for (path, staged) in &index.entries {
+    let (tracked, named) = match taking {
+        Taking::Staged { all } => (all, None),
+        Taking::Paths(paths) => (true, Some(paths)),
+    };
+    let taken = |path: &String| named.is_none_or(|n| n.contains(path));
+    for (path, staged) in index.entries.iter().filter(|(p, _)| taken(p)) {
         let known = state.get(path);
         if known.is_some_and(|k| k.mode != "exclusive") {
             continue;
@@ -128,8 +139,8 @@ pub fn refuse_commit(backend: &dyn Backend, ws: &Workspace, all: bool) -> Result
         }
         suspects.insert(path.clone(), base);
     }
-    if all {
-        for (path, known) in &state {
+    if tracked {
+        for (path, known) in state.iter().filter(|(p, _)| taken(p)) {
             if known.mode == "exclusive"
                 && !index.entries.contains_key(path)
                 && !on_tip(path, known)

@@ -24,6 +24,7 @@ mod commit_signatures;
 mod default_branch;
 mod deleted_content;
 mod external_sign_in;
+mod fork_source;
 mod freeze;
 mod hardening;
 mod integrity;

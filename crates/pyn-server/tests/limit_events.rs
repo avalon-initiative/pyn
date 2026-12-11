@@ -836,7 +836,7 @@ async fn domain_kinds_use_the_matching_wire_kind_and_admission_key() {
             .unwrap();
         let owner = UserId::new("alice");
         hooks
-            .append_limit_reached(&owner, key, "{}", now)
+            .append_limit_reached(&owner, &pyn_core::AccountId::new("ualice"), key, "{}", now)
             .await
             .unwrap()
             .unwrap();

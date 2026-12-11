@@ -1,6 +1,6 @@
 //! Client-side view of exclusive paths that lack the signed-in user's lock: a convenience, the server is the authority.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use anyhow::Result;
 use pyn_proto as api;
@@ -43,8 +43,9 @@ impl Locks {
         })
     }
 
-    /// The gap of `path`, using `declared` for a path the server does not list yet.
-    pub fn gap(&self, path: &str, declared: Option<api::Mode>) -> Option<Gap> {
+    /// The gap of `path`, using `declared` for a path the server does not list yet. A `new` file, one the branch lacks
+    /// in every spelling, has none unless someone else holds its lock.
+    pub fn gap(&self, path: &str, declared: Option<api::Mode>, new: bool) -> Option<Gap> {
         let entry = self.files.get(path);
         let mode = entry.map(|e| e.mode).or(declared)?;
         if mode != api::Mode::Exclusive {
@@ -57,12 +58,17 @@ impl Locks {
                 path: path.to_string(),
                 holder: Some(l.holder().to_string()),
             }),
-            None => Some(Gap {
+            None => (!new).then(|| Gap {
                 path: path.to_string(),
                 holder: None,
             }),
         }
     }
+}
+
+/// The fold keys of the files `paths` names, for telling a new file from another spelling of one.
+pub(crate) fn fold_keys<'a>(paths: impl IntoIterator<Item = &'a str>) -> HashSet<String> {
+    paths.into_iter().map(pyn_object::fold_key).collect()
 }
 
 /// Prints, for each path, that it can be staged or committed offline but publishing needs the lock; says nothing when
@@ -72,7 +78,7 @@ pub(crate) fn note_offline(backend: &dyn Backend, paths: &[&String]) -> Option<L
         return None;
     }
     let locks = Locks::fetch(backend).ok()?;
-    for gap in paths.iter().filter_map(|p| locks.gap(p, None)) {
+    for gap in paths.iter().filter_map(|p| locks.gap(p, None, false)) {
         match &gap.holder {
             Some(h) => eprintln!(
                 "note: {} is locked by {h}; you can work on it offline, but a push is refused while they hold it",
@@ -123,16 +129,24 @@ mod tests {
             entry("c", api::Mode::Exclusive, Some("alice")),
             entry("d", api::Mode::Shared, None),
         ]);
-        assert!(l.gap("a", None).is_some_and(|g| g.holder.is_none()));
-        assert_eq!(l.gap("b", None).unwrap().holder.as_deref(), Some("bob"));
-        assert!(l.gap("c", None).is_none() && l.gap("d", None).is_none());
+        assert!(l.gap("a", None, false).is_some_and(|g| g.holder.is_none()));
+        assert!(l.gap("a", None, true).is_none(), "a new file needs no lock");
+        assert!(
+            l.gap("b", None, true).is_some(),
+            "unless someone else holds it"
+        );
+        assert_eq!(
+            l.gap("b", None, false).unwrap().holder.as_deref(),
+            Some("bob")
+        );
+        assert!(l.gap("c", None, false).is_none() && l.gap("d", None, false).is_none());
     }
 
     #[test]
     fn an_unlisted_path_uses_the_declared_mode() {
         let l = locks(Vec::new());
-        assert!(l.gap("x", None).is_none());
-        assert!(l.gap("x", Some(api::Mode::Exclusive)).is_some());
-        assert!(l.gap("x", Some(api::Mode::Shared)).is_none());
+        assert!(l.gap("x", None, false).is_none());
+        assert!(l.gap("x", Some(api::Mode::Exclusive), false).is_some());
+        assert!(l.gap("x", Some(api::Mode::Shared), false).is_none());
     }
 }

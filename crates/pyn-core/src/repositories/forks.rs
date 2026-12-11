@@ -92,9 +92,13 @@ impl Repositories {
             .await?;
         self.copy_fork_objects(&source, &record, &actor.user)
             .await?;
+        // The fork's log is readable without access to the source.
+        let from = match source.visibility {
+            Visibility::Public => source.address(),
+            Visibility::Private => "a private repository".to_string(),
+        };
         let detail = format!(
-            "forked {} to {} ({})",
-            source.address(),
+            "forked {from} to {} ({})",
             record.address(),
             record.visibility
         );
@@ -212,25 +216,6 @@ impl Repositories {
     /// How many repositories were forked from this one, whoever owns them.
     pub async fn fork_count(&self, record: &RepoRecord) -> Result<u64> {
         self.meta.count_forks(&record.id).await
-    }
-
-    /// The repository this one was forked from, when it still exists and is public or `viewer` has a role in it.
-    pub async fn fork_source(
-        &self,
-        record: &RepoRecord,
-        viewer: Option<&UserId>,
-    ) -> Result<Option<RepoRecord>> {
-        let Some(id) = &record.fork_of else {
-            return Ok(None);
-        };
-        let Some(source) = self.meta.get_repo(id).await? else {
-            return Ok(None);
-        };
-        if source.visibility == Visibility::Public {
-            return Ok(Some(source));
-        }
-        let Some(user) = viewer else { return Ok(None) };
-        Ok(self.access.role_in(&source.id, user).await?.map(|_| source))
     }
 
     /// A fork of a private repository may not be made public while its source is still private.

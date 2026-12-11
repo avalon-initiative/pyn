@@ -127,8 +127,10 @@ mod enforcement;
 pub use enforcement::*;
 mod batch;
 mod folding;
+mod new_files;
 pub use batch::*;
 pub use folding::*;
+pub use new_files::*;
 
 use crate::ObjectBackend as _;
 
@@ -251,6 +253,15 @@ async fn blob(h: &Harness, s: &str) -> ObjectId {
     h.svc.upload_blob(s.as_bytes().to_vec()).await.unwrap()
 }
 
+/// An exclusive file the default branch already has, at r1.
+async fn existing(h: &Harness, p: &RepoPath) {
+    let c = blob(h, "seed").await;
+    h.svc
+        .checkin(&who("seed"), p, c, None, "seed".into())
+        .await
+        .unwrap();
+}
+
 pub async fn second_user_cannot_take_a_held_lock(store: Store) {
     let h = harness(store);
     let map = path("Content/Dungeon.umap");
@@ -326,12 +337,14 @@ pub async fn expired_lease_frees_the_file(store: Store) {
 pub async fn expired_holder_cannot_check_in(store: Store) {
     let h = harness(store);
     let map = path("Content/Dungeon.umap");
-    h.svc.checkout(&map, &user("alice"), None).await.unwrap();
+    existing(&h, &map).await;
+    let base = Some(RevisionId(1));
+    h.svc.checkout(&map, &user("alice"), base).await.unwrap();
     h.clock.advance(Duration::hours(9));
     let c = blob(&h, "v1").await;
     let err = h
         .svc
-        .checkin(&who("alice"), &map, c, None, "late".into())
+        .checkin(&who("alice"), &map, c, base, "late".into())
         .await
         .unwrap_err();
     assert!(matches!(err, PynError::LockRequired(_)), "{err}");
@@ -340,23 +353,25 @@ pub async fn expired_holder_cannot_check_in(store: Store) {
 pub async fn exclusive_checkin_requires_the_lock(store: Store) {
     let h = harness(store);
     let map = path("Content/Dungeon.umap");
-    let c = blob(&h, "v1").await;
+    existing(&h, &map).await;
+    let (c, base) = (blob(&h, "v1").await, Some(RevisionId(1)));
     let err = h
         .svc
-        .checkin(&who("alice"), &map, c, None, "sneaky".into())
+        .checkin(&who("alice"), &map, c, base, "sneaky".into())
         .await
         .unwrap_err();
     assert!(matches!(err, PynError::LockRequired(_)), "{err}");
 
-    h.svc.checkout(&map, &user("alice"), None).await.unwrap();
+    h.svc.checkout(&map, &user("alice"), base).await.unwrap();
     let err = h
         .svc
-        .checkin(&who("bob"), &map, c, None, "bypass".into())
+        .checkin(&who("bob"), &map, c, base, "bypass".into())
         .await
         .unwrap_err();
     assert!(matches!(err, PynError::LockHeld { .. }), "{err}");
-    assert!(
-        h.svc.head(&map).await.unwrap().is_none(),
+    assert_eq!(
+        h.svc.head(&map).await.unwrap().map(|r| r.id),
+        base,
         "rejected checkins must not create revisions"
     );
 }
@@ -1662,6 +1677,38 @@ pub async fn repositories_are_read_by_id_in_one_call(store: Store) {
     found.sort();
     assert_eq!(found, ["alpha", "gamma"]);
     assert!(store.repos_by_id(&[]).await.unwrap().is_empty());
+}
+
+pub async fn an_owners_repositories_are_listed_whatever_their_visibility(store: Store) {
+    for (id, owner, name, visibility) in [
+        ("r1", "alice", "open", Visibility::Public),
+        ("r2", "alice", "closed", Visibility::Private),
+        ("r3", "alice-corp", "open", Visibility::Public),
+        ("r4", "bob", "open", Visibility::Public),
+    ] {
+        let mut r = repo_record(id, owner, name);
+        r.visibility = visibility;
+        store.create_repo(r).await.unwrap();
+    }
+    let listed = store.list_repos(Some(&user("alice"))).await.unwrap();
+    let found: Vec<_> = listed
+        .into_iter()
+        .map(|r| (r.address(), r.visibility))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("alice/closed".to_string(), Visibility::Private),
+            ("alice/open".to_string(), Visibility::Public),
+        ]
+    );
+    assert!(
+        store
+            .list_repos(Some(&user("carol")))
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 pub async fn public_repositories_are_listed_in_pages_after_an_address(store: Store) {
@@ -3938,6 +3985,23 @@ pub async fn verify_checks_every_branch_and_a_commit_names_its_parent(store: Sto
 #[macro_export]
 macro_rules! contract_tests {
     ($factory:expr $(, #[$attr:meta])*) => {
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; new_exclusive_files_need_no_lock_and_no_lock_slot);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; someone_elses_lock_stops_a_new_file_in_any_spelling);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_taken_while_a_new_file_is_written_stops_it);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_while_another_adds_it_is_not_overwritten);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_existing_exclusive_file_is_not_changed_through_the_new_file_rule);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_earlier_in_the_push_stays_new);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deleted_file_and_one_only_on_another_branch_are_new);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_same_file_added_on_two_branches_conflicts_when_merged);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_a_known_commit_brings_in_is_not_new_to_the_commits_after_it);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_merge_cannot_change_or_drop_a_file_it_brings_in);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_a_pushed_merge_adopts_is_not_new_to_the_commits_after_it);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_the_push_created_stops_being_its_own_once_a_merge_has_it);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_over_one_since_deleted_merges_without_a_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; someone_elses_lock_stops_a_file_added_over_a_deleted_one);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; merging_a_deletion_does_not_replace_a_live_file_without_a_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_stored_addition_merged_over_a_deletion_needs_the_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_resolution_of_a_file_only_the_source_has_needs_the_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; second_user_cannot_take_a_held_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_covers_every_spelling_of_its_path);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_covers_a_normalization_variant);
@@ -4040,6 +4104,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_repository_keeps_its_initial_policy_or_none);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_repository_and_its_fork_keep_the_import_policy);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_repository_and_its_fork_keep_the_object_format);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_owners_repositories_are_listed_whatever_their_visibility);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; public_repositories_are_listed_in_pages_after_an_address);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; repositories_are_read_by_id_in_one_call);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; every_repository_is_listed_in_pages_with_a_name_filter);

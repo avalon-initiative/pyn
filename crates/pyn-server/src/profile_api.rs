@@ -74,8 +74,7 @@ pub(crate) async fn get_profile(
     Path(user): Path<String>,
 ) -> ApiResult<Json<api::PublicProfile>> {
     let found = profiles(&s).public(&user, who.as_ref()).await?;
-    let viewer = who.as_ref().map(|w| &w.user);
-    let repositories = crate::repo_api::repo_infos(&s, found.repositories, viewer).await?;
+    let repositories = crate::repo_api::repo_infos(&s, found.repositories, who.as_ref()).await?;
     let organizations = found
         .organizations
         .into_iter()
@@ -115,12 +114,11 @@ pub(crate) async fn list_starred(
             crate::page_size(q.limit),
         )
         .await?;
-    let viewer = who.as_ref().map(|w| &w.user);
     let (found, starred): (Vec<_>, Vec<_>) = found
         .into_iter()
         .map(|(record, role, starred_at)| ((record, role), starred_at))
         .unzip();
-    let repos = crate::repo_api::repo_infos(&s, found, viewer)
+    let repos = crate::repo_api::repo_infos(&s, found, who.as_ref())
         .await?
         .into_iter()
         .zip(starred)

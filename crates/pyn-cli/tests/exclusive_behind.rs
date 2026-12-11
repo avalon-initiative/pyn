@@ -147,11 +147,13 @@ fn amending_with_the_edit_is_refused_and_keeps_the_tip() {
 }
 
 #[test]
-fn the_path_form_is_refused_by_the_server() {
+fn the_path_form_is_refused_like_the_staged_form() {
     let (env, ws) = edited_behind();
     env.ok(&ws, "alice", &["lock", "--base", "2", MAP]);
+    let tip = git(&ws, &["rev-parse", "main"]);
     let err = refused(&env, &ws, &["commit", MAP, "-m", "mine"]);
-    assert!(err.contains("stale_base"), "{err}");
+    assert_names_the_way_out(&err);
+    assert_eq!(git(&ws, &["rev-parse", "main"]), tip);
     assert_eq!(published_map(&env, "other"), "map two");
 }
 

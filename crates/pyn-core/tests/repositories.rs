@@ -1028,3 +1028,61 @@ async fn listing_and_activity_read_only_the_callers_repositories() {
     w.repos.activity(&alice, &query).await.unwrap();
     assert_eq!(counting.take_full_scans(), 0, "no scan of every repository");
 }
+
+#[tokio::test]
+async fn an_owners_page_holds_only_what_the_viewer_may_know_about() {
+    let w = world();
+    for name in ["alice", "bob"] {
+        w.access
+            .register(Registration::new(name, PASSWORD))
+            .await
+            .unwrap();
+    }
+    let alice = session("alice");
+    for (name, visibility) in [
+        ("a", Visibility::Private),
+        ("b", Visibility::Public),
+        ("c", Visibility::Private),
+        ("d", Visibility::Public),
+    ] {
+        w.repos
+            .create(&alice, &user("alice"), name, Some(visibility), None)
+            .await
+            .unwrap();
+    }
+    let bob = session("bob");
+    let page = |who: Option<Identity>, after: Option<&'static str>, limit: usize| {
+        let repos = &w.repos;
+        async move {
+            let (found, next) = repos
+                .visible_page(&user("alice"), who.as_ref(), after, limit)
+                .await
+                .unwrap();
+            let names: Vec<_> = found.into_iter().map(|(r, role)| (r.name, role)).collect();
+            (names, next)
+        }
+    };
+    let public = vec![("b".to_string(), None), ("d".to_string(), None)];
+    for who in [None, Some(bob.clone())] {
+        assert_eq!(page(who, None, 10).await, (public.clone(), None));
+    }
+    assert_eq!(
+        page(Some(bob.clone()), None, 1).await,
+        (vec![("b".to_string(), None)], Some("alice/b".to_string()))
+    );
+    assert_eq!(
+        page(Some(bob), Some("alice/b"), 1).await,
+        (vec![("d".to_string(), None)], None)
+    );
+    assert_eq!(page(Some(alice), None, 10).await.0.len(), 4);
+}
+
+#[tokio::test]
+async fn a_forks_audit_entry_names_only_a_public_source() {
+    pyn_core::contract::a_forks_audit_entry_names_only_a_public_source(
+        Arc::new(MemoryMetadataStore::new()),
+        Arc::new(MemoryAccessStore::new()),
+        Arc::new(MemoryAuditStore::new()),
+    )
+    .await;
+}

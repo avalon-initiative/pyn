@@ -92,7 +92,20 @@ Every answer is also a flag, so it runs unattended (`./install.sh --help`). The 
 
 ## Run it
 
-One command brings up a server with a seeded demo (in memory, so nothing to install):
+Building from a checkout needs Linux or macOS with:
+
+- Rust through [rustup](https://rustup.rs), at the version the build stage of the [`Dockerfile`](Dockerfile) names
+- `make`, a C compiler and `curl`
+- for the tests, `git`. CI compares against the version pinned in [`.github/actions/setup-git`](.github/actions/setup-git/action.yml),
+  so if a compatibility test fails only on your machine, check your git version first
+
+[`cargo-nextest`](https://nexte.st) is optional and makes the tests faster. Before opening a pull request, run:
+
+```bash
+make check-fast          # format check, clippy and tests; no database or Docker needed
+```
+
+One command brings up a server with a seeded demo, in memory, with no database to set up:
 
 ```bash
 make dev                 # builds, starts the server in the background, creates accounts, repositories, files and locks
@@ -145,6 +158,7 @@ New to pyn? Start with the [concepts](https://docs.pynlab.cloud/server/latest/co
 
 Not sure where to start? The [PYN Contributor Board](https://github.com/orgs/avalon-initiative/projects/4) lists the open work across all public PYN
 repositories. Begin with its [good first issues](https://github.com/orgs/avalon-initiative/projects/4/views/1), and comment `/claim` on an issue to reserve it.
+Ask questions in [Discussions](https://github.com/orgs/avalon-initiative/discussions) or on [Discord](https://discord.gg/FFDsFw9F4g).
 
 The organization's [contributing guide](https://github.com/avalon-initiative/.github/blob/main/CONTRIBUTING.md) applies. Before changing code, read the [architecture](docs/architecture.md) (the
 crates, the trait seams, the two homes and how a lock and a push flow through them) and the

@@ -85,7 +85,7 @@ a folder named after the repository, downloads every file at its head revision (
 you are inside the workspace and take paths relative to your current directory.
 
 - **Read-only exclusive files.** Exclusive files are read-only until you hold the lock. `pyn lock` makes the file
-  writable; `pyn unlock`, and publishing (`pyn push`, or a `pyn commit` that goes straight to the server), make it read-only again. Shared files are
+  writable; `pyn unlock`, and publishing (`pyn push`, or a `pyn commit` in a workspace that [opted out of local commits](#the-local-store)), make it read-only again. Shared files are
   always writable. A repository can turn
   this default off (`meta.exclusive_read_only = false` in [`pyn.toml`](pyn-toml.md#read-only-default)) and an organization
   can turn it off for its repositories ([organization settings](repositories.md#organization-settings)); the repository's
@@ -120,8 +120,8 @@ you are inside the workspace and take paths relative to your current directory.
   it reports the path as needing a resolve and exits `0`, since the lock was granted. Running `pyn lock` with either flag
   later renews the lock at the head and resolves. `pyn status` shows the path as `needs resolve: edited on rN, locked at
   rM`, with a line under the counts. The mark lapses by itself once the copy is recorded at another revision (an update
-  after the changes are undone, for example). `pyn commit <path> --base N` and `--file` are left to the server, which
-  refuses a stale base. A path changed in a local commit is not part of this: see [Local commits](#local-commits).
+  after the changes are undone, for example). In a workspace without local commits, `pyn commit <path> --base N` and `--file`
+  are left to the server, which refuses a stale base. A path changed in a local commit is not part of this: see [Local commits](#local-commits).
 - **Branches.** A workspace is on one [branch](branches.md), the repository's default branch at the time of the clone until
   `pyn switch` or `pyn checkout` changes it, and every
   command works on that branch. `pyn status` starts with `On branch <name>`.
@@ -136,7 +136,9 @@ you are inside the workspace and take paths relative to your current directory.
   Files that are one where case or Unicode form is ignored are listed after it, even when clean
   ([paths that name one file](pyn-toml.md#paths-that-name-one-file)).
 - **Exclusive work offline.** `pyn add` and `pyn commit` accept an exclusive path without the lock and print a note per path
-  that publishing needs it (`pyn lock <path>`; another holder is named). `pyn status` marks such a file: `STATE` says
+  that publishing a change needs it (`pyn lock <path>`; another holder is named). A new file needs no lock
+  ([new files](enforcement.md#new-files-need-no-lock)). A file a local commit changed that the server has since deleted
+  is not new, and keeping it needs the lock. `pyn status` marks a file that needs one: `STATE` says
   `needs lock to push`, or `push blocked: locked by <owner>` when someone else holds it, and a line under the counts says how
   many files `pyn push` will refuse. A lock held by you shows nothing. See [Local commits](#local-commits).
 - **`pyn update`** downloads new and newer files. A file with local changes is never overwritten; it is reported as skipped.
@@ -147,31 +149,43 @@ you are inside the workspace and take paths relative to your current directory.
   followed. `pyn clone` and `pyn update` recreate both (on systems with an executable bit and symlinks), and a mode change
   alone shows as `modified` in `pyn status` and as `old mode`/`new mode` in `pyn diff`. The mode is stored with each
   revision and in `.pyn/local_only/state/files.toml` (`file_mode`).
-- **`pyn add`, `pyn commit`** stage changes and record them as one commit; see [Staging](#staging). **`pyn commit <path>...`** still
-  uploads the files at the given paths as one atomic commit with one message (`-m`), whatever is staged; with several paths,
-  all succeed or none do. Outside a workspace, one path and `--file <file>` name the upload.
+- **`pyn add`, `pyn commit`** stage changes and record them as one commit; see [Staging](#staging). **`pyn commit <path>...`**
+  records the named paths as they are on disk, as [Committing named paths](#committing-named-paths) says. Neither publishes:
+  `pyn push` does.
 
 ## Staging
 
 Shared files follow git (decision #245, issue #253): `pyn add <path>...` stages a file, a folder or `.`, and `pyn commit -m
-<message>` records everything staged as **one** commit, which can span many files and reaches the server whole (at
-`pyn push`, or at once as one changeset without the [local store](#the-local-store); all paths succeed or none do). `-u` and `--update` stage only files already tracked, `-A` and `--all` also take new ones (with
+<message>` records everything staged as **one** commit, which can span many files and reaches the server whole at
+`pyn push` (all paths succeed or none do). `-u` and `--update` stage only files already tracked, `-A` and `--all` also take new ones (with
 no path, from the whole workspace), `-n` and `--dry-run` list what would be staged, `-v` prints each path, and `-f` stages
 files `.pyn/ignore` hides, which are otherwise refused with exit status `1`. `pyn commit -a` (and `-am "message"`) stages every
 changed tracked file first, deletions included; new files are not included. `pyn commit -u` (a pyn extension: git's `commit -u` is `--untracked-files`) stages the untracked files `.pyn/ignore` does not hide, and `-uam "message"` stages new, modified and deleted files and commits; exclusive paths still need your lock. Without `-m` or `-F`, `pyn commit` opens [the editor](#the-editor) on `.pyn/local_only/COMMIT_EDITMSG`, which lists the staged changes in `#` lines; those lines are dropped, and a message that is empty after that (also one given with `-m` or `-F`) aborts the commit. `pyn restore --staged <path>...` takes paths out of the staged set and
 leaves the files alone. `pyn diff --cached` shows what is staged against the last update, and `pyn diff` shows the edits made
 since. A tracked file that was deleted is staged as a removal (`add <path>`, `add -u`, `commit -a`; `-n` prints `remove '<path>'`),
-and `pyn commit` records it with the rest. Without the local store the commit goes to the server as a deletion in the changeset, prints
-`<path> was deleted at revision N` and the workspace stops tracking the path; with it, the path leaves the workspace's state at `pyn push`. `pyn diff --cached` shows it as a deleted file. Deleting an exclusive file is published like
+and `pyn commit` records it with the rest; the path leaves the workspace's state at `pyn push`. Without local commits the
+commit goes to the server as a deletion in the changeset, prints `<path> was deleted at revision N` and the workspace stops
+tracking the path. `pyn diff --cached` shows it as a deleted file. Deleting an exclusive file is published like
 changing one, only with the lock held, and publishing consumes the lock. `pyn update` removes a file the server deleted when the
 workspace has no changes to it, and reports it as skipped when it has. See [deleting a path](README.md#deleting-a-path).
 
 Exclusive files are different only where they are published. `pyn add` stages an exclusive path without
-its lock and prints a note naming `pyn lock <path>`; the lock is what publishing needs. Lock, edit, commit stays the
-exclusive flow, and publishing releases the lock. Without the local store a commit goes straight to the server, so there it
-(and `commit -a`) still refuses an exclusive path you do not hold, naming `pyn lock <path>`; with the store the commit is
-local and the lock is checked at `pyn push`. The server enforces the lock either way, and `pyn rm` and `pyn mv` still ask for
-it up front.
+its lock and prints a note naming `pyn lock <path>`; the lock is what publishing a change needs. Lock, edit, commit stays the
+exclusive flow, and publishing releases the lock. A new file is added without one. The commit is local and the lock is
+checked at `pyn push`; a workspace without local commits publishes on `commit`, so there `commit` (and `commit -a`) refuses
+an exclusive path you do not hold, naming `pyn lock <path>`. The server enforces the lock either way, and `pyn rm` and
+`pyn mv` still ask for it up front.
+
+### Committing named paths
+
+`pyn commit <path>... -m <message>` records one local commit of just those paths as they are on disk, as `git commit <path>`
+does: other staged changes stay staged. A path may be a file, a folder or a [pathspec](git/files.md), and it must be
+tracked or staged, so `pyn add` a new file first. A deleted file is committed as a removal. The rules of the staged form
+apply: the lock note, the refusal of an [exclusive copy edited on an older revision](#working-in-a-workspace), no partial
+commit during a merge, the editor without `-m`, `--author`, `--date` and `--amend` (the tip plus the named paths). `-a` and
+`-u` cannot be combined with paths. `--file` and `--base` send content straight to the server, so a workspace with local
+commits refuses them (exit `129`), as it does a path under `.pyn/local_only/`. Outside a workspace, one path with
+`--file <file>` uploads and publishes.
 
 `add` copies the file's content aside when it stages it, so an edit made afterwards stays unstaged and the commit sends what
 was staged. The staging index is `.pyn/local_only/state/index.toml`:
@@ -193,7 +207,9 @@ refers to. `pyn update` skips a staged file and says so. An index in a newer ver
 
 `pyn merge <branch>` merges into the workspace's branch ([merging](merging.md) has the rules). A merge that fast-forwards or merges
 cleanly is done when the command returns, and the workspace follows it. A merge with conflicts, or one stopped with
-`--no-commit`, is **in progress** until `pyn commit` concludes it or `pyn merge --abort` gives it up.
+`--no-commit`, is **in progress** until `pyn commit` concludes it or `pyn merge --abort` gives it up. With local commits the
+merge and its commit are local until `pyn push` ([merging](merging.md#merges-in-a-workspace-with-local-commits)); without
+them the server makes it.
 
 Files the merge deletes leave the working tree with the rest of the merge: `status` shows them as removed while it is in
 progress, and `--abort` brings them back; if a new file has taken the place of one, the abort is refused and nothing changes
@@ -225,7 +241,7 @@ version = 1
 branch = "main"                  # the branch being merged into
 source = "feature"               # what was typed; the commit it named is source_commit
 source_commit = "<commit id>"
-target_commit = "<commit id>"    # the branch's head when the merge started; the merge fails with merge_stale if it moved
+target_commit = "<commit id>"    # the branch's head when the merge started; a server merge fails with merge_stale if it moved
 message = "Merge branch 'feature' into main"
 
 [paths."Source/a.cpp"]
@@ -236,7 +252,8 @@ revision = 3
 file_mode = "100644"
 ```
 
-Nothing is sent to the server until the merge is concluded, so aborting changes nothing there.
+A merge made locally records further fields of its own. Nothing is sent to the server before the merge is concluded (with
+local commits, before `pyn push`), so aborting changes nothing there.
 
 ## Listing output
 
@@ -321,12 +338,23 @@ partial local store and `pyn push` publishes it. A new clone has the store from 
 controls it:
 
 - `pyn clone <source>` turns it on for the new workspace (`--local-store` says the same and is accepted for scripts);
-- `pyn clone --no-local-store <source>` opts out: the workspace has no store, `pyn commit` goes straight to the server and
-  `pyn push` says there is nothing to push, as before local commits existed;
-- `pyn config set --global local_store false` makes `pyn clone` opt out unless `--local-store` is given;
-- `pyn config set local_store true` turns it on in an existing workspace, and the store is filled by the next `pyn update`
-  (`pyn fetch` and `pyn pull` then fill it from the server's commits instead, see below); `pyn migrate` is the safe way;
-- `pyn config set local_store false` stops further updates of the store; the folder stays until you delete it.
+- `pyn clone --no-local-store <source>` opts out and records `local_store = false`: the workspace has no store;
+- `pyn config set local_store false` opts an existing workspace out; the store folder stays until you delete it;
+- `pyn config set --global local_store false` makes `pyn clone` opt out unless `--local-store` is given, and opts out the
+  workspaces that have no setting of their own;
+- `pyn config set local_store true` turns it back on, and the store is filled by the next `pyn update`
+  (`pyn fetch` and `pyn pull` then fill it from the server's commits instead, see below); `pyn migrate` is the safe way.
+
+**Opting out is the only case in which a commit publishes.** There `pyn commit` goes straight to the server and `pyn push`
+says there is nothing to push, and `pyn merge` and `pyn restore` are made by the server at once. In every other workspace only
+`pyn push` publishes: commits, [merges](#merging) and [restores](README.md#looking-at-and-restoring-older-versions) are local
+until then.
+
+A workspace with no setting and no store (one made by `pyn init` or `pyn convert --home pyn`, or before local commits)
+starts keeping local commits at its first `commit`, `push`, `branch`, `switch`, `checkout`, `tag`, `cherry-pick`, `revert`,
+`reset` or `rebase`, and says so. That needs the server and a workspace that is up to date with it; otherwise the command
+fails and asks for `pyn update`. `fetch` and `pull` also start it when they can, and otherwise only update the files. A workspace cloned with `--no-local-store` by pyn 0.4.5 or older recorded no setting, so
+set `local_store` to `false` there to keep it opted out.
 
 A server too old for local commits is detected from `GET /v1/capabilities` (`local_commits`); a clone that wants the store
 and `pyn migrate` refuse against it with a message to upgrade the server or opt out. The web app and workspaceless use keep
@@ -334,7 +362,7 @@ the direct routes (`POST .../checkin` and `POST .../changesets`), which the serv
 
 ### Migrating a workspace
 
-A workspace made before local commits has no `local_store` setting. `pyn migrate` turns it on and builds the store
+A workspace made before local commits has no `local_store` setting. `pyn migrate` turns it on (also after an opt-out) and builds the store
 (history, and the blobs of the checked-out files). It changes nothing and fails with the reasons listed when the workspace
 has staged changes, files changed in the working tree, a merge in progress, or is not up to date with the server (run
 `pyn update` first). A workspace that already keeps local commits prints that and does nothing, so the command can be
@@ -381,11 +409,14 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   address unless you chose a verified one), else `<name>@pyn.invalid` (a server too old to report one). `--author` still
   sets the author of one commit. `pyn push` keeps the author and committer the client wrote.
 - `pyn commit` commits an exclusive path without its lock and prints a note naming `pyn lock <path>` (decisions #1062,
-  #300 item 5). Taking a lock needs the server, a lease can lapse while you work, and an exclusive path is published only
-  by the account that holds a live lock, so the lock is checked when the commits are pushed. Shared paths need no lock.
-- Before it sends anything, `pyn push` checks every exclusive path in the unpublished commits: one held by someone else, one
-  with no live lock (never taken, or the lease lapsed) and a clean fast-forward are all refused, naming the paths, exit
-  `128`, nothing sent, with the hint to run `pyn lock <path>` (a path someone else holds has to be released first). A path
+  #300 item 5). Taking a lock needs the server, a lease can lapse while you work, and a change to an exclusive file is published
+  only by the account that holds a live lock, so the lock is checked when the commits are pushed. Shared paths and new files
+  need no lock.
+- Before it sends anything, `pyn push` checks every exclusive path in the unpublished commits: one held by someone else, and
+  an existing file with no live lock (never taken, or the lease lapsed), are refused even for a clean fast-forward, naming the
+  paths, exit `128`, nothing sent, with the hint to run `pyn lock <path>` (a path someone else holds has to be released
+  first). When the commits change more existing exclusive files than your [lock limit](pyn-toml.md#lock-limit), the hint says
+  to publish them in several pushes instead. A path
   the server does not list yet is judged by the policy file in your commits, and a push that changes `.pyn/pyn.toml` is left
   to the server. The server makes the same check and stays the guarantee. With the server unreachable the push cannot
   happen, and the commits stay local.
@@ -397,7 +428,7 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   the way to keep one side: `pyn lock --keep-mine <path>` or `pyn lock --take-theirs <path>` (see
   [a copy edited on an older revision](#working-in-a-workspace)). A deletion staged on an older revision counts the same.
   Concluding a merge or rebase refuses such a path among the staged ones it did not stop on; the conflicts it stopped on
-  are the person's resolution. `pyn commit <path>` sends the revision to the server, which refuses a stale one.
+  are the person's resolution. Without local commits `pyn commit <path>` sends the revision to the server, which refuses a stale one.
 - `pyn push` refuses a local commit that already holds such a change (one made by an older pyn): an exclusive path the
   unpublished commits change while the workspace still records the copy at an older revision than the server's commit
   they build on is named with both revisions, exit `128`, nothing sent. The hint is to undo the commit with
@@ -424,7 +455,8 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   message is the one `-m` or `-F` gives, the tip's with `--no-edit`, or otherwise the tip's opened in [the editor](#the-editor).
   The replaced commit stays in the store unreferenced. It is refused with exit `128`, changing nothing, when the tip is
   published (published commits are immutable: make a new commit, or `pyn revert`), when the branch has no commit, while a
-  merge or rebase is in progress, and in a workspace without the local store; with paths it is a usage error (`129`). An amend
+  merge or rebase is in progress, and in a workspace without the local store (where `--amend` with paths is a usage error,
+  `129`). An amend
   that would leave the commit changing nothing exits `1` (`pyn reset --soft HEAD~1` drops the commit instead).
 - `pyn commit <path>` on a file that has not changed since its last revision says `nothing to commit` (exit `1`).
 - `pyn status` shows `local` as the revision of a file only a local commit has added.
@@ -452,16 +484,15 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   and takes the lock to conclude it ([conflicts in a pull](commits.md#conflicts-in-a-pull)), so a newer revision is never
   overwritten unseen. A path that
   exists only in a local commit or is staged as new (the server has no revision of it) is locked with no base, and `pyn status`
-  shows the mode the policy at the local branch's tip gives it, so a new path under an exclusive rule is `exclusive` and
-  `pyn lock <path>` then `pyn push` works.
+  shows the mode the policy at the local branch's tip gives it, so a new path under an exclusive rule is `exclusive`. `pyn push`
+  publishes it with no lock; `pyn lock <path>` is still accepted, to keep others from adding it first.
 - `pyn commit` refuses a staged `.pyn/pyn.toml` that is not valid TOML or has the wrong shape (a mode that is not `shared` or
   `exclusive`, a glob that does not compile) and commits nothing; the server's fuller check (unknown keys, path forms,
   an entry in both lists) still runs at push.
 
-Unchanged by the store: `pyn commit <path>... [--file ...] [--base ...]` and `pyn merge` still publish straight to the
-server, and the server stays the only authority over commits, locks and policy. When the server has a newer revision of a
-named path, `pyn commit <path>` is refused with `stale_base` and a hint to commit the change (`pyn add`, `pyn commit`) and
-run `pyn pull`, since a pull merges only committed work; without the store the hint is `pyn update`.
+Two commands still act on the server at once, with or without the store: `pyn merge <branch>` merges two server branches
+(as does concluding it with `pyn commit` after conflicts), and `pyn restore <path> <revision>` publishes the older content
+as a new revision. The server stays the only authority over commits, locks and policy.
 
 ### Local branches
 
@@ -485,8 +516,8 @@ some branches exist only here, some only on the server, and the remote-tracking 
   A push to a branch the server does not have creates it in the same push (from the first new commit's parent, which the
   server must have) and prints ` * [new branch]`; `pyn push -u origin <branch>` also sets the upstream. A new branch with no
   commit of its own is refused, because the server creates a branch only from pushed commits.
-- A branch the server does not have (a local-only branch) has no server counterpart, so `pyn update` and `pyn commit <path>`
-  refuse on it, `pyn pull` needs an upstream, and the server's file listing, modes and locks are those of the default branch.
+- A branch the server does not have (a local-only branch) has no server counterpart, so `pyn update`
+  refuses on it, `pyn pull` needs an upstream, and the server's file listing, modes and locks are those of the default branch.
   `pyn merge <branch>` is still the server's merge of two server branches.
 - In a workspace cloned with `--no-local-store` the branch commands, and the web app, act on the server as before.
 

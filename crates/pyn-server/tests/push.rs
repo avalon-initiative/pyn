@@ -373,8 +373,17 @@ async fn a_push_lands_commits_under_their_ids_and_audits_the_pusher() {
 #[tokio::test]
 async fn an_exclusive_path_in_a_push_needs_the_pushers_live_lock() {
     let w = world().await;
+    let old = upload(&w, "old").await;
+    let base = build(&BTreeMap::from([("Content/x.umap", old)]), None, "add", 1);
+    let r = push(&w, &w.bob, push_body(&[&base])).await;
+    assert_eq!(r.status, StatusCode::OK, "a new file needs no lock");
     let c = upload(&w, "map").await;
-    let commit = build(&BTreeMap::from([("Content/x.umap", c)]), None, "map", 1);
+    let commit = build(
+        &BTreeMap::from([("Content/x.umap", c)]),
+        Some(base.id),
+        "map",
+        2,
+    );
 
     let r = push(&w, &w.bob, push_body(&[&commit])).await;
     assert_eq!(
@@ -391,7 +400,7 @@ async fn an_exclusive_path_in_a_push_needs_the_pushers_live_lock() {
                 "/v1/repos/alice/game/checkout",
                 &token,
                 None,
-                Some(json!({"path": "Content/x.umap", "base_revision": null})),
+                Some(json!({"path": "Content/x.umap", "base_revision": 1})),
             )
             .await
         }
@@ -402,7 +411,7 @@ async fn an_exclusive_path_in_a_push_needs_the_pushers_live_lock() {
         (r.status, r.code().as_str()),
         (StatusCode::CONFLICT, "lock_held")
     );
-    assert_eq!(commit_count(&w).await, 0);
+    assert_eq!(commit_count(&w).await, 1);
 
     send(
         &w.app,
@@ -416,7 +425,7 @@ async fn an_exclusive_path_in_a_push_needs_the_pushers_live_lock() {
     assert_eq!(lock(w.bob.clone()).await.status, StatusCode::OK);
     let r = push(&w, &w.bob, push_body(&[&commit])).await;
     assert_eq!(r.status, StatusCode::OK);
-    assert_eq!(commit_count(&w).await, 1);
+    assert_eq!(commit_count(&w).await, 2);
 }
 
 #[tokio::test]
@@ -1645,25 +1654,25 @@ async fn a_packed_push_is_refused_whole_for_a_bad_frame_a_bad_body_or_the_usual_
     );
     assert_eq!(commit_count(&w).await, 0);
 
-    let map = build(
-        &BTreeMap::from([("Content/x.umap", blob_id(b"map"))]),
-        None,
-        "map",
-        1,
-    );
-    let r = push_packed(&w, &w.bob, packed(&["map"], &[&map])).await;
+    let files = BTreeMap::from([
+        ("Source/a.txt", blob_id(b"alpha")),
+        ("Content/x.umap", blob_id(b"map")),
+    ]);
+    let first = build(&files, None, "first", 1);
+    let r = push_packed(&w, &w.bob, packed(&["alpha", "map"], &[&first])).await;
+    assert_eq!(r.status, StatusCode::OK, "a new file needs no lock");
+    let edited = BTreeMap::from([
+        ("Source/a.txt", blob_id(b"alpha")),
+        ("Content/x.umap", blob_id(b"map two")),
+    ]);
+    let edit = build(&edited, Some(first.id), "edit", 2);
+    let r = push_packed(&w, &w.bob, packed(&["map two"], &[&edit])).await;
     assert_eq!(
         (r.status, r.code().as_str()),
         (StatusCode::CONFLICT, "lock_required")
     );
-    assert_eq!(commit_count(&w).await, 0);
+    assert_eq!(commit_count(&w).await, 1);
 
-    assert_eq!(
-        push_packed(&w, &w.bob, packed(&["alpha"], &[&commit]))
-            .await
-            .status,
-        StatusCode::OK
-    );
     let stale = build(
         &BTreeMap::from([("Source/a.txt", blob_id(b"beta"))]),
         None,

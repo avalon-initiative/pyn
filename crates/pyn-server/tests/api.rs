@@ -2928,6 +2928,10 @@ async fn the_policy_file_in_the_repository_governs_that_repository() {
 
     let src = put_blob(&app, "game", &carol, "int main();").await;
     let r = checkin(carol.clone(), "Source/a.cpp", src.clone(), "game").await;
+    assert_eq!(r.status(), StatusCode::OK, "a new file needs no lock");
+    let rev: api::Revision = body_json(r).await;
+    assert_eq!(rev.mode, Some(api::Mode::Exclusive));
+    let r = checkin(carol.clone(), "Source/A.cpp", src.clone(), "game").await;
     assert_eq!(
         r.status(),
         StatusCode::CONFLICT,
@@ -2949,7 +2953,13 @@ async fn the_policy_file_in_the_repository_governs_that_repository() {
         .iter()
         .map(|f| (f.path.as_str(), f.mode))
         .collect();
-    assert_eq!(modes, [(".pyn/pyn.toml", api::Mode::Shared)]);
+    assert_eq!(
+        modes,
+        [
+            (".pyn/pyn.toml", api::Mode::Shared),
+            ("Source/a.cpp", api::Mode::Exclusive)
+        ]
+    );
 }
 
 async fn read_policy(app: &axum::Router, token: &str, query: &str) -> axum::response::Response {

@@ -309,19 +309,15 @@ fn an_unmerged_path_is_uu_and_a_both_added_path_is_aa() {
     env.server_branch(&ws, "alice", "feature");
     write(&ws, "Source/a.cpp", "1\ntheirs\n3\n");
     write(&ws, "Source/both.cpp", "theirs\n");
-    env.ok(
-        &ws,
-        "alice",
-        &["commit", "Source/a.cpp", "Source/both.cpp", "-m", "theirs"],
-    );
+    env.ok(&ws, "alice", &["add", "Source"]);
+    env.ok(&ws, "alice", &["commit", "-m", "theirs"]);
+    env.ok(&ws, "alice", &["push"]);
     env.ok(&ws, "alice", &["switch", "main"]);
     write(&ws, "Source/a.cpp", "1\nours\n3\n");
     write(&ws, "Source/both.cpp", "ours\n");
-    env.ok(
-        &ws,
-        "alice",
-        &["commit", "Source/a.cpp", "Source/both.cpp", "-m", "ours"],
-    );
+    env.ok(&ws, "alice", &["add", "Source"]);
+    env.ok(&ws, "alice", &["commit", "-m", "ours"]);
+    env.ok(&ws, "alice", &["push"]);
     let merged = env.run(&ws, "alice", &["merge", "feature"]);
     assert_eq!(merged.status.code(), Some(1));
 

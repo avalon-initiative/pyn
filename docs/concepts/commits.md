@@ -292,8 +292,10 @@ repository is readable without credentials). A client that keeps commits and tre
   person, the pusher as its account, the commit's time and message, and the path's mode under the branch's policy (an unlisted path
   is exclusive by default). The blob of each must already be in the object store (`object_missing`), and a tree the commit needs must
   be in the push or already stored (`push_invalid`).
-- An exclusive path needs the pusher's live lock at the moment of the push (`lock_required`, or `lock_held` when someone else has
-  it); a lapsed lease is refused. The lock is used up with the path's last revision in the push, so a push may carry several
+- Changing or deleting an exclusive file needs the pusher's live lock at the moment of the push (`lock_required`, or
+  `lock_held` when someone else has it); a lapsed lease is refused. The file counts when the branch has it, or an earlier
+  commit of the push or a merged side brought it in. Adding a file needs no lock, though someone else's lock on its path
+  still refuses it ([new files](enforcement.md#new-files-need-no-lock)). The lock is used up with the path's last revision in the push, so a push may carry several
   commits that edit it. Each revision is based on the branch's pointer for the path as the commits before it leave it
   ([branches](branches.md)), not on the newest revision of another branch.
 - The whole push is accepted or refused as one: a refusal at any commit leaves no commit, revision, tree, lock change or branch
@@ -301,7 +303,7 @@ repository is readable without credentials). A client that keeps commits and tre
 - A commit whose tree lacks a path its parent had **deletes** it, a whole folder included, and a file turned into a folder or back
   deletes the old and adds the new. Each deletion is recorded as the changeset API records it ([deleting a path](README.md#deleting-a-path)):
   a revision with `deleted: true`, based on the branch's pointer for the path, with the content and mode of the version removed.
-  An exclusive path needs the pusher's live lock, consumed like a write's (`lock_required`, `lock_held`); the audit log has a
+  Deleting an exclusive path needs the pusher's live lock, consumed like a write's (`lock_required`, `lock_held`); the audit log has a
   `delete` entry per deletion.
 - A commit that changes `.pyn/pyn.toml` on the **default branch** is a policy commit, validated like a direct one
   ([policy](pyn-toml.md)): the pusher needs the `edit_policy` permission, and the file must parse and validate, or the whole push is
@@ -345,9 +347,11 @@ second parent:
   tree keeps the first parent's content is accepted as an explicit choice only if the pusher holds the path's lock; otherwise the
   push is refused whole with `merge_conflict`, naming the paths. A shared version that met a conversion is diverged in the same
   way. A version the branch already held before the push is not diverged, even when a policy commit earlier in the same
-  push made its path exclusive: the edit came first, so a merge that takes it needs no lock.
-- A content the tree gives a path that is neither pointer's is a new revision, so an exclusive path needs the lock then too.
-  A path the tree removes is a deletion revision.
+  push made its path exclusive: the edit came first, so a merge that takes it needs no lock. A file the push adds from
+  nothing is not diverged from a deletion of the same path on the other side either: the merge records a new revision that
+  follows both, with no lock.
+- A content the tree gives a path that is neither pointer's is a new revision, so an exclusive file the branch has needs the
+  lock then too. A path the tree removes is a deletion revision.
 - A policy file the merge adopts on the default branch is checked and applied like an arriving policy (`edit_policy` permission,
   `invalid_rules`), after the push is recorded.
 
@@ -357,7 +361,7 @@ have no new field.
 
 ### Fetch, pull and push with a local store
 
-In a workspace with local commits, the default ([workspace](workspace.md#the-local-store)), the three commands use these routes; in a workspace cloned with `--no-local-store` they are unchanged (`fetch` and `pull` run `pyn update`, `push`
+In a workspace with local commits, the default ([workspace](workspace.md#the-local-store)), the three commands use these routes; in a workspace [opted out](workspace.md#the-local-store) with `--no-local-store` they are unchanged (`fetch` and `pull` run `pyn update`, `push`
 says there is nothing to push).
 
 - On a server that offers [packed transfer](#packed-transfer) the commands below use the packed routes, and the JSON routes
@@ -393,7 +397,9 @@ says there is nothing to push).
   included. With packed transfer the blobs at or under 1 MiB, the trees and the commits go in one `POST .../push/packed`,
   streamed as it is built; a larger file's missing chunks are uploaded first, four at a time, and the pack carries its
   assembly, and small files beyond `upload_part_size` go first in `POST .../objects/packed` packs. The local history must contain the fetched tip, else `non-fast-forward`; a merge may only merge in commits the
-  server already has. It is accepted or refused whole. On success the
+  server already has, on any branch. It is accepted or refused whole. A push of exactly a fast-forward `pyn merge` made is
+  sent as the server's own fast-forward instead
+  ([merging](merging.md#merges-in-a-workspace-with-local-commits)). On success the
   remote-tracking ref moves to the new head, so the commits are no longer unpublished; the files take the revisions the server
   made, and exclusive files go read-only again (a deleted path leaves the workspace's state). A commit that deletes a path or
   changes `.pyn/pyn.toml` is sent like any other ([deletions and policy commits](#pushed-commits)); when the
@@ -407,7 +413,7 @@ says there is nothing to push).
   and an exclusive path needs the pusher's lock even when nobody holds it and the push would fast-forward, decision #1062); `invalid_rules` (an invalid policy file, nothing pushed) and `forbidden` (also a policy
   change without the `edit_policy` permission) are named; so are `object_missing`, `push_invalid`, `push_unsupported`,
   `storage_limit_reached` and `merge_conflict` (a merge commit leaves a diverged exclusive path unresolved: lock it and
-  pull again). A lock the client finds missing before it sends anything exits `128` instead.
+  push again). A lock the client finds missing before it sends anything exits `128` instead.
 
 ### Conflicts in a pull
 

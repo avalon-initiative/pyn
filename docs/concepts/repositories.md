@@ -347,7 +347,9 @@ A fork is a copy of a repository under another owner, to work on without access 
   Nothing else is: **no locks** (a lock on the source means nothing to the fork, and the fork's locks mean nothing to the source),
   no members, roles, invitations, tokens, watches, stars, upload sessions or pull requests. The caller becomes the fork's `admin`
   (an organization's owners are already), and its audit log starts with a `repo_created` event whose detail reads `forked
-  alice/game to bob/game (public)`. Later commits to either repository stay in that repository.
+  alice/game to bob/game (public)`. For a private source it reads `forked a private repository to bob/game (private)`, since
+  people who can read the fork's log may not see the source; entries written by earlier versions keep the source's name.
+  The source's log records nothing about its forks. Later commits to either repository stay in that repository.
 - **Who can fork.** Anyone who can read the source, with a credential that may create repositories in the target namespace (their own,
   or an organization whose [creation policy](#repository-creation-policy) allows the source's visibility; a token must be unscoped and
   carry `manage_roles`). A public repository can always be forked. A private one only when its owner allows it: the repository
@@ -359,10 +361,11 @@ A fork is a copy of a repository under another owner, to work on without access 
   and a private fork of a root made public stays private until its owner makes it public, which is then allowed.
 - **The link.** Every repository payload carries `fork_of` (`{owner, name}` of the source, or null) and `fork_count` (forks of this
   repository, whoever owns them). `fork_of` is null for an original, once the source is deleted (the fork keeps everything it copied and
-  becomes an ordinary repository), and when the caller can see the fork but not a private source, so a fork never reveals a private
-  repository's address. `GET /v1/repos/{owner}/{name}/forks` lists the forks the caller may see, ordered by owner then name,
-  [paged](#paged-lists) as `{repos, next_after}`. Pull requests
-  between a fork and its source come later.
+  becomes an ordinary repository), and when the caller can see the fork but not a private source, so `fork_of` never reveals a private
+  repository's address. The source is judged as reading it by address would be: a token limited to other repositories, to another
+  owner or to public repositories gets null for a private source its user has a role in.
+  `GET /v1/repos/{owner}/{name}/forks` lists the forks the caller may see, ordered by owner then name,
+  [paged](#paged-lists) as `{repos, next_after}`. Pull requests between a fork and its source come later.
 - **Storage.** A fork counts in full against the forking owner's [storage limit](limits.md): the revision and LFS bytes it copies,
   as if uploaded, even where the server shares the stored objects; a default-branch fork counts only what it copied. A fork that would take the owner past the limit is refused with
   `409 storage_limit_reached`, whose message says how many bytes the fork needs, how many the owner uses and the limit, and nothing is
@@ -443,6 +446,13 @@ tokens, password), create repositories in its own namespace and read public repo
 - A token limited to other repositories, or a role without `read`, still reads a public repository (`read` only); its writes there, rename and delete included, answer `403`, never `401`.
 - `GET /v1/repos` and `GET /v1/me/locks` list only repositories where the caller has a role (or, for locks, can read);
   public repositories are reached by address or found through `GET /v1/explore/repos`. Both are [paged](#paged-lists).
+- **One owner's repositories.** `GET /v1/repos?owner=NAME&include=public` lists what the caller may know about among one
+  user's or organization's repositories: the public ones and those the caller has a role in, each with `role` (null where
+  the caller has none). A private repository is listed only where reading it by address would find it, so a token limited to
+  other repositories sees just the public ones, with a null role. It needs a credential, like every `GET /v1/repos`, and
+  `include` without `owner`, or with any value but `public`, is `400 invalid_request`. An unknown owner answers an empty page.
+  Public repositories of a frozen or disabled owner stay listed, as on `GET /v1/explore/repos`. On the command line,
+  `pyn repo list --owner NAME` prints this list, with `-` as the role where you have none.
 - **Discovery.** `GET /v1/explore/repos` lists public repositories, with or without credentials (a wrong or expired
   credential is still `401`); a private repository never appears. It is paged like the file list: `?limit=` (default 50,
   maximum 200) and `?after=owner/name`, answering `{repos, next_after}` in `owner/name` order, where `next_after` is null on
@@ -549,7 +559,7 @@ page is shorter than `limit` only when it is the last.
 
 | Route | Answer | Order and cursor | Filters |
 | --- | --- | --- | --- |
-| `GET /v1/repos` | `{repos, next_after}` | by `owner/name`; `after=owner/name` | `owner` |
+| `GET /v1/repos` | `{repos, next_after}` | by `owner/name`; `after=owner/name` | `owner`, `include=public` (with `owner`: [its public repositories too](#visibility)) |
 | `GET /v1/explore/repos` | `{repos, next_after}` | by `owner/name`; `after=owner/name` | |
 | `GET /v1/repos/{owner}/{name}/forks` | `{repos, next_after}` | by `owner/name`; `after=owner/name` | |
 | `GET /v1/repos/{owner}/{name}/branches` | `{branches, next_after}` | the default branch first, then by name; `after=<branch name>` | `filter=yours\|active\|stale` ([branches](branches.md#api)) |
@@ -569,7 +579,7 @@ Names and paths are ordered bytewise (`Zed` before `alpha`). The command line fo
 
 | Route | Purpose |
 | --- | --- |
-| `GET /v1/repos` | repositories you belong to, including every one of an organization you own (`?owner=` narrows it), each with your role, [paged](#paged-lists) (`?after=owner/name`, `?limit=`) |
+| `GET /v1/repos` | repositories you belong to, including every one of an organization you own (`?owner=` narrows it), each with your role, [paged](#paged-lists) (`?after=owner/name`, `?limit=`); `?owner=&include=public` adds that owner's [public ones](#visibility) |
 | `GET /v1/explore/repos` | public repositories, signed in or not (`?after=owner/name`, `?limit=`); see [Visibility](#visibility) |
 | `POST /v1/repos` | create `{name, owner?, visibility?, lease_hours?, max_locks_per_user?, default_branch?, description?, links?, topics?, allow_private_forks?, starter_policy?, starter_default?, import_policy?}` ([the starter policy](pyn-toml.md#pyntoml-is-a-tracked-file)) |
 | `GET /v1/repos/{owner}/{name}/collisions` | files that are one [where case is ignored](pyn-toml.md#paths-that-name-one-file) (`?branch=`, `?after=`, `?limit=`) |

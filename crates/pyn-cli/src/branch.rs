@@ -1209,6 +1209,74 @@ fn restore_paths(
     Ok(())
 }
 
+/// `pyn restore <path> <revision>` in a workspace with local commits: as `git restore --source`, the working tree
+/// (and with `staged` the index) takes that revision's content, to be committed and pushed.
+pub fn restore_revision(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    path: &str,
+    revision: u64,
+    (staged, worktree): (bool, bool),
+    yes: bool,
+) -> Result<()> {
+    let api = backend.pyn_server("restore")?;
+    let revs = backend.path_history(path)?;
+    if revs.is_empty() {
+        bail!("{path} has no revisions");
+    }
+    let source = revs
+        .iter()
+        .find(|r| r.id == revision)
+        .with_context(|| format!("{path} has no revision {revision}"))?;
+    if source.deleted {
+        bail!("r{revision} of {path} is its deletion, which has no content to restore");
+    }
+    ws.check_paths(BTreeSet::from([path.to_string()]))?;
+    let state = ws.load_state()?;
+    let mode = match state.get(path) {
+        Some(k) if k.mode != "exclusive" => api::Mode::Shared,
+        _ => api::Mode::Exclusive,
+    };
+    let entry = api::FileEntry {
+        path: path.to_string(),
+        mode,
+        revision: Some(revision),
+        file_mode: source.file_mode,
+        lock: api.list_locks()?.into_iter().find(|l| l.path == path),
+    };
+    if worktree {
+        let me = backend.whoami()?;
+        if !yes && loses_content(ws, state.get(path), path, &source.content)? {
+            confirm_discard(&[path.to_string()])?;
+        }
+        // The record keeps the revision the copy builds on, so the content reads as a change.
+        sync::fetch(backend, ws, &entry, revision, &me)?;
+    }
+    if staged {
+        let bytes = backend.content(path, revision, None)?;
+        crate::staging::stage_content(ws, path, &bytes, source.file_mode)?;
+    }
+    crate::lockcheck::note_offline(backend, &[&path.to_string()]);
+    Ok(())
+}
+
+/// Whether writing `incoming` at `path` would lose bytes that are neither it nor the recorded content: an edit, or a
+/// file pyn does not track.
+fn loses_content(
+    ws: &Workspace,
+    known: Option<&FileState>,
+    path: &str,
+    incoming: &str,
+) -> Result<bool> {
+    let abs = ws.abs(path);
+    if !localfile::exists(&abs) {
+        return Ok(false);
+    }
+    let (file_mode, bytes) = localfile::read(&abs)?;
+    Ok(crate::workspace::hash_of(&bytes) != incoming
+        && known.is_none_or(|k| k.changed(file_mode, &bytes)))
+}
+
 /// The exclusive paths among `targets` whose local edits a restore would overwrite, locked by the user or not.
 fn edited_exclusive(
     ws: &Workspace,

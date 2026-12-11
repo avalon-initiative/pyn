@@ -107,18 +107,21 @@ and can come from `PYN_SERVER` or the user config instead; `--repo` is required 
   not shared. An existing `.pyn/ignore` is never overwritten: one the default branch's history tracks stays as it is, and
   an untracked one in the folder is committed instead of the `.gitignore` rules. Other branches get the file when the
   default branch is merged into them; until then it shows as untracked on a branch without it. If the repository's policy
-  makes `.pyn/ignore` exclusive during the move, the command warns and leaves it in the folder to lock and commit. The
+  makes `.pyn/ignore` exclusive during the move and someone else holds a lock on it, the command warns and leaves it in the folder to lock and commit. The
   `.gitignore` files stay, and PYN no longer reads them.
 - **Regular files only:** the command reads and writes under `.pyn/` only folders and regular files. A symbolic link or
   anything else there, or a folder where a file belongs, stops it with nothing changed.
 - **No locks during the move:** the history is sent before the policy, under the new repository's
   [import policy](../pyn-toml.md#the-import-policy), so nothing in it needs a lock, whatever the server's initial policy
   makes exclusive. Until the policy is committed, anyone who can write to the new repository can push to it without locks, and
-  a move that fails midway leaves a repository where every path is still shared. These need locks, which a move does not take,
-  so they are refused:
-  - an existing empty repository, which keeps the policy it was created with;
-  - a history that tracks `.pyn/pyn.toml` and changes a path that file makes exclusive after the commit that adds it, or
-    merges such a change (commits without the file are sent before it, so they need no lock). This is checked before
+  a move that fails midway leaves a repository where every path is still shared. A change to an exclusive file needs a lock,
+  which a move does not take, so these can be refused:
+  - an existing empty repository, which keeps the policy it was created with: a history that only adds the files that
+    policy makes exclusive is taken, and one that changes or deletes such a file in a later commit, on any branch, is refused
+    before anything is sent (until the history brings its own `.pyn/pyn.toml`). A repository that does not exist yet takes it;
+  - a history that tracks `.pyn/pyn.toml` and changes or deletes a file that it makes exclusive after the commit that adds it,
+    or merges such a change (commits without the file are sent before it, so they need no lock, and neither does
+    [adding a file](../enforcement.md#new-files-need-no-lock)). This is checked before
     anything is sent, naming the branches and commits: leave a listed branch out of the move, or rewrite the default
     branch's history so that no commit touches `.pyn/pyn.toml` and keep the file in the folder untracked;
   - a server too old to take an import policy, whose initial policy makes a path of the history exclusive.
