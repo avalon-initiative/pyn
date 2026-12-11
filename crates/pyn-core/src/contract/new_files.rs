@@ -511,6 +511,28 @@ pub async fn a_file_a_stored_merge_brings_in_is_not_new_to_the_commits_after_it(
     }
 }
 
+/// A side line off a commit the branch already built on still sees that commit's files.
+pub async fn a_side_line_sees_the_files_of_a_commit_with_two_children(store: Store) {
+    let f = forked(store).await;
+    let new = "Content/n.umap";
+    let mut files = f.files.clone();
+    set(&mut files, new, blob(&f.h, "new").await);
+    let adds = build(&files, Some(f.added.id), "adds", 4);
+    let mut ours = files.clone();
+    set(&mut ours, "Source/b.cpp", blob(&f.h, "b").await);
+    let local = build(&ours, Some(adds.id), "local", 5);
+    let mut changed = files.clone();
+    set(&mut changed, new, blob(&f.h, "edited").await);
+    let edit = build(&changed, Some(adds.id), "edit", 6);
+    let back = build(&files, Some(edit.id), "back", 7);
+    let merge = build_merge(&ours, vec![local.id, back.id], "merge", 8);
+
+    let err = push(&f.h, "carol", &[&adds, &local, &edit, &back, &merge])
+        .await
+        .unwrap_err();
+    needs_lock(&err, new);
+}
+
 pub async fn a_pushed_merge_cannot_change_or_drop_a_file_it_brings_in(store: Store) {
     let f = forked(store).await;
     let (own, mine) = f.diverge().await;

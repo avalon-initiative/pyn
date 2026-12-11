@@ -254,6 +254,11 @@ pub fn changed_by_push(
     // The files at each new commit, and for the side commits what their own chain has made.
     let mut files: HashMap<ObjectId, HashSet<String>> = HashMap::new();
     let mut sides: HashMap<ObjectId, Presence> = HashMap::new();
+    // Each set is moved to its last child and cloned only where the history forks, so memory stays linear.
+    let mut children: HashMap<ObjectId, usize> = HashMap::new();
+    for parent in commits.iter().flat_map(|c| &c.record.parents) {
+        *children.entry(*parent).or_default() += 1;
+    }
     let mut changed = HashSet::new();
     for c in commits {
         let writes: Vec<_> = c
@@ -262,11 +267,15 @@ pub fn changed_by_push(
             .map(|i| (i.path.as_str(), i.deleted))
             .collect();
         let parent = c.record.parents.first();
+        let last = parent.is_some_and(|p| children.get(p) == Some(&1));
         let at = |c: Option<&ObjectId>| c.and_then(|c| files.get(c)).unwrap_or(stored(c));
         let merged = at(c.record.parents.get(1));
         let verdicts = if c.side {
             let mut side = parent
-                .and_then(|p| sides.get(p).cloned())
+                .and_then(|p| match last {
+                    true => sides.remove(p),
+                    false => sides.get(p).cloned(),
+                })
                 .unwrap_or_else(|| Presence::new(at(parent).iter().cloned()));
             let verdicts = side.commit(&writes, merged, true);
             sides.insert(c.record.id, side);
@@ -276,7 +285,12 @@ pub fn changed_by_push(
         };
         // A stored commit's items are not all it holds, so its files are the stored ones.
         if !c.known {
-            let mut after = at(parent).clone();
+            let mut after = parent
+                .and_then(|p| match last {
+                    true => files.remove(p),
+                    false => files.get(p).cloned(),
+                })
+                .unwrap_or_else(|| stored(parent).clone());
             let adopted = c.adopted.iter().map(|r| (r.path.as_str(), r.deleted));
             for (path, removes) in writes.iter().copied().chain(adopted) {
                 match removes {
@@ -285,6 +299,15 @@ pub fn changed_by_push(
                 };
             }
             files.insert(c.record.id, after);
+        }
+        for p in &c.record.parents {
+            if let Some(left) = children.get_mut(p) {
+                *left -= 1;
+                if *left == 0 {
+                    files.remove(p);
+                    sides.remove(p);
+                }
+            }
         }
         let judged = c.items.iter().zip(verdicts).filter(|(_, changes)| *changes);
         changed.extend(judged.map(|(i, _)| i.path.clone()));

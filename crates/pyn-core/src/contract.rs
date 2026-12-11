@@ -3997,6 +3997,7 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_same_file_added_on_two_branches_conflicts_when_merged);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_a_known_commit_brings_in_is_not_new_to_the_commits_after_it);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_a_stored_merge_brings_in_is_not_new_to_the_commits_after_it);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_side_line_sees_the_files_of_a_commit_with_two_children);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_merge_cannot_change_or_drop_a_file_it_brings_in);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_a_pushed_merge_adopts_is_not_new_to_the_commits_after_it);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_the_push_created_stops_being_its_own_once_a_merge_has_it);
