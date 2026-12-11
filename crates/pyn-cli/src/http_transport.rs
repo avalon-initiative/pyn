@@ -1,5 +1,6 @@
 //! The HTTP transport: the server's API over blocking HTTP(S).
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -16,6 +17,53 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Limits the wait for a response and each read of a body, not the whole transfer, so large downloads proceed.
 const STALL_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_REDIRECTS: usize = 10;
+
+/// Where this run's server address came from, to say how to change it when it cannot be reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    Flag,
+    Env,
+    Workspace,
+    UserConfig,
+    Default,
+    CloneAddress,
+}
+
+static ORIGIN: OnceLock<Origin> = OnceLock::new();
+
+pub fn set_origin(origin: Origin) {
+    let _ = ORIGIN.set(origin);
+}
+
+fn unreachable(base: &str, origin: Option<Origin>) -> String {
+    let mut shown = base.to_string();
+    if let Ok(mut url) = Url::parse(base)
+        && (!url.username().is_empty() || url.password().is_some())
+    {
+        let _ = url.set_username("");
+        let _ = url.set_password(None);
+        shown = url.as_str().trim_end_matches('/').to_string();
+    }
+    const SAVE: &str = "`pyn config set --global server <url>`";
+    let how = match origin {
+        Some(Origin::Flag) => {
+            format!(" (from --server); correct the flag, or save the address with {SAVE}")
+        }
+        Some(Origin::Env) => " (from PYN_SERVER); correct or unset that variable".to_string(),
+        Some(Origin::Workspace) => " (from this workspace's settings); change it with \
+             `pyn config set server <url>`"
+            .to_string(),
+        Some(Origin::UserConfig) => {
+            format!(" (from your user configuration); change it with {SAVE}")
+        }
+        Some(Origin::Default) => {
+            format!(" (the default, as none is configured); set yours with {SAVE}")
+        }
+        Some(Origin::CloneAddress) => " (from the clone address); check the address".to_string(),
+        None => format!("; change it with {SAVE}"),
+    };
+    format!("cannot connect to the pyn server at {shown}{how}")
+}
 
 pub struct HttpTransport {
     http: Client,
@@ -99,12 +147,16 @@ impl Transport for HttpTransport {
         }
         let resp = req.send().map_err(|e| {
             let refused = pyn_tls::version_refused(&e);
-            let e = anyhow::Error::from(e);
+            // A builder error here is an address no request can be made to, such as one without `http://`.
+            let unreached = e.is_connect() || e.is_builder();
+            let mut e = anyhow::Error::from(if unreached { e.without_url() } else { e });
             if refused {
-                e.context("the server offers no TLS 1.3, which pyn requires; the proxy in front of it must enable it")
-            } else {
-                e
+                e = e.context("the server offers no TLS 1.3, which pyn requires; the proxy in front of it must enable it");
             }
+            if unreached {
+                e = e.context(unreachable(&self.base, ORIGIN.get().copied()));
+            }
+            e
         })?;
         let status = resp.status().as_u16();
         let headers = resp

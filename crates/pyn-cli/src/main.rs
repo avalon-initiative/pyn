@@ -104,6 +104,7 @@ mod xdiff;
 
 use backend::Backend;
 use client::Api;
+use http_transport::Origin;
 use pyn_server::PynServer;
 use transport::Method;
 use workspace::{Settings, Workspace, resolve};
@@ -130,6 +131,9 @@ struct Cli {
     /// `--repo` as typed on the command line, not taken from `PYN_REPO`.
     #[arg(skip)]
     repo_typed: Option<String>,
+    /// `--server` was typed on the command line, not taken from `PYN_SERVER`.
+    #[arg(skip)]
+    server_typed: bool,
     /// Machine-readable output for whoami, version --check, status, branch, log, locks, lock, unlock, files, ls, summary, activity, audit --collisions and admin access-session; see docs/cli-json.md.
     #[arg(long, global = true)]
     json: bool,
@@ -1560,6 +1564,8 @@ fn parse_cli(args: Vec<std::ffi::OsString>) -> Result<Cli, clap::Error> {
     if matches.value_source("repo") == Some(clap::parser::ValueSource::CommandLine) {
         cli.repo_typed = cli.repo.clone();
     }
+    cli.server_typed =
+        matches.value_source("server") == Some(clap::parser::ValueSource::CommandLine);
     if let Command::Branching(Branching::Merge(merge)) = &mut cli.command
         && let Some(("merge", sub)) = matches.subcommand()
     {
@@ -2164,7 +2170,7 @@ fn clone_from_git(cli: &Cli, cwd: &std::path::Path) -> Result<Option<()>> {
                 probe::Host::Git { inconclusive } => inconclusive.map(|why| {
                     format!(
                         "{server} gave no answer as a pyn server ({why}); it was tried as a git remote. \
-                         If it is a pyn server, check that it is running"
+                         Check the address; if it is a pyn server, check that it is running"
                     )
                 }),
             }
@@ -2190,9 +2196,17 @@ fn run(cli: Cli) -> Result<()> {
     if let Command::Workspaces(Workspaces::InitGit(args)) = &cli.command {
         return git_home::init_git(args, &cwd);
     }
+    let given = cli.server.as_ref().map(|_| {
+        if cli.server_typed {
+            Origin::Flag
+        } else {
+            Origin::Env
+        }
+    });
     if let Command::Workspaces(Workspaces::Convert(args)) = &cli.command
         && args.home == Some(git_home::Home::Pyn)
     {
+        http_transport::set_origin(given.unwrap_or(Origin::UserConfig));
         let remote = init_pyn::Remote {
             server: cli.server.clone(),
             repo: cli.repo.clone(),
@@ -2202,6 +2216,7 @@ fn run(cli: Cli) -> Result<()> {
         return git_home::to_pyn(args, &cwd, remote);
     }
     if let Command::Workspaces(Workspaces::Init(args)) = &cli.command {
+        http_transport::set_origin(given.unwrap_or(Origin::UserConfig));
         let remote = init_pyn::Remote {
             server: cli.server.clone(),
             repo: cli.repo.clone(),
@@ -2425,6 +2440,17 @@ fn run(cli: Cli) -> Result<()> {
             &mut std::io::stderr(),
         )?;
     }
+    http_transport::set_origin(if source.as_ref().is_some_and(|s| s.server.is_some()) {
+        Origin::CloneAddress
+    } else if let Some(given) = given {
+        given
+    } else if mine.server.is_some() {
+        Origin::Workspace
+    } else if yours.server.is_some() {
+        Origin::UserConfig
+    } else {
+        Origin::Default
+    });
     let server = source
         .as_ref()
         .and_then(|s| s.server.clone())

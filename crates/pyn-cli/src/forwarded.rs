@@ -12,7 +12,7 @@ use crate::local_store::{LocalStore, parse_id};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Forward {
-    /// The server branch the local one followed.
+    /// The server branch the local one followed, or the one of its name when it followed none.
     pub destination: String,
     from: String,
     to: String,
@@ -23,7 +23,7 @@ pub struct Forward {
 }
 
 impl Forward {
-    /// The server head the fast-forward started from.
+    /// The commit the fast-forwards started from.
     pub fn from(&self) -> Result<ObjectId> {
         parse_id(&self.from)
     }
@@ -62,22 +62,30 @@ fn stamp(store: &LocalStore, branch: &str) -> Option<String> {
     Some(format!("{}.{node}", written.as_nanos()))
 }
 
-/// Notes that `branch`, whose ref is written, has just been fast-forwarded from `from` to `to`.
+/// Notes that `branch`, whose ref is written, has just been fast-forwarded from `from` to `to`; `before` is the note
+/// that stood until that write, whose start two fast-forwards in a row share.
 pub fn note(
     store: &LocalStore,
     branch: &str,
     (from, to): (&ObjectId, &ObjectId),
     source: &str,
+    before: Option<Forward>,
 ) -> Result<()> {
-    let (Some(destination), Some(stamp)) = (store.upstream(branch)?, stamp(store, branch)) else {
+    let Some(stamp) = stamp(store, branch) else {
         return Ok(());
     };
+    let destination = store
+        .upstream(branch)?
+        .unwrap_or_else(|| branch.to_string());
+    let from = before
+        .filter(|b| b.destination == destination && b.to == from.to_hex())
+        .map_or_else(|| from.to_hex(), |b| b.from);
     let mut notes = load(store);
     notes.insert(
         branch.to_string(),
         Forward {
             destination,
-            from: from.to_hex(),
+            from,
             to: to.to_hex(),
             source: source.to_string(),
             stamp,

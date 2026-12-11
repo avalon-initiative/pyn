@@ -1201,7 +1201,7 @@ fn restore_paths(
     }
     let edited = edited_exclusive(ws, &state, &targets)?;
     if !edited.is_empty() && !yes {
-        confirm_discard(&edited)?;
+        confirm_discard(EXCLUSIVE_EDITS, &edited)?;
     }
     for (entry, revision) in &targets {
         sync::fetch(backend, ws, entry, *revision, &me)?;
@@ -1247,7 +1247,12 @@ pub fn restore_revision(
     if worktree {
         let me = backend.whoami()?;
         if !yes && loses_content(ws, state.get(path), path, &source.content)? {
-            confirm_discard(&[path.to_string()])?;
+            let why = match state.get(path) {
+                None => "pyn does not track this file, and its content cannot be recovered:",
+                Some(k) if k.mode == "exclusive" => EXCLUSIVE_EDITS,
+                Some(_) => "These files have local edits that cannot be recovered:",
+            };
+            confirm_discard(why, &[path.to_string()])?;
         }
         // The record keeps the revision the copy builds on, so the content reads as a change.
         sync::fetch(backend, ws, &entry, revision, &me)?;
@@ -1301,9 +1306,12 @@ fn edited_exclusive(
     Ok(edited)
 }
 
+const EXCLUSIVE_EDITS: &str =
+    "These exclusive files have local edits that cannot be merged or recovered:";
+
 /// Names the paths that would lose edits and asks for the path (or the count) typed back, as `restore` does.
-fn confirm_discard(edited: &[String]) -> Result<()> {
-    eprintln!("These exclusive files have local edits that cannot be merged or recovered:");
+fn confirm_discard(why: &str, edited: &[String]) -> Result<()> {
+    eprintln!("{why}");
     for path in edited {
         eprintln!("  {path}");
     }
