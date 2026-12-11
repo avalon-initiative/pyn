@@ -157,6 +157,10 @@ impl RepoService {
         for (id, raw) in objects.commits {
             records.push(self.read_pushed_commit(id, raw)?);
         }
+        let mut listed = HashSet::new();
+        if let Some(twice) = records.iter().find(|r| !listed.insert(r.id)) {
+            return Err(invalid(format!("commit {} is listed twice", twice.id)));
+        }
         if records.iter().filter(|r| r.parents.len() > 1).count() > MAX_PUSH_MERGES {
             return Err(PynError::PushTooLarge(format!(
                 "a push holds at most {MAX_PUSH_MERGES} merge commits"

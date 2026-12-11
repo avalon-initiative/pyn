@@ -377,7 +377,7 @@ A server with `push_side_commits` in its capabilities takes, in the same push, t
 repository lacks (a branch merged before it was ever pushed). They go in `commits` (or as commit frames), each after its
 parents and before the merge that needs it. The branch moves along the first-parent line of the **last** commit; every other
 commit must be reachable from the second parent of a merge on that line (`push_invalid`), and one the repository already holds
-is ignored.
+is ignored. A commit listed twice is `push_invalid`.
 
 A side commit is judged as a push of its own branch would be: its revisions are the pusher's, exclusive files need the
 pusher's lock (`lock_required`, `lock_held`), the rules are those of the policy in its history, and it counts to every push

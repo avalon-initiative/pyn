@@ -2,7 +2,7 @@
 //! before anything is stored, so what the merges ask about them is answered from here; their revision ids are
 //! provisional, above any stored one, and the store replaces them with the ids it gives.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use pyn_object::ObjectId;
 
@@ -17,6 +17,10 @@ pub(super) struct Pending {
     /// Each side commit with the paths it points anew.
     commits: HashMap<ObjectId, (Commit, BTreeMap<RepoPath, Revision>)>,
     revisions: HashMap<(RepoPath, RevisionId), Revision>,
+    /// The stored commit each side commit's first parents lead to.
+    bases: HashMap<ObjectId, ObjectId>,
+    /// Every path a side commit points anew.
+    paths: HashSet<RepoPath>,
     made: u64,
 }
 
@@ -28,7 +32,7 @@ impl Pending {
     /// The stored commits `commit` builds on, itself when it is stored.
     pub(super) fn stored_roots(&self, commit: &ObjectId) -> Vec<ObjectId> {
         let (mut roots, mut queue) = (Vec::new(), vec![*commit]);
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         while let Some(id) = queue.pop() {
             if !seen.insert(id) {
                 continue;
@@ -74,6 +78,11 @@ impl RepoService {
                 .insert((item.path.clone(), id), rev.clone());
             points.insert(item.path.clone(), rev);
         }
+        if let Some(parent) = record.parents.first() {
+            let base = pending.bases.get(parent).unwrap_or(parent);
+            pending.bases.insert(record.id, *base);
+        }
+        pending.paths.extend(points.keys().cloned());
         pending.commits.insert(record.id, (record.clone(), points));
         Ok(())
     }
@@ -97,6 +106,10 @@ impl RepoService {
         path: &RepoPath,
     ) -> Result<Option<Revision>> {
         let mut at = *commit;
+        // No walk back for a path no side commit points anew.
+        if !pending.paths.contains(path) {
+            at = pending.bases.get(commit).copied().unwrap_or(at);
+        }
         while let Some((record, points)) = pending.commits.get(&at) {
             if let Some(rev) = points.get(path) {
                 return Ok(Some(rev.clone()));

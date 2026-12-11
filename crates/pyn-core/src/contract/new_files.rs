@@ -467,6 +467,50 @@ pub async fn a_file_a_known_commit_brings_in_is_not_new_to_the_commits_after_it(
     f.forward().await.unwrap();
 }
 
+/// A stored merge the branch moves over keeps the files of its second parent, which are not new after it.
+pub async fn a_file_a_stored_merge_brings_in_is_not_new_to_the_commits_after_it(store: Store) {
+    let f = forked(store).await;
+    let before = blob(&f.h, "a changed").await;
+    let mut with = f.files.clone();
+    set(&mut with, "Source/a.cpp", before);
+    let main = build(&with, Some(f.added.id), "main moves on", 4);
+    f.h.svc
+        .push_commits(&who("alice"), "main", objects(&[&main]))
+        .await
+        .unwrap();
+    let stored = build_merge(&with, vec![f.root.id, main.id], "stored", 5);
+    f.h.svc
+        .push_commits(&who("alice"), "x", objects(&[&stored]))
+        .await
+        .unwrap();
+
+    let mut changed = with.clone();
+    set(&mut changed, MAP, blob(&f.h, "mine").await);
+    let side = build(&changed, Some(stored.id), "side", 6);
+    let merge = build_merge(&changed, vec![stored.id, side.id], "merge", 7);
+    let mut between = with.clone();
+    set(&mut between, "Source/b.cpp", before);
+    let next = build(&between, Some(stored.id), "next", 8);
+    let mut after = between.clone();
+    set(&mut after, MAP, blob(&f.h, "mine").await);
+    let later = build(&after, Some(next.id), "later side", 9);
+    let joined = build_merge(&after, vec![next.id, later.id], "merge later", 10);
+    for (what, parts) in [
+        ("a side of it", vec![&stored, &side, &merge]),
+        ("a side of its child", vec![&stored, &next, &later, &joined]),
+    ] {
+        let got =
+            f.h.svc
+                .push_commits(&who("carol"), "main", objects(&parts))
+                .await;
+        assert!(
+            matches!(got, Err(PynError::LockRequired(_))),
+            "{what}: {got:?}"
+        );
+        assert_eq!(head(&f.h, "main").await, Some(main.id), "{what}");
+    }
+}
+
 pub async fn a_pushed_merge_cannot_change_or_drop_a_file_it_brings_in(store: Store) {
     let f = forked(store).await;
     let (own, mine) = f.diverge().await;

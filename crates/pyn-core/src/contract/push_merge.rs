@@ -720,6 +720,10 @@ pub async fn side_commits_a_push_may_not_carry_are_refused(store: Store) {
     assert!(matches!(err, PynError::PushInvalid(_)), "{err}");
     let err = push(&h, "alice", &[&local, &merge]).await.unwrap_err();
     assert!(matches!(err, PynError::PushInvalid(_)), "{err}");
+    let err = push(&h, "alice", &[&one, &one, &local, &merge])
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PynError::PushInvalid(_)), "{err}");
 
     let policy = blob(&h, "[meta]\ndefault = \"shared\"\n").await;
     let mut ruled = files.clone();

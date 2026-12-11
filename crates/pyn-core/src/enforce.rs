@@ -217,22 +217,20 @@ impl WriteGuard {
 }
 
 /// The stored commits whose live files `changed_by_push` reads: the branch `head`, the parent the pushed line starts
-/// from, each merged one and the parents of side commits.
+/// from, each merged one and each one a new commit builds on. A stored commit of the push is read like any other.
 pub fn push_bases(commits: &[PushedCommit], head: Option<ObjectId>) -> HashSet<ObjectId> {
-    let made: HashSet<ObjectId> = commits.iter().map(|c| c.record.id).collect();
+    let new = || commits.iter().filter(|c| !c.known);
+    let made: HashSet<ObjectId> = new().map(|c| c.record.id).collect();
     let start = commits
         .iter()
         .find(|c| !c.side)
         .and_then(|c| c.record.parents.first());
     let merged = commits.iter().filter_map(|c| c.record.parents.get(1));
-    let sides = commits
-        .iter()
-        .filter(|c| c.side)
-        .filter_map(|c| c.record.parents.first());
+    let parents = new().filter_map(|c| c.record.parents.first());
     head.iter()
         .chain(start)
         .chain(merged)
-        .chain(sides)
+        .chain(parents)
         .copied()
         .filter(|c| !made.contains(c))
         .collect()
@@ -253,7 +251,7 @@ pub fn changed_by_push(
         .and_then(|c| c.record.parents.first());
     let stored = |c: Option<&ObjectId>| c.and_then(|c| live.get(c)).unwrap_or(&none);
     let mut line = Presence::new(stored(head.as_ref()).union(stored(start)).cloned());
-    // The files at each pushed commit, and for the side commits what their own chain has made.
+    // The files at each new commit, and for the side commits what their own chain has made.
     let mut files: HashMap<ObjectId, HashSet<String>> = HashMap::new();
     let mut sides: HashMap<ObjectId, Presence> = HashMap::new();
     let mut changed = HashSet::new();
@@ -276,15 +274,18 @@ pub fn changed_by_push(
         } else {
             line.commit(&writes, merged, !c.known)
         };
-        let mut after = at(parent).clone();
-        let adopted = c.adopted.iter().map(|r| (r.path.as_str(), r.deleted));
-        for (path, removes) in writes.iter().copied().chain(adopted) {
-            match removes {
-                true => after.remove(&pyn_object::fold_key(path)),
-                false => after.insert(pyn_object::fold_key(path)),
-            };
+        // A stored commit's items are not all it holds, so its files are the stored ones.
+        if !c.known {
+            let mut after = at(parent).clone();
+            let adopted = c.adopted.iter().map(|r| (r.path.as_str(), r.deleted));
+            for (path, removes) in writes.iter().copied().chain(adopted) {
+                match removes {
+                    true => after.remove(&fold_key(path)),
+                    false => after.insert(fold_key(path)),
+                };
+            }
+            files.insert(c.record.id, after);
         }
-        files.insert(c.record.id, after);
         let judged = c.items.iter().zip(verdicts).filter(|(_, changes)| *changes);
         changed.extend(judged.map(|(i, _)| i.path.clone()));
     }
