@@ -151,6 +151,10 @@ impl LocalStore {
 
     /// Points the local branch at `to`, if it still is at `from`.
     pub(crate) fn move_tip(&self, branch: &str, from: ObjectId, to: ObjectId) -> Result<()> {
+        // Writing a ref where it already is would end the fast-forward noted for it (`forwarded`).
+        if from == to {
+            return Ok(());
+        }
         self.repo()
             .refs()
             .update_checked(&local_ref(branch), Expect::Id(from), &to)

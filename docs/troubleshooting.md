@@ -60,6 +60,12 @@ An interrupted download or upload resumes: run the same command again.
 
 ## Servers
 
+`cannot connect to the pyn server at ...` means no connection could be made: a wrong or old address, a name that does not
+resolve, a server that is down, or a certificate or TLS problem (the cause follows the message). The message says where the
+address came from. A repository folder keeps the server it was cloned from, so `pyn login` inside it signs in to that server:
+change it there with `pyn config set server <url>`. Elsewhere use `pyn config set --global server <url>`. `--server` and
+`PYN_SERVER` override both.
+
 `curl http://localhost:8080/healthz` checks a server. `docker compose logs server` shows why a start failed; `required variable ... is
 missing` means an empty setting in `.env`. A server also refuses to start rather than reach a database, bucket or mail relay on
 another machine without TLS; see [database connection](configuration.md#database-connection),

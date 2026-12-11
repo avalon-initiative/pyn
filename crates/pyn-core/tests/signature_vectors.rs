@@ -55,3 +55,14 @@ fn a_small_rsa_signature_is_refused() {
     });
     assert_eq!(check_signature(&commit), refused);
 }
+
+#[test]
+fn the_largest_accepted_rsa_key_verifies() {
+    let key = ssh::parse(include_str!("fixtures/keys/rsa8192.pub")).unwrap();
+    let raw = include_bytes!("fixtures/signatures/rsa8192.commit").to_vec();
+    let commit = Commit::from_raw(Algorithm::Sha1, raw, None).unwrap();
+    let good = SignatureCheck::Good {
+        fingerprint: key.fingerprint,
+    };
+    assert_eq!(check_signature(&commit), good);
+}

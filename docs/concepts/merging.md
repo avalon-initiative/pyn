@@ -187,14 +187,17 @@ The server judges the merge when it is pushed, with the rules above:
   pointer of an exclusive path is adopted without a lock, a diverged one needs a new revision under the pusher's live lease.
 - A fast-forward `pyn merge` (or a `pyn rebase` with nothing to replay) made onto commits the server already has is published by the server's own fast-forward
   (`POST .../merge` with `fast_forward: only` and `expect_target`), so it needs no lock beyond what that merge needs. This
-  is so only for a push of exactly that fast-forward: to the branch the local one followed, from the server head it
-  started on, with the local branch not written since (a commit, reset, switch of its commit, rename or recreation ends it,
-  even if the branch is later back on the same commit). Every other push is an ordinary one, which needs your lock on each
-  existing exclusive file the commits change, also for commits the server already has. So push a fast-forward before
-  committing on top of it, or lock those files.
+  is so only for a push of exactly what one or more such fast-forwards in a row made: to the branch the local one followed
+  (the server branch of its name when it followed none), from a commit the server's head holds (the local branch may have
+  been behind), with the local branch not moved since (a commit, a reset to another commit, a rename or a recreation ends
+  it, even if the branch is later back on the same commit; `pyn reset` to the current commit does not). Every other push is
+  an ordinary one, which needs your lock on each existing exclusive file the commits change, also for commits the server
+  already has. So push a fast-forward before committing on top of it, or lock those files. When a push is refused for a
+  missing lock and the server already has every commit in it, the refusal also names the commands that merge them again.
 - When the server's branch moved before the merge was pushed, the push is refused (`non-fast-forward`). `pyn pull` merges
   the server's commits, after which publishing needs your lock on the exclusive files the fast-forward changed. To avoid
-  the locks, with nothing else committed on the branch, run `pyn reset --hard origin/<branch>` and merge again.
+  the locks, with nothing else committed on the branch, run `pyn reset --hard origin/<branch>` (this discards uncommitted
+  changes) and merge again.
 - Merging a local branch that was never pushed (not a fast-forward) needs no separate push: `pyn push` sends its commits with
   the merge ([side commits](commits.md#side-commits)). An older server needs that branch pushed first, and `pyn push` says so.
 

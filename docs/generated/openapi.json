@@ -21578,7 +21578,7 @@
         "properties": {
           "key": {
             "type": "string",
-            "description": "The public key as an OpenSSH line."
+            "description": "The public key as an OpenSSH line: Ed25519, ECDSA, a security key, or RSA of 2048 to 8192 bits."
           },
           "title": {
             "type": [

@@ -1537,15 +1537,15 @@ fn push_branch(
         .copied()
         .context("no outgoing commit to push")?;
     let forward = forwarded::standing(store, local).filter(|f| f.destination == branch);
+    let current = local == crate::branch::name(Some(ws));
     if let Some(p) = published
         && !store.ancestors(Some(tip))?.contains(&p)
     {
         if let Some(forward) = &forward {
             eprintln!(
                 "hint: Merging them with `pyn pull` makes the push need your lock on the exclusive files the \
-                 fast-forward changed; to merge on top of them instead, run `pyn reset --hard origin/{branch}`, then \
-                 `pyn merge {}`.",
-                forward.source
+                 fast-forward changed; to merge on top of them instead, {}.",
+                merge_again(store, (local, branch), current, &forward.source)?
             );
         }
         return Err(explain_push(
@@ -1559,20 +1559,19 @@ fn push_branch(
             branch,
         ));
     }
-    let current = local == crate::branch::name(Some(ws));
-    // Only exactly what a fast-forward merge made, onto the head it was made on, goes as the server's own merge, with
-    // its rules; anything else is pushed and needs the locks.
+    let stored = store.on_server()?;
+    let held = outgoing.commits.iter().all(|c| stored.contains(c));
+    // Only exactly what fast-forward merges made, from a commit the server's head holds, goes as the server's own
+    // merge, with its rules; anything else is pushed and needs the locks.
     if let Some(forward) = &forward
         && let (from, to) = (forward.from()?, forward.to()?)
         && to == tip
-        && on_server == Some(from)
-        && {
-            let stored = store.on_server()?;
-            outgoing.commits.iter().all(|c| stored.contains(c))
-        }
+        && let Some(head) = on_server
+        && held
+        && store.ancestors(Some(head))?.contains(&from)
     {
         check_resolved(ws, store, &outgoing, branch)?;
-        let response = fast_forward_remote(backend, branch, (&from, &to))?;
+        let response = fast_forward_remote(backend, branch, (&head, &to))?;
         store.repo().refs().update(&tracking_ref(branch), &to)?;
         if current {
             adopt_pushed(backend, ws, store, &to, &response)?;
@@ -1583,7 +1582,23 @@ fn push_branch(
     if current {
         check_edit_bases(backend, ws, store, &outgoing, (published, branch))?;
     }
-    check_locks(backend, store, &outgoing, (local, branch), on_server)?;
+    let upstream = store.upstream(local)?;
+    let again = match on_server {
+        Some(_) if held && upstream.is_none_or(|up| up == branch) => Some(format!(
+            "hint: The server already has these commits, so merging them onto its head can publish them: {}, then \
+             push again.",
+            merge_again(store, (local, branch), current, short(&tip.to_hex()))?
+        )),
+        _ => None,
+    };
+    check_locks(
+        backend,
+        store,
+        &outgoing,
+        (local, branch),
+        on_server,
+        again.as_deref(),
+    )?;
     let (blobs, commits, trees) = store.plan(&outgoing)?;
     note_unrecorded_restores(backend, store, &outgoing)?;
     let packed = backend
@@ -1613,7 +1628,14 @@ fn push_branch(
             })
         }
     }
-    .map_err(|e| explain_push(e, branch))?;
+    .map_err(|e| {
+        let again = again.filter(|_| is_code(&e, "lock_required"));
+        match (explain_push(e, branch).downcast::<LockRejected>(), again) {
+            (Ok(refused), Some(again)) => LockRejected(format!("{refused}\n{again}")).into(),
+            (Ok(refused), None) => refused.into(),
+            (Err(e), _) => e,
+        }
+    })?;
     let mut head = parse_id(&response.head)?;
     let changed = pushed_paths(&response);
     // A policy commit can make the server add conversion commits on top; `fetch` brings them in.
@@ -1631,6 +1653,29 @@ fn push_branch(
         adopt_pushed(backend, ws, store, &tip, &response)?;
     }
     print_pushed(backend, (published, head), (local, branch), &response)
+}
+
+/// The commands that make the local branch the server's `branch` again and merge `source` into it.
+fn merge_again(
+    store: &LocalStore,
+    (local, branch): (&str, &str),
+    current: bool,
+    source: &str,
+) -> Result<String> {
+    let mut steps = String::from("run ");
+    if !current {
+        steps.push_str(&format!("`pyn switch {local}`, then "));
+    }
+    // `pyn reset` reaches the server's head only on a branch that follows it.
+    if store.upstream(local)?.as_deref() != Some(branch) {
+        steps.push_str(&format!(
+            "`pyn branch --set-upstream-to=origin/{branch} {local}`, then "
+        ));
+    }
+    steps.push_str(&format!(
+        "`pyn reset --hard origin/{branch}` (this discards uncommitted changes), then `pyn merge {source}`"
+    ));
+    Ok(steps)
 }
 
 /// Says so when the server is too old to record the restores in the commits it is sent.
@@ -1975,6 +2020,7 @@ fn check_locks(
     outgoing: &Outgoing,
     (local, branch): (&str, &str),
     at: Option<ObjectId>,
+    again: Option<&str>,
 ) -> Result<()> {
     let writes = store.outgoing_writes(outgoing)?;
     let paths: BTreeSet<&str> = writes
@@ -2034,8 +2080,12 @@ fn check_locks(
         _ if others => "Wait for the holder to release the path, or ask them; for any path without your lock run `pyn lock <path>`, then push again.".into(),
         _ => "Run `pyn lock <path>` for each path named above, then push again.".into(),
     };
+    // Someone else's lock refuses the merge too.
+    let again = again
+        .filter(|_| !others)
+        .map_or_else(String::new, |a| format!("\n{a}"));
     Err(LockRejected(format!(
-        " ! [rejected]        {branch} -> {branch} ({why})\nerror: failed to push some refs: an exclusive path in your commits needs your lock{lines}\nhint: {hint}\nnothing was pushed; the server is unchanged"
+        " ! [rejected]        {branch} -> {branch} ({why})\nerror: failed to push some refs: an exclusive path in your commits needs your lock{lines}\nhint: {hint}{again}\nnothing was pushed; the server is unchanged"
     ))
     .into())
 }
