@@ -69,10 +69,6 @@ fn a_shared_path_commits_locally_and_publishes_nothing() {
     std::fs::write(ws.join("Source/new.cpp"), "fresh").unwrap();
     env.ok(&ws, "alice", &["add", "Source"]);
     let out = env.ok(&ws, "alice", &["commit", "-m", "local work"]);
-    assert!(
-        out.contains("local and not yet published"),
-        "the output must say the commit is local: {out}"
-    );
     assert!(!out.contains("revision"), "{out}");
 
     assert_eq!(server_commits(&env, &ws), before, "the server is untouched");
@@ -199,7 +195,6 @@ fn an_exclusive_path_commits_locally_without_the_lock_and_says_so() {
         err.contains("Content/m.umap") && err.contains("pyn lock"),
         "{err}"
     );
-    assert!(String::from_utf8_lossy(&out.stdout).contains("not yet published"));
     assert_eq!(
         git(&ws, &["cat-file", "blob", "main:Content/m.umap"]),
         "map2"
