@@ -1917,11 +1917,23 @@ fn check_locks(
     let locks = Locks::fetch(backend)?;
     let declared = store.declared_policy_at_tip(local)?;
     let changed = store.changed_files(outgoing, &writes, at)?;
-    let declared_mode = |p: &str| declared.as_ref().map(|d| d.mode_for(p));
+    // A file the server deleted is not listed; without a policy file its mode is the one it had before.
+    let deleted = changed.iter().any(|p| !locks.files.contains_key(p));
+    let before = match outgoing.base {
+        Some(base) if declared.is_none() && deleted => shared_paths(backend, &base)?,
+        _ => HashMap::new(),
+    };
+    let known_mode = |p: &str| match &declared {
+        Some(d) => Some(d.mode_for(p)),
+        None => before.get(p).map(|shared| match shared {
+            true => api::Mode::Shared,
+            false => api::Mode::Exclusive,
+        }),
+    };
     let is_new = |p: &str| !changed.contains(p);
     let gaps: Vec<Gap> = paths
         .iter()
-        .filter_map(|p| locks.gap(p, declared_mode(p), is_new(p)))
+        .filter_map(|p| locks.gap(p, known_mode(p), is_new(p)))
         .collect();
     if gaps.is_empty() {
         return Ok(());
@@ -1941,7 +1953,7 @@ fn check_locks(
         .iter()
         .filter(|p| !is_new(p))
         .filter(|p| {
-            let mode = locks.files.get(**p).map(|e| e.mode).or(declared_mode(p));
+            let mode = locks.files.get(**p).map(|e| e.mode).or(known_mode(p));
             mode == Some(api::Mode::Exclusive)
         })
         .count();
