@@ -185,9 +185,9 @@ The server judges the merge when it is pushed, with the rules above:
 
 - A merge commit is pushed like any commit ([merge commits in a push](commits.md#merge-commits-in-a-push)): the descendant
   pointer of an exclusive path is adopted without a lock, a diverged one needs a new revision under the pusher's live lease.
-- A fast-forward `pyn merge` made onto commits the server already has is published by the server's own fast-forward
+- A fast-forward `pyn merge` (or a `pyn rebase` with nothing to replay) made onto commits the server already has is published by the server's own fast-forward
   (`POST .../merge` with `fast_forward: only` and `expect_target`), so it needs no lock beyond what that merge needs. This
-  is so only for a push of exactly that fast-forward: to the branch the local one followed, from the server head the merge
+  is so only for a push of exactly that fast-forward: to the branch the local one followed, from the server head it
   started on, with the local branch not written since (a commit, reset, switch of its commit, rename or recreation ends it,
   even if the branch is later back on the same commit). Every other push is an ordinary one, which needs your lock on each
   existing exclusive file the commits change, also for commits the server already has. So push a fast-forward before
