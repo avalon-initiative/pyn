@@ -959,6 +959,10 @@ impl RepoService {
 
 /// The commits of `records` on the first-parent line of the last one, which is what the branch moves along.
 fn first_parent_line(records: &[Commit]) -> HashSet<ObjectId> {
+    // Without a merge there is nothing to bring side commits in: every commit has to be on the line.
+    if records.iter().all(|r| r.parents.len() < 2) {
+        return records.iter().map(|r| r.id).collect();
+    }
     let by_id: HashMap<ObjectId, &Commit> = records.iter().map(|r| (r.id, r)).collect();
     let mut line = HashSet::new();
     let mut at = records.last().map(|r| r.id);
