@@ -653,3 +653,37 @@ pub async fn a_merge_resolution_of_a_file_only_the_source_has_needs_the_lock(sto
     needs_lock(&err, MAP);
     assert_eq!(head(&h, "main").await, before);
 }
+
+const OLD: &str = "Content/hero.png";
+const NEW: &str = "Content/Hero.png";
+
+/// One lock, on either name, covers a rename that only changes letter case, so it fits a lock limit of one.
+pub async fn a_case_only_rename_in_a_changeset_needs_one_lock(store: Store) {
+    let h = harness_with(store, LIMIT_ONE);
+    checkin(&h, "main", "alice", OLD, "x", None).await.unwrap();
+    let rename = async || changeset(&h, &[(NEW, "x", None)], &[(OLD, 1)]).await;
+    let err = rename().await.unwrap_err();
+    assert!(matches!(err, PynError::LockRequired(_)), "{err}");
+    h.svc
+        .checkout(&path(NEW), &user("alice"), None)
+        .await
+        .unwrap();
+    rename().await.unwrap();
+    assert!(h.svc.locks().await.unwrap().is_empty());
+}
+
+pub async fn a_case_only_rename_in_a_push_needs_one_lock(store: Store) {
+    let h = harness_with(store, LIMIT_ONE);
+    checkin(&h, "main", "alice", OLD, "x", None).await.unwrap();
+    let mut files = Files::new();
+    set(&mut files, NEW, blob(&h, "x").await);
+    let rename = build(&files, head(&h, "main").await, "rename", 2);
+    let err = push(&h, "alice", &[&rename]).await.unwrap_err();
+    assert!(matches!(err, PynError::LockRequired(_)), "{err}");
+    h.svc
+        .checkout(&path(OLD), &user("alice"), Some(RevisionId(1)))
+        .await
+        .unwrap();
+    push(&h, "alice", &[&rename]).await.unwrap();
+    assert!(h.svc.locks().await.unwrap().is_empty());
+}
