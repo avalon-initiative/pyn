@@ -518,3 +518,25 @@ fn restore_staged_with_a_revision_names_the_source_form() {
         "{out:?}"
     );
 }
+
+#[test]
+fn keeping_a_file_the_server_deleted_is_refused_for_the_lock_before_sending() {
+    let (env, ws, direct) = seeded();
+    commit(&env, &ws, "Content/m.umap", "map mine");
+    env.ok(&direct, "alice", &["lock", "Content/m.umap"]);
+    env.ok(&direct, "alice", &["rm", "Content/m.umap"]);
+    env.ok(&direct, "alice", &["commit", "-m", "drop the map"]);
+    env.fails(&ws, "alice", &["pull"]);
+    write(&ws, "Content/m.umap", "map mine");
+    env.ok(&ws, "alice", &["add", "Content/m.umap"]);
+    env.ok(&ws, "alice", &["commit", "-m", "keep the map"]);
+    let before = head(&env, &direct);
+
+    let refused = env.fails(&ws, "alice", &["push"]);
+    assert!(refused.contains("hold no live lock"), "{refused}");
+    assert_eq!(head(&env, &direct), before);
+
+    env.ok(&ws, "alice", &["lock", "Content/m.umap"]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(published(&env, &direct, "Content/m.umap"), "map mine");
+}
