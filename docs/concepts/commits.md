@@ -397,7 +397,7 @@ says there is nothing to push).
   included. With packed transfer the blobs at or under 1 MiB, the trees and the commits go in one `POST .../push/packed`,
   streamed as it is built; a larger file's missing chunks are uploaded first, four at a time, and the pack carries its
   assembly, and small files beyond `upload_part_size` go first in `POST .../objects/packed` packs. The local history must contain the fetched tip, else `non-fast-forward`; a merge may only merge in commits the
-  server already has, on any branch. It is accepted or refused whole. A push of exactly a fast-forward `pyn merge` made is
+  server already has, on any branch. It is accepted or refused whole. A push of exactly a fast-forward `pyn merge` or `pyn rebase` made is
   sent as the server's own fast-forward instead
   ([merging](merging.md#merges-in-a-workspace-with-local-commits)). On success the
   remote-tracking ref moves to the new head, so the commits are no longer unpublished; the files take the revisions the server
@@ -507,6 +507,9 @@ name a later commit to rewrite only the newest ones. Published history is never 
   commits stay where they are, and `fixup -C` and `-c` are refused). A
   commit that is not changed and still follows the same parent is reused as it is. Without `-i` and `--autosquash` the command
   says `Current branch <b> is up to date.`, since the replay would change nothing.
+- **Nothing to replay.** When the new base is ahead of the branch and there is no commit to replay (`pyn rebase origin/<other>`
+  on a branch the other one already contains), the branch moves there, as git's does, and `pyn push` publishes it like
+  [a `pyn merge` fast-forward](merging.md#merges-in-a-workspace-with-local-commits).
 - **Published commits.** A range that includes a published commit (an `<upstream>` older than the fetched tip, or a sheet line
   naming one) is refused, naming the commit, before anything changes. So is a new base that does not contain the fetched tip,
   and a merge commit. `--rebase-merges`, `--root`, `--fork-point`, `--update-refs` and the sheet commands `label`, `reset`, `merge`
