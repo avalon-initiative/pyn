@@ -1256,6 +1256,7 @@ pub fn restore_revision(
         let bytes = backend.content(path, revision, None)?;
         crate::staging::stage_content(ws, path, &bytes, source.file_mode)?;
     }
+    crate::restore_notes::note(ws, path, revision, &source.content)?;
     crate::lockcheck::note_offline(backend, &[&path.to_string()]);
     Ok(())
 }

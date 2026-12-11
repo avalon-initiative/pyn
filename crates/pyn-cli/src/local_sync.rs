@@ -9,7 +9,9 @@ use base64::engine::general_purpose::STANDARD;
 use pyn_git::Expect;
 use pyn_gitwork::{Entry, Pathspec};
 use pyn_merge::{Outcome, merge_text, render_markers};
-use pyn_object::{Commit, FileMode, Kind, ObjectId, Presence, hash_object, parse_tree};
+use pyn_object::{
+    Commit, FileMode, Kind, ObjectId, Presence, RESTORED_FROM, hash_object, parse_tree,
+};
 use pyn_proto as api;
 
 use crate::backend::Backend;
@@ -1300,7 +1302,7 @@ pub fn explain_push(err: anyhow::Error, branch: &str) -> anyhow::Error {
         ),
         "forbidden" => (
             format!(" ! [rejected]        {branch} -> {branch} (forbidden)"),
-            "You need the checkin permission on this repository, and the `edit_policy` permission to change `.pyn/pyn.toml` on the default branch.",
+            "You need the checkin permission on this repository, `restore` to push a restore, and `edit_policy` to change `.pyn/pyn.toml` on the default branch.",
         ),
         "invalid_rules" => (
             format!(" ! [rejected]        {branch} -> {branch} (invalid policy)"),
@@ -1513,6 +1515,7 @@ fn push_branch(
     }
     check_locks(backend, store, &outgoing, (local, branch), on_server)?;
     let (blobs, commits, trees) = store.plan(&outgoing)?;
+    note_unrecorded_restores(backend, store, &outgoing)?;
     let packed = backend
         .pyn_server("push")
         .ok()
@@ -1558,6 +1561,30 @@ fn push_branch(
         adopt_pushed(backend, ws, store, &tip, &response)?;
     }
     print_pushed(backend, (published, head), (local, branch), &response)
+}
+
+/// Says so when the server is too old to record the restores in the commits it is sent.
+fn note_unrecorded_restores(
+    backend: &dyn Backend,
+    store: &LocalStore,
+    outgoing: &Outgoing,
+) -> Result<()> {
+    let mut restores = false;
+    for id in &outgoing.commits {
+        let headers = store.repo().commit(id)?.extra_headers;
+        restores |= headers.iter().any(|(n, _)| n.as_slice() == RESTORED_FROM);
+    }
+    let recorded = || {
+        let api = backend.pyn_server("push").ok();
+        api.and_then(packed::capabilities)
+            .is_some_and(|c| c.push_restores)
+    };
+    if restores && !recorded() {
+        eprintln!(
+            "note: this server is too old to record a restore; the restored files are pushed as ordinary revisions"
+        );
+    }
+    Ok(())
 }
 
 /// Moves the server's `branch` from the head `from` to `target`, a commit it holds that descends from it.
@@ -1890,11 +1917,23 @@ fn check_locks(
     let locks = Locks::fetch(backend)?;
     let declared = store.declared_policy_at_tip(local)?;
     let changed = store.changed_files(outgoing, &writes, at)?;
-    let declared_mode = |p: &str| declared.as_ref().map(|d| d.mode_for(p));
+    // A file the server deleted is not listed; without a policy file its mode is the one it had before.
+    let deleted = changed.iter().any(|p| !locks.files.contains_key(p));
+    let before = match outgoing.base {
+        Some(base) if declared.is_none() && deleted => shared_paths(backend, &base)?,
+        _ => HashMap::new(),
+    };
+    let known_mode = |p: &str| match &declared {
+        Some(d) => Some(d.mode_for(p)),
+        None => before.get(p).map(|shared| match shared {
+            true => api::Mode::Shared,
+            false => api::Mode::Exclusive,
+        }),
+    };
     let is_new = |p: &str| !changed.contains(p);
     let gaps: Vec<Gap> = paths
         .iter()
-        .filter_map(|p| locks.gap(p, declared_mode(p), is_new(p)))
+        .filter_map(|p| locks.gap(p, known_mode(p), is_new(p)))
         .collect();
     if gaps.is_empty() {
         return Ok(());
@@ -1914,7 +1953,7 @@ fn check_locks(
         .iter()
         .filter(|p| !is_new(p))
         .filter(|p| {
-            let mode = locks.files.get(**p).map(|e| e.mode).or(declared_mode(p));
+            let mode = locks.files.get(**p).map(|e| e.mode).or(known_mode(p));
             mode == Some(api::Mode::Exclusive)
         })
         .count();

@@ -2451,6 +2451,9 @@ pub struct ServerCapabilities {
     /// The server takes and serves packed transfers (`/push/packed`, `/fetch/packed`); false from an older server.
     #[serde(default)]
     pub packed_transfer: bool,
+    /// A pushed commit's `pyn-restored-from` header records a restore; an older server records an ordinary revision.
+    #[serde(default)]
+    pub push_restores: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -3523,6 +3526,7 @@ mod tests {
             version: "0.1.2".into(),
             revision: None,
             packed_transfer: true,
+            push_restores: true,
         };
         let v = serde_json::to_value(&c).unwrap();
         assert_eq!(v["version"], "0.1.2");
