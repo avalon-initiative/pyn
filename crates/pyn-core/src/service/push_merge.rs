@@ -7,6 +7,7 @@ use std::sync::Arc;
 use pyn_object::{FileMode, ObjectId};
 
 use super::RepoService;
+use super::pending::Pending;
 use crate::access::Principal;
 use crate::commit_record::TreeChange;
 use crate::error::{PynError, Result};
@@ -81,22 +82,31 @@ impl Chain {
 }
 
 impl RepoService {
-    async fn pointer_at_start(&self, chain: &Chain, path: &RepoPath) -> Result<Option<Pointer>> {
+    async fn pointer_at_start(
+        &self,
+        pending: &Pending,
+        chain: &Chain,
+        path: &RepoPath,
+    ) -> Result<Option<Pointer>> {
         if let Some(p) = chain.ours.get(path) {
             return Ok(Some(p.clone()));
         }
         Ok(match &chain.start {
             Some(start) => self
-                .meta
-                .revision_at(&self.repo, start, path)
+                .pointer_in(pending, start, path)
                 .await?
                 .map(|r| Pointer::Existing(Box::new(r))),
             None => None,
         })
     }
 
-    async fn roots_of(&self, chain: &Chain, path: &RepoPath) -> Result<Vec<Revision>> {
-        Ok(match self.pointer_at_start(chain, path).await? {
+    async fn roots_of(
+        &self,
+        pending: &Pending,
+        chain: &Chain,
+        path: &RepoPath,
+    ) -> Result<Vec<Revision>> {
+        Ok(match self.pointer_at_start(pending, chain, path).await? {
             Some(Pointer::Existing(r)) => vec![*r],
             Some(Pointer::New { roots, .. }) => roots,
             None => Vec::new(),
@@ -104,9 +114,14 @@ impl RepoService {
     }
 
     /// Records the revisions an ordinary pushed commit makes.
-    pub(super) async fn note_pushed(&self, chain: &mut Chain, items: &[NewRevision]) -> Result<()> {
+    pub(super) async fn note_pushed(
+        &self,
+        pending: &Pending,
+        chain: &mut Chain,
+        items: &[NewRevision],
+    ) -> Result<()> {
         for item in items {
-            let roots = self.roots_of(chain, &item.path).await?;
+            let roots = self.roots_of(pending, chain, &item.path).await?;
             let version = (!item.deleted).then_some((item.content, item.file_mode));
             chain
                 .ours
@@ -118,14 +133,15 @@ impl RepoService {
     /// A commit's snapshot, loaded once per push.
     pub(super) async fn snapshot_of(
         &self,
+        pending: &Pending,
         chain: &mut Chain,
         commit: &ObjectId,
     ) -> Result<Arc<Snapshot>> {
         if let Some(s) = chain.snapshots.get(commit) {
             return Ok(Arc::clone(s));
         }
-        let revisions = self.meta.snapshot(&self.repo, commit).await?;
-        revisions.iter().try_for_each(Revision::verify)?;
+        // `snapshot_in` verifies the stored revisions; the pending ones have no stored hash to check.
+        let revisions = self.snapshot_in(pending, commit).await?;
         let snap = Arc::new(revisions.into_iter().map(|r| (r.path.clone(), r)).collect());
         chain.snapshots.insert(*commit, Arc::clone(&snap));
         Ok(snap)
@@ -133,6 +149,7 @@ impl RepoService {
 
     async fn known_to_tips(
         &self,
+        pending: &Pending,
         tips: &[ObjectId],
         cache: &mut HashMap<ObjectId, bool>,
         commit: &ObjectId,
@@ -142,7 +159,7 @@ impl RepoService {
         }
         let mut known = false;
         for tip in tips {
-            known |= self.meta.is_ancestor(&self.repo, commit, tip).await?;
+            known |= self.is_ancestor_in(pending, commit, tip).await?;
         }
         cache.insert(*commit, known);
         Ok(known)
@@ -157,12 +174,12 @@ impl RepoService {
         Ok(lock.is_some_and(|l| l.owner == who.user))
     }
 
-    async fn follows(&self, ours: &Pointer, theirs: &Revision) -> Result<bool> {
+    async fn follows(&self, pending: &Pending, ours: &Pointer, theirs: &Revision) -> Result<bool> {
         match ours {
-            Pointer::Existing(o) => self.descends(o, theirs).await,
+            Pointer::Existing(o) => self.descends(pending, o, theirs).await,
             Pointer::New { roots, .. } => {
                 for r in roots {
-                    if r.id == theirs.id || self.descends(r, theirs).await? {
+                    if r.id == theirs.id || self.descends(pending, r, theirs).await? {
                         return Ok(true);
                     }
                 }
@@ -173,6 +190,7 @@ impl RepoService {
 
     async fn pushed_exclusive_verdict(
         &self,
+        pending: &Pending,
         tips: &[ObjectId],
         known: &mut HashMap<ObjectId, bool>,
         ours: &Pointer,
@@ -182,13 +200,15 @@ impl RepoService {
         let same = ours.version() == version_of(theirs);
         if !same
             && let Pointer::Existing(o) = ours
-            && self.is_diverged(o, second).await?
+            && self.is_diverged(pending, o, second).await?
         {
             return Ok(Verdict::Conflict);
         }
         if !same
             && theirs.mode == Some(Mode::Shared)
-            && !self.known_to_tips(tips, known, &theirs.commit).await?
+            && !self
+                .known_to_tips(pending, tips, known, &theirs.commit)
+                .await?
         {
             return Ok(Verdict::Conflict);
         }
@@ -198,11 +218,11 @@ impl RepoService {
                 _ => Verdict::Keep,
             });
         }
-        if self.follows(ours, theirs).await? {
+        if self.follows(pending, ours, theirs).await? {
             return Ok(Verdict::Keep);
         }
         if let Pointer::Existing(o) = ours
-            && self.descends(theirs, o).await?
+            && self.descends(pending, theirs, o).await?
         {
             return Ok(Verdict::Adopt);
         }
@@ -220,6 +240,7 @@ impl RepoService {
     pub(super) async fn account_merge(
         &self,
         who: &Principal,
+        pending: &Pending,
         chain: &mut Chain,
         record: &Commit,
         changes: &[TreeChange],
@@ -237,14 +258,14 @@ impl RepoService {
                 record.id
             )));
         };
-        if self.meta.get_commit(&self.repo, &second).await?.is_none() {
+        if self.commit_in(pending, &second).await?.is_none() {
             return Err(PynError::PushInvalid(format!(
                 "commit {} merges {second}, which is not in the repository",
                 record.id
             )));
         }
-        let snap_ours = self.snapshot_of(chain, &start).await?;
-        let snap_theirs = self.snapshot_of(chain, &second).await?;
+        let snap_ours = self.snapshot_of(pending, chain, &start).await?;
+        let snap_theirs = self.snapshot_of(pending, chain, &second).await?;
         let diff: HashMap<&RepoPath, &TreeChange> = changes.iter().map(|c| (&c.path, c)).collect();
         let paths: BTreeSet<&RepoPath> = snap_ours
             .keys()
@@ -263,15 +284,14 @@ impl RepoService {
                 None => match snap_ours.get(path) {
                     Some(r) => Some(Pointer::Existing(Box::new(r.clone()))),
                     None => self
-                        .meta
-                        .revision_at(&self.repo, &start, path)
+                        .pointer_in(pending, &start, path)
                         .await?
                         .map(|r| Pointer::Existing(Box::new(r))),
                 },
             };
             let theirs = match snap_theirs.get(path) {
                 Some(r) => Some(r.clone()),
-                None => self.meta.revision_at(&self.repo, &second, path).await?,
+                None => self.pointer_in(pending, &second, path).await?,
             };
             let change = diff.get(path).copied();
             if change.is_none()
@@ -294,7 +314,14 @@ impl RepoService {
                 (Some(o), Some(t)) => match (mode, o) {
                     (Mode::Exclusive, o) => {
                         let v = self
-                            .pushed_exclusive_verdict(&chain.tips, &mut chain.known, o, t, &second)
+                            .pushed_exclusive_verdict(
+                                pending,
+                                &chain.tips,
+                                &mut chain.known,
+                                o,
+                                t,
+                                &second,
+                            )
                             .await?;
                         let expected = match v {
                             Verdict::Adopt => version_of(t),
@@ -335,7 +362,7 @@ impl RepoService {
                     id,
                     removed,
                 });
-                let mut roots = self.roots_of(chain, path).await?;
+                let mut roots = self.roots_of(pending, chain, path).await?;
                 roots.extend(theirs.clone());
                 update.push((
                     path.clone(),

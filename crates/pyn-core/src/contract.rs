@@ -3998,6 +3998,8 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_deleted_file_and_one_only_on_another_branch_are_new);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; the_same_file_added_on_two_branches_conflicts_when_merged);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_a_known_commit_brings_in_is_not_new_to_the_commits_after_it);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_a_stored_merge_brings_in_is_not_new_to_the_commits_after_it);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_side_line_sees_the_files_of_a_commit_with_two_children);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_merge_cannot_change_or_drop_a_file_it_brings_in);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_a_pushed_merge_adopts_is_not_new_to_the_commits_after_it);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_the_push_created_stops_being_its_own_once_a_merge_has_it);
@@ -4247,6 +4249,11 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_edit_kept_over_a_removal_on_the_source_merges);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; an_edit_kept_over_a_removal_on_the_target_merges);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_lands_its_commits_under_their_own_ids);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_merge_brings_its_side_commits);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_side_revision_the_merge_drops_is_not_reported);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_side_line_that_merged_the_branch_is_taken);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_side_commit_cannot_replace_a_file_through_a_deletion);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; side_commits_a_push_may_not_carry_are_refused);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_pushed_restore_is_recorded_and_checked);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_push_must_fast_forward_the_branch);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_commit_already_on_another_branch_is_moved_onto_not_duplicated);

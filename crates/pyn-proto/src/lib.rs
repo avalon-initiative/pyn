@@ -2454,6 +2454,10 @@ pub struct ServerCapabilities {
     /// A pushed commit's `pyn-restored-from` header records a restore; an older server records an ordinary revision.
     #[serde(default)]
     pub push_restores: bool,
+    /// A push may carry the unpublished commits its merges bring in (side commits); an older server needs them pushed
+    /// first.
+    #[serde(default)]
+    pub push_side_commits: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -3527,6 +3531,7 @@ mod tests {
             revision: None,
             packed_transfer: true,
             push_restores: true,
+            push_side_commits: true,
         };
         let v = serde_json::to_value(&c).unwrap();
         assert_eq!(v["version"], "0.1.2");

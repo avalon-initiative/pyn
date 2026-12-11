@@ -10,6 +10,7 @@ mod lfs;
 mod lfs_tus;
 mod merging;
 mod pages;
+mod pending;
 mod pulls;
 mod push;
 mod push_merge;

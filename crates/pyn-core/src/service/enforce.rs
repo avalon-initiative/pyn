@@ -7,6 +7,7 @@ use std::sync::Arc;
 use pyn_object::{ObjectId, fold_key};
 
 use super::RepoService;
+use super::pending::Pending;
 use super::reviews::ReviewStatus;
 use crate::access::{Permission, Principal};
 use crate::branch::Branch;
@@ -97,6 +98,7 @@ impl RepoService {
     pub(super) async fn require_replacement_locks(
         &self,
         who: &Principal,
+        pending: &Pending,
         moves: &[(Option<Revision>, Option<Revision>)],
     ) -> Result<()> {
         fn live(r: &Option<Revision>) -> Option<&Revision> {
@@ -117,7 +119,7 @@ impl RepoService {
                 continue;
             };
             if let Some(old) = live(replaced) {
-                if old.content != new.content && !self.edited_from(new, old).await? {
+                if old.content != new.content && !self.edited_from(pending, new, old).await? {
                     self.require_own_lock(who, &new.path, &new.path).await?;
                 }
             } else if !removed.is_empty() {
@@ -136,11 +138,11 @@ impl RepoService {
     }
 
     /// Whether `new` reaches `old` through its bases with no deletion on the way; ids fall along the chain.
-    async fn edited_from(&self, new: &Revision, old: &Revision) -> Result<bool> {
+    async fn edited_from(&self, pending: &Pending, new: &Revision, old: &Revision) -> Result<bool> {
         let mut at = new.clone();
         while at.id > old.id && !at.deleted {
             let Some(base) = at.base else { break };
-            match self.meta.get_revision(&self.repo, &at.path, base).await? {
+            match self.revision_in(pending, &at.path, base).await? {
                 Some(next) => at = next,
                 None => break,
             }
