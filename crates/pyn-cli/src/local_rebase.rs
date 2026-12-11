@@ -4,10 +4,11 @@
 use std::collections::{BTreeMap, HashSet};
 
 use anyhow::{Context, Result, anyhow, bail};
+use pyn_git::Expect;
+use pyn_gitwork::Pathspec;
 use pyn_object::ObjectId;
 
 use crate::backend::Backend;
-use crate::branch;
 use crate::git_home::RebaseArgs;
 use crate::git_home::editor::{self, Which};
 use crate::git_home::todo::{self, Cmd, Commits, Flag, Item};
@@ -15,9 +16,11 @@ use crate::local_commit::signature;
 use crate::local_merge::{self, Move, Op, Rewrite, Stashed};
 use crate::local_pick::{ancestors, require_nothing_staged, walk};
 use crate::local_store::LocalStore;
+use crate::local_sync::local_ref;
 use crate::merging;
 use crate::snapshot::short;
 use crate::workspace::Workspace;
+use crate::{branch, forwarded, local_switch};
 
 /// Names commits of the local store for the sheet: a hash, `HEAD~N` or a branch.
 struct Named<'a> {
@@ -269,6 +272,35 @@ pub fn rebase(backend: &dyn Backend, ws: &Workspace, args: &RebaseArgs) -> Resul
     result
 }
 
+/// A rebase with nothing to replay: the branch moves to the new base, as `pyn merge` fast-forwards.
+fn move_to(
+    backend: &dyn Backend,
+    ws: &Workspace,
+    store: &LocalStore,
+    branch: &str,
+    (tip, base): (ObjectId, ObjectId),
+    source: Option<&String>,
+) -> Result<()> {
+    let incoming = store
+        .repo()
+        .flatten(store.tree_of(Some(base))?.as_ref(), &Pathspec::default())?;
+    pyn_gitwork::check_paths(incoming.keys().map(Vec::as_slice))?;
+    ws.check_collisions(incoming.keys())?;
+    local_switch::bring_to(backend, ws, store, &base)?;
+    store
+        .repo()
+        .refs()
+        .update_checked(&local_ref(branch), Expect::Id(tip), &base)
+        .context("the local branch moved while rebasing; run the command again")?;
+    if let Some(source) = source
+        && ancestors(store.repo(), &base)?.contains(&tip)
+    {
+        forwarded::note(store, branch, (&tip, &base), source)?;
+    }
+    println!("Successfully rebased and updated refs/heads/{branch}.");
+    Ok(())
+}
+
 /// Plans the rebase and runs it; `handed` says the autostash now belongs to the run.
 fn start(
     backend: &dyn Backend,
@@ -330,8 +362,12 @@ fn start(
     }
     let sheet_run = args.interactive || args.autosquash || !args.exec.is_empty();
     if range.is_empty() {
-        println!("Current branch {branch} is up to date.");
-        return Ok(());
+        if base == tip {
+            println!("Current branch {branch} is up to date.");
+            return Ok(());
+        }
+        let source = args.onto.as_ref().or(args.upstream.as_ref());
+        return move_to(backend, ws, store, &branch, (tip, base), source);
     }
     if !sheet_run && args.onto.is_none() && ancestors(repo, &tip)?.contains(&upstream) {
         if !args.no_ff {

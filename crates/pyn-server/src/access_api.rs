@@ -24,11 +24,12 @@ pub(crate) fn names(permissions: &BTreeSet<Permission>) -> Vec<String> {
     permissions.iter().map(|p| p.as_str().to_string()).collect()
 }
 
-async fn token_info(s: &AppState, t: TokenRecord) -> ApiResult<api::TokenInfo> {
-    let mut repos = Vec::new();
-    for id in &t.repos {
-        repos.push(s.repos.address_of(id).await?);
-    }
+async fn token_info(
+    s: &AppState,
+    who: Option<&Identity>,
+    t: TokenRecord,
+) -> ApiResult<api::TokenInfo> {
+    let repos = s.repos.known_addresses(&t.repos, who).await?;
     Ok(api::TokenInfo {
         id: t.id.to_string(),
         user: t.user.to_string(),
@@ -186,7 +187,7 @@ pub(crate) async fn create_token(
         .await?;
     Ok(Json(api::CreatedToken {
         token,
-        info: token_info(&s, record).await?,
+        info: token_info(&s, Some(&who), record).await?,
         device_proof: None,
     }))
 }
@@ -207,7 +208,7 @@ pub(crate) async fn list_tokens(
     let user = q.user.map_or_else(|| who.user.clone(), UserId::new);
     let mut infos = Vec::new();
     for t in s.access.list_tokens(&who, &user).await? {
-        infos.push(token_info(&s, t).await?);
+        infos.push(token_info(&s, Some(&who), t).await?);
     }
     Ok(Json(infos))
 }
@@ -327,7 +328,7 @@ pub(crate) async fn login(
         .await?;
     Ok(Json(api::CreatedToken {
         token,
-        info: token_info(&s, record).await?,
+        info: token_info(&s, None, record).await?,
         device_proof,
     }))
 }

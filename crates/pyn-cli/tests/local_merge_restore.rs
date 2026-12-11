@@ -550,3 +550,40 @@ fn a_pushed_restore_is_recorded_as_a_restore() {
     let history = env.ok(&direct, "alice", &["history", "Content/m.umap"]);
     assert!(history.contains("restored from r1"), "{history}");
 }
+
+#[test]
+fn status_reports_the_local_state_when_the_upstream_branch_is_gone() {
+    let (env, ws, direct) = seeded();
+    server_branch(
+        &env,
+        &direct,
+        "feature",
+        &[("Source/b.cpp", "feature bee\n")],
+    );
+    env.ok(&ws, "alice", &["fetch"]);
+    env.ok(&ws, "alice", &["switch", "feature"]);
+    commit(&env, &ws, "Source/a.cpp", "mine\n");
+    env.ok(&direct, "alice", &["push", "origin", "--delete", "feature"]);
+    write(&ws, "Source/b.cpp", "edited\n");
+    let long = env.ok(&ws, "alice", &["status"]);
+    assert!(long.contains("upstream is gone"), "{long}");
+    assert!(long.contains("1 local commit"), "{long}");
+    let short = env.ok(&ws, "alice", &["status", "-sb"]);
+    assert!(
+        short.starts_with("## feature...origin/feature [gone]\n"),
+        "{short}"
+    );
+    assert!(short.contains(" M Source/b.cpp"), "{short}");
+    let json = env.ok(&ws, "alice", &["status", "--json"]);
+    assert!(json.contains("\"upstream_gone\":true"), "{json}");
+
+    // Deleting from this workspace also drops the remote-tracking ref.
+    env.ok(&ws, "alice", &["fetch"]);
+    env.ok(&direct, "alice", &["branch", "feature"]);
+    env.ok(&ws, "alice", &["fetch"]);
+    env.ok(&ws, "alice", &["push", "origin", "--delete", "feature"]);
+    let long = env.ok(&ws, "alice", &["status"]);
+    assert!(long.contains("upstream is gone"), "{long}");
+    // The commit that was only on the deleted branch is now unpublished too.
+    assert!(long.contains("2 local commit"), "{long}");
+}

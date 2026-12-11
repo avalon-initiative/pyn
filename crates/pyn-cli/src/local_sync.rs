@@ -627,7 +627,7 @@ impl LocalStore {
         branch: &str,
         mut paths: impl Iterator<Item = &'a String>,
     ) -> Result<HashSet<String>> {
-        let published = self.published(branch)?;
+        let published = self.compared_to(branch)?;
         let known = self.ancestors(published)?;
         let Some(outgoing) = self.first_parents(self.tip(branch)?, &known)? else {
             return Ok(HashSet::new());
@@ -1000,7 +1000,7 @@ fn fetch_for(backend: &dyn Backend, ws: &Workspace, files: bool) -> Result<Fetch
     Ok((fetched, pinned))
 }
 
-fn is_code(e: &anyhow::Error, code: &str) -> bool {
+pub(crate) fn is_code(e: &anyhow::Error, code: &str) -> bool {
     e.downcast_ref::<ApiError>().is_some_and(|e| e.code == code)
 }
 

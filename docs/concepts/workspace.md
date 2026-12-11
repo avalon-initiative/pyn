@@ -518,6 +518,8 @@ some branches exist only here, some only on the server, and the remote-tracking 
 - A branch the server does not have (a local-only branch) has no server counterpart, so `pyn update`
   refuses on it, `pyn pull` needs an upstream, and the server's file listing, modes and locks are those of the default branch.
   `pyn merge <branch>` is still the server's merge of two server branches.
+- When the server branch a local one follows is deleted, `pyn status` says the upstream is gone, as git does (`[gone]` with
+  `-sb`), and reports the local state with the default branch's modes and locks.
 - In a workspace cloned with `--no-local-store` the branch commands, and the web app, act on the server as before.
 
 ### Fetch, pull and push
