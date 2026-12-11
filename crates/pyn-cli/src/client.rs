@@ -15,6 +15,8 @@ pub struct Api {
     pub repo: Option<String>,
     /// The branch the workspace is on; reads and commits go to it, and the server's default branch when `None`.
     pub branch: Option<String>,
+    /// `branch` is the upstream of a local branch: reads answer for the default branch once the server has deleted it.
+    pub follows_upstream: bool,
     /// The working directory is a git repository, so no workspace can name the repository.
     pub on_git: bool,
     /// The most bytes a packed push sends in one request (`upload_part_size`).
@@ -72,7 +74,29 @@ impl Api {
     }
 
     pub fn send(&self, call: Call) -> Result<Reply> {
-        self.answer(self.transport.send(call)?)
+        let elsewhere = self.without_upstream(&call);
+        match (self.answer(self.transport.send(call)?), elsewhere) {
+            (Err(e), Some(call))
+                if e.downcast_ref::<ApiError>()
+                    .is_some_and(|e| e.code == "branch_not_found") =>
+            {
+                self.answer(self.transport.send(call)?)
+            }
+            (answer, _) => answer,
+        }
+    }
+
+    /// The read to make if the upstream it names is gone: the same one of the default branch, as for a local branch the
+    /// server never had. Writes are never redirected.
+    fn without_upstream(&self, call: &Call) -> Option<Call> {
+        let upstream = self.branch.as_ref().filter(|_| self.follows_upstream)?;
+        let named = |(k, v): &(String, String)| k == "branch" && v == upstream;
+        if call.method != Method::GET || !call.query.iter().any(named) {
+            return None;
+        }
+        let mut call = call.clone();
+        call.query.retain(|pair| !named(pair));
+        Some(call)
     }
 
     /// A reply as `send` returns it: an error for a non-2xx status.

@@ -2466,6 +2466,15 @@ fn run(cli: Cli) -> Result<()> {
             .as_deref()
             .is_none_or(|own| repo.as_deref().is_some_and(|r| r.eq_ignore_ascii_case(own)));
     let branch = own_repo.then(|| branch::api_branch(ws.as_ref())).flatten();
+    // `update` brings files in, which another branch's must not be, and `status` says that the upstream is gone.
+    let follows_upstream = ws
+        .as_ref()
+        .and_then(local_store::LocalStore::open)
+        .is_some()
+        && !matches!(
+            cli.command,
+            Command::Workspaces(Workspaces::Update { .. } | Workspaces::Status(_))
+        );
     let mut api = Api {
         transport: Box::new(http_transport::HttpTransport::new(base.clone())?),
         base,
@@ -2473,6 +2482,7 @@ fn run(cli: Cli) -> Result<()> {
         user: resolve(cli.user, mine.user.as_ref(), yours.user.as_ref(), None),
         repo,
         branch,
+        follows_upstream,
         on_git,
         part_size: resolve(
             None,
@@ -3286,17 +3296,24 @@ fn run(cli: Cli) -> Result<()> {
                     (None, None) => (server_head(&backend, &path)?, false),
                 };
                 let take = |base: LockBase| -> Result<api::Lock> {
-                    let body = api::CheckoutRequest {
+                    let mut body = api::CheckoutRequest {
                         path: path.clone(),
                         base_commit: base.commit,
                         base_revision: base.revision,
                         branch: api.branch.clone(),
                     };
-                    api.send(
-                        api.request(Method::POST, &api.repo_route("/checkout")?)
-                            .json(&body),
-                    )?
-                    .json()
+                    let send = |body: &api::CheckoutRequest| {
+                        let call = api.request(Method::POST, &api.repo_route("/checkout")?);
+                        api.send(call.json(body))
+                    };
+                    match send(&body) {
+                        // A lock is on the path, not the branch: with the upstream gone it is taken as on a local branch.
+                        Err(e) if api.follows_upstream && is_missing_branch(&e) => {
+                            body.branch = None;
+                            send(&body)?.json()
+                        }
+                        reply => reply?.json(),
+                    }
                 };
                 let unmodified = match &ws {
                     Some(w) if !explicit && !committed => sync::unmodified(w, &path)?,
@@ -4695,6 +4712,10 @@ fn restore_target(args: &[String], source: Option<&str>) -> (String, u64) {
         ),
         _ => usage_error("`restore` takes one path and one revision, or one path with --source"),
     }
+}
+
+fn is_missing_branch(e: &anyhow::Error) -> bool {
+    local_sync::is_code(e, "branch_not_found")
 }
 
 /// Whether the listing says `path` is shared; a path it does not list is left for the server to judge.
