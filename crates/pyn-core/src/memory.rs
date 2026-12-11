@@ -72,9 +72,10 @@ use crate::types::{
 };
 use crate::watch::{Notification, WatchLevel};
 use crate::webhook::{
-    Delivery, DeliveryQuery, DeliveryStatus, DueDelivery, EventDraft, Jitter, MAX_ACTIVE_SECRETS,
-    NewSecret, NewSubscription, OutboxEvent, Subscription, SubscriptionUpdate, WebhookScope,
-    WebhookSecret, WebhookStore, is_repository_event, retry_delay,
+    Counted, Delivery, DeliveryQuery, DeliveryStatus, DueDelivery, EventDraft, Jitter,
+    MAX_ACTIVE_SECRETS, NewSecret, NewSubscription, OutboxEvent, Subscription, SubscriptionCap,
+    SubscriptionUpdate, WebhookScope, WebhookSecret, WebhookStore, is_repository_event,
+    retry_delay,
 };
 use pyn_object::fold_key;
 
@@ -590,16 +591,49 @@ impl State {
             .collect()
     }
 
-    /// The paths of `items` that need their writer's lock and may land without it: files that neither the branch at
-    /// `at_branch` nor a `merged_in` commit has.
-    fn new_without_lock(
+    /// The fold keys of those of `paths` that `writer` holds a live lock on under any spelling.
+    fn spellings_locked<'a>(
+        &self,
+        repo: &RepoId,
+        writer: &UserId,
+        paths: impl IntoIterator<Item = &'a RepoPath>,
+        now: DateTime<Utc>,
+    ) -> HashSet<String> {
+        let wanted: HashSet<String> = paths.into_iter().map(|p| fold_key(p.as_str())).collect();
+        self.locks
+            .iter()
+            .filter(|((r, _), l)| r == repo && &l.owner == writer && live(l, now))
+            .map(|((_, path), _)| fold_key(path.as_str()))
+            .filter(|key| wanted.contains(key))
+            .collect()
+    }
+
+    /// Releases the writer's locks on any spelling with one of `keys`.
+    fn release_spellings(
+        &mut self,
+        repo: &RepoId,
+        writer: &UserId,
+        keys: &HashSet<String>,
+        now: DateTime<Utc>,
+    ) {
+        self.locks.retain(|(r, path), l| {
+            !(r == repo
+                && &l.owner == writer
+                && live(l, now)
+                && keys.contains(&fold_key(path.as_str())))
+        });
+    }
+
+    /// The paths of `items` that may land without a lock on their own spelling: files neither the branch at
+    /// `at_branch` nor a `merged_in` commit has, and those `covered` by the writer's lock on another spelling.
+    fn may_land_unlocked(
         &self,
         repo: &RepoId,
         items: &[ChangesetItem],
         now: DateTime<Utc>,
         at_branch: &BTreeMap<RepoPath, RevisionId>,
         merged_in: Option<&ObjectId>,
-    ) -> HashSet<RepoPath> {
+    ) -> (HashSet<RepoPath>, HashSet<String>) {
         let unlocked: Vec<&RepoPath> = items
             .iter()
             .filter(|i| {
@@ -610,19 +644,27 @@ impl State {
             })
             .map(|i| &i.revision.path)
             .collect();
+        let Some(writer) = items.iter().find_map(|i| i.lock_holder.as_ref()) else {
+            return Default::default();
+        };
         if unlocked.is_empty() {
-            return HashSet::new();
+            return Default::default();
         }
+        let covered = self.spellings_locked(repo, writer, unlocked.iter().copied(), now);
         let wanted = unlocked.iter().map(|p| fold_key(p.as_str())).collect();
         let mut taken = self.live_keys(repo, at_branch, &wanted);
         if let Some(commit) = merged_in {
             taken.extend(self.live_keys(repo, &self.pointers_at(repo, commit), &wanted));
         }
-        unlocked
+        let paths = unlocked
             .into_iter()
-            .filter(|p| !taken.contains(&fold_key(p.as_str())))
+            .filter(|p| {
+                let key = fold_key(p.as_str());
+                covered.contains(&key) || !taken.contains(&key)
+            })
             .cloned()
-            .collect()
+            .collect();
+        (paths, covered)
     }
 
     /// `collision::check` for a commit over `parent`, merging `other`.
@@ -726,7 +768,8 @@ impl State {
         commit: &ObjectId,
         (at_branch, merged_in): (&BTreeMap<RepoPath, RevisionId>, Option<&ObjectId>),
     ) -> Result<Vec<Revision>> {
-        let fresh = self.new_without_lock(repo, &items, now, at_branch, merged_in);
+        let (fresh, covered) = self.may_land_unlocked(repo, &items, now, at_branch, merged_in);
+        let writer = items.iter().find_map(|i| i.lock_holder.clone());
         let undo: Vec<_> = items
             .iter()
             .map(|i| {
@@ -761,6 +804,9 @@ impl State {
                     return Err(e);
                 }
             }
+        }
+        if let Some(writer) = writer {
+            self.release_spellings(repo, &writer, &covered, now);
         }
         Ok(out)
     }
@@ -870,6 +916,8 @@ impl State {
                 .collect();
             changed_by_push(&commits, head, &live)
         };
+        let unheld = last_use.keys().filter(|path| !held.contains(path));
+        let covered = self.spellings_locked(repo, pusher, unheld, now);
         for path in last_use.keys() {
             match self.locks.get(&(repo.clone(), path.clone())) {
                 Some(l) if live(l, now) && &l.owner == pusher => {}
@@ -880,7 +928,7 @@ impl State {
                         expires_at: l.expires_at,
                     });
                 }
-                _ if changed.contains(path) => {
+                _ if changed.contains(path) && !covered.contains(&fold_key(path.as_str())) => {
                     return Err(PynError::LockRequired(path.clone()));
                 }
                 _ => {}
@@ -941,6 +989,7 @@ impl State {
             self.append_commit(repo, branch, draft, &pointed);
             out.extend(revs);
         }
+        self.release_spellings(repo, pusher, &covered, now);
         if let Some(h) = head
             && !tip.is_some_and(|t| self.ancestors(repo, &t).contains(&h))
         {
@@ -6475,7 +6524,30 @@ impl WebhookStore for MemoryWebhookStore {
         new: NewSubscription,
         now: DateTime<Utc>,
     ) -> Result<Subscription> {
+        self.create_capped_subscription(new, &[], now).await
+    }
+
+    async fn create_capped_subscription(
+        &self,
+        new: NewSubscription,
+        caps: &[SubscriptionCap],
+        now: DateTime<Utc>,
+    ) -> Result<Subscription> {
         let mut s = self.state.locked();
+        for cap in caps {
+            let held = s.subscriptions.values().filter(|sub| match &cap.counted {
+                Counted::Scope => sub.scope == new.scope,
+                Counted::Repositories(repos) => {
+                    sub.scope.repo_id().is_some_and(|r| repos.contains(r))
+                }
+            });
+            if held.count() as u64 >= cap.limit {
+                return Err(PynError::WebhookLimitReached {
+                    what: cap.what.clone(),
+                    limit: cap.limit,
+                });
+            }
+        }
         s.next_subscription += 1;
         let sub = Subscription {
             id: s.next_subscription,

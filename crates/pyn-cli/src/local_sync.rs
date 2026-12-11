@@ -1956,7 +1956,9 @@ fn check_locks(
             let mode = locks.files.get(**p).map(|e| e.mode).or(known_mode(p));
             mode == Some(api::Mode::Exclusive)
         })
-        .count();
+        .map(|p| pyn_object::fold_key(p))
+        .collect::<BTreeSet<_>>()
+        .len();
     let hint = match lock_limit(backend) {
         Some(limit) if needed > limit as usize => over_limit(needed, limit, outgoing.commits.len(), local),
         _ if others => "Wait for the holder to release the path, or ask them; for any path without your lock run `pyn lock <path>`, then push again.".into(),

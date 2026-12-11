@@ -1745,3 +1745,54 @@ pub async fn revoked_access_stops_notifications(
         "the level is kept, so regained access resumes it"
     );
 }
+
+/// A webhook that lands while another is being created counts against the cap it was checked against.
+pub async fn a_webhook_created_meanwhile_counts_against_the_cap(
+    meta: Store,
+    access_store: Access,
+    hooks: Webhooks,
+) {
+    let settings = WebhookSettings {
+        secret_key: Some(crate::SecretKey::from_hex(&"01".repeat(32)).unwrap()),
+        ..WebhookSettings::default()
+    };
+    let access = AccessService::new(
+        access_store.clone(),
+        Arc::new(ManualClock::new(t0())),
+        Arc::new(MemoryLimitEvents::new()),
+    )
+    .with_registry(meta)
+    .with_webhooks(hooks.clone(), settings)
+    .with_org_webhook_cap(1);
+    let alice = who("alice");
+    access_store.ensure_user(&alice.user, t0()).await.unwrap();
+    let acme = access.create_org(&alice, "acme").await.unwrap();
+    let scope = crate::WebhookScope::Organization(acme.id.clone());
+    let (other, in_scope) = (hooks.clone(), scope.clone());
+    access.interleave_webhook_create(async move {
+        let new = NewSubscription {
+            scope: in_scope,
+            name: "first".into(),
+            url: "https://example.test/hook".into(),
+            event_types: vec![],
+            enabled: true,
+            created_by: UserId::new("alice"),
+        };
+        other.create_subscription(new, t0()).await.unwrap();
+    });
+    let request = crate::CreateWebhook {
+        name: "second".into(),
+        url: "https://example.test/hook".into(),
+        event_types: vec![],
+        enabled: true,
+    };
+    let err = access
+        .create_org_webhook(&alice, &acme.user, request)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, crate::PynError::WebhookLimitReached { limit: 1, .. }),
+        "{err}"
+    );
+    assert_eq!(hooks.count_subscriptions(&scope).await.unwrap(), 1);
+}

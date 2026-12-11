@@ -1693,6 +1693,8 @@ pub struct AccessService {
     webhook_settings: WebhookSettings,
     webhook_caps: (u64, u64),
     org_webhook_cap: u64,
+    #[cfg(any(feature = "test-support", feature = "contract"))]
+    webhook_interleave: webhooks::Interleave,
     mail_health: Mutex<MailHealth>,
 }
 
@@ -1842,6 +1844,8 @@ impl AccessService {
                 webhooks::DEFAULT_MAX_WEBHOOKS_PER_OWNER,
             ),
             org_webhook_cap: webhooks::DEFAULT_MAX_WEBHOOKS_PER_ORG,
+            #[cfg(any(feature = "test-support", feature = "contract"))]
+            webhook_interleave: Mutex::default(),
             mail_health: Mutex::default(),
         }
     }
