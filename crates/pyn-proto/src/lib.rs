@@ -696,7 +696,7 @@ pub struct CheckinRequest {
     /// Defaults to `100644`.
     #[serde(default)]
     pub file_mode: Option<FileMode>,
-    /// A shared path's revision on the branch, or an exclusive path's newest revision on any branch.
+    /// The path's revision on the branch the commit is made on, for a shared or an exclusive path.
     pub base_revision: Option<u64>,
     pub message: String,
     /// The branch the commit is made on; the default branch if omitted.

@@ -264,7 +264,7 @@ pub trait MetadataStore: Send + Sync {
         now: DateTime<Utc>,
     ) -> Result<Vec<(RepoId, Lock)>>;
 
-    /// The path's newest revision on any branch: the end of its single line of history.
+    /// The path's newest revision on any branch.
     async fn head_revision(&self, repo: &RepoId, path: &RepoPath) -> Result<Option<Revision>>;
 
     /// Append a revision on the default branch; see `commit_changeset_on`.
@@ -337,9 +337,8 @@ pub trait MetadataStore: Send + Sync {
 
     /// Appends every item's revision as one commit on `branch` and moves the branch to it, or writes nothing: the
     /// guard (`WriteGuard`) holds first, then the first item that fails its stale-base, lock or storage check is the
-    /// error. Paths are distinct; each exclusive item's lock is released with its append. A shared item's base is its
-    /// revision at the branch head; an exclusive item's is the path's newest revision on any branch, so its history
-    /// stays one line. `BranchNotFound` for an unknown branch. Queues `CheckedIn` in the same transaction for each lock
+    /// error. Paths are distinct; each exclusive item's lock is released with its append. An item's base is its path's
+    /// revision at the branch head. `BranchNotFound` for an unknown branch. Queues `CheckedIn` in the same transaction for each lock
     /// the commit consumes.
     #[allow(clippy::too_many_arguments)]
     async fn commit_changeset_on_with_events(
