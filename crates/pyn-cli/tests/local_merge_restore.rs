@@ -518,3 +518,35 @@ fn restore_staged_with_a_revision_names_the_source_form() {
         "{out:?}"
     );
 }
+
+#[test]
+fn a_pushed_restore_is_recorded_as_a_restore() {
+    let (env, ws, direct) = seeded();
+    env.ok(&direct, "alice", &["lock", "Content/m.umap"]);
+    write(&direct, "Content/m.umap", "map two");
+    env.ok(&direct, "alice", &["commit", "Content/m.umap", "-m", "two"]);
+    env.ok(&ws, "alice", &["pull"]);
+
+    env.ok(&ws, "alice", &["lock", "Content/m.umap"]);
+    env.ok(&ws, "alice", &["restore", "Content/m.umap", "1"]);
+    env.ok(&ws, "alice", &["add", "Content/m.umap"]);
+    env.ok(&ws, "alice", &["commit", "-m", "first map again"]);
+    env.ok(
+        &ws,
+        "alice",
+        &["commit", "--amend", "-m", "the first map again"],
+    );
+    commit(&env, &ws, "Source/a.cpp", "mine\n");
+    // A replay keeps the record.
+    write(&direct, "Source/b.cpp", "theirs\n");
+    env.ok(
+        &direct,
+        "alice",
+        &["commit", "Source/b.cpp", "-m", "main moves"],
+    );
+    env.ok(&ws, "alice", &["pull", "--rebase"]);
+    env.ok(&ws, "alice", &["push"]);
+
+    let history = env.ok(&direct, "alice", &["history", "Content/m.umap"]);
+    assert!(history.contains("restored from r1"), "{history}");
+}

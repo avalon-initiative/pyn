@@ -8,6 +8,7 @@ mod hasher;
 mod id;
 mod name;
 mod presence;
+mod restored;
 pub mod safepath;
 mod tree;
 
@@ -17,6 +18,7 @@ pub use hasher::ObjectHasher;
 pub use id::{Algorithm, Kind, ObjectId, hash_object, hash_object_sha256};
 pub use name::{fold_name, is_git_dir_name, names_dir};
 pub use presence::Presence;
+pub use restored::{RESTORED_FROM, parse_restored, restored_header};
 pub use tree::{FileMode, TreeEntry, encode_tree, parse_tree};
 
 /// Splits at the first `byte`, dropping it.

@@ -76,6 +76,7 @@ mod pyn_server;
 mod quiet;
 mod rename;
 mod repo_tool;
+mod restore_notes;
 mod rm_mv;
 mod sanitize;
 mod server_tags;

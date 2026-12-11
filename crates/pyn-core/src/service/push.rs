@@ -4,7 +4,9 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use pyn_object::{FileMode, Kind, ObjectId, TreeEntry, hash_object, parse_tree};
+use pyn_object::{
+    FileMode, Kind, ObjectId, RESTORED_FROM, TreeEntry, hash_object, parse_restored, parse_tree,
+};
 
 use super::enforce::Admission;
 use super::push_merge::Chain;
@@ -19,7 +21,7 @@ use crate::rules::{Mode, POLICY_PATH, Rules};
 use crate::stranded::StrandedVersion;
 use crate::types::{
     Commit, Lock, MAX_COMMIT_CHANGES, MAX_MESSAGE_BYTES, MAX_PUSH_CHANGES, MAX_PUSH_COMMITS,
-    MAX_PUSH_MERGES, MAX_TREE_ENTRIES, NewRevision, PushedCommit, RepoPath, Revision,
+    MAX_PUSH_MERGES, MAX_TREE_ENTRIES, NewRevision, PushedCommit, RepoPath, Revision, RevisionId,
 };
 
 /// Raw git objects a push carries: commits oldest first, and the trees they need that the server may not have.
@@ -297,7 +299,7 @@ impl RepoService {
                     arriving = Some(parsed);
                 }
             }
-            let (items, policy) = self
+            let (mut items, policy) = self
                 .revisions_of(
                     &record,
                     &changes,
@@ -310,6 +312,10 @@ impl RepoService {
                     },
                 )
                 .await?;
+            // A stored commit keeps the revisions it was recorded with.
+            if !known {
+                self.mark_restores(who, &record, &mut items).await?;
+            }
             if record.parents.len() < 2
                 && let Some(chain) = chain.as_mut()
             {
@@ -424,6 +430,15 @@ impl RepoService {
                 format!("r{}: {} (push)", rev.id, brief(&rev.message)),
             )
             .await?;
+            if let Some(source) = rev.restored_from {
+                self.record(
+                    who.into(),
+                    AuditAction::Restore,
+                    &rev.path,
+                    format!("r{} restored from r{source} (push)", rev.id),
+                )
+                .await?;
+            }
             if on_default
                 && rev.path.as_str() == POLICY_PATH
                 && let Some(new) = applied.next()
@@ -614,6 +629,47 @@ impl RepoService {
                     removed: true,
                 });
             }
+        }
+        Ok(())
+    }
+
+    /// Applies the commit's `pyn-restored-from` headers: each needs the restore permission and names a revision whose
+    /// content the commit gives the path.
+    async fn mark_restores(
+        &self,
+        who: &Principal,
+        record: &Commit,
+        items: &mut [NewRevision],
+    ) -> Result<()> {
+        let parsed = pyn_object::Commit::parse(self.algorithm(), &record.raw)
+            .map_err(|e| invalid(format!("commit {}: {e}", record.id)))?;
+        for (name, value) in &parsed.extra_headers {
+            if name.as_slice() != RESTORED_FROM {
+                continue;
+            }
+            let bad = |why: String| invalid(format!("commit {}: {why}", record.id));
+            let (path, revision) = parse_restored(value).map_err(|e| bad(e.to_string()))?;
+            who.require(Permission::Restore)?;
+            let path = RepoPath::new(path)?;
+            let Some(item) = items.iter_mut().find(|i| i.path == path && !i.deleted) else {
+                return Err(bad(format!("restores {path}, which it does not write")));
+            };
+            // A restore applies to exclusive files; a shared one is an ordinary change.
+            if item.mode != Mode::Exclusive {
+                continue;
+            }
+            let source = self
+                .meta
+                .get_revision(&self.repo, &path, RevisionId(revision))
+                .await?
+                .filter(|r| !r.deleted)
+                .ok_or_else(|| bad(format!("{path} has no revision {revision} to restore")))?;
+            if source.content != item.content {
+                return Err(bad(format!(
+                    "{path} does not hold the content of r{revision}"
+                )));
+            }
+            item.restored_from = Some(source.id);
         }
         Ok(())
     }
