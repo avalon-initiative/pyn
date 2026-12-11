@@ -866,3 +866,42 @@ fn an_edit_that_conflicts_stops_again_once_it_is_resolved() {
     assert_eq!(subjects(&ws), "three\ntwo\none\nfour\n");
     git(&ws, &["fsck", "--strict"]);
 }
+
+#[test]
+fn a_rebase_onto_a_server_branch_ahead_fast_forwards_like_git() {
+    let env = start();
+    env.seed("alice", "Source/a.cpp", "a0\n", None);
+    env.seed("alice", "Content/m.umap", "map", None);
+    let source = env.source(REPO);
+    let clone = |name: &str, extra: &[&str]| {
+        let ws = env.dir(name);
+        let mut args = vec!["clone"];
+        args.extend(extra);
+        args.extend([source.as_str(), ws.to_str().unwrap()]);
+        env.ok(&env.dir("home"), "alice", &args);
+        pyn_git::canonicalize(&ws).unwrap()
+    };
+    let (ws, direct) = (clone("ws", &[]), clone("direct", &["--no-local-store"]));
+    env.ok(&direct, "alice", &["switch", "-c", "feature"]);
+    env.ok(&direct, "alice", &["lock", "Content/m.umap"]);
+    write(&direct, "Content/m.umap", "map two");
+    env.ok(
+        &direct,
+        "alice",
+        &["commit", "Content/m.umap", "-m", "feature map"],
+    );
+    env.ok(&ws, "alice", &["fetch"]);
+
+    env.ok(&ws, "alice", &["rebase", "origin/feature"]);
+    assert_eq!(read(&ws, "Content/m.umap"), "map two");
+    assert_eq!(
+        git(&ws, &["rev-parse", "main"]),
+        git(&ws, &["rev-parse", "origin/feature"])
+    );
+    assert_eq!(env.ok(&ws, "alice", &["status", "--porcelain"]), "");
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(
+        git(&ws, &["rev-parse", "origin/main"]),
+        git(&ws, &["rev-parse", "origin/feature"])
+    );
+}

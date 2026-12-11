@@ -86,7 +86,8 @@ repository, and the role cuts off the rest at use time (contents `write` carries
 token checks in but cannot restore). A token used on a repository it does not cover (another owner's, or outside `selected`)
 is told the repository does not exist (`404 repo_not_found`); on a public one it holds `read` only. A token can rename or delete a
 repository, or create repositories and organizations, only when it is a token of its own account for all repositories and holds
-`administration` write. Tokens are meant for automation and CI; [OpenID Connect](../external-sign-in.md) is for signing people in
+`administration` write. A listed token names only the `selected` repositories the caller may still see; one it has lost access
+to is left out, under its old or new name. Tokens are meant for automation and CI; [OpenID Connect](../external-sign-in.md) is for signing people in
 (and, once the SSH transport arrives, [SSH keys](sign-in.md#ssh-keys)), and resolves to the same users and permissions.
 
 A token for `all` repositories is also refused at creation (`403 forbidden`) when, for one of its grants, the creator holds none of the
