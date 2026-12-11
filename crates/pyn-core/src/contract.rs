@@ -128,9 +128,11 @@ pub use enforcement::*;
 mod batch;
 mod folding;
 mod new_files;
+mod readded;
 pub use batch::*;
 pub use folding::*;
 pub use new_files::*;
+pub use readded::*;
 
 use crate::ObjectBackend as _;
 
@@ -4002,6 +4004,10 @@ macro_rules! contract_tests {
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; merging_a_deletion_does_not_replace_a_live_file_without_a_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_stored_addition_merged_over_a_deletion_needs_the_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_merge_resolution_of_a_file_only_the_source_has_needs_the_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_again_needs_the_lock_to_replace_the_default_branches);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_again_unchanged_or_off_the_default_branch_needs_no_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_again_may_replace_another_branches_without_a_lock);
+        $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_file_added_again_in_another_spelling_needs_the_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; second_user_cannot_take_a_held_lock);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_covers_every_spelling_of_its_path);
         $crate::contract_tests!(@one $factory; [$(#[$attr])*]; a_lock_covers_a_normalization_variant);

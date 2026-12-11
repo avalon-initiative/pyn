@@ -38,7 +38,8 @@ list beyond administrators.
 check-in, changeset, restore, merge resolution or pushed commit needs the writer's own lock for each exclusive file it
 changes or deletes, though not for one it adds ([new files](#new-files-need-no-lock)); a
 merge, a fast-forward, a pushed merge commit and a push that moves a branch onto existing commits are refused with
-`409 lock_held` too, although they need no lock of their own when nobody else holds one. A pull request merge refuses the
+`409 lock_held` too, although they need no lock of their own when nobody else holds one (but see
+[a file added again](#new-files-need-no-lock)). A pull request merge refuses the
 same way, as `409 pull_locks_held` listing every holder, and as `409 lock_held` when a lock is taken while the merge is
 written. No permission writes over a lock: an account with the `force_unlock` permission removes it first
 (`pyn unlock --force`, which releases it and records it in the audit log), then writes. A rename
@@ -65,6 +66,9 @@ second parent has none.
 - A merge that takes a file as one of its parents has it needs no lock. One that writes other content, or drops a file its
   second parent has, needs it, as does a resolution in a server-side merge.
 - Someone else's live lock on the path, in any spelling, still refuses the write.
+- A file added again after a deletion was written without a lock. A merge, fast-forward, pushed merge or pull request
+  merge that puts it over the default branch's file of that path, in any spelling, needs your lock on the file
+  (`409 lock_required`), unless the content is the same. Other branches are not covered.
 
 Two people can add the same path on two branches. The lock does not prevent it: the second merge finds the file added on
 both sides and stops with a [conflict](merging.md).

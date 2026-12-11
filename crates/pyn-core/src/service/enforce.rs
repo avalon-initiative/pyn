@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use pyn_object::ObjectId;
+use pyn_object::{ObjectId, fold_key};
 
 use super::RepoService;
 use super::reviews::ReviewStatus;
@@ -12,7 +12,7 @@ use crate::branch::Branch;
 use crate::enforce::{PolicyStamp, ReviewStamp, WriteGuard, WritePath, check_writable_path};
 use crate::error::{PynError, Result};
 use crate::rules::{POLICY_PATH, Rules};
-use crate::types::{RepoPath, RevisionId};
+use crate::types::{RepoPath, Revision, RevisionId};
 
 /// What settles a write's review: a pull request's status at exactly the head it merges.
 #[derive(Clone, Copy)]
@@ -89,6 +89,82 @@ impl RepoService {
             WriteGuard::new(who.user.clone(), a.stamp, review, exclusive)
                 .with_written(written, rules),
         )
+    }
+
+    /// For a write to the default branch moving exclusive paths, as `(replaced, arriving)`: content added again after a
+    /// deletion was written without a lock, so it replaces a file only under the writer's (pyn#2189).
+    pub(super) async fn require_replacement_locks(
+        &self,
+        who: &Principal,
+        moves: &[(Option<Revision>, Option<Revision>)],
+    ) -> Result<()> {
+        fn live(r: &Option<Revision>) -> Option<&Revision> {
+            r.as_ref().filter(|r| !r.deleted)
+        }
+        for (replaced, arriving) in moves {
+            let Some(new) = live(arriving) else {
+                continue;
+            };
+            if let Some(old) = live(replaced) {
+                if old.content != new.content && self.added_since(new, old).await? {
+                    self.require_own_lock(who, &new.path, &new.path).await?;
+                }
+                continue;
+            }
+            // A file the write removes under another spelling is the one replaced.
+            let key = fold_key(new.path.as_str());
+            let removed = moves
+                .iter()
+                .filter(|(_, a)| live(a).is_none())
+                .filter_map(|(r, _)| live(r));
+            for old in removed {
+                if fold_key(old.path.as_str()) == key && old.content != new.content {
+                    self.require_own_lock(who, &new.path, &old.path).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the history of `new`, back to `old`, passes through a deletion.
+    async fn added_since(&self, new: &Revision, old: &Revision) -> Result<bool> {
+        let mut at = new.clone();
+        while at.id != old.id {
+            if at.deleted {
+                return Ok(true);
+            }
+            let Some(base) = at.base.filter(|_| at.id > old.id) else {
+                break;
+            };
+            match self.meta.get_revision(&self.repo, &at.path, base).await? {
+                Some(next) => at = next,
+                None => break,
+            }
+        }
+        Ok(false)
+    }
+
+    /// The writer's live lock on `path` or on `other`, another spelling of it.
+    async fn require_own_lock(
+        &self,
+        who: &Principal,
+        path: &RepoPath,
+        other: &RepoPath,
+    ) -> Result<()> {
+        let now = self.clock.now();
+        for at in [path, other] {
+            if let Some(lock) = self.meta.get_lock(&self.repo, at, now).await? {
+                if lock.owner == who.user {
+                    return Ok(());
+                }
+                return Err(PynError::LockHeld {
+                    path: lock.path,
+                    owner: lock.owner,
+                    expires_at: lock.expires_at,
+                });
+            }
+        }
+        Err(PynError::LockRequired(path.clone()))
     }
 
     /// The policies under which a lock is enforced on a write to `branch`: the default branch's and the branch's own.

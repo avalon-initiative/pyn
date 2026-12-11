@@ -258,6 +258,17 @@ impl RepoService {
                     .await?;
                 changes = out.news;
                 adopted = out.adopted;
+                if on_default && let Some(tip) = &tip {
+                    let mut moves = Vec::new();
+                    for rev in &adopted {
+                        if rules.mode_for(&rev.path) == Mode::Exclusive {
+                            let replaced =
+                                self.meta.revision_at(&self.repo, tip, &rev.path).await?;
+                            moves.push((replaced, Some(rev.clone())));
+                        }
+                    }
+                    self.require_replacement_locks(who, &moves).await?;
+                }
                 for rev in &adopted {
                     if rev.deleted {
                         removed.push(rev.path.clone());
