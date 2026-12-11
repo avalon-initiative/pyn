@@ -1,9 +1,10 @@
 //! The enforcement point every branch write passes (docs/concepts/enforcement.md): the review rule, the path rule and
 //! the lock rule, and the policy stamp the store checks again inside the write's transaction.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use pyn_object::ObjectId;
+use pyn_object::{ObjectId, fold_key};
 
 use super::RepoService;
 use super::reviews::ReviewStatus;
@@ -12,7 +13,7 @@ use crate::branch::Branch;
 use crate::enforce::{PolicyStamp, ReviewStamp, WriteGuard, WritePath, check_writable_path};
 use crate::error::{PynError, Result};
 use crate::rules::{POLICY_PATH, Rules};
-use crate::types::{RepoPath, RevisionId};
+use crate::types::{RepoPath, Revision, RevisionId};
 
 /// What settles a write's review: a pull request's status at exactly the head it merges.
 #[derive(Clone, Copy)]
@@ -89,6 +90,85 @@ impl RepoService {
             WriteGuard::new(who.user.clone(), a.stamp, review, exclusive)
                 .with_written(written, rules),
         )
+    }
+
+    /// For a write to the default branch moving exclusive paths, as `(replaced, arriving)`: content not edited from the
+    /// file it replaces may have been written without a lock, so it replaces it only under the writer's (pyn#2189).
+    pub(super) async fn require_replacement_locks(
+        &self,
+        who: &Principal,
+        moves: &[(Option<Revision>, Option<Revision>)],
+    ) -> Result<()> {
+        fn live(r: &Option<Revision>) -> Option<&Revision> {
+            r.as_ref().filter(|r| !r.deleted)
+        }
+        // The files the write removes, which one arriving under another spelling replaces.
+        let mut removed: HashMap<String, Vec<&Revision>> = HashMap::new();
+        for (replaced, arriving) in moves {
+            if let (Some(old), None) = (live(replaced), live(arriving)) {
+                removed
+                    .entry(fold_key(old.path.as_str()))
+                    .or_default()
+                    .push(old);
+            }
+        }
+        for (replaced, arriving) in moves {
+            let Some(new) = live(arriving) else {
+                continue;
+            };
+            if let Some(old) = live(replaced) {
+                if old.content != new.content && !self.edited_from(new, old).await? {
+                    self.require_own_lock(who, &new.path, &new.path).await?;
+                }
+            } else if !removed.is_empty() {
+                for old in removed
+                    .get(&fold_key(new.path.as_str()))
+                    .into_iter()
+                    .flatten()
+                {
+                    if old.content != new.content {
+                        self.require_own_lock(who, &new.path, &old.path).await?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `new` reaches `old` through its bases with no deletion on the way; ids fall along the chain.
+    async fn edited_from(&self, new: &Revision, old: &Revision) -> Result<bool> {
+        let mut at = new.clone();
+        while at.id > old.id && !at.deleted {
+            let Some(base) = at.base else { break };
+            match self.meta.get_revision(&self.repo, &at.path, base).await? {
+                Some(next) => at = next,
+                None => break,
+            }
+        }
+        Ok(at.id == old.id)
+    }
+
+    /// The writer's live lock on `path` or on `other`, another spelling of it.
+    async fn require_own_lock(
+        &self,
+        who: &Principal,
+        path: &RepoPath,
+        other: &RepoPath,
+    ) -> Result<()> {
+        let now = self.clock.now();
+        for at in [path, other] {
+            if let Some(lock) = self.meta.get_lock(&self.repo, at, now).await? {
+                if lock.owner == who.user {
+                    return Ok(());
+                }
+                return Err(PynError::LockHeld {
+                    path: lock.path,
+                    owner: lock.owner,
+                    expires_at: lock.expires_at,
+                });
+            }
+        }
+        Err(PynError::LockRequired(path.clone()))
     }
 
     /// The policies under which a lock is enforced on a write to `branch`: the default branch's and the branch's own.

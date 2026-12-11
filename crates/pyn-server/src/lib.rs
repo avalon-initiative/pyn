@@ -1337,6 +1337,7 @@ async fn capabilities(State(s): State<AppState>) -> Json<api::ServerCapabilities
             .filter(|r| !r.is_empty())
             .map(str::to_string),
         packed_transfer: true,
+        push_restores: true,
     })
 }
 

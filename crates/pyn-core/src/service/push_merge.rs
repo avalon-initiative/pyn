@@ -116,7 +116,11 @@ impl RepoService {
     }
 
     /// A commit's snapshot, loaded once per push.
-    async fn snapshot_of(&self, chain: &mut Chain, commit: &ObjectId) -> Result<Arc<Snapshot>> {
+    pub(super) async fn snapshot_of(
+        &self,
+        chain: &mut Chain,
+        commit: &ObjectId,
+    ) -> Result<Arc<Snapshot>> {
         if let Some(s) = chain.snapshots.get(commit) {
             return Ok(Arc::clone(s));
         }

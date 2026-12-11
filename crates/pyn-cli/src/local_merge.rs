@@ -21,6 +21,7 @@ use crate::local_sync::{
     Conflict, Joined, Judge, Rejected, Step, api_mode, dirty_paths, local_ref, my_locks,
 };
 use crate::merging::{self, MergeState, STATE_VERSION, Touched};
+use crate::restore_notes;
 use crate::snapshot::short;
 use crate::staging::{self, Index};
 use crate::workspace::{FileState, Workspace, hash_of, set_read_only};
@@ -766,12 +767,25 @@ fn replay(
             if conflicts.is_empty() {
                 let tree = write_trees(store, &files)?;
                 let message = melded_message(ws, more_melds(&run), &text)?;
+                let before = store.tree_of(head.parents.first().copied())?;
+                let mut restores = restore_notes::carried(
+                    store,
+                    &head.extra_headers,
+                    (tree, before),
+                    Some(head.tree),
+                )?;
+                restores.extend(restore_notes::carried(
+                    store,
+                    &commit.extra_headers,
+                    (tree, before),
+                    Some(commit.tree),
+                )?);
                 let record = Commit {
                     tree,
                     parents: head.parents,
                     author: head.author,
                     committer: who.clone(),
-                    extra_headers: Vec::new(),
+                    extra_headers: restores,
                     message,
                 };
                 run.tip = repo
@@ -812,12 +826,21 @@ fn replay(
         } else {
             replayed_message(run.op, run.origin, &id, commit.message)
         };
+        let restores = match run.op {
+            Op::Revert => Vec::new(),
+            _ => restore_notes::carried(
+                store,
+                &commit.extra_headers,
+                (tree, Some(parent_tree)),
+                Some(commit.tree),
+            )?,
+        };
         let record = Commit {
             tree,
             parents: vec![run.tip],
             author: replayed_author(run.op, who, commit.author),
             committer: who.clone(),
-            extra_headers: Vec::new(),
+            extra_headers: restores,
             message,
         };
         run.tip = repo
@@ -1342,12 +1365,25 @@ pub fn finish(backend: &dyn Backend, ws: &Workspace, message: Option<String>) ->
                         melded_message(ws, more_melds(&run), &text)?
                     }
                 };
+                let parent = store.tree_of(head.parents.first().copied())?;
+                let mut restores = restore_notes::carried(
+                    &store,
+                    &head.extra_headers,
+                    (tree, parent),
+                    Some(head.tree),
+                )?;
+                restores.extend(restore_notes::carried(
+                    &store,
+                    &picked.extra_headers,
+                    (tree, parent),
+                    Some(picked.tree),
+                )?);
                 let record = Commit {
                     tree,
                     parents: head.parents,
                     author: head.author,
                     committer: who.clone(),
-                    extra_headers: Vec::new(),
+                    extra_headers: restores,
                     message,
                 };
                 run.tip = repo
@@ -1366,12 +1402,21 @@ pub fn finish(backend: &dyn Backend, ws: &Workspace, message: Option<String>) ->
                     }
                     None => replayed_message(op.op, op.origin, &current, picked.message),
                 };
+                // A revert undoes the restore, so it carries nothing of it.
+                let was = (op.op != Op::Revert).then_some(picked.tree);
+                let parent = Some(repo.commit(&tip)?.tree);
+                let restores = match was {
+                    Some(_) => {
+                        restore_notes::carried(&store, &picked.extra_headers, (tree, parent), was)?
+                    }
+                    None => Vec::new(),
+                };
                 let record = Commit {
                     tree,
                     parents: vec![tip],
                     author: replayed_author(op.op, &who, picked.author),
                     committer: who.clone(),
-                    extra_headers: Vec::new(),
+                    extra_headers: restores,
                     message,
                 };
                 run.tip = repo
