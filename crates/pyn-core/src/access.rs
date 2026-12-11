@@ -1797,6 +1797,8 @@ pub mod ssh {
     use super::*;
 
     pub(crate) const MIN_RSA_BITS: u32 = 2048;
+    /// Signature verification takes no larger modulus.
+    const MAX_RSA_BITS: u32 = 8192;
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct ParsedKey {
@@ -1807,7 +1809,7 @@ pub mod ssh {
         pub comment: String,
     }
 
-    /// Accepts Ed25519, ECDSA, security keys, and RSA of at least 2048 bits; refuses everything else.
+    /// Accepts Ed25519, ECDSA, security keys, and RSA of 2048 to 8192 bits; refuses everything else.
     pub fn parse(text: &str) -> Result<ParsedKey> {
         let bad = |why: String| PynError::InvalidRequest(why);
         let mut key = PublicKey::from_openssh(text.trim())
@@ -1822,6 +1824,11 @@ pub mod ssh {
                 if bits < MIN_RSA_BITS {
                     return Err(bad(format!(
                         "RSA keys must be at least {MIN_RSA_BITS} bits; this one is {bits}"
+                    )));
+                }
+                if bits > MAX_RSA_BITS {
+                    return Err(bad(format!(
+                        "RSA keys must be at most {MAX_RSA_BITS} bits; this one is larger"
                     )));
                 }
             }
