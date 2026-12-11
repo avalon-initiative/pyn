@@ -140,7 +140,7 @@ classical. For PostgreSQL the version is checked when the server starts, not on 
 
 | Connection | Without TLS |
 | --- | --- |
-| `pyn` to the server, including `pyn agent` and the check of what kind of server a clone address names | `http://` to this machine; another machine only with `PYN_ALLOW_PLAINTEXT` or the `allow_plaintext` setting. The clone check asks for the server's public API document without credentials, opt-out or not |
+| `pyn` to the server, including the check of what kind of server a clone address names | `http://` to this machine; another machine only with `PYN_ALLOW_PLAINTEXT` or the `allow_plaintext` setting. The clone check asks for the server's public API document without credentials, opt-out or not |
 | `pyn` to a git or Git LFS remote over HTTPS | `http://` to this machine; another machine only with `PYN_ALLOW_PLAINTEXT` or `http.<url>.pynAllowPlaintext` |
 | Server to S3-compatible storage | `http://` to this machine; another machine only with `PYN_S3_ALLOW_PLAINTEXT` (`PYN_BACKUP_S3_ALLOW_PLAINTEXT` for a backup copy) |
 | Server to the OpenID Connect provider | `http://` to this machine only |
