@@ -3,6 +3,7 @@
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
+use crate::logs;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -63,7 +64,7 @@ fn capture(format: LogFormat) -> (Capture, tracing::subscriber::DefaultGuard) {
         tracing_subscriber::EnvFilter::new("info"),
         cap.clone(),
     );
-    (cap, tracing::subscriber::set_default(sub))
+    (cap, logs::set_default(sub))
 }
 
 fn app(log: LogConfig) -> Router {

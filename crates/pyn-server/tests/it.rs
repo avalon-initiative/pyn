@@ -16,6 +16,8 @@
 mod cred;
 #[path = "common/failing_webhooks.rs"]
 mod failing_webhooks;
+#[path = "common/logs.rs"]
+mod logs;
 #[path = "common/stock_git.rs"]
 mod stock_git;
 

@@ -1,6 +1,6 @@
 //! The access mode change is written to the server log.
 
-use crate::cred;
+use crate::{cred, logs};
 use cred::{Cred, WithCred};
 use std::sync::{Arc, Mutex};
 
@@ -42,7 +42,7 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
 #[tokio::test(flavor = "current_thread")]
 async fn a_change_of_mode_is_logged() {
     let cap = Capture::default();
-    let _guard = tracing::subscriber::set_default(subscriber(
+    let _guard = logs::set_default(subscriber(
         LogFormat::Json,
         tracing_subscriber::EnvFilter::new("info"),
         cap.clone(),
