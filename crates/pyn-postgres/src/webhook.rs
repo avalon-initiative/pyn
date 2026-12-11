@@ -4,10 +4,10 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use pyn_core::audit::brief;
 use pyn_core::{
-    AccountId, Delivery, DeliveryQuery, DeliveryStatus, DueDelivery, EventDraft, Jitter,
+    AccountId, Counted, Delivery, DeliveryQuery, DeliveryStatus, DueDelivery, EventDraft, Jitter,
     MAX_ACTIVE_SECRETS, NewSecret, NewSubscription, OutboxEvent, PynError, RepoId, Result,
-    SealScheme, Subscription, SubscriptionUpdate, UserId, WebhookScope, WebhookSecret,
-    WebhookStore, is_repository_event, retry_delay,
+    SealScheme, Subscription, SubscriptionCap, SubscriptionUpdate, UserId, WebhookScope,
+    WebhookSecret, WebhookStore, is_repository_event, retry_delay,
 };
 use sqlx::Row;
 use sqlx::postgres::PgRow;
@@ -154,6 +154,9 @@ fn is_uuid(s: &str) -> bool {
 /// Serializes lock events from the id they draw to commit, so they become visible in id order and a stream cursor skips none.
 const LOCK_EVENT_ORDER: i64 = 0x7079_6e5f_6c6b_6576;
 
+/// Serializes capped subscription creates, so each counts the ones before it.
+const WEBHOOK_CAPS: i64 = 0x7079_6e5f_6863_6170;
+
 /// Serializes the queueing of watchers' notifications until commit, so their ids become visible in order.
 const WATCH_ORDER: i64 = 0x7079_6e5f_7761_7463;
 
@@ -280,6 +283,50 @@ impl WebhookStore for PgMetadataStore {
         new: NewSubscription,
         now: DateTime<Utc>,
     ) -> Result<Subscription> {
+        self.create_capped_subscription(new, &[], now).await
+    }
+
+    async fn create_capped_subscription(
+        &self,
+        new: NewSubscription,
+        caps: &[SubscriptionCap],
+        now: DateTime<Utc>,
+    ) -> Result<Subscription> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        if !caps.is_empty() {
+            sqlx::query("SELECT pg_advisory_xact_lock($1)")
+                .bind(WEBHOOK_CAPS)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+        }
+        for cap in caps {
+            let held: i64 = match &cap.counted {
+                Counted::Scope => sqlx::query_scalar(
+                    "SELECT count(*) FROM webhook_subscriptions
+                     WHERE repo_id IS NOT DISTINCT FROM $1 AND org_id IS NOT DISTINCT FROM $2",
+                )
+                .bind(new.scope.repo_id().map(RepoId::as_str))
+                .bind(new.scope.org_id().map(AccountId::as_str))
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db)?,
+                Counted::Repositories(repos) => sqlx::query_scalar(
+                    "SELECT count(*) FROM webhook_subscriptions WHERE repo_id = ANY($1)",
+                )
+                .bind(repos.iter().map(RepoId::as_str).collect::<Vec<_>>())
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db)?,
+            };
+            let held: u64 = stored(held, "subscription count")?;
+            if held >= cap.limit {
+                return Err(PynError::WebhookLimitReached {
+                    what: cap.what.clone(),
+                    limit: cap.limit,
+                });
+            }
+        }
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO webhook_subscriptions (name, url, event_types, enabled, created_at, updated_at, created_by, repo_id, org_id)
              VALUES ($1, $2, $3, $4, COALESCE($5::timestamptz, now()), COALESCE($5::timestamptz, now()), $6, $7, $8)
@@ -293,9 +340,10 @@ impl WebhookStore for PgMetadataStore {
         .bind(new.created_by.as_str())
         .bind(new.scope.repo_id().map(RepoId::as_str))
         .bind(new.scope.org_id().map(AccountId::as_str))
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(db)?;
+        tx.commit().await.map_err(db)?;
         Ok(subscription_from(&row))
     }
 

@@ -274,6 +274,7 @@ pub mod canned {
             user: None,
             repo: Some("o/r".into()),
             branch: None,
+            follows_upstream: false,
             on_git: false,
             part_size: crate::transfer::DEFAULT_PART_SIZE,
         };

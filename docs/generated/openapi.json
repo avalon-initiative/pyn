@@ -22529,7 +22529,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "A shared path's revision on the branch, or an exclusive path's newest revision on any branch.",
+            "description": "The path's revision on the branch the commit is made on, for a shared or an exclusive path.",
             "minimum": 0
           },
           "branch": {

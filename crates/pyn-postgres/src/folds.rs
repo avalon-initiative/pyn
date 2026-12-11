@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use chrono::{DateTime, Utc};
-use pyn_core::{ChangesetItem, ObjectId, PynError, RepoId, RepoPath, Result, collision};
+use pyn_core::{ChangesetItem, ObjectId, PynError, RepoId, RepoPath, Result, UserId, collision};
 use pyn_object::{fold_key, path_key};
 use sqlx::{PgPool, Postgres, Transaction};
 
@@ -166,17 +166,53 @@ pub(crate) async fn check_spellings(
     collision::check(&changes, &before, merged.as_ref())
 }
 
-/// The paths of `items` that need their writer's lock and may land without it: files none of `bases` has. Asked
-/// inside the write; a path left out is treated as a file the branch has.
-pub(crate) async fn new_without_lock(
+/// The fold keys of those of `paths` that `writer` holds a live lock on under any spelling; locks those rows.
+pub(crate) async fn spellings_locked(
+    tx: &mut Transaction<'_, Postgres>,
+    repo: &RepoId,
+    writer: &UserId,
+    paths: impl IntoIterator<Item = &RepoPath>,
+    now: Option<DateTime<Utc>>,
+) -> Result<HashSet<String>> {
+    let wanted: Vec<String> = paths.into_iter().map(|p| fold_key(p.as_str())).collect();
+    if wanted.is_empty() {
+        return Ok(HashSet::new());
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT fold_key FROM locks
+         WHERE repo = $1 AND fold_key = ANY($2) AND owner = $3 AND expires_at > COALESCE($4, clock_timestamp())
+         FOR UPDATE",
+    )
+    .bind(repo.as_str())
+    .bind(wanted)
+    .bind(writer.as_str())
+    .bind(now)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?
+    .into_iter()
+    .collect())
+}
+
+/// What may land without a lock on its own spelling.
+#[derive(Default)]
+pub(crate) struct Unlocked {
+    /// New files, and files `covered` by the writer's lock on another spelling.
+    pub paths: HashSet<String>,
+    pub covered: HashSet<String>,
+}
+
+/// The paths of `items` that need their writer's lock and may land without it; a file none of `bases` has is new.
+/// Asked inside the write; a path left out needs its lock.
+pub(crate) async fn may_land_unlocked(
     tx: &mut Transaction<'_, Postgres>,
     repo: &RepoId,
     items: &[ChangesetItem],
     now: Option<DateTime<Utc>>,
     bases: &[Option<&ObjectId>],
-) -> Result<HashSet<String>> {
+) -> Result<Unlocked> {
     let Some(writer) = items.iter().find_map(|i| i.lock_holder.as_ref()) else {
-        return Ok(HashSet::new());
+        return Ok(Unlocked::default());
     };
     let locked: Vec<&RepoPath> = items
         .iter()
@@ -201,15 +237,20 @@ pub(crate) async fn new_without_lock(
         .into_iter()
         .filter(|p| !held.contains(p.as_str()))
         .collect();
+    let covered = spellings_locked(tx, repo, writer, unlocked.iter().copied(), now).await?;
     let mut taken = HashSet::new();
     for base in bases {
         taken.extend(taken_keys(tx, repo, *base, unlocked.iter().copied()).await?);
     }
-    Ok(unlocked
+    let paths = unlocked
         .into_iter()
-        .filter(|p| !taken.contains(&fold_key(p.as_str())))
+        .filter(|p| {
+            let key = fold_key(p.as_str());
+            covered.contains(&key) || !taken.contains(&key)
+        })
         .map(ToString::to_string)
-        .collect())
+        .collect();
+    Ok(Unlocked { paths, covered })
 }
 
 /// The fold keys of those of `paths` that `commit` has a live file at, in any spelling.

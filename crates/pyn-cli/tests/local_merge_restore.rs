@@ -522,6 +522,28 @@ fn restore_staged_with_a_revision_names_the_source_form() {
 }
 
 #[test]
+fn keeping_a_file_the_server_deleted_is_refused_for_the_lock_before_sending() {
+    let (env, ws, direct) = seeded();
+    commit(&env, &ws, "Content/m.umap", "map mine");
+    env.ok(&direct, "alice", &["lock", "Content/m.umap"]);
+    env.ok(&direct, "alice", &["rm", "Content/m.umap"]);
+    env.ok(&direct, "alice", &["commit", "-m", "drop the map"]);
+    env.fails(&ws, "alice", &["pull"]);
+    write(&ws, "Content/m.umap", "map mine");
+    env.ok(&ws, "alice", &["add", "Content/m.umap"]);
+    env.ok(&ws, "alice", &["commit", "-m", "keep the map"]);
+    let before = head(&env, &direct);
+
+    let refused = env.fails(&ws, "alice", &["push"]);
+    assert!(refused.contains("hold no live lock"), "{refused}");
+    assert_eq!(head(&env, &direct), before);
+
+    env.ok(&ws, "alice", &["lock", "Content/m.umap"]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(published(&env, &direct, "Content/m.umap"), "map mine");
+}
+
+#[test]
 fn a_pushed_restore_is_recorded_as_a_restore() {
     let (env, ws, direct) = seeded();
     env.ok(&direct, "alice", &["lock", "Content/m.umap"]);
@@ -588,4 +610,35 @@ fn status_reports_the_local_state_when_the_upstream_branch_is_gone() {
     assert!(long.contains("upstream is gone"), "{long}");
     // The commit that was only on the deleted branch is now unpublished too.
     assert!(long.contains("2 local commit"), "{long}");
+}
+
+#[test]
+fn commands_keep_working_when_the_upstream_branch_is_gone() {
+    let (env, ws, direct) = seeded();
+    server_branch(
+        &env,
+        &direct,
+        "feature",
+        &[("Source/b.cpp", "feature bee\n")],
+    );
+    env.ok(&ws, "alice", &["fetch"]);
+    env.ok(&ws, "alice", &["switch", "feature"]);
+    commit(&env, &ws, "Source/a.cpp", "mine\n");
+    env.ok(&direct, "alice", &["push", "origin", "--delete", "feature"]);
+
+    for args in [
+        &["log"][..],
+        &["files"],
+        &["ls"],
+        &["history", "Source/b.cpp"],
+        &["get", "Source/b.cpp"],
+        &["lock", "Content/m.umap"],
+        &["unlock", "Content/m.umap"],
+    ] {
+        env.ok(&ws, "alice", args);
+    }
+    // `update` would put another branch's files here.
+    let refused = env.fails(&ws, "alice", &["update"]);
+    assert!(refused.contains("branch_not_found"), "{refused}");
+    assert_eq!(read(&ws, "Source/b.cpp"), "feature bee\n");
 }
