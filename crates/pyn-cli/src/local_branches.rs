@@ -150,6 +150,11 @@ impl LocalStore {
         if let Some(up) = self.upstream(branch)? {
             return Ok(self.repo().refs().resolve(&format!("{REMOTES}{up}"))?);
         }
+        self.newest_on_server(branch)
+    }
+
+    /// The newest commit of the branch's first-parent line that a remote-tracking branch holds.
+    pub(crate) fn newest_on_server(&self, branch: &str) -> Result<Option<ObjectId>> {
         let remotes = self.remote_heads()?.into_iter().map(|(_, id)| id).collect();
         let known = self.reach(remotes)?;
         let mut at = self.tip(branch)?;

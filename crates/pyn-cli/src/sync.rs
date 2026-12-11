@@ -11,7 +11,7 @@ use crate::client::Api;
 use crate::local_commit::{Change, Unpublished};
 use crate::local_store::LocalStore;
 use crate::local_store::parse_id;
-use crate::local_sync::Pinned;
+use crate::local_sync::{Pinned, is_code};
 use crate::localfile;
 use crate::lock_view::LockView;
 use crate::short_status::{self, Format, Row};
@@ -93,7 +93,15 @@ fn placed(
 /// The server's files with the revision each had as of `commit` (the head if `None`); a path the commit does not
 /// have, such as one created later, has no revision.
 pub fn entries_at(backend: &dyn Backend, commit: Option<&str>) -> Result<Vec<api::FileEntry>> {
-    let mut entries = backend.list_files()?;
+    overlay(backend, backend.list_files()?, commit)
+}
+
+/// `entries` as they are at `commit`.
+fn overlay(
+    backend: &dyn Backend,
+    mut entries: Vec<api::FileEntry>,
+    commit: Option<&str>,
+) -> Result<Vec<api::FileEntry>> {
     let Some(commit) = commit else {
         return Ok(entries);
     };
@@ -376,11 +384,24 @@ pub fn status(
     commit: Option<&str>,
     view: StatusView<'_>,
 ) -> Result<()> {
-    refresh_read_only(backend, ws)?;
-    let entries: BTreeMap<String, api::FileEntry> = entries_at(backend, commit)?
-        .into_iter()
-        .map(|e| (e.path.clone(), e))
-        .collect();
+    let (listed, gone) = match entries_at(backend, commit) {
+        Ok(listed) => (listed, None),
+        Err(e) => {
+            let name = crate::branch::name(Some(ws));
+            let upstream = LocalStore::open(ws).and_then(|s| s.upstream(&name).ok().flatten());
+            let Some(upstream) = upstream.filter(|_| is_code(&e, "branch_not_found")) else {
+                return Err(e);
+            };
+            // The default branch's modes and locks, as for a branch the server does not have.
+            let files = backend.pyn_server("status")?.files_on(None)?;
+            (overlay(backend, files, commit)?, Some(upstream))
+        }
+    };
+    if gone.is_none() {
+        refresh_read_only(backend, ws)?;
+    }
+    let mut entries: BTreeMap<String, api::FileEntry> =
+        listed.into_iter().map(|e| (e.path.clone(), e)).collect();
     let live = entries.values().filter(|e| e.revision.is_some());
     let on_branch = crate::lockcheck::fold_keys(live.clone().map(|e| e.path.as_str()));
     let mut colliding = pyn_object::fold_groups(live.map(|e| e.path.as_str()));
@@ -420,6 +441,19 @@ pub fn status(
         .entries
         .iter()
         .any(|(p, s)| !s.deleted && !state.contains_key(p));
+    // Another branch's files say nothing about this one's revisions.
+    if gone.is_some() {
+        entries.retain(|p, e| {
+            e.revision.is_none()
+                || state.contains_key(p)
+                || local.contains(p)
+                || index.entries.contains_key(p)
+                || unpublished.paths.contains_key(p)
+        });
+        if commit.is_none() {
+            entries.values_mut().for_each(|e| e.revision = None);
+        }
+    }
     let policy = match LocalStore::open(ws) {
         Some(store) if adds || !unpublished.paths.is_empty() => {
             store.policy_at_tip(&crate::branch::name(Some(ws)))?
@@ -670,6 +704,9 @@ pub fn status(
         let line = view.branch.then(|| {
             let name = crate::branch::name(Some(ws));
             let up = LocalStore::open(ws).map(|s| s.upstream(&name).ok().flatten());
+            if let Some(up) = &gone {
+                return format!("{name}...origin/{up} [gone]");
+            }
             match (up, unpublished.ahead) {
                 (None, _) | (Some(None), _) => name,
                 (Some(Some(up)), 0) => format!("{name}...origin/{up}"),
@@ -701,9 +738,15 @@ pub fn status(
                 "needs_lock": needs_lock, "blocked_by_lock": blocked,
                 "needs_resolve": needs_resolve,
             },
+            "upstream_gone": gone.is_some(),
             "unpublished_commits": unpublished.ahead,
         }));
         return Ok(());
+    }
+    if let Some(up) = &gone {
+        println!(
+            "Your branch is based on 'origin/{up}', but the upstream is gone.\n  (use \"pyn branch --unset-upstream\" to fix this up)"
+        );
     }
     if rows.is_empty() {
         println!("everything is up to date");
