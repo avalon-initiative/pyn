@@ -287,6 +287,7 @@ fn move_to(
     pyn_gitwork::check_paths(incoming.keys().map(Vec::as_slice))?;
     ws.check_collisions(incoming.keys())?;
     local_switch::bring_to(backend, ws, store, &base)?;
+    let earlier = forwarded::standing(store, branch);
     store
         .repo()
         .refs()
@@ -295,7 +296,7 @@ fn move_to(
     if let Some(source) = source
         && ancestors(store.repo(), &base)?.contains(&tip)
     {
-        forwarded::note(store, branch, (&tip, &base), source)?;
+        forwarded::note(store, branch, (&tip, &base), source, earlier)?;
     }
     println!("Successfully rebased and updated refs/heads/{branch}.");
     Ok(())
