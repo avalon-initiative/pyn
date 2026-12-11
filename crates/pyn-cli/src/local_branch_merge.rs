@@ -332,13 +332,14 @@ pub fn run(backend: &dyn Backend, api: &Api, ws: &Workspace, args: &MergeArgs) -
             return Ok(());
         }
         local_switch::bring_to(backend, ws, &store, &theirs)?;
+        let earlier = forwarded::standing(&store, &here);
         store
             .repo()
             .refs()
             .update_checked(&local, was, &theirs)
             .context(moved)?;
         if let Some(ours) = ours {
-            forwarded::note(&store, &here, (&ours, &theirs), &source.label())?;
+            forwarded::note(&store, &here, (&ours, &theirs), &source.label(), earlier)?;
         }
         let from = ours.map_or_else(String::new, |o| short(&o.to_hex()).to_string());
         println!("Updating {from}..{}\nFast-forward", short(&theirs.to_hex()));

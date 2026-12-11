@@ -500,7 +500,8 @@ fn restore_asks_before_overwriting_an_untracked_file() {
     env.ok(&direct, "alice", &["commit", "-m", "n"]);
     write(&ws, "Content/n.umap", "my own work");
 
-    env.fails(&ws, "alice", &["restore", "Content/n.umap", "1"]);
+    let refused = env.fails(&ws, "alice", &["restore", "Content/n.umap", "1"]);
+    assert!(!refused.contains("exclusive"), "{refused}");
     assert_eq!(read(&ws, "Content/n.umap"), "my own work");
     env.ok(&ws, "alice", &["restore", "Content/n.umap", "1", "--yes"]);
     assert_eq!(read(&ws, "Content/n.umap"), "new map");
@@ -641,4 +642,122 @@ fn commands_keep_working_when_the_upstream_branch_is_gone() {
     let refused = env.fails(&ws, "alice", &["update"]);
     assert!(refused.contains("branch_not_found"), "{refused}");
     assert_eq!(read(&ws, "Source/b.cpp"), "feature bee\n");
+}
+
+#[test]
+fn two_fast_forwards_publish_in_one_push() {
+    let (env, ws, direct) = forwarded();
+    env.ok(&direct, "alice", &["switch", "feature"]);
+    server_branch(&env, &direct, "next", &[("Source/b.cpp", "next\n")]);
+    env.ok(&ws, "alice", &["fetch"]);
+    env.ok(&ws, "alice", &["merge", "next"]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(published(&env, &direct, "Content/m.umap"), "map two");
+    assert_eq!(published(&env, &direct, "Source/b.cpp"), "next\n");
+}
+
+#[test]
+fn a_fast_forward_made_behind_the_server_is_published() {
+    let (env, ws, direct) = seeded();
+    write(&direct, "Source/a.cpp", "moved\n");
+    env.ok(
+        &direct,
+        "alice",
+        &["commit", "Source/a.cpp", "-m", "main moves"],
+    );
+    server_branch(&env, &direct, "feature", &[("Content/m.umap", "map two")]);
+    env.ok(&ws, "alice", &["fetch"]);
+    env.ok(&ws, "alice", &["merge", "feature"]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(published(&env, &direct, "Content/m.umap"), "map two");
+}
+
+#[test]
+fn a_reset_to_the_current_commit_keeps_the_fast_forward() {
+    let (env, ws, direct) = forwarded();
+    env.ok(&ws, "alice", &["reset"]);
+    env.ok(&ws, "alice", &["reset", "--hard", "--yes", "HEAD"]);
+    env.ok(&ws, "alice", &["push"]);
+    assert_eq!(published(&env, &direct, "Content/m.umap"), "map two");
+}
+
+/// `forwarded`, on a `main` that follows no server branch.
+fn forwarded_without_upstream() -> (Env, PathBuf, PathBuf) {
+    let (env, ws, direct) = seeded();
+    env.ok(&direct, "alice", &["branch", "release"]);
+    server_branch(&env, &direct, "feature", &[("Content/m.umap", "map two")]);
+    env.ok(&ws, "alice", &["fetch"]);
+    env.ok(&ws, "alice", &["branch", "--unset-upstream"]);
+    env.ok(&ws, "alice", &["merge", "feature"]);
+    (env, ws, direct)
+}
+
+#[test]
+fn a_fast_forward_of_a_branch_without_an_upstream_is_published_to_its_name() {
+    let (env, ws, direct) = forwarded_without_upstream();
+    push_needs_the_lock(&env, &ws, &direct, &["push", "origin", "main:release"]);
+    env.ok(&ws, "alice", &["push", "origin", "main"]);
+    assert_eq!(published(&env, &direct, "Content/m.umap"), "map two");
+}
+
+/// The commands a refusal names to recover without a lock, in order.
+fn recovery(refused: &str) -> Vec<Vec<&str>> {
+    refused
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .filter_map(|c| c.strip_prefix("pyn "))
+        .map(|c| c.split_whitespace().collect::<Vec<_>>())
+        .filter(|c| matches!(c.first(), Some(&("switch" | "branch" | "reset" | "merge"))))
+        .collect()
+}
+
+fn recover(env: &Env, ws: &Path, refused: &str) {
+    let commands = recovery(refused);
+    assert!(!commands.is_empty(), "{refused}");
+    for mut args in commands {
+        if args.first() == Some(&"reset") {
+            args.push("--yes");
+        }
+        env.ok(ws, "alice", &args);
+    }
+}
+
+#[test]
+fn the_commands_a_lock_refusal_names_publish_without_the_lock() {
+    for (env, ws, direct) in [forwarded(), forwarded_without_upstream()] {
+        commit(&env, &ws, "Source/a.cpp", "mine\n");
+        env.ok(&ws, "alice", &["reset", "--hard", "--yes", "HEAD~1"]);
+        let refused = env.fails(&ws, "alice", &["push", "origin", "main"]);
+        recover(&env, &ws, &refused);
+        env.ok(&ws, "alice", &["push", "origin", "main"]);
+        assert_eq!(published(&env, &direct, "Content/m.umap"), "map two");
+    }
+}
+
+#[test]
+fn a_lock_refusal_of_new_commits_names_no_way_around_the_lock() {
+    let (env, ws, direct) = forwarded();
+    commit(&env, &ws, "Source/a.cpp", "mine\n");
+    let before = head(&env, &direct);
+    let refused = env.fails(&ws, "alice", &["push"]);
+    assert!(recovery(&refused).is_empty(), "{refused}");
+    assert_eq!(head(&env, &direct), before);
+}
+
+#[test]
+fn a_moved_server_branch_can_be_merged_again_without_an_upstream() {
+    let (env, ws, direct) = forwarded_without_upstream();
+    write(&direct, "Source/a.cpp", "theirs\n");
+    env.ok(
+        &direct,
+        "alice",
+        &["commit", "Source/a.cpp", "-m", "main moves"],
+    );
+    env.ok(&ws, "alice", &["fetch"]);
+    let refused = env.fails(&ws, "alice", &["push", "origin", "main"]);
+    recover(&env, &ws, &refused);
+    env.ok(&ws, "alice", &["push", "origin", "main"]);
+    assert_eq!(published(&env, &direct, "Content/m.umap"), "map two");
+    assert_eq!(published(&env, &direct, "Source/a.cpp"), "theirs\n");
 }
