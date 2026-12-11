@@ -9,6 +9,10 @@ Version control that merges what can be merged and locks what shouldn't be.
 
 **Documentation: [docs.pynlab.cloud](https://docs.pynlab.cloud)**, the pages in [`docs/`](https://docs.pynlab.cloud/server/latest/) with search and a version per release.
 
+![Two terminals side by side. Avery locks a sprite. Blake is refused the lock, forces the file writable, overwrites it and commits, and the server rejects Blake's push.](.github/assets/lock-demo.gif)
+
+*A lock is enforced by the server: making the file writable on your own machine does not get a change past it.*
+
 Git is great for text. It fails on files that cannot be merged: a `.uasset`, a `.glb`, a scene, a texture, a binary
 blob. Two people edit the same one, and the second has to throw their work away. Teams that hit this bolt on Git LFS
 locking or move to Perforce, and then live in two tools.
