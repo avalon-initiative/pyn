@@ -403,7 +403,7 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
 - `pyn add` stages as before; an exclusive path needs no lock to be staged, and `add` says the lock is needed to publish.
 - `pyn commit` records one commit on the local branch in `store/` and publishes nothing: the commit is git-encoded with
   SHA-256 ids, so the id is the one the server will accept on push, and the blobs of the staged files go into the store.
-  The output says the commit is local and not yet published. The author and committer are your account name with the
+  The author and committer are your account name with the
   `email` setting (the workspace's, else your user file's: `pyn config set email you@example.org`, `--global` for every
   workspace), else the [commit email](access/accounts.md#your-commit-email) the server reports in `GET /v1/me` (your private commit
   address unless you chose a verified one), else `<name>@pyn.invalid` (a server too old to report one). `--author` still

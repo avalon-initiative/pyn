@@ -50,8 +50,7 @@ fn forget_setting(ws: &Path) {
 fn a_path_commit_is_local_and_the_next_push_is_accepted() {
     let (env, ws) = seeded();
     std::fs::write(ws.join("Source/a.cpp"), "two").unwrap();
-    let out = env.ok(&ws, "alice", &["commit", "Source/a.cpp", "-m", "second"]);
-    assert!(out.contains("not yet published"), "{out}");
+    env.ok(&ws, "alice", &["commit", "Source/a.cpp", "-m", "second"]);
     assert_eq!(published(&env, &ws, "Source/a.cpp"), "one");
 
     std::fs::write(ws.join("Source/new.cpp"), "new").unwrap();
@@ -169,8 +168,7 @@ fn a_workspace_without_the_setting_keeps_local_commits() {
     let (env, ws) = seeded();
     forget_setting(&ws);
     std::fs::write(ws.join("Source/a.cpp"), "two").unwrap();
-    let out = env.ok(&ws, "alice", &["commit", "Source/a.cpp", "-m", "x"]);
-    assert!(out.contains("not yet published"), "{out}");
+    env.ok(&ws, "alice", &["commit", "Source/a.cpp", "-m", "x"]);
     assert_eq!(published(&env, &ws, "Source/a.cpp"), "one");
     assert!(
         std::fs::read_to_string(config(&ws))
@@ -233,8 +231,7 @@ fn an_initialised_folder_does_not_publish_on_commit() {
     );
     std::fs::write(ws.join("a.txt"), "one").unwrap();
     env.ok(&ws, "alice", &["add", "."]);
-    let out = env.ok(&ws, "alice", &["commit", "-m", "first"]);
-    assert!(out.contains("not yet published"), "{out}");
+    env.ok(&ws, "alice", &["commit", "-m", "first"]);
     env.fails(&ws, "alice", &["get", "a.txt", "--rev", "1"]);
     env.ok(&ws, "alice", &["push"]);
     assert_eq!(env.ok(&ws, "alice", &["get", "a.txt", "--rev", "1"]), "one");
