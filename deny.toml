@@ -5,9 +5,6 @@ all-features = true
 unmaintained = "workspace"
 yanked = "deny"
 ignore = [
-    { id = "RUSTSEC-2023-0071", reason = "rsa Marvin timing attack: only verifies SSH signatures via ssh-key, no private-key use; #1844, review by 2027-03-01" },
-    { id = "RUSTSEC-2026-0387", reason = "crypto-bigint timing: public-input signature verification through p256 and ssh-key; #1844, review by 2027-03-01" },
-    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512 bug: fixed only in 5.x, pulled by ed25519-dalek 2 and ssh-key; #1844, review by 2027-03-01" },
     { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no vulnerability; #1845, review by 2027-03-01" },
 ]
 

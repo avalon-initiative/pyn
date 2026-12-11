@@ -1,0 +1,16 @@
+{
+ "client_data_json": "{\"type\":\"webauthn.get\",\"challenge\":\"dmVjdG9yLWNoYWxsZW5nZQ\",\"origin\":\"https://pyn.example\",\"crossOrigin\":false}",
+ "authenticator_data": "H/hUTTsNLwxEWa19fKSdTkObSpOZxM2d4uL/4r032bkFAAAABw==",
+ "es256": {
+  "cose_key": "pQECAyYgASFYIF56KcZ3SN+n/3cCQODU3+SNjpxkKdYu+ypgeBSTecxlIlggGPMytWAhfBZZO9fHXeCh5BbF7MF5OH8G3sRYhdrml0Q=",
+  "signatures": {
+   "high_s": "MEUCIE6YxesLzDNPacv+qpM6L2JcNxK2nqXn3Dc9W1vcgDsyAiEA67DDaWm4LmITTi09h6t8+VQyKc5aI50osbrEH4cGTk8=",
+   "low_s": "MEQCIF+xpOaeXkSQQNozTwG6P/J25zFo2yDqoiDEwcy3pwDVAiAt2zhuziJBlZEH5qoLTqNBFsUwK3z0t0QVG2Se2sVJFA=="
+  }
+ },
+ "eddsa": {
+  "cose_key": "pAEBAycgBiFYIF7RFxGE+kAXmvCjZO9xqKV+9/IEgHwrneWuWaam4He4",
+  "signature": "DGM49Qa10T9MZyGV/26eETmiOjd0U2CrO01wzQZFWJE3WvyMN/fBHvlU4VCKt5cfnHtan7hTJvYcw9XGOsDaDw==",
+  "non_canonical_s": "DGM49Qa10T9MZyGV/26eETmiOjd0U2CrO01wzQZFWJEkLvLpUVrUds/x2PNosXY0nHtan7hTJvYcw9XGOsDaHw=="
+ }
+}

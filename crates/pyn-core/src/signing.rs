@@ -4,6 +4,7 @@
 use pyn_object::{Algorithm, signed_payload};
 use ssh_key::{HashAlg, PublicKey, SshSig};
 
+use crate::access::ssh;
 use crate::types::{Commit, UserId};
 
 /// The namespace git signs commits in.
@@ -69,6 +70,10 @@ pub fn check_signature(commit: &Commit) -> SignatureCheck {
     };
     let key = PublicKey::new(sig.public_key().clone(), "");
     let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
+    // ssh-key no longer enforces an RSA floor, and the rsa crate's own is 1024 bits.
+    if (key.key_data().rsa()).is_some_and(|r| r.key_size() < ssh::MIN_RSA_BITS) {
+        return failed(UnverifiedReason::BadSignature, Some(fingerprint));
+    }
     match key.verify(GIT_NAMESPACE, &payload, &sig) {
         Ok(()) => SignatureCheck::Good { fingerprint },
         Err(e) => failed(reason_for(&e), Some(fingerprint)),

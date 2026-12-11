@@ -62,7 +62,7 @@ tempfile = "3"
 zstd = "0.14.3"
 sha1 = "0.11.0"
 pyn-webauthn = { path = "../pyn-webauthn", features = ["software"] }
-ssh-key = { version = "0.6.7", features = ["ed25519"] }
+ssh-key = { version = "0.7.0", features = ["ed25519"] }
 
 [[test]]
 name = "it"

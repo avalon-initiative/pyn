@@ -50,6 +50,7 @@ mod server_invitations;
 mod service_credentials;
 mod sessions;
 mod setup;
+mod signature_vectors;
 mod signup;
 mod ssh_keys;
 mod starter_policy;
