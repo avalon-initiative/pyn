@@ -114,10 +114,18 @@ impl Api {
 
     /// Every file the server lists, following pages.
     pub fn list_files(&self) -> Result<Vec<api::FileEntry>> {
+        self.files_on(self.branch.as_deref())
+    }
+
+    /// The files of `branch`, or of the default branch.
+    pub fn files_on(&self, branch: Option<&str>) -> Result<Vec<api::FileEntry>> {
         let mut all = Vec::new();
         let mut pager = Pager::new("file");
         loop {
-            let mut req = self.on_branch(self.get(&self.repo_route("/files")?));
+            let mut req = self.get(&self.repo_route("/files")?);
+            if let Some(b) = branch {
+                req = req.query(&[("branch", b)]);
+            }
             if let Some(a) = pager.cursor() {
                 req = req.query(&[("after", a)]);
             }
