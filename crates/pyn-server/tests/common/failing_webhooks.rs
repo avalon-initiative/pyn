@@ -18,6 +18,15 @@ impl WebhookStore for FailingWebhooks {
         panic!("unexpected WebhookStore::create_subscription")
     }
 
+    async fn create_capped_subscription(
+        &self,
+        _new: NewSubscription,
+        _caps: &[SubscriptionCap],
+        _now: DateTime<Utc>,
+    ) -> Result<Subscription> {
+        panic!("unexpected WebhookStore::create_capped_subscription")
+    }
+
     async fn get_subscription(&self, _id: i64) -> Result<Option<Subscription>> {
         panic!("unexpected WebhookStore::get_subscription")
     }

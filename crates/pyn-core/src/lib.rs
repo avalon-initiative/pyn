@@ -247,10 +247,10 @@ pub use types::{
 };
 pub use watch::{Notification, WatchLevel, WatchState};
 pub use webhook::{
-    Delivery, DeliveryQuery, DeliveryStatus, DueDelivery, EventDraft, FixedJitter, Jitter,
+    Counted, Delivery, DeliveryQuery, DeliveryStatus, DueDelivery, EventDraft, FixedJitter, Jitter,
     MAX_ACTIVE_SECRETS, MAX_ATTEMPTS, NewSecret, NewSubscription, OutboxEvent, PING_EVENT,
-    RETENTION_DAYS, RandomJitter, Subscription, SubscriptionUpdate, WebhookScope, WebhookSecret,
-    WebhookStore, is_repository_event, retry_delay,
+    RETENTION_DAYS, RandomJitter, Subscription, SubscriptionCap, SubscriptionUpdate, WebhookScope,
+    WebhookSecret, WebhookStore, is_repository_event, retry_delay,
 };
 pub use webhook_secret::{
     KeyRotation, PlaintextSecrets, SECRET_PREFIX, SecretKey, count_plaintext_secrets,

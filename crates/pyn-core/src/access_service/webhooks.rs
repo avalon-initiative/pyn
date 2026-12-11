@@ -5,8 +5,9 @@ use super::*;
 use crate::limit_events::DomainEvent;
 use crate::repo::RepoRecord;
 use crate::webhook::{
-    Delivery, DeliveryQuery, DeliveryStatus, MAX_ACTIVE_SECRETS, NewSubscription, PING_EVENT,
-    Subscription, SubscriptionUpdate, WebhookScope, WebhookSecret, WebhookStore,
+    Counted, Delivery, DeliveryQuery, DeliveryStatus, MAX_ACTIVE_SECRETS, NewSubscription,
+    PING_EVENT, Subscription, SubscriptionCap, SubscriptionUpdate, WebhookScope, WebhookSecret,
+    WebhookStore,
 };
 use crate::webhook_secret::{SecretKey, generate_secret};
 use crate::webhook_url::{origin_of, validate_event_types, validate_url};
@@ -99,6 +100,10 @@ pub struct IssuedSecret {
     pub value: String,
 }
 
+#[cfg(any(feature = "test-support", feature = "contract"))]
+pub(super) type Interleave =
+    std::sync::Mutex<Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>>;
+
 /// Where a subscription lives, where its changes are audited and which caps apply to it.
 struct Hooks {
     scope: WebhookScope,
@@ -137,6 +142,30 @@ impl Hooks {
 }
 
 impl AccessService {
+    /// Runs `step` once, just before the next webhook is stored.
+    #[cfg(any(feature = "test-support", feature = "contract"))]
+    pub fn interleave_webhook_create(
+        &self,
+        step: impl std::future::Future<Output = ()> + Send + 'static,
+    ) {
+        *self
+            .webhook_interleave
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::pin(step));
+    }
+
+    #[cfg(any(feature = "test-support", feature = "contract"))]
+    async fn run_webhook_interleave(&self) {
+        let step = self
+            .webhook_interleave
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(step) = step {
+            step.await;
+        }
+    }
+
     /// Where subscriptions and secrets live; the default is in memory.
     pub fn with_webhooks(
         mut self,
@@ -209,40 +238,30 @@ impl AccessService {
             .ok_or(PynError::WebhookNotFound(id))
     }
 
-    async fn check_webhook_caps(&self, hooks: &Hooks) -> Result<()> {
-        if let Some(org) = &hooks.org
-            && self.webhooks.count_subscriptions(&hooks.scope).await? >= self.org_webhook_cap
-        {
-            return Err(PynError::WebhookLimitReached {
-                what: org.to_string(),
-                limit: self.org_webhook_cap,
-            });
+    async fn caps_on(&self, hooks: &Hooks) -> Result<Vec<SubscriptionCap>> {
+        let scope = |what: String, limit| SubscriptionCap {
+            what,
+            limit,
+            counted: Counted::Scope,
+        };
+        let mut caps = Vec::new();
+        if let Some(org) = &hooks.org {
+            caps.push(scope(org.to_string(), self.org_webhook_cap));
         }
         let Some(record) = &hooks.repo else {
-            return Ok(());
+            return Ok(caps);
         };
         let (per_repo, per_owner) = self.webhook_caps;
-        if self.webhooks.count_subscriptions(&hooks.scope).await? >= per_repo {
-            return Err(PynError::WebhookLimitReached {
-                what: record.address(),
-                limit: per_repo,
+        caps.push(scope(record.address(), per_repo));
+        if let Some(registry) = &self.registry {
+            let owned = registry.list_repos(Some(&record.owner)).await?;
+            caps.push(SubscriptionCap {
+                what: record.owner.to_string(),
+                limit: per_owner,
+                counted: Counted::Repositories(owned.into_iter().map(|r| r.id).collect()),
             });
         }
-        if let Some(registry) = &self.registry {
-            let owned: Vec<_> = registry
-                .list_repos(Some(&record.owner))
-                .await?
-                .into_iter()
-                .map(|r| r.id)
-                .collect();
-            if self.webhooks.count_subscriptions_in(&owned).await? >= per_owner {
-                return Err(PynError::WebhookLimitReached {
-                    what: record.owner.to_string(),
-                    limit: per_owner,
-                });
-            }
-        }
-        Ok(())
+        Ok(caps)
     }
 
     async fn create_in(
@@ -260,10 +279,12 @@ impl AccessService {
             enabled: req.enabled,
             created_by: actor.user.clone(),
         };
-        self.check_webhook_caps(hooks).await?;
+        let caps = self.caps_on(hooks).await?;
+        #[cfg(any(feature = "test-support", feature = "contract"))]
+        self.run_webhook_interleave().await;
         let sub = self
             .webhooks
-            .create_subscription(new, self.clock.now())
+            .create_capped_subscription(new, &caps, self.clock.now())
             .await?;
         let issued = match self.issue_secret(sub.id).await {
             Ok(Some(issued)) => issued,
