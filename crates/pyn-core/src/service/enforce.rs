@@ -1,6 +1,7 @@
 //! The enforcement point every branch write passes (docs/concepts/enforcement.md): the review rule, the path rule and
 //! the lock rule, and the policy stamp the store checks again inside the write's transaction.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use pyn_object::{ObjectId, fold_key};
@@ -91,8 +92,8 @@ impl RepoService {
         )
     }
 
-    /// For a write to the default branch moving exclusive paths, as `(replaced, arriving)`: content added again after a
-    /// deletion was written without a lock, so it replaces a file only under the writer's (pyn#2189).
+    /// For a write to the default branch moving exclusive paths, as `(replaced, arriving)`: content not edited from the
+    /// file it replaces may have been written without a lock, so it replaces it only under the writer's (pyn#2189).
     pub(super) async fn require_replacement_locks(
         &self,
         who: &Principal,
@@ -101,47 +102,50 @@ impl RepoService {
         fn live(r: &Option<Revision>) -> Option<&Revision> {
             r.as_ref().filter(|r| !r.deleted)
         }
+        // The files the write removes, which one arriving under another spelling replaces.
+        let mut removed: HashMap<String, Vec<&Revision>> = HashMap::new();
+        for (replaced, arriving) in moves {
+            if let (Some(old), None) = (live(replaced), live(arriving)) {
+                removed
+                    .entry(fold_key(old.path.as_str()))
+                    .or_default()
+                    .push(old);
+            }
+        }
         for (replaced, arriving) in moves {
             let Some(new) = live(arriving) else {
                 continue;
             };
             if let Some(old) = live(replaced) {
-                if old.content != new.content && self.added_since(new, old).await? {
+                if old.content != new.content && !self.edited_from(new, old).await? {
                     self.require_own_lock(who, &new.path, &new.path).await?;
                 }
-                continue;
-            }
-            // A file the write removes under another spelling is the one replaced.
-            let key = fold_key(new.path.as_str());
-            let removed = moves
-                .iter()
-                .filter(|(_, a)| live(a).is_none())
-                .filter_map(|(r, _)| live(r));
-            for old in removed {
-                if fold_key(old.path.as_str()) == key && old.content != new.content {
-                    self.require_own_lock(who, &new.path, &old.path).await?;
+            } else if !removed.is_empty() {
+                for old in removed
+                    .get(&fold_key(new.path.as_str()))
+                    .into_iter()
+                    .flatten()
+                {
+                    if old.content != new.content {
+                        self.require_own_lock(who, &new.path, &old.path).await?;
+                    }
                 }
             }
         }
         Ok(())
     }
 
-    /// Whether the history of `new`, back to `old`, passes through a deletion.
-    async fn added_since(&self, new: &Revision, old: &Revision) -> Result<bool> {
+    /// Whether `new` reaches `old` through its bases with no deletion on the way; ids fall along the chain.
+    async fn edited_from(&self, new: &Revision, old: &Revision) -> Result<bool> {
         let mut at = new.clone();
-        while at.id != old.id {
-            if at.deleted {
-                return Ok(true);
-            }
-            let Some(base) = at.base.filter(|_| at.id > old.id) else {
-                break;
-            };
+        while at.id > old.id && !at.deleted {
+            let Some(base) = at.base else { break };
             match self.meta.get_revision(&self.repo, &at.path, base).await? {
                 Some(next) => at = next,
                 None => break,
             }
         }
-        Ok(false)
+        Ok(at.id == old.id)
     }
 
     /// The writer's live lock on `path` or on `other`, another spelling of it.
