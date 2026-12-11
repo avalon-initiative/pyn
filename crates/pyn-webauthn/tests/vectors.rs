@@ -1,5 +1,17 @@
 //! Assertions signed by OpenSSL: stored passkey keys must keep verifying, and malleable Ed25519 stays refused.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unreachable,
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    reason = "integration tests are outside the runtime panic lints (docs/ci.md)"
+)]
+
 use base64::{Engine, engine::general_purpose::STANDARD};
 use pyn_webauthn::{ALG_EDDSA, ALG_ES256, Error, Expected, PublicKey, verify_assertion};
 use serde_json::Value;
@@ -42,7 +54,10 @@ fn ed25519_verifies_and_refuses_a_non_canonical_s() {
     let all = vectors();
     let key = bytes(&all["eddsa"]["cose_key"]);
     assert_eq!(PublicKey::from_cose(&key).unwrap().alg(), ALG_EDDSA);
-    assert_eq!(verify(&all, &key, &bytes(&all["eddsa"]["signature"])), Ok(()));
+    assert_eq!(
+        verify(&all, &key, &bytes(&all["eddsa"]["signature"])),
+        Ok(())
+    );
     let malleable = bytes(&all["eddsa"]["non_canonical_s"]);
     assert_eq!(verify(&all, &key, &malleable), Err(Error::SignatureInvalid));
 }

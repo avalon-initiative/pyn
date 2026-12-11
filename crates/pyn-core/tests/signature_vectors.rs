@@ -3,7 +3,7 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use pyn_core::signing::check_signature;
 use pyn_core::types::Commit;
-use pyn_core::{SignatureCheck, ssh};
+use pyn_core::{SignatureCheck, UnverifiedReason, Verification, ssh};
 use pyn_object::Algorithm;
 use serde_json::Value;
 
@@ -42,4 +42,16 @@ fn commits_signed_by_git_still_verify() {
             assert_eq!(check_signature(&commit), good, "{}", v["name"]);
         }
     }
+}
+
+// git signs with a 1024-bit key; verification has always required 2048 bits.
+#[test]
+fn a_small_rsa_signature_is_refused() {
+    let raw = include_bytes!("fixtures/signatures/rsa1024.commit").to_vec();
+    let commit = Commit::from_raw(Algorithm::Sha1, raw, None).unwrap();
+    let refused = SignatureCheck::Failed(Verification::Unverified {
+        reason: UnverifiedReason::BadSignature,
+        fingerprint: Some("SHA256:83VJQOILIJwhk4YuLnCl/Q2NzLihCxD+z+seMWAqzBs".into()),
+    });
+    assert_eq!(check_signature(&commit), refused);
 }
