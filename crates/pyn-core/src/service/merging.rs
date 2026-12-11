@@ -67,6 +67,9 @@ impl<'a> Via<'a> {
     }
 }
 
+type Moves = Vec<(Option<Revision>, Option<Revision>)>;
+type FastForwardPaths = (Vec<RepoPath>, Vec<RepoPath>, Moves);
+
 struct PathPlan {
     path: RepoPath,
     mode: Mode,
@@ -944,8 +947,9 @@ impl RepoService {
         Ok(Vec::new())
     }
 
-    /// The paths a fast-forward of the plan's target leaves present, those it removes and the exclusive ones it moves.
-    async fn fast_forward_paths(&self, plan: &Plan) -> Result<[Vec<RepoPath>; 3]> {
+    /// The paths a fast-forward of the plan's target leaves present, those it removes, and each exclusive one it moves
+    /// as `(replaced, arriving)`.
+    async fn fast_forward_paths(&self, plan: &Plan) -> Result<FastForwardPaths> {
         let mut moved = Vec::new();
         match self.fast_forward_candidates(plan).await? {
             Some(candidates) => {
@@ -986,10 +990,10 @@ impl RepoService {
                 removed.push(path.clone());
             }
             if plan.rules.mode_for(&path) == Mode::Exclusive {
-                exclusive.push(path);
+                exclusive.push((o, t));
             }
         }
-        Ok([present, removed, exclusive])
+        Ok((present, removed, exclusive))
     }
 
     /// The paths the commits from the target's head to the source point anew, walking the source's first parents; `None`
@@ -1047,7 +1051,14 @@ impl RepoService {
                     .await?;
             }
         }
-        let [present, removed, exclusive] = self.fast_forward_paths(plan).await?;
+        let (present, removed, moves) = self.fast_forward_paths(plan).await?;
+        let exclusive = moves
+            .iter()
+            .filter_map(|(o, t)| t.as_ref().or(o.as_ref()).map(|r| r.path.clone()))
+            .collect();
+        if target.default {
+            self.require_replacement_locks(who, &moves).await?;
+        }
         let guard = self
             .admit(
                 who,
@@ -1154,6 +1165,18 @@ impl RepoService {
         }
         if let Some(content) = &policy_content {
             self.check_arriving_policy(who, target, content).await?;
+        }
+        if target.default {
+            let moves: Vec<_> = plan
+                .paths
+                .iter()
+                .filter(|p| p.mode == Mode::Exclusive)
+                .filter_map(|p| match &p.verdict {
+                    Verdict::Point(r) => Some((p.ours.clone(), Some((**r).clone()))),
+                    _ => None,
+                })
+                .collect();
+            self.require_replacement_locks(who, &moves).await?;
         }
         let moved = plan
             .paths
