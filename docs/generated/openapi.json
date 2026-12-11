@@ -29914,6 +29914,10 @@
             "type": "boolean",
             "description": "The server can register and sign in with passkeys: it has a public address WebAuthn accepts (a host name over\nhttps, or localhost). Without it, only authenticator apps are offered."
           },
+          "push_restores": {
+            "type": "boolean",
+            "description": "A pushed commit's `pyn-restored-from` header records a restore; an older server records an ordinary revision."
+          },
           "revision": {
             "type": [
               "string",

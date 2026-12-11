@@ -490,9 +490,8 @@ With the store on, `add`, `commit`, `status` and `branch` work against the store
   `exclusive`, a glob that does not compile) and commits nothing; the server's fuller check (unknown keys, path forms,
   an entry in both lists) still runs at push.
 
-Two commands still act on the server at once, with or without the store: `pyn merge <branch>` merges two server branches
-(as does concluding it with `pyn commit` after conflicts), and `pyn restore <path> <revision>` publishes the older content
-as a new revision. The server stays the only authority over commits, locks and policy.
+The server stays the only authority over commits, locks and policy: what is committed, merged or restored here is judged
+when it is pushed.
 
 ### Local branches
 
