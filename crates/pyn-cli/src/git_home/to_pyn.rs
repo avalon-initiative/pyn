@@ -342,6 +342,7 @@ fn api_for(
         user: user.clone(),
         repo: Some(repo.to_string()),
         branch,
+        follows_upstream: false,
         on_git: false,
         part_size: crate::transfer::DEFAULT_PART_SIZE,
     })
@@ -1348,6 +1349,7 @@ fn api_for_branch(backend: &PynServer, branch: &str) -> Result<Api> {
         user: api.user.clone(),
         repo: api.repo.clone(),
         branch: Some(branch.to_string()),
+        follows_upstream: false,
         on_git: false,
         part_size: api.part_size,
     })

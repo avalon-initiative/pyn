@@ -236,6 +236,7 @@ fn create_on_server(
         user,
         repo: Some(repo.to_string()),
         branch: None,
+        follows_upstream: false,
         on_git: false,
         part_size: crate::transfer::DEFAULT_PART_SIZE,
     };
