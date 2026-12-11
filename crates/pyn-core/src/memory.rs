@@ -72,9 +72,10 @@ use crate::types::{
 };
 use crate::watch::{Notification, WatchLevel};
 use crate::webhook::{
-    Delivery, DeliveryQuery, DeliveryStatus, DueDelivery, EventDraft, Jitter, MAX_ACTIVE_SECRETS,
-    NewSecret, NewSubscription, OutboxEvent, Subscription, SubscriptionUpdate, WebhookScope,
-    WebhookSecret, WebhookStore, is_repository_event, retry_delay,
+    Counted, Delivery, DeliveryQuery, DeliveryStatus, DueDelivery, EventDraft, Jitter,
+    MAX_ACTIVE_SECRETS, NewSecret, NewSubscription, OutboxEvent, Subscription, SubscriptionCap,
+    SubscriptionUpdate, WebhookScope, WebhookSecret, WebhookStore, is_repository_event,
+    retry_delay,
 };
 use pyn_object::fold_key;
 
@@ -6523,7 +6524,30 @@ impl WebhookStore for MemoryWebhookStore {
         new: NewSubscription,
         now: DateTime<Utc>,
     ) -> Result<Subscription> {
+        self.create_capped_subscription(new, &[], now).await
+    }
+
+    async fn create_capped_subscription(
+        &self,
+        new: NewSubscription,
+        caps: &[SubscriptionCap],
+        now: DateTime<Utc>,
+    ) -> Result<Subscription> {
         let mut s = self.state.locked();
+        for cap in caps {
+            let held = s.subscriptions.values().filter(|sub| match &cap.counted {
+                Counted::Scope => sub.scope == new.scope,
+                Counted::Repositories(repos) => {
+                    sub.scope.repo_id().is_some_and(|r| repos.contains(r))
+                }
+            });
+            if held.count() as u64 >= cap.limit {
+                return Err(PynError::WebhookLimitReached {
+                    what: cap.what.clone(),
+                    limit: cap.limit,
+                });
+            }
+        }
         s.next_subscription += 1;
         let sub = Subscription {
             id: s.next_subscription,

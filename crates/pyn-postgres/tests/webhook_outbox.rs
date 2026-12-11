@@ -112,6 +112,16 @@ async fn organization_events_reach_only_their_organization() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PYN_DATABASE_URL"]
+async fn a_webhook_created_meanwhile_counts_against_the_cap() {
+    let store = pg().await;
+    let (meta, access, hooks): (Store, Access, Webhooks) =
+        (store.clone(), store.clone(), store.clone());
+    pyn_core::contract::a_webhook_created_meanwhile_counts_against_the_cap(meta, access, hooks)
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PYN_DATABASE_URL"]
 async fn revisions_policy_and_membership_reach_the_repository_webhooks() {
     let store = pg().await;
     let (meta, access, hooks): (Store, Access, Webhooks) =

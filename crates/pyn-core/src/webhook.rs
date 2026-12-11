@@ -344,6 +344,23 @@ pub struct DeliveryQuery {
     pub limit: u32,
 }
 
+/// A limit a new subscription is held to.
+#[derive(Debug, Clone)]
+pub struct SubscriptionCap {
+    /// Who is at the limit, as `WebhookLimitReached` names it.
+    pub what: String,
+    pub limit: u64,
+    pub counted: Counted,
+}
+
+/// The subscriptions a cap counts.
+#[derive(Debug, Clone)]
+pub enum Counted {
+    /// Those of the new subscription's scope.
+    Scope,
+    Repositories(Vec<RepoId>),
+}
+
 /// Subscriptions, signing secrets, the event outbox and per-subscription deliveries.
 ///
 /// `now` comes from the caller's `Clock`; a store backed by a shared database may ignore it and use the database clock.
@@ -352,6 +369,15 @@ pub trait WebhookStore: Send + Sync {
     async fn create_subscription(
         &self,
         new: NewSubscription,
+        now: DateTime<Utc>,
+    ) -> Result<Subscription>;
+
+    /// `create_subscription` unless a cap is met (`WebhookLimitReached`, the first one); the counts and the insert are
+    /// one step, so concurrent creates cannot pass a cap together.
+    async fn create_capped_subscription(
+        &self,
+        new: NewSubscription,
+        caps: &[SubscriptionCap],
         now: DateTime<Utc>,
     ) -> Result<Subscription>;
 
