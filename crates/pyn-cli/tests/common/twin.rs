@@ -1,5 +1,5 @@
 //! The same steps in a pyn repository with no server and in a real git one, to compare the state they end in. Both use
-//! SHA-256, one identity and one clock, so equal commits have equal ids.
+//! SHA-256 (see [`Twin::sha1`]), one identity and one clock, so equal commits have equal ids.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -29,6 +29,15 @@ impl Default for Twin {
 
 impl Twin {
     pub fn new() -> Self {
+        Self::with_format("sha256")
+    }
+
+    /// Git stashes nothing in a SHA-256 repository before 2.45, so there the ids differ.
+    pub fn sha1() -> Self {
+        Self::with_format("sha1")
+    }
+
+    fn with_format(format: &str) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let root = pyn_git::canonicalize(tmp.path()).unwrap();
         for dir in ["home", "cfg", "pyn", "git"] {
@@ -42,7 +51,8 @@ impl Twin {
             clock: Cell::new(1_700_000_000),
             sheet: std::cell::RefCell::new("true".into()),
         };
-        twin.git_ok(&["init", "-q", "--object-format=sha256", "-b", "main"]);
+        let format = format!("--object-format={format}");
+        twin.git_ok(&["init", "-q", &format, "-b", "main"]);
         twin.pyn_ok(&["init"]);
         // Only the pyn repository has a `.pyn`, which a real one would commit.
         fs::create_dir_all(twin.pyn.join(".pyn/local_only")).unwrap();

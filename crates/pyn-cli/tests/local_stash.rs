@@ -1,0 +1,856 @@
+//! `pyn stash` on a pyn repository's local store. With no server every step is also taken by real git, and the files,
+//! the status, the list and the exit codes must agree; with one, the rules for locks are tested.
+
+use crate::common;
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use common::twin::{Twin, files, text};
+use common::{Env, REPO, make_writable, start, start_with_clock};
+use pyn_core::ManualClock;
+
+/// The lines of `stash list` without the commit ids, which differ between the two.
+fn listed(out: &str) -> Vec<String> {
+    let word = |w: &str| w.len() >= 7 && w.bytes().all(|b| b.is_ascii_hexdigit());
+    out.lines()
+        .map(|l| {
+            let kept: Vec<&str> = l.split(' ').filter(|w| !word(w)).collect();
+            kept.join(" ")
+        })
+        .collect()
+}
+
+/// The lines of a porcelain status. pyn shows a changed type as a change, and a file that is deleted only in the
+/// staging area on one line.
+fn status(out: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    for line in out.lines() {
+        match line.split_at(3) {
+            (" T ", path) => lines.push(format!(" M {path}")),
+            ("DM ", path) => lines.extend([format!("D  {path}"), format!("?? {path}")]),
+            _ => lines.push(line.to_string()),
+        }
+    }
+    lines.sort();
+    lines
+}
+
+/// The same files, staged and unstaged changes and list of stashes in both.
+fn same(t: &Twin) {
+    t.same_trees();
+    assert_eq!(
+        status(&t.pyn_ok(&["status", "--porcelain"])),
+        status(&t.git_ok(&["status", "--porcelain", "-uall"]))
+    );
+    same_list(t);
+}
+
+fn same_list(t: &Twin) {
+    assert_eq!(
+        listed(&t.pyn_ok(&["stash", "list"])),
+        listed(&t.git_ok(&["stash", "list"]))
+    );
+}
+
+fn twin() -> Twin {
+    let t = Twin::sha1();
+    for (path, text) in [
+        ("t", "a\nb\nc\nd\ne\nf\ng\nh\n"),
+        ("gone", "x\n"),
+        ("dir/in", "in\n"),
+        ("run.sh", "#!/bin/sh\n"),
+    ] {
+        t.write(path, text);
+    }
+    t.write("bin", [0u8, 1, 2, 255, 0, 10]);
+    t.step(&["add", "."]);
+    t.step(&["commit", "-m", "base"]);
+    t
+}
+
+/// Staged, unstaged and both in one file; a new file, a deletion, a mode change, a link and a binary file.
+fn many_changes(t: &Twin) {
+    t.write("t", "A\nb\nc\nd\ne\nf\ng\nh\n");
+    t.step(&["add", "t"]);
+    t.write("t", "A\nb\nc\nd\ne\nf\ng\nH\n");
+    t.write("new", "new\n");
+    t.step(&["add", "new"]);
+    t.write("bin", [9u8, 0, 9, 254]);
+    t.each(|dir| {
+        fs::remove_file(dir.join("gone")).unwrap();
+        fs::set_permissions(dir.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::remove_file(dir.join("dir/in")).unwrap();
+        std::os::unix::fs::symlink("../t", dir.join("dir/in")).unwrap();
+    });
+    t.write("extra/untracked", "u\n");
+}
+
+#[test]
+fn every_kind_of_change_is_saved_and_comes_back() {
+    for push in [
+        &["stash"][..],
+        &["stash", "push", "-m", "with a message"],
+        &["stash", "-u"],
+        &["stash", "-k"],
+        &["stash", "push", "-k", "-u"],
+    ] {
+        for index in [false, true] {
+            let t = twin();
+            many_changes(&t);
+            t.step(push);
+            same(&t);
+            let pop: &[&str] = match index {
+                true => &["stash", "pop", "--index"],
+                false => &["stash", "pop"],
+            };
+            t.both(pop);
+            same(&t);
+        }
+    }
+}
+
+#[test]
+fn apply_keeps_the_entry_and_entries_are_numbered_from_the_newest() {
+    let t = twin();
+    for n in ["1", "2", "3"] {
+        t.write("gone", n);
+        t.step(&["stash", "push", "-m", n]);
+    }
+    same(&t);
+    t.step(&["stash", "apply", "stash@{2}"]);
+    same(&t);
+    t.step(&["reset", "--hard"]);
+    t.step(&["stash", "drop", "1"]);
+    same(&t);
+    t.step(&["stash", "pop", "stash@{1}"]);
+    same(&t);
+    for args in [
+        &["stash", "pop", "stash@{4}"][..],
+        &["stash", "drop", "7"],
+        &["stash", "apply", "nothing"],
+        &["stash", "branch"],
+        &["stash", "clear", "extra"],
+    ] {
+        t.stops(args);
+        same(&t);
+    }
+    t.step(&["stash", "clear"]);
+    same(&t);
+    for args in [["stash", "pop"], ["stash", "drop"], ["stash", "show"]] {
+        t.stops(&args);
+    }
+    assert!(!t.store().join("refs/stash").exists());
+    assert!(!t.store().join("logs/refs/stash").exists());
+}
+
+#[test]
+fn the_reflog_of_a_stash_is_an_unbroken_chain_after_a_drop() {
+    let t = twin();
+    for n in ["1", "2", "3"] {
+        t.write("gone", n);
+        t.step(&["stash"]);
+    }
+    t.step(&["stash", "drop", "stash@{1}"]);
+    let log = fs::read_to_string(t.store().join("logs/refs/stash")).unwrap();
+    let ends: Vec<Vec<&str>> = log
+        .lines()
+        .map(|l| l.split(' ').take(2).collect())
+        .collect();
+    assert_eq!(ends.len(), 2);
+    assert!(ends[0][0].bytes().all(|b| b == b'0'));
+    assert_eq!(ends[0][1], ends[1][0]);
+    let top = fs::read_to_string(t.store().join("refs/stash")).unwrap();
+    assert_eq!(top.trim(), ends[1][1]);
+}
+
+#[test]
+fn only_the_named_paths_are_stashed() {
+    let t = twin();
+    many_changes(&t);
+    t.step(&["stash", "push", "--", "t", "dir"]);
+    same(&t);
+    t.step(&["stash", "push", "gone"]);
+    same(&t);
+    t.step(&["stash", "push", "-u", "-m", "new folder", "--", "extra"]);
+    same(&t);
+    t.stops(&["stash", "push", "--", "no-such-file"]);
+    same(&t);
+    t.step(&["stash", "push", "gone"]);
+    same(&t);
+    for _ in 0..3 {
+        t.step(&["stash", "pop"]);
+        same(&t);
+    }
+
+    let t = twin();
+    t.write("t", "staged\n");
+    t.write("gone", "staged too\n");
+    t.step(&["add", "."]);
+    t.write("t", "and edited\n");
+    t.step(&["stash", "push", "-k", "--", "t"]);
+    same(&t);
+}
+
+#[test]
+fn only_what_is_staged_is_stashed() {
+    let t = twin();
+    many_changes(&t);
+    t.step(&["stash", "push", "--staged"]);
+    same(&t);
+    t.stops(&["stash", "pop", "--index"]);
+    same(&t);
+    t.step(&["checkout", "--", "t"]);
+    t.step(&["stash", "pop", "--index"]);
+    same(&t);
+
+    let t = twin();
+    t.write("gone", "edited\n");
+    t.stops(&["stash", "push", "--staged"]);
+    same(&t);
+    t.stops(&["stash", "push", "--staged", "-u"]);
+    t.step(&["add", "gone"]);
+    t.step(&["stash", "-S"]);
+    same(&t);
+
+    // Staged and edited again on one line: the stash is saved, and the file is left alone.
+    t.write("gone", "one\n");
+    t.step(&["add", "gone"]);
+    t.write("gone", "two\n");
+    t.stops(&["stash", "push", "--staged"]);
+    same(&t);
+}
+
+#[test]
+fn staged_paths_can_be_named() {
+    let t = twin();
+    t.write("t", "1\n");
+    t.write("gone", "2\n");
+    t.pyn_ok(&["add", "."]);
+    t.pyn_ok(&["stash", "push", "--staged", "t"]);
+    assert_eq!(t.pyn_ok(&["status", "--porcelain"]), "M  gone\n");
+    assert_eq!(t.pyn_ok(&["stash", "show", "--name-only"]), "t\n");
+}
+
+#[test]
+fn a_conflict_marks_the_file_and_keeps_the_entry() {
+    let t = twin();
+    t.write("t", "A\nb\nc\nd\ne\nf\ng\nh\n");
+    t.write("gone", "clean\n");
+    t.step(&["stash"]);
+    t.commit("t", "Q\nb\nc\nd\ne\nf\ng\nh\n", "other");
+    t.stops(&["stash", "pop"]);
+    same_list(&t);
+    let (pyn, git) = t.trees();
+    assert_eq!(pyn["gone"], git["gone"]);
+    for side in [
+        "<<<<<<< Updated upstream\\nQ",
+        "\\nA\\n>>>>>>> Stashed changes",
+    ] {
+        assert!(pyn["t"].contains(side) && git["t"].contains(side), "{side}");
+    }
+    let shown = t.pyn_ok(&["status", "--porcelain"]);
+    assert_eq!(shown, "M  gone\n M t\n", "what merged is staged, as in git");
+
+    // Put right and dropped, the work goes on.
+    t.pyn_ok(&["checkout", "--", "t"]);
+    t.pyn_ok(&["restore", "--staged", "gone"]);
+    t.pyn_ok(&["checkout", "--", "gone"]);
+    t.pyn_ok(&["stash", "drop"]);
+    assert_eq!(t.pyn_ok(&["status", "--porcelain"]), "");
+}
+
+#[test]
+fn a_binary_file_and_a_deleted_one_conflict_without_losing_a_side() {
+    let t = twin();
+    t.write("bin", [1u8, 0, 1]);
+    t.write("gone", "edited\n");
+    t.step(&["stash"]);
+    t.write("bin", [2u8, 0, 2]);
+    t.step(&["add", "bin"]);
+    t.step(&["rm", "gone"]);
+    t.step(&["commit", "-m", "other"]);
+    t.stops(&["stash", "pop"]);
+    t.same_trees();
+    same_list(&t);
+}
+
+#[test]
+fn local_changes_and_untracked_files_in_the_way_are_not_overwritten() {
+    let t = twin();
+    t.write("gone", "one\n");
+    t.write("new", "stashed\n");
+    t.step(&["add", "new"]);
+    t.step(&["stash"]);
+    t.write("gone", "two\n");
+    t.stops(&["stash", "pop"]);
+    same(&t);
+    t.step(&["checkout", "--", "gone"]);
+    t.write("new", "in the way\n");
+    t.stops(&["stash", "pop"]);
+    same(&t);
+    t.each(|dir| fs::remove_file(dir.join("new")).unwrap());
+    t.step(&["stash", "pop"]);
+    same(&t);
+
+    let t = twin();
+    t.write("u", "stashed\n");
+    t.write("w", "free\n");
+    t.write("gone", "edited\n");
+    t.step(&["stash", "-u"]);
+    t.write("u", "in the way\n");
+    t.stops(&["stash", "pop"]);
+    same(&t);
+    assert_eq!(fs::read_to_string(t.pyn.join("u")).unwrap(), "in the way\n");
+}
+
+#[test]
+fn a_stash_merges_with_what_was_committed_and_staged_since() {
+    let t = twin();
+    t.write("t", "A\nb\nc\nd\ne\nf\ng\nh\n");
+    t.step(&["add", "t"]);
+    t.step(&["stash"]);
+    t.commit("t", "a\nb\nc\nd\ne\nf\ng\nH\n", "other end");
+    t.step(&["stash", "apply", "--index"]);
+    same(&t);
+    t.step(&["reset", "--hard"]);
+    t.write("gone", "staged meanwhile\n");
+    t.step(&["add", "gone"]);
+    t.step(&["stash", "apply"]);
+    same(&t);
+    t.step(&["reset", "--hard"]);
+    t.write("t", "Z\nb\nc\nd\ne\nf\ng\nH\n");
+    t.step(&["add", "t"]);
+    t.stops(&["stash", "apply", "--index"]);
+    same(&t);
+}
+
+#[test]
+fn files_untracked_by_hand_and_files_added_and_deleted() {
+    for (index, edit) in [(false, false), (true, true)] {
+        let t = twin();
+        t.step(&["rm", "--cached", "gone"]);
+        if edit {
+            t.write("gone", "edited\n");
+        }
+        t.write("new", "n\n");
+        t.step(&["add", "new"]);
+        t.each(|dir| fs::remove_file(dir.join("new")).unwrap());
+        t.step(&["stash"]);
+        same(&t);
+        let pop: &[&str] = match index {
+            true => &["stash", "pop", "--index"],
+            false => &["stash", "pop"],
+        };
+        t.step(pop);
+        same(&t);
+    }
+}
+
+#[test]
+fn a_stash_becomes_a_branch_where_it_was_made() {
+    let t = twin();
+    many_changes(&t);
+    t.step(&["stash", "-u"]);
+    t.commit("t", "conflicting\n", "other");
+    t.stops(&["stash", "branch", "main"]);
+    same(&t);
+    t.step(&["stash", "branch", "from-stash"]);
+    same(&t);
+    assert_eq!(t.pyn_ok(&["branch", "--show-current"]), "from-stash\n");
+}
+
+#[test]
+fn nothing_to_save_and_no_commit_yet() {
+    let t = Twin::sha1();
+    t.write("a", "a\n");
+    t.step(&["add", "a"]);
+    t.stops(&["stash"]);
+    same(&t);
+    t.step(&["stash", "clear"]);
+    t.step(&["commit", "-m", "one"]);
+    t.step(&["stash"]);
+    t.write("untracked", "u");
+    t.step(&["stash"]);
+    same(&t);
+    t.step(&["stash", "-u", "-q"]);
+    let out = t.run_pyn(&["stash", "pop", "-q"]);
+    assert!(out.status.success() && out.stdout.is_empty() && out.stderr.is_empty());
+    assert_eq!(fs::read_to_string(t.pyn.join("untracked")).unwrap(), "u");
+}
+
+#[test]
+fn a_stash_is_shown_like_a_commit() {
+    let t = twin();
+    t.write("t", "A\nb\nc\nd\ne\nf\ng\nh\n");
+    t.write("bin", [7u8, 0]);
+    t.write("u", "u\n");
+    t.each(|dir| fs::remove_file(dir.join("gone")).unwrap());
+    t.step(&["stash", "-u"]);
+    for args in [
+        &["stash", "show", "--name-status"][..],
+        &["stash", "show", "--numstat", "stash@{0}"],
+        &["stash", "show", "--name-only", "-u"],
+        &["stash", "show", "--name-only", "--only-untracked"],
+    ] {
+        assert_eq!(t.pyn_ok(args), t.git_ok(args), "{args:?}");
+    }
+    let patch = t.pyn_ok(&["stash", "show", "-p"]);
+    assert!(patch.contains("-a\n+A\n") && patch.contains("deleted file"));
+    assert!(
+        t.pyn_ok(&["show", "--no-patch", "stash@{0}"])
+            .contains("WIP on main")
+    );
+    assert_eq!(
+        t.pyn_ok(&["show", "stash@{0}:t"]),
+        "A\nb\nc\nd\ne\nf\ng\nh\n"
+    );
+}
+
+#[test]
+fn choosing_hunks_is_refused_and_changes_nothing() {
+    let t = twin();
+    t.write("gone", "edited\n");
+    let out = t.run_pyn(&["stash", "-p"]);
+    assert_eq!(out.status.code(), Some(129));
+    assert!(text(&out.stderr).contains("hunks"));
+    assert_eq!(t.pyn_ok(&["stash", "list"]), "");
+    assert_eq!(fs::read_to_string(t.pyn.join("gone")).unwrap(), "edited\n");
+}
+
+#[test]
+fn real_git_reads_the_stash_and_keeps_it() {
+    let t = twin();
+    many_changes(&t);
+    t.pyn_ok(&["stash", "-u"]);
+    let parents = t.on_store(&["log", "-1", "--format=%P", "refs/stash"]);
+    assert_eq!(parents.split_whitespace().count(), 3);
+    t.on_store(&["fsck", "--strict"]);
+    t.commit("another", "1", "another");
+    t.on_store(&["gc", "-q", "--prune=now"]);
+    t.pyn_ok(&["stash", "pop", "--index"]);
+}
+
+fn read_only(dir: &Path, on: bool) {
+    let mode = if on { 0o555 } else { 0o755 };
+    fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+fn is_root() -> bool {
+    std::os::unix::fs::MetadataExt::uid(&fs::metadata("/proc/self").unwrap()) == 0
+}
+
+#[test]
+fn a_push_and_a_pop_that_fail_half_way_lose_nothing() {
+    if is_root() {
+        return;
+    }
+    let t = twin();
+    t.write("dir/in", "edited in\n");
+    t.write("t", "edited t\n");
+    t.write("bin", "edited bin\n");
+    let before = files(&t.pyn);
+    let dir = t.pyn.join("dir");
+    read_only(&dir, true);
+    let out = t.run_pyn(&["stash"]);
+    read_only(&dir, false);
+    assert!(!out.status.success());
+    assert_eq!(t.pyn_ok(&["stash", "list"]).lines().count(), 1);
+
+    t.pyn_ok(&["reset", "--hard", "--yes"]);
+    read_only(&dir, true);
+    let out = t.run_pyn(&["stash", "pop"]);
+    read_only(&dir, false);
+    assert!(!out.status.success());
+    assert_eq!(t.pyn_ok(&["stash", "list"]).lines().count(), 1);
+
+    t.pyn_ok(&["reset", "--hard", "--yes"]);
+    t.pyn_ok(&["stash", "pop"]);
+    assert_eq!(files(&t.pyn), before);
+}
+
+#[test]
+fn a_push_and_a_pop_that_are_killed_lose_nothing() {
+    let t = Twin::new();
+    const COUNT: usize = 300;
+    let name = |n: usize| format!("f{n:03}");
+    for n in 0..COUNT {
+        fs::write(t.pyn.join(name(n)), format!("base {n}\n")).unwrap();
+    }
+    t.pyn_ok(&["add", "."]);
+    t.pyn_ok(&["commit", "-m", "base"]);
+    let edit = || {
+        for n in 0..COUNT {
+            fs::write(t.pyn.join(name(n)), format!("edit {n}\n")).unwrap();
+        }
+    };
+    edit();
+    let edited = files(&t.pyn);
+
+    let saved = t.store().join("refs/stash");
+    let mut push = t.pyn_command(&["stash"]).spawn().unwrap();
+    while !saved.exists() && push.try_wait().unwrap().is_none() {
+        std::thread::yield_now();
+    }
+    push.kill().unwrap();
+    push.wait().unwrap();
+    assert_eq!(t.pyn_ok(&["stash", "list"]).lines().count(), 1);
+
+    t.pyn_ok(&["reset", "--hard", "--yes"]);
+    let first = t.pyn.join(name(0));
+    let mut pop = t.pyn_command(&["stash", "pop"]).spawn().unwrap();
+    while fs::read_to_string(&first).is_ok_and(|s| s.starts_with("base"))
+        && pop.try_wait().unwrap().is_none()
+    {
+        std::thread::yield_now();
+    }
+    pop.kill().unwrap();
+    let finished = pop.wait().unwrap().success();
+    if !finished && !t.pyn_ok(&["stash", "list"]).is_empty() {
+        t.pyn_ok(&["reset", "--hard", "--yes"]);
+        t.pyn_ok(&["stash", "pop"]);
+    }
+    assert_eq!(files(&t.pyn), edited);
+}
+
+#[test]
+fn stashes_made_at_the_same_time_are_all_listed() {
+    let t = twin();
+    let mut made = 0;
+    for round in 0..5 {
+        t.write("gone", format!("{round}"));
+        t.write("t", format!("{round}"));
+        let mut running = [
+            t.pyn_command(&["stash", "push", "gone"]).spawn().unwrap(),
+            t.pyn_command(&["stash", "push", "t"]).spawn().unwrap(),
+        ];
+        made += running
+            .iter_mut()
+            .filter_map(|c| c.wait().unwrap().success().then_some(()))
+            .count();
+        t.pyn_ok(&["reset", "--hard", "--yes"]);
+    }
+    let list = t.pyn_ok(&["stash", "list"]).lines().count();
+    assert!(list >= 5 && list <= made, "{list} of {made}");
+}
+
+/// `side` changes the first line of `t` and adds `s`; `main` has a commit of its own when `diverged`.
+fn two_branches(diverged: bool) -> Twin {
+    let t = twin();
+    t.step(&["switch", "-c", "side"]);
+    t.write("s", "s\n");
+    t.step(&["add", "s"]);
+    t.commit("t", "S\nb\nc\nd\ne\nf\ng\nh\n", "side");
+    t.step(&["switch", "main"]);
+    if diverged {
+        t.commit("m", "m\n", "main");
+    }
+    t
+}
+
+/// Edits that merge with `side`: staged, unstaged, a new file and a deleted one.
+fn edits(t: &Twin) {
+    t.write("t", "a\nb\nc\nd\ne\nf\ng\nH\n");
+    t.write("bin", "staged");
+    t.write("new", "new\n");
+    t.step(&["add", "bin", "new"]);
+    t.each(|dir| fs::remove_file(dir.join("gone")).unwrap());
+}
+
+#[test]
+fn autostash_carries_changes_over_a_merge_and_a_rebase() {
+    for diverged in [false, true] {
+        let t = two_branches(diverged);
+        edits(&t);
+        t.step(&["merge", "--autostash", "side"]);
+        same(&t);
+    }
+    let t = two_branches(true);
+    edits(&t);
+    t.stops(&["rebase", "side"]);
+    same(&t);
+    t.step(&["rebase", "--autostash", "side"]);
+    same(&t);
+    assert_eq!(t.pyn_ok(&["stash", "list"]), "");
+
+    let t = two_branches(true);
+    t.step(&["config", "merge.autoStash", "true"]);
+    edits(&t);
+    t.step(&["merge", "side"]);
+    same(&t);
+}
+
+#[test]
+fn an_autostash_waits_for_a_merge_that_stops() {
+    for end in [&["merge", "--abort"][..], &["commit", "-m", "merged"]] {
+        let t = two_branches(true);
+        t.commit("t", "M\nb\nc\nd\ne\nf\ng\nh\n", "conflict");
+        edits_elsewhere(&t);
+        t.stops(&["merge", "--autostash", "side"]);
+        assert_eq!(files(&t.pyn)["gone"], "file x\\n", "still aside");
+        if end[0] == "commit" {
+            t.write("t", "both\n");
+            t.step(&["add", "t"]);
+        }
+        t.step(end);
+        same(&t);
+        assert_eq!(fs::read_to_string(t.pyn.join("gone")).unwrap(), "edited\n");
+    }
+}
+
+fn edits_elsewhere(t: &Twin) {
+    t.write("gone", "edited\n");
+}
+
+#[test]
+fn an_autostash_that_does_not_apply_stays_on_the_list() {
+    for command in ["merge", "rebase"] {
+        let t = two_branches(true);
+        t.write("t", "MINE\nb\nc\nd\ne\nf\ng\nh\n");
+        t.step(&[command, "--autostash", "side"]);
+        same_list(&t);
+        assert_eq!(t.pyn_ok(&["stash", "list"]), "stash@{0}: autostash\n");
+        t.step(&["reset", "--hard"]);
+        t.step(&["stash", "branch", "mine"]);
+        same(&t);
+    }
+}
+
+#[test]
+fn an_autostash_that_fails_while_it_is_made_comes_back() {
+    if is_root() {
+        return;
+    }
+    let t = two_branches(true);
+    edits(&t);
+    t.write("dir/in", "edited in\n");
+    t.pyn_ok(&["add", "t"]);
+    let (before, status) = (files(&t.pyn), t.pyn_ok(&["status", "--porcelain"]));
+    let dir = t.pyn.join("dir");
+    read_only(&dir, true);
+    let out = t.run_pyn(&["rebase", "--autostash", "side"]);
+    read_only(&dir, false);
+    assert!(!out.status.success());
+    assert_eq!(files(&t.pyn), before);
+    assert_eq!(t.pyn_ok(&["status", "--porcelain"]), status);
+    assert!(!t.pyn_ok(&["status"]).contains("rebase --abort"));
+    assert_eq!(t.pyn_ok(&["stash", "list"]), "");
+}
+
+const MAP: &str = "Content/m.umap";
+const CODE: &str = "Source/a.cpp";
+
+struct Served {
+    env: Env,
+    ws: PathBuf,
+}
+
+impl Served {
+    fn new(env: Env) -> Self {
+        env.seed("alice", CODE, "a0\n", None);
+        env.seed("alice", MAP, "map 0", None);
+        let ws = env.dir("ws");
+        let (source, target) = (env.source(REPO), ws.to_str().unwrap().to_string());
+        env.ok(&env.dir("home"), "alice", &["clone", &source, &target]);
+        Served {
+            ws: pyn_git::canonicalize(&ws).unwrap(),
+            env,
+        }
+    }
+
+    fn ok(&self, args: &[&str]) -> String {
+        self.env.ok(&self.ws, "alice", args)
+    }
+
+    fn fails(&self, args: &[&str]) -> String {
+        let out = self.env.run(&self.ws, "alice", args);
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
+        text(&out.stderr)
+    }
+
+    fn write(&self, path: &str, body: &str) {
+        let file = self.ws.join(path);
+        if file.exists() {
+            make_writable(&file);
+        }
+        fs::write(file, body).unwrap();
+    }
+
+    fn read(&self, path: &str) -> String {
+        fs::read_to_string(self.ws.join(path)).unwrap()
+    }
+
+    fn entries(&self) -> usize {
+        self.ok(&["stash", "list"]).lines().count()
+    }
+
+    fn holds_lock(&self) -> bool {
+        self.ok(&["locks"]).contains(MAP)
+    }
+}
+
+#[test]
+fn an_exclusive_file_is_stashed_under_its_lock_and_the_lock_stays() {
+    let s = Served::new(start());
+    s.ok(&["lock", MAP]);
+    s.write(MAP, "map 1");
+    s.write(CODE, "a1\n");
+    s.ok(&["stash"]);
+    assert_eq!((s.read(MAP), s.read(CODE)), ("map 0".into(), "a0\n".into()));
+    assert!(s.holds_lock());
+    s.write(MAP, "still writable");
+    s.ok(&["checkout", "--yes", "--", MAP]);
+    s.ok(&["stash", "pop"]);
+    assert_eq!((s.read(MAP), s.read(CODE)), ("map 1".into(), "a1\n".into()));
+    assert_eq!(s.entries(), 0);
+}
+
+#[test]
+fn an_edit_without_the_lock_is_not_stashed() {
+    let s = Served::new(start());
+    s.write(MAP, "map 1");
+    s.write(CODE, "a1\n");
+    for args in [&["stash"][..], &["stash", "-k"], &["stash", "push", MAP]] {
+        let err = s.fails(args);
+        assert!(err.contains(MAP) && !err.contains(CODE), "{err}");
+        assert_eq!((s.read(MAP), s.read(CODE)), ("map 1".into(), "a1\n".into()));
+        assert_eq!(s.entries(), 0);
+    }
+    s.ok(&["stash", "push", CODE]);
+    assert_eq!((s.read(MAP), s.read(CODE)), ("map 1".into(), "a0\n".into()));
+
+    s.env.ok(&s.ws, "bob", &["lock", MAP]);
+    assert!(s.fails(&["stash"]).contains("bob"));
+    assert_eq!(s.read(MAP), "map 1");
+}
+
+#[test]
+fn a_pop_is_refused_while_somebody_else_holds_the_lock() {
+    let s = Served::new(start());
+    s.ok(&["lock", MAP]);
+    s.write(MAP, "map 1");
+    s.ok(&["stash", "-k"]);
+    s.ok(&["unlock", MAP]);
+    s.env.ok(&s.ws, "bob", &["lock", MAP]);
+    assert!(s.fails(&["stash", "pop"]).contains("bob"));
+    assert_eq!((s.read(MAP), s.entries()), ("map 0".into(), 1));
+}
+
+#[test]
+fn a_pop_needs_the_lock_of_an_exclusive_file() {
+    let s = Served::new(start());
+    s.ok(&["lock", MAP]);
+    s.write(MAP, "map 1");
+    s.write(CODE, "a1\n");
+    s.ok(&["stash"]);
+    s.ok(&["unlock", MAP]);
+    for args in [
+        &["stash", "pop"][..],
+        &["stash", "apply"],
+        &["stash", "pop", "--index"],
+        &["stash", "branch", "side"],
+    ] {
+        let err = s.fails(args);
+        assert!(err.contains(MAP), "{err}");
+        assert_eq!((s.read(MAP), s.read(CODE)), ("map 0".into(), "a0\n".into()));
+        assert_eq!(s.entries(), 1);
+    }
+    assert_eq!(s.ok(&["branch", "--show-current"]), "main\n");
+    s.ok(&["lock", MAP]);
+    s.ok(&["stash", "pop"]);
+    assert_eq!(s.read(MAP), "map 1");
+}
+
+#[test]
+fn a_lapsed_lock_counts_as_gone() {
+    let clock = Arc::new(ManualClock::new(chrono::Utc::now()));
+    let s = Served::new(start_with_clock(clock.clone()));
+    s.ok(&["lock", MAP]);
+    s.write(MAP, "map 1");
+    s.ok(&["stash"]);
+    clock.advance(chrono::Duration::days(30));
+    assert!(s.fails(&["stash", "pop"]).contains(MAP));
+    assert_eq!((s.read(MAP), s.entries()), ("map 0".into(), 1));
+    s.ok(&["lock", MAP]);
+    s.ok(&["stash", "pop"]);
+    assert_eq!(s.read(MAP), "map 1");
+}
+
+#[test]
+fn a_newer_revision_of_an_exclusive_file_is_not_replaced_by_a_stash() {
+    let s = Served::new(start());
+    s.ok(&["lock", MAP]);
+    s.write(MAP, "stashed");
+    s.ok(&["stash"]);
+    s.write(MAP, "published");
+    s.ok(&["add", MAP]);
+    s.ok(&["commit", "-m", "newer"]);
+    s.fails(&["stash", "pop"]);
+    assert_eq!((s.read(MAP), s.entries()), ("published".into(), 1));
+}
+
+#[test]
+fn shared_changes_are_stashed_without_asking_the_server() {
+    let s = Served::new(start());
+    s.write(CODE, "a1\n");
+    s.env.take_requests();
+    s.ok(&["stash"]);
+    s.ok(&["stash", "pop"]);
+    let asked = s.env.take_requests();
+    assert!(
+        asked
+            .iter()
+            .all(|r| !r.contains("/files") && !r.contains("/locks")),
+        "{asked:?}"
+    );
+    assert_eq!(s.read(CODE), "a1\n");
+}
+
+#[test]
+fn autostash_follows_the_rule_for_locks() {
+    let s = Served::new(start());
+    s.write(MAP, "map 1");
+    let out = s.env.run(
+        &s.ws,
+        "alice",
+        &["rebase", "--autostash", "--onto", "HEAD", "HEAD"],
+    );
+    assert!(!out.status.success() && text(&out.stderr).contains(MAP));
+    assert_eq!((s.read(MAP), s.entries()), ("map 1".into(), 0));
+}
+
+#[test]
+fn autostash_carries_changes_over_a_pull_that_merges() {
+    let s = Served::new(start());
+    s.write(CODE, "a0\nmine\n");
+    s.ok(&["add", CODE]);
+    s.ok(&["commit", "-m", "mine"]);
+    s.env.seed("alice", "Source/b.cpp", "theirs\n", None);
+    s.write(CODE, "edited\na0\nmine\n");
+    s.write("Source/new.cpp", "new\n");
+    s.ok(&["add", "Source/new.cpp"]);
+    s.ok(&["pull", "--autostash"]);
+    assert_eq!(s.read("Source/b.cpp"), "theirs\n");
+    assert_eq!(s.read(CODE), "edited\na0\nmine\n");
+    assert_eq!(s.read("Source/new.cpp"), "new\n");
+    assert_eq!(s.entries(), 0);
+}
+
+#[test]
+fn a_workspace_with_stashes_is_not_turned_into_a_git_repository() {
+    let s = Served::new(start());
+    s.write(CODE, "a1\n");
+    s.ok(&["stash"]);
+    let args = ["convert", "--home", "git", "--yes"];
+    assert!(s.env.fails(&s.ws, "alice", &args).contains("stash"));
+    s.ok(&["stash", "pop"]);
+    s.ok(&args);
+    assert_eq!(s.read(CODE), "a1\n");
+}

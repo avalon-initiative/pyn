@@ -391,7 +391,7 @@ pub(crate) fn materialize(
     if !blocked.is_empty() {
         return Err(Rejected(format!(
             "error: your local changes to the following files would be overwritten:\n\t{}\n\
-             commit them, or put them back with `pyn checkout -- <path>`, and run the command again; nothing was changed",
+             commit or stash them, or put them back with `pyn checkout -- <path>`, and run the command again; nothing was changed",
             blocked
                 .iter()
                 .map(|n| n.as_str())
@@ -1336,7 +1336,7 @@ fn adopt_old_stash(ws: &Workspace, store: &LocalStore, op: &LocalOp) -> Result<(
             },
         );
     }
-    autostash::record(ws, store, tip, &edited, autostash::nobody())
+    autostash::adopt(ws, store, tip, &edited)
 }
 
 fn in_progress(ws: &Workspace) -> Result<Option<Op>> {
@@ -1461,12 +1461,13 @@ pub fn finish(backend: &dyn Backend, ws: &Workspace, message: Option<String>) ->
             Index::default().save(ws)?;
             merging::clear(ws)?;
             println!("Merge made by the 'ort' strategy.");
-            if op.by_merge {
+            let updated = if op.by_merge {
                 // `update` would bring in server commits the branch has not merged.
                 crate::local_switch::bring_to(backend, ws, &store, &tip)
             } else {
                 sync::update(backend, ws, &[], None)
-            }
+            };
+            autostash::settle(updated, autostash::put_back(backend, ws, &store))
         }
         Op::Rebase | Op::Pick | Op::Revert | Op::Rewrite => {
             let item = parse_move(
