@@ -4325,7 +4325,7 @@
           {
             "name": "kind",
             "in": "query",
-            "description": "only this kind: push, branch, tag, lock or access",
+            "description": "only this kind: push, branch, tag, lock, access or pull",
             "required": false,
             "schema": {
               "type": "string"
@@ -21539,8 +21539,35 @@
           "branch",
           "tag",
           "lock",
-          "access"
+          "access",
+          "pull"
         ]
+      },
+      "ActivityPull": {
+        "type": "object",
+        "description": "The pull request of an activity entry.",
+        "required": [
+          "number",
+          "title"
+        ],
+        "properties": {
+          "number": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "review_state": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The verdict of a `pull_reviewed` entry: `comment`, `approve` or `request_changes`; absent for the others."
+          },
+          "title": {
+            "type": "string",
+            "description": "Its title now."
+          }
+        }
       },
       "AddAccountRequest": {
         "type": "object",
@@ -28280,7 +28307,7 @@
           },
           "action": {
             "type": "string",
-            "description": "The audit action, such as `checkin` or `branch_created`."
+            "description": "The audit action, such as `checkin` or `branch_created`, or what happened to the pull request."
           },
           "actor": {
             "type": [
@@ -28317,7 +28344,7 @@
           "id": {
             "type": "integer",
             "format": "int64",
-            "description": "The audit event id; pass the last one as `before` for older entries."
+            "description": "Unique across every kind and decreasing down the list: the audit event id, or for a `pull` entry an id of the same\nsequence that names no audit event. Pass the last one as `before` for older entries."
           },
           "kind": {
             "$ref": "#/components/schemas/ActivityKind"
@@ -28335,6 +28362,17 @@
               "null"
             ],
             "description": "The file the event is about, for push and lock events."
+          },
+          "pull": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ActivityPull",
+                "description": "The pull request a `pull` entry is about; absent for every other kind."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "times": {
             "type": "object",

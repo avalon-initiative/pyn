@@ -27,7 +27,7 @@ async fn server() -> Router {
     let clock = Arc::new(SystemClock);
     let objects = Arc::new(MemoryObjectStore::new());
     let audit = Arc::new(MemoryAuditStore::new());
-    let meta = Arc::new(MemoryMetadataStore::new());
+    let meta = Arc::new(MemoryMetadataStore::new().with_audit_ids(&audit));
     let access = Arc::new(
         AccessService::new(
             Arc::new(MemoryAccessStore::new()),
@@ -340,4 +340,114 @@ async fn activity_filters_and_pages() {
     }
     let r = call(&w.app, "", "GET", "/v1/me/activity", None).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+}
+
+/// A pull request from a new branch `branch` of `repo`.
+async fn propose(app: &Router, who: &str, repo: &str, branch: &str) {
+    let base = format!("/v1/repos/{repo}");
+    let new = json!({"name": branch});
+    ok(app, who, "POST", &format!("{base}/branches"), Some(new)).await;
+    let r = call(
+        app,
+        who,
+        "PUT",
+        &format!("{base}/objects"),
+        Some(json!(branch)),
+    )
+    .await;
+    let content = r.json::<api::PutObjectResponse>().content;
+    let file = json!({"path": format!("Source/{branch}.txt"), "content": content,
+        "base_revision": null, "message": "add", "branch": branch});
+    ok(app, who, "POST", &format!("{base}/checkin"), Some(file)).await;
+    let pull = json!({"title": format!("Add {branch}"), "head": branch});
+    ok(app, who, "POST", &format!("{base}/pulls"), Some(pull)).await;
+}
+
+#[tokio::test]
+async fn activity_shows_pull_requests_to_those_who_read_the_repository() {
+    let w = world().await;
+    let (app, alice, bob, carol) = (&w.app, &w.alice, &w.bob, &w.carol);
+    let member = "/v1/repos/alice/game/members/carol";
+    let writer = Some(json!({"role": "writer"}));
+    ok(app, alice, "PUT", member, writer).await;
+    propose(app, alice, "alice/game", "f").await;
+    let pull = "/v1/repos/alice/game/pulls/1";
+    let comment = json!({"body": "hello"});
+    ok(
+        app,
+        carol,
+        "POST",
+        &format!("{pull}/comments"),
+        Some(comment),
+    )
+    .await;
+    let review = json!({"state": "request_changes", "body": "fix it"});
+    ok(app, carol, "POST", &format!("{pull}/reviews"), Some(review)).await;
+    ok(app, alice, "POST", &format!("{pull}/close"), None).await;
+    ok(app, alice, "POST", &format!("{pull}/reopen"), None).await;
+    ok(
+        app,
+        alice,
+        "POST",
+        &format!("{pull}/merge"),
+        Some(json!({})),
+    )
+    .await;
+
+    let pulls = page(app, carol, "?kind=pull").await;
+    assert_eq!(
+        seen(&pulls),
+        [
+            "alice/game pull_merged",
+            "alice/game pull_reopened",
+            "alice/game pull_closed",
+            "alice/game pull_reviewed",
+            "alice/game pull_opened",
+        ]
+    );
+    let reviewed = &pulls.entries[3];
+    assert_eq!(reviewed.kind, api::ActivityKind::Pull);
+    assert_eq!(reviewed.actor.as_deref(), Some("carol"));
+    assert!(reviewed.actor_public.is_some());
+    assert_eq!(reviewed.detail, "#1 Add f (request_changes)");
+    assert_eq!(
+        reviewed.pull,
+        Some(api::ActivityPull {
+            number: 1,
+            title: "Add f".into(),
+            review_state: Some("request_changes".into()),
+        })
+    );
+    assert_eq!(pulls.entries[4].detail, "#1 Add f");
+    assert!(page(app, bob, "?kind=pull").await.entries.is_empty());
+
+    let all = page(app, alice, "").await;
+    assert!(all.entries.windows(2).all(|p| p[0].id > p[1].id));
+    assert!(all.entries.iter().any(|e| e.pull.is_none()));
+    assert!(
+        all.entries.iter().any(|e| e.action == "branch_merged"),
+        "the merge of the branch keeps its own entry"
+    );
+    let (mut paged, mut before) = (Vec::new(), String::new());
+    loop {
+        let p = page(app, alice, &format!("?limit=2{before}")).await;
+        paged.extend(p.entries);
+        match p.next_before {
+            Some(next) => before = format!("&before={next}"),
+            None => break,
+        }
+    }
+    assert_eq!(paged, all.entries);
+    let in_open = page(app, alice, "?owner=alice&name=open&kind=pull").await;
+    assert!(in_open.entries.is_empty());
+
+    propose(app, alice, "alice/open", "g").await;
+    let watch = Some(json!({"level": "all"}));
+    ok(app, carol, "PUT", "/v1/repos/alice/open/watch", watch).await;
+    let watched = page(app, carol, "?kind=pull&owner=alice&name=open").await;
+    assert_eq!(seen(&watched), ["alice/open pull_opened"]);
+    assert_eq!(
+        watched.entries[0].actor, None,
+        "a watcher without a role is told no names"
+    );
 }

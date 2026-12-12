@@ -1153,6 +1153,7 @@ pub async fn a_failing_event_leaves_branch_and_pull_changes_unwritten(
         base: "main".into(),
         head: "f".into(),
         author: alice.user.clone(),
+        acting_admin: None,
         now: t0(),
     };
     meta.pulls()
@@ -1175,7 +1176,7 @@ pub async fn a_failing_event_leaves_branch_and_pull_changes_unwritten(
             &record.id,
             1,
             PullTransition::Reopen,
-            &alice.user,
+            (&alice.user).into(),
             t0(),
             Some(&refuse_pull),
         )
@@ -1183,7 +1184,14 @@ pub async fn a_failing_event_leaves_branch_and_pull_changes_unwritten(
         .unwrap_err();
     let close = PullTransition::Close { base: head, head };
     meta.pulls()
-        .transition_pull(&record.id, 1, close, &alice.user, t0(), Some(&refuse_pull))
+        .transition_pull(
+            &record.id,
+            1,
+            close,
+            (&alice.user).into(),
+            t0(),
+            Some(&refuse_pull),
+        )
         .await
         .unwrap_err();
     let pull = meta.pulls().get_pull(&record.id, 1).await.unwrap().unwrap();
