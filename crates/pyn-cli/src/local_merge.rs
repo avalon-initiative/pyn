@@ -1198,7 +1198,6 @@ fn proceed(
                 merging::clear(ws)?;
                 Index::default().save(ws)?;
                 let _ = std::fs::remove_dir_all(meld_dir(ws));
-                store.note_unreached(&done.orig);
                 if done.op == Op::Rewrite {
                     println!("Successfully rebased and updated refs/heads/{branch}.");
                     unstash(backend, ws, store, &done.stash, (done.tip, done.onto))?;

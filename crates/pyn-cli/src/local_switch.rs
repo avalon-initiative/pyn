@@ -104,7 +104,6 @@ pub(crate) fn branch_command(store: &LocalStore, ws: &Workspace, args: BranchArg
         if old == here && store.unborn(&here)? {
             return store.point_unborn(ws, &new);
         }
-        let mut replaced = None;
         if force_rename && new != old {
             if store.tip(&old)?.is_none() || new == DETACHED {
                 bail!("no branch named '{old}', or '{new}' is not a valid branch name");
@@ -112,8 +111,7 @@ pub(crate) fn branch_command(store: &LocalStore, ws: &Workspace, args: BranchArg
             if new == here {
                 bail!("cannot force-rename over the branch this workspace is on");
             }
-            replaced = store.tip(&new)?;
-            if replaced.is_some() {
+            if store.tip(&new)?.is_some() {
                 store.delete_branch(&new)?;
             }
         }
@@ -124,9 +122,6 @@ pub(crate) fn branch_command(store: &LocalStore, ws: &Workspace, args: BranchArg
                 .repo()
                 .refs()
                 .set_symbolic("HEAD", &format!("refs/heads/{new}"))?;
-        }
-        if let Some(lost) = replaced {
-            store.note_unreached(&lost);
         }
         return Ok(());
     }

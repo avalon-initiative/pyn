@@ -310,7 +310,6 @@ fn move_to(
         forwarded::note(store, branch, (&tip, &base), source, earlier)?;
     }
     println!("Successfully rebased and updated refs/heads/{branch}.");
-    store.note_unreached(&tip);
     Ok(())
 }
 

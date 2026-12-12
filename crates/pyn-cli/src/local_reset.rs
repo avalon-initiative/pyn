@@ -382,7 +382,6 @@ pub fn reset(backend: &dyn Backend, ws: &Workspace, args: ResetArgs) -> Result<(
     store.move_tip(&branch, tip, target, Reason::new(&target, &why))?;
     ws.save_state(&state)?;
     index.save(ws)?;
-    store.note_unreached(&tip);
     let at = short(&target.to_hex()).to_string();
     if store.standalone() {
         println!("Branch '{branch}' is now at {at}");

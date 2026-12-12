@@ -102,10 +102,9 @@ pyn commit -m "First version"
   is made read-only, an exclusive file commits like any other, and a merge treats it as a shared one (text by line, a
   binary file changed on both sides as a conflict). `pyn status` shows the declared mode of each file it lists and adds one
   line when one of them is exclusive.
-- **Commits nothing leads to.** When `reset`, `commit --amend`, `rebase` or `branch -M` moves a
-  branch off a commit that no branch or tag reaches any more, the command prints the commit's id, and leaving a detached
-  commit (for a branch or another commit) warns with it, as git does. The commit stays in the store and in the
-  [reflog](#the-reflog): `pyn branch <name> HEAD@{1}`, or the id, brings it back.
+- **Commits nothing leads to.** A commit that `reset`, `commit --amend` or `rebase` leaves behind stays in the store, and the
+  [reflog](#the-reflog) names it: `pyn branch <name> HEAD@{1}` brings it back. Leaving a detached commit (for a branch or
+  another commit) warns with its id, as git does.
 - The store says by itself that the repository has no server. Losing `config.toml` changes nothing; a `config.toml` that
   does not parse or turns `local_store` off is refused, and so is a store that cannot be opened. Only a `repo` setting
   connects the repository, so a server, repository or token set for the user or in the environment is never used for it.
