@@ -1,11 +1,55 @@
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 
 use pyn_object::{Algorithm, ObjectId, Signature};
 
-use crate::error::{Result, corrupt, invalid, io_at};
-use crate::refs::{RefStore, check_name};
+use crate::error::{Error, Result, corrupt, invalid, io_at};
+use crate::refs::{Ref, RefStore, check_name, lock_path};
+
+/// Whether git gives `name` a reflog of its own accord: `HEAD`, branches, remote-tracking branches and notes.
+pub fn logged_by_default(name: &str) -> bool {
+    name == "HEAD"
+        || ["refs/heads/", "refs/remotes/", "refs/notes/"]
+            .iter()
+            .any(|p| name.starts_with(p))
+}
+
+/// Lock files that go when this does.
+struct Locks(Vec<PathBuf>);
+
+impl Locks {
+    fn take(&mut self, path: PathBuf) -> Result<()> {
+        let parent = path.parent().ok_or_else(|| invalid("ref name", ""))?;
+        fs::create_dir_all(parent).map_err(io_at(parent))?;
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(io_at(&path))?;
+        self.0.push(path);
+        Ok(())
+    }
+}
+
+impl Drop for Locks {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// Whether the last write to `file` was cut off before its newline.
+fn torn(file: &mut fs::File) -> std::io::Result<bool> {
+    if file.seek(SeekFrom::End(0))? == 0 {
+        return Ok(false);
+    }
+    file.seek(SeekFrom::End(-1))?;
+    let mut last = [0u8; 1];
+    file.read_exact(&mut last)?;
+    Ok(last != *b"\n")
+}
 
 /// One line of a reflog: a ref moving from `old` to `new`, who did it and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,16 +162,24 @@ impl RefStore {
         }
         let parent = path.parent().ok_or_else(|| invalid("reflog", name))?;
         fs::create_dir_all(parent).map_err(io_at(parent))?;
+        if path.is_dir() {
+            remove_empty_tree(&path);
+        }
         let mut file = OpenOptions::new()
             .create(true)
+            .read(true)
             .append(true)
             .open(&path)
             .map_err(io_at(&path))?;
-        file.write_all(&entry.encode()).map_err(io_at(&path))?;
+        let mut line = entry.encode();
+        if torn(&mut file).map_err(io_at(&path))? {
+            line.insert(0, b'\n');
+        }
+        file.write_all(&line).map_err(io_at(&path))?;
         Ok(true)
     }
 
-    /// The reflog of `name`, oldest line first; empty when there is none.
+    /// The reflog of `name`, oldest line first, without the lines that do not parse; empty when there is none.
     pub fn read_reflog(&self, name: &str) -> Result<Vec<ReflogEntry>> {
         check_name(name)?;
         let path = self.reflog_path(name);
@@ -136,11 +188,31 @@ impl RefStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(io_at(&path)(e)),
         };
-        bytes
+        Ok(bytes
             .split(|b| *b == b'\n')
-            .filter(|l| !l.is_empty())
-            .map(|l| ReflogEntry::parse(self.algorithm, l))
-            .collect()
+            .filter_map(|l| ReflogEntry::parse(self.algorithm, l).ok())
+            .collect())
+    }
+
+    /// Rewrites the reflog of `name` to what `edit` makes of it (`None` leaves it), keeping out every write that
+    /// would log to it meanwhile.
+    pub fn edit_reflog<E: From<Error>>(
+        &self,
+        name: &str,
+        edit: impl FnOnce(Vec<ReflogEntry>) -> std::result::Result<Option<Vec<ReflogEntry>>, E>,
+    ) -> std::result::Result<(), E> {
+        check_name(name)?;
+        let mut locks = Locks(Vec::new());
+        locks.take(lock_path(&self.dir_for(name).join(name)))?;
+        if name == "HEAD"
+            && let Some(Ref::Symbolic(target)) = self.read(name)?
+        {
+            locks.take(lock_path(&self.dir_for(&target).join(&target)))?;
+        }
+        if let Some(entries) = edit(self.read_reflog(name)?)? {
+            self.replace_reflog(name, &entries)?;
+        }
+        Ok(())
     }
 
     /// Replaces the reflog of `name` with `entries`, or removes the file when there are none.
@@ -205,6 +277,16 @@ impl RefStore {
     }
 }
 
+/// Removes `dir` and the folders in it when no file is left there, as a deleted `a/b` leaves in the way of `a`.
+fn remove_empty_tree(dir: &std::path::Path) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        if entry.path().is_dir() {
+            remove_empty_tree(&entry.path());
+        }
+    }
+    let _ = fs::remove_dir(dir);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,5 +316,54 @@ mod tests {
         for n in 0..LINE.len() {
             let _ = ReflogEntry::parse(Algorithm::Sha1, &LINE.as_bytes()[..n]);
         }
+    }
+
+    fn store() -> (tempfile::TempDir, RefStore, ReflogEntry) {
+        let dir = tempfile::tempdir().unwrap();
+        crate::init(dir.path(), true, Algorithm::Sha1, "main").unwrap();
+        let path = dir.path().to_path_buf();
+        let entry = ReflogEntry::parse(Algorithm::Sha1, LINE.as_bytes()).unwrap();
+        let refs = RefStore::new(path.clone(), path, Algorithm::Sha1);
+        (dir, refs, entry)
+    }
+
+    #[test]
+    fn a_torn_line_is_skipped_and_does_not_take_the_next_one_with_it() {
+        let (dir, refs, entry) = store();
+        refs.append_reflog("HEAD", &entry, true).unwrap();
+        let path = dir.path().join("logs/HEAD");
+        let mut body = fs::read(&path).unwrap();
+        body.extend_from_slice(b"1111 torn");
+        fs::write(&path, body).unwrap();
+        refs.append_reflog("HEAD", &entry, false).unwrap();
+        assert_eq!(refs.read_reflog("HEAD").unwrap(), [entry.clone(), entry]);
+    }
+
+    #[test]
+    fn empty_folders_make_way_for_a_log() {
+        let (dir, refs, entry) = store();
+        let folder = dir.path().join("logs/refs/heads/a/b");
+        fs::create_dir_all(&folder).unwrap();
+        refs.append_reflog("refs/heads/a", &entry, true).unwrap();
+        assert_eq!(refs.read_reflog("refs/heads/a").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_edit_keeps_the_branch_head_is_on_from_moving() {
+        let (dir, refs, entry) = store();
+        refs.append_reflog("HEAD", &entry, true).unwrap();
+        let other = RefStore::new(
+            dir.path().to_path_buf(),
+            dir.path().to_path_buf(),
+            Algorithm::Sha1,
+        );
+        refs.edit_reflog("HEAD", |log| {
+            assert_eq!(log.len(), 1);
+            assert!(other.update("refs/heads/main", &entry.new).is_err());
+            Ok::<_, Error>(Some(Vec::new()))
+        })
+        .unwrap();
+        assert!(refs.read_reflog("HEAD").unwrap().is_empty());
+        other.update("refs/heads/main", &entry.new).unwrap();
     }
 }

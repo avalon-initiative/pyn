@@ -43,6 +43,7 @@ mod local_commit;
 mod local_merge;
 mod local_pick;
 mod local_rebase;
+mod local_refs;
 mod local_reset;
 mod local_store;
 mod local_switch;
@@ -278,7 +279,7 @@ enum Branching {
     Blame(git_home::BlameArgs),
     /// Like `blame`, in `git annotate`'s layout (a git repository only).
     Annotate(git_home::BlameArgs),
-    /// Show, check and prune the reflog (a git repository only).
+    /// Show, check and prune the reflog: where `HEAD` and each branch have been.
     Reflog(git_home::ReflogArgs),
     /// Track paths with Git LFS, and fetch, pull, push, list and prune its objects (a git repository only).
     Lfs(git_home::LfsArgs),
@@ -2081,7 +2082,7 @@ fn refuse_off_git(command: &Command) {
             eprintln!("{}", unsupported::message("annotate"));
             std::process::exit(1);
         }
-        Command::Branching(Branching::Reflog(_)) => {
+        Command::Branching(Branching::Reflog(_)) if !in_pyn_workspace() => {
             eprintln!("{}", unsupported::message("reflog"));
             std::process::exit(1);
         }
@@ -2714,7 +2715,6 @@ fn run(cli: Cli) -> Result<()> {
         | Command::Branching(Branching::Grep(_))
         | Command::Branching(Branching::Blame(_))
         | Command::Branching(Branching::Annotate(_))
-        | Command::Branching(Branching::Reflog(_))
         | Command::Branching(Branching::Lfs(_))
         | needs_git_repository!() => {
             bail!("this command runs before a server is consulted")
@@ -3202,6 +3202,9 @@ fn run(cli: Cli) -> Result<()> {
             local_pick::revert(&backend, in_workspace("revert")?, args)?;
         }
         Command::Branching(Branching::Tag(args)) => local_tags::run(&backend, ws.as_ref(), args)?,
+        Command::Branching(Branching::Reflog(args)) => {
+            local_refs::reflog(in_workspace("reflog")?, args)?
+        }
         Command::Syncing(Syncing::Rebase(args)) => {
             if ws.as_ref().is_some_and(|w| w.settings().local_store_on()) {
                 local_rebase::rebase(&backend, in_workspace("rebase")?, &args)?;
@@ -3242,7 +3245,7 @@ fn run(cli: Cli) -> Result<()> {
                 pathspec::parse(w, &cwd, &args.paths, Default::default(), false, usage_error)?;
             let commit = args
                 .revision
-                .map(|r| snapshot::resolve(&backend, &r))
+                .map(|r| snapshot::resolve(&backend, &branch::named_commit(w, &r)?))
                 .transpose()?;
             if format == short_status::Format::Table && !json_out::on() {
                 branch::print_header(Some(w));
@@ -3268,7 +3271,10 @@ fn run(cli: Cli) -> Result<()> {
                 merging::refuse_during_merge(w, "update")?;
             }
             let commit = revision
-                .map(|r| snapshot::resolve(&backend, &r))
+                .map(|r| {
+                    let w = in_workspace("update")?;
+                    snapshot::resolve(&backend, &branch::named_commit(w, &r)?)
+                })
                 .transpose()?;
             sync::update(&backend, in_workspace("update")?, &only, commit.as_deref())?;
         }

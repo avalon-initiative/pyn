@@ -15,7 +15,8 @@ use crate::backend::Backend;
 use crate::git_home::clean_message;
 use crate::git_home::meld;
 use crate::git_home::todo::{Cmd, Flag, Item};
-use crate::local_commit::{author, signature};
+use crate::local_commit::{author, logged, signature};
+use crate::local_refs::{Moves, Reason};
 use crate::local_store::{ALGORITHM, Files, LocalStore, build_trees, file_mode, parse_id};
 use crate::local_sync::{
     Conflict, Joined, Judge, Rejected, Step, api_mode, dirty_paths, local_ref, my_locks,
@@ -67,6 +68,19 @@ impl Op {
 
     fn replays(self) -> bool {
         matches!(self, Op::Pick | Op::Revert | Op::Rewrite)
+    }
+
+    /// What the reflog calls the moves of this operation.
+    fn action(self) -> &'static str {
+        match self {
+            Op::Rebase => "pull --rebase",
+            _ => self.noun(),
+        }
+    }
+
+    /// Whether the branch moves once, at the end, as after a rebase on a detached HEAD.
+    fn moves_once(self) -> bool {
+        matches!(self, Op::Rebase | Op::Rewrite)
     }
 
     /// Whether each commit made is announced as it is made.
@@ -169,6 +183,19 @@ pub struct LocalOp {
     /// A merge started by `pyn merge`, not by a pull.
     #[serde(default)]
     by_merge: bool,
+    #[serde(default)]
+    trace: Trace,
+}
+
+/// What the reflogs need to know of a replay that stopped.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Trace {
+    /// Rebase: the commit it started on.
+    #[serde(default)]
+    base: String,
+    /// Cherry-pick and revert: the commits made so far, each as `<id> <message>`.
+    #[serde(default)]
+    made: Vec<String>,
 }
 
 impl LocalOp {
@@ -181,6 +208,11 @@ impl LocalOp {
             Op::Revert => "revert",
             Op::Rewrite => "rebase",
         }
+    }
+
+    /// Whether the branch counts as unmoved until this ends.
+    pub fn rebases(&self) -> bool {
+        self.op.moves_once()
     }
 
     pub fn paused(&self) -> bool {
@@ -564,6 +596,7 @@ pub fn record_merge(
         no_ff: false,
         autostash: BTreeMap::new(),
         by_merge,
+        trace: Trace::default(),
     };
     let disk = flat(store, Some(stop.orig))?;
     record(
@@ -617,6 +650,12 @@ struct Run {
     dropped: usize,
     no_ff: bool,
     stash: BTreeMap<String, Stashed>,
+    /// The commit the replay started on.
+    base: ObjectId,
+    /// Cherry-pick and revert: every commit made, for the reflog of the branch.
+    made: Moves,
+    /// The moves the reflog of `HEAD` does not have yet.
+    fresh: Moves,
 }
 
 impl Run {
@@ -632,6 +671,9 @@ impl Run {
             dropped: 0,
             no_ff: false,
             stash: BTreeMap::new(),
+            base: tip,
+            made: Moves::new(),
+            fresh: Moves::new(),
         }
     }
 
@@ -659,7 +701,51 @@ impl Run {
             no_ff: self.no_ff,
             autostash: self.stash.clone(),
             by_merge: false,
+            trace: Trace {
+                base: self.base.to_hex(),
+                made: (self.made.iter())
+                    .map(|(id, why)| format!("{id} {why}"))
+                    .collect(),
+            },
         }
+    }
+
+    /// Notes a commit made, for the reflogs.
+    fn step(&mut self, id: ObjectId, why: String) {
+        if !self.op.moves_once() {
+            self.made.push((id, why.clone()));
+        }
+        self.fresh.push((id, why));
+    }
+
+    /// Notes a commit taken as it is; those right after the start belong to it, as git skips them.
+    fn pass(&mut self, id: ObjectId, cmd: Cmd) {
+        let start = format!("{} (start)", self.op.action());
+        match self.fresh.last_mut() {
+            Some((at, why)) if cmd == Cmd::Pick && why.starts_with(&start) => *at = id,
+            _ => {
+                let why = format!("{}: fast-forward", self.op.action());
+                self.fresh.push((id, why));
+            }
+        }
+    }
+
+    /// How the reflogs record the end of this run on `branch`.
+    fn end(&mut self, branch: &str) -> Reason {
+        let mut head = std::mem::take(&mut self.fresh);
+        let mut own = std::mem::take(&mut self.made);
+        if self.op.moves_once() {
+            let finish = format!("{} (finish)", self.op.action());
+            head.push((
+                self.tip,
+                format!("{finish}: returning to refs/heads/{branch}"),
+            ));
+            if self.tip != self.orig {
+                let line = format!("{finish}: refs/heads/{branch} onto {}", self.base);
+                own.push((self.tip, line));
+            }
+        }
+        Reason::head_only(head).with_own(self.orig, own)
     }
 }
 
@@ -716,6 +802,7 @@ fn replay(
             && !run.no_ff
         {
             run.tip = id;
+            run.pass(id, cmd);
             files = flat_tree(store, &commit.tree)?;
             parent_tree = commit.tree;
             if stops {
@@ -791,6 +878,8 @@ fn replay(
                 run.tip = repo
                     .objects()
                     .write(Kind::Commit, &record.encode(ALGORITHM)?)?;
+                let action = format!("{} ({})", run.op.action(), cmd.word());
+                run.step(run.tip, logged(&action, &record.message));
                 parent_tree = tree;
                 if !more_melds(&run) {
                     meld::clear(&meld_dir(ws));
@@ -846,6 +935,11 @@ fn replay(
         run.tip = repo
             .objects()
             .write(Kind::Commit, &record.encode(ALGORITHM)?)?;
+        let action = match run.op.moves_once() {
+            true => format!("{} ({})", run.op.action(), cmd.word()),
+            false => run.op.action().to_string(),
+        };
+        run.step(run.tip, logged(&action, &record.message));
         parent_tree = tree;
         if run.op.announces() {
             print_pick(branch, &run.tip, &record.message);
@@ -962,13 +1056,15 @@ pub fn begin_rebase(
     let Some(&orig) = outgoing.commits.last() else {
         bail!("there are no local commits to rebase");
     };
-    let run = Run::new(
+    let mut run = Run::new(
         Op::Rebase,
         orig,
         onto,
         onto,
         outgoing.commits.into_iter().map(Item::pick).collect(),
     );
+    let start = format!("{} (start): checkout {onto}", run.op.action());
+    run.fresh.push((onto, start));
     let disk = flat(store, Some(orig))?;
     proceed(backend, ws, store, (branch, who), run, Resume::new(&disk))
 }
@@ -978,6 +1074,8 @@ pub fn begin_rebase(
 pub struct Rewrite {
     pub moves: Vec<Move>,
     pub base: ObjectId,
+    /// What the person called the base.
+    pub start: String,
     pub tip: ObjectId,
     pub published: ObjectId,
     pub no_ff: bool,
@@ -1002,6 +1100,8 @@ pub fn begin_rewrite(
         rewrite.moves.into(),
     );
     run.no_ff = rewrite.no_ff;
+    let start = format!("{} (start): checkout {}", run.op.action(), rewrite.start);
+    run.fresh.push((run.base, start));
     run.stash = rewrite.stash;
     let disk = flat(store, Some(rewrite.tip))?;
     proceed(backend, ws, store, (branch, who), run, Resume::new(&disk))
@@ -1081,7 +1181,7 @@ fn proceed(
             replay(store, backend, ws, (who, branch), run)?
         };
         match replayed {
-            Replayed::Done(done) => {
+            Replayed::Done(mut done) => {
                 let end = flat(store, Some(done.tip))?;
                 materialize(
                     store,
@@ -1091,10 +1191,9 @@ fn proceed(
                     &BTreeMap::new(),
                     (&BTreeSet::new(), &BTreeSet::new()),
                 )?;
+                let reason = done.end(branch);
                 store
-                    .repo()
-                    .refs()
-                    .update_checked(&local_ref(branch), Expect::Id(at), &done.tip)
+                    .move_ref(&local_ref(branch), Expect::Id(at), &done.tip, reason)
                     .context("the local branch moved while pulling; run the command again")?;
                 merging::clear(ws)?;
                 Index::default().save(ws)?;
@@ -1158,6 +1257,7 @@ fn proceed(
                 record(
                     store, backend, ws, branch, &disk, &files, &conflicts, op, message,
                 )?;
+                store.log_head(&stopped.fresh)?;
                 return Err(Rejected(text).into());
             }
             Replayed::Paused {
@@ -1179,10 +1279,9 @@ fn proceed(
                     op,
                     String::new(),
                 )?;
-                if at != run.tip {
-                    store.move_tip(branch, at, run.tip)?;
-                    at = run.tip;
-                }
+                let reason = Reason::head_only(std::mem::take(&mut run.fresh));
+                store.move_tip(branch, at, run.tip, reason)?;
+                at = run.tip;
                 disk = files;
                 match item.cmd {
                     Cmd::Exec => {
@@ -1336,8 +1435,9 @@ pub fn finish(backend: &dyn Backend, ws: &Workspace, message: Option<String>) ->
             let tip = repo
                 .objects()
                 .write(Kind::Commit, &record.encode(ALGORITHM)?)?;
-            repo.refs()
-                .update_checked(&local_ref(&state.branch), Expect::Id(orig), &tip)
+            let reason = Reason::new(&tip, &logged("commit (merge)", &record.message));
+            store
+                .move_ref(&local_ref(&state.branch), Expect::Id(orig), &tip, reason)
                 .context("the local branch moved while pulling; run the command again")?;
             adopt(ws, &index)?;
             Index::default().save(ws)?;
@@ -1395,6 +1495,7 @@ pub fn finish(backend: &dyn Backend, ws: &Workspace, message: Option<String>) ->
                 run.tip = repo
                     .objects()
                     .write(Kind::Commit, &record.encode(ALGORITHM)?)?;
+                run.step(run.tip, logged("rebase (continue)", &record.message));
                 if !more_melds(&run) {
                     let _ = std::fs::remove_dir_all(meld_dir(ws));
                 }
@@ -1428,6 +1529,13 @@ pub fn finish(backend: &dyn Backend, ws: &Workspace, message: Option<String>) ->
                 run.tip = repo
                     .objects()
                     .write(Kind::Commit, &record.encode(ALGORITHM)?)?;
+                let action = match op.op {
+                    Op::Pick => "commit (cherry-pick)",
+                    Op::Revert => "commit",
+                    Op::Rebase => "pull --rebase (continue)",
+                    _ => "rebase (continue)",
+                };
+                run.step(run.tip, logged(action, &record.message));
                 if op.op.announces() {
                     print_pick(&state.branch, &run.tip, &record.message);
                 }
@@ -1458,6 +1566,12 @@ fn run_of(op: &LocalOp, tip: ObjectId) -> Result<Run> {
         dropped: op.dropped,
         no_ff: op.no_ff,
         stash: op.autostash.clone(),
+        base: id_of(&op.trace.base).unwrap_or(tip),
+        made: (op.trace.made.iter())
+            .filter_map(|line| line.split_once(' '))
+            .map(|(id, why)| Ok((id_of(id)?, why.to_string())))
+            .collect::<Result<_>>()?,
+        fresh: Moves::new(),
     })
 }
 
@@ -1604,10 +1718,19 @@ pub fn abort(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
         index.entries.retain(|p, _| !touched.contains(p));
     }
     index.save(ws)?;
-    if op.op == Op::Rewrite
-        && let Some(now) = at.filter(|now| *now != orig)
-    {
-        store.move_tip(&state.branch, now, orig)?;
+    let why = match op.op {
+        Op::Rebase | Op::Rewrite => format!(
+            "{} (abort): returning to refs/heads/{}",
+            op.op.action(),
+            state.branch
+        ),
+        Op::Merge => "reset: moving to HEAD".into(),
+        Op::Pick | Op::Revert => format!("reset: moving to {orig}"),
+    };
+    let back = Reason::head_only(vec![(orig, why)]);
+    match at {
+        Some(now) if op.op == Op::Rewrite => store.move_tip(&state.branch, now, orig, back)?,
+        _ => store.log_head(back.on_head())?,
     }
     merging::clear(ws)?;
     let _ = std::fs::remove_dir_all(meld_dir(ws));
@@ -1631,6 +1754,8 @@ pub fn quit(backend: &dyn Backend, ws: &Workspace) -> Result<()> {
     let at = store
         .tip(&state.branch)?
         .context("the rebase has no branch tip")?;
+    let orig = id_of(&op.orig)?;
+    store.log_quit(&state.branch, orig, at)?;
     merging::clear(ws)?;
     let _ = std::fs::remove_dir_all(meld_dir(ws));
     println!(
@@ -1853,6 +1978,7 @@ mod tests {
             no_ff: false,
             autostash: BTreeMap::new(),
             by_merge: false,
+            trace: Trace::default(),
         };
         let state = MergeState {
             version: STATE_VERSION,
@@ -1911,6 +2037,7 @@ mod tests {
             no_ff: false,
             autostash: BTreeMap::new(),
             by_merge: false,
+            trace: Trace::default(),
         };
         assert!(op.header().contains("commit 2 of 3, 1 left"));
     }
@@ -1933,6 +2060,7 @@ mod tests {
             no_ff: false,
             autostash: BTreeMap::new(),
             by_merge: false,
+            trace: Trace::default(),
         };
         assert!(op.header().contains("commit 0 of 1, 2 left"));
         let rebase = LocalOp {

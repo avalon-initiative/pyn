@@ -202,7 +202,8 @@ fn list_branches(store: &LocalStore, here: &str, verbose: bool, scope: Scope) ->
 
 fn create(store: &LocalStore, ws: &Workspace, new: &str, start: Option<&str>) -> Result<()> {
     let (at, tracks) = start_point(store, ws, start)?;
-    store.create_branch(new, &at)?;
+    let here = branch::name(Some(ws));
+    store.create_branch(new, &at, start.unwrap_or(&here))?;
     if let Some(up) = tracks {
         store.set_upstream(new, Some(&up))?;
         eprintln!("branch '{new}' set up to track 'origin/{up}'.");
@@ -402,7 +403,11 @@ pub(crate) fn go(
     target: (&str, &Target),
     (force, created): (bool, bool),
 ) -> Result<()> {
-    let (name, found) = target;
+    let (spec, found) = target;
+    let name = match found {
+        Target::Detached(_) => DETACHED,
+        _ => spec,
+    };
     merging::refuse_during_merge(ws, "switch")?;
     let already = branch::name(Some(ws)) == name && matches!(found, Target::Local(_));
     let (Target::Local(tip) | Target::Remote(tip) | Target::Detached(tip)) = found;
@@ -425,7 +430,7 @@ pub(crate) fn go(
         bail!(message);
     }
     if let Target::Remote(_) = found {
-        store.create_branch(name, tip)?;
+        store.create_branch(name, tip, &format!("refs/remotes/origin/{name}"))?;
         store.set_upstream(name, Some(name))?;
         eprintln!("branch '{name}' set up to track 'origin/{name}'.");
     }
@@ -439,14 +444,12 @@ pub(crate) fn go(
     ws.save_state(&state)?;
     applied?;
     index.save(ws)?;
+    let why = store.moving_to(spec)?;
     if let Target::Detached(_) = found {
-        store.set_detached(tip)?;
+        store.set_detached(tip, &why)?;
     }
     branch::set_current(ws, name)?;
-    store
-        .repo()
-        .refs()
-        .set_symbolic("HEAD", &format!("refs/heads/{name}"))?;
+    store.point_head(name, &why)?;
     if let Some(old) = left {
         if !matches!(found, Target::Detached(_)) {
             store.clear_detached()?;
@@ -584,7 +587,7 @@ pub(crate) fn detach(
         backend,
         ws,
         store,
-        (DETACHED, &Target::Detached(tip)),
+        (spec, &Target::Detached(tip)),
         (force, false),
     )
 }
@@ -617,7 +620,7 @@ pub(crate) fn create_and_go(
             "local changes would be overwritten by the switch; commit them or discard them with --force; nothing was changed"
         );
     }
-    store.create_branch(new, &at)?;
+    store.create_branch(new, &at, start.unwrap_or("HEAD"))?;
     if let Some(up) = tracks {
         store.set_upstream(new, Some(&up))?;
         eprintln!("branch '{new}' set up to track 'origin/{up}'.");

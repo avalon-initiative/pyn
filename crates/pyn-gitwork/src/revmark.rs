@@ -79,12 +79,13 @@ impl Repo {
             .ok_or_else(|| Error::Revision(format!("bad revision '{spec}'")))
     }
 
-    /// The ref whose reflog a `<base>@{n}` reads: `base` itself, or the current branch (`HEAD` when detached).
+    /// The ref whose reflog a `<base>@{n}` reads: `base` itself, or the current branch (`HEAD` when detached, which a
+    /// local store keeps as a ref of that name).
     fn mark_ref(&self, base: &str) -> Result<Option<String>> {
         if base.is_empty() {
             return Ok(Some(match self.refs().head()? {
-                Ref::Symbolic(target) => target,
-                Ref::Direct(_) => "HEAD".to_owned(),
+                Ref::Symbolic(target) if target != "refs/heads/HEAD" => target,
+                _ => "HEAD".to_owned(),
             }));
         }
         self.expand_ref_name(base)

@@ -22,6 +22,7 @@ use crate::forwarded;
 use crate::git_home::ServerPush;
 use crate::local_commit::signature;
 use crate::local_merge::{self, Control};
+use crate::local_refs::Reason;
 use crate::local_store::{ALGORITHM, Files, LocalStore, Trees, build_trees, parse_id};
 use crate::lock_view::LockView;
 use crate::lockcheck::{Gap, Locks};
@@ -496,16 +497,24 @@ impl LocalStore {
                 if !self.has(head)? {
                     bail!("the server's head {head} was not among the commits it sent");
                 }
-                refs.update(&tracking_ref(&branch), head)?;
+                let fetched = self.fetched(previous, head)?;
+                self.move_ref(&tracking_ref(&branch), Expect::Any, head, fetched)?;
                 if branch == current && refs.resolve(&local_ref(&branch))?.is_none() {
-                    refs.update(&local_ref(&branch), head)?;
                     refs.set_symbolic("HEAD", &local_ref(&branch))?;
+                    let cloned = Reason::new(head, &self.recorder.origin);
+                    self.move_ref(&local_ref(&branch), Expect::Any, head, cloned)?;
                     self.set_upstream(&branch, Some(&branch))?;
                 }
             }
             done.push((branch, Fetched { previous, head }));
         }
         Ok(done)
+    }
+
+    /// Moves the remote-tracking ref of `branch` to the head a push gave it.
+    fn pushed(&self, branch: &str, head: &ObjectId) -> Result<()> {
+        let reason = Reason::new(head, "update by push");
+        self.move_ref(&tracking_ref(branch), Expect::Any, head, reason)
     }
 
     /// The trees of `id` that `parent` does not hold at the same place, with their bodies.
@@ -1161,10 +1170,11 @@ pub fn pull(
         .flatten(store.tree_of(Some(theirs))?.as_ref(), &Pathspec::default())?;
     pyn_gitwork::check_paths(incoming.keys().map(Vec::as_slice))?;
     ws.check_collisions(incoming.keys())?;
-    let refs = store.repo().refs();
     if store.ancestors(Some(theirs))?.contains(&local) {
         guard_changes(&store, ws, Some(local), theirs)?;
-        refs.update_checked(&local_ref(&branch), Expect::Id(local), &theirs)
+        let forward = Reason::new(&theirs, "pull: Fast-forward");
+        store
+            .move_ref(&local_ref(&branch), Expect::Id(local), &theirs, forward)
             .context("the local branch moved while pulling; run the command again")?;
         println!(
             "Updating {}..{}\nFast-forward",
@@ -1234,7 +1244,9 @@ pub fn pull(
         .objects()
         .write(Kind::Commit, &record.encode(ALGORITHM)?)?;
     let merged = merged_files(&store, ws, local, theirs, tip)?;
-    refs.update_checked(&local_ref(&branch), Expect::Id(local), &tip)
+    let merge = Reason::new(&tip, "pull: Merge made by the 'ort' strategy.");
+    store
+        .move_ref(&local_ref(&branch), Expect::Id(local), &tip, merge)
         .context("the local branch moved while pulling; run the command again")?;
     for path in joined.kept {
         println!("Kept your version of {path}: you hold its lock");
@@ -1572,7 +1584,7 @@ fn push_branch(
     {
         check_resolved(ws, store, &outgoing, branch)?;
         let response = fast_forward_remote(backend, branch, (&head, &to))?;
-        store.repo().refs().update(&tracking_ref(branch), &to)?;
+        store.pushed(branch, &to)?;
         if current {
             adopt_pushed(backend, ws, store, &to, &response)?;
         }
@@ -1648,7 +1660,7 @@ fn push_branch(
         bail!("the server's head {head} is not the pushed commit {tip}");
     }
     head = tip;
-    store.repo().refs().update(&tracking_ref(branch), &head)?;
+    store.pushed(branch, &head)?;
     if current {
         adopt_pushed(backend, ws, store, &tip, &response)?;
     }

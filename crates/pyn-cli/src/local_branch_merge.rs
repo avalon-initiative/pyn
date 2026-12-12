@@ -12,6 +12,7 @@ use crate::backend::Backend;
 use crate::client::Api;
 use crate::git_home::clean_message;
 use crate::local_commit::{author, require_identity, signature};
+use crate::local_refs::Reason;
 use crate::local_store::{ALGORITHM, Files, LocalStore, build_trees};
 use crate::local_sync::{Joined, Judge, Rejected, local_ref};
 use crate::merging::MergeArgs;
@@ -71,7 +72,11 @@ fn source_of(
     }
     if local_tags::expand(store, spec)?.is_some() {
         let id = local_switch::resolve(store, ws, spec)?;
-        return Ok((id, Source::Tag(spec.to_string())));
+        let source = match spec.contains("@{") {
+            true => Source::Commit(spec.to_string()),
+            false => Source::Tag(spec.to_string()),
+        };
+        return Ok((id, source));
     }
     let found = branch::find(api, spec);
     if matches!(found, Ok(Some(_))) {
@@ -333,10 +338,9 @@ pub fn run(backend: &dyn Backend, api: &Api, ws: &Workspace, args: &MergeArgs) -
         }
         local_switch::bring_to(backend, ws, &store, &theirs)?;
         let earlier = forwarded::standing(&store, &here);
+        let why = format!("merge {spec}: Fast-forward");
         store
-            .repo()
-            .refs()
-            .update_checked(&local, was, &theirs)
+            .move_ref(&local, was, &theirs, Reason::new(&theirs, &why))
             .context(moved)?;
         if let Some(ours) = ours {
             forwarded::note(&store, &here, (&ours, &theirs), &source.label(), earlier)?;
@@ -437,10 +441,9 @@ pub fn run(backend: &dyn Backend, api: &Api, ws: &Workspace, args: &MergeArgs) -
         clean_message(&[message]),
     )?;
     local_switch::bring_to(backend, ws, &store, &tip)?;
+    let why = format!("merge {spec}: Merge made by the 'ort' strategy.");
     store
-        .repo()
-        .refs()
-        .update_checked(&local, was, &tip)
+        .move_ref(&local, was, &tip, Reason::new(&tip, &why))
         .context(moved)?;
     println!("Merge made by the 'ort' strategy.");
     print_paths(&before, &joined.files);

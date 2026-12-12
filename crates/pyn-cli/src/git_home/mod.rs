@@ -179,6 +179,8 @@ pub use push::PushArgs;
 pub use push::ServerPush;
 pub use rebase::RebaseArgs;
 pub use reflog::ReflogArgs;
+pub(crate) use reflog::{Logs, on_store as reflog_on_store};
+pub(crate) use refwrite::{log_identity, logs_ref};
 pub use remote::{RemoteArgs, on_server as remote_on_server};
 pub use repack::RepackArgs;
 pub use reset::ResetKind;

@@ -6,6 +6,7 @@ use anyhow::{Result, bail};
 use pyn_git::{ConfigFile, Expect};
 use pyn_object::ObjectId;
 
+use crate::local_refs::Reason;
 use crate::local_store::LocalStore;
 use crate::snapshot::short;
 use crate::workspace::Workspace;
@@ -90,7 +91,8 @@ impl LocalStore {
         Ok(self.repo().refs().resolve(&format!("{REMOTES}{name}"))?)
     }
 
-    pub fn create_branch(&self, name: &str, at: &ObjectId) -> Result<()> {
+    /// The ref of a branch that can be created, refusing a name no branch may have or one already has.
+    fn check_new_name(&self, name: &str) -> Result<String> {
         let full = format!("{HEADS}{name}");
         pyn_git::check_ref_name(&full)
             .map_err(|_| anyhow::anyhow!("'{name}' is not a valid branch name"))?;
@@ -100,10 +102,14 @@ impl LocalStore {
         if self.repo().refs().resolve(&full)?.is_some() {
             bail!("a branch named '{name}' already exists");
         }
-        self.repo()
-            .refs()
-            .update_checked(&full, Expect::Absent, at)?;
-        Ok(())
+        Ok(full)
+    }
+
+    /// Creates a branch at the commit `start` names, as its reflog says.
+    pub fn create_branch(&self, name: &str, at: &ObjectId, start: &str) -> Result<()> {
+        let full = self.check_new_name(name)?;
+        let why = format!("branch: Created from {start}");
+        self.move_ref(&full, Expect::Absent, at, Reason::new(at, &why))
     }
 
     /// Whether `branch` has no commit yet in a repository with no server, so it exists only as the workspace's branch.
@@ -124,12 +130,10 @@ impl LocalStore {
         crate::branch::record(ws, name)
     }
 
-    /// Points the detached HEAD at `at`.
-    pub(crate) fn set_detached(&self, at: &ObjectId) -> Result<()> {
-        self.repo()
-            .refs()
-            .update(&format!("{HEADS}{DETACHED}"), at)?;
-        Ok(())
+    /// Points the detached HEAD at `at`; `why` is recorded when HEAD is detached already.
+    pub(crate) fn set_detached(&self, at: &ObjectId, why: &str) -> Result<()> {
+        let full = format!("{HEADS}{DETACHED}");
+        self.move_ref(&full, Expect::Any, at, Reason::new(at, why))
     }
 
     /// Drops the detached HEAD's ref once the workspace is on a branch again.
@@ -179,7 +183,8 @@ impl LocalStore {
         let Some(tip) = self.tip(old)? else {
             bail!("no branch named '{old}'");
         };
-        self.create_branch(new, &tip)?;
+        self.check_new_name(new)?;
+        self.rename_ref(old, new, &tip)?;
         let upstream = self.upstream(old)?;
         self.delete_branch(old)?;
         if let Some(up) = upstream {

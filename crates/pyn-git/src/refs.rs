@@ -46,6 +46,11 @@ pub struct RefUpdate {
 pub trait RefObserver: Send + Sync {
     /// Returns false to refuse a `Prepared` transaction; the answer to the other states is ignored.
     fn transaction(&self, state: TxState, updates: &[RefUpdate]) -> bool;
+
+    /// `HEAD` is about to name `target`; returns false to refuse.
+    fn head_points_to(&self, _target: &str) -> bool {
+        true
+    }
 }
 
 /// Loose refs, `packed-refs` and `HEAD` for one repository (and one worktree).
@@ -266,7 +271,15 @@ impl RefStore {
             };
             match new {
                 Some(id) => self.transaction(&self.updates_for(name, Some(id)), publish),
-                None => publish(),
+                None => {
+                    let target = content.trim().strip_prefix("ref: ").unwrap_or_default();
+                    let refused = name == "HEAD"
+                        && (self.observer.as_ref()).is_some_and(|o| !o.head_points_to(target));
+                    if refused {
+                        return Err(Error::Vetoed);
+                    }
+                    publish()
+                }
             }
         });
         if result.is_err() {
