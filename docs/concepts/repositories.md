@@ -48,7 +48,7 @@ see [events](events/receiving.md#stable-ids) for the format and for how integrat
 
 **Reserved names.** `_`, `-`, `about`, `admin`, `api`, `assets`, `contact`, `enterprise`, `explore`, `features`, `healthz`,
 `help`, `login`, `logout`, `new`, `notifications`, `openapi`, `orgs`, `platform`, `pricing`, `privacy`, `readyz`, `register`,
-`search`, `security`, `settings`, `sign-in`, `signup`, `static`, `status`, `terms`, `user`, `users` and `v1` cannot be a user name or an
+`search`, `security`, `settings`, `sign-in`, `sign-up`, `signin`, `signup`, `static`, `status`, `terms`, `user`, `users` and `v1` cannot be a user name or an
 organization name, because the web app and the API use them as routes, and a build may add public pages (platform, pricing,
 contact, status, legal pages) at them. Accounts that already hold one of the later additions keep it; only new names are
 refused. The answer is `400 reserved_name`. (A repository name cannot be `-` either, since it must start with a letter or digit,
@@ -535,7 +535,9 @@ reads the repositories' [audit logs](access/audit.md#audit), so it adds no store
   several files shows several), `branch` (`branch_created`, `branch_deleted`, `branch_renamed`, `branch_merged`), `tag`
   (`tag_created`, `tag_deleted`), `lock` (`checkout`, `release`, `force_unlock`) and `access` (`member_added`, `member_removed`, `role_changed`,
   `role_permissions_changed`, `team_access_set`, `team_access_removed`, `base_role_changed`). Access changes show only where
-  the caller holds `view_audit` or `manage_users`; everything else needs only read access. Settings, tokens, invitations and
+  the caller holds `view_audit` or `manage_users`; everything else needs only read access. A fine-grained token sees a
+  private repository's `push`, `branch` and `tag` events only with `contents:read` and its `lock` events only with `locks:read`,
+  the grants of the routes that show the same data. Settings, tokens, invitations and
   the rest of the audit log stay in the log itself.
 - **Each entry** is `{id, at, owner, name, kind, action, actor, actor_current?, actor_public?, acting_admin?, path, detail,
   times?}`, the fields meaning what they do in the audit log; `path` is the file for push and lock events.
