@@ -1,7 +1,7 @@
 //! `branch`, `switch` and `checkout <branch>` in a workspace with the local store: branches are the store's own refs, as
 //! in git, and a switch needs the server only for files whose blobs the store lacks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use anyhow::{Context, Result, bail};
 use pyn_gitwork::Pathspec;
@@ -101,16 +101,21 @@ pub(crate) fn branch_command(store: &LocalStore, ws: &Workspace, args: BranchArg
         if old == DETACHED {
             bail!("cannot rename the detached HEAD; create a branch with `pyn switch -c <name>`");
         }
+        if old == here && store.unborn(&here)? {
+            return store.point_unborn(ws, &new);
+        }
         let folds = ws.case_insensitive()?;
-        let replaced = store.holder(&new, folds)?.filter(|r| *r != old);
-        if force_rename && let Some(replaced) = replaced {
+        let holder = store.holder(&new, folds)?.filter(|r| *r != old);
+        let mut replaced = None;
+        if force_rename && let Some(holder) = holder {
             if store.exact_tip(&old)?.is_none() {
                 bail!("no branch named '{old}'");
             }
-            if same_branch(&replaced, &here, folds) {
+            if same_branch(&holder, &here, folds) {
                 bail!("cannot force-rename over the branch this workspace is on");
             }
-            store.delete_branch(&replaced)?;
+            replaced = store.exact_tip(&holder)?;
+            store.delete_branch(&holder)?;
         }
         let new = store.rename_branch(&old, &new)?;
         if same_branch(&old, &here, folds) {
@@ -119,6 +124,9 @@ pub(crate) fn branch_command(store: &LocalStore, ws: &Workspace, args: BranchArg
                 .repo()
                 .refs()
                 .set_symbolic("HEAD", &format!("refs/heads/{new}"))?;
+        }
+        if let Some(lost) = replaced {
+            store.note_unreached(&lost);
         }
         return Ok(());
     }
@@ -315,6 +323,10 @@ pub(crate) fn find_target(
     if name == DETACHED {
         return Ok(None);
     }
+    // A name no branch can have, such as `HEAD~1`, is a commit.
+    if pyn_git::check_ref_name(&format!("refs/heads/{name}")).is_err() {
+        return Ok(None);
+    }
     let listed = match store.exact_tip(name)? {
         Some(_) => Some(name.to_string()),
         None => store.holder(name, ws.case_insensitive()?)?,
@@ -338,12 +350,11 @@ pub(crate) fn entries_at(
     store: &LocalStore,
     tip: &ObjectId,
 ) -> Result<Vec<api::SnapshotEntry>> {
-    let remotes: Vec<ObjectId> = store
-        .remote_heads()?
-        .into_iter()
-        .map(|(_, id)| id)
-        .collect();
-    let known = store.reach(remotes)?;
+    // With no server there is nobody to ask, also when the store holds commits of one.
+    let known = match store.standalone() {
+        true => HashSet::new(),
+        false => store.on_server()?,
+    };
     let (mut at, mut base) = (Some(*tip), None);
     while let Some(id) = at {
         if known.contains(&id) {
@@ -364,7 +375,10 @@ pub(crate) fn entries_at(
     };
     let tree = store.tree_of(Some(*tip))?;
     let files = store.repo().flatten(tree.as_ref(), &Pathspec::default())?;
+    crate::standalone::require_content(store, &files)?;
     let policy = match files.get(crate::policy::POLICY_PATH.as_bytes()) {
+        // Exclusive rules are a server's to enforce.
+        _ if store.standalone() => None,
         Some(e) => store
             .repo()
             .blob(&e.id)
@@ -413,10 +427,9 @@ pub(crate) fn go(
     }
     let already = branch::name(Some(ws)) == name && matches!(found, Target::Local(_));
     let (Target::Local(tip) | Target::Remote(tip) | Target::Detached(tip)) = found;
-    let left = if branch::name(Some(ws)) == DETACHED && !matches!(found, Target::Detached(_)) {
-        store.tip(DETACHED)?
-    } else {
-        None
+    let left = match branch::name(Some(ws)) == DETACHED {
+        true => store.tip(DETACHED)?,
+        false => None,
     };
     let snap = entries_at(backend, store, tip)?;
     let mut state = ws.load_state()?;
@@ -458,8 +471,10 @@ pub(crate) fn go(
         .refs()
         .set_symbolic("HEAD", &format!("refs/heads/{name}"))?;
     if let Some(old) = left {
+        if !matches!(found, Target::Detached(_)) {
+            store.clear_detached()?;
+        }
         warn_left_behind(store, &old)?;
-        store.clear_detached()?;
     }
     if let Target::Detached(_) = found {
         eprintln!(
@@ -478,16 +493,9 @@ pub(crate) fn go(
     Ok(())
 }
 
-/// Says so when the commits of a detached HEAD being left are on no branch.
+/// Says so when nothing leads to the commits of the detached HEAD that was left.
 fn warn_left_behind(store: &LocalStore, old: &ObjectId) -> Result<()> {
-    let tips = store
-        .heads()?
-        .into_iter()
-        .chain(store.remote_heads()?)
-        .map(|(_, id)| id)
-        .collect();
-    let kept = store.reach(tips)?;
-    let behind = store.ancestors(Some(*old))?.difference(&kept).count();
+    let behind = store.unreached(old)?;
     if behind > 0 {
         eprintln!(
             "Warning: you are leaving {behind} commit(s) behind, not connected to any of your branches.\n\
@@ -612,6 +620,12 @@ pub(crate) fn create_and_go(
     (new, start): (&str, Option<&str>),
     force: bool,
 ) -> Result<()> {
+    merging::refuse_during_merge(ws, "switch")?;
+    if start.is_none() && store.unborn(&branch::name(Some(ws)))? {
+        store.point_unborn(ws, new)?;
+        eprintln!("Switched to a new branch '{new}'");
+        return Ok(());
+    }
     let (at, tracks) = start_point(store, ws, start)?;
     if store.tip(new)?.is_some() {
         bail!("a branch named '{new}' already exists");
