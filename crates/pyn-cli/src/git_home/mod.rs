@@ -188,7 +188,7 @@ pub(crate) use shortlog::shortlog_outside_repo;
 pub use show_ref::ShowRefArgs;
 pub use signing::SignFlag;
 pub use sparse::SparseCheckoutArgs;
-pub(crate) use stage::clean_message;
+pub(crate) use stage::{clean_message, identity_date, identity_in};
 pub use stash::StashArgs;
 pub use submodule::SubmoduleArgs;
 pub use tags::TagArgs;

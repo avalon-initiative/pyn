@@ -281,7 +281,7 @@ change the server's branches.
 | `pyn switch --detach [<commit>]`, `pyn checkout <commit>` | put HEAD on a commit with no branch (local store only, see below) |
 | `pyn checkout <branch>`, `-b <new> [<start>]`, `-f` | the same, as in git |
 | `pyn checkout -- <path>...` | put files back to the revision the workspace has; `.` is the folder you are in |
-| `pyn checkout <branch\|commit> -- <path>...` | take the files as that branch or commit has them; they then show as modified |
+| `pyn checkout <branch\|commit> -- <path>...` | take the files as that branch or commit has them; they then show as modified. A file with edits, or one pyn does not track, asks for confirmation (or `--yes`) first, unless it already has that content |
 
 A switch plans every path before touching one. A file the target branch has with other content, or does not have, and
 that has local changes, and an untracked file in the way, stop the switch with a list of the paths and nothing changed;
@@ -296,6 +296,6 @@ In a workspace with the [local store](workspace.md#the-local-store), `pyn switch
 with no branch, as in git. `pyn status` says `HEAD detached at <id>` and `pyn branch` lists `* (HEAD detached at <id>)`;
 `--show-current` prints nothing. `pyn commit`, `reset`, `merge`, `cherry-pick` and `rebase` move only HEAD. The commit is kept
 in the store under the reserved name `HEAD`, so no branch can be called that. `pyn push` without a branch, `pull` and `update`
-refuse while detached. Leaving by a switch to a branch drops the detached commits and warns, naming the first one, when they
-are on no branch; `pyn switch -c <name>` first keeps them. A workspace without the local store has no detached HEAD:
+refuse while detached. Leaving for a branch or another commit warns, with the id to keep, when no branch or tag holds the
+detached commits; `pyn switch -c <name>` first keeps them. A workspace without the local store has no detached HEAD:
 `pyn checkout <commit>` is refused; use `pyn checkout -b <name> <commit>` or `pyn update --revision <commit>`.
