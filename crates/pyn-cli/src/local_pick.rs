@@ -301,8 +301,10 @@ fn apply(backend: &dyn Backend, ws: &Workspace, args: PickArgs, op: Op) -> Resul
     let Some(tip) = store.tip(&branch)? else {
         bail!("branch '{branch}' has no local commits");
     };
-    let Some(onto) = store.published(&branch)? else {
-        bail!("branch '{branch}' has not been fetched yet; run `pyn fetch` first");
+    let onto = match store.published(&branch)? {
+        Some(onto) => onto,
+        None if store.standalone() => tip,
+        None => bail!("branch '{branch}' has not been fetched yet; run `pyn fetch` first"),
     };
     let own = format!("refs/heads/{branch}");
     let resolve = |s: &str| -> Result<ObjectId> {

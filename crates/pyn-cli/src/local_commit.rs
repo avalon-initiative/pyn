@@ -66,7 +66,12 @@ fn clean(text: &str) -> Vec<u8> {
 
 /// The local commit identity at the current time: the account's name, with the `email` setting (the workspace's, else
 /// the user's), else the commit email the server reports, else the `.invalid` placeholder.
+///
+/// With no server it is `user.name` and `user.email`, as in git.
 pub fn signature(backend: &dyn Backend, ws: Option<&Workspace>) -> Result<Signature> {
+    if let Some(store) = ws.and_then(LocalStore::open).filter(LocalStore::standalone) {
+        return configured(&store, "committer");
+    }
     let (user, server_email) = backend.commit_identity()?;
     let setting = ws.and_then(|w| w.settings().email).or_else(|| {
         crate::userconfig::path()
@@ -79,6 +84,23 @@ pub fn signature(backend: &dyn Backend, ws: Option<&Workspace>) -> Result<Signat
         setting.or(server_email).as_deref(),
         chrono::Utc::now().timestamp(),
     ))
+}
+
+/// Who authors a new commit made by `who`: the same person, unless the repository has no server and the environment or
+/// configuration names another author.
+pub fn author(store: &LocalStore, who: &Signature) -> Result<Signature> {
+    match store.standalone() {
+        true => configured(store, "author"),
+        false => Ok(who.clone()),
+    }
+}
+
+fn configured(store: &LocalStore, role: &str) -> Result<Signature> {
+    let config = crate::git_home::effective_config(Some(store.config_file()))?;
+    crate::git_home::identity_in(&config, role)?.context(
+        "pyn does not know who you are; set your name and email with `pyn config --global user.name \"Your Name\"` and \
+         `pyn config --global user.email you@example.com` (without --global for this repository only)",
+    )
 }
 
 fn signature_of(user: &str, email: Option<&str>, time: i64) -> Signature {

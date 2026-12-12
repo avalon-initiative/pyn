@@ -391,7 +391,8 @@ pub fn run(backend: &dyn Backend, api: &Api, ws: &Workspace, args: &MergeArgs) -
         }
     }
     // An older server takes a merge only once it holds the merged commits.
-    let unpublished = !store.on_server()?.contains(&theirs)
+    let unpublished = !store.standalone()
+        && !store.on_server()?.contains(&theirs)
         && !crate::packed::capabilities(api).is_some_and(|c| c.push_side_commits);
     let hint = || {
         if unpublished {

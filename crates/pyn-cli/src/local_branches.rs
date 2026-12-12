@@ -7,6 +7,7 @@ use pyn_git::{ConfigFile, Expect};
 use pyn_object::ObjectId;
 
 use crate::local_store::LocalStore;
+use crate::workspace::Workspace;
 
 const REMOTE: &str = "origin";
 const HEADS: &str = "refs/heads/";
@@ -15,7 +16,7 @@ pub(crate) const DETACHED: &str = "HEAD";
 const REMOTES: &str = "refs/remotes/origin/";
 
 impl LocalStore {
-    fn config_file(&self) -> std::path::PathBuf {
+    pub(crate) fn config_file(&self) -> std::path::PathBuf {
         self.repo().git().git_dir().join("config")
     }
 
@@ -104,6 +105,24 @@ impl LocalStore {
         Ok(())
     }
 
+    /// Whether `branch` has no commit yet in a repository with no server, so it exists only as the workspace's branch.
+    pub(crate) fn unborn(&self, branch: &str) -> Result<bool> {
+        Ok(self.standalone() && self.tip(branch)?.is_none())
+    }
+
+    /// Gives the workspace's branch, which has no commit yet, the name `name`.
+    pub(crate) fn point_unborn(&self, ws: &Workspace, name: &str) -> Result<()> {
+        let full = format!("{HEADS}{name}");
+        if name == DETACHED || pyn_git::check_ref_name(&full).is_err() {
+            bail!("'{name}' is not a valid branch name");
+        }
+        if self.tip(name)?.is_some() {
+            bail!("a branch named '{name}' already exists");
+        }
+        self.repo().refs().set_symbolic("HEAD", &full)?;
+        crate::branch::record(ws, name)
+    }
+
     /// Points the detached HEAD at `at`.
     pub(crate) fn set_detached(&self, at: &ObjectId) -> Result<()> {
         self.repo()
@@ -157,6 +176,9 @@ impl LocalStore {
     pub(crate) fn newest_on_server(&self, branch: &str) -> Result<Option<ObjectId>> {
         let remotes = self.remote_heads()?.into_iter().map(|(_, id)| id).collect();
         let known = self.reach(remotes)?;
+        if known.is_empty() {
+            return Ok(None);
+        }
         let mut at = self.tip(branch)?;
         while let Some(id) = at {
             if known.contains(&id) {

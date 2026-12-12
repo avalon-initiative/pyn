@@ -150,28 +150,28 @@ fn refuse_unbuilt(args: &RebaseArgs) -> Result<()> {
     Ok(())
 }
 
-/// Which commits the commands of a sheet may name: unpublished ones, and no merges.
+/// Which commits the commands of a sheet may name: unpublished ones (with no server, all of them), and no merges.
 struct Guard<'a> {
     store: &'a LocalStore,
-    published: ObjectId,
+    published: Option<ObjectId>,
     already: HashSet<ObjectId>,
 }
 
 impl<'a> Guard<'a> {
-    fn new(store: &'a LocalStore, published: ObjectId) -> Result<Self> {
+    fn new(store: &'a LocalStore, published: Option<ObjectId>) -> Result<Self> {
         Ok(Guard {
             store,
             published,
-            already: ancestors(store.repo(), &published)?,
+            already: store.ancestors(published)?,
         })
     }
 
     fn usable(&self, id: &ObjectId, subject: &str) -> Result<()> {
-        if self.already.contains(id) {
+        if let Some(published) = self.published.filter(|_| self.already.contains(id)) {
             bail!(
                 "commit {} ({subject}) is already published; `pyn rebase` rewrites only local commits, so name an upstream at or after the published tip {}; nothing was changed",
                 short(&id.to_hex()),
-                short(&self.published.to_hex())
+                short(&published.to_hex())
             );
         }
         if self.store.repo().commit(id)?.parents.len() > 1 {
@@ -214,9 +214,10 @@ impl<'a> Guard<'a> {
 
 fn edit_todo(ws: &Workspace, store: &LocalStore) -> Result<()> {
     local_merge::edit_todo(ws, |branch, todo| {
-        let published = store
-            .published(branch)?
-            .context("the rebase has no published tip")?;
+        let published = store.published(branch)?;
+        if published.is_none() && !store.standalone() {
+            bail!("the rebase has no published tip");
+        }
         let names = Named {
             store,
             own: format!("refs/heads/{branch}"),
@@ -334,28 +335,37 @@ fn start(
     let Some(tip) = store.tip(&branch)? else {
         bail!("branch '{branch}' has no local commits");
     };
-    let Some(published) = store.published_or_base(&branch)? else {
+    let published = store.published_or_base(&branch)?;
+    if published.is_none() && !store.standalone() {
         bail!("branch '{branch}' has not been fetched yet; run `pyn fetch` first");
-    };
+    }
     let names = Named {
         store,
         own: format!("refs/heads/{branch}"),
     };
-    let named = |spec: &Option<String>, what: &str, default: ObjectId| match spec {
+    let named = |spec: &Option<String>, what: &str, default: Option<ObjectId>| match spec {
         Some(s) => names
             .find(s)
             .ok_or_else(|| anyhow!("{what} '{s}'; nothing was changed")),
-        None => Ok(default),
+        None => default.context(
+            "no server branch to rebase onto; name a branch or commit: `pyn rebase <upstream>`",
+        ),
     };
     let upstream = named(&args.upstream, "invalid upstream", published)?;
-    let base = named(&args.onto, "does not point to a valid commit", upstream)?;
+    let base = named(
+        &args.onto,
+        "does not point to a valid commit",
+        Some(upstream),
+    )?;
     let repo = store.repo();
     let guard = Guard::new(store, published)?;
     let range = walk(repo, &[tip], ancestors(repo, &upstream)?)?;
     for id in &range {
         guard.usable(id, &names.subject(id)?)?;
     }
-    if !ancestors(repo, &base)?.contains(&published) {
+    if let Some(published) = published
+        && !ancestors(repo, &base)?.contains(&published)
+    {
         bail!(
             "the new base does not contain the published tip {}, so the result could not be pushed; nothing was changed",
             short(&published.to_hex())
@@ -410,7 +420,7 @@ fn start(
             moves,
             base,
             tip,
-            published,
+            published: published.unwrap_or(tip),
             no_ff: args.no_ff,
             stash: stash.clone(),
         },

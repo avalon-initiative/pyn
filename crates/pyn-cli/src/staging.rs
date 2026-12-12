@@ -640,6 +640,10 @@ pub fn commit(
     take: Take<'_>,
     flags: &GitCommitArgs,
 ) -> Result<()> {
+    if crate::standalone::is(ws) {
+        // Known before anything is staged or an editor opens.
+        local_commit::signature(backend, Some(ws))?;
+    }
     let selection = select(backend, ws, &take)?;
     let index = &selection.index;
     if index.entries.is_empty() {
@@ -808,7 +812,7 @@ pub fn amend(
     let Some(tip) = store.tip(&branch)? else {
         bail!("there is no commit to amend on branch '{branch}'");
     };
-    if store.unpublished(&branch)?.ahead == 0 {
+    if !store.standalone() && store.unpublished(&branch)?.ahead == 0 {
         bail!(
             "the tip of '{branch}' ({}) is published, and published commits are immutable; make a new commit instead",
             crate::snapshot::short(&tip.to_hex())
@@ -876,7 +880,7 @@ fn commit_local(
         );
     }
     let who = local_commit::signature(backend, Some(ws))?;
-    let author = flags.server_author(&who)?;
+    let author = flags.server_author(&local_commit::author(store, &who)?)?;
     let restored = restore_notes::headers(ws, &changes)?;
     let Some(made) = store.commit_staged(&branch, &changes, message, &author, &who, restored)?
     else {

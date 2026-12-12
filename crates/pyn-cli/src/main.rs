@@ -84,6 +84,7 @@ mod short_status;
 mod snapshot;
 mod staging;
 mod stale_edit;
+mod standalone;
 mod stranded;
 mod sync;
 mod table;
@@ -326,9 +327,12 @@ enum Workspaces {
     LsRemote(ls_remote::LsRemoteArgs),
     /// Create, verify and unpack git bundle files (`list-heads` works anywhere; the rest need a git repository).
     Bundle(git_home::BundleArgs),
-    /// Show what differs between this workspace and the server.
+    /// Show what changed in this workspace, and what differs from the server when there is one.
     Status(short_status::StatusArgs),
     /// Start a pyn repository in a folder that is not tracked yet (`pyn convert` adopts a git repository).
+    ///
+    /// With no server set it is complete on its own: commits, branches and merges are local, and only sharing and locks
+    /// need a server. With one set (`--server`, `PYN_SERVER` or the user setting) it is a workspace for that server.
     Init(init_pyn::InitArgs),
     /// Start a new repository used like git: a real `.git` written by pyn, plus pyn's own folder.
     InitGit(git_home::InitGitArgs),
@@ -680,12 +684,13 @@ enum History {
     /// the server at once, which needs the lock and the restore permission and asks for confirmation. In a git
     /// repository this follows `git restore`.
     Restore {
-        /// A path and its older revision (or use --source), or with --staged the paths to unstage.
+        /// A path and its older revision (or use --source), or with --staged the paths to unstage. With no server, the
+        /// paths to put back to the last commit.
         #[arg(required_unless_present_any = ["patch", "pathspec_from_file"])]
         args: Vec<String>,
         #[command(flatten)]
         pathspec_file: pathspec::PathspecFile,
-        /// The older revision to restore from, as in `git restore --source`; in a git repository, a commit.
+        /// The older revision to restore from, as in `git restore --source`; in a git repository or with no server, a commit.
         #[arg(short = 's', long)]
         source: Option<String>,
         /// Unstage the paths: put the staged changes back to the last commit, or with a revision stage its content.
@@ -2084,6 +2089,63 @@ fn refuse_off_git(command: &Command) {
     }
 }
 
+/// The workspace the command acts on, and whether it runs in a repository that has no server. There a command only a
+/// server can answer is refused, unless it names another repository and needs no workspace.
+fn without_server(cli: &Cli, ws: Option<Workspace>) -> Result<(Option<Workspace>, bool)> {
+    if runs_anywhere(&cli.command)
+        || matches!(
+            cli.command,
+            Command::Identity(Identity::Config(_)) | Command::Accounts(Accounts::Clone { .. })
+        )
+        || !ws.as_ref().is_some_and(standalone::is)
+    {
+        return Ok((ws, false));
+    }
+    if works_alone(&cli.command) {
+        return Ok((ws, true));
+    }
+    let on_workspace = matches!(
+        cli.command,
+        Command::Syncing(_) | Command::Branching(_) | Command::Workspaces(_)
+    );
+    if cli.repo.is_some() && !on_workspace {
+        return Ok((None, false));
+    }
+    let command = match &cli.command {
+        Command::Branching(Branching::Tag(_)) => "tag --server".to_string(),
+        Command::Workspaces(Workspaces::Convert(_)) => "convert --home git".to_string(),
+        _ => first_subcommand().unwrap_or_default(),
+    };
+    Err(standalone::NotConnected::new(&command).into())
+}
+
+/// Commands that need nobody else, so a repository with no server has them.
+fn works_alone(command: &Command) -> bool {
+    match command {
+        Command::Branching(Branching::Tag(args)) => !args.server,
+        Command::Branching(Branching::Pr(_)) => false,
+        Command::Branching(_)
+        | Command::Inspection(Inspection::Diff { .. })
+        | Command::Plumbing(Plumbing::Show { .. })
+        | Command::Workspaces(Workspaces::Status(_))
+        | Command::Locking(Locking::Edit { .. })
+        | Command::History(History::Log { .. } | History::Restore { .. }) => true,
+        Command::Editing(editing) => matches!(
+            editing,
+            Editing::Add { .. } | Editing::Rm(_) | Editing::Mv(_) | Editing::Commit { .. }
+        ),
+        Command::Syncing(syncing) => matches!(
+            syncing,
+            Syncing::Reset(_)
+                | Syncing::CherryPick(_)
+                | Syncing::Revert(_)
+                | Syncing::Rebase(_)
+                | Syncing::Migrate
+        ),
+        _ => false,
+    }
+}
+
 /// Commands that address a server through the global config, so a git repository does not stop them.
 fn runs_anywhere(command: &Command) -> bool {
     matches!(
@@ -2416,6 +2478,7 @@ fn run(cli: Cli) -> Result<()> {
     } else {
         Workspace::discover(&cwd)
     };
+    let (ws, alone) = without_server(&cli, ws)?;
     let user_config = userconfig::path()?;
     let (mine, mut yours) = (
         ws.as_ref().map(Workspace::settings).unwrap_or_default(),
@@ -2425,7 +2488,11 @@ fn run(cli: Cli) -> Result<()> {
         Command::Accounts(Accounts::Clone { source, .. }) => Some(address::parse_source(source)?),
         _ => None,
     };
-    let needs_server = !matches!(cli.command, Command::Identity(Identity::Config(_)))
+    let needs_server = !alone
+        && !matches!(
+            cli.command,
+            Command::Identity(Identity::Config(_) | Identity::Version { check: false })
+        )
         && source.as_ref().is_none_or(|s| s.server.is_none());
     if needs_server
         && cli.server.is_none()
@@ -2465,11 +2532,15 @@ fn run(cli: Cli) -> Result<()> {
         .unwrap_or_else(|| DEFAULT_SERVER.to_string());
     let repo = match &source {
         Some(s) => Some(s.repo.clone()),
+        None if alone => None,
         None => resolve(cli.repo, mine.repo.as_ref(), yours.repo.as_ref(), None),
     };
     let repo_flag = cli.repo_typed;
     let base = server.trim_end_matches('/').to_string();
-    let token = credentials::token_for(cli.token, &base)?;
+    let token = match alone {
+        true => None,
+        false => credentials::token_for(cli.token, &base)?,
+    };
     if matches!(cli.command, Command::Accounts(Accounts::Login { .. })) {
         credentials::warn_cleartext(&base, true);
     } else if token.is_some()
@@ -2501,24 +2572,28 @@ fn run(cli: Cli) -> Result<()> {
             cli.command,
             Command::Workspaces(Workspaces::Update { .. } | Workspaces::Status(_))
         );
-    let mut api = Api {
-        transport: Box::new(http_transport::HttpTransport::new(base.clone())?),
-        base,
-        token,
-        user: resolve(cli.user, mine.user.as_ref(), yours.user.as_ref(), None),
-        repo,
-        branch,
-        follows_upstream,
-        on_git,
-        part_size: resolve(
-            None,
-            mine.upload_part_size.as_ref(),
-            yours.upload_part_size.as_ref(),
-            None,
-        )
-        .map_or(Ok(transfer::DEFAULT_PART_SIZE), |v| {
-            transfer::parse_part_size(&v)
-        })?,
+    let mut api = if alone {
+        standalone::api()
+    } else {
+        Api {
+            transport: Box::new(http_transport::HttpTransport::new(base.clone())?),
+            base,
+            token,
+            user: resolve(cli.user, mine.user.as_ref(), yours.user.as_ref(), None),
+            repo,
+            branch,
+            follows_upstream,
+            on_git,
+            part_size: resolve(
+                None,
+                mine.upload_part_size.as_ref(),
+                yours.upload_part_size.as_ref(),
+                None,
+            )
+            .map_or(Ok(transfer::DEFAULT_PART_SIZE), |v| {
+                transfer::parse_part_size(&v)
+            })?,
+        }
     };
     if let Some(w) = &ws
         && own_repo
@@ -2545,7 +2620,7 @@ fn run(cli: Cli) -> Result<()> {
         }
     }
     let store = ws.as_ref().and_then(local_store::LocalStore::open);
-    let backend = backend.with_store(store);
+    let backend = backend.with_store(store, branch::name(ws.as_ref()));
     let rp = |p: &str| -> Result<String> {
         match &ws {
             Some(w) => w.repo_path(&cwd, p),
@@ -3747,6 +3822,7 @@ fn run(cli: Cli) -> Result<()> {
         {
             branch::note_branch(ws.as_ref());
             let limit = limit.unwrap_or(50);
+            let store = ws.as_ref().and_then(local_store::LocalStore::open);
             let selected = log_filter::selects(path.as_deref(), &log_args, &cwd, true);
             if selected && filter.is_some() {
                 usage_error(
@@ -3762,11 +3838,7 @@ fn run(cli: Cli) -> Result<()> {
                 if narrow.from.is_some() {
                     usage_error("`pyn log --ref` cannot combine with revisions");
                 }
-                let target = pyn_server::resolve_ref(backend.pyn_server("log --ref")?, at)?;
-                let Some(commit) = target.commit else {
-                    bail!("{at} has no commits yet");
-                };
-                narrow.from = Some(commit);
+                narrow.from = Some(log_json::commit_at(&backend, store.as_ref(), at)?);
             }
             let parts = log_args.diff_parts();
             let rendering = match log_args.format().requested()? {
@@ -3783,18 +3855,19 @@ fn run(cli: Cli) -> Result<()> {
                 }
                 return log_formatted(&backend, ws.as_ref(), limit, &rendering, &parts, &narrow);
             }
-            let mut rows: Vec<Vec<String>> =
-                match ws.as_ref().and_then(local_store::LocalStore::open) {
-                    Some(store) if !selected && at.is_none() => {
-                        local_view::log_rows(&store, &branch::name(ws.as_ref()))?
-                    }
-                    _ => Vec::new(),
-                };
-            rows.truncate(limit);
+            let here = branch::name(ws.as_ref());
+            let local = log_filter::reads_store(store.as_ref(), &narrow);
+            let wanted = local_view::Wanted {
+                narrow: &narrow,
+                limit,
+            };
+            let mut rows = match &store {
+                Some(store) if local => local_view::log_rows(store, &here, wanted)?,
+                _ => Vec::new(),
+            };
+            let whole = local && local_view::holds_all(store.as_ref(), &here);
             let mut pager = paging::Pager::new("commit");
-            while rows.len() < limit
-                && !(branch::is_detached(ws.as_ref()) && !selected && at.is_none())
-            {
+            while rows.len() < limit && !whole {
                 let page = backend.commit_page_filtered(
                     pager.cursor(),
                     (limit - rows.len()).min(200),
@@ -3840,21 +3913,28 @@ fn run(cli: Cli) -> Result<()> {
                 Some(p) => local_view::LogScope::Path(p.as_str()),
                 None => local_view::LogScope::Repo(filter.as_deref()),
             };
-            let mut local_rows = match &store {
-                Some(store) if at.is_none() => {
-                    local_view::revision_rows(store, &branch::name(ws.as_ref()), &scope)?
+            let max = limit.unwrap_or(if path.is_some() { usize::MAX } else { 50 });
+            let here = branch::name(ws.as_ref());
+            let alone = store.as_ref().is_some_and(|s| s.standalone());
+            let from = match &at {
+                Some(at) if alone => Some(log_json::commit_at(&backend, store.as_ref(), at)?),
+                _ => None,
+            };
+            let local = at.is_none() || alone;
+            let local_rows = match &store {
+                Some(store) if local => {
+                    local_view::revision_rows(store, &here, &scope, (from.as_deref(), max))?
                 }
                 _ => Vec::new(),
             };
-            let max = limit.unwrap_or(if path.is_some() { usize::MAX } else { 50 });
-            local_rows.truncate(max);
-            let rest = if branch::is_detached(ws.as_ref()) && at.is_none() && store.is_some() {
+            let rest = if local && local_view::holds_all(store.as_ref(), &here) {
                 0
             } else {
                 max - local_rows.len()
             };
             let repo_wide = path.is_none();
             let server = match &at {
+                Some(_) if alone => None,
                 Some(_) => Some(backend.pyn_server("log --ref")?),
                 None => None,
             };
@@ -3923,6 +4003,31 @@ fn run(cli: Cli) -> Result<()> {
         | Command::History(History::Restore { merge: true, .. }) => usage_error(
             "`restore --ours`, `--theirs` and `--merge` need a git repository; a pyn server has no merge to take a side of",
         ),
+        Command::History(History::Restore {
+            args,
+            source,
+            staged,
+            worktree,
+            message,
+            yes,
+            ..
+        }) if alone && (!staged || worktree || source.is_some()) => {
+            if message.is_some() {
+                usage_error("`restore` makes no commit, so it takes no message");
+            }
+            if staged && source.is_some() {
+                usage_error(
+                    "`restore --staged --source` needs a git repository; take the files with \
+                     `pyn restore --source <commit> <path>` and stage them with `pyn add`",
+                );
+            }
+            let w = in_workspace("restore")?;
+            if staged {
+                staging::unstage(w, &cwd, &args)?;
+            }
+            let source = source.map(|s| branch::named_commit(w, &s)).transpose()?;
+            branch::restore_paths(&backend, w, &cwd, source.as_deref(), &args, yes, &rp)?;
+        }
         Command::History(History::Restore {
             args,
             source,
@@ -4446,21 +4551,20 @@ fn log_formatted(
     narrow: &log_filter::CommitFilter,
 ) -> Result<()> {
     let store = ws.and_then(local_store::LocalStore::open);
-    let mut commits = match &store {
-        Some(store) if *narrow == log_filter::CommitFilter::default() => {
-            local_view::log_commits(store, &branch::name(ws))?
+    let here = branch::name(ws);
+    let from_store = log_filter::reads_store(store.as_ref(), narrow);
+    let mut commits: Vec<api::Commit> = match &store {
+        Some(store) if from_store => {
+            local_view::log_commits(store, &here, local_view::Wanted { narrow, limit })?
                 .into_iter()
                 .map(|(c, _)| c)
                 .collect()
         }
         _ => Vec::new(),
     };
-    commits.truncate(limit);
     let local = commits.len();
     let mut pager = paging::Pager::new("commit");
-    let whole = branch::is_detached(ws)
-        && store.is_some()
-        && *narrow == log_filter::CommitFilter::default();
+    let whole = from_store && local_view::holds_all(store.as_ref(), &here);
     while commits.len() < limit && !whole {
         let page = backend.commit_page_filtered(
             pager.cursor(),
@@ -6071,6 +6175,12 @@ fn config_command(
             } else {
                 let w =
                     ws.context("not in a workspace; run `pyn clone <dir>` first, or use --global")?;
+                if key == "local_store" && value == "false" && standalone::is(w) {
+                    bail!(
+                        "this repository has no server, so its local store holds the only copy of its history; \
+                         it cannot be turned off"
+                    );
+                }
                 let mut settings = mine.clone();
                 settings.set(&key, value)?;
                 settings.save(&w.config_path())?;

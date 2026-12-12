@@ -8,6 +8,8 @@ use clap::Args;
 use pyn_git::{Config, ConfigFile};
 
 use super::plumbing::emit_bytes;
+use crate::local_store::LocalStore;
+use crate::workspace::Workspace;
 
 #[derive(Debug, Args, Default)]
 pub struct ConfigFlags {
@@ -164,8 +166,25 @@ pub(super) fn global_target() -> PathBuf {
     files.iter().find(|p| p.is_file()).unwrap_or(home).clone()
 }
 
+/// The repository's own file: a git repository's, or the store's of a pyn repository with no server.
 fn local_path(cwd: &Path) -> Result<Option<PathBuf>> {
-    Ok(super::detect(cwd)?.map(|g| g.local_config_path()))
+    if let Some(git) = super::detect(cwd)? {
+        return Ok(Some(git.local_config_path()));
+    }
+    Ok(Workspace::discover(cwd)
+        .and_then(|ws| LocalStore::open(&ws))
+        .filter(LocalStore::standalone)
+        .map(|store| store.config_file()))
+}
+
+/// The settings in effect with `local` as the repository's own file: system, then user, then `local`.
+pub(crate) fn effective(local: Option<PathBuf>) -> Result<Config> {
+    let mut config = Config::default();
+    let sources = system_file().into_iter().chain(global_files()).chain(local);
+    for path in sources.filter(|p| p.is_file()) {
+        config.extend(Config::read(&path)?);
+    }
+    Ok(config)
 }
 
 pub fn run(cwd: &Path, f: &ConfigFlags) -> Result<()> {
@@ -244,12 +263,7 @@ fn read(
                 );
             }
         }
-        None => {
-            let sources = system_file().into_iter().chain(global_files()).chain(local);
-            for path in sources.filter(|p| p.is_file()) {
-                config.extend(Config::read(&path)?);
-            }
-        }
+        None => config = effective(local)?,
     }
     let mut out = String::new();
     match action {

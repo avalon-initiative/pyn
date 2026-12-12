@@ -54,7 +54,65 @@ it, whereas the local settings layer in the order above.
 
 ## Starting a repository
 
-`pyn init [<dir>]` creates `.pyn/pyn.toml` (the [starter policy](pyn-toml.md#the-starter-policy)) and `.pyn/local_only/repo.toml` (`repo_tool = "pyn"`) in a folder that is not tracked yet, and refuses one inside a git repository or a pyn workspace. It does not need a server; see [git compatibility](git-compatibility.md) for the options that create the repository on one.
+`pyn init [<dir>]` creates `.pyn/pyn.toml` (the [starter policy](pyn-toml.md#the-starter-policy)) and `.pyn/local_only/repo.toml` (`repo_tool = "pyn"`) in a folder that is not tracked yet, and refuses one inside a git repository or a pyn workspace.
+
+With no server set (`--server`, `PYN_SERVER` or the user setting) the result is a complete repository of its own: see the
+next section. With one set, it only makes these files, and the folder becomes a workspace of a repository on that server;
+see [git compatibility](git-compatibility.md) for the options that create the repository there.
+
+## Working with no server
+
+A repository that `pyn init` starts with no server needs no server, account or network. Its whole history is in the
+[local store](#the-local-store) (`.pyn/local_only/store/`), so commits have the ids they would have on a server. It starts on
+the branch `main`, which has no commit until the first one (`pyn branch -m <name>` or `pyn switch -c <name>` before that
+renames it).
+
+```bash
+pyn init notes && cd notes
+pyn config --global user.name "Ana Lima"
+pyn config --global user.email ana@example.com
+pyn add .
+pyn commit -m "First version"
+```
+
+- **Who a commit is by** is `user.name` and `user.email`, read as git reads them: the repository's own configuration
+  (`pyn config user.name ...`, kept in the store), then the user's git configuration (`--global`), with
+  `GIT_AUTHOR_NAME`, `GIT_COMMITTER_EMAIL` and the rest of git's variables over both. With neither set, `pyn commit` and
+  every other command that makes a commit stop with exit `128` and change nothing; no identity is made up.
+- **What works**: `add`, `rm`, `mv`, `status`, `diff`, `commit` (with `--amend`), `log`, `show`, `branch`, `switch`,
+  `checkout`, `merge`, `rebase`, `cherry-pick`, `revert`, `reset`, `restore`, `tag`, `config` and the
+  [ignore file](#the-ignore-file), each with the options it has in a server workspace. Nothing is published, so nothing is
+  off limits to a rewrite: `rebase`, `reset` and `commit --amend` take any commit, and `rebase` names what to rebase onto.
+  `log`, `diff`, `show` and `checkout <branch> -- <path>` also take branch names.
+- `pyn restore <path>...` puts files back to the last commit, `--source <commit>` to another one, and `--staged` unstages
+  them. Revision numbers (`rN`) are a server's, so there are none here.
+- **What needs a server** says so and exits `128`, without asking anything: `push`, `fetch`, `pull`, `update`, `lock`,
+  `unlock`, `locks`, `files`, `ls`, `get`, `pr`, `audit`, `verify`, `tag --server` and the like. With `--repo owner/name`
+  the ones that read or lock by path act on that repository of the server you use instead.
+- **Exclusive rules** in `.pyn/pyn.toml` are kept and versioned but block nothing: a lock is a server's to grant. No file
+  is made read-only, an exclusive file commits like any other, and a merge treats it as a shared one (text by line, a
+  binary file changed on both sides as a conflict). `pyn status` shows the declared mode of each file it lists and adds one
+  line when one of them is exclusive.
+- The `local_store` setting cannot be turned off here, since the store is the only copy of the history. Back the folder up
+  like any other work.
+
+### Connecting a server later
+
+Provisional. Create an empty repository on the server and name both in this one:
+
+```bash
+pyn --server https://pyn.example.com repo create ana/notes --no-policy
+pyn config set server https://pyn.example.com
+pyn config set repo ana/notes
+pyn push
+```
+
+From then on it is a workspace of that repository, with that server's rules and the account's identity on new commits. The
+commits keep their ids. For now the first push takes a history without merge commits: a server refuses one that holds its
+first commit and a merge together, and nothing is published. Tags stay local.
+
+Only `pyn init` makes such a repository. A workspace of a server is never turned into one, whatever its settings say and
+whether or not the server answers; and setting a server for your user later leaves this repository as it is.
 
 ## In a git repository
 
@@ -318,7 +376,7 @@ absolute, or climbs above the workspace root, is refused. In a git repository li
 ## Settings
 
 `pyn config get|set|list` reads and writes settings (`pyn config init` runs the first-run prompt). There are eight: `server`, `user` (the development
-identity), `repo` (`owner/name`, set by `pyn clone`), `local_store` (`true` or `false`, see [the local store](#the-local-store)), `editor` (see [the editor](#the-editor)), `email` (the author email of [local commits](#local-commits), like git's `user.email`; an address, without a name or `<>`) `allow_plaintext` (`true` lets `pyn` reach a server on another machine over `http://`: [plain HTTP](../configuration.md#plain-http-from-the-cli)) and `upload_part_size` (the most a [packed push](commits.md#packed-transfer) sends in one request: a size such as `32MiB`, the default, `16M` or a byte count, at least `4MiB`, the largest chunk; set it below the request body limit of a proxy or tunnel in front of the server, see [request body limits](../deployment/operations.md#request-body-limits)). `--repo` or `PYN_REPO` beats the workspace's `repo`, so one
+identity), `repo` (`owner/name`, set by `pyn clone`), `local_store` (`true` or `false`, see [the local store](#the-local-store)), `editor` (see [the editor](#the-editor)), `email` (the author email of [local commits](#local-commits) in a server's workspace, like git's `user.email`, which a repository [with no server](#working-with-no-server) uses; an address, without a name or `<>`) `allow_plaintext` (`true` lets `pyn` reach a server on another machine over `http://`: [plain HTTP](../configuration.md#plain-http-from-the-cli)) and `upload_part_size` (the most a [packed push](commits.md#packed-transfer) sends in one request: a size such as `32MiB`, the default, `16M` or a byte count, at least `4MiB`, the largest chunk; set it below the request body limit of a proxy or tunnel in front of the server, see [request body limits](../deployment/operations.md#request-body-limits)). `--repo` or `PYN_REPO` beats the workspace's `repo`, so one
 workspace can still reach another repository for a single command. Outside a workspace, repository commands need one of them. `set` writes the workspace's file by default and your user file with `--global`; `get` shows the effective value,
 or one layer with `--local` or `--global`. In a git repository the workspace layer is that repository's `.pyn/local_only/config.toml`. A `PYN_SERVER` or `--server` always wins, and `PYN_DIR` points at a `.pyn`
 folder kept somewhere else.
@@ -350,7 +408,7 @@ says there is nothing to push, and `pyn merge` and `pyn restore` are made by the
 `pyn push` publishes: commits, [merges](#merging) and [restores](README.md#looking-at-and-restoring-older-versions) are local
 until then.
 
-A workspace with no setting and no store (one made by `pyn init` or `pyn convert --home pyn`, or before local commits)
+A workspace with no setting and no store (one made by `pyn init` with a server set or `pyn convert --home pyn`, or before local commits)
 starts keeping local commits at its first `commit`, `push`, `branch`, `switch`, `checkout`, `tag`, `cherry-pick`, `revert`,
 `reset` or `rebase`, and says so. That needs the server and a workspace that is up to date with it; otherwise the command
 fails and asks for `pyn update`. `fetch` and `pull` also start it when they can, and otherwise only update the files. A workspace cloned with `--no-local-store` by pyn 0.4.5 or older recorded no setting, so

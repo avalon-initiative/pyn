@@ -101,6 +101,9 @@ pub(crate) fn branch_command(store: &LocalStore, ws: &Workspace, args: BranchArg
         if old == DETACHED {
             bail!("cannot rename the detached HEAD; create a branch with `pyn switch -c <name>`");
         }
+        if old == here && store.unborn(&here)? {
+            return store.point_unborn(ws, &new);
+        }
         if force_rename && new != old {
             if store.tip(&old)?.is_none() || new == DETACHED {
                 bail!("no branch named '{old}', or '{new}' is not a valid branch name");
@@ -308,6 +311,10 @@ pub(crate) fn find_target(
     if name == DETACHED {
         return Ok(None);
     }
+    // A name no branch can have, such as `HEAD~1`, is a commit.
+    if pyn_git::check_ref_name(&format!("refs/heads/{name}")).is_err() {
+        return Ok(None);
+    }
     if let Some(tip) = store.tip(name)? {
         return Ok(Some(Target::Local(tip)));
     }
@@ -352,6 +359,8 @@ pub(crate) fn entries_at(
     let tree = store.tree_of(Some(*tip))?;
     let files = store.repo().flatten(tree.as_ref(), &Pathspec::default())?;
     let policy = match files.get(crate::policy::POLICY_PATH.as_bytes()) {
+        // Exclusive rules are a server's to enforce.
+        _ if store.standalone() => None,
         Some(e) => store
             .repo()
             .blob(&e.id)
@@ -589,6 +598,11 @@ pub(crate) fn create_and_go(
     (new, start): (&str, Option<&str>),
     force: bool,
 ) -> Result<()> {
+    if start.is_none() && store.unborn(&branch::name(Some(ws)))? {
+        store.point_unborn(ws, new)?;
+        eprintln!("Switched to a new branch '{new}'");
+        return Ok(());
+    }
     let (at, tracks) = start_point(store, ws, start)?;
     if store.tip(new)?.is_some() {
         bail!("a branch named '{new}' already exists");
